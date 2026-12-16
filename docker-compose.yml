@@ -109,7 +109,7 @@ services:
   # audit-api. It has no env file, no mounts and no dependency on audit-api, so each is rebuilt and restarted without
   # the other: `docker compose up -d --build audit-web`. Agents and scripts keep calling audit-api directly, so
   # rebuilding this never cuts off a running validate_patch.
-  audit-web:
+  audit-web:  # nosemgrep: service-peer-label a UI for people; its API is audit-api, which is what a peer would call
     build: ./web
     container_name: audit-web
     init: true

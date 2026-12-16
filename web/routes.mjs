@@ -36,4 +36,9 @@ export const STATIC = [
   "/ui/prs",
   "/ui/wiki",
   "/ui/mcp",
+  "/ui/agents",
+  "/ui/agents/tokens",
+  "/ui/work",
+  "/ui/work/history",
+  "/ui/work/pack-loop",
 ];

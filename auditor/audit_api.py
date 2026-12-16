@@ -33,6 +33,9 @@ GET  /ui/trust/policy                 Trust policy: what defines trust, how it i
 GET  /ui/trust/comparisons            Hash-split comparisons: each arm's packs and the paired gaps (data: /audit/trust/comparisons.json)
 GET  /ui/repos                        Repo summary cards (data: /audit/repos/summary.json; one repo: /audit/repos/{repo}/page.json)
 GET  /ui/work                         Work page: a repo's packs of every kind to select and hand to an agent (data: /audit/work.json)
+GET  /audit/work/queue.json           One page of a repo's packs (?repo=&show=&kind=&severity=&q=&sort=&limit=&offset=), counts and the next to hand over
+GET  /audit/work/history.json         A repo's closures per week and nightly backlog (?repo=)
+GET  /audit/work/pack.json            One pack's row and its brief as HTML (?id=)
 GET  /audit/work/handoff              Agent instructions for chosen packs (?ids=[&repo=][&format=text][&loop=1]): what the work and findings pages copy
 GET  /audit/work/clear-packs          The clear-packs loop for an interactive agent (?severity=&count=&repo=[&format=text]): MCP prompt clear_packs
 GET  /audit/work/next                 The next pack an interactive agent takes in a repo (?repo=&severity=&skip=), its brief and what is left; claims nothing
@@ -180,17 +183,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from auditor import action_log, mcp_server
 from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.api_models import answers
+from auditor.api_models.agents import TokenIssued, TokenReport, TokenRotated, TokensRevoked
 from auditor.api_models.handoff import HandoffMany, HandoffPart
 from auditor.api_models.review import PrReport
+from auditor.api_models.search import SearchAnswer
 from auditor.api_models.wiki import AskAnswer, AskRefused, RegenerateStarted, ReportedBug
 from auditor.agent_pack import BUNDLE_STATUSES, CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY
 from auditor.config import load_ecosystem_config
 from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_session, utcnow
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
 from auditor.routes import UI_TAG
+from auditor.routes import agents as agents_routes
 from auditor.routes import review as review_routes
 from auditor.routes import runs as runs_routes
+from auditor.routes import search as search_routes
 from auditor.routes import wiki as wiki_routes
+from auditor.routes import work as work_routes
 from auditor.run_views import run_to_dict as _row_to_dict
 from auditor.ui import STATIC_DIR, STATIC_URL, render_page
 from auditor.textio import LENIENT_TEXT
@@ -202,7 +210,7 @@ try:
 except PackageNotFoundError:  # a source tree that was never installed
     _VERSION = "0+unknown"
 
-UI_ROUTERS = (runs_routes.router, review_routes.router, wiki_routes.router)
+UI_ROUTERS = (runs_routes.router, review_routes.router, wiki_routes.router, work_routes.router, agents_routes.router, search_routes.router,)
 
 app = FastAPI(title="ai-code-auditor API", version=_VERSION)
 app.mount(STATIC_URL, StaticFiles(directory=STATIC_DIR), name="static")
@@ -1182,33 +1190,6 @@ def get_work_handoff(
     return JSONResponse(res)
 
 
-@app.get("/audit/work/clear-packs")
-def get_work_clear_packs(
-    request: Request,
-    severity: str = Query(default="all", max_length=20, description="critical, high, medium, low or all"),
-    count: str = Query(default="", max_length=10, description="packs to take; empty or all: until none is left"),
-    repo: str = Query(default="", max_length=200, description="omit: the agent takes it from its own checkout"),
-    format: Literal["json", "text"] = Query(default="json"),  # query-parameter name
-):
-    """The clear-packs loop for an interactive agent (``auditor/clear_packs.py``): the text the MCP prompt
-    ``clear_packs`` gives and the work page's form copies a line fetching. Read-only, no auth: every step it describes
-    needs the agent's token."""
-    from conductor.publish import public_base_url
-
-    from auditor import clear_packs
-
-    try:  # arguments first, so `help` (or a typo) answers the usage, not "no such repo"
-        res = clear_packs.instructions(public_base_url() or str(request.base_url).rstrip("/"), repo=repo.strip(),
-                                       severity=severity, count=count)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if repo.strip() and repo.strip() not in clear_packs.known_repos(_output_dir()):
-        raise HTTPException(status_code=404, detail=f"the ai-code-auditor has no packs for a repo named {repo.strip()!r}")
-    if format == "text":
-        return PlainTextResponse(res["prompt"])
-    return JSONResponse(res)
-
-
 @app.get("/audit/work/next")
 def get_work_next(
     repo: str = Query(..., min_length=1, max_length=200),
@@ -1386,7 +1367,7 @@ def _rebased(url: Any, base: str) -> Any:
 
 
 
-@app.get("/audit/search")
+@app.get("/audit/search", tags=[UI_TAG], responses=answers(SearchAnswer))
 def get_audit_search(request: Request, q: str = Query(..., min_length=1, max_length=2000), repo: str | None = None,
                      kind: str | None = None, top_k: int = Query(5, ge=1, le=20)) -> JSONResponse:
     """Semantic search over the audit collection (wiki sections, agent packs) through rag-chat.
@@ -1931,21 +1912,6 @@ def get_agent_usage_page() -> HTMLResponse:
     return HTMLResponse(render_page("agent_usage.html", "/audit/agents/usage"))
 
 
-@app.get("/audit/agents/usage.json")
-def get_agent_usage_json() -> JSONResponse:
-    """The per-agent table (``auditor/agent_usage.py``) for this budget month and the last 7 days, with each
-    column's source and caveats, as stored by the nightly run, the pack loop or ``POST /audit/actions/refresh``
-    (its ``generated_at`` says when): building it is seconds of CPU, never done in this process. A live one:
-    ``ai-audit agents usage --json``."""
-    from auditor import usage_store
-
-    rep = usage_store.load_usage(_output_dir())
-    if rep is None:
-        raise HTTPException(status_code=404, detail="No stored agent usage yet: it is written by the nightly run and "
-                                                    "the pack loop, or POST /audit/actions/refresh.")
-    return JSONResponse(rep)
-
-
 # ── agent tokens (#512): admin only, the token shown once ───────────────────
 
 def _require_admin_auth(
@@ -2004,7 +1970,8 @@ def get_agent_tokens_page() -> HTMLResponse:
     return HTMLResponse(render_page("agent_tokens.html", "/audit/agents/usage"))
 
 
-@app.get("/audit/agents/tokens.json", dependencies=[Depends(_require_admin_auth)])
+@app.get("/audit/agents/tokens.json", dependencies=[Depends(_require_admin_auth)], tags=[UI_TAG],
+         responses=answers(TokenReport))
 def get_agent_tokens_json(model: str = "", scope: str = "", label: str = "", agent: str = "") -> JSONResponse:
     """Every agent token without the token: agent, tool, model, scope, label, created, expires, last used (from the
     action log), revoked and a sha256 prefix; filtered by model, scope, label, agent. Admin only. Same as
@@ -2018,7 +1985,8 @@ def get_agent_tokens_json(model: str = "", scope: str = "", label: str = "", age
     return JSONResponse(report, headers=_NO_STORE)
 
 
-@app.post("/audit/agents/tokens", dependencies=[Depends(_require_person_auth)])
+@app.post("/audit/agents/tokens", dependencies=[Depends(_require_person_auth)], tags=[UI_TAG],
+          responses=answers(TokenIssued))
 def post_agent_token(body: _TokenIssue) -> JSONResponse:
     """Issue a token: returned once, with the line for that machine's Argus suite file. ``admin`` needs
     ``confirm_admin``; a scope above ``tokens.max_scope_by_model`` is refused. Same as ``ai-audit agent-token add``."""
@@ -2044,7 +2012,8 @@ def post_agent_token(body: _TokenIssue) -> JSONResponse:
     }, headers=_NO_STORE)
 
 
-@app.post("/audit/agents/tokens/revoke", dependencies=[Depends(_require_person_auth)])
+@app.post("/audit/agents/tokens/revoke", dependencies=[Depends(_require_person_auth)], tags=[UI_TAG],
+          responses=answers(TokensRevoked))
 def post_agent_token_revoke(body: _TokenRevoke) -> JSONResponse:
     """Revoke every live token matching all the filters given: a sha256 prefix (8+), an agent, a label (a
     machine). Refused from the next request on. Same as ``ai-audit agent-token revoke``."""
@@ -2060,7 +2029,8 @@ def post_agent_token_revoke(body: _TokenRevoke) -> JSONResponse:
     return JSONResponse({"revoked": shas, "count": len(shas)})
 
 
-@app.post("/audit/agents/tokens/{sha_prefix}/rotate", dependencies=[Depends(_require_person_auth)])
+@app.post("/audit/agents/tokens/{sha_prefix}/rotate", dependencies=[Depends(_require_person_auth)], tags=[UI_TAG],
+          responses=answers(TokenRotated))
 def post_agent_token_rotate(sha_prefix: str, body: _TokenRotate | None = None) -> JSONResponse:
     """Issue a replacement (same agent, scope, label, expiry length), returned once with its suite file line; the
     old token keeps working for ``grace_hours`` (default ``tokens.rotate_grace_hours``). Same as
@@ -4333,14 +4303,6 @@ def get_timers() -> JSONResponse:
 def get_timers_page() -> HTMLResponse:
     """Every host timer and job: health, schedule, next run, recent runs and a line of results."""
     return HTMLResponse(render_page("timers.html", "/ui/timers"))
-
-
-@app.get("/audit/pack-loop.json")
-def get_pack_loop() -> JSONResponse:
-    """The nightly pack loop's last run and its recent days (``auditor/pack_loop.status``). Read-only, no auth."""
-    from auditor.pack_loop import status
-
-    return JSONResponse(status(_output_dir()))
 
 
 @app.get("/audit/autonomy/decide")

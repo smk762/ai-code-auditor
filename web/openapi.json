@@ -1,6 +1,279 @@
 {
   "components": {
     "schemas": {
+      "AgentToken": {
+        "additionalProperties": false,
+        "description": "One token without anything that could be used: ``sha256`` is a prefix. An absent field has no value.",
+        "properties": {
+          "agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent"
+          },
+          "created": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created"
+          },
+          "expires": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "last_used": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "revoke_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoke At"
+          },
+          "revoke_pending": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoke Pending"
+          },
+          "revoked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked"
+          },
+          "rotated_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rotated From"
+          },
+          "rotated_to": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rotated To"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "live",
+              "rotating",
+              "revoked",
+              "expired"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "tool": {
+            "title": "Tool",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sha256",
+          "tool",
+          "model",
+          "state",
+          "last_used"
+        ],
+        "title": "AgentToken",
+        "type": "object"
+      },
+      "AgentUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "caveats": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Caveats",
+            "type": "array"
+          },
+          "columns": {
+            "items": {
+              "enum": [
+                "api_calls",
+                "api_refused",
+                "claims",
+                "validate_runs",
+                "validate_passed",
+                "validate_failed",
+                "resolved",
+                "unverified",
+                "wontfix",
+                "prs_opened",
+                "prs_merged",
+                "prs_merged_verified",
+                "spend_usd"
+              ],
+              "type": "string"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "label_columns": {
+            "items": {
+              "enum": [
+                "api_calls",
+                "api_refused",
+                "claims",
+                "validate_runs",
+                "validate_passed",
+                "validate_failed",
+                "resolved",
+                "unverified",
+                "wontfix",
+                "prs_opened",
+                "prs_merged",
+                "prs_merged_verified",
+                "spend_usd"
+              ],
+              "type": "string"
+            },
+            "title": "Label Columns",
+            "type": "array"
+          },
+          "ledger_readable": {
+            "title": "Ledger Readable",
+            "type": "boolean"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/CallerUsage"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "sources": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Sources",
+            "type": "object"
+          },
+          "unattributed_pack_loop_usd": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UnattributedSpend"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "windows": {
+            "$ref": "#/components/schemas/Spans"
+          }
+        },
+        "required": [
+          "generated_at",
+          "windows",
+          "columns",
+          "rows",
+          "label_columns",
+          "unattributed_pack_loop_usd",
+          "ledger_readable",
+          "sources",
+          "caveats"
+        ],
+        "title": "AgentUsage",
+        "type": "object"
+      },
       "AskAnswer": {
         "additionalProperties": false,
         "properties": {
@@ -191,6 +464,103 @@
           "earn"
         ],
         "title": "AutonomyDefaults",
+        "type": "object"
+      },
+      "CallerUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "by_label": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MachineUsage"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Label"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "agent",
+              "caller"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "windows": {
+            "$ref": "#/components/schemas/UsageWindows"
+          }
+        },
+        "required": [
+          "key",
+          "kind",
+          "label",
+          "windows"
+        ],
+        "title": "CallerUsage",
+        "type": "object"
+      },
+      "ClearPacks": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
+          },
+          "instruction": {
+            "title": "Instruction",
+            "type": "string"
+          },
+          "prompt": {
+            "title": "Prompt",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "slash": {
+            "title": "Slash",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "severity",
+          "count",
+          "prompt",
+          "url",
+          "slash",
+          "instruction"
+        ],
+        "title": "ClearPacks",
         "type": "object"
       },
       "Cycle": {
@@ -631,6 +1001,150 @@
         "title": "HandoffPart",
         "type": "object"
       },
+      "IssueChoices": {
+        "additionalProperties": false,
+        "properties": {
+          "max_scope_by_model": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Max Scope By Model",
+            "type": "object"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "rotate_grace_hours": {
+            "title": "Rotate Grace Hours",
+            "type": "number"
+          },
+          "scopes": {
+            "items": {
+              "enum": [
+                "read",
+                "work",
+                "admin"
+              ],
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "tools": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tools",
+            "type": "array"
+          }
+        },
+        "required": [
+          "tools",
+          "models",
+          "scopes",
+          "max_scope_by_model",
+          "rotate_grace_hours"
+        ],
+        "title": "IssueChoices",
+        "type": "object"
+      },
+      "Jump": {
+        "additionalProperties": false,
+        "properties": {
+          "complete": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Complete",
+            "type": "array"
+          },
+          "did_you_mean": {
+            "title": "Did You Mean",
+            "type": "string"
+          },
+          "errors": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/JumpItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "q": {
+            "title": "Q",
+            "type": "string"
+          }
+        },
+        "required": [
+          "q",
+          "items",
+          "complete",
+          "did_you_mean",
+          "errors"
+        ],
+        "title": "Jump",
+        "type": "object"
+      },
+      "JumpItem": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "pack",
+              "repo",
+              "run",
+              "wiki"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "title",
+          "note",
+          "url",
+          "severity",
+          "status"
+        ],
+        "title": "JumpItem",
+        "type": "object"
+      },
       "LabelRun": {
         "additionalProperties": false,
         "properties": {
@@ -951,6 +1465,417 @@
         "title": "Linchpin",
         "type": "object"
       },
+      "LoopBilling": {
+        "additionalProperties": false,
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "errors": {
+            "title": "Errors",
+            "type": "integer"
+          },
+          "limited": {
+            "title": "Limited",
+            "type": "integer"
+          },
+          "mean_min": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Min"
+          },
+          "prs": {
+            "title": "Prs",
+            "type": "integer"
+          },
+          "resolved": {
+            "title": "Resolved",
+            "type": "integer"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "spent": {
+            "title": "Spent",
+            "type": "number"
+          }
+        },
+        "required": [
+          "sessions",
+          "spent",
+          "resolved",
+          "prs",
+          "attempts",
+          "limited",
+          "errors",
+          "mean_min"
+        ],
+        "title": "LoopBilling",
+        "type": "object"
+      },
+      "LoopCi": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          },
+          "cost_usd": {
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "url",
+          "state",
+          "action",
+          "cost_usd"
+        ],
+        "title": "LoopCi",
+        "type": "object"
+      },
+      "LoopDay": {
+        "additionalProperties": false,
+        "properties": {
+          "by_billing": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LoopBilling"
+            },
+            "title": "By Billing",
+            "type": "object"
+          },
+          "by_model": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/LoopTally"
+            },
+            "title": "By Model",
+            "type": "object"
+          },
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "preflight_skipped": {
+            "title": "Preflight Skipped",
+            "type": "integer"
+          },
+          "prs": {
+            "title": "Prs",
+            "type": "integer"
+          },
+          "resolved": {
+            "title": "Resolved",
+            "type": "integer"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "spent": {
+            "title": "Spent",
+            "type": "number"
+          }
+        },
+        "required": [
+          "sessions",
+          "spent",
+          "resolved",
+          "prs",
+          "date",
+          "preflight_skipped",
+          "by_model",
+          "by_billing"
+        ],
+        "title": "LoopDay",
+        "type": "object"
+      },
+      "LoopOutcome": {
+        "additionalProperties": false,
+        "properties": {
+          "billing": {
+            "title": "Billing",
+            "type": "string"
+          },
+          "breaches": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Breaches",
+            "type": "array"
+          },
+          "cost_usd": {
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "minutes": {
+            "title": "Minutes",
+            "type": "number"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "pr_url": {
+            "title": "Pr Url",
+            "type": "string"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repo"
+          },
+          "result": {
+            "title": "Result",
+            "type": "string"
+          },
+          "severity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Severity"
+          },
+          "status_after": {
+            "title": "Status After",
+            "type": "string"
+          },
+          "tier": {
+            "title": "Tier",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "severity",
+          "title",
+          "model",
+          "tier",
+          "billing",
+          "status_after",
+          "cost_usd",
+          "minutes",
+          "pr_url",
+          "result",
+          "breaches"
+        ],
+        "title": "LoopOutcome",
+        "type": "object"
+      },
+      "LoopRun": {
+        "additionalProperties": false,
+        "properties": {
+          "ci": {
+            "items": {
+              "$ref": "#/components/schemas/LoopCi"
+            },
+            "title": "Ci",
+            "type": "array"
+          },
+          "eligible": {
+            "title": "Eligible",
+            "type": "integer"
+          },
+          "outcomes": {
+            "items": {
+              "$ref": "#/components/schemas/LoopOutcome"
+            },
+            "title": "Outcomes",
+            "type": "array"
+          },
+          "preflight": {
+            "items": {
+              "$ref": "#/components/schemas/LoopSkip"
+            },
+            "title": "Preflight",
+            "type": "array"
+          },
+          "spent": {
+            "title": "Spent",
+            "type": "number"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "stopped": {
+            "title": "Stopped",
+            "type": "string"
+          }
+        },
+        "required": [
+          "started_at",
+          "stopped",
+          "spent",
+          "eligible",
+          "preflight",
+          "outcomes",
+          "ci"
+        ],
+        "title": "LoopRun",
+        "type": "object"
+      },
+      "LoopSkip": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repo"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "why"
+        ],
+        "title": "LoopSkip",
+        "type": "object"
+      },
+      "LoopTally": {
+        "additionalProperties": false,
+        "properties": {
+          "prs": {
+            "title": "Prs",
+            "type": "integer"
+          },
+          "resolved": {
+            "title": "Resolved",
+            "type": "integer"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "spent": {
+            "title": "Spent",
+            "type": "number"
+          }
+        },
+        "required": [
+          "sessions",
+          "spent",
+          "resolved",
+          "prs"
+        ],
+        "title": "LoopTally",
+        "type": "object"
+      },
+      "MachineUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "windows": {
+            "$ref": "#/components/schemas/UsageWindows"
+          }
+        },
+        "required": [
+          "label",
+          "windows"
+        ],
+        "title": "MachineUsage",
+        "type": "object"
+      },
       "McpArgument": {
         "additionalProperties": false,
         "properties": {
@@ -1104,6 +2029,35 @@
           "decisions_needed"
         ],
         "title": "NightHeadline",
+        "type": "object"
+      },
+      "NightOpen": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "in_flight": {
+            "title": "In Flight",
+            "type": "integer"
+          },
+          "todo": {
+            "title": "Todo",
+            "type": "integer"
+          },
+          "unverified": {
+            "title": "Unverified",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "date",
+          "todo",
+          "in_flight",
+          "unverified"
+        ],
+        "title": "NightOpen",
         "type": "object"
       },
       "OpenIssue": {
@@ -1316,6 +2270,141 @@
           "updated_at"
         ],
         "title": "PackCounts",
+        "type": "object"
+      },
+      "PackLoop": {
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/LoopDay"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "last": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LoopRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "last",
+          "days"
+        ],
+        "title": "PackLoop",
+        "type": "object"
+      },
+      "PackRow": {
+        "additionalProperties": false,
+        "properties": {
+          "class_parent": {
+            "title": "Class Parent",
+            "type": "string"
+          },
+          "draft_pr_url": {
+            "title": "Draft Pr Url",
+            "type": "string"
+          },
+          "finding_class": {
+            "title": "Finding Class",
+            "type": "string"
+          },
+          "group": {
+            "enum": [
+              "todo",
+              "in_flight",
+              "unverified",
+              "resolved",
+              "wontfix",
+              "duplicate",
+              "obsolete"
+            ],
+            "title": "Group",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "kind_label": {
+            "title": "Kind Label",
+            "type": "string"
+          },
+          "line": {
+            "title": "Line",
+            "type": "integer"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "status_updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Updated At"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "kind",
+          "kind_label",
+          "severity",
+          "score",
+          "status",
+          "group",
+          "status_updated_at",
+          "path",
+          "line",
+          "draft_pr_url",
+          "finding_class",
+          "class_parent",
+          "repo"
+        ],
+        "title": "PackRow",
         "type": "object"
       },
       "PlanStep": {
@@ -2884,6 +3973,35 @@
         "title": "RepoTip",
         "type": "object"
       },
+      "RepoWork": {
+        "additionalProperties": false,
+        "properties": {
+          "in_flight": {
+            "title": "In Flight",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "todo": {
+            "title": "Todo",
+            "type": "integer"
+          },
+          "unverified": {
+            "title": "Unverified",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repo",
+          "todo",
+          "in_flight",
+          "unverified"
+        ],
+        "title": "RepoWork",
+        "type": "object"
+      },
       "ReportFile": {
         "additionalProperties": false,
         "properties": {
@@ -3510,6 +4628,65 @@
         "title": "RunsList",
         "type": "object"
       },
+      "SearchAnswer": {
+        "additionalProperties": true,
+        "properties": {
+          "hits": {
+            "items": {
+              "$ref": "#/components/schemas/SearchHit"
+            },
+            "title": "Hits",
+            "type": "array"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hits",
+          "note"
+        ],
+        "title": "SearchAnswer",
+        "type": "object"
+      },
+      "SearchHit": {
+        "additionalProperties": true,
+        "description": "rag-chat's hit, passed on: it may carry more than the app reads, or less. ``title`` and ``text`` each come in an\nuntrusted-data block.",
+        "properties": {
+          "tags": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Tags",
+            "type": "array"
+          },
+          "text": {
+            "default": "",
+            "title": "Text",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "title": "SearchHit",
+        "type": "object"
+      },
       "Skipped": {
         "additionalProperties": false,
         "properties": {
@@ -3527,6 +4704,476 @@
           "why"
         ],
         "title": "Skipped",
+        "type": "object"
+      },
+      "Span": {
+        "additionalProperties": false,
+        "properties": {
+          "since": {
+            "title": "Since",
+            "type": "string"
+          },
+          "until": {
+            "title": "Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "since",
+          "until"
+        ],
+        "title": "Span",
+        "type": "object"
+      },
+      "Spans": {
+        "additionalProperties": false,
+        "properties": {
+          "7d": {
+            "$ref": "#/components/schemas/Span"
+          },
+          "month": {
+            "$ref": "#/components/schemas/Span"
+          }
+        },
+        "required": [
+          "month",
+          "7d"
+        ],
+        "title": "Spans",
+        "type": "object"
+      },
+      "TokenFacets": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Agent",
+            "type": "array"
+          },
+          "label": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Label",
+            "type": "array"
+          },
+          "model": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Model",
+            "type": "array"
+          },
+          "scope": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scope",
+            "type": "array"
+          }
+        },
+        "required": [
+          "model",
+          "scope",
+          "label",
+          "agent"
+        ],
+        "title": "TokenFacets",
+        "type": "object"
+      },
+      "TokenIssued": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "shown_once": {
+            "title": "Shown Once",
+            "type": "string"
+          },
+          "suite_file": {
+            "title": "Suite File",
+            "type": "string"
+          },
+          "suite_line": {
+            "title": "Suite Line",
+            "type": "string"
+          },
+          "suite_var": {
+            "title": "Suite Var",
+            "type": "string"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "sha256",
+          "agent",
+          "scope",
+          "label",
+          "suite_var",
+          "suite_line",
+          "suite_file",
+          "shown_once"
+        ],
+        "title": "TokenIssued",
+        "type": "object"
+      },
+      "TokenReport": {
+        "additionalProperties": false,
+        "properties": {
+          "facets": {
+            "$ref": "#/components/schemas/TokenFacets"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "issue": {
+            "$ref": "#/components/schemas/IssueChoices"
+          },
+          "store": {
+            "title": "Store",
+            "type": "string"
+          },
+          "tokens": {
+            "items": {
+              "$ref": "#/components/schemas/AgentToken"
+            },
+            "title": "Tokens",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generated_at",
+          "tokens",
+          "total",
+          "facets",
+          "issue",
+          "store"
+        ],
+        "title": "TokenReport",
+        "type": "object"
+      },
+      "TokenRotated": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "expires": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "old_revoked_at": {
+            "title": "Old Revoked At",
+            "type": "string"
+          },
+          "old_sha256": {
+            "title": "Old Sha256",
+            "type": "string"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "shown_once": {
+            "title": "Shown Once",
+            "type": "string"
+          },
+          "suite_file": {
+            "title": "Suite File",
+            "type": "string"
+          },
+          "suite_line": {
+            "title": "Suite Line",
+            "type": "string"
+          },
+          "suite_var": {
+            "title": "Suite Var",
+            "type": "string"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "sha256",
+          "agent",
+          "scope",
+          "label",
+          "suite_var",
+          "suite_line",
+          "suite_file",
+          "shown_once",
+          "expires",
+          "old_sha256",
+          "old_revoked_at"
+        ],
+        "title": "TokenRotated",
+        "type": "object"
+      },
+      "TokensRevoked": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "revoked": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Revoked",
+            "type": "array"
+          }
+        },
+        "required": [
+          "revoked",
+          "count"
+        ],
+        "title": "TokensRevoked",
+        "type": "object"
+      },
+      "UnattributedSpend": {
+        "additionalProperties": false,
+        "properties": {
+          "7d": {
+            "title": "7D",
+            "type": "number"
+          },
+          "month": {
+            "title": "Month",
+            "type": "number"
+          }
+        },
+        "required": [
+          "month",
+          "7d"
+        ],
+        "title": "UnattributedSpend",
+        "type": "object"
+      },
+      "UsageCells": {
+        "additionalProperties": false,
+        "properties": {
+          "api_calls": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Calls"
+          },
+          "api_refused": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Refused"
+          },
+          "claims": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Claims"
+          },
+          "prs_merged": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prs Merged"
+          },
+          "prs_merged_verified": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prs Merged Verified"
+          },
+          "prs_opened": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prs Opened"
+          },
+          "resolved": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved"
+          },
+          "spend_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spend Usd"
+          },
+          "unverified": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unverified"
+          },
+          "validate_failed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Validate Failed"
+          },
+          "validate_passed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Validate Passed"
+          },
+          "validate_runs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Validate Runs"
+          },
+          "wontfix": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wontfix"
+          }
+        },
+        "required": [
+          "api_calls",
+          "api_refused",
+          "claims",
+          "validate_runs",
+          "validate_passed",
+          "validate_failed",
+          "resolved",
+          "unverified",
+          "wontfix",
+          "prs_opened",
+          "prs_merged",
+          "prs_merged_verified",
+          "spend_usd"
+        ],
+        "title": "UsageCells",
+        "type": "object"
+      },
+      "UsageWindows": {
+        "additionalProperties": false,
+        "properties": {
+          "7d": {
+            "$ref": "#/components/schemas/UsageCells"
+          },
+          "month": {
+            "$ref": "#/components/schemas/UsageCells"
+          }
+        },
+        "required": [
+          "month",
+          "7d"
+        ],
+        "title": "UsageWindows",
         "type": "object"
       },
       "ValidationError": {
@@ -3567,6 +5214,35 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "WeekClosed": {
+        "additionalProperties": false,
+        "properties": {
+          "obsolete": {
+            "title": "Obsolete",
+            "type": "integer"
+          },
+          "resolved": {
+            "title": "Resolved",
+            "type": "integer"
+          },
+          "week": {
+            "title": "Week",
+            "type": "string"
+          },
+          "wontfix": {
+            "title": "Wontfix",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "week",
+          "resolved",
+          "wontfix",
+          "obsolete"
+        ],
+        "title": "WeekClosed",
         "type": "object"
       },
       "WikiHit": {
@@ -4009,6 +5685,266 @@
         "title": "WikiSearch",
         "type": "object"
       },
+      "WorkHistory": {
+        "additionalProperties": false,
+        "properties": {
+          "backlog": {
+            "items": {
+              "$ref": "#/components/schemas/NightOpen"
+            },
+            "title": "Backlog",
+            "type": "array"
+          },
+          "closed": {
+            "items": {
+              "$ref": "#/components/schemas/WeekClosed"
+            },
+            "title": "Closed",
+            "type": "array"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "repos": {
+            "items": {
+              "$ref": "#/components/schemas/RepoWork"
+            },
+            "title": "Repos",
+            "type": "array"
+          },
+          "trend_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trend At"
+          }
+        },
+        "required": [
+          "repos",
+          "repo",
+          "trend_at",
+          "closed",
+          "backlog"
+        ],
+        "title": "WorkHistory",
+        "type": "object"
+      },
+      "WorkPack": {
+        "additionalProperties": false,
+        "properties": {
+          "brief_html": {
+            "title": "Brief Html",
+            "type": "string"
+          },
+          "pack": {
+            "$ref": "#/components/schemas/PackRow"
+          }
+        },
+        "required": [
+          "pack",
+          "brief_html"
+        ],
+        "title": "WorkPack",
+        "type": "object"
+      },
+      "WorkQueue": {
+        "additionalProperties": false,
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "todo",
+                "in_flight",
+                "unverified",
+                "resolved",
+                "wontfix",
+                "duplicate",
+                "obsolete"
+              ]
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "handoff_max": {
+            "title": "Handoff Max",
+            "type": "integer"
+          },
+          "kinds": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Kinds",
+            "type": "object"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "next_up": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Next Up",
+            "type": "array"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "open": {
+            "title": "Open",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "repos": {
+            "items": {
+              "$ref": "#/components/schemas/RepoWork"
+            },
+            "title": "Repos",
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/WorkRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repos",
+          "repo",
+          "rows",
+          "total",
+          "limit",
+          "offset",
+          "counts",
+          "kinds",
+          "open",
+          "next_up",
+          "handoff_max"
+        ],
+        "title": "WorkQueue",
+        "type": "object"
+      },
+      "WorkRow": {
+        "additionalProperties": false,
+        "properties": {
+          "class_parent": {
+            "title": "Class Parent",
+            "type": "string"
+          },
+          "draft_pr_url": {
+            "title": "Draft Pr Url",
+            "type": "string"
+          },
+          "finding_class": {
+            "title": "Finding Class",
+            "type": "string"
+          },
+          "group": {
+            "enum": [
+              "todo",
+              "in_flight",
+              "unverified",
+              "resolved",
+              "wontfix",
+              "duplicate",
+              "obsolete"
+            ],
+            "title": "Group",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "kind_label": {
+            "title": "Kind Label",
+            "type": "string"
+          },
+          "line": {
+            "title": "Line",
+            "type": "integer"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "status_updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Updated At"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "kind",
+          "kind_label",
+          "severity",
+          "score",
+          "status",
+          "group",
+          "status_updated_at",
+          "path",
+          "line",
+          "draft_pr_url",
+          "finding_class",
+          "class_parent"
+        ],
+        "title": "WorkRow",
+        "type": "object"
+      },
       "_AskRequest": {
         "properties": {
           "question": {
@@ -4047,6 +5983,109 @@
         },
         "title": "_ReportRequest",
         "type": "object"
+      },
+      "_TokenIssue": {
+        "properties": {
+          "confirm_admin": {
+            "default": false,
+            "title": "Confirm Admin",
+            "type": "boolean"
+          },
+          "expires_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 3650.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": 90,
+            "title": "Expires Days"
+          },
+          "label": {
+            "default": "",
+            "maxLength": 64,
+            "title": "Label",
+            "type": "string"
+          },
+          "model": {
+            "default": "",
+            "maxLength": 80,
+            "title": "Model",
+            "type": "string"
+          },
+          "note": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Note",
+            "type": "string"
+          },
+          "scope": {
+            "default": "work",
+            "enum": [
+              "read",
+              "work",
+              "admin"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "tool": {
+            "default": "claude-code",
+            "maxLength": 48,
+            "minLength": 1,
+            "title": "Tool",
+            "type": "string"
+          }
+        },
+        "title": "_TokenIssue",
+        "type": "object"
+      },
+      "_TokenRevoke": {
+        "properties": {
+          "agent": {
+            "default": "",
+            "maxLength": 100,
+            "title": "Agent",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "maxLength": 64,
+            "title": "Label",
+            "type": "string"
+          },
+          "sha_prefix": {
+            "default": "",
+            "maxLength": 64,
+            "title": "Sha Prefix",
+            "type": "string"
+          }
+        },
+        "title": "_TokenRevoke",
+        "type": "object"
+      },
+      "_TokenRotate": {
+        "properties": {
+          "grace_hours": {
+            "anyOf": [
+              {
+                "maximum": 720.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grace Hours"
+          }
+        },
+        "title": "_TokenRotate",
+        "type": "object"
       }
     }
   },
@@ -4056,6 +6095,489 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/audit/agents/tokens": {
+      "post": {
+        "description": "Issue a token: returned once, with the line for that machine's Argus suite file. ``admin`` needs\n``confirm_admin``; a scope above ``tokens.max_scope_by_model`` is refused. Same as ``ai-audit agent-token add``.",
+        "operationId": "post_agent_token_audit_agents_tokens_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_TokenIssue"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenIssued"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Agent Token",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/agents/tokens.json": {
+      "get": {
+        "description": "Every agent token without the token: agent, tool, model, scope, label, created, expires, last used (from the\naction log), revoked and a sha256 prefix; filtered by model, scope, label, agent. Admin only. Same as\n``ai-audit agent-token list --json`` (that has no last use).",
+        "operationId": "get_agent_tokens_json_audit_agents_tokens_json_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Model",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Scope",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "label",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Label",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "agent",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Agent",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Agent Tokens Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/agents/tokens/revoke": {
+      "post": {
+        "description": "Revoke every live token matching all the filters given: a sha256 prefix (8+), an agent, a label (a\nmachine). Refused from the next request on. Same as ``ai-audit agent-token revoke``.",
+        "operationId": "post_agent_token_revoke_audit_agents_tokens_revoke_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_TokenRevoke"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokensRevoked"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Agent Token Revoke",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/agents/tokens/{sha_prefix}/rotate": {
+      "post": {
+        "description": "Issue a replacement (same agent, scope, label, expiry length), returned once with its suite file line; the\nold token keeps working for ``grace_hours`` (default ``tokens.rotate_grace_hours``). Same as\n``ai-audit agent-token rotate``.",
+        "operationId": "post_agent_token_rotate_audit_agents_tokens__sha_prefix__rotate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sha_prefix",
+            "required": true,
+            "schema": {
+              "title": "Sha Prefix",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/_TokenRotate"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenRotated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Agent Token Rotate",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/agents/usage.json": {
+      "get": {
+        "description": "The per-agent table (``auditor/agent_usage.py``) for this budget month and the last 7 days, with each\ncolumn's source and caveats, as stored by the nightly run, the pack loop or ``POST /audit/actions/refresh``\n(its ``generated_at`` says when): building it is seconds of CPU, never done in this process. A live one:\n``ai-audit agents usage --json``.",
+        "operationId": "get_agent_usage_json_audit_agents_usage_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentUsage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Agent Usage Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/jump.json": {
+      "get": {
+        "description": "Packs, repos, runs and wiki pages matching what is typed. Reads files and the audit DB only: no model, and no\nsearch service (``GET /audit/search`` is the meaning-based one).",
+        "operationId": "get_jump_json_audit_jump_json_get",
+        "parameters": [
+          {
+            "description": "words, a pack id, and repo: severity: status: filters",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "words, a pack id, and repo: severity: status: filters",
+              "maxLength": 200,
+              "title": "Q",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Jump"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Jump Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
     "/audit/mcp.json": {
       "get": {
         "description": "The MCP server: its address, how to connect a client, and its tools, from docs/mcp.md and the registered tools.",
@@ -4073,6 +6595,28 @@
           }
         },
         "summary": "Get Mcp Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/pack-loop.json": {
+      "get": {
+        "description": "The nightly pack loop's last run and its recent days (``auditor/pack_loop.status``). Read-only, no auth.",
+        "operationId": "get_pack_loop_audit_pack_loop_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackLoop"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Pack Loop",
         "tags": [
           "ui"
         ]
@@ -4409,6 +6953,95 @@
           }
         },
         "summary": "Get Run Summary Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/search": {
+      "get": {
+        "description": "Semantic search over the audit collection (wiki sections, agent packs) through rag-chat.\n\nRead-only, so no auth, like the wiki pages it returns passages of. Filters are tags:\n``repo`` → ``repo:<name>``, ``kind`` → ``kind:<kind>`` (``wiki``, ``agent_coding_pack``).\nEach hit's link is rebuilt on the current public base (see ``_rebased``), and its title, text and path are\nscanned-repo text, so each comes in an untrusted-data block (``rag_client.untrusted_hits``, #311).",
+        "operationId": "get_audit_search_audit_search_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "maxLength": 2000,
+              "minLength": 1,
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Repo"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
+            "in": "query",
+            "name": "top_k",
+            "required": false,
+            "schema": {
+              "default": 5,
+              "maximum": 20,
+              "minimum": 1,
+              "title": "Top K",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchAnswer"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Audit Search",
         "tags": [
           "ui"
         ]
@@ -4931,6 +7564,93 @@
         ]
       }
     },
+    "/audit/work/clear-packs": {
+      "get": {
+        "description": "The clear-packs loop for an interactive agent (``auditor/clear_packs.py``): the text the MCP prompt\n``clear_packs`` gives and the work page's form copies a line fetching. Read-only, no auth: every step it describes\nneeds the agent's token.",
+        "operationId": "get_work_clear_packs_audit_work_clear_packs_get",
+        "parameters": [
+          {
+            "description": "critical, high, medium, low or all",
+            "in": "query",
+            "name": "severity",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "description": "critical, high, medium, low or all",
+              "maxLength": 20,
+              "title": "Severity",
+              "type": "string"
+            }
+          },
+          {
+            "description": "packs to take; empty or all: until none is left",
+            "in": "query",
+            "name": "count",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "packs to take; empty or all: until none is left",
+              "maxLength": 10,
+              "title": "Count",
+              "type": "string"
+            }
+          },
+          {
+            "description": "omit: the agent takes it from its own checkout",
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "omit: the agent takes it from its own checkout",
+              "maxLength": 200,
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "json",
+              "enum": [
+                "json",
+                "text"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClearPacks"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Work Clear Packs",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
     "/audit/work/handoff": {
       "get": {
         "description": "Agent instructions for working the given packs: what the work page copies, and what an agent fetches itself.\n\nRead-only, no auth: it names packs and routes, and every step it describes needs the token. ``loop=1`` (one\nrepo) is what the unattended pack loop fetches: the same steps, but the session stops at the open PR because\nthe loop's CI pass follows CI (#417).",
@@ -5020,6 +7740,232 @@
           }
         },
         "summary": "Get Work Handoff",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/work/history.json": {
+      "get": {
+        "description": "A repo's packs closed per week by outcome, and its open packs counted each night.",
+        "operationId": "get_work_history_json_audit_work_history_json_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "default": "",
+              "maxLength": 200,
+              "title": "Repo",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkHistory"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Work History Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/work/pack.json": {
+      "get": {
+        "description": "One pack: its row in the queue, and its brief rendered to HTML (\"\" when its file is gone).",
+        "operationId": "get_work_pack_json_audit_work_pack_json_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkPack"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Work Pack Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/work/queue.json": {
+      "get": {
+        "description": "One page of a repo's packs, counts per status group, and the open ones a hand-off would take first\n(``GET /audit/work.json`` answers every pack at once).",
+        "operationId": "get_work_queue_json_audit_work_queue_json_get",
+        "parameters": [
+          {
+            "description": "omit: the repo list only",
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "omit: the repo list only",
+              "maxLength": 200,
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "description": "comma-separated groups: todo, in_flight, unverified, resolved, wontfix, duplicate, obsolete; empty: all",
+            "in": "query",
+            "name": "show",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "comma-separated groups: todo, in_flight, unverified, resolved, wontfix, duplicate, obsolete; empty: all",
+              "maxLength": 200,
+              "title": "Show",
+              "type": "string"
+            }
+          },
+          {
+            "description": "a kind's label, e.g. Finding",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "a kind's label, e.g. Finding",
+              "maxLength": 100,
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "description": "comma-separated severities",
+            "in": "query",
+            "name": "severity",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "comma-separated severities",
+              "maxLength": 100,
+              "title": "Severity",
+              "type": "string"
+            }
+          },
+          {
+            "description": "text in a title, id or path",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "text in a title, id or path",
+              "maxLength": 200,
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "default": "severity",
+              "enum": [
+                "severity",
+                "updated"
+              ],
+              "title": "Sort",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkQueue"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Work Queue Json",
         "tags": [
           "ui"
         ]

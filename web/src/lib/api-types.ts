@@ -4,6 +4,136 @@
  */
 
 export interface paths {
+    "/audit/agents/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Agent Token
+         * @description Issue a token: returned once, with the line for that machine's Argus suite file. ``admin`` needs
+         *     ``confirm_admin``; a scope above ``tokens.max_scope_by_model`` is refused. Same as ``ai-audit agent-token add``.
+         */
+        post: operations["post_agent_token_audit_agents_tokens_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/agents/tokens.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Agent Tokens Json
+         * @description Every agent token without the token: agent, tool, model, scope, label, created, expires, last used (from the
+         *     action log), revoked and a sha256 prefix; filtered by model, scope, label, agent. Admin only. Same as
+         *     ``ai-audit agent-token list --json`` (that has no last use).
+         */
+        get: operations["get_agent_tokens_json_audit_agents_tokens_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/agents/tokens/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Agent Token Revoke
+         * @description Revoke every live token matching all the filters given: a sha256 prefix (8+), an agent, a label (a
+         *     machine). Refused from the next request on. Same as ``ai-audit agent-token revoke``.
+         */
+        post: operations["post_agent_token_revoke_audit_agents_tokens_revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/agents/tokens/{sha_prefix}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Agent Token Rotate
+         * @description Issue a replacement (same agent, scope, label, expiry length), returned once with its suite file line; the
+         *     old token keeps working for ``grace_hours`` (default ``tokens.rotate_grace_hours``). Same as
+         *     ``ai-audit agent-token rotate``.
+         */
+        post: operations["post_agent_token_rotate_audit_agents_tokens__sha_prefix__rotate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/agents/usage.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Agent Usage Json
+         * @description The per-agent table (``auditor/agent_usage.py``) for this budget month and the last 7 days, with each
+         *     column's source and caveats, as stored by the nightly run, the pack loop or ``POST /audit/actions/refresh``
+         *     (its ``generated_at`` says when): building it is seconds of CPU, never done in this process. A live one:
+         *     ``ai-audit agents usage --json``.
+         */
+        get: operations["get_agent_usage_json_audit_agents_usage_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/jump.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Jump Json
+         * @description Packs, repos, runs and wiki pages matching what is typed. Reads files and the audit DB only: no model, and no
+         *     search service (``GET /audit/search`` is the meaning-based one).
+         */
+        get: operations["get_jump_json_audit_jump_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/mcp.json": {
         parameters: {
             query?: never;
@@ -16,6 +146,26 @@ export interface paths {
          * @description The MCP server: its address, how to connect a client, and its tools, from docs/mcp.md and the registered tools.
          */
         get: operations["get_mcp_json_audit_mcp_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/pack-loop.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Pack Loop
+         * @description The nightly pack loop's last run and its recent days (``auditor/pack_loop.status``). Read-only, no auth.
+         */
+        get: operations["get_pack_loop_audit_pack_loop_json_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -156,6 +306,31 @@ export interface paths {
          * @description Run + per-repo rows + findings by severity and delta vs the previous comparable run.
          */
         get: operations["get_run_summary_json_audit_runs__run_id__summary_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Audit Search
+         * @description Semantic search over the audit collection (wiki sections, agent packs) through rag-chat.
+         *
+         *     Read-only, so no auth, like the wiki pages it returns passages of. Filters are tags:
+         *     ``repo`` → ``repo:<name>``, ``kind`` → ``kind:<kind>`` (``wiki``, ``agent_coding_pack``).
+         *     Each hit's link is rebuilt on the current public base (see ``_rebased``), and its title, text and path are
+         *     scanned-repo text, so each comes in an untrusted-data block (``rag_client.untrusted_hits``, #311).
+         */
+        get: operations["get_audit_search_audit_search_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -330,6 +505,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/work/clear-packs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Work Clear Packs
+         * @description The clear-packs loop for an interactive agent (``auditor/clear_packs.py``): the text the MCP prompt
+         *     ``clear_packs`` gives and the work page's form copies a line fetching. Read-only, no auth: every step it describes
+         *     needs the agent's token.
+         */
+        get: operations["get_work_clear_packs_audit_work_clear_packs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/work/handoff": {
         parameters: {
             query?: never;
@@ -354,10 +551,133 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/work/history.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Work History Json
+         * @description A repo's packs closed per week by outcome, and its open packs counted each night.
+         */
+        get: operations["get_work_history_json_audit_work_history_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/work/pack.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Work Pack Json
+         * @description One pack: its row in the queue, and its brief rendered to HTML ("" when its file is gone).
+         */
+        get: operations["get_work_pack_json_audit_work_pack_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/work/queue.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Work Queue Json
+         * @description One page of a repo's packs, counts per status group, and the open ones a hand-off would take first
+         *     (``GET /audit/work.json`` answers every pack at once).
+         */
+        get: operations["get_work_queue_json_audit_work_queue_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * AgentToken
+         * @description One token without anything that could be used: ``sha256`` is a prefix. An absent field has no value.
+         */
+        AgentToken: {
+            /** Agent */
+            agent?: string | null;
+            /** Created */
+            created?: string | null;
+            /** Expires */
+            expires?: string | null;
+            /** Label */
+            label?: string | null;
+            /** Last Used */
+            last_used: string | null;
+            /** Model */
+            model: string;
+            /** Note */
+            note?: string | null;
+            /** Revoke At */
+            revoke_at?: string | null;
+            /** Revoke Pending */
+            revoke_pending?: boolean | null;
+            /** Revoked */
+            revoked?: string | null;
+            /** Rotated From */
+            rotated_from?: string | null;
+            /** Rotated To */
+            rotated_to?: string | null;
+            /** Scope */
+            scope?: string | null;
+            /** Sha256 */
+            sha256: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "live" | "rotating" | "revoked" | "expired";
+            /** Tool */
+            tool: string;
+        };
+        /** AgentUsage */
+        AgentUsage: {
+            /** Caveats */
+            caveats: string[];
+            /** Columns */
+            columns: ("api_calls" | "api_refused" | "claims" | "validate_runs" | "validate_passed" | "validate_failed" | "resolved" | "unverified" | "wontfix" | "prs_opened" | "prs_merged" | "prs_merged_verified" | "spend_usd")[];
+            /** Generated At */
+            generated_at: string;
+            /** Label Columns */
+            label_columns: ("api_calls" | "api_refused" | "claims" | "validate_runs" | "validate_passed" | "validate_failed" | "resolved" | "unverified" | "wontfix" | "prs_opened" | "prs_merged" | "prs_merged_verified" | "spend_usd")[];
+            /** Ledger Readable */
+            ledger_readable: boolean;
+            /** Rows */
+            rows: components["schemas"]["CallerUsage"][];
+            /** Sources */
+            sources: {
+                [key: string]: string;
+            };
+            unattributed_pack_loop_usd: components["schemas"]["UnattributedSpend"] | null;
+            windows: components["schemas"]["Spans"];
+        };
         /** AskAnswer */
         AskAnswer: {
             /** Answer Html */
@@ -429,6 +749,38 @@ export interface components {
             earn: {
                 [key: string]: number;
             };
+        };
+        /** CallerUsage */
+        CallerUsage: {
+            /** By Label */
+            by_label?: components["schemas"]["MachineUsage"][] | null;
+            /** Key */
+            key: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "agent" | "caller";
+            /** Label */
+            label: string;
+            windows: components["schemas"]["UsageWindows"];
+        };
+        /** ClearPacks */
+        ClearPacks: {
+            /** Count */
+            count: number | null;
+            /** Instruction */
+            instruction: string;
+            /** Prompt */
+            prompt: string;
+            /** Repo */
+            repo: string;
+            /** Severity */
+            severity: string;
+            /** Slash */
+            slash: string;
+            /** Url */
+            url: string;
         };
         /** Cycle */
         Cycle: {
@@ -579,6 +931,54 @@ export interface components {
             /** Url */
             url: string;
         };
+        /** IssueChoices */
+        IssueChoices: {
+            /** Max Scope By Model */
+            max_scope_by_model: {
+                [key: string]: string;
+            };
+            /** Models */
+            models: string[];
+            /** Rotate Grace Hours */
+            rotate_grace_hours: number;
+            /** Scopes */
+            scopes: ("read" | "work" | "admin")[];
+            /** Tools */
+            tools: string[];
+        };
+        /** Jump */
+        Jump: {
+            /** Complete */
+            complete: string[];
+            /** Did You Mean */
+            did_you_mean: string;
+            /** Errors */
+            errors: string[];
+            /** Items */
+            items: components["schemas"]["JumpItem"][];
+            /** Q */
+            q: string;
+        };
+        /** JumpItem */
+        JumpItem: {
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "pack" | "repo" | "run" | "wiki";
+            /** Note */
+            note: string;
+            /** Severity */
+            severity: string;
+            /** Status */
+            status: string;
+            /** Title */
+            title: string;
+            /** Url */
+            url: string;
+        };
         /** LabelRun */
         LabelRun: {
             /** Added */
@@ -682,6 +1082,131 @@ export interface components {
             /** Waits On */
             waits_on: string[];
         };
+        /** LoopBilling */
+        LoopBilling: {
+            /** Attempts */
+            attempts: number;
+            /** Errors */
+            errors: number;
+            /** Limited */
+            limited: number;
+            /** Mean Min */
+            mean_min: number | null;
+            /** Prs */
+            prs: number;
+            /** Resolved */
+            resolved: number;
+            /** Sessions */
+            sessions: number;
+            /** Spent */
+            spent: number;
+        };
+        /** LoopCi */
+        LoopCi: {
+            /** Action */
+            action: string | null;
+            /** Cost Usd */
+            cost_usd: number;
+            /** State */
+            state: string | null;
+            /** Url */
+            url: string | null;
+        };
+        /** LoopDay */
+        LoopDay: {
+            /** By Billing */
+            by_billing: {
+                [key: string]: components["schemas"]["LoopBilling"];
+            };
+            /** By Model */
+            by_model: {
+                [key: string]: components["schemas"]["LoopTally"];
+            };
+            /** Date */
+            date: string;
+            /** Preflight Skipped */
+            preflight_skipped: number;
+            /** Prs */
+            prs: number;
+            /** Resolved */
+            resolved: number;
+            /** Sessions */
+            sessions: number;
+            /** Spent */
+            spent: number;
+        };
+        /** LoopOutcome */
+        LoopOutcome: {
+            /** Billing */
+            billing: string;
+            /** Breaches */
+            breaches: string[];
+            /** Cost Usd */
+            cost_usd: number;
+            /** Id */
+            id: string | null;
+            /** Minutes */
+            minutes: number;
+            /** Model */
+            model: string;
+            /** Pr Url */
+            pr_url: string;
+            /** Repo */
+            repo: string | null;
+            /** Result */
+            result: string;
+            /** Severity */
+            severity: string | null;
+            /** Status After */
+            status_after: string;
+            /** Tier */
+            tier: string;
+            /** Title */
+            title: string | null;
+        };
+        /** LoopRun */
+        LoopRun: {
+            /** Ci */
+            ci: components["schemas"]["LoopCi"][];
+            /** Eligible */
+            eligible: number;
+            /** Outcomes */
+            outcomes: components["schemas"]["LoopOutcome"][];
+            /** Preflight */
+            preflight: components["schemas"]["LoopSkip"][];
+            /** Spent */
+            spent: number;
+            /** Started At */
+            started_at: string | null;
+            /** Stopped */
+            stopped: string;
+        };
+        /** LoopSkip */
+        LoopSkip: {
+            /** Id */
+            id: string | null;
+            /** Repo */
+            repo: string | null;
+            /** Why */
+            why: string;
+        };
+        /** LoopTally */
+        LoopTally: {
+            /** Prs */
+            prs: number;
+            /** Resolved */
+            resolved: number;
+            /** Sessions */
+            sessions: number;
+            /** Spent */
+            spent: number;
+        };
+        /** MachineUsage */
+        MachineUsage: {
+            /** Label */
+            label: string;
+            windows: components["schemas"]["UsageWindows"];
+        };
         /** McpArgument */
         McpArgument: {
             /** Default */
@@ -732,6 +1257,17 @@ export interface components {
             headline: string;
             /** Run Id */
             run_id: string;
+        };
+        /** NightOpen */
+        NightOpen: {
+            /** Date */
+            date: string;
+            /** In Flight */
+            in_flight: number;
+            /** Todo */
+            todo: number;
+            /** Unverified */
+            unverified: number;
         };
         /** OpenIssue */
         OpenIssue: {
@@ -786,6 +1322,48 @@ export interface components {
             total: number;
             /** Updated At */
             updated_at: string | null;
+        };
+        /** PackLoop */
+        PackLoop: {
+            /** Days */
+            days: components["schemas"]["LoopDay"][];
+            last: components["schemas"]["LoopRun"] | null;
+        };
+        /** PackRow */
+        PackRow: {
+            /** Class Parent */
+            class_parent: string;
+            /** Draft Pr Url */
+            draft_pr_url: string;
+            /** Finding Class */
+            finding_class: string;
+            /**
+             * Group
+             * @enum {string}
+             */
+            group: "todo" | "in_flight" | "unverified" | "resolved" | "wontfix" | "duplicate" | "obsolete";
+            /** Id */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Kind Label */
+            kind_label: string;
+            /** Line */
+            line: number;
+            /** Path */
+            path: string;
+            /** Repo */
+            repo: string;
+            /** Score */
+            score: number | null;
+            /** Severity */
+            severity: string;
+            /** Status */
+            status: string;
+            /** Status Updated At */
+            status_updated_at: string | null;
+            /** Title */
+            title: string;
         };
         /** PlanStep */
         PlanStep: {
@@ -1257,6 +1835,17 @@ export interface components {
             /** Sha */
             sha: string;
         };
+        /** RepoWork */
+        RepoWork: {
+            /** In Flight */
+            in_flight: number;
+            /** Repo */
+            repo: string;
+            /** Todo */
+            todo: number;
+            /** Unverified */
+            unverified: number;
+        };
         /** ReportFile */
         ReportFile: {
             /** From This Run */
@@ -1453,12 +2042,179 @@ export interface components {
             /** Total */
             total: number;
         };
+        /** SearchAnswer */
+        SearchAnswer: {
+            /** Hits */
+            hits: components["schemas"]["SearchHit"][];
+            /** Note */
+            note: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * SearchHit
+         * @description rag-chat's hit, passed on: it may carry more than the app reads, or less. ``title`` and ``text`` each come in an
+         *     untrusted-data block.
+         */
+        SearchHit: {
+            /**
+             * Tags
+             * @default []
+             */
+            tags: string[];
+            /**
+             * Text
+             * @default
+             */
+            text: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /** Url */
+            url?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** Skipped */
         Skipped: {
             /** Id */
             id: string;
             /** Why */
             why: string;
+        };
+        /** Span */
+        Span: {
+            /** Since */
+            since: string;
+            /** Until */
+            until: string;
+        };
+        /** Spans */
+        Spans: {
+            "7d": components["schemas"]["Span"];
+            month: components["schemas"]["Span"];
+        };
+        /** TokenFacets */
+        TokenFacets: {
+            /** Agent */
+            agent: string[];
+            /** Label */
+            label: string[];
+            /** Model */
+            model: string[];
+            /** Scope */
+            scope: string[];
+        };
+        /** TokenIssued */
+        TokenIssued: {
+            /** Agent */
+            agent: string;
+            /** Label */
+            label: string;
+            /** Scope */
+            scope: string;
+            /** Sha256 */
+            sha256: string;
+            /** Shown Once */
+            shown_once: string;
+            /** Suite File */
+            suite_file: string;
+            /** Suite Line */
+            suite_line: string;
+            /** Suite Var */
+            suite_var: string;
+            /** Token */
+            token: string;
+        };
+        /** TokenReport */
+        TokenReport: {
+            facets: components["schemas"]["TokenFacets"];
+            /** Generated At */
+            generated_at: string;
+            issue: components["schemas"]["IssueChoices"];
+            /** Store */
+            store: string;
+            /** Tokens */
+            tokens: components["schemas"]["AgentToken"][];
+            /** Total */
+            total: number;
+        };
+        /** TokenRotated */
+        TokenRotated: {
+            /** Agent */
+            agent: string;
+            /** Expires */
+            expires: string | null;
+            /** Label */
+            label: string;
+            /** Old Revoked At */
+            old_revoked_at: string;
+            /** Old Sha256 */
+            old_sha256: string;
+            /** Scope */
+            scope: string;
+            /** Sha256 */
+            sha256: string;
+            /** Shown Once */
+            shown_once: string;
+            /** Suite File */
+            suite_file: string;
+            /** Suite Line */
+            suite_line: string;
+            /** Suite Var */
+            suite_var: string;
+            /** Token */
+            token: string;
+        };
+        /** TokensRevoked */
+        TokensRevoked: {
+            /** Count */
+            count: number;
+            /** Revoked */
+            revoked: string[];
+        };
+        /** UnattributedSpend */
+        UnattributedSpend: {
+            /** 7D */
+            "7d": number;
+            /** Month */
+            month: number;
+        };
+        /** UsageCells */
+        UsageCells: {
+            /** Api Calls */
+            api_calls: number | null;
+            /** Api Refused */
+            api_refused: number | null;
+            /** Claims */
+            claims: number | null;
+            /** Prs Merged */
+            prs_merged: number | null;
+            /** Prs Merged Verified */
+            prs_merged_verified: number | null;
+            /** Prs Opened */
+            prs_opened: number | null;
+            /** Resolved */
+            resolved: number | null;
+            /** Spend Usd */
+            spend_usd: number | null;
+            /** Unverified */
+            unverified: number | null;
+            /** Validate Failed */
+            validate_failed: number | null;
+            /** Validate Passed */
+            validate_passed: number | null;
+            /** Validate Runs */
+            validate_runs: number | null;
+            /** Wontfix */
+            wontfix: number | null;
+        };
+        /** UsageWindows */
+        UsageWindows: {
+            "7d": components["schemas"]["UsageCells"];
+            month: components["schemas"]["UsageCells"];
         };
         /** ValidationError */
         ValidationError: {
@@ -1472,6 +2228,17 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /** WeekClosed */
+        WeekClosed: {
+            /** Obsolete */
+            obsolete: number;
+            /** Resolved */
+            resolved: number;
+            /** Week */
+            week: string;
+            /** Wontfix */
+            wontfix: number;
         };
         /** WikiHit */
         WikiHit: {
@@ -1586,6 +2353,88 @@ export interface components {
             /** Query */
             query: string;
         };
+        /** WorkHistory */
+        WorkHistory: {
+            /** Backlog */
+            backlog: components["schemas"]["NightOpen"][];
+            /** Closed */
+            closed: components["schemas"]["WeekClosed"][];
+            /** Repo */
+            repo: string;
+            /** Repos */
+            repos: components["schemas"]["RepoWork"][];
+            /** Trend At */
+            trend_at: string | null;
+        };
+        /** WorkPack */
+        WorkPack: {
+            /** Brief Html */
+            brief_html: string;
+            pack: components["schemas"]["PackRow"];
+        };
+        /** WorkQueue */
+        WorkQueue: {
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+            /** Handoff Max */
+            handoff_max: number;
+            /** Kinds */
+            kinds: {
+                [key: string]: number;
+            };
+            /** Limit */
+            limit: number;
+            /** Next Up */
+            next_up: string[];
+            /** Offset */
+            offset: number;
+            /** Open */
+            open: number;
+            /** Repo */
+            repo: string;
+            /** Repos */
+            repos: components["schemas"]["RepoWork"][];
+            /** Rows */
+            rows: components["schemas"]["WorkRow"][];
+            /** Total */
+            total: number;
+        };
+        /** WorkRow */
+        WorkRow: {
+            /** Class Parent */
+            class_parent: string;
+            /** Draft Pr Url */
+            draft_pr_url: string;
+            /** Finding Class */
+            finding_class: string;
+            /**
+             * Group
+             * @enum {string}
+             */
+            group: "todo" | "in_flight" | "unverified" | "resolved" | "wontfix" | "duplicate" | "obsolete";
+            /** Id */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Kind Label */
+            kind_label: string;
+            /** Line */
+            line: number;
+            /** Path */
+            path: string;
+            /** Score */
+            score: number | null;
+            /** Severity */
+            severity: string;
+            /** Status */
+            status: string;
+            /** Status Updated At */
+            status_updated_at: string | null;
+            /** Title */
+            title: string;
+        };
         /** _AskRequest */
         _AskRequest: {
             /** Question */
@@ -1614,6 +2463,68 @@ export interface components {
              */
             source_sha: string;
         };
+        /** _TokenIssue */
+        _TokenIssue: {
+            /**
+             * Confirm Admin
+             * @default false
+             */
+            confirm_admin: boolean;
+            /**
+             * Expires Days
+             * @default 90
+             */
+            expires_days: number | null;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /**
+             * Scope
+             * @default work
+             * @enum {string}
+             */
+            scope: "read" | "work" | "admin";
+            /**
+             * Tool
+             * @default claude-code
+             */
+            tool: string;
+        };
+        /** _TokenRevoke */
+        _TokenRevoke: {
+            /**
+             * Agent
+             * @default
+             */
+            agent: string;
+            /**
+             * Label
+             * @default
+             */
+            label: string;
+            /**
+             * Sha Prefix
+             * @default
+             */
+            sha_prefix: string;
+        };
+        /** _TokenRotate */
+        _TokenRotate: {
+            /** Grace Hours */
+            grace_hours?: number | null;
+        };
     };
     responses: never;
     parameters: never;
@@ -1623,6 +2534,209 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    post_agent_token_audit_agents_tokens_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_TokenIssue"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenIssued"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_agent_tokens_json_audit_agents_tokens_json_get: {
+        parameters: {
+            query?: {
+                model?: string;
+                scope?: string;
+                label?: string;
+                agent?: string;
+            };
+            header?: {
+                "X-API-Token"?: string | null;
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_agent_token_revoke_audit_agents_tokens_revoke_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_TokenRevoke"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokensRevoked"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_agent_token_rotate_audit_agents_tokens__sha_prefix__rotate_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+            };
+            path: {
+                sha_prefix: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["_TokenRotate"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenRotated"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_agent_usage_json_audit_agents_usage_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentUsage"];
+                };
+            };
+        };
+    };
+    get_jump_json_audit_jump_json_get: {
+        parameters: {
+            query?: {
+                /** @description words, a pack id, and repo: severity: status: filters */
+                q?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Jump"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_mcp_json_audit_mcp_json_get: {
         parameters: {
             query?: never;
@@ -1639,6 +2753,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["McpPage"];
+                };
+            };
+        };
+    };
+    get_pack_loop_audit_pack_loop_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackLoop"];
                 };
             };
         };
@@ -1832,6 +2966,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_audit_search_audit_search_get: {
+        parameters: {
+            query: {
+                q: string;
+                repo?: string | null;
+                kind?: string | null;
+                top_k?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchAnswer"];
                 };
             };
             /** @description Validation Error */
@@ -2096,6 +3264,43 @@ export interface operations {
             };
         };
     };
+    get_work_clear_packs_audit_work_clear_packs_get: {
+        parameters: {
+            query?: {
+                /** @description critical, high, medium, low or all */
+                severity?: string;
+                /** @description packs to take; empty or all: until none is left */
+                count?: string;
+                /** @description omit: the agent takes it from its own checkout */
+                repo?: string;
+                format?: "json" | "text";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClearPacks"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_work_handoff_audit_work_handoff_get: {
         parameters: {
             query: {
@@ -2120,6 +3325,111 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HandoffPart"] | components["schemas"]["HandoffMany"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_work_history_json_audit_work_history_json_get: {
+        parameters: {
+            query?: {
+                repo?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkHistory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_work_pack_json_audit_work_pack_json_get: {
+        parameters: {
+            query: {
+                id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkPack"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_work_queue_json_audit_work_queue_json_get: {
+        parameters: {
+            query?: {
+                /** @description omit: the repo list only */
+                repo?: string;
+                /** @description comma-separated groups: todo, in_flight, unverified, resolved, wontfix, duplicate, obsolete; empty: all */
+                show?: string;
+                /** @description a kind's label, e.g. Finding */
+                kind?: string;
+                /** @description comma-separated severities */
+                severity?: string;
+                /** @description text in a title, id or path */
+                q?: string;
+                sort?: "severity" | "updated";
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkQueue"];
                 };
             };
             /** @description Validation Error */
