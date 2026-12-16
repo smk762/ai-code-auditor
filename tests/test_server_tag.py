@@ -683,14 +683,15 @@ def test_decide_answers_as_the_act_would_reading_with_the_read_token_and_creatin
 
 def test_decide_route_and_the_act_route(world) -> None:
     c = world["client"]
-    _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z")], at=datetime.now(UTC))  # fresh on the routes' real clock
+    real_now = datetime.now(UTC)
+    _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z")], at=real_now)  # fresh on the routes' real clock
     r = c.get("/audit/autonomy/tag/decide", params={"repo": "demo", "level": "nightly"})
     assert r.status_code == 200 and r.json()["codes"] == ["no_grant"]
     assert c.post("/audit/autonomy/tag", json={"repo": "demo", "level": "nightly"}).status_code == 401
     r = c.post("/audit/autonomy/tag", json={"repo": "demo", "level": "nightly"},
                headers={"X-API-Token": world["token"]})
     assert r.status_code == 409 and r.json()["detail"]["codes"] == ["no_grant"]
-    _grant(world, "nightly")
+    _grant(world, "nightly", now=real_now, expires=real_now + timedelta(days=7))
     # the route reads the real clock (it takes no `now`), so its tag names today's UTC date, not NOW's
     before = f"nightly-{datetime.now(UTC).date().isoformat()}"
     r = c.post("/audit/autonomy/tag", json={"repo": "demo", "level": "nightly"},
@@ -808,7 +809,8 @@ def test_the_tag_config_is_validated(tmp_path) -> None:
 def test_the_policy_page_lists_the_tag_route_and_grants(world) -> None:
     from auditor import trust_policy
 
-    g = _grant(world)
+    real_now = datetime.now(UTC)
+    g = _grant(world, now=real_now, expires=real_now + timedelta(days=7))
     p = trust_policy.build(world["out"])
     assert [x["id"] for x in p["overrides"]["tag_grants"]["live"]] == [g["id"]]
     assert {c["code"] for c in p["unlocks"]["tag_route"]["conditions"]} == set(server_tag.CONDITIONS)

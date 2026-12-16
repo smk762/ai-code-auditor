@@ -60,7 +60,7 @@ _AGY_ENV = ("HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "XDG_
 BILL_SQL = """
 WITH line AS (
   SELECT TIMESTAMP_TRUNC(usage_start_time, HOUR) AS hour, IFNULL(service.description, '') AS service,
-         IFNULL(project.id, '') AS project, currency, cost, credits,
+         IFNULL(project.id, '') AS project, IFNULL(currency, '') AS currency, cost, credits,
          IF(currency = 'USD', 1, NULLIF(currency_conversion_rate, 0)) AS rate
   FROM `{table}`
   WHERE usage_start_time >= @since AND (_PARTITIONTIME >= @since OR _PARTITIONTIME IS NULL)
@@ -153,14 +153,21 @@ def _points(client: Any, project: str, metric: str, span: tuple[int, int], *, by
 
 def _usage(client: Any, project: str, span: tuple[int, int]) -> Iterator[LiveRow]:
     """Requests per service and key, and Gemini output tokens per model."""
+    from google.api_core.exceptions import NotFound
+
     for labels, at, v in _points(
             client, project, "serviceruntime.googleapis.com/api/request_count", span,
             by=("resource.labels.service", "resource.labels.credential_id", "metric.labels.response_code_class"),
             where=' AND resource.type = "consumed_api"'):
         yield LiveRow(minute=at, metric="requests", value=v, project=project, service=labels.get("service", ""),
                       credential=labels.get("credential_id", ""), code_class=labels.get("response_code_class", ""))
-    for labels, at, v in _points(client, project, f"{GEMINI}/generate_content_usage_output_token_count", span,
-                                 by=("metric.labels.model",)):
+    try:
+        token_points = list(_points(client, project, f"{GEMINI}/generate_content_usage_output_token_count", span,
+                                    by=("metric.labels.model",)))
+    except NotFound:
+        logger.debug("provider usage: %s has no Gemini output token metric yet", project)
+        token_points = []
+    for labels, at, v in token_points:
         yield LiveRow(minute=at, metric="output_tokens", value=v, project=project, service=GEMINI,
                       model=labels.get("model", ""))
 
@@ -168,6 +175,7 @@ def _usage(client: Any, project: str, span: tuple[int, int]) -> Iterator[LiveRow
 def _quotas(client: Any, project: str, span: tuple[int, int]) -> Iterator[LiveRow]:
     """Usage, limit and refusals of each Gemini quota with any, per model."""
     from google.api import metric_pb2
+    from google.api_core.exceptions import NotFound
     from google.cloud import monitoring_v3 as m
 
     by = ("metric.labels.model", "metric.labels.limit_name")
@@ -181,14 +189,25 @@ def _quotas(client: Any, project: str, span: tuple[int, int]) -> Iterator[LiveRo
                     if d.type.startswith((f"{prefix}generate_content", f"{prefix}generate_requests"))
                     and d.type.endswith("/usage") and d.metric_kind == delta and "_internal/" not in d.type})
     for name in names:
-        rows = [LiveRow(minute=at, metric=f"quota_{kind}", value=v, service=name, project=project,
-                        model=labels.get("model", ""), limit_name=labels.get("limit_name", ""))
-                for kind in ("usage", "exceeded")
-                for labels, at, v in _points(client, project, f"{prefix}{name}/{kind}", span, by=by)]
+        rows: list[LiveRow] = []
+        for kind in ("usage", "exceeded"):
+            try:
+                pts = list(_points(client, project, f"{prefix}{name}/{kind}", span, by=by))
+            except NotFound:
+                logger.debug("provider usage: %s has no %s/%s quota metric", project, name, kind)
+                continue
+            rows.extend(LiveRow(minute=at, metric=f"quota_{kind}", value=v, service=name, project=project,
+                                model=labels.get("model", ""), limit_name=labels.get("limit_name", ""))
+                        for labels, at, v in pts)
         yield from rows
         if rows:
             latest: dict[tuple[str, str], LiveRow] = {}
-            for labels, at, v in _points(client, project, f"{prefix}{name}/limit", span, by=by, gauge=True):
+            try:
+                limit_pts = list(_points(client, project, f"{prefix}{name}/limit", span, by=by, gauge=True))
+            except NotFound:
+                logger.debug("provider usage: %s has no %s/limit quota metric", project, name)
+                limit_pts = []
+            for labels, at, v in limit_pts:
                 key = (labels.get("model", ""), labels.get("limit_name", ""))
                 if key not in latest or at > latest[key].minute:
                     latest[key] = LiveRow(minute=at, metric="quota_limit", value=v, service=name, project=project,
@@ -267,7 +286,7 @@ def parse_agy(text: str) -> list[QuotaRow]:
         for g in groups:
             for b in g.get("buckets") or []:
                 part = b.get("remaining_fraction")
-                if part is not None and not (isinstance(part, (int, float)) and 0 <= part <= 1):
+                if part is not None and not (isinstance(part, (int, float)) and not isinstance(part, bool) and 0 <= part <= 1):
                     raise SourceError("agy usage: a remaining share that isn't between 0 and 1")
                 if b.get("disabled"):  # it comes with a full share that can't be used
                     part = None

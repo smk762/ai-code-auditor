@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from google.api import metric_pb2
 from google.api_core.datetime_helpers import DatetimeWithNanoseconds
-from google.api_core.exceptions import PermissionDenied
+from google.api_core.exceptions import NotFound, PermissionDenied
 from google.cloud import monitoring_v3 as m
 
 from auditor import audit_api
@@ -169,7 +169,10 @@ class FakeMonitoring:
 
     def list_time_series(self, request, timeout):
         self.asked.append(request)
-        return iter(next((v for k, v in self.series.items() if f'"{k}"' in request.filter), []))
+        hit = next((v for k, v in self.series.items() if f'"{k}"' in request.filter), [])
+        if isinstance(hit, Exception):
+            raise hit
+        return iter(hit)
 
     def list_metric_descriptors(self, request, timeout):
         if isinstance(self.descriptors, Exception):
@@ -343,6 +346,21 @@ def test_without_the_alpha_quota_metrics_the_rest_is_stored(store, monkeypatch) 
     assert (store.live(AT) or {})["requests"]
 
 
+def test_missing_optional_gemini_metrics_do_not_drop_project_usage_or_quotas(store, db, monkeypatch) -> None:
+    monkeypatch.setenv("GCP_MONITORING_PROJECTS", "my-project")
+    per_minute = {"model": "gemini-4-neon", "limit_name": "InputTokensPerModelPerMinute"}
+    fake = FakeMonitoring(
+        _live(**{TOKENS: NotFound("no gemini api"),
+                 f"{QUOTA}/usage": [_series(per_minute, {}, {AT - 60: 250})],
+                 f"{QUOTA}/exceeded": NotFound("no exceeded"),
+                 f"{QUOTA}/limit": NotFound("no limit")}),
+        [_desc(f"{QUOTA}/usage")])
+    assert gc.collect_monitoring(store, now=AT, client=fake) == ""
+    live = report(store, SpendLedger(db), now=NOW)["live"]
+    assert len(live["requests"]) == 1 and live["output_tokens"] == []
+    assert [(x["used"], x["limit"], x["refused"]) for x in live["limits"]] == [(250.0, None, 0.0)]
+
+
 # ── Antigravity ──────────────────────────────────────────────────────────────
 
 # Verified against agy 1.5.32 (`agy usage --json`); the numbers and timestamps are made up.
@@ -404,7 +422,8 @@ def test_an_enterprise_login_has_no_reset_in_1970() -> None:
 @pytest.mark.parametrize("body", [
     "exit 1", "echo not json", "echo '[]'", "echo '{\"status\": \"ERROR\", \"command\": {\"data\": {\"groups\": []}}}'",
     "echo '{\"command\": {\"data\": {\"groups\": []}}}'",
-    "echo '{\"command\": {\"data\": {\"groups\": [{\"name\": \"g\", \"buckets\": [{\"id\": \"b\", \"remaining_fraction\": 7}]}]}}}'"])
+    "echo '{\"command\": {\"data\": {\"groups\": [{\"name\": \"g\", \"buckets\": [{\"id\": \"b\", \"remaining_fraction\": 7}]}]}}}'",
+    "echo '{\"command\": {\"data\": {\"groups\": [{\"name\": \"g\", \"buckets\": [{\"id\": \"b\", \"remaining_fraction\": true}]}]}}}'"])
 def test_a_failed_agy_is_an_error_that_keeps_the_last_quota(store, db, tmp_path, monkeypatch, body: str) -> None:
     store.replace_quota("antigravity", [QuotaRow("b", "Gemini Models", "weekly", 40.0, AT + HOUR)], now=AT - HOUR)
     _agy(tmp_path, monkeypatch, body)
