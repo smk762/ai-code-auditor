@@ -11,11 +11,13 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from google.api_core.exceptions import PermissionDenied
+from google.api import metric_pb2
 from google.api_core.datetime_helpers import DatetimeWithNanoseconds
+from google.api_core.exceptions import PermissionDenied
 from google.cloud import monitoring_v3 as m
 
-from auditor import audit_api, google_collectors as gc
+from auditor import audit_api
+from auditor import google_collectors as gc
 from auditor.provider_usage import BillRow, LiveRow, QuotaRow, UsageStore, lines, report
 from auditor.spend_ledger import SpendLedger
 
@@ -219,6 +221,11 @@ def test_each_read_overlaps_the_last_and_ends_on_a_whole_minute(store, monkeypat
     assert end - start == gc.MAX_READ_S
 
 
+def _desc(metric_type: str, kind: int = metric_pb2.MetricDescriptor.MetricKind.DELTA) -> metric_pb2.MetricDescriptor:
+    """Real protobuf MetricDescriptor, where ``metric_kind`` is an int (not an Enum with ``.name``)."""
+    return metric_pb2.MetricDescriptor(type=metric_type, metric_kind=kind)
+
+
 def test_a_per_minute_limit_is_held_against_its_busiest_minute(store, db, monkeypatch) -> None:
     monkeypatch.setenv("GCP_MONITORING_PROJECTS", "my-project")
     per_minute = {"model": "gemini-4-neon", "limit_name": "InputTokensPerModelPerMinute"}
@@ -226,8 +233,8 @@ def test_a_per_minute_limit_is_held_against_its_busiest_minute(store, db, monkey
         _live(**{f"{QUOTA}/usage": [_series(per_minute, {}, {AT - 60: 400, AT - 180: 700, AT - 3 * HOUR: 999})],
                  f"{QUOTA}/limit": [_series(per_minute, {}, {AT - 60: 1000, AT - 180: 500})],
                  f"{QUOTA}/exceeded": [_series(per_minute, {}, {AT - 180: 3})]}),
-        [SimpleNamespace(type=f"{QUOTA}/usage", metric_kind=SimpleNamespace(name="DELTA")),
-         SimpleNamespace(type=f"{QUOTA}/limit", metric_kind=SimpleNamespace(name="GAUGE"))])
+        [_desc(f"{QUOTA}/usage", metric_pb2.MetricDescriptor.MetricKind.DELTA),
+         _desc(f"{QUOTA}/limit", metric_pb2.MetricDescriptor.MetricKind.GAUGE)])
     assert gc.collect_monitoring(store, now=AT, client=fake) == ""
     (limit,) = report(store, SpendLedger(db), now=NOW)["live"]["limits"]
     assert (limit["used"], limit["limit"], limit["refused"]) == (700.0, 1000.0, 3.0)
@@ -239,7 +246,7 @@ def test_the_paid_tiers_request_limits_are_read(store, db, monkeypatch) -> None:
     per_minute = {"model": "gemini-4-neon", "limit_name": "GenerateRequestsPerMinutePerProjectPerModel"}
     fake = FakeMonitoring(_live(**{f"{quota}/usage": [_series(per_minute, {}, {AT - 60: 12})],
                                    f"{quota}/limit": [_series(per_minute, {}, {AT - 60: 150})]}),
-                          [SimpleNamespace(type=t, metric_kind=SimpleNamespace(name="DELTA")) for t in (
+                          [_desc(t) for t in (
                               f"{quota}/usage", f"{quota}_per_day_internal/usage",
                               "generativelanguage.googleapis.com/quota/generate_gemini_connect_pro_tier_requests/usage")])
     gc.collect_monitoring(store, now=AT, client=fake)
@@ -295,7 +302,7 @@ def test_a_project_that_cannot_be_read_costs_no_other_its_usage(store, db, monke
 
 def test_quota_minutes_missed_by_failed_reads_are_read_later(store, db, monkeypatch) -> None:
     monkeypatch.setenv("GCP_MONITORING_PROJECTS", "my-project")
-    descriptors = [SimpleNamespace(type=f"{QUOTA}/usage", metric_kind=SimpleNamespace(name="DELTA"))]
+    descriptors = [_desc(f"{QUOTA}/usage")]
     fake = FakeMonitoring(_live(), descriptors)
     gc.collect_monitoring(store, now=AT, client=fake)
     fake.descriptors = PermissionDenied("no")
@@ -313,7 +320,7 @@ def test_a_limit_of_zero_is_a_limit(store, db, monkeypatch) -> None:
     per_minute = {"model": "gemini-4-neon", "limit_name": "InputTokensPerModelPerMinute"}
     fake = FakeMonitoring(_live(**{f"{QUOTA}/limit": [_series(per_minute, {}, {AT - 60: 0})],
                                    f"{QUOTA}/exceeded": [_series(per_minute, {}, {AT - 60: 3})]}),
-                          [SimpleNamespace(type=f"{QUOTA}/usage", metric_kind=SimpleNamespace(name="DELTA"))])
+                          [_desc(f"{QUOTA}/usage")])
     gc.collect_monitoring(store, now=AT, client=fake)
     (limit,) = report(store, SpendLedger(db), now=NOW)["live"]["limits"]
     assert (limit["limit"], limit["refused"]) == (0.0, 3.0)
@@ -338,12 +345,16 @@ def test_without_the_alpha_quota_metrics_the_rest_is_stored(store, monkeypatch) 
 
 # ── Antigravity ──────────────────────────────────────────────────────────────
 
-# The answer's shape as users of agy 1.5.29 to 1.5.31 report it; the numbers are made up.
-AGY = {"status": "SUCCESS", "num_turns": 0, "command": {"name": "usage", "data": {"groups": [
-    {"name": "Gemini Models", "buckets": [
-        {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.925, "reset_time": "2026-12-21T10:54:28Z"},
-        {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.25, "reset_time": "2026-12-16T11:00:00Z"}]},
-    {"name": "Claude and GPT models", "buckets": [{"id": "3p-weekly", "window": "weekly", "remaining_fraction": 1}]}]}}}
+# Verified against agy 1.5.32 (`agy usage --json`); the numbers and timestamps are made up.
+AGY = {"conversation_id": "", "status": "SUCCESS", "duration_seconds": 0, "num_turns": 0,
+       "command": {"name": "usage", "data": {"groups": [
+           {"name": "Gemini Models", "buckets": [
+               {"id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+                "remaining_fraction": 0.925, "reset_time": "2026-12-21T10:54:28Z"},
+               {"id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h",
+                "remaining_fraction": 0.25, "reset_time": "2026-12-16T11:00:00Z"}]},
+           {"name": "Claude and GPT models", "buckets": [
+               {"id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 1}]}]}}}
 
 
 def _agy(tmp_path: Path, monkeypatch, body: str) -> None:
@@ -405,6 +416,16 @@ def test_a_failed_agy_is_an_error_that_keeps_the_last_quota(store, db, tmp_path,
 def test_a_missing_agy_is_off_not_an_error(store, tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("AGY_CLI_PATH", str(tmp_path / "nope"))
     assert gc.sync(["antigravity"], store=store, now=AT)["antigravity"]["status"] == "off"
+
+
+def test_agy_is_found_under_gemini_bin(store, tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    exe = tmp_path / ".gemini/bin/agy"
+    exe.parent.mkdir(parents=True)
+    exe.write_text(f"#!/bin/sh\nprintf '%s\\n' '{json.dumps(AGY)}'\n")
+    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert gc.sync(["antigravity"], store=store, now=AT)["antigravity"]["status"] == "ok"
 
 
 # ── the run ──────────────────────────────────────────────────────────────────

@@ -182,9 +182,11 @@ sources are off until set up, quotas are read wherever `agy` is found, and the A
 |---|---|---|---|
 | Bill | `GCP_BILLING_BQ_TABLE` | hourly | Cloud Billing's *standard usage cost* export to BigQuery, switched on in the console. A new export takes up to a day to fill |
 | Live usage | `GCP_MONITORING_PROJECTS` | every 10 minutes | the Cloud Monitoring API enabled in each project |
-| Antigravity quotas | `AGY_CLI_PATH`, only if `agy` isn't on the PATH or in `~/.local/bin` | every 10 minutes | `agy` 1.5.22 or later, signed in on this host |
+| Antigravity quotas | `AGY_CLI_PATH`, only if `agy` isn't on the PATH, in `~/.local/bin` or in `~/.gemini/bin` | every 10 minutes | `agy` 1.5.22 or later, signed in on this host |
 
-If `agy` is signed in on another machine, point `AGY_CLI_PATH` at a small script that runs it there:
+If you signed `agy` in over SSH (where it stores its token in a file instead of the desktop keyring), set
+`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` in `.env` so the systemd timer finds that login. If `agy` is signed in on another
+machine, point `AGY_CLI_PATH` at a small script that runs it there:
 `exec ssh -o BatchMode=yes <machine> agy usage --json`.
 
 What the figures mean:

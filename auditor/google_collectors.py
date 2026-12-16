@@ -13,8 +13,8 @@ one failing never stops another: its error is stored and shown, and the figures 
   :data:`OVERLAP_S` seconds again. Each project's usage and quotas are read and resumed apart, so one that fails
   costs no other its figures, and its missed minutes are read once it answers again.
 - **antigravity**: ``agy usage --json`` (1.5.22 or later), which asks no model. ``AGY_CLI_PATH`` names the program,
-  else ``agy`` on the PATH or in ``~/.local/bin``. The login is the machine's own, so it runs where someone signed in.
-  There is no fallback to Antigravity's token files or private endpoints.
+  else ``agy`` on the PATH, in ``~/.local/bin`` or ``~/.gemini/bin``. The login is the machine's own, so it runs where
+  someone signed in. There is no fallback to Antigravity's token files or private endpoints.
 
 Google credentials are Application Default Credentials (``GOOGLE_APPLICATION_CREDENTIALS`` or ``gcloud auth
 application-default login``) and the libraries are the ``google`` extra. Roles: BigQuery Job User, BigQuery Data Viewer
@@ -167,6 +167,7 @@ def _usage(client: Any, project: str, span: tuple[int, int]) -> Iterator[LiveRow
 
 def _quotas(client: Any, project: str, span: tuple[int, int]) -> Iterator[LiveRow]:
     """Usage, limit and refusals of each Gemini quota with any, per model."""
+    from google.api import metric_pb2
     from google.cloud import monitoring_v3 as m
 
     by = ("metric.labels.model", "metric.labels.limit_name")
@@ -174,9 +175,11 @@ def _quotas(client: Any, project: str, span: tuple[int, int]) -> Iterator[LiveRo
     found = client.list_metric_descriptors(request=m.ListMetricDescriptorsRequest(
         name=f"projects/{project}", filter=f'metric.type = starts_with("{prefix}generate_")'), timeout=60)
     # the paid tier's requests are generate_requests_per_model, its tokens and the other tiers generate_content_*
+    # MetricDescriptor.metric_kind is a protobuf int enum (DELTA == 2), not a Python Enum with .name.
+    delta = metric_pb2.MetricDescriptor.MetricKind.DELTA
     names = sorted({d.type.removeprefix(prefix).rsplit("/", 1)[0] for d in found
                     if d.type.startswith((f"{prefix}generate_content", f"{prefix}generate_requests"))
-                    and d.type.endswith("/usage") and d.metric_kind.name == "DELTA" and "_internal/" not in d.type})
+                    and d.type.endswith("/usage") and d.metric_kind == delta and "_internal/" not in d.type})
     for name in names:
         rows = [LiveRow(minute=at, metric=f"quota_{kind}", value=v, service=name, project=project,
                         model=labels.get("model", ""), limit_name=labels.get("limit_name", ""))
@@ -227,8 +230,12 @@ def collect_monitoring(store: UsageStore, *, now: float, client: Any = None) -> 
 
 def _agy() -> str:
     named = os.getenv("AGY_CLI_PATH", "").strip()
-    found = shutil.which(os.path.expanduser(named) if named else "agy") or (
-        None if named else shutil.which(str(Path.home() / ".local/bin/agy")))
+    if named:
+        found = shutil.which(os.path.expanduser(named))
+    else:
+        home = Path.home()
+        candidates = ("agy", str(home / ".local/bin/agy"), str(home / ".gemini/bin/agy"))
+        found = next((p for c in candidates if (p := shutil.which(c))), None)
     if found is None:
         raise Off(f"AGY_CLI_PATH names no program: {named}" if named else "agy isn't on this machine (AGY_CLI_PATH)")
     return found
