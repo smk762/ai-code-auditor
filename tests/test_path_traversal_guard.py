@@ -8,8 +8,8 @@ static rule recorded on the class pack; it only sees an ``extractall`` without `
 so this test is the stricter half.
 
 Joins of a path from data are the other half (#771). Their rules are argus-ci's (``JOIN_RULES``), run over this
-repo by the suite-rules workflow, never copied here. This file holds the repo's side: the pinned catalogue carries
-every one of them and no hit is grandfathered, so a new unchecked join fails CI. The class pack records them as
+repo by the suite-rules workflow, never copied here. This file holds the repo's side: the baseline was written
+with every one of them and grandfathers no hit, so a new unchecked join fails CI. The class pack records them as
 ``suite:`` rules, so the proof, the seeded eval and child closure run the same rules.
 
 Baseline: none. Every call site in the repo was moved to the helper when the guard landed, so the
@@ -118,7 +118,7 @@ def test_repo_unpacks_archives_only_through_the_helper() -> None:
 def test_the_join_rules_run_in_ci_with_nothing_grandfathered() -> None:
     base = json.loads((REPO / ".suite-rules-baseline.json").read_text(encoding="utf-8"))
     missing = JOIN_RULES - set(base["rules"])
-    assert not missing, f"the pinned argus-ci catalogue doesn't carry {sorted(missing)}"
+    assert not missing, f"the suite-rules baseline doesn't record {sorted(missing)}"
     kept = [f"{e['rule']} {e['path']}" for e in base["entries"] if e["rule"] in JOIN_RULES]
     assert kept == [], "join it with argus_cortex.fs (safe_join, safe_name) instead of baselining it"
 

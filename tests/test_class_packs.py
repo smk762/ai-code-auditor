@@ -405,6 +405,10 @@ def test_rule_hits_ignores_noqa_and_never_reads_a_failure_as_clean(monkeypatch) 
     assert cp.rule_hits(src, "m.py", RULE) is None
 
 
+def _no_space(*_a, **_k):
+    raise OSError(28, "No space left on device")
+
+
 def test_a_suite_rule_runs_from_the_catalogue_and_never_reads_a_failure_as_clean(tmp_path: Path, monkeypatch) -> None:
     """#771: a guard can name argus-ci's rules. A stand-in catalogue flags each line holding BAD that isn't waived."""
     cdir = tmp_path / "suite-rules"
@@ -426,10 +430,38 @@ def test_a_suite_rule_runs_from_the_catalogue_and_never_reads_a_failure_as_clean
     assert cp.rule_hits(src, "m.py", cp.parse_rule("suite:not-in-the-catalogue")) is None
     assert cp.rule_hits("def f(:\n", "m.py", rule) is None
     assert cp.rule_hits(src, "../m.py", rule) is None and not (tmp_path / "m.py").exists()
+    assert [h.line for h in cp.rule_hits("\ufeff" + src, "m.py", rule)] == [2, 3]  # a BOM is not a syntax error
+    full = (cdir / "check.py").read_text()
+    for said in ("::warning file=m.py::semgrep Timeout running a-join on m.py: that rule did not check this file",
+                 "semgrep could not fully read some files (1 PartialParsing); the parts it read were checked."):
+        (cdir / "check.py").write_text(full + f"print({said!r}, file=sys.stderr)\n")
+        assert cp.rule_hits(src, "m.py", rule) is None  # exit 0 and a hit list, but not all of it was checked
+    (cdir / "check.py").write_text(full.replace("'line': i}", "'line': 0}"))
+    assert cp.rule_hits(src, "m.py", rule) is None  # a hit that can't be placed
     (cdir / "check.py").write_text("raise SystemExit(2)\n")
     assert cp.rule_hits(src, "m.py", rule) is None
+    with monkeypatch.context() as mp:
+        mp.setattr("auditor.suite_rules.tempfile.TemporaryDirectory", _no_space)
+        assert cp.rule_hits(src, "m.py", rule) is None  # a full /tmp is a wait, not a crash of the nightly step
     monkeypatch.setenv("AI_AUDIT_SUITE_RULES_DIR", str(tmp_path / "none"))
     assert cp.rule_hits(src, "m.py", rule) is None
+
+
+@pytest.mark.parametrize("waiver", [
+    "# nosemgrep", "# nosem", "# checked above, nosemgrep: a-join", "# noqa: S108", "# NOQA", "# ruff: noqa: S108",
+    "# ruff: disable[S108]", "#ruff:ignore[S108]", "# flake8: noqa"])
+def test_every_waiver_form_is_taken_out_before_a_suite_rule_runs(waiver: str, tmp_path: Path, monkeypatch) -> None:
+    """The stand-in catalogue flags each line still holding code, unless the file holds any waiver."""
+    (tmp_path / "catalogue.toml").write_text("version = 1\n")
+    (tmp_path / "check.py").write_text(
+        "import json, pathlib, re, sys\n"
+        "src = (pathlib.Path(sys.argv[sys.argv.index('--root') + 1]) / 'm.py').read_text()\n"
+        "waived = re.search(r'nosem|noqa|# *ruff', src, re.I)\n"
+        "hits = [] if waived else [{'rule': 'a-join', 'path': 'm.py', 'line': 2}]\n"
+        "print(json.dumps({'rules': {'a-join': {}}, 'hits': hits}))\n")
+    monkeypatch.setenv("AI_AUDIT_SUITE_RULES_DIR", str(tmp_path))
+    hits = cp.rule_hits(f"{waiver}\ny = BAD  {waiver}\n", "m.py", cp.parse_rule("suite:a-join"))
+    assert [(h.line, h.text) for h in hits] == [(2, f"y = BAD  {waiver}")]
 
 
 def test_child_closes_only_when_its_rule_hit_is_gone(tmp_path: Path) -> None:
