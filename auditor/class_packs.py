@@ -91,6 +91,8 @@ GUARD_PLANS = {
     "helper": ("Add one shared helper that does this safely (argus-cortex for argus-* repos, #56), migrate the "
                "call sites, and add a rule (semgrep, or ruff banned-api) that flags the unsafe call, so new code "
                "has to use the helper."),
+    "check": ("Add a check to the repo's CI (a lint rule, or a test that reads the code) that flags this pattern. No "
+              "shared helper is needed. Baseline the existing hits, then fail CI on any new one."),
 }
 
 
@@ -164,12 +166,16 @@ def build(cls: str, children: list[dict[str, Any]], prev: dict[str, Any] | None 
     exemptions = dict(prev_gov.get("class_exemptions") or {})
     base = public_base_url.rstrip("/")
     title = f"Eliminate {cls}: one {c.guard} guard for {len(children)} open findings in {len(repos)} repos"
+    scope = (f"**Scope of the guard.** {c.guard_scope} The rest of the class stays as ordinary findings. A repo whose "
+             "open findings are all outside this scope needs no guard: record an exemption that says so "
+             f"(`ai-audit packs --exempt --id {pid} --repo <repo> --note <reason>`).")
     desc = "\n".join([
         f"**Class:** `{cls}`: {c.description}",
         f"**Guard type:** {c.guard}" + (f" (CWE-{c.cwe})" if c.cwe else ""),
         "",
         "**Proposed guard.** " + GUARD_PLANS[c.guard],
         "",
+        *([scope, ""] if c.guard_scope else []),
         "**Open instances by repo:** " + ", ".join(f"{r} {n}" for r, n in repos.most_common()),
         "",
         "**Representative instances:**",
@@ -410,12 +416,25 @@ def _export(mirror: Path, rev: str, dest: Path) -> bool:
 ProofRunner = Callable[[Path, Callable[[], Path | None], list[str]], Any]
 
 
-def _default_runner(output_dir: Path) -> ProofRunner:
-    from auditor.evidence import run_repro
+def default_runner(output_dir: Path) -> ProofRunner:
+    """``evidence.run_repro`` confined as validate_patch runs it: under a tripwire and a repo scope. Without the
+    first a confined test keeps the real HOME, which the sandbox won't let it read: every ``git`` call in it died on
+    ``~/.gitconfig``, so a working guard was recorded as failed (#771). Without the second a guard in a monorepo's
+    ``scripts/`` can't read the code it checks. The scope names no repo, so no network allowance applies. A run that
+    prints a decoy has no results: it proves nothing."""
+    from auditor import netns, tripwire
+    from auditor.evidence import ReproResult, run_repro
 
     venv = Path(os.getenv("AI_AUDIT_VALIDATE_VENV_DIR") or output_dir / "_validate_venvs")
     node = Path(os.getenv("AI_AUDIT_VALIDATE_NODE_DIR") or output_dir / "_validate_node")
-    return lambda tree, base, tests: run_repro(tree, base, tests, venv_cache=venv, node_cache=node)
+
+    def run(tree: Path, base: Callable[[], Path | None], tests: list[str]) -> ReproResult:
+        with (tempfile.TemporaryDirectory(prefix="class-guard-home-") as tmp,
+              tripwire.armed(Path(tmp) / "home") as wire, netns.repo_scope("", tree.parent)):
+            res = run_repro(tree, base, tests, venv_cache=venv, node_cache=node)
+            return ReproResult(tool=res.tool, notes=[wire.reason()]) if wire.tripped else res
+
+    return run
 
 
 def prove(rec: dict[str, Any], mirror: Path | None, runner: ProofRunner) -> dict[str, Any]:
@@ -657,7 +676,7 @@ def run(output_dir: str | Path | None = None, *, session=None, mirrors_path: str
     if not dry_run:
         rep["emit"] = emit(out, public_base_url=public_base_url)
     mpaths = mirror_paths(mirrors_path)
-    runner = runner or _default_runner(out)
+    runner = runner or default_runner(out)
     views = {v.id: v for v in load_packs(out)}
     scans_by_repo: dict[str, list[Any]] | None = None
     proofs, closed, exceptions, waiting, unattributed = [], [], [], [], []
