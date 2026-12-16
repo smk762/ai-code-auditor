@@ -57,6 +57,7 @@ class FindingFacets(Shape):
 class ListDelta(Shape):
     new: int
     fixed: int
+    not_reviewed: int  # gone, but in a file this run didn't review all of: not known to be fixed
     reworded: int
     first_scan_repos: list[str]
     first_scan_new: int

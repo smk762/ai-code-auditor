@@ -40,6 +40,7 @@ function RunLine({ data }: { data: List }) {
       {delta && previous ? (
         <>
           {int(delta.new)} new{!!delta.first_scan_repos.length && ` (${int(delta.first_scan_new)} of them in ${plural(delta.first_scan_repos.length, "repo")} scanned for the first time)`}, {int(delta.fixed)} fixed
+          {!!delta.not_reviewed && `, ${int(delta.not_reviewed)} in files this run didn't review all of`}
           {!!delta.reworded && ` (${int(delta.reworded)} reworded findings count as unchanged)`} vs <a className="mono" href={runUrl(previous.run_id)}>{previous.run_id}</a>
         </>
       ) : "no earlier run to compare"}

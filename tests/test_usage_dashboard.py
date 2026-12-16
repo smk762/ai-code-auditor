@@ -30,6 +30,25 @@ def test_usage_data_aggregates_by_lane_process_and_hour(monkeypatch: pytest.Monk
 
 
 
+def test_the_shared_cap_is_measured_against_every_profiles_spend(monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
+    """#986: the total cap counts every profile, so what is left must too. The lane charts stay this profile's."""
+    set_limits({"spend.total_usd": 10})
+    led = get_ledger()
+    led.record("audit", "claude-haiku-5-5", 10_000_000, 0, note="mine")  # $1
+    with monkeypatch.context() as m:
+        m.setattr(type(led), "scope", staticmethod(lambda: "client"))
+        led.record("audit", "claude-haiku-5-5", 40_000_000, 0, note="theirs")  # $4
+
+    d = usage_data("month")
+    assert d["month"]["spent"] == pytest.approx(led.spent_toward_total()) == pytest.approx(5.0)
+    assert d["month"]["other_profiles"] == pytest.approx(4.0)
+    assert d["month"]["burn_per_day"] == pytest.approx(5.0 / min(7, datetime.now().day), abs=1e-4)
+    assert [c["actual"] for c in d["cumulative"] if c["actual"] is not None][-1] == pytest.approx(5.0)
+    assert next(p for p in d["providers"] if p["id"] == "anthropic")["month"]["cost"] == pytest.approx(5.0)
+    assert d["range_totals"]["cost"] == pytest.approx(1.0)
+    assert [p["name"] for p in d["processes"]] == ["audit · mine"]
+
+
 def test_burn_rate_excludes_manual_and_baseline_one_offs() -> None:
     led = get_ledger()
     led.record_manual("eval", 15.0, note="evals")

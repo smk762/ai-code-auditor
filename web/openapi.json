@@ -1855,6 +1855,10 @@
             "title": "One Off",
             "type": "number"
           },
+          "other_profiles": {
+            "title": "Other Profiles",
+            "type": "number"
+          },
           "projected": {
             "title": "Projected",
             "type": "number"
@@ -1877,6 +1881,7 @@
           "resets",
           "days_left",
           "spent",
+          "other_profiles",
           "cap",
           "burn_per_day",
           "one_off",
@@ -6360,6 +6365,10 @@
             "title": "New Findings",
             "type": "array"
           },
+          "not_reviewed": {
+            "title": "Not Reviewed",
+            "type": "integer"
+          },
           "reworded": {
             "title": "Reworded",
             "type": "integer"
@@ -6368,6 +6377,7 @@
         "required": [
           "new",
           "fixed",
+          "not_reviewed",
           "reworded",
           "by_severity",
           "new_findings",
@@ -9555,6 +9565,10 @@
             "title": "New",
             "type": "integer"
           },
+          "not_reviewed": {
+            "title": "Not Reviewed",
+            "type": "integer"
+          },
           "reworded": {
             "title": "Reworded",
             "type": "integer"
@@ -9563,6 +9577,7 @@
         "required": [
           "new",
           "fixed",
+          "not_reviewed",
           "reworded",
           "first_scan_repos",
           "first_scan_new"
@@ -18581,6 +18596,17 @@
         "additionalProperties": true,
         "description": "rag-chat's hit, passed on: it may carry more than the app reads, or less. ``title`` and ``text`` each come in an\nuntrusted-data block.",
         "properties": {
+          "markdown_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Markdown Url"
+          },
           "tags": {
             "default": [],
             "items": {
@@ -29117,7 +29143,7 @@
     },
     "/audit/search": {
       "get": {
-        "description": "Semantic search over the audit collection (wiki sections, agent packs) through rag-chat.\n\nRead-only, so no auth, like the wiki pages it returns passages of. Filters are tags:\n``repo`` → ``repo:<name>``, ``kind`` → ``kind:<kind>`` (``wiki``, ``agent_coding_pack``).\nEach hit's link is rebuilt on the current public base (see ``_rebased``), and its title, text and path are\nscanned-repo text, so each comes in an untrusted-data block (``rag_client.untrusted_hits``, #311).",
+        "description": "Semantic search over the audit collection (wiki sections, agent packs) through rag-chat.\n\nRead-only, so no auth, like the wiki pages it returns passages of. Filters are tags:\n``repo`` → ``repo:<name>``, ``kind`` → ``kind:<kind>`` (``wiki``, ``agent_coding_pack``).\nEach hit's link is rebuilt on the current public base (see ``_rebased``); a wiki hit also carries\n``markdown_url``, the same page without a browser. Its title, text and path are\nscanned-repo text, so each comes in an untrusted-data block (``rag_client.untrusted_hits``, #311).",
         "operationId": "get_audit_search_audit_search_get",
         "parameters": [
           {

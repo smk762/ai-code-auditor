@@ -76,7 +76,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `search(q, repo, kind, top_k)`
 
-**Read-only.** Semantic search over the repos' wiki sections (kind "wiki") and agent packs (kind "agent_coding_pack"). Wiki text cites [path:Lx-Ly]: open the cited lines to confirm.
+**Read-only.** Semantic search over the repos' wiki sections (kind "wiki") and agent packs (kind "agent_coding_pack"). Wiki text cites [path:Lx-Ly]: open the cited lines to confirm. For the whole page of a wiki hit fetch its markdown_url; its url is a web page that needs a browser.
 
 ### `tag_decide(repo, level)`
 

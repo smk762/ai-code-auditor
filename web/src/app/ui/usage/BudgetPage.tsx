@@ -17,7 +17,7 @@ function Headline({ m }: { m: Budget["month"] }) {
   return (
     <Grid label="This budget month">
       <Kpi label="Claude spent this budget month" value={money(m.spent)}
-        note={m.cap ? `${ofCap(m.spent, m.cap)} of ${money(m.cap)} cap` : m.cap === 0 ? "cap $0: every capped call is refused" : "no total cap"} />
+        note={`${m.cap ? `${ofCap(m.spent, m.cap)} of ${money(m.cap)} cap` : m.cap === 0 ? "cap $0: every capped call is refused" : "no total cap"}${m.other_profiles ? ` · ${money(m.other_profiles)} by other profiles` : ""}`} />
       <Kpi label="Left this month" value={m.cap == null ? "—" : left(m.cap - m.spent)} note={`resets ${day(m.resets)} · ${m.days_left} days`} />
       <Kpi label="Burn rate" value={`${money(m.burn_per_day)}/day`} note={`recurring, last 7 days · ${money(m.one_off)} one-off excluded`} />
       <Kpi label="Projected at reset" value={money(m.projected)} note={
