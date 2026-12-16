@@ -35,6 +35,17 @@ export function applyTheme(theme: string) {
   else root.removeAttribute("data-theme");
 }
 
+export function applyRail(rail: string) {
+  if (rail === "rail") document.documentElement.setAttribute("data-sidebar", "rail");
+  else document.documentElement.removeAttribute("data-sidebar");
+}
+
+// Chosen in another tab: the buttons here re-read the value (subscribe), so the page must follow it too.
+if (typeof window !== "undefined") window.addEventListener("storage", (e) => {
+  if (e.key === null || e.key === THEME_KEY) { applyTheme(read(THEME_KEY)); document.dispatchEvent(new Event("ui:themechange")); }
+  if (e.key === null || e.key === RAIL_KEY) applyRail(read(RAIL_KEY));
+});
+
 /** Runs in <head> before the first paint, so a saved theme or a folded sidebar never flashes the other way. */
 export const BOOT = `try{var d=document.documentElement,t=localStorage.getItem("${THEME_KEY}");` +
   `if(t==="light"||t==="dark")d.setAttribute("data-theme",t);` +
