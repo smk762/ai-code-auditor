@@ -347,7 +347,7 @@ def _hold_ui_answers_to_their_models():
 
     def request(self, method, url, *args, **kwargs):
         response = real(self, method, url, *args, **kwargs)
-        if self.app is app and response.status_code == 200:
+        if self.app is app and response.status_code == 200 and "json" in response.headers.get("content-type", ""):
             route = ui_contract.route_for(app, str(method), response.request.url.path)
             if route is not None and id(route) in routes:
                 problem = ui_contract.mismatch(route, response.json())

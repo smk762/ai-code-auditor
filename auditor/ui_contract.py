@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import FastAPI
 from fastapi.openapi.utils import get_openapi
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ValidationError
+from pydantic import TypeAdapter, ValidationError
 from starlette.routing import Match
 
 from auditor.routes import UI_TAG
@@ -27,8 +27,8 @@ def document(app: FastAPI) -> dict[str, Any]:
     return get_openapi(title="ai-code-auditor UI contract", version="1", routes=ui_routes(app))
 
 
-def model_of(route: APIRoute) -> type[BaseModel] | None:
-    """The model a route documents for its 200."""
+def model_of(route: APIRoute) -> Any:
+    """What a route documents for its 200: a model, a union of them, or None."""
     return (route.responses.get(200) or {}).get("model") or route.response_model
 
 
@@ -42,13 +42,13 @@ def route_for(app: FastAPI, method: str, path: str) -> APIRoute | None:
 
 
 def mismatch(route: APIRoute, body: Any) -> str:
-    """What is wrong with ``body`` as ``route``'s 200, or "". Types are strict: "3" is not an int."""
+    """What is wrong with ``body`` (parsed JSON) as ``route``'s 200, or "". Types are strict: "3" is not an int."""
     model = model_of(route)
     if model is None:
         return f"{route.path} names no response model"
     try:
-        model.model_validate(body, strict=True)
+        TypeAdapter(model).validate_python(body, strict=True)
     except ValidationError as exc:
         lines = [f"  {'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors(include_input=False)[:12]]
-        return f"{route.path} doesn't match {model.__name__} ({exc.error_count()} differences):\n" + "\n".join(lines)
+        return f"{route.path} doesn't match {getattr(model, '__name__', model)} ({exc.error_count()} differences):\n" + "\n".join(lines)
     return ""

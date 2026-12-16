@@ -1,11 +1,13 @@
 // Dev aid: screenshots of the built app over the fixtures.  node scripts/shot.mjs <outDir> <path[@WxH][#dark]> ...
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { chromium } from "@playwright/test";
 
 const root = join(import.meta.dirname, "..");
-const index = JSON.parse(readFileSync(join(root, "fixtures/index.json"), "utf8"));
+const dir = join(root, "fixtures");
+const index = Object.fromEntries(readdirSync(dir).flatMap((area) =>
+  Object.entries(JSON.parse(readFileSync(join(dir, area, "index.json"), "utf8"))).map(([f, p]) => [`${area}/${f}`, p])));
 const [out, ...shots] = process.argv.slice(2);
 const server = spawn("node", [join(root, "scripts/serve.mjs")], { env: { ...process.env, PORT: "3117" } });
 await new Promise((r) => server.stdout.once("data", r));

@@ -1,7 +1,8 @@
 """The read routes behind the web app, one router per area, included by ``auditor/audit_api.py``.
 
 Every route here is tagged ``ui`` and names a response model (``auditor/api_models``): together they are the contract
-``web/openapi.json`` records. The agent API, the write routes' auth and the MCP mount stay in ``audit_api``.
+``web/openapi.json`` records. The agent API, the write routes and their auth, and the MCP mount stay in ``audit_api``;
+one of those the app also calls is tagged there, with its model.
 """
 from __future__ import annotations
 

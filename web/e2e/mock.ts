@@ -1,9 +1,12 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Page, test as base } from "@playwright/test";
 
 const DIR = join(import.meta.dirname, "..", "fixtures");
-const INDEX = JSON.parse(readFileSync(join(DIR, "index.json"), "utf8")) as Record<string, string>;
+/** Each area's index.json: `<area>/<file>` → the request it answers. */
+const INDEX: Record<string, string> = Object.fromEntries(readdirSync(DIR).flatMap((area) =>
+  Object.entries(JSON.parse(readFileSync(join(DIR, area, "index.json"), "utf8")) as Record<string, string>)
+    .map(([file, path]) => [`${area}/${file}`, path])));
 const body = (name: string) => readFileSync(join(DIR, name), "utf8");
 
 /** The fixture for a request: the same path, and the entry whose query values all match, most exact first. */
@@ -21,6 +24,8 @@ export type Mock = {
   answer: (path: string, reply: { json?: unknown; status?: number }) => void;
   /** Every API request made, as "METHOD /path?query". */
   calls: string[];
+  /** The JSON bodies of the writes, in order. */
+  sent: unknown[];
 };
 
 /** Tests run with every API path answered from fixtures/. One with no fixture is a 404, and any script error, refused
@@ -29,19 +34,21 @@ export const test = base.extend<{ api: Mock }>({
   api: [async ({ page }, use) => {
     const own = new Map<string, { json?: unknown; status?: number }>();
     const calls: string[] = [];
+    const sent: unknown[] = [];
     const problems: string[] = [];
     page.on("pageerror", (e) => problems.push(String(e)));
     page.on("console", (m) => { if (/Content Security Policy|Hydration|hydrat/i.test(m.text())) problems.push(m.text()); });
     await page.route(/\/(audit|mcp|docs|reports)(\/|$|\?)/, async (route) => {
       const url = new URL(route.request().url());
       calls.push(`${route.request().method()} ${url.pathname}${url.search}`);
+      if (route.request().method() !== "GET") sent.push(route.request().postDataJSON());
       const mine = own.get(url.pathname);
-      const name = fixtureFor(url);
+      const name = route.request().method() === "GET" ? fixtureFor(url) : null; // a write is answered only by answer()
       if (mine) await route.fulfill({ status: mine.status ?? 200, contentType: "application/json", body: JSON.stringify(mine.json ?? {}) });
       else if (name) await route.fulfill({ contentType: "application/json", body: body(name) });
       else await route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ detail: `no fixture for ${url.pathname}` }) });
     });
-    await use({ answer: (path, reply) => { own.set(path, reply); }, calls });
+    await use({ answer: (path, reply) => { own.set(path, reply); }, calls, sent });
     expect(problems).toEqual([]);
   }, { auto: true }],
 });

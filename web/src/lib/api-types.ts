@@ -44,6 +44,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/work/handoff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Work Handoff
+         * @description Agent instructions for working the given packs: what the work page copies, and what an agent fetches itself.
+         *
+         *     Read-only, no auth: it names packs and routes, and every step it describes needs the token. ``loop=1`` (one
+         *     repo) is what the unattended pack loop fetches: the same steps, but the session stops at the open PR because
+         *     the loop's CI pass follows CI (#417).
+         */
+        get: operations["get_work_handoff_audit_work_handoff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -88,6 +112,40 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** HandoffMany */
+        HandoffMany: {
+            /** Ids */
+            ids: string[];
+            /** Instruction */
+            instruction: string;
+            /** Parts */
+            parts: components["schemas"]["HandoffPart"][];
+            /** Prompt */
+            prompt: string;
+            /** Repo */
+            repo: string;
+            /** Repos */
+            repos: string[];
+            /** Skipped */
+            skipped: components["schemas"]["Skipped"][];
+            /** Url */
+            url: string;
+        };
+        /** HandoffPart */
+        HandoffPart: {
+            /** Ids */
+            ids: string[];
+            /** Instruction */
+            instruction: string;
+            /** Prompt */
+            prompt: string;
+            /** Repo */
+            repo: string;
+            /** Skipped */
+            skipped: components["schemas"]["Skipped"][];
+            /** Url */
+            url: string;
         };
         /** RepoRunRow */
         RepoRunRow: {
@@ -260,6 +318,13 @@ export interface components {
             /** Total */
             total: number;
         };
+        /** Skipped */
+        Skipped: {
+            /** Id */
+            id: string;
+            /** Why */
+            why: string;
+        };
         /** ValidationError */
         ValidationError: {
             /** Context */
@@ -336,6 +401,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_work_handoff_audit_work_handoff_get: {
+        parameters: {
+            query: {
+                /** @description omit to hand over ids from several repos, one part each */
+                repo?: string;
+                /** @description comma-separated pack ids; the 25 most severe per repo are handed over */
+                ids: string;
+                format?: "json" | "text";
+                /** @description the pack loop's variant: its last step stops at the open PR */
+                loop?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HandoffPart"] | components["schemas"]["HandoffMany"];
                 };
             };
             /** @description Validation Error */

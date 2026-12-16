@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from typing import get_args
 
 import pytest
 from fastapi import FastAPI
@@ -20,8 +21,9 @@ FIXTURES = script.ROOT / "web" / "fixtures"
 
 
 def _fixtures() -> dict[str, str]:
-    """File name → the request path it answers (web/fixtures/index.json, which the browser tests read too)."""
-    return json.loads((FIXTURES / "index.json").read_text(encoding="utf-8"))
+    """``<area>/<file>`` → the request path it answers (each area's index.json, which the browser tests read too)."""
+    return {f"{index.parent.name}/{name}": path for index in sorted(FIXTURES.glob("*/index.json"))
+            for name, path in json.loads(index.read_text(encoding="utf-8")).items()}
 
 
 def test_the_contract_file_matches_the_routes() -> None:
@@ -34,7 +36,8 @@ def test_every_ui_route_names_a_model_that_refuses_extra_keys() -> None:
     assert routes, "no route is tagged ui"
     for r in routes:
         model = ui_contract.model_of(r)
-        assert model is not None and issubclass(model, Shape), r.path
+        assert model is not None, r.path
+        assert all(issubclass(m, Shape) for m in get_args(model) or (model,)), r.path
 
 
 def test_every_json_route_is_reached_by_its_own_path() -> None:
@@ -58,7 +61,8 @@ def test_every_fixture_has_the_shape_of_the_route_it_stands_for(name: str) -> No
 
 
 def test_every_fixture_file_is_listed() -> None:
-    assert {p.name for p in FIXTURES.glob("*.json")} - {"index.json"} == set(_fixtures())
+    files = {str(p.relative_to(FIXTURES)) for p in FIXTURES.rglob("*.json") if p.name != "index.json"}
+    assert files == set(_fixtures()) and files
 
 
 class _Seeded(Shape):

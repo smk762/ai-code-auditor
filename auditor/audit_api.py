@@ -179,10 +179,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from auditor import action_log, mcp_server
 from auditor.pack_feedback import Category as FeedbackCategory
+from auditor.api_models import answers
+from auditor.api_models.handoff import HandoffMany, HandoffPart
 from auditor.agent_pack import BUNDLE_STATUSES, CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY
 from auditor.config import load_ecosystem_config
 from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_session, utcnow
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
+from auditor.routes import UI_TAG
 from auditor.routes import runs as runs_routes
 from auditor.run_views import run_to_dict as _row_to_dict
 from auditor.ui import STATIC_DIR, STATIC_URL, render_page
@@ -1155,7 +1158,7 @@ def get_work_json(repo: str = Query(default="", max_length=200)) -> JSONResponse
     return JSONResponse(work_data(_output_dir(), repo.strip()))
 
 
-@app.get("/audit/work/handoff")
+@app.get("/audit/work/handoff", tags=[UI_TAG], responses=answers(HandoffPart | HandoffMany))
 def get_work_handoff(
     request: Request,
     repo: str = Query(default="", max_length=200, description="omit to hand over ids from several repos, one part each"),

@@ -262,3 +262,11 @@ ul.errors li { font-family: ui-monospace, monospace; font-size: 12px; white-spac
 }
 .card.fold > h2 button svg { color: var(--text-muted); transition: transform .15s; }
 .card.fold > h2 button[aria-expanded="false"] svg { transform: rotate(-90deg); }
+
+/* ── agent hand-off, charts ────────────────────────────────────────────── */
+.handoff { margin: 10px 0; }
+.handoff textarea { width: 100%; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 8px; resize: vertical; }
+.handoff .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; }
+.handoff details { margin: 6px 0; }
+.handoff summary { cursor: pointer; color: var(--text-secondary); font-size: 12px; }
+.chart { position: relative; width: 100%; }

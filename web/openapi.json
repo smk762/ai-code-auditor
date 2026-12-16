@@ -111,6 +111,112 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "HandoffMany": {
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Ids",
+            "type": "array"
+          },
+          "instruction": {
+            "title": "Instruction",
+            "type": "string"
+          },
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/HandoffPart"
+            },
+            "title": "Parts",
+            "type": "array"
+          },
+          "prompt": {
+            "title": "Prompt",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "repos": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Repos",
+            "type": "array"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/Skipped"
+            },
+            "title": "Skipped",
+            "type": "array"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "ids",
+          "skipped",
+          "prompt",
+          "url",
+          "instruction",
+          "repos",
+          "parts"
+        ],
+        "title": "HandoffMany",
+        "type": "object"
+      },
+      "HandoffPart": {
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Ids",
+            "type": "array"
+          },
+          "instruction": {
+            "title": "Instruction",
+            "type": "string"
+          },
+          "prompt": {
+            "title": "Prompt",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "skipped": {
+            "items": {
+              "$ref": "#/components/schemas/Skipped"
+            },
+            "title": "Skipped",
+            "type": "array"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "ids",
+          "skipped",
+          "prompt",
+          "url",
+          "instruction"
+        ],
+        "title": "HandoffPart",
+        "type": "object"
+      },
       "RepoRunRow": {
         "additionalProperties": false,
         "properties": {
@@ -633,6 +739,25 @@
         "title": "RunsList",
         "type": "object"
       },
+      "Skipped": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "why"
+        ],
+        "title": "Skipped",
+        "type": "object"
+      },
       "ValidationError": {
         "properties": {
           "ctx": {
@@ -800,6 +925,100 @@
           }
         },
         "summary": "Get Run Summary Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/work/handoff": {
+      "get": {
+        "description": "Agent instructions for working the given packs: what the work page copies, and what an agent fetches itself.\n\nRead-only, no auth: it names packs and routes, and every step it describes needs the token. ``loop=1`` (one\nrepo) is what the unattended pack loop fetches: the same steps, but the session stops at the open PR because\nthe loop's CI pass follows CI (#417).",
+        "operationId": "get_work_handoff_audit_work_handoff_get",
+        "parameters": [
+          {
+            "description": "omit to hand over ids from several repos, one part each",
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "omit to hand over ids from several repos, one part each",
+              "maxLength": 200,
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "description": "comma-separated pack ids; the 25 most severe per repo are handed over",
+            "in": "query",
+            "name": "ids",
+            "required": true,
+            "schema": {
+              "description": "comma-separated pack ids; the 25 most severe per repo are handed over",
+              "maxLength": 40000,
+              "minLength": 1,
+              "title": "Ids",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "json",
+              "enum": [
+                "json",
+                "text"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          },
+          {
+            "description": "the pack loop's variant: its last step stops at the open PR",
+            "in": "query",
+            "name": "loop",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "the pack loop's variant: its last step stops at the open PR",
+              "title": "Loop",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/HandoffPart"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HandoffMany"
+                    }
+                  ],
+                  "title": "Response 200 Get Work Handoff Audit Work Handoff Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Work Handoff",
         "tags": [
           "ui"
         ]

@@ -21,6 +21,6 @@ class Shape(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-def answers(model: type[BaseModel]) -> dict[int | str, dict[str, Any]]:
-    """``responses=`` for a route whose 200 is ``model``."""
+def answers(model: Any) -> dict[int | str, dict[str, Any]]:
+    """``responses=`` for a route whose 200 is ``model`` (a Shape, or a union of them)."""
     return {200: {"model": model}}
