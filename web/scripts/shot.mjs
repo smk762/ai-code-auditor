@@ -18,7 +18,7 @@ try {
     const [, path, w = "1440", h = "900", dark] = /^(.*?)(?:@(\d+)x(\d+))?(#dark)?$/.exec(spec);
     const page = await browser.newPage({ viewport: { width: +w, height: +h }, colorScheme: dark ? "dark" : "light" });
     page.on("pageerror", (e) => console.log(`${path}: ${e}`));
-    await page.route(/\/(audit|reports)(\/|$|\?)/, (route) => {
+    await page.route(/^https?:\/\/[^/]+\/(audit|reports)(\/|$|\?)/, (route) => {
       const u = new URL(route.request().url());
       const hit = Object.entries(index).map(([f, p]) => [f, new URL(p, "http://x")])
         .filter(([, p]) => p.pathname === u.pathname && [...p.searchParams].every(([k, v]) => u.searchParams.get(k) === v))

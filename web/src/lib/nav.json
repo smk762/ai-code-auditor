@@ -6,18 +6,22 @@
       { "href": "/ui/runs", "label": "Runs", "icon": "play" },
       { "href": "/ui/findings", "label": "Findings", "icon": "bug" },
       { "href": "/ui/packs", "label": "Packs", "icon": "package" },
-      { "href": "/audit/prs", "label": "Pull requests", "icon": "git-pull-request" },
+      { "href": "/ui/prs", "label": "Pull requests", "icon": "git-pull-request" },
       { "href": "/ui/wiki", "label": "Wiki", "icon": "book-open" }
     ] },
     { "label": "Agents", "items": [
-      { "href": "/ui/work", "label": "Work", "icon": "list-checks" },
+      { "href": "/ui/work", "label": "Work", "icon": "list-checks", "children": [
+        { "href": "/ui/work", "label": "Queue" },
+        { "href": "/ui/work/pack-loop", "label": "Pack loop" },
+        { "href": "/ui/work/history", "label": "History" }
+      ] },
       { "href": "/ui/trust", "label": "Trust", "icon": "shield-check", "children": [
         { "href": "/ui/trust", "label": "Status" },
         { "href": "/ui/trust/comparisons", "label": "Comparisons" }
       ] },
       { "href": "/ui/trust/policy", "label": "Trust policy", "icon": "scroll-text" },
-      { "href": "/audit/agents/usage", "label": "Agent usage", "icon": "bot" },
-      { "href": "/audit/agents/tokens", "label": "Agent tokens", "icon": "key-round" },
+      { "href": "/ui/agents", "label": "Agent usage", "icon": "bot" },
+      { "href": "/ui/agents/tokens", "label": "Agent tokens", "icon": "key-round" },
       { "href": "/ui/mcp", "label": "MCP", "icon": "plug" }
     ] },
     { "label": "Spend", "items": [
@@ -52,6 +56,7 @@
   ],
   "leftOut": [
     { "path": "/ui", "why": "the Overview's other address" },
+    { "path": "/ui/repos/{repo}", "why": "opened from Repos" },
     { "path": "/ui/runs/{run_id}", "why": "opened from Runs" },
     { "path": "/ui/packs/{pack_id}", "why": "opened from Packs" },
     { "path": "/ui/wiki/{repo}", "why": "opened from Wiki" },

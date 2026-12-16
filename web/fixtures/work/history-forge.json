@@ -1,0 +1,364 @@
+{
+ "repos": [
+  {
+   "repo": "forge",
+   "todo": 77,
+   "in_flight": 15,
+   "unverified": 10
+  },
+  {
+   "repo": "harbour",
+   "todo": 5,
+   "in_flight": 2,
+   "unverified": 1
+  },
+  {
+   "repo": "lantern",
+   "todo": 3,
+   "in_flight": 1,
+   "unverified": 1
+  }
+ ],
+ "repo": "forge",
+ "trend_at": "2026-12-15T02:10:00+00:00",
+ "closed": [
+  {
+   "week": "2026-06-22",
+   "resolved": 0,
+   "wontfix": 0,
+   "obsolete": 0
+  },
+  {
+   "week": "2026-06-29",
+   "resolved": 0,
+   "wontfix": 2,
+   "obsolete": 2
+  },
+  {
+   "week": "2026-07-06",
+   "resolved": 4,
+   "wontfix": 3,
+   "obsolete": 0
+  },
+  {
+   "week": "2026-07-13",
+   "resolved": 1,
+   "wontfix": 2,
+   "obsolete": 2
+  },
+  {
+   "week": "2026-07-20",
+   "resolved": 2,
+   "wontfix": 1,
+   "obsolete": 2
+  },
+  {
+   "week": "2026-07-27",
+   "resolved": 5,
+   "wontfix": 0,
+   "obsolete": 2
+  },
+  {
+   "week": "2026-08-03",
+   "resolved": 2,
+   "wontfix": 0,
+   "obsolete": 0
+  },
+  {
+   "week": "2026-08-10",
+   "resolved": 5,
+   "wontfix": 1,
+   "obsolete": 0
+  },
+  {
+   "week": "2026-08-17",
+   "resolved": 6,
+   "wontfix": 2,
+   "obsolete": 2
+  },
+  {
+   "week": "2026-08-24",
+   "resolved": 5,
+   "wontfix": 2,
+   "obsolete": 0
+  },
+  {
+   "week": "2026-08-31",
+   "resolved": 7,
+   "wontfix": 0,
+   "obsolete": 2
+  },
+  {
+   "week": "2026-09-07",
+   "resolved": 7,
+   "wontfix": 0,
+   "obsolete": 2
+  },
+  {
+   "week": "2026-09-14",
+   "resolved": 4,
+   "wontfix": 1,
+   "obsolete": 0
+  },
+  {
+   "week": "2026-09-21",
+   "resolved": 6,
+   "wontfix": 3,
+   "obsolete": 1
+  },
+  {
+   "week": "2026-09-28",
+   "resolved": 8,
+   "wontfix": 2,
+   "obsolete": 0
+  },
+  {
+   "week": "2026-10-05",
+   "resolved": 9,
+   "wontfix": 2,
+   "obsolete": 2
+  },
+  {
+   "week": "2026-10-12",
+   "resolved": 8,
+   "wontfix": 1,
+   "obsolete": 2
+  },
+  {
+   "week": "2026-10-19",
+   "resolved": 8,
+   "wontfix": 1,
+   "obsolete": 1
+  },
+  {
+   "week": "2026-10-26",
+   "resolved": 10,
+   "wontfix": 0,
+   "obsolete": 2
+  },
+  {
+   "week": "2026-11-02",
+   "resolved": 10,
+   "wontfix": 1,
+   "obsolete": 1
+  },
+  {
+   "week": "2026-11-09",
+   "resolved": 10,
+   "wontfix": 3,
+   "obsolete": 1
+  },
+  {
+   "week": "2026-11-16",
+   "resolved": 8,
+   "wontfix": 2,
+   "obsolete": 0
+  },
+  {
+   "week": "2026-11-23",
+   "resolved": 9,
+   "wontfix": 2,
+   "obsolete": 1
+  },
+  {
+   "week": "2026-11-30",
+   "resolved": 8,
+   "wontfix": 3,
+   "obsolete": 2
+  },
+  {
+   "week": "2026-12-07",
+   "resolved": 10,
+   "wontfix": 2,
+   "obsolete": 1
+  },
+  {
+   "week": "2026-12-14",
+   "resolved": 9,
+   "wontfix": 2,
+   "obsolete": 0
+  }
+ ],
+ "backlog": [
+  {
+   "date": "2026-11-16",
+   "todo": 113,
+   "in_flight": 5,
+   "unverified": 6
+  },
+  {
+   "date": "2026-11-17",
+   "todo": 108,
+   "in_flight": 12,
+   "unverified": 6
+  },
+  {
+   "date": "2026-11-18",
+   "todo": 106,
+   "in_flight": 4,
+   "unverified": 3
+  },
+  {
+   "date": "2026-11-19",
+   "todo": 104,
+   "in_flight": 6,
+   "unverified": 0
+  },
+  {
+   "date": "2026-11-20",
+   "todo": 107,
+   "in_flight": 2,
+   "unverified": 0
+  },
+  {
+   "date": "2026-11-21",
+   "todo": 108,
+   "in_flight": 2,
+   "unverified": 5
+  },
+  {
+   "date": "2026-11-22",
+   "todo": 106,
+   "in_flight": 10,
+   "unverified": 1
+  },
+  {
+   "date": "2026-11-23",
+   "todo": 101,
+   "in_flight": 5,
+   "unverified": 2
+  },
+  {
+   "date": "2026-11-24",
+   "todo": 104,
+   "in_flight": 8,
+   "unverified": 3
+  },
+  {
+   "date": "2026-11-25",
+   "todo": 99,
+   "in_flight": 12,
+   "unverified": 3
+  },
+  {
+   "date": "2026-11-26",
+   "todo": 102,
+   "in_flight": 8,
+   "unverified": 2
+  },
+  {
+   "date": "2026-11-27",
+   "todo": 100,
+   "in_flight": 3,
+   "unverified": 2
+  },
+  {
+   "date": "2026-11-28",
+   "todo": 101,
+   "in_flight": 2,
+   "unverified": 0
+  },
+  {
+   "date": "2026-11-29",
+   "todo": 95,
+   "in_flight": 2,
+   "unverified": 3
+  },
+  {
+   "date": "2026-11-30",
+   "todo": 93,
+   "in_flight": 8,
+   "unverified": 1
+  },
+  {
+   "date": "2026-12-01",
+   "todo": 95,
+   "in_flight": 12,
+   "unverified": 5
+  },
+  {
+   "date": "2026-12-02",
+   "todo": 91,
+   "in_flight": 10,
+   "unverified": 1
+  },
+  {
+   "date": "2026-12-03",
+   "todo": 92,
+   "in_flight": 7,
+   "unverified": 4
+  },
+  {
+   "date": "2026-12-04",
+   "todo": 91,
+   "in_flight": 12,
+   "unverified": 1
+  },
+  {
+   "date": "2026-12-05",
+   "todo": 88,
+   "in_flight": 7,
+   "unverified": 2
+  },
+  {
+   "date": "2026-12-06",
+   "todo": 87,
+   "in_flight": 14,
+   "unverified": 3
+  },
+  {
+   "date": "2026-12-07",
+   "todo": 90,
+   "in_flight": 5,
+   "unverified": 3
+  },
+  {
+   "date": "2026-12-08",
+   "todo": 87,
+   "in_flight": 11,
+   "unverified": 3
+  },
+  {
+   "date": "2026-12-09",
+   "todo": 88,
+   "in_flight": 13,
+   "unverified": 0
+  },
+  {
+   "date": "2026-12-10",
+   "todo": 86,
+   "in_flight": 4,
+   "unverified": 0
+  },
+  {
+   "date": "2026-12-11",
+   "todo": 85,
+   "in_flight": 8,
+   "unverified": 4
+  },
+  {
+   "date": "2026-12-12",
+   "todo": 82,
+   "in_flight": 14,
+   "unverified": 0
+  },
+  {
+   "date": "2026-12-13",
+   "todo": 80,
+   "in_flight": 6,
+   "unverified": 0
+  },
+  {
+   "date": "2026-12-14",
+   "todo": 80,
+   "in_flight": 4,
+   "unverified": 3
+  },
+  {
+   "date": "2026-12-15",
+   "todo": 81,
+   "in_flight": 13,
+   "unverified": 2
+  }
+ ]
+}

@@ -1,0 +1,53 @@
+{
+ "endpoint": "https://audit.example.org/mcp",
+ "connect_html": "<p>The audit API serves the pack loop as tools.</p>\n<h2 id=\"connect-a-client\">Connect a client</h2>\n<pre><code class=\"language-bash\">claude mcp add --transport http audit https://audit.example.org/mcp\n</code></pre>\n",
+ "loop": "Loop: packs_bundle(repo) → pack_set_status(id, \"claimed\") → fix it → validate_patch(repo, patch, pack_id).",
+ "tools": [
+  {
+   "name": "packs_list",
+   "read_only": true,
+   "html": "<p>Packs, most severe first.</p>\n",
+   "arguments": [
+    {
+     "name": "repo",
+     "type": "string",
+     "default": "required"
+    },
+    {
+     "name": "limit",
+     "type": "integer",
+     "default": "50"
+    }
+   ]
+  },
+  {
+   "name": "search",
+   "read_only": true,
+   "html": "<p>Search the wiki and the packs.</p>\n",
+   "arguments": [
+    {
+     "name": "q",
+     "type": "string",
+     "default": "required"
+    },
+    {
+     "name": "kind",
+     "type": "\"wiki\" | \"agent_coding_pack\"",
+     "default": "optional"
+    }
+   ]
+  },
+  {
+   "name": "pack_set_status",
+   "read_only": false,
+   "html": "<p>Claim a pack or give it back.</p>\n",
+   "arguments": [
+    {
+     "name": "pack_id",
+     "type": "string",
+     "default": "required"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,202 @@
+{
+ "repo": {
+  "name": "forge",
+  "github_url": "https://github.com/example/forge",
+  "tip": {
+   "branch": "dev",
+   "sha": "1a2b3c4d5e6f7081",
+   "committed_at": "2026-01-27T10:00:00+00:00",
+   "checked_at": "2026-01-28T06:00:00+00:00",
+   "mirror_sha": "1a2b3c4d5e6f7081",
+   "mirror_behind": false
+  },
+  "last_audit": {
+   "run_id": "repo-audit-0001",
+   "pipeline": "repo-audit",
+   "status": "success",
+   "at": "2026-01-28T02:12:00+00:00"
+  },
+  "findings": {
+   "by_severity": {
+    "HIGH": 2,
+    "MEDIUM": 5,
+    "LOW": 3
+   },
+   "total": 10,
+   "new": 3
+  },
+  "packs": {
+   "open": 6,
+   "claimed": 1,
+   "in_progress": 0,
+   "unverified": 2,
+   "resolved": 14,
+   "wontfix": 1,
+   "obsolete": 0,
+   "open_high": 2
+  },
+  "violations": 1,
+  "wiki": true,
+  "test_env": {
+   "projects": 2,
+   "ready": 2,
+   "failing": [],
+   "error": "",
+   "at": "2026-01-28T03:00:00+00:00"
+  },
+  "readiness": {
+   "level": 3,
+   "name": "Tested",
+   "at_least": 3,
+   "reason": "",
+   "next_level": [
+    {
+     "id": "ci_tests",
+     "label": "CI runs the tests",
+     "level": 4,
+     "status": "fail",
+     "detail": "no test job"
+    }
+   ],
+   "failing": [],
+   "outcomes": {
+    "resolved": 14,
+    "waived": 2,
+    "unverified": 2,
+    "waived_rate": 0.143,
+    "waived_n": 14,
+    "unverified_rate": 0.125,
+    "unverified_n": 16,
+    "insufficient": false
+   }
+  },
+  "autonomy": {
+   "default": "report",
+   "pinned": null,
+   "units": [
+    {
+     "unit": "opus|LOW",
+     "agent": "opus",
+     "tier": "LOW",
+     "rank": "merge",
+     "run": 30,
+     "n": 30,
+     "eligible_for": null,
+     "harms": 0,
+     "waiting": 1,
+     "verdict": "holds",
+     "prior": null,
+     "reason": "30 harm-free merges",
+     "prs_here": 4
+    }
+   ]
+  },
+  "github": {
+   "prs": {
+    "open": 2,
+    "blocked": 1
+   },
+   "issues": {
+    "open": 4,
+    "blocked": 1
+   }
+  }
+ },
+ "findings_run": {
+  "run_id": "repo-audit-0001",
+  "pipeline": "repo-audit",
+  "started_at": "2026-01-28T02:00:00+00:00"
+ },
+ "findings_has_baseline": true,
+ "poll_updated_at": "2026-01-28T06:00:00+00:00",
+ "pr_intel_at": "2026-01-28T06:05:00+00:00",
+ "audits": [
+  {
+   "run_id": "repo-audit-0001",
+   "pipeline": "repo-audit",
+   "status": "success",
+   "at": "2026-01-28T02:12:00+00:00"
+  },
+  {
+   "run_id": "repo-audit-0002",
+   "pipeline": "repo-audit",
+   "status": "failed",
+   "at": "2026-01-27T02:12:00+00:00"
+  },
+  {
+   "run_id": "repo-audit-0003",
+   "pipeline": "repo-audit",
+   "status": "success",
+   "at": "2026-01-26T02:12:00+00:00"
+  }
+ ],
+ "top_findings": [
+  {
+   "repo": "forge",
+   "file_path": "/mirrors/forge/forge/queue.py",
+   "path": "forge/queue.py",
+   "line": 88,
+   "type": "bug",
+   "severity": "HIGH",
+   "title": "Retry loop never backs off",
+   "source": "llm"
+  },
+  {
+   "repo": "forge",
+   "file_path": "/mirrors/forge/forge/store.py",
+   "path": "forge/store.py",
+   "line": 41,
+   "type": "bug",
+   "severity": "HIGH",
+   "title": "File handle kept open after an early return",
+   "source": "llm"
+  },
+  {
+   "repo": "forge",
+   "file_path": "/mirrors/forge/forge/cache.py",
+   "path": "forge/cache.py",
+   "line": 12,
+   "type": "bug",
+   "severity": "MEDIUM",
+   "title": "Cache key ignores the locale",
+   "source": "llm"
+  }
+ ],
+ "top_packs": [
+  {
+   "id": "pack-forge-0001",
+   "title": "Back off between retries",
+   "severity": "HIGH",
+   "status": "open",
+   "path": "forge/queue.py"
+  },
+  {
+   "id": "pack-forge-0002",
+   "title": "Close the file on every path",
+   "severity": "HIGH",
+   "status": "claimed",
+   "path": "forge/store.py"
+  }
+ ],
+ "prs": [
+  {
+   "ref": "forge#12",
+   "number": 12,
+   "title": "Queue keeps its place after a restart",
+   "url": "https://github.com/example/forge/pull/12",
+   "state": "blocked",
+   "next_action": "Resolve the merge conflict with dev",
+   "idle_days": 6.2
+  },
+  {
+   "ref": "forge#14",
+   "number": 14,
+   "title": "Shorter retry log line",
+   "url": "https://github.com/example/forge/pull/14",
+   "state": "ready",
+   "next_action": "Merge",
+   "idle_days": 0.4
+  }
+ ],
+ "errors": []
+}

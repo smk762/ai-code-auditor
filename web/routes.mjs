@@ -6,6 +6,10 @@ export const DYNAMIC = [
   { base: "/ui/runs", depth: 1 },
   { base: "/ui/architecture/extraction", depth: 1 },
   { base: "/ui/architecture/cycles", depth: 1 },
+  { base: "/ui/repos", depth: 1 },
+  { base: "/ui/wiki", depth: 1 },
+  { base: "/ui/wiki", depth: 2 },
+  { base: "/ui/reports", depth: 1 },
 ];
 
 /**
@@ -28,10 +32,20 @@ export function resolveFile(path, exists) {
 // any other link is a plain one. A test holds it to src/app (src/lib/nav.test.ts).
 /** @type {readonly string[]} */
 export const STATIC = [
+  "/",
+  "/ui/repos",
   "/ui/runs",
   "/ui/architecture",
   "/ui/architecture/extraction",
   "/ui/architecture/cycles",
   "/ui/architecture/patterns",
   "/ui/topology",
+  "/ui/prs",
+  "/ui/wiki",
+  "/ui/mcp",
+  "/ui/agents",
+  "/ui/agents/tokens",
+  "/ui/work",
+  "/ui/work/history",
+  "/ui/work/pack-loop",
 ];
