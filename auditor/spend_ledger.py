@@ -70,7 +70,8 @@ PRICES: dict[str, tuple[float, float]] = {
     "grok-4.3": (1.25, 2.50),
     "grok-4.20-0309-reasoning": (1.25, 2.50),
     "grok-4.20-0309-non-reasoning": (1.25, 2.50),
-    # Google's model page, read 2026-11-29: an introductory price until 2026-12-31 (see PRICE_CHANGES).
+    # Google's model page, read 2026-11-29 / 2026-12-16: 3.8-flash has an intro price until 2026-12-31 (PRICE_CHANGES).
+    "gemini-3.5-flash-lite": (0.30, 2.50),
     "gemini-3.8-flash": (0.75, 3.75),
     # Google's pricing page, read 2026-12-08 / 2026-12-16 (paid tier, standard; output includes thinking).
     "gemini-4-hydrogen": (1.50, 7.50),
@@ -92,6 +93,7 @@ CACHE_READ_MULT: dict[str, float] = {
     "grok-4.7": 0.25,
     # Google's pricing page, read 2026-12-08 / 2026-12-16: context caching (0.05x on Gemini 4; 0.10x on Flash/Lite).
     "gemini-2.5-flash-lite": 0.10,
+    "gemini-3.5-flash-lite": 0.10,
     "gemini-3.8-flash": 0.10,
     "gemini-4-hydrogen": 0.05,
     "gemini-4-neon": 0.05,
