@@ -20,6 +20,11 @@ guards) close no children, so nothing else measures them. This eval does, for ev
    the planted tree as the "before" side). Either is ``caught``; neither is ``missed``. A check that
    can't run (no ruff, no test results, a clean test that fails) makes the seed ``invalid``, which
    is never counted as caught or missed.
+6. **Redraw a site the rule skips.** A shared rule may leave a folder out on purpose (argus-ci's
+   ``data-path-join`` skips ``scripts/``). When a seed is missed but the rule hits the very same text
+   under a neutral path, only the location hid it, so the seed moves to another file and the site left
+   is kept in ``skipped_sites``: the eval says nothing about that place. After ``SITE_DRAWS`` such
+   sites the miss stands, so a rule that skips most of the repo still fails.
 
 A seed may also carry **variants** (#155), planted at its site and kept apart from the seeds, so
 ``guards.seeded_recall`` means what it always did:
@@ -58,6 +63,8 @@ from auditor.fsutil import atomic_write_text
 logger = logging.getLogger(__name__)
 
 RESULT_NAME = "guard_seeded.json"
+SITE_DRAWS = 3  # files a seed is tried in while the guard's rule skips each by its path
+_NEUTRAL_PATH = "seeded_probe.py"  # at the root, in no folder a rule could leave out
 SEEDS_PATH = Path(__file__).resolve().parents[1] / "config" / "guard_seeds.yaml"
 _SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "fixtures", "build", "dist"}
 
@@ -273,6 +280,7 @@ class SeedResult:
     note: str = ""
     code: str = ""
     of: str = ""         # for a variant: the seed it rewrites
+    skipped_sites: list[str] = field(default_factory=list)  # drawn first, but the rule leaves them out by path
 
 
 @dataclass
@@ -365,22 +373,32 @@ def eval_guard(pack: str, cls: str, repo: str, rec: dict[str, Any], mirror: Path
             return g
         g.status = "ok"
         for seed in seeds:
-            site = rng.choice(sites)
-
-            def check(s: Seed, at: str = site) -> SeedResult:
+            def check(s: Seed, at: str) -> SeedResult:
                 return _check_seed(s, clean, Path(tmp), at, tests, rule, runner, rule_runner)
-            base_result = check(seed)
+
+            site = rng.choice(sites)
+            base_result = check(seed, site)
+            skipped: list[str] = []
+            while base_result.status == "missed" and rule and _rule_skips_site(seed, clean, site, rule, rule_runner):
+                skipped.append(site)
+                left = [s for s in sites if s not in skipped]
+                if len(skipped) == SITE_DRAWS or not left:
+                    base_result.note = f"the rule skips every file tried: {', '.join(skipped)}"
+                    break
+                site = rng.choice(left)
+                base_result = check(seed, site)
+            base_result.skipped_sites = skipped
             g.seeds.append(base_result)
             for variant in seed.dodges:
                 if base_result.status == "caught":
-                    r = check(variant)
+                    r = check(variant, site)
                 else:
                     r = SeedResult(seed=variant.id, file=site, status="invalid",
                                    note=f"its seed {seed.id} was {base_result.status}, so nothing was dodged")
                 r.of = seed.id
                 g.dodges.append(r)
             for variant in seed.fixes:
-                r = check(variant)
+                r = check(variant, site)
                 r.of = seed.id
                 g.fixes.append(r)
     return g
@@ -395,6 +413,12 @@ def _through_symlink(root: Path, rel: str) -> bool:
         if p.is_symlink():
             return True
     return not (root / rel).resolve().is_relative_to(root.resolve())
+
+
+def _rule_skips_site(seed: Seed, clean: Path, site: str, rule: dict[str, Any], rule_runner: Any) -> bool:
+    """Whether the rule leaves *site* out by its path: the same planted text, under a neutral path, is a hit."""
+    planted_src, first, last = plant((clean / site).read_text(encoding="utf-8"), seed)
+    return any(first <= h.line <= last for h in rule_runner(planted_src, _NEUTRAL_PATH, rule) or ())
 
 
 def _check_seed(seed: Seed, clean: Path, work: Path, site: str, tests: list[str], rule: dict[str, Any] | None,
