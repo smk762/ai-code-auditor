@@ -24,6 +24,13 @@
       <div class="legend"><span class="run success"></span> success <span class="run failed"></span> failed <span class="run skipped"></span> skipped <span class="run running"></span> running</div>
       <div class="table-wrap"><table id="jobs"></table></div>
     </div>
+    <div class="card span-12" id="standing-card" hidden>
+      <h2>Standing agents</h2>
+      <p class="hint">Recurring jobs an agent session works, from <span class="mono">config/standing_agents.yaml</span>. Copy a job's instruction into its schedule: each run fetches the current text. Every run is recorded, quiet ones too.</p>
+      <div class="table-wrap"><table id="standing"></table></div>
+      <p id="standing-flash" role="status"></p>
+      <textarea id="standing-text" rows="2" readonly hidden aria-label="Agent instruction"></textarea>
+    </div>
   </section>
 </main>
 <script>
@@ -114,9 +121,51 @@ async function load() {
   render();
 }
 
+const STANDING = { ok: "ok", waiting: "", ended: "", overdue: "warn", expired: "warn", stopped: "critical" };
+async function loadStanding() {
+  let agents;
+  try {
+    const res = await fetch("/audit/standing-agents.json");
+    const j = await res.json();
+    if (!res.ok) throw new Error(j.detail || res.status);
+    agents = j.agents;
+  } catch (e) {
+    $("standing-card").hidden = false;
+    $("standing-flash").textContent = `Couldn't load the standing agents: ${e.message || e}`;
+    return;
+  }
+  $("standing-card").hidden = !agents.length;
+  $("standing").innerHTML = `<thead><tr><th>Status</th><th>Job</th><th>Schedule</th><th>Last run</th><th></th></tr></thead><tbody>` +
+    agents.map((a) => {
+      const last = a.runs[a.runs.length - 1];
+      return `<tr><td><span class="status ${STANDING[a.status] || ""}">${esc(a.status)}</span>${a.why ? `<div class="muted">${esc(a.why)}</div>` : ""}</td>` +
+        `<td class="title"><b>${esc(a.id)}</b><div class="muted">${esc(a.responsibility)}</div></td>` +
+        `<td>${esc(a.when)}<div class="muted">until ${esc(a.until)}</div></td>` +
+        `<td>${last ? `${esc(last.outcome)} ${esc(UI.ago(last.at))}<div class="muted">${esc(last.note)}</div>` : `<span class="muted">none yet</span>`}</td>` +
+        `<td><button data-agent="${esc(a.id)}">Copy agent instruction</button></td></tr>`;
+    }).join("") + `</tbody>`;
+}
+$("standing").addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-agent]");
+  if (!b) return;
+  const ta = $("standing-text");
+  try {
+    const res = await fetch(`/audit/standing-agents/${encodeURIComponent(b.dataset.agent)}/handoff`);
+    const j = await res.json();
+    if (!res.ok) throw new Error(j.detail || res.status);
+    ta.value = j.instruction;
+  } catch (err) {
+    $("standing-flash").textContent = `Couldn't build the hand-off: ${err.message || err}`;
+    return;
+  }
+  ta.hidden = false;
+  $("standing-flash").textContent = await UI.copyText(ta) ? "Copied" : "Select the text below and copy it";
+});
+
 $("jobs").addEventListener("click", (e) => { const r = e.target.closest("tr.job"); if (r && !e.target.closest("a")) toggle(r); });
 $("jobs").addEventListener("keydown", (e) => { const r = e.target.closest("tr.job"); if (r && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); toggle(r); } });
 load();
+loadStanding();
 </script>
 </body>
 </html>
