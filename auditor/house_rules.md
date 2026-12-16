@@ -28,6 +28,18 @@ for review. Open it as a draft only when the change touches auth, secrets, migra
 another sensitive area, or when it waits on something (a test that can't run yet, evidence still
 unverified), and say in its body what it waits for.
 
+Once the PR is open, register it with your own agent token (MCP `pr_opened`, or the curl below), whether or not a
+pack produced it. The server records which agent opened it, from the token, after checking on the forge that the
+PR exists and is open against `dev`. It keeps the head at that moment and whether a pack backs the PR. A second
+call, from you or another agent, keeps the first record and logs the attempt. Registering does not merge the PR
+and does not change merge trust, decide or grants.
+
+```bash
+curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/prs/opened" \
+  -H "Content-Type: application/json" -H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" \
+  -d '{"repo":"<repo>","pr":<pr>}'
+```
+
 **Review a sensitive or big feature PR before it merges.** A PR into `dev` needs a review of its head when it
 touches a sensitive path, the merge policy or `.github/workflows/` (a pack PR too), or when no pack produced it (no
 `Pack:` trailer) and it adds 400 lines or more (`pre_merge_review.min_added_lines`). Hand it to a reviewer

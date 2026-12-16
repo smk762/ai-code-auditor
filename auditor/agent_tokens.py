@@ -67,9 +67,10 @@ SCOPES = ("read", "work", "admin")  # in rising order
 # What each scope may do, in a line; shown on the trust policy page (test_trust_policy checks every scope has one).
 SCOPE_PERMITS = {
     "read": "Reads only: no write route.",
-    "work": "The pack loop's writes (WORK_ROUTES): claim and status, feedback, validate_patch, a cycle proposal, and "
-            "asking the server to merge its own PR (merged only where decide or a person's grant allows). Never "
-            "force, an override reason, a reland review or a merge grant.",
+    "work": "The pack loop's writes (WORK_ROUTES): claim and status, feedback, validate_patch, a cycle proposal, "
+            "registering the PR it opened (recorded only; it never changes merge trust), and asking the server to "
+            "merge its own PR (merged only where decide or a person's grant allows). Never force, an override "
+            "reason, a reland review or a merge grant.",
     "admin": "Every route but a person's: decisions, overrides and the token list; never a grant, a harm label, "
              "issuing, revoking or rotating a token, a credit reading, a timeout circuit clear or an extraction "
              "decision.",
@@ -159,6 +160,7 @@ WORK_ROUTES = frozenset({
     ("POST", "/audit/cycles/{cycle_id}/proposal"),
     ("POST", "/audit/autonomy/merge"),  # the server merges only what decide (or a person's grant) allows (#546)
     ("POST", "/audit/autonomy/tag"),  # the server tags only what a person's tag grant and the forge allow (#608)
+    ("POST", "/audit/prs/opened"),  # who opened a PR, from this token; the record never feeds merge trust (#1022)
 })
 
 

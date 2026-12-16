@@ -27,7 +27,7 @@ test("each page reads only its own data", async ({ page, api }) => {
   const reads: Record<string, string[]> = {
     "/ui/trust": ["/audit/trust/units.json", "/audit/trust/gates.json"],
     "/ui/trust/evidence": ["/audit/trust/evidence.json"],
-    "/ui/trust/activity": ["/audit/trust/activity.json", "/audit/actions.json"],
+    "/ui/trust/activity": ["/audit/trust/activity.json", "/audit/actions.json", "/audit/prs/opened.json"],
     "/ui/trust/policy": ["/audit/trust/policy/rules.json"],
     "/ui/trust/policy/merge-grants": ["/audit/autonomy/grants.json", "/audit/trust/policy/merge.json"],
   };
@@ -242,6 +242,19 @@ test("activity credits an agent only where the server does, and links a PR only 
   await expect(prs.nth(3)).toContainText("revert deadbeef fix cafe1234");
   await expect(prs.nth(5)).toContainText("no mirror");
   await expect(page.locator("#recur tbody tr")).toHaveCount(10);
+  const opened = card(page, "PRs opened");
+  await expect(opened).toContainText("lantern#210");
+  await expect(opened).toContainText("cursor:grok-4.7");
+  await expect(opened).toContainText("feature");
+  await expect(opened).toContainText("1 later call was logged");
+  const copy = opened.getByRole("button", { name: "Copy the instruction" });
+  await expect(copy).toBeDisabled();
+  await opened.getByLabel("Repo").fill("lantern");
+  await opened.getByLabel("PR number").fill("210");
+  await copy.click();
+  await expect(opened.getByLabel("Agent instruction")).toHaveValue(/format=text/);
+  await opened.getByText("What the agent will read").click();
+  await expect(opened.getByLabel("Full instructions")).toHaveValue(/does not change merge trust/);
   await card(page, "Packs that came back").getByRole("button", { name: "Next page" }).click();
   await expect(page).toHaveURL(/\?back=10$/);
   await expect(card(page, "Packs that came back")).toContainText("11–20 of 34");

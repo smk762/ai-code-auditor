@@ -1,8 +1,10 @@
 "use client";
+import { type FormEvent, useRef, useState } from "react";
 import { ExtLink } from "@/components/AppLink";
 import { Pager } from "@/components/Pager";
 import { Card, PageHead, StaleNote, Waiting } from "@/components/ui";
-import { type Json, useApi } from "@/lib/api";
+import { get, type Json, useApi } from "@/lib/api";
+import { copyFrom, copyLater } from "@/lib/clipboard";
 import { ago, int } from "@/lib/format";
 import { packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
@@ -70,6 +72,76 @@ function AgentPrs({ of: prs, offset, go }: { of: Activity["agent_prs"]; offset: 
   );
 }
 
+type Opened = Json<"/audit/prs/opened.json">;
+type OpenedRow = Opened["records"][number];
+
+/** The record of who opened a PR. Registering copies a line that fetches the instruction; the POST takes the agent's token. */
+function OpenedPrs() {
+  const { data, error } = useApi("/audit/prs/opened.json");
+  const [repo, setRepo] = useState("");
+  const [pr, setPr] = useState("");
+  const box = useRef<HTMLTextAreaElement>(null);
+  const [hand, setHand] = useState<{ instruction: string; prompt: string; error: string; copied: boolean } | null>(null);
+  const n = Number(pr);
+  const ready = repo.trim() !== "" && Number.isInteger(n) && n >= 1;
+
+  async function copy(e: FormEvent) {
+    e.preventDefault();
+    if (!ready) {
+      setHand({ instruction: "", prompt: "", error: "Name the repo and the PR number.", copied: false });
+      return;
+    }
+    const job = get("/audit/prs/opened/handoff", { query: { repo: repo.trim(), pr: n } });
+    const copying = copyLater(job.then((h) => h.instruction));
+    try {
+      const got = await job;
+      setHand({ instruction: got.instruction, prompt: got.prompt, error: "", copied: await copying });
+    } catch (err) {
+      setHand({ instruction: "", prompt: "", error: err instanceof Error ? err.message : String(err), copied: false });
+    }
+  }
+
+  return (
+    <Card title="PRs opened" hint={<>
+      An agent registers a PR it opened, with its own token. The server checks the PR is open against <Code>dev</Code> and
+      keeps the first record: who, the head at that moment, and whether a pack backs it. A later call is logged and leaves
+      the first record as it is. This does not merge the PR and does not change merge trust.
+      {data && data.total > data.records.length && ` Showing the newest ${int(data.records.length)} of ${int(data.total)}.`}
+      {!!data?.attempts && ` ${int(data.attempts)} later ${data.attempts === 1 ? "call was" : "calls were"} logged.`}
+    </>}>
+      {!data ? <Waiting error={error} /> : (
+        <>
+          <StaleNote error={error} />
+          <Table id="opened" heads={["PR", "Opened", "Agent", "Head", "Backed by"]} rows={data.records} keyOf={(p: OpenedRow) => `${p.repo}#${p.pr}`}
+            empty="No agent has registered a PR yet."
+            cells={(p) => [<span key="" className="mono">{p.repo}#{p.pr}</span>,
+              <span key="" className="nowrap" title={p.at}>{ago(p.at)}</span>, <Code key="">{p.agent}</Code>,
+              <Code key="">{sha(p.head, 12)}</Code>, p.pack_backed ? "pack" : "feature"]} />
+          <form className="handoff" onSubmit={(e) => void copy(e)}>
+            <p className="hint">Copy a line for the agent that opened the PR. It fetches the instruction, then calls the route with its own token.</p>
+            <div className="row">
+              <label>Repo <input value={repo} size={18} aria-label="Repo" onChange={(e) => setRepo(e.target.value)} /></label>
+              <label>PR <input value={pr} size={6} inputMode="numeric" aria-label="PR number" onChange={(e) => setPr(e.target.value)} /></label>
+              <button type="submit" className="primary" disabled={!ready}>Copy the instruction</button>
+            </div>
+            {hand?.error && <p className="err" role="alert">{hand.error}</p>}
+            {hand?.instruction && (
+              <>
+                <textarea ref={box} readOnly rows={2} value={hand.instruction} aria-label="Agent instruction" />
+                <div className="row">
+                  <button type="button" className="secondary" onClick={async () => { if (box.current) setHand({ ...hand, copied: await copyFrom(box.current) }); }}>Copy</button>
+                  <span className="muted" role="status">{hand.copied ? "Copied." : "Not copied yet: press Copy."}</span>
+                </div>
+                <details><summary>What the agent will read</summary><textarea readOnly rows={6} value={hand.prompt} aria-label="Full instructions" /></details>
+              </>
+            )}
+          </form>
+        </>
+      )}
+    </Card>
+  );
+}
+
 function Writes() {
   const { data: d, error } = useApi("/audit/actions.json");
   const callers = Object.entries(d?.by_caller ?? {});
@@ -112,7 +184,7 @@ export function ActivityPage() {
   const at = (s: string) => Math.max(0, Number(s) || 0);
   return (
     <div className="trust">
-      <PageHead title="Activity" sub={<>What came back, what agents merged and who wrote{d && <> · measured <On iso={d.generated_at} /> · <a href="/audit/trust/activity.json">JSON</a></>}</>} />
+      <PageHead title="Activity" sub={<>What came back, what agents merged and which PRs they opened{d && <> · measured <On iso={d.generated_at} /> · <a href="/audit/trust/activity.json">JSON</a></>}</>} />
       <div className="grid">
         {!d ? <div className="span-12"><NotYet error={error} /></div> : (
           <>
@@ -121,6 +193,7 @@ export function ActivityPage() {
             <AgentPrs of={d.agent_prs} offset={at(state.prs)} go={(o) => set({ prs: String(o) })} />
           </>
         )}
+        <OpenedPrs />
         <Writes />
         {d && <Flow of={d.flow} />}
       </div>

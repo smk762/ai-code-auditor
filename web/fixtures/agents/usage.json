@@ -307,7 +307,7 @@
   "resolved / unverified / wontfix": "pack status_history, attributed like claims",
   "validate_runs": "API action log, POST /audit/validate_patch served",
   "validate_passed / validate_failed": "packs' kept validate_patch attempts, one run per request, attributed through the action log (never the attempt's own agent field)",
-  "prs_opened": "pack-loop run logs: the PR each session opened, under the agent it ran as (pack-loop only)",
+  "prs_opened": "prs_opened.jsonl: the PR an agent registered with its own token, plus a pack-loop PR that was never registered; a PR in both counts once, under the token's agent",
   "prs_merged": "trust_prs.json by merge date, attributed by the PRs' own Agent: trailers: display only",
   "prs_merged_verified": "the same PRs, credited to the agent whose token validated the merged diff (the trust metrics' attribution, as of the last trust refresh)",
   "spend_usd": "spend ledger rows naming an agent: set only by the pack loop, from the session it ran"
@@ -315,7 +315,7 @@
  "caveats": [
   "API calls count write requests only: the action log keeps no reads.",
   "validate_passed + validate_failed can be less than validate_runs: a run that named no pack leaves no attempt, and a pack keeps its last 10.",
-  "prs_opened covers pack-loop sessions only; an interactive agent's PRs aren't recorded.",
+  "prs_opened counts a registration (the token's agent) and a pack-loop PR that was never registered. A PR in both counts once. A later registration of the same PR is logged and not counted.",
   "prs_merged trusts the PRs' Agent: trailers, which the agent writes itself.",
   "spend_usd is pack-loop spend only; an interactive agent's own spend isn't in the ledger (\"not recorded\")."
  ]

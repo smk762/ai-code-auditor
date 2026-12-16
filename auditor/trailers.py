@@ -38,7 +38,10 @@ _PR_OPEN = ("Push the branch and open a PR into dev without asking (never main),
             "(the same as the commit's subject; never the finding's title), with the pr-summary markdown in its "
             "\"Audit packs\" section. Open it ready for review; open it as a draft only when the change touches auth, "
             "secrets, migrations, data deletion or another sensitive area, or when it waits on something (a test that "
-            "can't run yet, evidence still unverified), and say in its body what it waits for.")
+            "can't run yet, evidence still unverified), and say in its body what it waits for. "
+            "Once the PR is open, register it with your own agent token (MCP pr_opened, or POST /audit/prs/opened "
+            "with the repo and the PR number). The server records who opened it from that token. Registering does "
+            "not merge the PR and does not change merge trust.")
 PR_STEP = (_PR_OPEN + " Then take it to a result by the house rules at GET /audit/house-rules on the audit API: "
            "watch CI, fix red or label it needs-human with the reason and the way past it, resolve conflicts "
            "without asking, and once it is green merge only by asking the server (MCP merge_pr) where GET "

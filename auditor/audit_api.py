@@ -112,6 +112,9 @@ GET|POST /mcp                         MCP server (streamable HTTP): the agent pa
 POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
 GET  /audit/house-rules               Agent house rules: worktree, PR, CI, conflicts, merge, release (markdown)
+GET  /audit/prs/opened.json           PRs an agent registered opening, newest first (info only; no merge trust)
+GET  /audit/prs/opened/handoff        The instruction the activity page copies (?repo=&pr=[&format=text])
+POST /audit/prs/opened                Record which agent opened a PR (its own token; open against dev; no merge trust)
 GET  /audit/agent-flow?repo=<name>    The pack flow for one repo (markdown): what each repo's AGENTS.md stub fetches
 GET  /audit/autonomy/decide           The rank (and old level) an agent may act at for its PR, and whether the merge route would merge it (route)
 POST /audit/autonomy/merge            The server merges an agent's PR itself, or refuses why (#546 task 5; work token)
@@ -196,6 +199,7 @@ from auditor.routes import labelling as labelling_routes
 from auditor.routes import moved as moved_routes
 from auditor.routes import ops as ops_routes
 from auditor.routes import packs as packs_routes
+from auditor.routes import prs as prs_routes
 from auditor.routes import review as review_routes
 from auditor.routes import runs as runs_routes
 from auditor.routes import search as search_routes
@@ -214,7 +218,7 @@ try:
 except PackageNotFoundError:  # a source tree that was never installed
     _VERSION = "0+unknown"
 
-UI_ROUTERS = (runs_routes.router, labelling_routes.router, trust_routes.router, spend_routes.router, ops_routes.router, findings_routes.router, packs_routes.router, structure_routes.router, review_routes.router, wiki_routes.router, work_routes.router, agents_routes.router, search_routes.router,)
+UI_ROUTERS = (runs_routes.router, labelling_routes.router, trust_routes.router, spend_routes.router, ops_routes.router, findings_routes.router, packs_routes.router, structure_routes.router, review_routes.router, wiki_routes.router, work_routes.router, agents_routes.router, search_routes.router, prs_routes.router,)
 
 app = FastAPI(title="ai-code-auditor API", version=_VERSION)
 # The web app's read routes (auditor/routes). Added as plain routes: FastAPI keeps an included router as one opaque
@@ -3712,6 +3716,53 @@ def get_house_rules() -> PlainTextResponse:
     """How an agent takes work to a merged PR without being prompted at each step. Read-only, no auth."""
     return PlainTextResponse((Path(__file__).parent / "house_rules.md").read_text(encoding="utf-8"),
                              media_type="text/markdown; charset=utf-8")
+
+
+class _OpenedPrBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    repo: str = Field(min_length=1, max_length=200)
+    pr: int = Field(ge=1, le=100_000_000)
+
+
+@app.post("/audit/prs/opened", dependencies=[Depends(_require_mutating_auth)])
+def post_opened_pr(body: _OpenedPrBody) -> JSONResponse:
+    """Record which agent opened a PR (#1022). The agent is this request's token, never the body or the PR text.
+
+    The PR must exist on the forge and be open against ``dev``. The first record stands; a later call appends an
+    attempt and changes nothing. Information only: decide, the merge route and grants do not read it."""
+    from auditor import opened_prs
+
+    agent = action_log.agent()
+    if not agent:
+        shared = action_log.caller() == "token"
+        action_log.refuse("shared_token_pr_open" if shared else "no_agent_token")
+        raise HTTPException(status_code=403, detail="POST /audit/prs/opened takes an agent's own token "
+                                                    "(AI_AUDIT_AGENT_TOKEN)"
+                                                    + ("; the shared token names no agent" if shared else ""))
+    try:
+        repo = opened_prs.check_repo(body.repo)
+    except ValueError as exc:
+        action_log.refuse("bad_repo")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        found = opened_prs.lookup(repo, body.pr)
+    except opened_prs.Unavailable as exc:
+        action_log.refuse("forge_unavailable")
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except LookupError as exc:
+        action_log.refuse("pr_not_found")
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        action_log.refuse("pr_not_open")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        saved = opened_prs.register(_output_dir(), agent=agent, repo=repo, pr=body.pr, head=found.head,
+                                    pack_backed=found.pack_backed, request=action_log.request_id())
+    except ValueError as exc:
+        action_log.refuse("pr_not_open")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    action_log.note(repo=repo, pr=body.pr, recorded=saved["recorded"], pack_backed=saved["pack_backed"])
+    return JSONResponse({**saved, "attribution": _attribution()})
 
 
 @app.get("/audit/agent-flow", response_class=PlainTextResponse)
