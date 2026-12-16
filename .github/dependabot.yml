@@ -30,6 +30,11 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7  # a release must be a week old before it's proposed
+    ignore:
+      # openapi-typescript takes TypeScript 5 only, and eslint-config-next none from 6.1: npm ci fails on a newer one.
+      # Remove once both accept it.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
     groups:
       web-deps:
         patterns: ["*"]
