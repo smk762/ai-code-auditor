@@ -183,6 +183,8 @@ def collect_monitoring(store: UsageStore, *, now: float, client: Any = None) -> 
     if bad := [p for p in projects if not _PROJECT.fullmatch(p)]:
         raise SourceError(f"GCP_MONITORING_PROJECTS: not a project id: {', '.join(bad)[:80]}")
     client = client or _monitoring()
+    from google.api_core.exceptions import GoogleAPIError
+
     last = (store.last_sync("monitoring") or {}).get("ok_at")
     back = FIRST_READ_S if last is None else min(now - last + OVERLAP_S, MAX_READ_S)
     end = int(now // 60) * 60  # Google counts the minutes back from the end, so a whole one keeps them the same each run
@@ -201,7 +203,7 @@ def collect_monitoring(store: UsageStore, *, now: float, client: Any = None) -> 
                                               by=("metric.labels.model",))]
         try:
             rows += list(_quotas(client, project, span))
-        except Exception as exc:  # noqa: BLE001 — alpha metrics: the rest stands without them, and the source says so
+        except GoogleAPIError as exc:  # alpha metrics: the rest stands without them, and the source says so
             notes.append(f"no Gemini quotas for {project}: {_said(exc)}")
     store.add_live(rows, now=now)
     return "; ".join(notes)
@@ -313,9 +315,9 @@ def sync(sources: list[str] | None = None, *, force: bool = False, store: UsageS
             status, detail = "ok", COLLECTORS[source](store, now=at)
         except Off as exc:
             status, detail = "off", str(exc)
-        except Exception as exc:  # noqa: BLE001 — one source's failure is shown, and never stops the next
+        except Exception as exc:  # one source's failure is shown, and never stops the next
             status, detail = "error", _said(exc)
-            logger.warning("provider usage: %s failed: %s", source, detail)
+            logger.exception("provider usage: %s failed", source)
         store.synced(source, status, detail, now=at)
         out[source] = {"status": status, "detail": detail}
     return out
