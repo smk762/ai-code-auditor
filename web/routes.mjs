@@ -4,6 +4,8 @@
 /** @type {{ base: string, depth: number }[]} `depth`: how many path parts follow the base (wiki pages have two). */
 export const DYNAMIC = [
   { base: "/ui/runs", depth: 1 },
+  { base: "/ui/findings", depth: 1 },
+  { base: "/ui/packs", depth: 1 },
 ];
 
 /**
@@ -27,4 +29,8 @@ export function resolveFile(path, exists) {
 /** @type {readonly string[]} */
 export const STATIC = [
   "/ui/runs",
+  "/ui/findings",
+  "/ui/findings/trends",
+  "/ui/findings/dropped",
+  "/ui/packs",
 ];

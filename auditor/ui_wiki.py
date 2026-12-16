@@ -178,6 +178,15 @@ def repo_index(output_dir: str | Path, repo: str) -> dict[str, Any] | None:
     return idx | {"github_slug": tip.get("slug"), **_behind(_repo_configs().get(repo), idx.get("source_sha"), tip.get("sha"))}
 
 
+def pages_about(output_dir: str | Path, repo: str, path: str) -> list[dict[str, Any]]:
+    """The repo's wiki pages that cite the file *path*, else its first page (``cites`` says which). [] with no wiki."""
+    d = _repo_dir(output_dir, repo)
+    idx = _load(d / "INDEX.json") if d is not None else None
+    pages = page_entries(idx or {})
+    hits = [p for p in pages if isinstance(p.get("cited_files"), dict) and path in p["cited_files"]]
+    return [{"slug": str(p["slug"]), "title": str(p["title"]), "cites": bool(hits)} for p in hits or pages[:1]]
+
+
 def page_data(output_dir: str | Path, repo: str, slug: str) -> dict[str, Any] | None:
     """Markdown and metadata for one page; None if repo or page isn't in the index."""
     idx = repo_index(output_dir, repo)

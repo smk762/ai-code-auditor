@@ -1,0 +1,310 @@
+{
+ "run": {
+  "run_id": "repo-audit-0001",
+  "pipeline": "repo-audit",
+  "started_at": "2026-01-10T03:00:00+00:00"
+ },
+ "previous": {
+  "run_id": "repo-audit-0002",
+  "pipeline": "repo-audit",
+  "started_at": "2026-01-09T03:00:00+00:00"
+ },
+ "matrix": {
+  "forge": {
+   "CRITICAL": 2,
+   "HIGH": 4,
+   "MEDIUM": 5,
+   "LOW": 5,
+   "INFO": 1
+  },
+  "harbour": {
+   "CRITICAL": 0,
+   "HIGH": 3,
+   "MEDIUM": 6,
+   "LOW": 5,
+   "INFO": 1
+  },
+  "lantern": {
+   "CRITICAL": 0,
+   "HIGH": 2,
+   "MEDIUM": 6,
+   "LOW": 5,
+   "INFO": 1
+  },
+  "quarry": {
+   "CRITICAL": 0,
+   "HIGH": 3,
+   "MEDIUM": 5,
+   "LOW": 5,
+   "INFO": 1
+  }
+ },
+ "matrix_prev": {
+  "forge": {
+   "CRITICAL": 2,
+   "HIGH": 4,
+   "MEDIUM": 6,
+   "LOW": 4,
+   "INFO": 1
+  },
+  "harbour": {
+   "CRITICAL": 0,
+   "HIGH": 3,
+   "MEDIUM": 7,
+   "LOW": 4,
+   "INFO": 1
+  },
+  "lantern": {
+   "CRITICAL": 0,
+   "HIGH": 2,
+   "MEDIUM": 7,
+   "LOW": 4,
+   "INFO": 1
+  }
+ },
+ "pack_matrix": {
+  "forge": {
+   "by_status": {
+    "open": 8,
+    "resolved": 3,
+    "wontfix": 3,
+    "unverified": 3
+   },
+   "resolved_by_severity": {
+    "HIGH": 1,
+    "MEDIUM": 1,
+    "LOW": 1
+   },
+   "open_by_severity": {
+    "CRITICAL": 2,
+    "HIGH": 2,
+    "MEDIUM": 2,
+    "LOW": 2
+   }
+  },
+  "harbour": {
+   "by_status": {
+    "claimed": 3,
+    "open": 6,
+    "none": 3,
+    "in_progress": 3
+   },
+   "resolved_by_severity": {},
+   "open_by_severity": {
+    "HIGH": 2,
+    "MEDIUM": 2,
+    "LOW": 2
+   }
+  },
+  "lantern": {
+   "by_status": {
+    "unverified": 3,
+    "open": 5,
+    "resolved": 3,
+    "wontfix": 3
+   },
+   "resolved_by_severity": {
+    "MEDIUM": 2,
+    "LOW": 1
+   },
+   "open_by_severity": {
+    "HIGH": 1,
+    "MEDIUM": 2,
+    "LOW": 2
+   }
+  },
+  "quarry": {
+   "by_status": {
+    "none": 3,
+    "in_progress": 3,
+    "claimed": 3,
+    "open": 5
+   },
+   "resolved_by_severity": {},
+   "open_by_severity": {
+    "MEDIUM": 2,
+    "LOW": 2,
+    "INFO": 1
+   }
+  }
+ },
+ "facets": {
+  "repos": [
+   "forge",
+   "harbour",
+   "lantern",
+   "quarry"
+  ],
+  "sources": [
+   "bandit",
+   "llm"
+  ],
+  "types": [
+   "bug",
+   "maintainability",
+   "security"
+  ]
+ },
+ "delta": {
+  "new": 21,
+  "fixed": 4,
+  "reworded": 2,
+  "first_scan_repos": [
+   "quarry"
+  ],
+  "first_scan_new": 14
+ },
+ "total": 60,
+ "filtered_total": 4,
+ "findings": [
+  {
+   "id": 21,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/report/totals.py",
+   "path": "src/report/totals.py",
+   "line": 152,
+   "type": "bug",
+   "severity": "MEDIUM",
+   "title": "File handle kept open after an early return (totals.py) in the old loader",
+   "source": "bandit",
+   "pack": {
+    "id": "pack-forge-0021",
+    "status": "open",
+    "kind": "nightly"
+   }
+  },
+  {
+   "id": 22,
+   "repo": "quarry",
+   "file_path": "/srv/mirrors/quarry/web/cache.ts",
+   "path": "web/cache.ts",
+   "line": 159,
+   "type": "bug",
+   "severity": "MEDIUM",
+   "title": "Timeout is in seconds but the caller passes milliseconds (cache.ts) in the old loader",
+   "source": "llm",
+   "pack": {
+    "id": "pack-quarry-0022",
+    "status": "open",
+    "kind": "nightly"
+   }
+  },
+  {
+   "id": 23,
+   "repo": "lantern",
+   "file_path": "/srv/mirrors/lantern/src/jobs/worker.py",
+   "path": "src/jobs/worker.py",
+   "line": 166,
+   "type": "bug",
+   "severity": "MEDIUM",
+   "title": "Retry loop never gives up when the queue is empty (worker.py) in the old loader",
+   "source": "llm",
+   "pack": {
+    "id": "pack-lantern-0023",
+    "status": "open",
+    "kind": "nightly"
+   }
+  },
+  {
+   "id": 24,
+   "repo": "harbour",
+   "file_path": "/srv/mirrors/harbour/src/config.py",
+   "path": "src/config.py",
+   "line": 173,
+   "type": "security",
+   "severity": "MEDIUM",
+   "title": "Config path from the request is opened unchecked (config.py) in the old loader",
+   "source": "llm",
+   "pack": {
+    "id": "pack-harbour-0024",
+    "status": "claimed",
+    "kind": "nightly"
+   }
+  }
+ ],
+ "trend": {
+  "forge": [
+   37,
+   32,
+   32,
+   32,
+   17,
+   27,
+   27,
+   22,
+   17,
+   17
+  ],
+  "harbour": [
+   35,
+   30,
+   30,
+   30,
+   15,
+   25,
+   25,
+   20,
+   15,
+   15
+  ],
+  "lantern": [
+   34,
+   29,
+   29,
+   29,
+   14,
+   24,
+   24,
+   19,
+   14,
+   14
+  ],
+  "quarry": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   14
+  ]
+ },
+ "trend_all": [
+  106,
+  91,
+  91,
+  91,
+  46,
+  76,
+  76,
+  61,
+  46,
+  60
+ ],
+ "packs": {
+  "by_status": {
+   "open": 3,
+   "claimed": 1
+  },
+  "open_total": 3,
+  "open_ids": [
+   "pack-forge-0021",
+   "pack-quarry-0022",
+   "pack-lantern-0023"
+  ]
+ },
+ "filters": {
+  "repo": "",
+  "severity": "",
+  "source": "",
+  "type": "",
+  "q": "",
+  "change": "fixed",
+  "pack_status": "",
+  "limit": 100,
+  "offset": 0
+ }
+}

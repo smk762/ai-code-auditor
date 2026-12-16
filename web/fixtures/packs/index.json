@@ -1,0 +1,14 @@
+{
+  "list.json": "/audit/packs/list.json",
+  "list-page2.json": "/audit/packs/list.json?offset=100",
+  "list-high.json": "/audit/packs/list.json?severity=HIGH",
+  "list-resolved.json": "/audit/packs/list.json?status=resolved",
+  "detail-1.json": "/audit/packs/pack-forge-0001/detail.json",
+  "detail-2.json": "/audit/packs/pack-forge-0002/detail.json",
+  "detail-3.json": "/audit/packs/pack-forge-0003/detail.json",
+  "detail-unsafe.json": "/audit/packs/pack-harbour-0004/detail.json",
+  "detail-class.json": "/audit/packs/pack-class-resource-leak/detail.json",
+  "similar.json": "/audit/packs/pack-forge-0001/similar",
+  "similar-none.json": "/audit/packs/pack-forge-0002/similar",
+  "handoff.json": "/audit/work/handoff"
+}

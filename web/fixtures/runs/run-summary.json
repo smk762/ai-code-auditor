@@ -103,6 +103,7 @@
    },
    "new_findings": [
     {
+     "id": 101,
      "repo": "forge",
      "file_path": "/srv/forge/src/mod1.py",
      "path": "src/mod1.py",
@@ -113,6 +114,7 @@
      "source": "llm"
     },
     {
+     "id": 102,
      "repo": "forge",
      "file_path": "/srv/forge/src/mod2.py",
      "path": "src/mod2.py",
@@ -125,6 +127,7 @@
    ],
    "fixed_findings": [
     {
+     "id": 103,
      "repo": "forge",
      "file_path": "/srv/forge/src/mod3.py",
      "path": "src/mod3.py",

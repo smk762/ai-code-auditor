@@ -53,6 +53,9 @@ GET  /audit/cycles.json               Cycles and where each one's agent proposal
 GET  /audit/runs.json                 All pipelines' runs + facets (pipeline, status filters)
 GET  /audit/runs/{run_id}/summary.json  Run summary with findings delta vs the previous run
 GET  /audit/findings.json             Filtered findings + severity × repo matrix for a run
+GET  /audit/findings/list.json        One page of the same, without the history (the web app's list)
+GET  /audit/findings/trends.json      Findings per repo and severity after each of the last runs
+GET  /audit/findings/{id}/detail.json  One finding: run, pack, wiki pages, and itself in the runs before and since
 POST /audit/packs/gc                 Close stale finding packs as obsolete (auth; dry run unless ?dry_run=0)
 GET  /audit/trust/eval.json           Reliability gates and the epic's exit criteria (#63)
 GET  /audit/trust/policy.json         The trust policy, built from what the code loads (#546); each item names its source
@@ -108,6 +111,8 @@ GET  /audit/merge                     Pending/running merge-hook status
 POST /audit/hooks/github              GitHub push webhook (dev branch → merge refresh)
 GET  /audit/packs                     List/search agent coding packs (repo, severity, kind, layer, status, q)
 GET  /audit/packs/bundle              Mission bundle: world model + ranked specialists, token-capped briefs
+GET  /audit/packs/list.json           One page of packs with per-status totals (the web app's list)
+GET  /audit/packs/{pack_id}/detail.json  What the pack page shows: brief as HTML, evidence, history, related items
 GET  /audit/packs/{pack_id}           Full agent coding pack (YAML-backed JSON)
 GET  /audit/packs/{pack_id}/brief     Markdown brief for coding agents
 GET  /audit/packs/{pack_id}/similar   Earlier findings near it by meaning (pgvector; repo, status, time, distance); candidates only.
@@ -181,11 +186,14 @@ from auditor import action_log, mcp_server
 from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.api_models import answers
 from auditor.api_models.handoff import HandoffMany, HandoffPart
+from auditor.api_models.packs import StatusSaved
 from auditor.agent_pack import BUNDLE_STATUSES, CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY
 from auditor.config import load_ecosystem_config
 from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_session, utcnow
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
 from auditor.routes import UI_TAG
+from auditor.routes import findings as findings_routes
+from auditor.routes import packs as packs_routes
 from auditor.routes import runs as runs_routes
 from auditor.run_views import run_to_dict as _row_to_dict
 from auditor.ui import STATIC_DIR, STATIC_URL, render_page
@@ -198,7 +206,7 @@ try:
 except PackageNotFoundError:  # a source tree that was never installed
     _VERSION = "0+unknown"
 
-UI_ROUTERS = (runs_routes.router,)
+UI_ROUTERS = (runs_routes.router, findings_routes.router, packs_routes.router)
 
 app = FastAPI(title="ai-code-auditor API", version=_VERSION)
 app.mount(STATIC_URL, StaticFiles(directory=STATIC_DIR), name="static")
@@ -1907,6 +1915,7 @@ def get_findings_json(
     change: Literal["all", "new", "fixed"] = Query(default="all"),
     pack_status: str = Query(default="", description="comma-separated pack statuses; 'none' = no pack"),
     limit: int = Query(default=500, ge=1, le=5000),
+    offset: int = Query(default=0, ge=0),
 ) -> JSONResponse:
     """Findings for one run, filtered, with the severity × repo matrix and facets for the run.
 
@@ -1915,7 +1924,8 @@ def get_findings_json(
     from auditor.ui_runs import findings_data
 
     out = findings_data(run_id, repo=repo, severity=severity, source=source, type=type, q=q,
-                        change=change, pack_status=pack_status, limit=limit, output_dir=_output_dir())
+                        change=change, pack_status=pack_status, limit=limit, offset=offset,
+                        output_dir=_output_dir())
     if out is None:
         raise HTTPException(status_code=404, detail=f"Run {run_id!r} not found.")
     return JSONResponse(out)
@@ -2159,18 +2169,6 @@ def get_test_env_json() -> JSONResponse:
     rep = load_report(_output_dir())
     if rep is None:
         raise HTTPException(status_code=404, detail="no test-env report yet; run `ai-audit test-env`")
-    return JSONResponse(rep)
-
-
-@app.get("/audit/dropped-findings.json")
-def get_dropped_findings_json() -> JSONResponse:
-    """Candidate findings the newest nightly scan dropped, per repo, stage and reason, with a few examples
-    each (#166). Reads the file the run wrote; never a findings row."""
-    from auditor import dropped_findings
-
-    rep = dropped_findings.latest(_output_dir())
-    if rep is None:
-        raise HTTPException(status_code=404, detail="no dropped-findings record yet; the nightly scan writes one")
     return JSONResponse(rep)
 
 
@@ -4739,7 +4737,8 @@ def record_class_guard(pack_id: str, request: _ClassGuardRequest) -> JSONRespons
     return JSONResponse({"id": pack_id, "repo": request.repo, "guard": rec})
 
 
-@app.post("/audit/packs/{pack_id}/status", dependencies=[Depends(_require_mutating_auth)])
+@app.post("/audit/packs/{pack_id}/status", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
+          responses=answers(StatusSaved))
 def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
                           background_tasks: BackgroundTasks) -> JSONResponse:
     """Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json)."""
@@ -4858,49 +4857,6 @@ def get_agent_pack(pack_id: str) -> JSONResponse:
     if data is None:
         raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
     return JSONResponse(data)
-
-
-@app.get("/audit/packs/{pack_id}/similar")
-def get_similar_packs(
-    pack_id: str,
-    status: str = Query("resolved", description="Comma-separated statuses to search"),
-    repo: str = Query("", description="Repo to search (default: the pack's; * for any)"),
-    before: str = Query("", description="ISO time: detected before (default: the pack's detection time)"),
-    after: str = Query("", description="ISO time: detected at or after"),
-    max_distance: float = Query(0.35, ge=0.0, le=2.0, description="Cosine distance cap"),
-    k: int = Query(10, ge=1, le=100),
-) -> JSONResponse:
-    """Earlier findings near this pack by meaning (pgvector, #335): one query filtered by repo, status, time and
-    distance. Candidates only: they change no status, metric or autonomy level until #336's gate passes.
-    ``available: false`` on SQLite or a Postgres without pgvector."""
-    from datetime import datetime
-
-    from auditor import finding_embeddings as fe
-
-    def when(s: str) -> datetime | None:
-        if not s:
-            return None
-        try:
-            return datetime.fromisoformat(s.replace("Z", "+00:00"))
-        except ValueError:
-            raise HTTPException(status_code=422, detail=f"not an ISO time: {s!r}") from None
-
-    try:
-        res = fe.similar(pack_id, repo=repo, statuses=[s.strip() for s in status.split(",") if s.strip()],
-                         before=when(before), after=when(after), max_distance=max_distance, k=k)
-    except HTTPException:
-        raise
-    except SQLAlchemyError as exc:  # the DB down: expected, "unavailable" (no pgvector reads as unavailable already)
-        logger.warning("similar packs for %s: %s", pack_id, exc)
-        res = {"available": False, "matches": [], "reason": type(exc).__name__}
-    except Exception as exc:  # anything else is a bug, and still "unavailable", never a 500 page
-        logger.warning("similar packs for %s: %s", pack_id, exc, exc_info=True)
-        res = {"available": False, "matches": [], "reason": type(exc).__name__}
-    if res.get("matches"):
-        from auditor import area_recurrence
-
-        area_recurrence.annotate(res, area_recurrence.gate(_output_dir()))
-    return JSONResponse(res)
 
 
 @app.get("/audit/area-recurrence.json")

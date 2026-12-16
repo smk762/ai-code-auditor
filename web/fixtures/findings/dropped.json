@@ -1,0 +1,94 @@
+{
+ "run_id": "repo-audit-0001",
+ "at": "2026-01-10T05:00:00+00:00",
+ "stages": {
+  "response": {
+   "in": 420,
+   "kept": 419,
+   "dropped": 1
+  },
+  "parse": {
+   "in": 74,
+   "kept": 73,
+   "dropped": 1
+  },
+  "suite": {
+   "in": 40,
+   "kept": 22,
+   "dropped": 18
+  },
+  "dedupe": {
+   "in": 64,
+   "kept": 60,
+   "dropped": 4
+  }
+ },
+ "drops": [
+  {
+   "repo": "forge",
+   "stage": "suite",
+   "reason": "convention_rule",
+   "count": 18,
+   "examples": [
+    {
+     "rule": "naming-style",
+     "file": "src/config.py",
+     "line": 4
+    },
+    {
+     "rule": "naming-style",
+     "file": "src/config.py",
+     "line": 19
+    },
+    {
+     "rule": "naming-style",
+     "file": "src/config.py",
+     "line": 33
+    }
+   ]
+  },
+  {
+   "repo": "harbour",
+   "stage": "dedupe",
+   "reason": "duplicate",
+   "count": 4,
+   "examples": [
+    {
+     "file": "src/api/upload.py",
+     "line": 12,
+     "type": "bug",
+     "severity": "LOW",
+     "title": "Upload size is read twice",
+     "source": "llm",
+     "duplicate_of": "f-0012"
+    }
+   ]
+  },
+  {
+   "repo": "lantern",
+   "stage": "parse",
+   "reason": "not_an_object",
+   "count": 1,
+   "examples": [
+    {
+     "file": "web/cache.ts",
+     "unit": "get",
+     "item": "\"none\""
+    }
+   ]
+  },
+  {
+   "repo": "lantern",
+   "stage": "response",
+   "reason": "unparseable",
+   "count": 1,
+   "examples": [
+    {
+     "file": "web/cache.ts",
+     "unit": "put",
+     "reply": "No issues were found in this file."
+    }
+   ]
+  }
+ ]
+}

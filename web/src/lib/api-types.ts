@@ -4,6 +4,171 @@
  */
 
 export interface paths {
+    "/audit/dropped-findings.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Dropped Findings Json
+         * @description Candidate findings the newest nightly scan dropped, per repo, stage and reason, with a few examples
+         *     each (#166). Reads the file the run wrote; never a findings row.
+         */
+        get: operations["get_dropped_findings_json_audit_dropped_findings_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/findings/list.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Findings List Json
+         * @description One page of a run's findings, filtered, with the run's severity × repo matrix and the ids of the open packs
+         *     to hand over. ``/audit/findings.json`` is the same with the runs in full and every point of the history.
+         */
+        get: operations["get_findings_list_json_audit_findings_list_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/findings/trends.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Findings Trends Json
+         * @description Findings per repo and severity after each of the last runs, and the pack work on the last one's findings.
+         */
+        get: operations["get_findings_trends_json_audit_findings_trends_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/findings/{finding_id}/detail.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Finding Json
+         * @description One stored finding: its run, pack and wiki pages, and the same finding in the run before and the newest one.
+         */
+        get: operations["get_finding_json_audit_findings__finding_id__detail_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/packs/list.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Packs List Json
+         * @description One page of packs, filtered, with how many the filters match in each status.
+         */
+        get: operations["get_packs_list_json_audit_packs_list_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/packs/{pack_id}/detail.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Pack Detail Json
+         * @description One pack for its page: the brief as safe HTML, status history, evidence, feedback, class guard, and the
+         *     finding, PRs and wiki pages it goes with. ``/audit/packs/{pack_id}`` is the pack as stored.
+         */
+        get: operations["get_pack_detail_json_audit_packs__pack_id__detail_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/packs/{pack_id}/similar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Similar Packs
+         * @description Earlier findings near this pack by meaning (pgvector, #335): one query filtered by repo, status, time and
+         *     distance. Candidates only: they change no status, metric or autonomy level until #336's gate passes.
+         *     ``available: false`` on SQLite or a Postgres without pgvector.
+         */
+        get: operations["get_similar_packs_audit_packs__pack_id__similar_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/packs/{pack_id}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set Agent Pack Status
+         * @description Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json).
+         */
+        post: operations["set_agent_pack_status_audit_packs__pack_id__status_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/runs.json": {
         parameters: {
             query?: never;
@@ -72,12 +237,235 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AgentCredit */
+        AgentCredit: {
+            /** Agent */
+            agent: string;
+        };
+        /** AreaRecurrence */
+        AreaRecurrence: {
+            /** Any */
+            any: boolean;
+            /** Evidence Only */
+            evidence_only: boolean;
+            /** Gate Passes */
+            gate_passes: boolean;
+            /** N */
+            n: number | null;
+            /** Precision */
+            precision: number | null;
+            /** Threshold */
+            threshold: number;
+        };
+        /** ClassGuard */
+        ClassGuard: {
+            /** Children */
+            children: components["schemas"]["GuardedPack"][];
+            /** Class Id */
+            class_id: string;
+            /** Guard Type */
+            guard_type: string;
+            /** Guards */
+            guards: components["schemas"]["RepoGuard"][];
+        };
+        /**
+         * DropExample
+         * @description Which keys an example has depends on the stage that dropped it.
+         */
+        DropExample: {
+            /** Duplicate Of */
+            duplicate_of?: string | null;
+            /** File */
+            file?: string | null;
+            /** Item */
+            item?: string | null;
+            /** Line */
+            line?: number | null;
+            /** Reply */
+            reply?: string | null;
+            /** Rule */
+            rule?: string | null;
+            /** Severity */
+            severity?: string | null;
+            /** Source */
+            source?: string | null;
+            /** Title */
+            title?: string | null;
+            /** Type */
+            type?: string | null;
+            /** Unit */
+            unit?: string | null;
+        };
+        /** DropRow */
+        DropRow: {
+            /** Count */
+            count: number;
+            /** Examples */
+            examples: components["schemas"]["DropExample"][];
+            /** Reason */
+            reason: string;
+            /** Repo */
+            repo: string;
+            /** Stage */
+            stage: string;
+        };
+        /** DropStage */
+        DropStage: {
+            /** Dropped */
+            dropped: number;
+            /** In */
+            in: number;
+            /** Kept */
+            kept: number;
+        };
+        /** DroppedFindings */
+        DroppedFindings: {
+            /** At */
+            at: string;
+            /** Drops */
+            drops: components["schemas"]["DropRow"][];
+            /** Run Id */
+            run_id: string;
+            /** Stages */
+            stages: {
+                [key: string]: components["schemas"]["DropStage"];
+            };
+        };
+        /** Evidence */
+        Evidence: {
+            /** At */
+            at: string;
+            /** Base Sha */
+            base_sha: string;
+            /** Kind */
+            kind: string;
+            /** Notes */
+            notes: string[];
+            /** Others */
+            others: components["schemas"]["PatchTest"][];
+            /** Reason */
+            reason: string;
+            /** Repro */
+            repro: string[];
+            /** Tool */
+            tool: string;
+            /** Waiver */
+            waiver: string;
+        };
+        /** Feedback */
+        Feedback: {
+            /** Agent */
+            agent: string;
+            /** At */
+            at: string;
+            /** Category */
+            category: string;
+            /** Copied From */
+            copied_from: string;
+            /** Message */
+            message: string;
+        };
+        /** FindingDetail */
+        FindingDetail: {
+            finding: components["schemas"]["FindingRef"];
+            newest: components["schemas"]["Sighting"] | null;
+            pack: components["schemas"]["FindingPack"] | null;
+            previous: components["schemas"]["Sighting"] | null;
+            run: components["schemas"]["RunRef"];
+            /** Same File */
+            same_file: components["schemas"]["FindingRef"][];
+            /** Same File Total */
+            same_file_total: number;
+            /** Wiki */
+            wiki: components["schemas"]["WikiPage"][];
+        };
+        /** FindingFacets */
+        FindingFacets: {
+            /** Repos */
+            repos: string[];
+            /** Sources */
+            sources: string[];
+            /** Types */
+            types: string[];
+        };
+        /** FindingFilters */
+        FindingFilters: {
+            /**
+             * Change
+             * @enum {string}
+             */
+            change: "all" | "new" | "fixed";
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /** Pack Status */
+            pack_status: string;
+            /** Q */
+            q: string;
+            /** Repo */
+            repo: string;
+            /** Severity */
+            severity: string;
+            /** Source */
+            source: string;
+            /** Type */
+            type: string;
+        };
+        /** FindingPack */
+        FindingPack: {
+            /** Description Html */
+            description_html: string;
+            /** Draft Pr Url */
+            draft_pr_url: string;
+            /** Id */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Merged Prs */
+            merged_prs: components["schemas"]["MergedPr"][];
+            /** Recommendation Html */
+            recommendation_html: string;
+            /** Status */
+            status: string;
+            /** Title */
+            title: string;
+        };
         /** FindingRef */
         FindingRef: {
             /** File Path */
             file_path: string;
+            /** Id */
+            id: number;
             /** Line */
             line: number;
+            /** Path */
+            path: string;
+            /** Repo */
+            repo: string;
+            /** Severity */
+            severity: string;
+            /** Source */
+            source: string;
+            /** Title */
+            title: string;
+            /** Type */
+            type: string;
+        };
+        /**
+         * FindingRow
+         * @description ``is_new`` is missing on a fixed finding: it isn't in the run the list is about.
+         */
+        FindingRow: {
+            /** File Path */
+            file_path: string;
+            /** Id */
+            id: number;
+            /** Is New */
+            is_new?: boolean | null;
+            /** Line */
+            line: number;
+            pack: components["schemas"]["PackRef"] | null;
             /** Path */
             path: string;
             /** Repo */
@@ -107,6 +495,72 @@ export interface components {
             new_findings: components["schemas"]["FindingRef"][];
             /** Reworded */
             reworded: number;
+        };
+        /** FindingsList */
+        FindingsList: {
+            delta: components["schemas"]["ListDelta"] | null;
+            facets: components["schemas"]["FindingFacets"];
+            /** Filtered Total */
+            filtered_total: number;
+            filters: components["schemas"]["FindingFilters"];
+            /** Findings */
+            findings: components["schemas"]["FindingRow"][];
+            /** Matrix */
+            matrix: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            };
+            /** Matrix Prev */
+            matrix_prev: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            } | null;
+            /** Pack Matrix */
+            pack_matrix: {
+                [key: string]: components["schemas"]["PackWork"];
+            } | null;
+            packs: components["schemas"]["ListPacks"];
+            previous: components["schemas"]["RunRef"] | null;
+            run: components["schemas"]["RunRef"] | null;
+            /** Total */
+            total: number;
+            /** Trend */
+            trend: {
+                [key: string]: number[];
+            };
+            /** Trend All */
+            trend_all: number[];
+        };
+        /** FindingsTrends */
+        FindingsTrends: {
+            /** History */
+            history: components["schemas"]["HistoryPoint"][];
+            /** Pack Matrix */
+            pack_matrix: {
+                [key: string]: components["schemas"]["PackWork"];
+            };
+            run: components["schemas"]["RunRef"] | null;
+        };
+        /** GuardedPack */
+        GuardedPack: {
+            /** Exception */
+            exception: boolean;
+            /** Id */
+            id: string;
+            /** Line */
+            line: number;
+            /** Path */
+            path: string;
+            /** Repo */
+            repo: string;
+            /** Severity */
+            severity: string;
+            /** Status */
+            status: string;
+            /** Title */
+            title: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -146,6 +600,272 @@ export interface components {
             skipped: components["schemas"]["Skipped"][];
             /** Url */
             url: string;
+        };
+        /** HistoryEntry */
+        HistoryEntry: {
+            /** Agent */
+            agent: string;
+            /** At */
+            at: string;
+            /** Note */
+            note: string;
+            /** Status */
+            status: string;
+        };
+        /** HistoryPoint */
+        HistoryPoint: {
+            /** By Repo */
+            by_repo: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            };
+            /** New Repos */
+            new_repos: string[];
+            /** Pipeline */
+            pipeline: string;
+            /** Run Id */
+            run_id: string;
+            /** Scanned Repos */
+            scanned_repos: string[];
+            /** Started At */
+            started_at: string | null;
+            /** Unreviewed */
+            unreviewed: {
+                [key: string]: number;
+            };
+        };
+        /** ListDelta */
+        ListDelta: {
+            /** First Scan New */
+            first_scan_new: number;
+            /** First Scan Repos */
+            first_scan_repos: string[];
+            /** Fixed */
+            fixed: number;
+            /** New */
+            new: number;
+            /** Reworded */
+            reworded: number;
+        };
+        /** ListPacks */
+        ListPacks: {
+            /** By Status */
+            by_status: {
+                [key: string]: number;
+            };
+            /** Open Ids */
+            open_ids: string[];
+            /** Open Total */
+            open_total: number;
+        };
+        /** MergedPr */
+        MergedPr: {
+            /** Merged At */
+            merged_at: string;
+            /** Number */
+            number: number;
+            /** Repo */
+            repo: string;
+            /** Title */
+            title: string;
+            /** Url */
+            url: string;
+        };
+        /** NoAgentCredit */
+        NoAgentCredit: {
+            /** Agent */
+            agent: string;
+            /** Caller */
+            caller: string;
+            /** Warning */
+            warning: string;
+        };
+        /** PackDetail */
+        PackDetail: {
+            /** Brief Html */
+            brief_html: string;
+            /** Class Exception */
+            class_exception: string;
+            /** Class Parent */
+            class_parent: string;
+            /** Class Unverified */
+            class_unverified: boolean;
+            /** Detected At */
+            detected_at: string;
+            /** Draft Pr Url */
+            draft_pr_url: string;
+            /** Duplicate Of */
+            duplicate_of: string;
+            evidence: components["schemas"]["Evidence"] | null;
+            /** Feedback */
+            feedback: components["schemas"]["Feedback"][];
+            finding: components["schemas"]["StoredFinding"] | null;
+            /** Finding Class */
+            finding_class: string;
+            guard: components["schemas"]["ClassGuard"] | null;
+            /** History */
+            history: components["schemas"]["HistoryEntry"][];
+            /** Id */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Layer */
+            layer: string;
+            /** Line */
+            line: number;
+            /** Merged Prs */
+            merged_prs: components["schemas"]["MergedPr"][];
+            /** Path */
+            path: string;
+            /** Recurrence Of */
+            recurrence_of: string;
+            /** Repo */
+            repo: string;
+            /** Run Id */
+            run_id: string;
+            /** Score */
+            score: number;
+            /** Severity */
+            severity: string;
+            /** Status */
+            status: string;
+            /** Title */
+            title: string;
+            /** Wiki */
+            wiki: components["schemas"]["WikiPage"][];
+        };
+        /** PackFacets */
+        PackFacets: {
+            /** Classes */
+            classes: string[];
+            /** Kinds */
+            kinds: string[];
+            /** Layers */
+            layers: string[];
+            /** Repos */
+            repos: string[];
+        };
+        /** PackFilters */
+        PackFilters: {
+            /** Cls */
+            cls: string;
+            /** Kind */
+            kind: string;
+            /** Layer */
+            layer: string;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /** Q */
+            q: string;
+            /** Repo */
+            repo: string;
+            /** Severity */
+            severity: string;
+            /**
+             * Sort
+             * @enum {string}
+             */
+            sort: "priority" | "found" | "moved";
+            /** Status */
+            status: string;
+        };
+        /** PackRef */
+        PackRef: {
+            /** Id */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Status */
+            status: string;
+        };
+        /** PackRow */
+        PackRow: {
+            /** Class Exception */
+            class_exception: boolean;
+            /** Class Parent */
+            class_parent: string;
+            /** Detected At */
+            detected_at: string;
+            /** Draft Pr Url */
+            draft_pr_url: string;
+            /** Finding Class */
+            finding_class: string;
+            /** Id */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Layer */
+            layer: string;
+            /** Path */
+            path: string;
+            /** Repo */
+            repo: string;
+            /** Score */
+            score: number;
+            /** Severity */
+            severity: string;
+            /** Status */
+            status: string;
+            /** Status Updated At */
+            status_updated_at: string;
+            /** Title */
+            title: string;
+        };
+        /**
+         * PackWork
+         * @description Counts by pack status; "none" is a finding without a pack.
+         */
+        PackWork: {
+            /** By Status */
+            by_status: {
+                [key: string]: number;
+            };
+            /** Open By Severity */
+            open_by_severity: {
+                [key: string]: number;
+            };
+            /** Resolved By Severity */
+            resolved_by_severity: {
+                [key: string]: number;
+            };
+        };
+        /** PacksList */
+        PacksList: {
+            facets: components["schemas"]["PackFacets"];
+            filters: components["schemas"]["PackFilters"];
+            /** Packs */
+            packs: components["schemas"]["PackRow"][];
+            /** Statuses */
+            statuses: {
+                [key: string]: number;
+            };
+            /** Total */
+            total: number;
+        };
+        /** PatchTest */
+        PatchTest: {
+            /** Base */
+            base: string;
+            /** Patched */
+            patched: string;
+            /** Test */
+            test: string;
+        };
+        /** RepoGuard */
+        RepoGuard: {
+            /** Commit */
+            commit: string;
+            /** Note */
+            note: string;
+            /** Proof Test */
+            proof_test: string;
+            /** Repo */
+            repo: string;
+            /** Status */
+            status: string;
         };
         /** RepoRunRow */
         RepoRunRow: {
@@ -243,6 +963,15 @@ export interface components {
             /** Stored */
             stored: number;
         };
+        /** RunRef */
+        RunRef: {
+            /** Pipeline */
+            pipeline: string;
+            /** Run Id */
+            run_id: string;
+            /** Started At */
+            started_at: string | null;
+        };
         /** RunRow */
         RunRow: {
             /** Code Units */
@@ -318,12 +1047,125 @@ export interface components {
             /** Total */
             total: number;
         };
+        /** SeenFinding */
+        SeenFinding: {
+            /** Id */
+            id: number;
+            /** Line */
+            line: number;
+            /** Reworded */
+            reworded: boolean;
+            /** Severity */
+            severity: string;
+            /** Title */
+            title: string;
+        };
+        /** Sighting */
+        Sighting: {
+            finding: components["schemas"]["SeenFinding"] | null;
+            /** Run Id */
+            run_id: string;
+            /** Started At */
+            started_at: string | null;
+        };
+        /** SimilarMatch */
+        SimilarMatch: {
+            /** Area Recurrence */
+            area_recurrence: boolean;
+            /** Detected At */
+            detected_at: string | null;
+            /** Distance */
+            distance: number;
+            /** File Path */
+            file_path: string;
+            /** Finding Class */
+            finding_class: string | null;
+            /** Kind */
+            kind: string;
+            /** Pack Id */
+            pack_id: string;
+            /** Repo */
+            repo: string;
+            /** Resolved At */
+            resolved_at: string | null;
+            /** Same File */
+            same_file: boolean;
+            /** Severity */
+            severity: string;
+            /** Status */
+            status: string;
+            /** Title */
+            title: string;
+        };
+        /**
+         * SimilarPacks
+         * @description What is left out depends on why there are no matches; ``reason`` says it in words.
+         */
+        SimilarPacks: {
+            area_recurrence?: components["schemas"]["AreaRecurrence"] | null;
+            /** Available */
+            available: boolean;
+            /** Dialect */
+            dialect?: string | null;
+            /** Embedded */
+            embedded?: boolean | null;
+            /** Embedder */
+            embedder?: string | null;
+            /** Evidence Only */
+            evidence_only?: boolean | null;
+            /** Matchable */
+            matchable?: boolean | null;
+            /** Matches */
+            matches: components["schemas"]["SimilarMatch"][];
+            query?: components["schemas"]["SimilarQuery"] | null;
+            /** Reason */
+            reason?: string | null;
+        };
+        /** SimilarQuery */
+        SimilarQuery: {
+            /** After */
+            after: string | null;
+            /** Before */
+            before: string | null;
+            /** K */
+            k: number;
+            /** Max Distance */
+            max_distance: number;
+            /** Pack Id */
+            pack_id: string | null;
+            /** Repo */
+            repo: string | null;
+            /** Statuses */
+            statuses: string[];
+        };
         /** Skipped */
         Skipped: {
             /** Id */
             id: string;
             /** Why */
             why: string;
+        };
+        /** StatusSaved */
+        StatusSaved: {
+            /** Attribution */
+            attribution: components["schemas"]["AgentCredit"] | components["schemas"]["NoAgentCredit"];
+            /** Draft Pr Url */
+            draft_pr_url: string | null;
+            /** Id */
+            id: string;
+            /** Status */
+            status: string;
+            /** Status Note */
+            status_note: string;
+            /** Status Updated At */
+            status_updated_at: string;
+        };
+        /** StoredFinding */
+        StoredFinding: {
+            /** Id */
+            id: number;
+            /** Run Id */
+            run_id: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -338,6 +1180,40 @@ export interface components {
             /** Error Type */
             type: string;
         };
+        /** WikiPage */
+        WikiPage: {
+            /** Cites */
+            cites: boolean;
+            /** Slug */
+            slug: string;
+            /** Title */
+            title: string;
+        };
+        /** _PackStatusRequest */
+        _PackStatusRequest: {
+            /** Expect Status */
+            expect_status?: string[] | null;
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /**
+             * Override Reason
+             * @default
+             */
+            override_reason: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "claimed" | "in_progress" | "unverified" | "resolved" | "wontfix" | "obsolete";
+        };
     };
     responses: never;
     parameters: never;
@@ -347,6 +1223,292 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    get_dropped_findings_json_audit_dropped_findings_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DroppedFindings"];
+                };
+            };
+        };
+    };
+    get_findings_list_json_audit_findings_list_json_get: {
+        parameters: {
+            query?: {
+                /** @description default: newest finished run with findings stored */
+                run_id?: string;
+                repo?: string;
+                /** @description comma-separated, e.g. CRITICAL,HIGH */
+                severity?: string;
+                source?: string;
+                type?: string;
+                /** @description substring of title or file path */
+                q?: string;
+                change?: "all" | "new" | "fixed";
+                /** @description comma-separated pack statuses; 'none' = no pack */
+                pack_status?: string;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FindingsList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_findings_trends_json_audit_findings_trends_json_get: {
+        parameters: {
+            query?: {
+                /** @description the last run shown; default: the newest with findings stored */
+                run_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FindingsTrends"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_finding_json_audit_findings__finding_id__detail_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                finding_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FindingDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_packs_list_json_audit_packs_list_json_get: {
+        parameters: {
+            query?: {
+                repo?: string;
+                /** @description world_model | specialist */
+                layer?: string;
+                kind?: string;
+                /** @description comma-separated, e.g. CRITICAL,HIGH */
+                severity?: string;
+                /** @description substring of id, title, file or repo */
+                q?: string;
+                /** @description finding class (#53): its packs and its class pack */
+                cls?: string;
+                /** @description comma-separated statuses; default: every one */
+                status?: string;
+                /** @description most severe first, or newest */
+                sort?: "priority" | "found" | "moved";
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PacksList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_pack_detail_json_audit_packs__pack_id__detail_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pack_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_similar_packs_audit_packs__pack_id__similar_get: {
+        parameters: {
+            query?: {
+                /** @description Comma-separated statuses to search */
+                status?: string;
+                /** @description Repo to search (default: the pack's; * for any) */
+                repo?: string;
+                /** @description ISO time: detected before (default: the pack's detection time) */
+                before?: string;
+                /** @description ISO time: detected at or after */
+                after?: string;
+                /** @description Cosine distance cap */
+                max_distance?: number;
+                k?: number;
+            };
+            header?: never;
+            path: {
+                pack_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SimilarPacks"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_agent_pack_status_audit_packs__pack_id__status_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+                "X-API-Token"?: string | null;
+            };
+            path: {
+                pack_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_PackStatusRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusSaved"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_runs_json_audit_runs_json_get: {
         parameters: {
             query?: {

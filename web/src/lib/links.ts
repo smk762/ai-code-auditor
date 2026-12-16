@@ -18,6 +18,10 @@ export function isAppPage(href: string): boolean {
 
 export const runUrl = (id: string) => `/ui/runs/${encodeURIComponent(id)}`;
 export const packUrl = (id: string) => `/ui/packs/${encodeURIComponent(id)}`;
+export const findingUrl = (id: number | string) => `/ui/findings/${encodeURIComponent(id)}`;
+export const packsUrl = (query: Record<string, string>) => `/ui/packs?${new URLSearchParams(query)}`;
+export const repoUrl = (name: string) => `/ui/repos/${encodeURIComponent(name)}`;
+export const wikiUrl = (repo: string, slug: string) => `/ui/wiki/${encodeURIComponent(repo)}/${encodeURIComponent(slug)}`;
 export const findingsUrl = (query: Record<string, string>) => `/ui/findings?${new URLSearchParams(query)}`;
 
 export { DYNAMIC, STATIC };

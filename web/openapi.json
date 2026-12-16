@@ -1,12 +1,655 @@
 {
   "components": {
     "schemas": {
+      "AgentCredit": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent"
+        ],
+        "title": "AgentCredit",
+        "type": "object"
+      },
+      "AreaRecurrence": {
+        "additionalProperties": false,
+        "properties": {
+          "any": {
+            "title": "Any",
+            "type": "boolean"
+          },
+          "evidence_only": {
+            "title": "Evidence Only",
+            "type": "boolean"
+          },
+          "gate_passes": {
+            "title": "Gate Passes",
+            "type": "boolean"
+          },
+          "n": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N"
+          },
+          "precision": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Precision"
+          },
+          "threshold": {
+            "title": "Threshold",
+            "type": "number"
+          }
+        },
+        "required": [
+          "threshold",
+          "gate_passes",
+          "precision",
+          "n",
+          "evidence_only",
+          "any"
+        ],
+        "title": "AreaRecurrence",
+        "type": "object"
+      },
+      "ClassGuard": {
+        "additionalProperties": false,
+        "properties": {
+          "children": {
+            "items": {
+              "$ref": "#/components/schemas/GuardedPack"
+            },
+            "title": "Children",
+            "type": "array"
+          },
+          "class_id": {
+            "title": "Class Id",
+            "type": "string"
+          },
+          "guard_type": {
+            "title": "Guard Type",
+            "type": "string"
+          },
+          "guards": {
+            "items": {
+              "$ref": "#/components/schemas/RepoGuard"
+            },
+            "title": "Guards",
+            "type": "array"
+          }
+        },
+        "required": [
+          "class_id",
+          "guard_type",
+          "guards",
+          "children"
+        ],
+        "title": "ClassGuard",
+        "type": "object"
+      },
+      "DropExample": {
+        "additionalProperties": false,
+        "description": "Which keys an example has depends on the stage that dropped it.",
+        "properties": {
+          "duplicate_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duplicate Of"
+          },
+          "file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File"
+          },
+          "item": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Item"
+          },
+          "line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line"
+          },
+          "reply": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reply"
+          },
+          "rule": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule"
+          },
+          "severity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Severity"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Type"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          }
+        },
+        "title": "DropExample",
+        "type": "object"
+      },
+      "DropRow": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "examples": {
+            "items": {
+              "$ref": "#/components/schemas/DropExample"
+            },
+            "title": "Examples",
+            "type": "array"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "stage",
+          "reason",
+          "count",
+          "examples"
+        ],
+        "title": "DropRow",
+        "type": "object"
+      },
+      "DropStage": {
+        "additionalProperties": false,
+        "properties": {
+          "dropped": {
+            "title": "Dropped",
+            "type": "integer"
+          },
+          "in": {
+            "title": "In",
+            "type": "integer"
+          },
+          "kept": {
+            "title": "Kept",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "in",
+          "kept",
+          "dropped"
+        ],
+        "title": "DropStage",
+        "type": "object"
+      },
+      "DroppedFindings": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "drops": {
+            "items": {
+              "$ref": "#/components/schemas/DropRow"
+            },
+            "title": "Drops",
+            "type": "array"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "stages": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DropStage"
+            },
+            "title": "Stages",
+            "type": "object"
+          }
+        },
+        "required": [
+          "run_id",
+          "at",
+          "stages",
+          "drops"
+        ],
+        "title": "DroppedFindings",
+        "type": "object"
+      },
+      "Evidence": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "base_sha": {
+            "title": "Base Sha",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
+          "others": {
+            "items": {
+              "$ref": "#/components/schemas/PatchTest"
+            },
+            "title": "Others",
+            "type": "array"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "repro": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Repro",
+            "type": "array"
+          },
+          "tool": {
+            "title": "Tool",
+            "type": "string"
+          },
+          "waiver": {
+            "title": "Waiver",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "reason",
+          "waiver",
+          "tool",
+          "at",
+          "base_sha",
+          "repro",
+          "others",
+          "notes"
+        ],
+        "title": "Evidence",
+        "type": "object"
+      },
+      "Feedback": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "copied_from": {
+            "title": "Copied From",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "category",
+          "message",
+          "agent",
+          "at",
+          "copied_from"
+        ],
+        "title": "Feedback",
+        "type": "object"
+      },
+      "FindingDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "finding": {
+            "$ref": "#/components/schemas/FindingRef"
+          },
+          "newest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sighting"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pack": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FindingPack"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sighting"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run": {
+            "$ref": "#/components/schemas/RunRef"
+          },
+          "same_file": {
+            "items": {
+              "$ref": "#/components/schemas/FindingRef"
+            },
+            "title": "Same File",
+            "type": "array"
+          },
+          "same_file_total": {
+            "title": "Same File Total",
+            "type": "integer"
+          },
+          "wiki": {
+            "items": {
+              "$ref": "#/components/schemas/WikiPage"
+            },
+            "title": "Wiki",
+            "type": "array"
+          }
+        },
+        "required": [
+          "finding",
+          "run",
+          "previous",
+          "newest",
+          "pack",
+          "same_file",
+          "same_file_total",
+          "wiki"
+        ],
+        "title": "FindingDetail",
+        "type": "object"
+      },
+      "FindingFacets": {
+        "additionalProperties": false,
+        "properties": {
+          "repos": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Repos",
+            "type": "array"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "types": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Types",
+            "type": "array"
+          }
+        },
+        "required": [
+          "repos",
+          "sources",
+          "types"
+        ],
+        "title": "FindingFacets",
+        "type": "object"
+      },
+      "FindingFilters": {
+        "additionalProperties": false,
+        "properties": {
+          "change": {
+            "enum": [
+              "all",
+              "new",
+              "fixed"
+            ],
+            "title": "Change",
+            "type": "string"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "pack_status": {
+            "title": "Pack Status",
+            "type": "string"
+          },
+          "q": {
+            "title": "Q",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "severity",
+          "source",
+          "type",
+          "q",
+          "change",
+          "pack_status",
+          "limit",
+          "offset"
+        ],
+        "title": "FindingFilters",
+        "type": "object"
+      },
+      "FindingPack": {
+        "additionalProperties": false,
+        "properties": {
+          "description_html": {
+            "title": "Description Html",
+            "type": "string"
+          },
+          "draft_pr_url": {
+            "title": "Draft Pr Url",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "merged_prs": {
+            "items": {
+              "$ref": "#/components/schemas/MergedPr"
+            },
+            "title": "Merged Prs",
+            "type": "array"
+          },
+          "recommendation_html": {
+            "title": "Recommendation Html",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "kind",
+          "title",
+          "description_html",
+          "recommendation_html",
+          "draft_pr_url",
+          "merged_prs"
+        ],
+        "title": "FindingPack",
+        "type": "object"
+      },
       "FindingRef": {
         "additionalProperties": false,
         "properties": {
           "file_path": {
             "title": "File Path",
             "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
           },
           "line": {
             "title": "Line",
@@ -38,6 +681,7 @@
           }
         },
         "required": [
+          "id",
           "repo",
           "file_path",
           "path",
@@ -48,6 +692,83 @@
           "source"
         ],
         "title": "FindingRef",
+        "type": "object"
+      },
+      "FindingRow": {
+        "additionalProperties": false,
+        "description": "``is_new`` is missing on a fixed finding: it isn't in the run the list is about.",
+        "properties": {
+          "file_path": {
+            "title": "File Path",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "is_new": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is New"
+          },
+          "line": {
+            "title": "Line",
+            "type": "integer"
+          },
+          "pack": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PackRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "file_path",
+          "path",
+          "line",
+          "type",
+          "severity",
+          "title",
+          "source",
+          "pack"
+        ],
+        "title": "FindingRow",
         "type": "object"
       },
       "FindingsDelta": {
@@ -96,6 +817,226 @@
           "fixed_findings"
         ],
         "title": "FindingsDelta",
+        "type": "object"
+      },
+      "FindingsList": {
+        "additionalProperties": false,
+        "properties": {
+          "delta": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ListDelta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "facets": {
+            "$ref": "#/components/schemas/FindingFacets"
+          },
+          "filtered_total": {
+            "title": "Filtered Total",
+            "type": "integer"
+          },
+          "filters": {
+            "$ref": "#/components/schemas/FindingFilters"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/FindingRow"
+            },
+            "title": "Findings",
+            "type": "array"
+          },
+          "matrix": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            "title": "Matrix",
+            "type": "object"
+          },
+          "matrix_prev": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "type": "object"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matrix Prev"
+          },
+          "pack_matrix": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/PackWork"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pack Matrix"
+          },
+          "packs": {
+            "$ref": "#/components/schemas/ListPacks"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "trend": {
+            "additionalProperties": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "title": "Trend",
+            "type": "object"
+          },
+          "trend_all": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Trend All",
+            "type": "array"
+          }
+        },
+        "required": [
+          "run",
+          "previous",
+          "matrix",
+          "matrix_prev",
+          "pack_matrix",
+          "facets",
+          "delta",
+          "total",
+          "filtered_total",
+          "findings",
+          "trend",
+          "trend_all",
+          "packs",
+          "filters"
+        ],
+        "title": "FindingsList",
+        "type": "object"
+      },
+      "FindingsTrends": {
+        "additionalProperties": false,
+        "properties": {
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/HistoryPoint"
+            },
+            "title": "History",
+            "type": "array"
+          },
+          "pack_matrix": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/PackWork"
+            },
+            "title": "Pack Matrix",
+            "type": "object"
+          },
+          "run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "run",
+          "history",
+          "pack_matrix"
+        ],
+        "title": "FindingsTrends",
+        "type": "object"
+      },
+      "GuardedPack": {
+        "additionalProperties": false,
+        "properties": {
+          "exception": {
+            "title": "Exception",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "line": {
+            "title": "Line",
+            "type": "integer"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "repo",
+          "path",
+          "line",
+          "status",
+          "severity",
+          "exception"
+        ],
+        "title": "GuardedPack",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -215,6 +1156,743 @@
           "instruction"
         ],
         "title": "HandoffPart",
+        "type": "object"
+      },
+      "HistoryEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "at",
+          "note",
+          "agent"
+        ],
+        "title": "HistoryEntry",
+        "type": "object"
+      },
+      "HistoryPoint": {
+        "additionalProperties": false,
+        "properties": {
+          "by_repo": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            "title": "By Repo",
+            "type": "object"
+          },
+          "new_repos": {
+            "items": {
+              "type": "string"
+            },
+            "title": "New Repos",
+            "type": "array"
+          },
+          "pipeline": {
+            "title": "Pipeline",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "scanned_repos": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scanned Repos",
+            "type": "array"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "unreviewed": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Unreviewed",
+            "type": "object"
+          }
+        },
+        "required": [
+          "run_id",
+          "pipeline",
+          "started_at",
+          "scanned_repos",
+          "new_repos",
+          "unreviewed",
+          "by_repo"
+        ],
+        "title": "HistoryPoint",
+        "type": "object"
+      },
+      "ListDelta": {
+        "additionalProperties": false,
+        "properties": {
+          "first_scan_new": {
+            "title": "First Scan New",
+            "type": "integer"
+          },
+          "first_scan_repos": {
+            "items": {
+              "type": "string"
+            },
+            "title": "First Scan Repos",
+            "type": "array"
+          },
+          "fixed": {
+            "title": "Fixed",
+            "type": "integer"
+          },
+          "new": {
+            "title": "New",
+            "type": "integer"
+          },
+          "reworded": {
+            "title": "Reworded",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "new",
+          "fixed",
+          "reworded",
+          "first_scan_repos",
+          "first_scan_new"
+        ],
+        "title": "ListDelta",
+        "type": "object"
+      },
+      "ListPacks": {
+        "additionalProperties": false,
+        "properties": {
+          "by_status": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Status",
+            "type": "object"
+          },
+          "open_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Open Ids",
+            "type": "array"
+          },
+          "open_total": {
+            "title": "Open Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "by_status",
+          "open_total",
+          "open_ids"
+        ],
+        "title": "ListPacks",
+        "type": "object"
+      },
+      "MergedPr": {
+        "additionalProperties": false,
+        "properties": {
+          "merged_at": {
+            "title": "Merged At",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "number",
+          "title",
+          "url",
+          "merged_at"
+        ],
+        "title": "MergedPr",
+        "type": "object"
+      },
+      "NoAgentCredit": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "caller": {
+            "title": "Caller",
+            "type": "string"
+          },
+          "warning": {
+            "title": "Warning",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent",
+          "caller",
+          "warning"
+        ],
+        "title": "NoAgentCredit",
+        "type": "object"
+      },
+      "PackDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "brief_html": {
+            "title": "Brief Html",
+            "type": "string"
+          },
+          "class_exception": {
+            "title": "Class Exception",
+            "type": "string"
+          },
+          "class_parent": {
+            "title": "Class Parent",
+            "type": "string"
+          },
+          "class_unverified": {
+            "title": "Class Unverified",
+            "type": "boolean"
+          },
+          "detected_at": {
+            "title": "Detected At",
+            "type": "string"
+          },
+          "draft_pr_url": {
+            "title": "Draft Pr Url",
+            "type": "string"
+          },
+          "duplicate_of": {
+            "title": "Duplicate Of",
+            "type": "string"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Evidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "feedback": {
+            "items": {
+              "$ref": "#/components/schemas/Feedback"
+            },
+            "title": "Feedback",
+            "type": "array"
+          },
+          "finding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StoredFinding"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "finding_class": {
+            "title": "Finding Class",
+            "type": "string"
+          },
+          "guard": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClassGuard"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/HistoryEntry"
+            },
+            "title": "History",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "layer": {
+            "title": "Layer",
+            "type": "string"
+          },
+          "line": {
+            "title": "Line",
+            "type": "integer"
+          },
+          "merged_prs": {
+            "items": {
+              "$ref": "#/components/schemas/MergedPr"
+            },
+            "title": "Merged Prs",
+            "type": "array"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "recurrence_of": {
+            "title": "Recurrence Of",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "wiki": {
+            "items": {
+              "$ref": "#/components/schemas/WikiPage"
+            },
+            "title": "Wiki",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "status",
+          "kind",
+          "layer",
+          "severity",
+          "score",
+          "repo",
+          "path",
+          "line",
+          "run_id",
+          "detected_at",
+          "draft_pr_url",
+          "merged_prs",
+          "duplicate_of",
+          "recurrence_of",
+          "brief_html",
+          "history",
+          "evidence",
+          "feedback",
+          "finding_class",
+          "class_unverified",
+          "class_parent",
+          "class_exception",
+          "guard",
+          "finding",
+          "wiki"
+        ],
+        "title": "PackDetail",
+        "type": "object"
+      },
+      "PackFacets": {
+        "additionalProperties": false,
+        "properties": {
+          "classes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Classes",
+            "type": "array"
+          },
+          "kinds": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Kinds",
+            "type": "array"
+          },
+          "layers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Layers",
+            "type": "array"
+          },
+          "repos": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Repos",
+            "type": "array"
+          }
+        },
+        "required": [
+          "repos",
+          "kinds",
+          "layers",
+          "classes"
+        ],
+        "title": "PackFacets",
+        "type": "object"
+      },
+      "PackFilters": {
+        "additionalProperties": false,
+        "properties": {
+          "cls": {
+            "title": "Cls",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "layer": {
+            "title": "Layer",
+            "type": "string"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "q": {
+            "title": "Q",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "sort": {
+            "enum": [
+              "priority",
+              "found",
+              "moved"
+            ],
+            "title": "Sort",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "layer",
+          "kind",
+          "severity",
+          "q",
+          "cls",
+          "status",
+          "sort",
+          "limit",
+          "offset"
+        ],
+        "title": "PackFilters",
+        "type": "object"
+      },
+      "PackRef": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "kind"
+        ],
+        "title": "PackRef",
+        "type": "object"
+      },
+      "PackRow": {
+        "additionalProperties": false,
+        "properties": {
+          "class_exception": {
+            "title": "Class Exception",
+            "type": "boolean"
+          },
+          "class_parent": {
+            "title": "Class Parent",
+            "type": "string"
+          },
+          "detected_at": {
+            "title": "Detected At",
+            "type": "string"
+          },
+          "draft_pr_url": {
+            "title": "Draft Pr Url",
+            "type": "string"
+          },
+          "finding_class": {
+            "title": "Finding Class",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "layer": {
+            "title": "Layer",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "status_updated_at": {
+            "title": "Status Updated At",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "repo",
+          "kind",
+          "layer",
+          "severity",
+          "score",
+          "status",
+          "path",
+          "status_updated_at",
+          "detected_at",
+          "draft_pr_url",
+          "finding_class",
+          "class_parent",
+          "class_exception"
+        ],
+        "title": "PackRow",
+        "type": "object"
+      },
+      "PackWork": {
+        "additionalProperties": false,
+        "description": "Counts by pack status; \"none\" is a finding without a pack.",
+        "properties": {
+          "by_status": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Status",
+            "type": "object"
+          },
+          "open_by_severity": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Open By Severity",
+            "type": "object"
+          },
+          "resolved_by_severity": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Resolved By Severity",
+            "type": "object"
+          }
+        },
+        "required": [
+          "by_status",
+          "resolved_by_severity",
+          "open_by_severity"
+        ],
+        "title": "PackWork",
+        "type": "object"
+      },
+      "PacksList": {
+        "additionalProperties": false,
+        "properties": {
+          "facets": {
+            "$ref": "#/components/schemas/PackFacets"
+          },
+          "filters": {
+            "$ref": "#/components/schemas/PackFilters"
+          },
+          "packs": {
+            "items": {
+              "$ref": "#/components/schemas/PackRow"
+            },
+            "title": "Packs",
+            "type": "array"
+          },
+          "statuses": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Statuses",
+            "type": "object"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "packs",
+          "total",
+          "statuses",
+          "facets",
+          "filters"
+        ],
+        "title": "PacksList",
+        "type": "object"
+      },
+      "PatchTest": {
+        "additionalProperties": false,
+        "properties": {
+          "base": {
+            "title": "Base",
+            "type": "string"
+          },
+          "patched": {
+            "title": "Patched",
+            "type": "string"
+          },
+          "test": {
+            "title": "Test",
+            "type": "string"
+          }
+        },
+        "required": [
+          "test",
+          "patched",
+          "base"
+        ],
+        "title": "PatchTest",
+        "type": "object"
+      },
+      "RepoGuard": {
+        "additionalProperties": false,
+        "properties": {
+          "commit": {
+            "title": "Commit",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "proof_test": {
+            "title": "Proof Test",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "commit",
+          "proof_test",
+          "status",
+          "note"
+        ],
+        "title": "RepoGuard",
         "type": "object"
       },
       "RepoRunRow": {
@@ -498,6 +2176,37 @@
         "title": "RunFindings",
         "type": "object"
       },
+      "RunRef": {
+        "additionalProperties": false,
+        "properties": {
+          "pipeline": {
+            "title": "Pipeline",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          }
+        },
+        "required": [
+          "run_id",
+          "pipeline",
+          "started_at"
+        ],
+        "title": "RunRef",
+        "type": "object"
+      },
       "RunRow": {
         "additionalProperties": false,
         "properties": {
@@ -739,6 +2448,356 @@
         "title": "RunsList",
         "type": "object"
       },
+      "SeenFinding": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "line": {
+            "title": "Line",
+            "type": "integer"
+          },
+          "reworded": {
+            "title": "Reworded",
+            "type": "boolean"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "severity",
+          "line",
+          "reworded"
+        ],
+        "title": "SeenFinding",
+        "type": "object"
+      },
+      "Sighting": {
+        "additionalProperties": false,
+        "properties": {
+          "finding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SeenFinding"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          }
+        },
+        "required": [
+          "run_id",
+          "started_at",
+          "finding"
+        ],
+        "title": "Sighting",
+        "type": "object"
+      },
+      "SimilarMatch": {
+        "additionalProperties": false,
+        "properties": {
+          "area_recurrence": {
+            "title": "Area Recurrence",
+            "type": "boolean"
+          },
+          "detected_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detected At"
+          },
+          "distance": {
+            "title": "Distance",
+            "type": "number"
+          },
+          "file_path": {
+            "title": "File Path",
+            "type": "string"
+          },
+          "finding_class": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finding Class"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "pack_id": {
+            "title": "Pack Id",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          },
+          "same_file": {
+            "title": "Same File",
+            "type": "boolean"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pack_id",
+          "repo",
+          "file_path",
+          "kind",
+          "finding_class",
+          "title",
+          "status",
+          "severity",
+          "detected_at",
+          "resolved_at",
+          "same_file",
+          "distance",
+          "area_recurrence"
+        ],
+        "title": "SimilarMatch",
+        "type": "object"
+      },
+      "SimilarPacks": {
+        "additionalProperties": false,
+        "description": "What is left out depends on why there are no matches; ``reason`` says it in words.",
+        "properties": {
+          "area_recurrence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AreaRecurrence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "dialect": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dialect"
+          },
+          "embedded": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedded"
+          },
+          "embedder": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embedder"
+          },
+          "evidence_only": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Only"
+          },
+          "matchable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Matchable"
+          },
+          "matches": {
+            "items": {
+              "$ref": "#/components/schemas/SimilarMatch"
+            },
+            "title": "Matches",
+            "type": "array"
+          },
+          "query": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SimilarQuery"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "available",
+          "matches"
+        ],
+        "title": "SimilarPacks",
+        "type": "object"
+      },
+      "SimilarQuery": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before"
+          },
+          "k": {
+            "title": "K",
+            "type": "integer"
+          },
+          "max_distance": {
+            "title": "Max Distance",
+            "type": "number"
+          },
+          "pack_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pack Id"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repo"
+          },
+          "statuses": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Statuses",
+            "type": "array"
+          }
+        },
+        "required": [
+          "pack_id",
+          "repo",
+          "statuses",
+          "before",
+          "after",
+          "max_distance",
+          "k"
+        ],
+        "title": "SimilarQuery",
+        "type": "object"
+      },
       "Skipped": {
         "additionalProperties": false,
         "properties": {
@@ -756,6 +2815,78 @@
           "why"
         ],
         "title": "Skipped",
+        "type": "object"
+      },
+      "StatusSaved": {
+        "additionalProperties": false,
+        "properties": {
+          "attribution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentCredit"
+              },
+              {
+                "$ref": "#/components/schemas/NoAgentCredit"
+              }
+            ],
+            "title": "Attribution"
+          },
+          "draft_pr_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Draft Pr Url"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "status_note": {
+            "title": "Status Note",
+            "type": "string"
+          },
+          "status_updated_at": {
+            "title": "Status Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "status_note",
+          "status_updated_at",
+          "draft_pr_url",
+          "attribution"
+        ],
+        "title": "StatusSaved",
+        "type": "object"
+      },
+      "StoredFinding": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "run_id"
+        ],
+        "title": "StoredFinding",
         "type": "object"
       },
       "ValidationError": {
@@ -797,6 +2928,82 @@
         ],
         "title": "ValidationError",
         "type": "object"
+      },
+      "WikiPage": {
+        "additionalProperties": false,
+        "properties": {
+          "cites": {
+            "title": "Cites",
+            "type": "boolean"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "title",
+          "cites"
+        ],
+        "title": "WikiPage",
+        "type": "object"
+      },
+      "_PackStatusRequest": {
+        "properties": {
+          "expect_status": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expect Status"
+          },
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
+          },
+          "note": {
+            "default": "",
+            "title": "Note",
+            "type": "string"
+          },
+          "override_reason": {
+            "default": "",
+            "maxLength": 1000,
+            "title": "Override Reason",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "open",
+              "claimed",
+              "in_progress",
+              "unverified",
+              "resolved",
+              "wontfix",
+              "obsolete"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "_PackStatusRequest",
+        "type": "object"
       }
     }
   },
@@ -806,6 +3013,682 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/audit/dropped-findings.json": {
+      "get": {
+        "description": "Candidate findings the newest nightly scan dropped, per repo, stage and reason, with a few examples\neach (#166). Reads the file the run wrote; never a findings row.",
+        "operationId": "get_dropped_findings_json_audit_dropped_findings_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DroppedFindings"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Dropped Findings Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/findings/list.json": {
+      "get": {
+        "description": "One page of a run's findings, filtered, with the run's severity × repo matrix and the ids of the open packs\nto hand over. ``/audit/findings.json`` is the same with the runs in full and every point of the history.",
+        "operationId": "get_findings_list_json_audit_findings_list_json_get",
+        "parameters": [
+          {
+            "description": "default: newest finished run with findings stored",
+            "in": "query",
+            "name": "run_id",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "default: newest finished run with findings stored",
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "description": "comma-separated, e.g. CRITICAL,HIGH",
+            "in": "query",
+            "name": "severity",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "comma-separated, e.g. CRITICAL,HIGH",
+              "title": "Severity",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Source",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "type",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Type",
+              "type": "string"
+            }
+          },
+          {
+            "description": "substring of title or file path",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "substring of title or file path",
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "change",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "enum": [
+                "all",
+                "new",
+                "fixed"
+              ],
+              "title": "Change",
+              "type": "string"
+            }
+          },
+          {
+            "description": "comma-separated pack statuses; 'none' = no pack",
+            "in": "query",
+            "name": "pack_status",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "comma-separated pack statuses; 'none' = no pack",
+              "title": "Pack Status",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingsList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Findings List Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/findings/trends.json": {
+      "get": {
+        "description": "Findings per repo and severity after each of the last runs, and the pack work on the last one's findings.",
+        "operationId": "get_findings_trends_json_audit_findings_trends_json_get",
+        "parameters": [
+          {
+            "description": "the last run shown; default: the newest with findings stored",
+            "in": "query",
+            "name": "run_id",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "the last run shown; default: the newest with findings stored",
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingsTrends"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Findings Trends Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/findings/{finding_id}/detail.json": {
+      "get": {
+        "description": "One stored finding: its run, pack and wiki pages, and the same finding in the run before and the newest one.",
+        "operationId": "get_finding_json_audit_findings__finding_id__detail_json_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "finding_id",
+            "required": true,
+            "schema": {
+              "title": "Finding Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Finding Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/packs/list.json": {
+      "get": {
+        "description": "One page of packs, filtered, with how many the filters match in each status.",
+        "operationId": "get_packs_list_json_audit_packs_list_json_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "description": "world_model | specialist",
+            "in": "query",
+            "name": "layer",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "world_model | specialist",
+              "title": "Layer",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "description": "comma-separated, e.g. CRITICAL,HIGH",
+            "in": "query",
+            "name": "severity",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "comma-separated, e.g. CRITICAL,HIGH",
+              "title": "Severity",
+              "type": "string"
+            }
+          },
+          {
+            "description": "substring of id, title, file or repo",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "substring of id, title, file or repo",
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "description": "finding class (#53): its packs and its class pack",
+            "in": "query",
+            "name": "cls",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "finding class (#53): its packs and its class pack",
+              "title": "Cls",
+              "type": "string"
+            }
+          },
+          {
+            "description": "comma-separated statuses; default: every one",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "comma-separated statuses; default: every one",
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          {
+            "description": "most severe first, or newest",
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "default": "priority",
+              "description": "most severe first, or newest",
+              "enum": [
+                "priority",
+                "found",
+                "moved"
+              ],
+              "title": "Sort",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PacksList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Packs List Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/packs/{pack_id}/detail.json": {
+      "get": {
+        "description": "One pack for its page: the brief as safe HTML, status history, evidence, feedback, class guard, and the\nfinding, PRs and wiki pages it goes with. ``/audit/packs/{pack_id}`` is the pack as stored.",
+        "operationId": "get_pack_detail_json_audit_packs__pack_id__detail_json_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pack_id",
+            "required": true,
+            "schema": {
+              "title": "Pack Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PackDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Pack Detail Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/packs/{pack_id}/similar": {
+      "get": {
+        "description": "Earlier findings near this pack by meaning (pgvector, #335): one query filtered by repo, status, time and\ndistance. Candidates only: they change no status, metric or autonomy level until #336's gate passes.\n``available: false`` on SQLite or a Postgres without pgvector.",
+        "operationId": "get_similar_packs_audit_packs__pack_id__similar_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pack_id",
+            "required": true,
+            "schema": {
+              "title": "Pack Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Comma-separated statuses to search",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "default": "resolved",
+              "description": "Comma-separated statuses to search",
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Repo to search (default: the pack's; * for any)",
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "Repo to search (default: the pack's; * for any)",
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "description": "ISO time: detected before (default: the pack's detection time)",
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "ISO time: detected before (default: the pack's detection time)",
+              "title": "Before",
+              "type": "string"
+            }
+          },
+          {
+            "description": "ISO time: detected at or after",
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "ISO time: detected at or after",
+              "title": "After",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Cosine distance cap",
+            "in": "query",
+            "name": "max_distance",
+            "required": false,
+            "schema": {
+              "default": 0.35,
+              "description": "Cosine distance cap",
+              "maximum": 2.0,
+              "minimum": 0.0,
+              "title": "Max Distance",
+              "type": "number"
+            }
+          },
+          {
+            "in": "query",
+            "name": "k",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "K",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimilarPacks"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Similar Packs",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/packs/{pack_id}/status": {
+      "post": {
+        "description": "Update a pack's lifecycle status (persisted in YAML and reflected in INDEX.json).",
+        "operationId": "set_agent_pack_status_audit_packs__pack_id__status_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pack_id",
+            "required": true,
+            "schema": {
+              "title": "Pack Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_PackStatusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusSaved"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Set Agent Pack Status",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
     "/audit/runs.json": {
       "get": {
         "description": "Runs of every pipeline (``GET /audit/runs`` lists ecosystem runs only), plus facet counts.",

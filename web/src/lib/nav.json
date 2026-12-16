@@ -4,7 +4,11 @@
       { "href": "/", "label": "Overview", "icon": "layout-dashboard" },
       { "href": "/ui/repos", "label": "Repos", "icon": "folder-git-2" },
       { "href": "/ui/runs", "label": "Runs", "icon": "play" },
-      { "href": "/ui/findings", "label": "Findings", "icon": "bug" },
+      { "href": "/ui/findings", "label": "Findings", "icon": "bug", "children": [
+        { "href": "/ui/findings", "label": "List" },
+        { "href": "/ui/findings/trends", "label": "Trends" },
+        { "href": "/ui/findings/dropped", "label": "Dropped" }
+      ] },
       { "href": "/ui/packs", "label": "Packs", "icon": "package" },
       { "href": "/audit/prs", "label": "Pull requests", "icon": "git-pull-request" },
       { "href": "/ui/wiki", "label": "Wiki", "icon": "book-open" }
@@ -48,6 +52,7 @@
   "leftOut": [
     { "path": "/ui", "why": "the Overview's other address" },
     { "path": "/ui/runs/{run_id}", "why": "opened from Runs" },
+    { "path": "/ui/findings/{finding_id}", "why": "opened from Findings" },
     { "path": "/ui/packs/{pack_id}", "why": "opened from Packs" },
     { "path": "/ui/wiki/{repo}", "why": "opened from Wiki" },
     { "path": "/ui/wiki/{repo}/{page}", "why": "opened from Wiki" },

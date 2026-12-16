@@ -322,29 +322,17 @@ def repos_data(output_dir: str | Path) -> dict[str, Any]:
 
 # ── packs board ──────────────────────────────────────────────────────────────
 
-def packs_board(
-    output_dir: str | Path,
-    *,
-    repo: str = "",
-    layer: str = "",
-    kind: str = "",
-    severity: str = "",
-    q: str = "",
-    cls: str = "",
-    per_column: int = BOARD_PER_COLUMN,
-) -> dict[str, Any]:
-    """Packs grouped by lifecycle status, most severe then highest score first.
+def pack_facets(entries: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """The values each filter can take, over every pack."""
+    return {name: sorted({str(e.get(key) or "") for e in entries} - {""}) for name, key in
+            (("repos", "repo"), ("kinds", "kind"), ("layers", "layer"), ("classes", "finding_class"))}
 
-    Totals are after filtering; each column lists at most ``per_column`` cards. Facets
-    cover every pack, so the filters can be read off them.
-    """
+
+def filter_packs(output_dir: str | Path, *, repo: str = "", layer: str = "", kind: str = "", severity: str = "",
+                 q: str = "", cls: str = "") -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Every pack's index entry, and those the filters match: most severe, then highest score first. A class's filter
+    matches its packs and its class pack."""
     entries = _pack_entries(output_dir)
-    facets = {
-        "repos": sorted({e.get("repo", "") for e in entries if e.get("repo")}),
-        "kinds": sorted({e.get("kind", "") for e in entries if e.get("kind")}),
-        "layers": sorted({e.get("layer", "") for e in entries if e.get("layer")}),
-        "classes": sorted({e.get("finding_class", "") for e in entries if e.get("finding_class")}),
-    }
     sev_set = {x.strip().upper() for x in severity.split(",") if x.strip()}
     ql = q.strip().lower()
     rows = [
@@ -357,26 +345,41 @@ def packs_board(
         and (not ql or any(ql in str(e.get(k, "")).lower() for k in ("id", "title", "file_path", "repo")))
     ]
     rows.sort(key=lambda e: (_sev_rank(e.get("severity", "")), -float(e.get("score") or 0), e.get("id", "")))
+    return entries, rows
+
+
+def pack_card(e: dict[str, Any]) -> dict[str, Any]:
+    from auditor.ui_runs import _display_path
+
+    return {k: e.get(k) for k in ("id", "title", "repo", "kind", "layer", "severity", "score",
+                                  "status_updated_at", "draft_pr_url", "detected_at",
+                                  "finding_class", "class_parent", "class_exception")} | {
+        "path": _display_path(e.get("repo", ""), e.get("file_path", "")) if e.get("file_path") else ""}
+
+
+def packs_board(
+    output_dir: str | Path,
+    *,
+    per_column: int = BOARD_PER_COLUMN,
+    **filters: str,
+) -> dict[str, Any]:
+    """Packs grouped by lifecycle status, most severe then highest score first.
+
+    Totals are after filtering; each column lists at most ``per_column`` cards. Facets
+    cover every pack, so the filters can be read off them.
+    """
+    entries, rows = filter_packs(output_dir, **filters)
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for e in rows:
         grouped[str(e.get("status") or "open")].append(e)
-
-    def _card(e: dict[str, Any]) -> dict[str, Any]:
-        from auditor.ui_runs import _display_path
-
-        return {k: e.get(k) for k in ("id", "title", "repo", "kind", "layer", "severity", "score",
-                                      "status_updated_at", "draft_pr_url", "detected_at",
-                                      "finding_class", "class_parent", "class_exception")} | {
-            "path": _display_path(e.get("repo", ""), e.get("file_path", "")) if e.get("file_path") else ""}
-
     statuses = PACK_STATUSES + sorted(set(grouped) - set(PACK_STATUSES))
     return {
         "columns": [{"status": st, "total": len(grouped.get(st, [])),
-                     "packs": [_card(e) for e in grouped.get(st, [])[:per_column]]} for st in statuses],
+                     "packs": [pack_card(e) for e in grouped.get(st, [])[:per_column]]} for st in statuses],
         "total": len(rows),
-        "facets": facets,
-        "filters": {"repo": repo, "layer": layer, "kind": kind, "severity": severity, "q": q, "cls": cls,
-                    "per_column": per_column},
+        "facets": pack_facets(entries),
+        "filters": {k: filters.get(k, "") for k in ("repo", "layer", "kind", "severity", "q", "cls")}
+        | {"per_column": per_column},
     }
 
 
