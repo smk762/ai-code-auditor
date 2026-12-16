@@ -10,7 +10,7 @@ from pathlib import Path
 
 from argus_cortex.fs import PathRefused, safe_join
 
-from auditor import repo_resolver, vendored
+from auditor import pack_awareness, repo_resolver, vendored
 from auditor.chunker import extract_code_units
 from auditor.config import RepoConfig
 from auditor.contracts import CodeUnit, DiffAuditResult, FileDiff, Finding, ImpactResult
@@ -172,6 +172,10 @@ def run_diff_audit(
     # Files the repo's config names as not product code (argus-ci's suite-rules fixtures) are not audited.
     exclude = tuple(getattr(repo, "exclude", ()) or ())
     changed = [p for p in changed if not excluded(str(p), exclude)]
+    # The generated agent-packs stub is ai-code-auditor's own text, reviewed here; a finding on a suite repo's
+    # synced copy can't be fixed there (#1029). Only an exact, stub-only change is skipped.
+    by_path = {fd.new_path: fd for fd in file_diffs if fd.new_path and not fd.is_deleted}
+    changed = [p for p in changed if not _generated_stub(repo.name, p, by_path.get(p), read)]
 
     if not changed:
         return DiffAuditResult(
@@ -316,6 +320,16 @@ def _renamed_finding(finding: Finding, src: Path, dest: Path) -> Finding:
     import dataclasses
 
     return dataclasses.replace(finding, file_path=_moved(finding.file_path, src, dest))
+
+
+def _generated_stub(repo: str, rel: str, fd: FileDiff | None, read: Any) -> bool:
+    """Whether *rel*'s change only installs the agent-packs stub ``pack_awareness`` generates for *repo*."""
+    if fd is None or rel.replace("\\", "/").removeprefix("./") not in pack_awareness.AWARENESS_FILES:
+        return False
+    raw = read(rel)
+    if raw is None:
+        return False
+    return pack_awareness.generated_stub_change(repo, rel, raw.decode("utf-8", errors="replace"), fd)
 
 
 def _contained_paths(repo_path: Path, paths: list[str]) -> list[str]:
