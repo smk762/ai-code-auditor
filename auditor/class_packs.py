@@ -15,8 +15,8 @@ commit, proof test, fixtures). The nightly step then proves it and closes childr
    fixture and staying quiet on a negative one, and the second run shows the test isn't vacuous.
    It's the evidence bar's repro rule (#58), applied to the guard.
 3. **Attributed:** the guard closes only what its own rule covers. A guard recorded with a static
-   rule (``rule="ruff:B905,S110,S112"``) is run on the child's file as it was just before the guard
-   commit. A hit counts toward the child when the code around it names the finding's identifiers
+   rule (``rule="ruff:B905,S110,S112"``, or argus-ci's: ``"suite:data-path-join"``) is run on the
+   child's file as it was just before the guard commit. A hit counts toward the child when the code around it names the finding's identifiers
    (``rule_attributed``): two shared names, one of them distinctive, or one when the hit's text
    also sits in the child's cited snippet. Line numbers alone never attribute: a diff_audit child
    cites the start of its unit (a ``def``, a module docstring), not the bad line.
@@ -286,21 +286,25 @@ def _material(d: dict[str, Any]) -> Any:
 
 # ── recording and proving guards ─────────────────────────────────────────────
 
-RULE_TOOLS = frozenset({"ruff"})
+RULE_TOOLS = frozenset({"ruff", "suite"})
 _RULE_CLOSURE = re.compile(r"class_guard \([^)]*\): rule ")
 _RULE_CODE = re.compile(r"^[A-Z]+[0-9]+$")
+_SUITE_RULE = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 
 
 def parse_rule(spec: str) -> dict[str, Any] | None:
-    """``"ruff:B905,S110"`` → ``{"tool": "ruff", "select": ["B905", "S110"]}``; empty → None."""
+    """``"ruff:B905,S110"`` → ``{"tool": "ruff", "select": ["B905", "S110"]}``; empty → None. ``suite`` is
+    argus-ci's shared catalogue, by rule id: ``"suite:data-path-join"`` (#771)."""
     spec = (spec or "").strip()
     if not spec:
         return None
     tool, sep, codes = spec.partition(":")
-    select = sorted({c.strip().upper() for c in codes.split(",") if c.strip()})
-    if not sep or tool.strip().lower() not in RULE_TOOLS or not select or not all(_RULE_CODE.match(c) for c in select):
-        raise ValueError("rule must be a tool and its rule codes, like 'ruff:B905,S110,S112'")
-    return {"tool": tool.strip().lower(), "select": select}
+    tool = tool.strip().lower()
+    shape = _SUITE_RULE if tool == "suite" else _RULE_CODE
+    select = sorted({c.strip().lower() if tool == "suite" else c.strip().upper() for c in codes.split(",") if c.strip()})
+    if not sep or tool not in RULE_TOOLS or not select or not all(shape.match(c) for c in select):
+        raise ValueError("rule must be a tool and its rule codes, like 'ruff:B905,S110,S112' or 'suite:data-path-join'")
+    return {"tool": tool, "select": select}
 
 
 def record_guard(output_dir: str | Path, pack_id: str, *, repo: str, commit: str, proof_test: str,
@@ -517,7 +521,13 @@ RuleRunner = Callable[[str, str, dict[str, Any]], "list[RuleHit] | None"]
 
 def rule_hits(source: str, path: str, rule: dict[str, Any]) -> list[RuleHit] | None:
     """The guard rule's hits in *source* (as file *path*), noqa disabled: a waived line is still the
-    pattern. None when the rule can't run (no ruff, a crash), which must never read as "no hits"."""
+    pattern. None when the rule can't run (no ruff, no catalogue, a crash), which must never read as "no hits"."""
+    if rule.get("tool") == "suite":
+        from auditor import suite_rules
+
+        found = suite_rules.source_hits(source, path, rule["select"])
+        text = source.splitlines()
+        return None if found is None else [RuleHit(n, r, text[n - 1]) for r, n in found if 0 < n <= len(text)]
     exe = shutil.which("ruff") or str(Path(sys.executable).with_name("ruff"))
     if rule.get("tool") != "ruff" or not Path(exe).is_file():
         return None
