@@ -190,7 +190,7 @@ def test_a_profile_has_only_its_own_jobs() -> None:
     assert "standing_agents.yaml" in profile.REPO_SET_FILES
 
 
-def test_the_routes_and_the_page(tmp_path: Path, monkeypatch) -> None:
+def test_the_routes(tmp_path: Path, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
     from auditor import audit_api
@@ -204,7 +204,6 @@ def test_the_routes_and_the_page(tmp_path: Path, monkeypatch) -> None:
     assert text.status_code == 200 and "## Responsibility" in text.text
     assert client.get("/audit/standing-agents/job/handoff").json()["prompt"] == text.text
     assert client.get("/audit/standing-agents/nope/handoff").status_code == 404
-    assert "/audit/standing-agents.json" in client.get("/ui/timers").text
 
 
 def test_the_cli_records_a_run(tmp_path: Path, monkeypatch, capsys) -> None:

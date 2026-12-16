@@ -1,4 +1,7 @@
-"""Data for the architecture & patterns page: violations, pattern proposals, extraction candidates."""
+"""Data for the architecture pages: violations, pattern proposals, extraction candidates.
+
+``architecture_data`` is all of it at once (``GET /audit/architecture.json``); the functions after it each read one
+part (``auditor/routes/structure.py``)."""
 from __future__ import annotations
 
 import json
@@ -149,6 +152,114 @@ def architecture_data(output_dir: str | Path, repo_names: list[str],
         "extraction": _candidates(out_dir, decisions_path or _decisions_path()),
         "cycles": cycle_data(out_dir),
         "repos": sorted(repo_names),
+    }
+
+
+def violations_data(output_dir: str | Path, repo_names: list[str], *, rule: str = "", repo: str = "",
+                    limit: int = 200, offset: int = 0) -> dict[str, Any]:
+    """One page of the violations, each with its pack; the counts are over all of them. ``source`` is None when no
+    report has been written."""
+    from auditor.agent_pack import architecture_pack_id
+
+    out_dir = Path(output_dir)
+    found = _violations(out_dir, repo_names) or {"source": None, "generated_at": None, "violations": []}
+    rows = found["violations"]
+    picked = [v for v in rows if (not rule or v["rule"] == rule) and (not repo or v["repo"] == repo)]
+    return {
+        "source": found["source"], "generated_at": found["generated_at"],
+        "violations": [{**v, "pack": _pack_ref(out_dir, architecture_pack_id(v["repo"], v["rule"], v["path"]))}
+                       for v in picked[offset:offset + limit]],
+        "total": len(picked),
+        "by_rule": dict(Counter(v["rule"] for v in rows)),
+        "by_repo": dict(Counter(v["repo"] for v in rows if v["repo"])),
+        "filters": {"rule": rule, "repo": repo, "limit": limit, "offset": offset},
+    }
+
+
+def _pack_ref(output_dir: Path, pid: str) -> dict[str, str] | None:
+    from auditor.agent_pack import load_pack
+
+    pk = load_pack(output_dir, pid)
+    return {"id": pid, "status": pk.get("status") or "open"} if pk else None
+
+
+def patterns_data(output_dir: str | Path) -> dict[str, Any]:
+    proposals = _proposals(Path(output_dir))
+    rows = None if proposals is None else [
+        {k: p.get(k, "") for k in ("name", "status", "domain", "recommendation", "risk")} for p in proposals]
+    return {"patterns": rows, "by_status": dict(Counter(p["status"] for p in rows or []))}
+
+
+VIEWS = ("open", "approved", "dismissed")
+
+
+def _view(c: dict[str, Any]) -> str:
+    return c["decision"]["status"] if c["decision"] else "open"
+
+
+def _texts(value: Any) -> list[str]:
+    return [str(v) for v in value] if isinstance(value, list) else [str(value)] if value else []
+
+
+def _candidate_row(c: dict[str, Any]) -> dict[str, Any]:
+    d, pk = c["decision"], c["pack"]
+    # a dismissed candidate's old pack still lists its copies, but nobody is working through them
+    tracked = pk["copies"] if pk and d["status"] == "approved" else []
+    return {
+        "id": c["id"], "title": c["title"] or c["id"], "domain": c["domain"] or "", "priority": c["priority"] or "",
+        "score": None if c["score"] is None else float(c["score"]), "copy_risk": c["copy_risk"], "repos": c["repos"],
+        "copies": len(tracked) or len(c["units"]),
+        "left": sum(u.get("state") != "gone" for u in tracked) if tracked else None,
+        "reported": c["reported"],
+        "decision": {"status": d["status"], **{k: d.get(k) or "" for k in
+                                               ("target_repo", "target_module", "note", "decided_at")}} if d else None,
+        "pack": {"id": pk["id"], "status": pk["status"]} if pk else None,
+    }
+
+
+def _risk_order(c: dict[str, Any]) -> tuple[float, float]:
+    """Copy risk first (#60): what agents are most likely to copy again goes to the top."""
+    return (-(c["copy_risk"]["score"] if c["copy_risk"] else -1.0), -(c["score"] or 0.0))
+
+
+def extraction_list(output_dir: str | Path, *, view: str = "", repo: str = "", limit: int = 50,
+                    offset: int = 0) -> dict[str, Any]:
+    """One page of the candidates without their copies. ``views`` counts them all; ``by_repo`` counts the view's."""
+    data = _candidates(Path(output_dir), _decisions_path())
+    every = data["candidates"] if data else []
+    in_view = [c for c in every if not view or _view(c) == view]
+    picked = sorted((c for c in in_view if not repo or repo in c["repos"]), key=_risk_order)
+    views = Counter(_view(c) for c in every)
+    return {
+        "found": data is not None, "generated_at": data["generated_at"] if data else None,
+        "candidates": [_candidate_row(c) for c in picked[offset:offset + limit]], "total": len(picked),
+        "views": {v: views[v] for v in VIEWS},
+        "by_repo": dict(sorted(Counter(r for c in in_view for r in c["repos"]).items())),
+        "decisions_error": data["decisions_error"] if data else "",
+        "candidates_error": data["candidates_error"] if data else "",
+        "filters": {"view": view, "repo": repo, "limit": limit, "offset": offset},
+    }
+
+
+def extraction_one(output_dir: str | Path, candidate_id: str, repo_names: list[str]) -> dict[str, Any] | None:
+    """One candidate with its copies, and the repos the shared code could go in. None when it is neither reported
+    nor decided."""
+    from auditor.extraction import DEFAULT_TARGET, unit_key
+
+    data = _candidates(Path(output_dir), _decisions_path())
+    c = next((c for c in data["candidates"] if c["id"] == candidate_id), None) if data else None
+    if c is None:
+        return None
+    tracked = {unit_key(u): u for u in (c["pack"]["copies"] if c["pack"] else [])}
+    units = [{**u, "state": tracked.pop(u["key"], {}).get("state")} for u in c["units"]]
+    # A copy the pack tracks but the latest report doesn't list (replaced, or no longer similar enough) still counts
+    # in ``left`` and ``copies``. It can't be chosen again: ``decide`` takes only the report's copies.
+    units += [{**{k: str(u.get(k) or "") for k in ("repo", "path", "symbol")}, "key": key, "suggested": False,
+               "chosen": False, "state": u.get("state")} for key, u in tracked.items()]
+    return {
+        "candidate": {**_candidate_row(c), "units": units,
+                      "rationale": _texts(c["rationale"]), "risks": _texts(c["risks"])},
+        "repos": sorted(repo_names), "default_target": DEFAULT_TARGET,
     }
 
 

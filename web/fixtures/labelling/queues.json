@@ -1,0 +1,103 @@
+{
+ "queues": [
+  {
+   "id": "outcome",
+   "total": 120,
+   "answered": 12,
+   "counted": 10,
+   "needed": 50,
+   "generated_at": "2026-01-10T02:00:00+00:00",
+   "missing": ""
+  },
+  {
+   "id": "harm",
+   "total": 3,
+   "answered": 1,
+   "counted": 1,
+   "needed": 3,
+   "generated_at": null,
+   "missing": ""
+  },
+  {
+   "id": "introduced",
+   "total": 60,
+   "answered": 60,
+   "counted": 52,
+   "needed": 60,
+   "generated_at": null,
+   "missing": ""
+  },
+  {
+   "id": "recurrence",
+   "total": 90,
+   "answered": 90,
+   "counted": 84,
+   "needed": 50,
+   "generated_at": "2026-01-10T02:00:00+00:00",
+   "missing": ""
+  },
+  {
+   "id": "recurrence-recheck",
+   "total": 30,
+   "answered": 12,
+   "counted": 12,
+   "needed": 30,
+   "generated_at": "2026-01-10T02:00:00+00:00",
+   "missing": ""
+  },
+  {
+   "id": "recurrence-matched",
+   "total": 0,
+   "answered": 0,
+   "counted": 0,
+   "needed": 0,
+   "generated_at": null,
+   "missing": "No matched round yet: run `ai-audit embeddings matched`."
+  },
+  {
+   "id": "repro",
+   "total": 200,
+   "answered": 0,
+   "counted": 0,
+   "needed": 50,
+   "generated_at": "2026-01-10T02:00:00+00:00",
+   "missing": ""
+  },
+  {
+   "id": "class-relabel",
+   "total": 0,
+   "answered": 0,
+   "counted": 0,
+   "needed": 0,
+   "generated_at": null,
+   "missing": "No relabel round for the current class prompt, or no gold set."
+  },
+  {
+   "id": "class-gold",
+   "total": 100,
+   "answered": 100,
+   "counted": 100,
+   "needed": 100,
+   "generated_at": "2026-01-10T02:00:00+00:00",
+   "missing": ""
+  },
+  {
+   "id": "class-gold-recheck",
+   "total": 19,
+   "answered": 19,
+   "counted": 19,
+   "needed": 19,
+   "generated_at": "2026-01-10T02:00:00+00:00",
+   "missing": ""
+  },
+  {
+   "id": "class-gold-settle",
+   "total": 14,
+   "answered": 3,
+   "counted": 3,
+   "needed": 14,
+   "generated_at": "2026-01-10T02:00:00+00:00",
+   "missing": ""
+  }
+ ]
+}

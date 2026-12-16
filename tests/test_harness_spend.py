@@ -178,7 +178,7 @@ def test_the_cli_reads_spend_and_records_a_later_cost(tmp_path: Path, ledger: Pa
     assert "spend $5.00" in capsys.readouterr().out
 
 
-def test_the_trust_page_shows_spend_against_gain(tmp_path: Path, ledger: Path, monkeypatch) -> None:
+def test_the_route_gives_spend_against_gain(tmp_path: Path, ledger: Path, monkeypatch) -> None:
     from auditor import audit_api
 
     c = _add(tmp_path, spend_usd=3.0, expected_effect=0.2)
@@ -191,6 +191,3 @@ def test_the_trust_page_shows_spend_against_gain(tmp_path: Path, ledger: Path, m
     assert priced["state"] == "insufficient" and priced["usd_per_unit"] is None and priced["spend"]["usd"] == 3.0
     assert unpriced["spend"]["usd"] is None
     assert body["spend"] == {"usd": 3.0, "changes_priced": 1, "changes_unknown": 1}
-    page = client.get("/ui/trust").text
-    assert "Spend vs gain" in page and "renderSpendGain(rep)" in page
-    assert 'x == null ? "unknown"' in page and "insufficient, not a gain" in page

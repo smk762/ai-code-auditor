@@ -4,7 +4,6 @@ classes lane against the $2.48 it needed, and the owner found out afterwards."""
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -291,7 +290,7 @@ def test_a_lane_the_ledger_charged_that_no_job_names_is_a_notice(tmp_path: Path,
     assert w["forecast:unmapped:brand_new"].alert_key == "unmapped"
 
 
-def test_the_watchdog_runs_it_and_the_route_and_page_show_it(tmp_path: Path, lim, monkeypatch) -> None:
+def test_the_watchdog_runs_it_and_the_route_serves_it(tmp_path: Path, lim, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
     from auditor import audit_api
@@ -304,5 +303,3 @@ def test_the_watchdog_runs_it_and_the_route_and_page_show_it(tmp_path: Path, lim
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     body = TestClient(audit_api.app).get("/audit/usage/forecast.json").json()
     assert body["problems"] == [] and "caps" in body and body["warn_hours_before"] == 36
-    page = (ROOT / "auditor/static/usage_dashboard.html").read_text(encoding="utf-8")
-    assert re.search(r"fetch\(`?\"?usage/forecast\.json", page)

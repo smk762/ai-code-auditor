@@ -271,8 +271,6 @@ def test_the_timers_page_says_what_starts_the_loop_and_when(tmp_path) -> None:
     # systemd allows quotes and several assignments on one line
     (tmp_path / "ai-audit-a.service").write_text(f'Environment="X=1" "{night_start.UNIT_VAR}=ai-audit-b.service"\n')
     assert timers._started_by("ai-audit-b", tmp_path) == ("ai-audit-a", "when its packs are ready")
-    page = (ROOT / "auditor/static/timers.html").read_text()
-    assert "u.started_when" in page
 
 
 def test_the_watchdog_warns_when_a_night_had_no_loop(tmp_path) -> None:

@@ -187,8 +187,6 @@ def test_through_the_api_each_token_counts_for_its_own_caller(tmp_path: Path, mo
     sonnet_row = _row(rep, f"agent:{SONNET}")
     assert (sonnet_row["claims"], sonnet_row["api_calls"], sonnet_row["api_refused"]) == (0, 1, 1)
     assert _row(rep, f"agent:{GROK}")["api_calls"] == 0  # idle, from the token store
-    page = api.get("/audit/agents/usage")
-    assert page.status_code == 200 and 'aria-current="page">Agents</a>' in page.text
     assert api.get("/audit/agents/usage.json").status_code == 404  # nothing stored yet: never built in the API
     from auditor import usage_store
 

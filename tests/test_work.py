@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import re
 import shlex
 import subprocess
 from datetime import UTC, datetime, timedelta
@@ -116,12 +115,79 @@ def test_a_dedupe_duplicate_is_its_own_group_and_a_decided_wontfix_stays_wontfix
     assert d["counts"] == {"wontfix": 1, "duplicate": 1, "todo": 1}
 
 
-def test_the_work_page_shows_open_work_by_default_and_resets_the_saved_choice() -> None:
-    page = (Path(work.__file__).parent / "static" / "work.html").read_text(encoding="utf-8")
-    default = re.search(r"const SHOW_DEFAULT = \[([^\]]*)\]", page).group(1)
-    assert "wontfix" not in default and "duplicate" not in default and "todo" in default
-    assert '["duplicate", "Duplicates"]' in page
-    assert 'store.get("work-show")' not in page  # the old key saved wontfix as shown: it must not be read
+def test_the_queue_is_one_page_of_what_matches_with_the_counts_of_the_whole_repo(tmp_path: Path) -> None:
+    write_index(tmp_path, [entry("o1"), entry("o2", kind="diff_audit"), entry("c1", status="claimed"),
+                           entry("u1", status="unverified"), entry("w1", status="wontfix"), entry("x", repo="other")])
+    every = work.queue(tmp_path, "r")
+    assert {i["id"] for i in every["rows"]} == {"o1", "o2", "c1", "u1", "w1"} and every["total"] == 5
+    assert every["counts"] == work.work_data(tmp_path, "r")["counts"]
+    assert set(every["next_up"]) == {"o1", "o2", "u1"} and every["open"] == 3  # what a hand-off would take
+    assert work.handoff(tmp_path, "r", every["next_up"], base_url="http://h")["skipped"] == []
+    todo = work.queue(tmp_path, "r", show="todo,in_flight", kind="Finding")
+    assert {i["id"] for i in todo["rows"]} == {"o1", "c1"} and todo["counts"] == every["counts"]
+    assert todo["kinds"] == {"Diff review": 1, "Finding": 2}  # the other kinds stay on offer
+    page = work.queue(tmp_path, "r", limit=2, offset=2)
+    assert [i["id"] for i in page["rows"]] == [i["id"] for i in every["rows"]][2:4] and page["total"] == 5
+    assert [i["id"] for i in work.queue(tmp_path, "r", q="C1")["rows"]] == ["c1"]
+    assert work.queue(tmp_path, "r", severity="info")["rows"] == []
+    assert {i["id"] for i in work.queue(tmp_path, "r", show="in_flight, unverified")["rows"]} == {"c1", "u1"}
+    assert work.queue(tmp_path, "r", show="open")["rows"] == []  # a status, not a group: never the whole repo
+
+
+def test_the_queue_hands_over_the_most_severe_however_it_is_sorted(tmp_path: Path) -> None:
+    packs = [{**entry(f"p{i:02}"), "severity": "HIGH" if i > 25 else "LOW", "status_updated_at": f"2026-01-{i + 1:02}"}
+             for i in range(30)]
+    write_index(tmp_path, packs)
+    q = work.queue(tmp_path, "r", sort="updated")
+    assert q["rows"][0]["id"] == "p29" and q["rows"][-1]["id"] == "p00"  # last moved first
+    assert len(q["next_up"]) == work.MAX_HANDOFF == q["handoff_max"] and q["open"] == 30
+    assert set(q["next_up"][:4]) == {"p26", "p27", "p28", "p29"}
+
+
+def test_packs_blocked_on_another_repo_take_no_place_in_the_next_hand_off(tmp_path: Path) -> None:
+    from auditor import pack_feedback
+
+    blocked = [f"b{i:02}" for i in range(work.MAX_HANDOFF)]
+    write_index(tmp_path, [*(entry(b) for b in blocked), entry("lower", severity="LOW")])
+    for b in blocked:
+        pack_feedback.record(tmp_path, b, category="blocked_on_repo", message="the fix belongs in another repo")
+    q = work.queue(tmp_path, "r")
+    assert q["next_up"] == ["lower"] and q["open"] == work.MAX_HANDOFF + 1
+    assert work.handoff(tmp_path, "r", q["next_up"], base_url="http://h")["ids"] == ["lower"]
+
+
+def test_the_web_apps_work_routes_answer_one_part_each(tmp_path: Path, monkeypatch) -> None:
+    from auditor import audit_api
+
+    write_index(tmp_path, [entry("f1")])
+    (tmp_path / work.TREND_NAME).write_text(json.dumps({"generated_at": "2026-01-02", "repos": {"r": {
+        "closed": [{"week": "2025-12-29", "resolved": 1, "wontfix": 0, "obsolete": 0}], "backlog": []}}}))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    c = TestClient(audit_api.app)
+    none = c.get("/audit/work/queue.json").json()
+    assert [r["repo"] for r in none["repos"]] == ["r"] and none["rows"] == [] and none["total"] == 0
+    assert [i["id"] for i in c.get("/audit/work/queue.json", params={"repo": "r", "show": "todo"}).json()["rows"]] == ["f1"]
+    assert c.get("/audit/work/queue.json", params={"repo": "r", "limit": 0}).status_code == 422
+    h = c.get("/audit/work/history.json", params={"repo": "r"}).json()
+    assert h["closed"][0]["resolved"] == 1 and "rows" not in h and "items" not in h
+    p = c.get("/audit/work/pack.json", params={"id": "f1"}).json()
+    assert (p["pack"]["repo"], p["pack"]["id"], p["brief_html"]) == ("r", "f1", "")  # its file is gone: the row still shows
+    assert c.get("/audit/work/pack.json", params={"id": "../f1"}).status_code == 404
+
+
+def test_the_work_panel_renders_a_brief_with_raw_html_escaped(tmp_path: Path, monkeypatch) -> None:
+    from auditor import audit_api
+    from auditor.agent_pack import AgentCodingPack
+
+    write_index(tmp_path, [entry("f1")])
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setattr("auditor.agent_pack.load_pack", lambda *_: {"work_item_id": "f1"})
+    monkeypatch.setattr(AgentCodingPack, "to_brief_md", lambda *_, **__: "# Title\n\n<script>alert(1)</script>\n\n## Why\n")
+    monkeypatch.setattr("auditor.pack_feedback.for_pack", lambda *_: [
+        {"category": "blocked_on_repo", "agent": "a:b", "at": "2026-01-02", "message": "fix <b>elsewhere</b>"}])
+    html = TestClient(audit_api.app).get("/audit/work/pack.json", params={"id": "f1"}).json()["brief_html"]
+    assert "<script" not in html and "&lt;script&gt;" in html and "Title" not in html and "Why" in html
+    assert "Agent feedback" in html and "blocked_on_repo" in html and "<b>elsewhere" not in html
 
 
 # ── the hand-off ─────────────────────────────────────────────────────────────
@@ -219,7 +285,6 @@ def test_every_agent_surface_says_only_the_listed_models_work_packs() -> None:
     ask the user to switch, and asks a token only for a listed agent id."""
     from auditor import agent_tokens
 
-    root = Path(__file__).resolve().parents[1]
     for name, text in _agent_surfaces().items():
         flat = " ".join(text.split())  # AGENTS.md and the flow wrap lines
         assert agent_tokens.LISTED_ONLY in flat, name
@@ -232,12 +297,6 @@ def test_every_agent_surface_says_only_the_listed_models_work_packs() -> None:
     # An MCP session that already holds a token never sees the 401: the server's instructions say it first.
     assert agent_tokens.LISTED_ONLY in mcp_server.INSTRUCTIONS
     assert all(aid in mcp_server.INSTRUCTIONS for _, aid, _ in agent_tokens.LISTED_MODELS)
-    page = (root / "auditor/static/architecture.html").read_text(encoding="utf-8")
-    # The page can't import the list: it points at the served flow, quoted (zsh globs an unquoted `?`) and for a
-    # repo the route knows, and keeps every clause of the rule.
-    assert agent_tokens.LISTED_ONLY.split(". ", 1)[1].replace("model's token.", "model's token") in page
-    assert "curl -s '${base}/audit/agent-flow?repo=${encodeURIComponent(flowRepo)}'" in page
-    assert "<tool>:<model> --scope" not in page
 
 
 def test_each_listed_model_names_the_line_its_token_is_issued_under() -> None:
@@ -339,7 +398,6 @@ def test_routes_serve_the_page_data_and_the_hand_off_as_json_or_text(tmp_path: P
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://h:8765")
     c = TestClient(audit_api.app)
-    assert c.get("/ui/work").status_code == 200
     assert [i["id"] for i in c.get("/audit/work.json", params={"repo": "r"}).json()["items"]] == ["f1"]
     j = c.get("/audit/work/handoff", params={"repo": "r", "ids": "f1"}).json()
     assert j["ids"] == ["f1"]
@@ -348,18 +406,6 @@ def test_routes_serve_the_page_data_and_the_hand_off_as_json_or_text(tmp_path: P
     assert c.get("/audit/work/handoff", params={"repo": "r"}).status_code == 422  # ids are required
     many = c.get("/audit/work/handoff", params={"ids": "f1"}).json()  # no repo: grouped by repo
     assert many["repos"] == ["r"] and many["instruction"] == j["instruction"]
-
-
-@pytest.mark.parametrize("page", ["findings.html", "work.html"])
-def test_pages_take_their_agent_instructions_from_the_api(page: str) -> None:
-    """Every agent hand-off has a UI path and an API path, and the UI's text comes from the API: a page that
-    wrote its own instructions would drift from what an agent calling /audit/work/handoff gets."""
-    from auditor import ui
-
-    html = (ui.STATIC_DIR / page).read_text(encoding="utf-8")
-    assert re.search(r"UI\.handoff(Copy)?\(", html)  # handoffCopy fetches through UI.handoff too
-    for own in ("/audit/validate_patch", "/brief", '"status":"claimed"', "X-API-Token"):
-        assert own not in html, f"{page} builds its own agent instructions ({own}); fetch them with UI.handoff"
 
 
 def test_a_pack_an_agent_said_is_blocked_on_another_repo_is_not_handed_out_again(tmp_path) -> None:

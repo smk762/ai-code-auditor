@@ -1,0 +1,74 @@
+"""The Overview's list of what needs attention (auditor/ui_overview.py)."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from auditor import ui, ui_overview
+
+QUIET = {"generated_at": "2026-11-14T06:00:00", "errors": [],
+         "last_run": {"run_id": "r", "pipeline": "repo-audit", "status": "success"}, "findings": None,
+         "packs": {"total": 1, "status_counts": {"open": 1, "unverified": 0}, "updated_at": None},
+         "spend": {"spent": 10.0, "cap": 100.0, "month_start": "2026-11-01T00:00:00+00:00"}}
+
+
+def _write(out: Path, name: str, data: object) -> None:
+    (out / name).parent.mkdir(parents=True, exist_ok=True)
+    (out / name).write_text(json.dumps(data), encoding="utf-8")
+
+
+@pytest.fixture
+def out(tmp_path: Path, monkeypatch) -> Path:
+    monkeypatch.setattr(ui, "summary_data", lambda _: json.loads(json.dumps(QUIET)))
+    return tmp_path
+
+
+def _seen(out: Path) -> list[tuple[str, str]]:
+    return [(a["kind"], a["level"]) for a in ui_overview.overview_data(out)["attention"]]
+
+
+def test_a_quiet_morning_lists_nothing(out: Path) -> None:
+    d = ui_overview.overview_data(out)
+    assert d["attention"] == [] and d["errors"] == [] and d["prs"] is None and d["night"] is None
+
+
+def test_everything_wrong_is_listed_worst_first(out: Path, monkeypatch) -> None:
+    bad = {**QUIET, "last_run": {**QUIET["last_run"], "status": "partial_success"},
+           "packs": {"total": 9, "status_counts": {"unverified": 2}, "updated_at": None},
+           "spend": {**QUIET["spend"], "spent": 85.0}}
+    monkeypatch.setattr(ui, "summary_data", lambda _: json.loads(json.dumps(bad)))
+    _write(out, "pr_intel.json", {"generated_at": "2026-11-14T05:00:00+00:00", "counts": {"open": 4, "blocked": 1, "ready": 2, "p0": 1}})
+    _write(out, "mithrandir/LATEST.json", {"run_id": "rest-1", "summary_one_liner": "done", "decisions_needed": [{}, {}]})
+    _write(out, "timers.json", {"units": [{"unit": "a", "health": "fail"}, {"unit": "b", "health": "warn"}]})
+    _write(out, "agent_packs/INDEX.json", {"packs": [
+        {"severity": "HIGH", "status": "open"}, {"severity": "HIGH", "status": "resolved"}, {"severity": "LOW", "status": "open"},
+        {"severity": "CRITICAL", "status": "open", "layer": "world_model"}]})
+    assert _seen(out) == [("jobs", "critical"), ("prs_p0", "critical"), ("run", "warn"), ("spend", "warn"), ("packs_high", "warn"),
+                          ("decisions", "warn"), ("prs_blocked", "warn"), ("packs_unverified", "warn")]
+    texts = {a["kind"]: a["text"] for a in ui_overview.overview_data(out)["attention"]}
+    assert texts["jobs"] == "1 job failed on the host: a" and texts["packs_high"] == "1 open pack is critical or high"
+    assert texts["decisions"].startswith("2 decisions wait") and texts["spend"].startswith("85%")
+    assert texts["prs_p0"] == "1 pull request or issue is P0: other work waits on it"
+
+
+def test_a_source_that_cannot_be_read_is_an_error_not_all_clear(out: Path) -> None:
+    (out / "pr_intel.json").write_text("{half", encoding="utf-8")
+    _write(out, "timers.json", ["not", "an", "object"])
+    d = ui_overview.overview_data(out)
+    assert [e.split(":")[0] for e in d["errors"]] == ["pull requests", "jobs"] and d["prs"] is None
+
+
+def test_a_repo_github_did_not_answer_for_is_not_all_clear(out: Path) -> None:
+    """The report's zeros leave that repo out."""
+    _write(out, "pr_intel.json", {"counts": {"open": 0}, "errors": [{"repo": r, "error": "timed out"} for r in ("forge", "harbour", "lantern", "quill")]})
+    d = ui_overview.overview_data(out)
+    assert d["attention"] == [] and d["errors"] == ["pull requests: not read for forge, harbour, lantern and 1 more"]
+
+
+def test_the_route_answers_with_no_reports_at_all(client: TestClient, memdb, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path / "empty"))
+    d = client.get("/audit/summary.json").json()
+    assert d["attention"] == [] and d["prs"] is None and d["errors"] == []

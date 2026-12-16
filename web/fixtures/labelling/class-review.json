@@ -1,0 +1,187 @@
+{
+ "generated_at": "2026-01-10T02:00:00+00:00",
+ "threshold": 0.12,
+ "evidence_only": true,
+ "packs": 120,
+ "classed": 40,
+ "unclassed": 80,
+ "pairs": 31,
+ "agreement": {
+  "classed_packs": 40,
+  "predicted": 10,
+  "right": 9,
+  "precision": 0.9,
+  "coverage": 0.25
+ },
+ "suggestions": [
+  {
+   "pack": {
+    "pack_id": "pack-forge-00000000a1",
+    "repo": "forge",
+    "title": "Registry call waits for ever",
+    "finding_class": "",
+    "models_said": "",
+    "file_path": "forge/x.py"
+   },
+   "suggested": "missing_timeout",
+   "votes": {
+    "missing_timeout": 2
+   },
+   "neighbours": [
+    {
+     "pack_id": "pack-harbour-00000000a2",
+     "repo": "harbour",
+     "title": "Upload call has no timeout",
+     "finding_class": "missing_timeout",
+     "models_said": "",
+     "file_path": "harbour/x.py",
+     "distance": 0.061
+    },
+    {
+     "pack_id": "pack-lantern-00000000a3",
+     "repo": "lantern",
+     "title": "Font download has no timeout",
+     "finding_class": "missing_timeout",
+     "models_said": "",
+     "file_path": "lantern/x.py",
+     "distance": 0.094
+    }
+   ]
+  }
+ ],
+ "new_class": [
+  {
+   "size": 3,
+   "verdict": "no_agreed_class",
+   "models_agreed": "",
+   "models_said": {
+    "(no agreement)": 3
+   },
+   "packs": [
+    {
+     "pack_id": "pack-forge-00000000a4",
+     "repo": "forge",
+     "title": "Help text names a flag that is gone",
+     "finding_class": "",
+     "models_said": "",
+     "file_path": "forge/x.py"
+    },
+    {
+     "pack_id": "pack-quarry-00000000a5",
+     "repo": "quarry",
+     "title": "README shows an old option",
+     "finding_class": "",
+     "models_said": "",
+     "file_path": "quarry/x.py"
+    },
+    {
+     "pack_id": "pack-harbour-00000000a6",
+     "repo": "harbour",
+     "title": "Usage line lists a removed command",
+     "finding_class": "",
+     "models_said": "",
+     "file_path": "harbour/x.py"
+    }
+   ]
+  },
+  {
+   "size": 3,
+   "verdict": "existing_class_without_guard",
+   "models_agreed": "logic_error",
+   "models_said": {
+    "logic_error": 3
+   },
+   "packs": [
+    {
+     "pack_id": "pack-lantern-00000000a7",
+     "repo": "lantern",
+     "title": "Percent shown over 100",
+     "finding_class": "",
+     "models_said": "",
+     "file_path": "lantern/x.py"
+    },
+    {
+     "pack_id": "pack-quarry-00000000a8",
+     "repo": "quarry",
+     "title": "Average divides by the wrong count",
+     "finding_class": "",
+     "models_said": "",
+     "file_path": "quarry/x.py"
+    },
+    {
+     "pack_id": "pack-forge-00000000a9",
+     "repo": "forge",
+     "title": "Share computed from rounded parts",
+     "finding_class": "",
+     "models_said": "",
+     "file_path": "forge/x.py"
+    }
+   ]
+  }
+ ],
+ "split": [
+  {
+   "finding_class": "resource_leak",
+   "packs": 9,
+   "groups": [
+    {
+     "size": 4,
+     "packs": [
+      {
+       "pack_id": "pack-harbour-00000000aa",
+       "repo": "harbour",
+       "title": "File handle kept open after an early return",
+       "finding_class": "resource_leak",
+       "models_said": "",
+       "file_path": "harbour/x.py"
+      }
+     ]
+    },
+    {
+     "size": 3,
+     "packs": [
+      {
+       "pack_id": "pack-forge-00000000ab",
+       "repo": "forge",
+       "title": "Child process left running after a timeout",
+       "finding_class": "resource_leak",
+       "models_said": "",
+       "file_path": "forge/x.py"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "boundary": [
+  {
+   "classes": [
+    "silent_failure",
+    "unhandled_error"
+   ],
+   "pairs": 1,
+   "examples": [
+    {
+     "a": {
+      "pack_id": "pack-quarry-00000000ac",
+      "repo": "quarry",
+      "title": "Import error turned into an empty list",
+      "finding_class": "silent_failure",
+      "models_said": "",
+      "file_path": "quarry/x.py"
+     },
+     "b": {
+      "pack_id": "pack-quarry-00000000ad",
+      "repo": "quarry",
+      "title": "Import error ends the run",
+      "finding_class": "unhandled_error",
+      "models_said": "",
+      "file_path": "quarry/x.py"
+     },
+     "distance": 0.083
+    }
+   ]
+  }
+ ],
+ "repo": null
+}

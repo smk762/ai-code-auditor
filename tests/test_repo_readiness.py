@@ -428,8 +428,6 @@ def test_the_api_serves_it_and_the_repos_page_shows_it(client, tmp_path: Path) -
     shown = ui_repos._readiness_by_repo(tmp_path)
     assert shown["by_repo"]["gone"]["level"] is None and "no mirror" in shown["by_repo"]["gone"]["reason"]
     assert shown["comparison"] == rep["comparison"]
-    page = (Path(rr.__file__).resolve().parent / "static" / "repos.html").read_text(encoding="utf-8")
-    assert "<dt>Readiness</dt>" in page and "renderReadiness(d.readiness)" in page
 
 
 @pytest.mark.parametrize("text,pinned", [

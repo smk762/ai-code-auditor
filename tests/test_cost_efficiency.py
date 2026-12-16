@@ -362,11 +362,6 @@ def test_the_api_serves_the_stored_report_and_never_builds_one_in_its_process(ap
         assert api.post("/audit/cost/refresh", headers={"X-API-Token": TOKEN}).status_code == 409
     finally:
         audit_api._cost_refresh_lock.release()
-    page = api.get("/ui/cost")
-    assert page.status_code == 200 and "/audit/cost/efficiency.json" in page.text and "<!--#nav-->" not in page.text
-    assert "generated_at" in page.text
-    for linked in ("trust.html", "usage_dashboard.html"):
-        assert 'href="/ui/cost"' in (Path(audit_api.__file__).parent / "static" / linked).read_text(encoding="utf-8")
 
 
 def test_the_isolated_refresh_writes_the_report_from_a_child_process(tmp_path: Path, monkeypatch) -> None:

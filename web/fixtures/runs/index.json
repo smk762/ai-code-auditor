@@ -1,0 +1,5 @@
+{
+  "runs.json": "/audit/runs.json",
+  "runs-failed.json": "/audit/runs.json?status=failed",
+  "run-summary.json": "/audit/runs/repo-audit-0001/summary.json"
+}

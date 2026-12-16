@@ -91,8 +91,3 @@ def test_nothing_that_resolves_closes_or_gates_packs_reads_it() -> None:
                 "autonomy", "extraction", "structure_packs", "outcome_causes", "harness_changes", "audit_api"):
         src = (root / f"{mod}.py").read_text(encoding="utf-8")
         assert "runtime_unchecked" not in src, f"{mod}.py reads the runtime-unchecked report: it is for people to read"
-
-
-def test_the_trust_page_shows_it_in_its_own_panel() -> None:
-    page = (Path(ru.__file__).resolve().parent / "static" / "trust.html").read_text(encoding="utf-8")
-    assert 'id="runtime-card"' in page and "renderRuntime(report.runtime_unchecked)" in page

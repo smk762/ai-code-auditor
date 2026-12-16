@@ -485,7 +485,7 @@ def test_emit_links_a_comeback_to_its_resolved_pack(tmp_path: Path, monkeypatch)
 
 # ── API, page, pipeline tail ─────────────────────────────────────────────────
 
-def test_api_serves_report_history_and_page(tmp_path: Path, memdb, monkeypatch) -> None:
+def test_api_serves_report_and_history(tmp_path: Path, memdb, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
     from auditor.audit_api import app
@@ -501,9 +501,6 @@ def test_api_serves_report_history_and_page(tmp_path: Path, memdb, monkeypatch) 
     assert set(body) >= {"false_resolve", "reopen", "recurrence", "scan_persistence", "agent_prs", "flow", "headline"}
     assert body["agent_prs"] is None  # no PR list cached: unknown, not zero
     assert len(client.get("/audit/trust.json?history=1").json()["history"]) == 1
-    page = client.get("/ui/trust")
-    assert page.status_code == 200 and 'aria-current="page">Trust</a>' in page.text
-    assert "/audit/trust.json" in page.text
 
 
 def test_refresh_endpoint_requires_auth(tmp_path: Path, monkeypatch) -> None:

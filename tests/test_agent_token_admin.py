@@ -63,19 +63,9 @@ def test_token_routes_are_admin_only(api: TestClient) -> None:
     assert agent_tokens.resolve(work).scope == "work" and len(agent_tokens.listing()) == 3
 
 
-def test_the_page_is_an_empty_shell_that_loads_the_list_with_a_credential(api: TestClient) -> None:
-    tok = agent_tokens.add(OPUS, "work", label="box-1")
-    page = api.get("/audit/agents/tokens")
-    assert page.status_code == 200 and 'class="ui-nav"' in page.text
-    assert agent_tokens.digest(tok)[:12] not in page.text and "box-1" not in page.text
-    assert 'UI.send("GET", `/audit/agents/tokens.json' in page.text  # asks for a credential on 401
-    for cmd in ("curl -s", "ai-audit agent-token add", "/audit/agents/tokens/revoke", "agent-token rotate"):
-        assert cmd in page.text  # the page shows the API and CLI equivalent of each action
-
-
 # ── shown once ───────────────────────────────────────────────────────────────
 
-def test_the_token_is_shown_once_and_never_in_the_list_log_store_or_page(api: TestClient) -> None:
+def test_the_token_is_shown_once_and_never_in_the_list_log_or_store(api: TestClient) -> None:
     res = _issue(api, label="box-1", note="first opus on box-1")
     tok = res["token"]
     assert tok.startswith("aat_") and res["suite_line"] == f"AUDIT_WORK_OPUS={tok}"
@@ -87,7 +77,6 @@ def test_the_token_is_shown_once_and_never_in_the_list_log_store_or_page(api: Te
     api.post("/audit/packs/x/status", headers=_h(new), json={"status": "claimed"})  # a use, logged
     lst = api.get("/audit/agents/tokens.json", headers=_h(SHARED))
     texts = {"list": lst.text, "log": action_log.log_path().read_text(), "store": agent_tokens.path().read_text(),
-             "page": api.get("/audit/agents/tokens").text,
              "cli": subprocess.run([sys.executable, str(ROOT / "cli.py"), "agent-token", "list"], check=False,
                                    capture_output=True, text=True, cwd=ROOT).stdout}
     for where, text in texts.items():

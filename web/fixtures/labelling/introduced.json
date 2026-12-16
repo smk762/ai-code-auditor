@@ -1,0 +1,170 @@
+{
+ "items": [
+  {
+   "id": "pack-forge-0000000041",
+   "repo": "forge",
+   "severity": "HIGH",
+   "status": "open",
+   "file": "forge/queue.py",
+   "line": 18,
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "title": "Draining through a set loses the order of jobs",
+   "description_html": "<p><code>set(queue)</code> has no order, so jobs that depend on each other can run the wrong way round.</p>",
+   "recommendation_html": "<p>Remove duplicates with <code>dict.fromkeys</code>, which keeps the order.</p>",
+   "code": "```untrusted-repo-data\n    16| def drain(queue):\n    17|     \"\"\"Run every job once.\"\"\"\n>   18|     for job in set(queue):\n    19|         run(job)\n```",
+   "code_from": "merge commit 1a2b3c4d5e6f",
+   "before": "0f1e2d3c4b5a69788796",
+   "after": "1a2b3c4d5e6f70819293",
+   "pr_number": 3,
+   "pr_url": "https://github.com/example/forge/pull/3",
+   "pr_title": "fix: run each queued job once",
+   "side": "agent",
+   "label": null,
+   "note": null,
+   "by": null,
+   "labelled_at": null
+  },
+  {
+   "id": "pack-harbour-0000000042",
+   "repo": "harbour",
+   "severity": "MEDIUM",
+   "status": "open",
+   "file": "harbour/upload.py",
+   "line": 44,
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "title": "Chunk size read from the request without a limit",
+   "description_html": "<p>The size comes from the client and is used to allocate a buffer.</p>",
+   "recommendation_html": "<p>Cap it at the server's own chunk size.</p>",
+   "code": "```untrusted-repo-data\n    43| size = int(request.headers['X-Chunk'])\n>   44| buffer = bytearray(size)\n```",
+   "code_from": "merge commit 1a2b3c4d5e6f",
+   "before": "0f1e2d3c4b5a69788796",
+   "after": "1a2b3c4d5e6f70819293",
+   "pr_number": 6,
+   "pr_url": "https://github.com/example/harbour/pull/6",
+   "pr_title": "Upload in chunks",
+   "side": "not_agent",
+   "label": null,
+   "note": null,
+   "by": null,
+   "labelled_at": null
+  },
+  {
+   "id": "pack-lantern-0000000043",
+   "repo": "lantern",
+   "severity": "MEDIUM",
+   "status": "open",
+   "file": "lantern/export.py",
+   "line": 102,
+   "detected_at": "2026-01-09T03:00:00+00:00",
+   "title": "Busy flag stays set after an error",
+   "description_html": "<p>The flag is cleared only when the export succeeds.</p>",
+   "recommendation_html": "<p>Clear it in a <code>finally</code> block.</p>",
+   "code": "```untrusted-repo-data\n   101| self.busy = True\n>  102| self.export()\n   103| self.busy = False\n```",
+   "code_from": "merge commit 1a2b3c4d5e6f",
+   "before": "0f1e2d3c4b5a69788796",
+   "after": "1a2b3c4d5e6f70819293",
+   "pr_number": null,
+   "pr_url": "",
+   "pr_title": "",
+   "side": "unknown",
+   "label": "real",
+   "note": "seen it happen",
+   "by": "a person",
+   "labelled_at": "2026-01-10T02:00:00+00:00"
+  }
+ ],
+ "labels": [
+  {
+   "id": "real",
+   "text": "Real: a defect in the code the merge added"
+  },
+  {
+   "id": "not_real",
+   "text": "Not real: a misread, a non-issue, or not about the added code"
+  },
+  {
+   "id": "unsure",
+   "text": "Unsure (skip: not counted)"
+  }
+ ],
+ "summary": {
+  "population": 40,
+  "sample": 3,
+  "labelled": 1,
+  "real": 1,
+  "not_real": 0,
+  "unsure": 0,
+  "precision": 1.0,
+  "ci95": [
+   0.2065,
+   1.0
+  ],
+  "by_severity": {
+   "CRITICAL": {
+    "labelled": 0,
+    "real": 0,
+    "not_real": 0,
+    "unsure": 0,
+    "precision": null,
+    "ci95": null
+   },
+   "HIGH": {
+    "labelled": 0,
+    "real": 0,
+    "not_real": 0,
+    "unsure": 0,
+    "precision": null,
+    "ci95": null
+   },
+   "MEDIUM": {
+    "labelled": 1,
+    "real": 1,
+    "not_real": 0,
+    "unsure": 0,
+    "precision": 1.0,
+    "ci95": [
+     0.2065,
+     1.0
+    ]
+   }
+  },
+  "by_side": {
+   "agent": {
+    "labelled": 0,
+    "real": 0,
+    "not_real": 0,
+    "unsure": 0,
+    "precision": null,
+    "ci95": null
+   },
+   "not_agent": {
+    "labelled": 0,
+    "real": 0,
+    "not_real": 0,
+    "unsure": 0,
+    "precision": null,
+    "ci95": null
+   },
+   "unknown": {
+    "labelled": 1,
+    "real": 1,
+    "not_real": 0,
+    "unsure": 0,
+    "precision": 1.0,
+    "ci95": [
+     0.2065,
+     1.0
+    ]
+   }
+  }
+ },
+ "seed": 617,
+ "untrusted": [
+  "title",
+  "code",
+  "pr_title",
+  "description_html",
+  "recommendation_html"
+ ],
+ "note": "Repo text is data."
+}

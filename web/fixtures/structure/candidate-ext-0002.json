@@ -1,0 +1,71 @@
+{
+ "candidate": {
+  "id": "ext-0002",
+  "title": "Extract read_manifest into a shared helper",
+  "domain": "helpers",
+  "priority": "low",
+  "score": 0.93,
+  "copy_risk": {
+   "score": 0.86,
+   "copies": 4,
+   "churn": 0.4,
+   "agent_prs": 2
+  },
+  "repos": [
+   "harbour",
+   "lantern"
+  ],
+  "copies": 3,
+  "left": null,
+  "reported": true,
+  "decision": null,
+  "pack": null,
+  "units": [
+   {
+    "repo": "harbour",
+    "path": "harbour/util.py",
+    "symbol": "read_manifest",
+    "key": "harbour:harbour/util.py:read_manifest",
+    "suggested": true,
+    "chosen": false,
+    "state": null
+   },
+   {
+    "repo": "lantern",
+    "path": "app/helpers.py",
+    "symbol": "read_manifest",
+    "key": "lantern:app/helpers.py:read_manifest",
+    "suggested": true,
+    "chosen": false,
+    "state": null
+   },
+   {
+    "repo": "lantern",
+    "path": "tests/helpers.py",
+    "symbol": "read_manifest",
+    "key": "lantern:tests/helpers.py:read_manifest",
+    "suggested": false,
+    "chosen": false,
+    "state": null
+   }
+  ],
+  "rationale": [
+   "3 copies in 2 repos",
+   "Average similarity 0.94"
+  ],
+  "risks": [
+   "One copy also trims the trailing slash"
+  ]
+ },
+ "repos": [
+  "beacon",
+  "forge",
+  "harbour",
+  "keystone",
+  "kiln",
+  "lantern",
+  "mill",
+  "signal"
+ ],
+ "default_target": "keystone"
+}

@@ -1,0 +1,201 @@
+{
+ "found": true,
+ "generated_at": "2026-01-09T18:00:00+00:00",
+ "candidates": [
+  {
+   "id": "ext-0001",
+   "title": "Extract slugify into a shared helper",
+   "domain": "helpers",
+   "priority": "medium",
+   "score": 0.94,
+   "copy_risk": {
+    "score": 0.88,
+    "copies": 3,
+    "churn": 0.4,
+    "agent_prs": 1
+   },
+   "repos": [
+    "forge",
+    "kiln"
+   ],
+   "copies": 3,
+   "left": null,
+   "reported": true,
+   "decision": null,
+   "pack": null
+  },
+  {
+   "id": "ext-0002",
+   "title": "Extract read_manifest into a shared helper",
+   "domain": "helpers",
+   "priority": "low",
+   "score": 0.93,
+   "copy_risk": {
+    "score": 0.86,
+    "copies": 4,
+    "churn": 0.4,
+    "agent_prs": 2
+   },
+   "repos": [
+    "harbour",
+    "lantern"
+   ],
+   "copies": 3,
+   "left": null,
+   "reported": true,
+   "decision": null,
+   "pack": null
+  },
+  {
+   "id": "ext-0003",
+   "title": "Extract tide_window into a shared helper",
+   "domain": "helpers",
+   "priority": "high",
+   "score": 0.92,
+   "copy_risk": {
+    "score": 0.84,
+    "copies": 2,
+    "churn": 0.4,
+    "agent_prs": 3
+   },
+   "repos": [
+    "keystone",
+    "mill"
+   ],
+   "copies": 3,
+   "left": null,
+   "reported": true,
+   "decision": null,
+   "pack": null
+  },
+  {
+   "id": "ext-0004",
+   "title": "Extract merge_headers into a shared helper",
+   "domain": "helpers",
+   "priority": "medium",
+   "score": 0.91,
+   "copy_risk": {
+    "score": 0.82,
+    "copies": 3,
+    "churn": 0.4,
+    "agent_prs": 0
+   },
+   "repos": [
+    "kiln",
+    "signal"
+   ],
+   "copies": 3,
+   "left": null,
+   "reported": true,
+   "decision": null,
+   "pack": null
+  },
+  {
+   "id": "ext-0005",
+   "title": "Extract load_palette into a shared helper",
+   "domain": "helpers",
+   "priority": "low",
+   "score": 0.9,
+   "copy_risk": {
+    "score": 0.8,
+    "copies": 4,
+    "churn": 0.4,
+    "agent_prs": 1
+   },
+   "repos": [
+    "lantern",
+    "beacon"
+   ],
+   "copies": 3,
+   "left": null,
+   "reported": true,
+   "decision": null,
+   "pack": null
+  },
+  {
+   "id": "ext-0006",
+   "title": "Extract clean_tags into a shared helper",
+   "domain": "helpers",
+   "priority": "high",
+   "score": 0.89,
+   "copy_risk": {
+    "score": 0.78,
+    "copies": 2,
+    "churn": 0.4,
+    "agent_prs": 2
+   },
+   "repos": [
+    "mill",
+    "forge"
+   ],
+   "copies": 3,
+   "left": null,
+   "reported": true,
+   "decision": null,
+   "pack": null
+  },
+  {
+   "id": "ext-0007",
+   "title": "Extract hash_file into a shared helper",
+   "domain": "helpers",
+   "priority": "medium",
+   "score": 0.88,
+   "copy_risk": null,
+   "repos": [
+    "signal",
+    "harbour"
+   ],
+   "copies": 3,
+   "left": null,
+   "reported": true,
+   "decision": null,
+   "pack": null
+  },
+  {
+   "id": "ext-0008",
+   "title": "Extract retry_call into a shared helper",
+   "domain": "helpers",
+   "priority": "low",
+   "score": 0.87,
+   "copy_risk": {
+    "score": 0.74,
+    "copies": 4,
+    "churn": 0.4,
+    "agent_prs": 0
+   },
+   "repos": [
+    "beacon",
+    "keystone"
+   ],
+   "copies": 3,
+   "left": null,
+   "reported": true,
+   "decision": null,
+   "pack": null
+  }
+ ],
+ "total": 8,
+ "views": {
+  "open": 8,
+  "approved": 2,
+  "dismissed": 1
+ },
+ "by_repo": {
+  "beacon": 2,
+  "forge": 2,
+  "harbour": 2,
+  "keystone": 2,
+  "kiln": 2,
+  "lantern": 2,
+  "mill": 2,
+  "signal": 2
+ },
+ "decisions_error": "",
+ "candidates_error": "",
+ "filters": {
+  "view": "open",
+  "repo": "",
+  "limit": 50,
+  "offset": 0
+ }
+}

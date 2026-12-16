@@ -464,7 +464,7 @@ def _tag_route(cfg: Any, path: str) -> dict[str, Any]:
             "source": f"auditor/server_tag.py; {path}: tag"}
 
 
-def _gates(output_dir: str | Path) -> dict[str, Any]:
+def gates(output_dir: str | Path) -> dict[str, Any]:
     from auditor import suspension, trust_eval
 
     try:
@@ -542,5 +542,5 @@ def build(output_dir: str | Path) -> dict[str, Any]:
         "unlocks": {"ranks": _ranks(cfg), "tokens": _tokens(), "model_tiers": _model_tiers(),
                     "merge_route": _merge_route(), "tag_route": _tag_route(cfg, path)},
         "overrides": _overrides(cfg, path, output_dir),
-        "gates": _gates(output_dir),
+        "gates": gates(output_dir),
     }

@@ -1,0 +1,89 @@
+{
+ "generated_at": "2026-01-10T02:00:00+00:00",
+ "items": [
+  {
+   "pack_id": "pack-forge-0000000001",
+   "repo": "forge",
+   "title": "Retry loop never gives up when the queue is full",
+   "outcome": "unverified",
+   "text": "none of the patch's tests fails on dev | 2 tests ran, both pass on dev",
+   "label": ""
+  },
+  {
+   "pack_id": "pack-harbour-0000000002",
+   "repo": "harbour",
+   "title": "Upload form keeps the old file name after a rename",
+   "outcome": "waived",
+   "text": "The behaviour is in a browser-only component and the repo has no DOM test environment. Checked by hand: renamed a file, uploaded it, saw the new name.",
+   "label": ""
+  },
+  {
+   "pack_id": "pack-lantern-0000000003",
+   "repo": "lantern",
+   "title": "Temporary folder left behind when the export fails",
+   "outcome": "unverified",
+   "text": "couldn't run the patch's tests on both trees | ImportError while collecting tests/test_export.py: No module named 'lantern_fonts'",
+   "label": ""
+  },
+  {
+   "pack_id": "pack-forge-0000000004",
+   "repo": "forge",
+   "title": "Assertion accepts any error message",
+   "outcome": "waived",
+   "text": "Test-only change: the assertion was too weak to fail on anything, so no test can fail on dev.",
+   "label": "fix_is_the_test"
+  },
+  {
+   "pack_id": "pack-quarry-0000000005",
+   "repo": "quarry",
+   "title": "Page size of zero returns every row",
+   "outcome": "unverified",
+   "text": "validate_patch timed out after 1800 s on the base tree",
+   "label": ""
+  }
+ ],
+ "choices": [
+  {
+   "id": "fix_is_the_test",
+   "label": "The fix is the test (no test can fail on dev)"
+  },
+  {
+   "id": "patch_or_base",
+   "label": "Patch or base (didn't apply, already merged)"
+  },
+  {
+   "id": "credentials",
+   "label": "Permission or credentials"
+  },
+  {
+   "id": "validator",
+   "label": "Validator gap or fault (timeout, crash, can't read results)"
+  },
+  {
+   "id": "environment",
+   "label": "Validator environment (deps, import, interpreter)"
+  },
+  {
+   "id": "not_testable",
+   "label": "Not testable by design (DOM, hardware, live service, no behaviour)"
+  },
+  {
+   "id": "no_test_ran",
+   "label": "No test could run (lint only, all skipped)"
+  },
+  {
+   "id": "no_repro",
+   "label": "Tests ran but don't show the bug"
+  },
+  {
+   "id": "unknown",
+   "label": "None of these"
+  },
+  {
+   "id": "unclear",
+   "label": "Can't tell (skip)"
+  }
+ ],
+ "labelled": 1,
+ "min_sample": 50
+}

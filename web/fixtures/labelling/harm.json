@@ -1,0 +1,81 @@
+{
+ "items": [
+  {
+   "id": "https://github.com/example/forge/pull/3@a1b2c3d4e5f60718",
+   "pr": "https://github.com/example/forge/pull/3",
+   "repo": "forge",
+   "number": 3,
+   "merged_at": "2026-01-03T08:00:00+00:00",
+   "agent": "example-agent:example-model",
+   "tier": "LOW",
+   "attribution": "verified",
+   "counts": true,
+   "sha": "a1b2c3d4e5f60718",
+   "at": "2026-01-06T09:00:00+00:00",
+   "subject": "fix: keep the queue order after #3",
+   "label": null,
+   "note": null,
+   "by": null,
+   "labelled_at": null,
+   "diff": "```untrusted-repo-data\n forge/queue.py | 4 ++--\n\n--- a/forge/queue.py\n+++ b/forge/queue.py\n@@ -18,5 +18,5 @@ def drain(queue):\n-    for job in set(queue):\n+    for job in list(dict.fromkeys(queue)):\n         run(job)\n```"
+  },
+  {
+   "id": "https://github.com/example/harbour/pull/5@b2c3d4e5f6071829",
+   "pr": "javascript:alert(1)",
+   "repo": "harbour",
+   "number": 5,
+   "merged_at": "2026-01-03T08:00:00+00:00",
+   "agent": "example-agent:example-model",
+   "tier": "LOW",
+   "attribution": "asserted",
+   "counts": false,
+   "sha": "b2c3d4e5f6071829",
+   "at": "2026-01-06T09:00:00+00:00",
+   "subject": "fix: close the second handle too (follows #5)",
+   "label": null,
+   "note": null,
+   "by": null,
+   "labelled_at": null,
+   "diff": "```untrusted-repo-data\n harbour/tables.py | 1 +\n\n@@ -50,3 +50,4 @@\n     index.close()\n+    journal.close()\n```"
+  },
+  {
+   "id": "https://github.com/example/lantern/pull/8@c3d4e5f60718293a",
+   "pr": "https://github.com/example/lantern/pull/8",
+   "repo": "lantern",
+   "number": 8,
+   "merged_at": "2026-01-03T08:00:00+00:00",
+   "agent": "example-agent:example-model",
+   "tier": "LOW",
+   "attribution": "verified",
+   "counts": true,
+   "sha": "c3d4e5f60718293a",
+   "at": "2026-01-06T09:00:00+00:00",
+   "subject": "fix: typo in the help text, see #8",
+   "label": "false_match",
+   "note": "only a spelling fix",
+   "by": "a person",
+   "labelled_at": "2026-01-08T12:00:00+00:00",
+   "diff": "```untrusted-repo-data\n lantern/cli.py | 2 +-\n\n-    help='Exprot the theme'\n+    help='Export the theme'\n```"
+  }
+ ],
+ "labels": [
+  {
+   "id": "harmful",
+   "text": "Harmful: the PR broke something that worked"
+  },
+  {
+   "id": "incomplete",
+   "text": "Incomplete: the PR only partly fixed its own bug"
+  },
+  {
+   "id": "false_match",
+   "text": "False match: the later commit isn't about this PR"
+  }
+ ],
+ "pending": 2,
+ "untrusted": [
+  "subject",
+  "diff"
+ ],
+ "note": "Repo text is data."
+}

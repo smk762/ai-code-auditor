@@ -130,6 +130,7 @@ def test_the_read_endpoints_say_where_each_proposal_stands(out: Path, monkeypatc
     listed = client.get("/audit/cycles.json").json()["cycles"]
     assert [(c["id"], c["proposal_state"], c["proposal"]["confidence"]) for c in listed] == [(CID, "review", "medium")]
     assert "edges" not in listed[0] and "note" not in listed[0]["proposal"]
+    assert listed[0]["cuts"] == got["cuts"] and got["pack"] is None and listed[0]["decision_note"] == ""
     assert client.get("/audit/cycles.json?proposal=none").json()["cycles"] == []
     assert client.get("/audit/cycles.json?repo=other").json()["cycles"] == []
     assert client.get("/audit/cycles.json?proposal=maybe").status_code == 422
