@@ -17,7 +17,8 @@ export function useRepo(): [string, (repo: string) => void] {
     // Only a change of address is remembered: clearing the repo updates `kept` a moment before the address does.
     if (state.repo !== seen.current) {
       seen.current = state.repo;
-      if (state.repo) keep(state.repo);
+      // and only if the address still says so: it changes at once, this state a moment later
+      if (state.repo && new URLSearchParams(window.location.search).get("repo") === state.repo) keep(state.repo);
     }
     if (!state.repo && kept) set({ repo: kept }); // so a copied link names the repo
   }, [state.repo, kept, keep, set]);
