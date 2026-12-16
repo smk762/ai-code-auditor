@@ -22,6 +22,7 @@ divergence is inconclusive.
 """
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import logging
@@ -124,7 +125,10 @@ def severity_for(name: str, detail: str = "") -> str:
         return "MEDIUM"
     if folded in _EXCEPTION_NAMES or "uncaughtexception" in folded or "unhandledrejection" in folded:
         return "HIGH"
-    if _STATUS_5XX.search(name) or _STATUS_5XX.search(detail or ""):
+    if _STATUS_5XX.search(name):
+        return "HIGH"
+    # A 5xx in the detail counts only for an HTTP-status property: other details carry times and sizes.
+    if any(word in folded for word in ("http", "status", "response")) and _STATUS_5XX.search(detail or ""):
         return "HIGH"
     return "MEDIUM"
 
@@ -286,7 +290,7 @@ def parse_workflow(text: str, filename: str) -> Workflow | None:
         origin = _literal(with_.get("origin") or "") or DEFAULT_ORIGIN
         time_limit = _literal(with_.get("time-limit") or "")
     spec = _join_workdir(workdir, spec_raw) if spec_raw else _join_workdir(workdir, "bombadil/spec.ts")
-    artifact = DEFAULT_ARTIFACT
+    uploads: list[tuple[str, str]] = []
     serve = ""
     for step in steps:
         if not isinstance(step, dict):
@@ -294,7 +298,7 @@ def parse_workflow(text: str, filename: str) -> Workflow | None:
         step_with = _as_dict(step.get("with"))
         uses = str(step.get("uses") or "")
         if "upload-artifact" in uses and step_with.get("name"):
-            artifact = str(step_with["name"])
+            uploads.append((str(step_with["name"]), str(step_with.get("path") or "")))
         if "bombadil-action" in uses:
             step_origin = _literal(step_with.get("origin") or "")
             if step_origin:
@@ -307,6 +311,9 @@ def parse_workflow(text: str, filename: str) -> Workflow | None:
         found = _command(str(step.get("run") or ""), "server")
         if found.startswith("node "):
             serve = found
+    # The trace's upload, not whichever upload (a server log, screenshots) comes last.
+    named = [name for name, path in uploads if "bombadil" in f"{name} {path}".lower()]
+    artifact = (named or [name for name, _ in uploads] or [DEFAULT_ARTIFACT])[0]
     build = [_literal(with_.get("build-command") or "")] if with_.get("build-command") else _build_steps(steps)
     build = [s for s in build if s]
     if with_.get("build-command") and "npm ci" not in build:
@@ -451,8 +458,15 @@ def findings_for(wf: Workflow, outcome: RunOutcome, *, repo: str, mirror: Path |
     return out
 
 
+_NO_VIOLATIONS = re.compile(rb'"violations"\s*:\s*\[\s*\]')
+_MAX_TRACE_LINE = 4 * 1024 * 1024
+
+
 def trace_from_zip(src: BinaryIO) -> str:
-    """``trace.jsonl`` from an actions artifact. The shallowest member wins, so ``shrunk/`` is not the run."""
+    """``trace.jsonl`` from an actions artifact. The shallowest member wins, so ``shrunk/`` is not the run.
+
+    Only the lines that carry violations are kept (they are all :func:`properties_in_trace` reads), so a
+    long run's trace is read to its end instead of cut at ``MAX_TRACE_BYTES``."""
     with zipfile.ZipFile(src) as zf:
         names = [
             n for n in zf.namelist()
@@ -462,8 +476,18 @@ def trace_from_zip(src: BinaryIO) -> str:
             return ""
         names.sort(key=lambda n: (n.count("/"), len(n)))
         info = zf.getinfo(names[0])
+        kept: list[bytes] = []
+        size = 0
         with zf.open(info) as fh:
-            return fh.read(MAX_TRACE_BYTES).decode("utf-8", errors="replace")
+            while line := fh.readline(_MAX_TRACE_LINE):
+                if b'"violations"' not in line or _NO_VIOLATIONS.search(line):
+                    continue
+                size += len(line)
+                if size > MAX_TRACE_BYTES:
+                    logger.warning("bombadil: violations in %s past %d bytes left out", names[0], MAX_TRACE_BYTES)
+                    break
+                kept.append(line if line.endswith(b"\n") else line + b"\n")
+        return b"".join(kept).decode("utf-8", errors="replace")
 
 
 class GitHub:
@@ -515,9 +539,12 @@ class GitHub:
             "User-Agent": "ai-code-auditor-bombadil",
             "X-GitHub-Api-Version": "2022-11-28",
         }
-        if self.token:
-            headers["Authorization"] = f"Bearer {self.token}"
         req = urllib.request.Request(url, headers=headers, method="GET")
+        if self.token:
+            # GitHub answers with a redirect to a signed storage URL on another host. urllib copies
+            # ordinary headers onto the redirect, so the token goes as an unredirected header: it
+            # reaches api.github.com only, never the storage host.
+            req.add_unredirected_header("Authorization", f"Bearer {self.token}")
         with tempfile.TemporaryFile() as tmp:
             try:
                 with http_open.urlopen(req, timeout=max(self.timeout_s, 180.0)) as resp:
@@ -542,10 +569,12 @@ def _check_slug(slug: str) -> str:
 
 
 def fetch_outcome(gh: GitHub, slug: str, wf: Workflow) -> RunOutcome | None:
-    """The latest completed run. None when that workflow has no completed run yet."""
+    """The latest completed scheduled run. None when that workflow has no completed one yet.
+
+    Only ``schedule`` runs count: a manual dispatch (a short time limit, another branch) is not the night's."""
     slug = _check_slug(slug)
     listed = gh.get_json(
-        f"/repos/{slug}/actions/workflows/{quote(wf.filename)}/runs?per_page=1&status=completed"
+        f"/repos/{slug}/actions/workflows/{quote(wf.filename)}/runs?per_page=1&event=schedule&status=completed"
     )
     runs = listed.get("workflow_runs") if isinstance(listed, dict) else None
     run = runs[0] if isinstance(runs, list) and runs else None
@@ -559,7 +588,12 @@ def fetch_outcome(gh: GitHub, slug: str, wf: Workflow) -> RunOutcome | None:
     jobs = gh.get_json(f"/repos/{slug}/actions/runs/{run_id}/jobs?per_page=100")
     for job in (jobs.get("jobs") if isinstance(jobs, dict) else None) or []:
         if isinstance(job, dict) and "leak" in str(job.get("name") or "").lower() and job.get("conclusion") == "failure":
-            outcome.leak_failed = True
+            # A leak job that failed in its install or build found no leak: when the steps are listed,
+            # the failed one has to be the leak check.
+            steps = [s for s in _as_list(job.get("steps")) if isinstance(s, dict)]
+            failed = [str(s.get("name") or "").lower() for s in steps if s.get("conclusion") == "failure"]
+            if not steps or any("leak" in name for name in failed):
+                outcome.leak_failed = True
     arts = gh.get_json(f"/repos/{slug}/actions/runs/{run_id}/artifacts?per_page=100")
     chosen: dict[str, Any] | None = None
     for art in (arts.get("artifacts") if isinstance(arts, dict) else None) or []:
@@ -705,6 +739,7 @@ def ingest(
     skipped: list[dict[str, str]] = []
     cleared: list[str] = []
     replace: list[str] = []
+    kept: set[str] = set()
     for mirror in mirrors:
         if not mirror.path.is_dir():
             errors.append({"repo": mirror.repo, "error": f"mirror not found: {mirror.path}"})
@@ -716,8 +751,9 @@ def ingest(
         for wf in workflows:
             try:
                 outcome = fetch_outcome(gh, mirror.slug, wf)
-            except BombadilError as exc:
-                errors.append({"repo": mirror.repo, "error": str(exc)})
+            # A cut download (a read timeout, a reset, a truncated zip) is this repo's error, not the run's.
+            except (BombadilError, OSError, ValueError, zipfile.BadZipFile, http.client.HTTPException) as exc:
+                errors.append({"repo": mirror.repo, "error": f"{type(exc).__name__}: {exc}"})
                 continue
             if outcome is None:
                 skipped.append({"repo": mirror.repo, "reason": f"no completed run of {wf.filename}"})
@@ -727,19 +763,26 @@ def ingest(
                 continue
             if outcome.conclusion not in {"failure", "timed_out"}:
                 skipped.append({"repo": mirror.repo, "reason": f"{wf.filename} concluded {outcome.conclusion}"})
+                kept.add(mirror.repo)
                 continue
             if not outcome.trace and not outcome.leak_failed:
                 skipped.append({"repo": mirror.repo, "reason": f"{wf.filename} failed with no trace"})
+                kept.add(mirror.repo)
                 continue
-            found = findings_for(wf, outcome, repo=mirror.repo, mirror=mirror.path if mirror.path.is_dir() else None)
+            found = findings_for(wf, outcome, repo=mirror.repo, mirror=mirror.path)
+            if not found:
+                # Failed for something the trace doesn't name (a build, a crash): that proves nothing gone.
+                skipped.append({"repo": mirror.repo, "reason": f"{wf.filename} failed with no violation in its trace"})
+                kept.add(mirror.repo)
+                continue
             for f in found:
                 run_ids[id(f)] = str(outcome.run_id)
             findings.extend(found)
             replace.append(mirror.repo)
-    # A repo we could not read keeps the findings it already has, including when another of its
-    # workflows came back green.
+    # A repo we could not read, or one of whose runs proved nothing, keeps the findings it already has,
+    # including when another of its workflows came back green.
     errored = {e["repo"] for e in errors}
-    cleared = [repo for repo in cleared if repo not in errored]
+    cleared = [repo for repo in cleared if repo not in errored and repo not in kept]
     drop = sorted(set(cleared) | set(replace))
     stored_run = ""
     pack_ids: list[str] = []

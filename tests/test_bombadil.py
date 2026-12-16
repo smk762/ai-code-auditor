@@ -329,3 +329,37 @@ def test_cli_accepts_the_command() -> None:
 
     args = cli._build_parser().parse_args(["bombadil", "--repo", "argus-studio", "--dry-run", "--json"])
     assert args.command == "bombadil" and args.repo == ["argus-studio"] and args.dry_run and args.json
+
+
+def test_review_fixes_severity_artifact_leak_and_a_failed_run_with_no_violation(quiet, memdb, tmp_path: Path) -> None:
+    # a 5xx-looking number in another property's detail (a time, a size) is not a server error
+    assert severity_for("noHorizontalScroll", '{"Always": {"time": 503}}') == "MEDIUM"
+    # the trace's upload wins over one that comes after it
+    two_uploads = NIGHTLY.replace(
+        "          path: bombadil-output\n",
+        "          path: bombadil-output\n      - uses: actions/upload-artifact@abc\n"
+        "        with:\n          name: server-log\n          path: server.log\n",
+    )
+    wf = parse_workflow(two_uploads, "bombadil-nightly.yml")
+    assert wf is not None and wf.artifact_name == "bombadil-output"
+
+    with memdb() as s:
+        s.add(AuditRun(run_id="scan-1", pipeline="repo-audit", status="success",
+                       started_at=NOW, finished_at=NOW, metadata_json={"scanned_repos": ["argus-studio"]}))
+    mirror = _mirror(tmp_path)
+    gh = _GitHub(_zip(TRACE))
+    out = tmp_path / "packs"
+    ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")
+    assert any("event=schedule" in p for p in gh.paths)
+    # a later failure whose trace names no violation (the build broke) keeps the findings
+    gh.trace = _zip(json.dumps({"url": "http://127.0.0.1:4173/", "violations": []}))
+    gh.run_id = 101
+    kept = ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")
+    assert kept["findings"] == [] and kept["cleared"] == []
+    from auditor import ui_runs
+
+    assert any(f["source"] == "bombadil" for f in ui_runs.findings_data("scan-1", output_dir=out)["findings"])
+    # a zip cut short is that repo's error, not a crash of the whole ingest
+    gh.trace = b"PK\x03\x04 not a zip"
+    broken = ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")
+    assert broken["errors"] and broken["errors"][0]["repo"] == "argus-studio"
