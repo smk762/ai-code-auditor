@@ -2,6 +2,7 @@
 // The list a detail page was opened from: its address (filters, sort and page are in it), the ids in the order shown,
 // and how far down it was scrolled. Kept for this tab, so a detail page can step to the next item and return to
 // the same view.
+import { useSearchParams } from "next/navigation";
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 export type Trail = { url: string; ids: string[] };
@@ -40,13 +41,14 @@ export function parseTrail(raw: string | null, base: string): Trail | null {
   }
 }
 
-/** Record the rows a list shows, in order, each time they change. */
+/** Record the rows a list shows, in order, each time they or the address change (two filters can show the same rows). */
 export function useRecordTrail(list: string, ids: readonly string[] | undefined) {
   const joined = ids?.join("\n");
+  const search = useSearchParams().toString();
   useEffect(() => {
     if (joined === undefined) return;
-    write(KEY(list), JSON.stringify({ url: listUrl(location.pathname, location.search), ids: joined ? joined.split("\n") : [] }));
-  }, [list, joined]);
+    write(KEY(list), JSON.stringify({ url: listUrl(location.pathname, search), ids: joined ? joined.split("\n") : [] }));
+  }, [list, joined, search]);
 }
 
 const never = () => () => {};

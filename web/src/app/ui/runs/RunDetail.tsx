@@ -4,7 +4,7 @@ import { AppLink } from "@/components/AppLink";
 import { Badge, Card, Delta, Empty, Grid, Kpi, RunStatus, Severity, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { ago, duration, int, SEVERITIES, when, words } from "@/lib/format";
-import { findingsUrl, runUrl } from "@/lib/links";
+import { findingsUrl, findingUrl, runUrl } from "@/lib/links";
 
 type Summary = Json<"/audit/runs/{run_id}/summary.json">;
 type Finding = NonNullable<Summary["findings"]["delta"]>["new_findings"][number];
@@ -32,10 +32,10 @@ function Findings({ list, none }: { list: Finding[] | undefined; none: string })
   if (!list.length) return <Empty>{none}</Empty>;
   return (
     <div className="table-wrap"><table><tbody>
-      {list.map((f, i) => (
-        <tr key={`${f.repo}:${f.file_path}:${f.line}:${i}`}>
+      {list.map((f) => (
+        <tr key={f.id}>
           <td><Severity value={f.severity} /></td>
-          <td>{f.title}<div className="muted mono">{f.repo} · {f.path}{f.line ? `:${f.line}` : ""}</div></td>
+          <td><a href={findingUrl(f.id)}>{f.title}</a><div className="muted mono">{f.repo} · {f.path}{f.line ? `:${f.line}` : ""}</div></td>
         </tr>
       ))}
     </tbody></table></div>

@@ -1,0 +1,71 @@
+{
+ "candidate": {
+  "id": "ext-0001",
+  "title": "Extract slugify into a shared helper",
+  "domain": "helpers",
+  "priority": "medium",
+  "score": 0.94,
+  "copy_risk": {
+   "score": 0.88,
+   "copies": 3,
+   "churn": 0.4,
+   "agent_prs": 1
+  },
+  "repos": [
+   "forge",
+   "kiln"
+  ],
+  "copies": 3,
+  "left": null,
+  "reported": true,
+  "decision": null,
+  "pack": null,
+  "units": [
+   {
+    "repo": "forge",
+    "path": "forge/util.py",
+    "symbol": "slugify",
+    "key": "forge:forge/util.py:slugify",
+    "suggested": true,
+    "chosen": false,
+    "state": null
+   },
+   {
+    "repo": "kiln",
+    "path": "app/helpers.py",
+    "symbol": "slugify",
+    "key": "kiln:app/helpers.py:slugify",
+    "suggested": true,
+    "chosen": false,
+    "state": null
+   },
+   {
+    "repo": "kiln",
+    "path": "tests/helpers.py",
+    "symbol": "slugify",
+    "key": "kiln:tests/helpers.py:slugify",
+    "suggested": false,
+    "chosen": false,
+    "state": null
+   }
+  ],
+  "rationale": [
+   "3 copies in 2 repos",
+   "Average similarity 0.94"
+  ],
+  "risks": [
+   "One copy also trims the trailing slash"
+  ]
+ },
+ "repos": [
+  "beacon",
+  "forge",
+  "harbour",
+  "keystone",
+  "kiln",
+  "lantern",
+  "mill",
+  "signal"
+ ],
+ "default_target": "keystone"
+}

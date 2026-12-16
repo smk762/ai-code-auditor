@@ -1,0 +1,102 @@
+{
+ "id": "cyc-0006",
+ "repo": "forge",
+ "members": [
+  "forge/hammer.py",
+  "forge/tongs.py"
+ ],
+ "reported": true,
+ "edges": [
+  {
+   "from": "forge/hammer.py",
+   "to": "forge/tongs.py",
+   "names": [
+    "load_tongs"
+   ],
+   "lazy": false,
+   "implicit": false,
+   "sites": [
+    "forge/hammer.py:8"
+   ]
+  },
+  {
+   "from": "forge/tongs.py",
+   "to": "forge/hammer.py",
+   "names": [
+    "load_hammer",
+    "LIMIT"
+   ],
+   "lazy": true,
+   "implicit": false,
+   "sites": [
+    "forge/tongs.py:9"
+   ]
+  }
+ ],
+ "cuts": [
+  {
+   "from": "forge/tongs.py",
+   "to": "forge/hammer.py",
+   "names": [
+    "load_hammer",
+    "LIMIT"
+   ]
+  }
+ ],
+ "edges_key": "k6",
+ "decision": {
+  "status": "approved",
+  "repo": "forge",
+  "note": "Move the tongs table into forge/tools.py.",
+  "decided_at": "2026-01-07T10:00:00+00:00",
+  "members": [
+   "forge/hammer.py",
+   "forge/tongs.py"
+  ],
+  "edges": [
+   {
+    "from": "forge/hammer.py",
+    "to": "forge/tongs.py",
+    "names": [
+     "load_tongs"
+    ],
+    "lazy": false,
+    "implicit": false,
+    "sites": [
+     "forge/hammer.py:8"
+    ]
+   },
+   {
+    "from": "forge/tongs.py",
+    "to": "forge/hammer.py",
+    "names": [
+     "load_hammer",
+     "LIMIT"
+    ],
+    "lazy": true,
+    "implicit": false,
+    "sites": [
+     "forge/tongs.py:9"
+    ]
+   }
+  ],
+  "cuts": [
+   {
+    "from": "forge/tongs.py",
+    "to": "forge/hammer.py",
+    "names": [
+     "load_hammer",
+     "LIMIT"
+    ]
+   }
+  ]
+ },
+ "was": null,
+ "pack": {
+  "id": "pack-cyc-0006",
+  "status": "open"
+ },
+ "proposal_state": "none",
+ "proposal": null,
+ "note_min": 20
+}

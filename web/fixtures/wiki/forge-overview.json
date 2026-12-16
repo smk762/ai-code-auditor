@@ -1,0 +1,44 @@
+{
+ "repo": "forge",
+ "slug": "overview",
+ "title": "Overview",
+ "html": "<h1 id=\"forge\">forge</h1>\n<p>forge keeps a queue of builds and runs them one at a time <a href=\"https://github.com/example/forge/blob/1a2b3c4d/forge/queue.py#L12-L40\"><code>forge/queue.py:L12-L40</code></a>. See <a href=\"#storage\">how it stores them</a>.</p>\n<pre><code class=\"language-mermaid\">graph TD; Queue--&gt;Worker\n</code></pre>\n<p>The worker takes step 0 and writes its result before the next.</p>\n<p>The worker takes step 1 and writes its result before the next.</p>\n<p>The worker takes step 2 and writes its result before the next.</p>\n<p>The worker takes step 3 and writes its result before the next.</p>\n<p>The worker takes step 4 and writes its result before the next.</p>\n<p>The worker takes step 5 and writes its result before the next.</p>\n<p>The worker takes step 6 and writes its result before the next.</p>\n<p>The worker takes step 7 and writes its result before the next.</p>\n<p>The worker takes step 8 and writes its result before the next.</p>\n<p>The worker takes step 9 and writes its result before the next.</p>\n<p>The worker takes step 10 and writes its result before the next.</p>\n<p>The worker takes step 11 and writes its result before the next.</p>\n<p>The worker takes step 12 and writes its result before the next.</p>\n<p>The worker takes step 13 and writes its result before the next.</p>\n<p>The worker takes step 14 and writes its result before the next.</p>\n<p>The worker takes step 15 and writes its result before the next.</p>\n<p>The worker takes step 16 and writes its result before the next.</p>\n<p>The worker takes step 17 and writes its result before the next.</p>\n<p>The worker takes step 18 and writes its result before the next.</p>\n<p>The worker takes step 19 and writes its result before the next.</p>\n<p>The worker takes step 20 and writes its result before the next.</p>\n<p>The worker takes step 21 and writes its result before the next.</p>\n<p>The worker takes step 22 and writes its result before the next.</p>\n<p>The worker takes step 23 and writes its result before the next.</p>\n<p>The worker takes step 24 and writes its result before the next.</p>\n<p>The worker takes step 25 and writes its result before the next.</p>\n<p>The worker takes step 26 and writes its result before the next.</p>\n<p>The worker takes step 27 and writes its result before the next.</p>\n<p>The worker takes step 28 and writes its result before the next.</p>\n<p>The worker takes step 29 and writes its result before the next.</p>\n<h2 id=\"storage\">Storage</h2>\n<p>Each build is one row; <code>claim_next</code> takes the oldest.</p>\n",
+ "pages": [
+  {
+   "slug": "overview",
+   "title": "Overview",
+   "stale": false
+  },
+  {
+   "slug": "architecture",
+   "title": "Architecture",
+   "stale": false
+  },
+  {
+   "slug": "interfaces",
+   "title": "Interfaces",
+   "stale": true
+  },
+  {
+   "slug": "findings",
+   "title": "Notable findings",
+   "stale": false
+  }
+ ],
+ "source_sha": "1a2b3c4d5e6f7081",
+ "github_url": "https://github.com/example/forge/tree/1a2b3c4d5e6f7081",
+ "generated_at": "2026-01-20T05:00:00+00:00",
+ "from_data": false,
+ "model": "claude-opus-5-5",
+ "citations": 64,
+ "named": 40,
+ "dropped": [
+  {
+   "claim": "The worker retries five times.",
+   "reason": "symbol"
+  }
+ ],
+ "behind": true,
+ "commits": 12,
+ "tip_sha": "9f8e7d6c5b4a3921"
+}

@@ -123,7 +123,7 @@ export function TimersPage() {
               )}
             </Card>
           </Grid>
-          <SidePanel panel={panel} label="Job" fullPage={false}>{(id) => {
+          <SidePanel panel={panel} label="Job" full={null}>{(id) => {
             const u = data.units.find((x) => x.unit === id.split(",")[0]); // an old link may name several jobs
             return u ? <JobDetail u={u} days={data.run_days} /> : <Empty>No job called {id} in this snapshot.</Empty>;
           }}</SidePanel>

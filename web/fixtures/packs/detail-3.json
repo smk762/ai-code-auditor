@@ -1,0 +1,58 @@
+{
+ "id": "pack-forge-0003",
+ "title": "Retry loop never gives up when the queue is empty",
+ "status": "unverified",
+ "kind": "diff_audit",
+ "layer": "specialist",
+ "severity": "HIGH",
+ "score": 0.93,
+ "repo": "forge",
+ "path": "src/report/totals.py",
+ "detected_at": "2026-01-09T03:00:00+00:00",
+ "draft_pr_url": "",
+ "finding_class": "",
+ "class_parent": "",
+ "line": 26,
+ "run_id": "repo-audit-0001",
+ "merged_prs": [],
+ "duplicate_of": "",
+ "recurrence_of": "",
+ "brief_html": "<ul>\n<li><strong>kind:</strong> nightly</li>\n<li><strong>repo:</strong> forge</li>\n</ul>\n<h2 id=\"brief-finding\">Finding</h2>\n<p><code>drain()</code> returns before <code>close()</code> when the queue is empty, so each empty poll keeps one file open.</p>\n<h2 id=\"brief-recommendation\">Recommendation</h2>\n<p>Open the file in a <code>with</code> block, so every return closes it.</p>\n<h2 id=\"brief-verify\">Verify</h2>\n<pre><code>pytest tests/test_queue.py\n</code></pre>\n<h2 id=\"brief-done-means\">Done means</h2>\n<ul>\n<li>A test that fails on <code>dev</code> and passes with your fix.</li>\n</ul>\n",
+ "history": [],
+ "evidence": {
+  "kind": "none",
+  "reason": "The tests pass, but none fails on dev without the fix.",
+  "waiver": "",
+  "tool": "pytest",
+  "at": "2026-01-09T22:00:00+00:00",
+  "base_sha": "a1b2c3d4e5f60718",
+  "repro": [
+   "tests/test_queue.py::test_closed"
+  ],
+  "others": [
+   {
+    "test": "tests/test_queue.py::test_empty",
+    "patched": "passed",
+    "base": "passed"
+   }
+  ],
+  "notes": [
+   "One test was collected twice."
+  ]
+ },
+ "feedback": [],
+ "class_unverified": false,
+ "class_exception": "",
+ "guard": null,
+ "finding": {
+  "id": 103,
+  "run_id": "repo-audit-0001"
+ },
+ "wiki": [
+  {
+   "slug": "architecture",
+   "title": "Architecture",
+   "cites": true
+  }
+ ]
+}

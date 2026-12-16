@@ -1,0 +1,152 @@
+"""Work: the pack queue, its history (``auditor/work.py``), the clear-packs loop and the nightly pack loop."""
+from __future__ import annotations
+
+from typing import Literal
+
+from auditor.api_models import Shape
+
+Group = Literal["todo", "in_flight", "unverified", "resolved", "wontfix", "duplicate", "obsolete"]
+
+
+class RepoWork(Shape):
+    repo: str
+    todo: int
+    in_flight: int
+    unverified: int
+
+
+class WorkRow(Shape):
+    id: str
+    title: str
+    kind: str
+    kind_label: str
+    severity: str
+    score: float | None
+    status: str
+    group: Group
+    status_updated_at: str | None
+    path: str
+    line: int
+    draft_pr_url: str
+    finding_class: str
+    class_parent: str
+
+
+class WorkQueue(Shape):
+    repos: list[RepoWork]
+    repo: str
+    rows: list[WorkRow]
+    total: int
+    limit: int
+    offset: int
+    counts: dict[Group, int]
+    kinds: dict[str, int]
+    open: int
+    next_up: list[str]
+    handoff_max: int
+
+
+class PackRow(WorkRow):
+    repo: str
+
+
+class WorkPack(Shape):
+    pack: PackRow
+    brief_html: str
+
+
+class WeekClosed(Shape):
+    week: str
+    resolved: int
+    wontfix: int
+    obsolete: int
+
+
+class NightOpen(Shape):
+    date: str
+    todo: int
+    in_flight: int
+    unverified: int
+
+
+class WorkHistory(Shape):
+    repos: list[RepoWork]
+    repo: str
+    trend_at: str | None
+    closed: list[WeekClosed]
+    backlog: list[NightOpen]
+
+
+class ClearPacks(Shape):
+    repo: str
+    severity: str
+    count: int | None
+    prompt: str
+    url: str
+    slash: str
+    instruction: str
+
+
+class LoopSkip(Shape):
+    id: str | None
+    repo: str | None
+    why: str
+
+
+class LoopOutcome(Shape):
+    id: str | None
+    repo: str | None
+    severity: str | None
+    title: str | None
+    model: str
+    tier: str
+    billing: str
+    status_after: str
+    cost_usd: float
+    minutes: float
+    pr_url: str
+    result: str
+    breaches: list[str]
+
+
+class LoopCi(Shape):
+    url: str | None
+    state: str | None
+    action: str | None
+    cost_usd: float
+
+
+class LoopRun(Shape):
+    started_at: str | None
+    stopped: str
+    spent: float
+    eligible: int
+    preflight: list[LoopSkip]
+    outcomes: list[LoopOutcome]
+    ci: list[LoopCi]
+
+
+class LoopTally(Shape):
+    sessions: int
+    spent: float
+    resolved: int
+    prs: int
+
+
+class LoopBilling(LoopTally):
+    attempts: int
+    limited: int
+    errors: int
+    mean_min: float | None
+
+
+class LoopDay(LoopTally):
+    date: str
+    preflight_skipped: int
+    by_model: dict[str, LoopTally]
+    by_billing: dict[str, LoopBilling]
+
+
+class PackLoop(Shape):
+    last: LoopRun | None
+    days: list[LoopDay]

@@ -1,0 +1,193 @@
+import { expect, fixture, rows, test } from "./mock";
+
+type Queue = { repo: string; rows: { id: string; status: string }[]; next_up: string[]; open: number; total: number };
+const FORGE = fixture<Queue>("work/queue-forge.json");
+
+test("with no repo picked, every repo is listed to start from", async ({ page }) => {
+  await page.goto("/ui/work");
+  await page.getByRole("button", { name: "harbour" }).click();
+  await expect(page).toHaveURL(/repo=harbour/);
+  await expect(rows(page)).toHaveCount(fixture<Queue>("work/queue-harbour.json").rows.length);
+});
+
+test("the repo is kept for the next visit and for the other Work pages", async ({ page }) => {
+  await page.goto("/ui/work?repo=forge");
+  await expect(rows(page)).toHaveCount(100);
+  await page.getByRole("navigation", { name: "Work" }).getByRole("link", { name: "History" }).click();
+  await expect(page).toHaveURL(/\/ui\/work\/history\?repo=forge$/);
+  await page.goto("/ui/work");
+  await expect(page).toHaveURL(/repo=forge/);
+  await page.getByLabel("Repo").selectOption("");
+  await expect(page.getByRole("button", { name: "harbour" })).toBeVisible();
+  await expect(page).not.toHaveURL(/repo=/);
+});
+
+test("open work shows by default, and a status switched on is asked for and kept", async ({ page, api }) => {
+  await page.goto("/ui/work?repo=forge");
+  await expect(rows(page)).toHaveCount(100);
+  const show = page.getByRole("group", { name: "Statuses to show" });
+  await expect(show.getByRole("button", { pressed: true })).toHaveText([/To do/, /In flight/, /Unverified/]);
+  await show.getByRole("button", { name: /Wontfix/ }).click();
+  await expect.poll(() => decodeURIComponent(api.calls.at(-1) ?? "")).toContain("show=todo,in_flight,unverified,wontfix");
+  await page.goto("/ui/work?repo=forge");
+  await expect(show.getByRole("button", { name: /Wontfix/ })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("filters go to the server, and the ticks stay while they change", async ({ page, api }) => {
+  await page.goto("/ui/work?repo=forge");
+  await page.getByLabel(`Select ${FORGE.rows[0]?.id}`).check();
+  await page.getByLabel("Severity").selectOption("HIGH");
+  await expect(rows(page)).toHaveCount(fixture<Queue>("work/queue-forge-high.json").rows.length);
+  await expect(page.getByText("1 pack selected")).toBeVisible();
+  await page.getByLabel("Search packs").fill("cache");
+  await expect.poll(() => api.calls.at(-1)).toContain("q=cache");
+  await expect(page).toHaveURL(/q=cache/);
+});
+
+test("a second page is asked for, and changing a filter goes back to the first", async ({ page }) => {
+  await page.goto("/ui/work?repo=forge");
+  await page.getByRole("button", { name: "Next page" }).click();
+  await expect(page).toHaveURL(/offset=100/);
+  await expect(rows(page)).toHaveCount(FORGE.total - 100);
+  await page.getByLabel("Severity").selectOption("HIGH");
+  await expect(page).not.toHaveURL(/offset/);
+});
+
+test("only open and unverified packs can be ticked, and the most severe go to the agent", async ({ page, api, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/ui/work?repo=forge");
+  const claimed = FORGE.rows.find((r) => r.status === "claimed")?.id ?? "";
+  await expect(page.getByLabel(`Select ${claimed}`)).toBeDisabled();
+  const copy = page.getByRole("button", { name: /^Copy agent instruction/ });
+  await expect(copy).toBeDisabled();
+  await page.getByRole("button", { name: `Select the 25 most severe of ${FORGE.open} open` }).click();
+  await expect(page.getByText("25 packs selected")).toBeVisible();
+  await page.getByLabel("Select every open pack on this page").check();
+  await expect(page.getByText("the 25 most severe are handed over")).toBeVisible();
+  await expect(copy).toHaveText("Copy agent instruction (25)");
+  await copy.click();
+  const line = fixture<{ instruction: string }>("work/handoff.json").instruction;
+  await expect(page.getByLabel("Agent instruction")).toHaveValue(line);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(line);
+  const asked = new URL(api.calls.find((c) => c.includes("/work/handoff"))?.split(" ")[1] ?? "", "http://x").searchParams;
+  expect(asked.get("repo")).toBe("forge");
+  expect(asked.get("ids")?.split(",")).toEqual(expect.arrayContaining(FORGE.next_up));
+});
+
+test("a row opens the pack beside the list, with its brief, its full page and its own hand-off", async ({ page, api }) => {
+  await page.goto("/ui/work?repo=forge");
+  await rows(page).first().getByRole("link").first().click();
+  const panel = page.getByRole("region", { name: "Pack" });
+  await expect(panel.getByRole("heading", { name: "What proves it" })).toBeVisible();
+  await expect(panel.getByRole("link", { name: "Full page" })).toHaveAttribute("href", "/ui/packs/pack-forge-0000");
+  await panel.getByRole("button", { name: "Hand this pack to an agent" }).click();
+  await expect(panel.getByLabel("Agent instruction")).toBeVisible();
+  expect(api.calls.some((c) => c.includes("ids=pack-forge-0000&repo=forge"))).toBe(true);
+});
+
+test("a draft PR is a link only when its address is https", async ({ page, api }) => {
+  const [a, b] = FORGE.rows;
+  api.answer("/audit/work/queue.json", { json: { ...FORGE, rows: [{ ...a, draft_pr_url: "javascript:alert(1)" }, { ...b, draft_pr_url: "https://git.example/forge/pull/7" }] } });
+  await page.goto("/ui/work?repo=forge");
+  await expect(rows(page)).toHaveCount(2);
+  await expect(rows(page).nth(1).getByRole("link", { name: "PR" })).toHaveAttribute("href", "https://git.example/forge/pull/7");
+  await expect(rows(page).nth(0).getByRole("link", { name: "PR" })).toHaveCount(0);
+  await page.goto("/ui/work/pack-loop"); // its second outcome carries a javascript: address
+  await expect(rows(page)).toHaveCount(3);
+  await expect(page.getByRole("link", { name: "PR", exact: true })).toHaveCount(1);
+  expect(await page.locator("a[href^='javascript']").count()).toBe(0);
+});
+
+test("a slow answer for a repo the user has left is dropped, and its ticks with it", async ({ page }) => {
+  let release = () => {};
+  const held = new Promise<void>((r) => { release = r; });
+  let answered = false;
+  await page.route(/queue\.json\?repo=harbour/, async (route) => { await held; await route.fallback().catch(() => {}); answered = true; });
+  await page.goto("/ui/work?repo=forge");
+  await page.getByLabel(`Select ${FORGE.rows[0]?.id}`).check();
+  await page.getByLabel("Repo").selectOption("harbour");
+  await expect(rows(page)).toHaveCount(0); // never forge's rows under harbour's name
+  await page.getByLabel("Repo").selectOption("forge");
+  await expect(rows(page)).toHaveCount(100);
+  await expect(page.getByRole("button", { name: "Copy agent instruction", exact: true })).toBeDisabled();
+  release();
+  await expect.poll(() => answered).toBe(true);
+  await expect(page.getByLabel(`Select ${FORGE.rows[0]?.id}`)).toBeVisible();
+  await expect(rows(page)).toHaveCount(100);
+});
+
+test("an error answer is shown as an error, with none of the last repo's packs", async ({ page, api }) => {
+  await page.goto("/ui/work?repo=forge");
+  await expect(rows(page)).toHaveCount(100);
+  api.answer("/audit/work/queue.json", { status: 500, json: { detail: "index unreadable", rows: [], repos: [] } });
+  await page.getByLabel("Repo").selectOption("harbour");
+  await expect(page.getByRole("alert").filter({ hasText: "index unreadable" })).toBeVisible();
+  await expect(rows(page)).toHaveCount(0);
+});
+
+test("a failed hand-off says why", async ({ page, api }) => {
+  api.answer("/audit/work/handoff", { status: 503, json: { detail: "try again" } });
+  await page.goto("/ui/work?repo=forge");
+  await page.getByLabel(`Select ${FORGE.rows[0]?.id}`).check();
+  await page.getByRole("button", { name: /^Copy agent instruction/ }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "try again" })).toBeVisible();
+});
+
+test("the pack loop page shows the last run, and the clear-packs lines come from the route", async ({ page }) => {
+  await page.goto("/ui/work/pack-loop?repo=forge");
+  await expect(page.getByRole("group", { name: "Last run" })).toContainText("no packs left to try");
+  await expect(rows(page).nth(2)).toContainText("ran the whole test suite twice");
+  const lines = (name: string) => fixture<{ slash: string; instruction: string }>(`work/${name}.json`);
+  await expect(page.getByLabel("Agent instruction")).toHaveValue(lines("clear-packs-forge").instruction);
+  await page.getByRole("group", { name: "Clear packs" }).getByLabel("Severity").selectOption("high");
+  await page.getByLabel("Packs to take, or all").fill("3");
+  await expect(page.getByLabel("Slash command")).toHaveValue(lines("clear-packs-high").slash);
+  await page.getByLabel("Packs to take, or all").fill("");
+  await page.getByRole("group", { name: "Clear packs" }).getByLabel("Severity").selectOption("all");
+  await page.getByLabel(/name the repo/).click();
+  await expect(page.getByLabel("Slash command")).toHaveValue(lines("clear-packs").slash);
+});
+
+test("a bad count answers with the usage, and a failed loop report leaves the hand-off", async ({ page, api }) => {
+  api.answer("/audit/pack-loop.json", { status: 500, json: { detail: "report unreadable" } });
+  await page.goto("/ui/work/pack-loop?repo=forge");
+  await expect(page.getByRole("alert").filter({ hasText: "report unreadable" })).toBeVisible();
+  await expect(page.getByLabel("Agent instruction")).toBeVisible();
+  api.answer("/audit/work/clear-packs", { status: 422, json: { detail: "count must be a whole number of packs, or all\n\nUsage: ..." } });
+  await page.getByLabel("Packs to take, or all").fill("x");
+  await expect(page.getByRole("alert").filter({ hasText: "count must be a whole number" })).toBeVisible();
+  await expect(page.getByLabel("Agent instruction")).toHaveCount(0); // not the last count's lines
+});
+
+test("the pack loop page says when nothing has run", async ({ page, api }) => {
+  api.answer("/audit/pack-loop.json", { json: { last: null, days: [] } });
+  await page.goto("/ui/work/pack-loop");
+  await expect(page.getByText("No run report yet.")).toBeVisible();
+});
+
+test("history shows the trend as charts and tables, and the packs closed last", async ({ page, api }) => {
+  await page.goto("/ui/work/history?repo=forge");
+  await expect(page.getByRole("img", { name: "Packs closed per week in forge, by outcome" })).toBeVisible();
+  await page.getByText("Show as table").first().click();
+  await expect(page.getByRole("table").first().locator("tbody tr")).toHaveCount(26);
+  await expect(rows(page)).toHaveCount(50);
+  await page.getByRole("combobox", { name: "Outcome" }).selectOption("wontfix");
+  await expect.poll(() => api.calls.at(-1)).toContain("show=wontfix&");
+});
+
+test("history says why a repo has no chart yet, and keeps the trend when the list fails", async ({ page, api }) => {
+  api.answer("/audit/work/queue.json", { status: 500, json: { detail: "index unreadable" } });
+  await page.goto("/ui/work/history?repo=harbour");
+  await expect(page.getByText("No closures recorded yet")).toBeVisible();
+  await expect(page.getByText(/Counting since 15 Dec/)).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "index unreadable" })).toBeVisible();
+});
+
+for (const path of ["/ui/work?repo=forge", "/ui/work/pack-loop?repo=forge", "/ui/work/history?repo=forge", "/ui/agents", "/ui/agents/tokens"]) {
+  test(`${path} fits a phone with no sideways scroll`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.goto(path);
+    await expect(page.getByRole("table").first()).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  });
+}

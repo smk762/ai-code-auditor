@@ -1,0 +1,453 @@
+{
+ "run": {
+  "run_id": "repo-audit-0001",
+  "pipeline": "repo-audit",
+  "started_at": "2026-01-10T03:00:00+00:00"
+ },
+ "previous": {
+  "run_id": "repo-audit-0002",
+  "pipeline": "repo-audit",
+  "started_at": "2026-01-09T03:00:00+00:00"
+ },
+ "matrix": {
+  "forge": {
+   "CRITICAL": 2,
+   "HIGH": 4,
+   "MEDIUM": 5,
+   "LOW": 5,
+   "INFO": 1
+  },
+  "harbour": {
+   "CRITICAL": 0,
+   "HIGH": 3,
+   "MEDIUM": 6,
+   "LOW": 5,
+   "INFO": 1
+  },
+  "lantern": {
+   "CRITICAL": 0,
+   "HIGH": 2,
+   "MEDIUM": 6,
+   "LOW": 5,
+   "INFO": 1
+  },
+  "quarry": {
+   "CRITICAL": 0,
+   "HIGH": 3,
+   "MEDIUM": 5,
+   "LOW": 5,
+   "INFO": 1
+  }
+ },
+ "matrix_prev": {
+  "forge": {
+   "CRITICAL": 2,
+   "HIGH": 4,
+   "MEDIUM": 6,
+   "LOW": 4,
+   "INFO": 1
+  },
+  "harbour": {
+   "CRITICAL": 0,
+   "HIGH": 3,
+   "MEDIUM": 7,
+   "LOW": 4,
+   "INFO": 1
+  },
+  "lantern": {
+   "CRITICAL": 0,
+   "HIGH": 2,
+   "MEDIUM": 7,
+   "LOW": 4,
+   "INFO": 1
+  }
+ },
+ "pack_matrix": {
+  "forge": {
+   "by_status": {
+    "open": 8,
+    "resolved": 3,
+    "wontfix": 3,
+    "unverified": 3
+   },
+   "resolved_by_severity": {
+    "HIGH": 1,
+    "MEDIUM": 1,
+    "LOW": 1
+   },
+   "open_by_severity": {
+    "CRITICAL": 2,
+    "HIGH": 2,
+    "MEDIUM": 2,
+    "LOW": 2
+   }
+  },
+  "harbour": {
+   "by_status": {
+    "claimed": 3,
+    "open": 6,
+    "none": 3,
+    "in_progress": 3
+   },
+   "resolved_by_severity": {},
+   "open_by_severity": {
+    "HIGH": 2,
+    "MEDIUM": 2,
+    "LOW": 2
+   }
+  },
+  "lantern": {
+   "by_status": {
+    "unverified": 3,
+    "open": 5,
+    "resolved": 3,
+    "wontfix": 3
+   },
+   "resolved_by_severity": {
+    "MEDIUM": 2,
+    "LOW": 1
+   },
+   "open_by_severity": {
+    "HIGH": 1,
+    "MEDIUM": 2,
+    "LOW": 2
+   }
+  },
+  "quarry": {
+   "by_status": {
+    "none": 3,
+    "in_progress": 3,
+    "claimed": 3,
+    "open": 5
+   },
+   "resolved_by_severity": {},
+   "open_by_severity": {
+    "MEDIUM": 2,
+    "LOW": 2,
+    "INFO": 1
+   }
+  }
+ },
+ "facets": {
+  "repos": [
+   "forge",
+   "harbour",
+   "lantern",
+   "quarry"
+  ],
+  "sources": [
+   "bandit",
+   "llm"
+  ],
+  "types": [
+   "bug",
+   "maintainability",
+   "security"
+  ]
+ },
+ "delta": {
+  "new": 21,
+  "fixed": 4,
+  "reworded": 2,
+  "first_scan_repos": [
+   "quarry"
+  ],
+  "first_scan_new": 14
+ },
+ "total": 60,
+ "filtered_total": 12,
+ "findings": [
+  {
+   "id": 103,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/report/totals.py",
+   "path": "src/report/totals.py",
+   "line": 26,
+   "type": "bug",
+   "severity": "HIGH",
+   "title": "Retry loop never gives up when the queue is empty",
+   "source": "llm",
+   "pack": {
+    "id": "pack-forge-0003",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 104,
+   "repo": "harbour",
+   "file_path": "/srv/mirrors/harbour/web/cache.ts",
+   "path": "web/cache.ts",
+   "line": 33,
+   "type": "security",
+   "severity": "HIGH",
+   "title": "Config path from the request is opened unchecked",
+   "source": "llm",
+   "pack": {
+    "id": "pack-harbour-0004",
+    "status": "claimed",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 105,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/jobs/worker.py",
+   "path": "src/jobs/worker.py",
+   "line": 40,
+   "type": "bug",
+   "severity": "HIGH",
+   "title": "Two workers can claim the same job",
+   "source": "bandit",
+   "pack": {
+    "id": "pack-forge-0005",
+    "status": "resolved",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 106,
+   "repo": "quarry",
+   "file_path": "/srv/mirrors/quarry/src/config.py",
+   "path": "src/config.py",
+   "line": 47,
+   "type": "bug",
+   "severity": "HIGH",
+   "title": "Error from the parser is swallowed",
+   "source": "llm",
+   "pack": null,
+   "is_new": false
+  },
+  {
+   "id": 107,
+   "repo": "lantern",
+   "file_path": "/srv/mirrors/lantern/src/store/queue.py",
+   "path": "src/store/queue.py",
+   "line": 54,
+   "type": "bug",
+   "severity": "HIGH",
+   "title": "Cache key leaves out the locale",
+   "source": "llm",
+   "pack": {
+    "id": "pack-lantern-0007",
+    "status": "unverified",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 108,
+   "repo": "harbour",
+   "file_path": "/srv/mirrors/harbour/src/api/upload.py",
+   "path": "src/api/upload.py",
+   "line": 61,
+   "type": "maintainability",
+   "severity": "HIGH",
+   "title": "Unused branch for the old format",
+   "source": "llm",
+   "pack": {
+    "id": "pack-harbour-0008",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 109,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/report/totals.py",
+   "path": "src/report/totals.py",
+   "line": 68,
+   "type": "bug",
+   "severity": "HIGH",
+   "title": "Report total counts cancelled orders",
+   "source": "bandit",
+   "pack": {
+    "id": "pack-forge-0009",
+    "status": "wontfix",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 110,
+   "repo": "quarry",
+   "file_path": "/srv/mirrors/quarry/web/cache.ts",
+   "path": "web/cache.ts",
+   "line": 75,
+   "type": "security",
+   "severity": "HIGH",
+   "title": "Temporary file is readable by every user",
+   "source": "llm",
+   "pack": {
+    "id": "pack-quarry-0010",
+    "status": "in_progress",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 111,
+   "repo": "lantern",
+   "file_path": "/srv/mirrors/lantern/src/jobs/worker.py",
+   "path": "src/jobs/worker.py",
+   "line": 82,
+   "type": "bug",
+   "severity": "HIGH",
+   "title": "File handle kept open after an early return (worker.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-lantern-0011",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 112,
+   "repo": "harbour",
+   "file_path": "/srv/mirrors/harbour/src/config.py",
+   "path": "src/config.py",
+   "line": 89,
+   "type": "bug",
+   "severity": "HIGH",
+   "title": "Timeout is in seconds but the caller passes milliseconds (config.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-harbour-0012",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 113,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/store/queue.py",
+   "path": "src/store/queue.py",
+   "line": 96,
+   "type": "bug",
+   "severity": "HIGH",
+   "title": "Retry loop never gives up when the queue is empty (queue.py)",
+   "source": "bandit",
+   "pack": {
+    "id": "pack-forge-0013",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 114,
+   "repo": "quarry",
+   "file_path": "/srv/mirrors/quarry/src/api/upload.py",
+   "path": "src/api/upload.py",
+   "line": 103,
+   "type": "security",
+   "severity": "HIGH",
+   "title": "Config path from the request is opened unchecked (upload.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-quarry-0014",
+    "status": "claimed",
+    "kind": "nightly"
+   },
+   "is_new": false
+  }
+ ],
+ "trend": {
+  "forge": [
+   37,
+   32,
+   32,
+   32,
+   17,
+   27,
+   27,
+   22,
+   17,
+   17
+  ],
+  "harbour": [
+   35,
+   30,
+   30,
+   30,
+   15,
+   25,
+   25,
+   20,
+   15,
+   15
+  ],
+  "lantern": [
+   34,
+   29,
+   29,
+   29,
+   14,
+   24,
+   24,
+   19,
+   14,
+   14
+  ],
+  "quarry": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   14
+  ]
+ },
+ "trend_all": [
+  106,
+  91,
+  91,
+  91,
+  46,
+  76,
+  76,
+  61,
+  46,
+  60
+ ],
+ "packs": {
+  "by_status": {
+   "open": 5,
+   "claimed": 2,
+   "resolved": 1,
+   "none": 1,
+   "unverified": 1,
+   "wontfix": 1,
+   "in_progress": 1
+  },
+  "open_total": 5,
+  "open_ids": [
+   "pack-forge-0003",
+   "pack-harbour-0008",
+   "pack-lantern-0011",
+   "pack-harbour-0012",
+   "pack-forge-0013"
+  ]
+ },
+ "filters": {
+  "repo": "",
+  "severity": "HIGH",
+  "source": "",
+  "type": "",
+  "q": "",
+  "change": "all",
+  "pack_status": "",
+  "limit": 100,
+  "offset": 0
+ }
+}

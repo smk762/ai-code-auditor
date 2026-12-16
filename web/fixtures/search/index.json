@@ -1,0 +1,9 @@
+{
+  "jump-empty.json": "/audit/jump.json",
+  "jump-pool.json": "/audit/jump.json?q=pool",
+  "jump-run.json": "/audit/jump.json?q=0001",
+  "jump-typo.json": "/audit/jump.json?q=conection",
+  "jump-fixed.json": "/audit/jump.json?q=connection",
+  "jump-filter.json": "/audit/jump.json?q=pool%20sev",
+  "search-pool.json": "/audit/search?q=pool"
+}

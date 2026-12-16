@@ -1,0 +1,48 @@
+{
+ "source": "json",
+ "generated_at": "2026-01-09T18:00:00+00:00",
+ "violations": [
+  {
+   "rule": "ui_in_worker",
+   "repo": "harbour",
+   "path": "harbour: app/tide.py:41",
+   "severity": "MEDIUM",
+   "evidence": "Returns an HTML page from a worker",
+   "entities": [
+    "harbour"
+   ],
+   "pack": {
+    "id": "pack-harbour-arch-1",
+    "status": "open"
+   }
+  },
+  {
+   "rule": "ui_in_worker",
+   "repo": "lantern",
+   "path": "lantern: lantern/status.py:12",
+   "severity": "MEDIUM",
+   "evidence": "Returns an HTML page from a worker",
+   "entities": [
+    "lantern"
+   ],
+   "pack": null
+  }
+ ],
+ "total": 2,
+ "by_rule": {
+  "ui_in_worker": 2,
+  "call_graph_violation": 1,
+  "competing_providers": 1
+ },
+ "by_repo": {
+  "harbour": 1,
+  "lantern": 1,
+  "forge": 1
+ },
+ "filters": {
+  "rule": "ui_in_worker",
+  "repo": "",
+  "limit": 200,
+  "offset": 0
+ }
+}

@@ -309,15 +309,17 @@ def listing(output_dir: str | Path, *, repo: str = "", proposal: str = "") -> di
         p, state = r["proposal"], proposal_state(r["proposal"])
         if (repo and r["repo"] != repo) or (proposal and state != proposal):
             continue
-        out.append({"id": r["id"], "repo": r["repo"], "members": r["members"], "reported": r["reported"],
-                    "decision": (r["decision"] or {}).get("status"), "pack": r["pack"], "proposal_state": state,
+        d = r["decision"] or {}
+        out.append({"id": r["id"], "repo": r["repo"], "members": r["members"], "cuts": r["cuts"], "reported": r["reported"],
+                    "decision": d.get("status"), "decision_note": d.get("note") or "", "was": r["was"],
+                    "pack": r["pack"], "proposal_state": state,
                     "proposal": {k: p.get(k) for k in ("author", "verdict", "confidence", "at")} if p else None})
-    return {"at": data["at"], "cycles": out, "decisions_error": data["decisions_error"]}
+    return {"at": data["at"], "cycles": out, "unread": data["unread"], "decisions_error": data["decisions_error"]}
 
 
 def one(output_dir: str | Path, cid: str) -> dict[str, Any] | None:
-    """One cycle as an agent needs it to write or read a proposal: its imports and their ``edges_key``,
-    its decision, and the stored proposal (None when there is none). None when the cycle is unknown."""
+    """One cycle as an agent needs it to write or read a proposal, and a person to decide on it: its imports and their
+    ``edges_key``, its decision and pack, and the stored proposal (None when there is none). None when the cycle is unknown."""
     try:
         decisions = load_decisions(decisions_path())
     except (OSError, ValueError):
@@ -328,13 +330,19 @@ def one(output_dir: str | Path, cid: str) -> dict[str, Any] | None:
         return None
     p = view(_proposals().get(cid), row["edges"]) if row["reported"] else None
     return {"id": cid, "repo": row["repo"], "members": row["members"], "reported": row["reported"],
-            "edges": row["edges"], "edges_key": edges_key(row["edges"]), "decision": row["decision"],
+            "edges": row["edges"], "cuts": row["cuts"], "edges_key": edges_key(row["edges"]),
+            "decision": row["decision"], "was": row["was"], "pack": _pack_ref(output_dir, cid) if row["decision"] else None,
             "proposal_state": proposal_state(p), "proposal": p, "note_min": NOTE_MIN}
 
 
-def ui_data(output_dir: str | Path, path: str | Path | None = None) -> dict[str, Any] | None:
+def _pack_ref(output_dir: str | Path, cid: str) -> dict[str, str] | None:
     from auditor.agent_pack import load_pack
 
+    pk = load_pack(output_dir, pack_id(cid))
+    return {"id": pack_id(cid), "status": pk.get("status") or "open"} if pk else None
+
+
+def ui_data(output_dir: str | Path, path: str | Path | None = None) -> dict[str, Any] | None:
     p = Path(path or decisions_path())
     try:
         decisions, error = load_decisions(p), ""
@@ -348,8 +356,7 @@ def ui_data(output_dir: str | Path, path: str | Path | None = None) -> dict[str,
     for r in out:
         r["edges_key"] = edges_key(r["edges"])
         r["proposal"] = view(proposals.get(r["id"]), r["edges"]) if r["reported"] else None
-        pk = load_pack(output_dir, pack_id(r["id"])) if r["decision"] else None
-        r["pack"] = {"id": pack_id(r["id"]), "status": pk.get("status") or "open"} if pk else None
+        r["pack"] = _pack_ref(output_dir, r["id"]) if r["decision"] else None
     unread = sorted(n for n, r in ((report or {}).get("repos") or {}).items() if r.get("error") or not r.get("complete"))
     return {"at": (report or {}).get("at"), "cycles": out, "unread": unread, "note_min": NOTE_MIN,
             "decisions_error": error}
