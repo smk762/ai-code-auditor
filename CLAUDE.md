@@ -72,6 +72,8 @@ No check catches these. Rely on review here, and close a gap with a check rather
 - Agents authenticate with their own work-scoped token (`AI_AUDIT_AGENT_TOKEN`); `AI_AUDIT_API_TOKEN` is for people
   and the CLI. The pack loop is checked, but an interactive agent's env and MCP header come from the user's own
   config, and a new agent launcher must pass `pack_loop.session_settings` (or `agent_tokens.session_token`) itself.
+- A recurring agent job scheduled with a hand-written prompt instead of an entry in `config/standing_agents.yaml`: no
+  check sees it. An entry's `ask_first` and spend cap are told to the agent, not enforced on its session.
 
 ## Branches
 
