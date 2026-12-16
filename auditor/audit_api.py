@@ -134,6 +134,8 @@ GET  /audit/watchdog.json             The last early-warning run (#364): each ch
 GET  /audit/validate/circuits.json    The timeout circuit: (repo, base commit)s whose validate_patch runs keep timing out
 POST /audit/validate/circuits/clear   A person (no agent token) closes a repo's timeout circuits
 GET  /audit/timers.json               The host's timers and jobs: health, schedule, next run, recent runs, results
+GET  /audit/standing-agents.json      Recurring agent jobs: where each stands and its recorded runs
+GET  /audit/standing-agents/{id}/handoff  One run's instructions for a recurring agent job (?format=text)
 GET  /audit/pack-loop.json            The nightly pack loop: its last run (each pack's result, cost, PR) and recent days
 
 Start:
@@ -4369,6 +4371,41 @@ def get_timers() -> JSONResponse:
         return JSONResponse(json.loads((Path(_output_dir()) / REPORT_NAME).read_text(encoding="utf-8")))
     except (OSError, ValueError):
         raise HTTPException(status_code=404, detail="no timers snapshot yet (ai-audit timers writes it)") from None
+
+
+@app.get("/audit/standing-agents.json")
+def get_standing_agents() -> JSONResponse:
+    """Every recurring agent job, where it stands and its recorded runs (``auditor/standing_agents.py``). Read-only,
+    no auth."""
+    from auditor import standing_agents
+
+    try:
+        return JSONResponse({"agents": standing_agents.overview(_output_dir())})
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/audit/standing-agents/{agent_id}/handoff")
+def get_standing_agent_handoff(
+    request: Request,
+    agent_id: str,
+    format: Literal["json", "text"] = Query(default="json"),  # query-parameter name
+):
+    """One run's instructions for a recurring agent job: what its schedule fetches, and what the timers page copies a
+    line fetching. Read-only, no auth; a stopped or ended job's say not to run."""
+    from conductor.publish import public_base_url
+
+    from auditor import standing_agents
+
+    try:
+        res = standing_agents.handoff(agent_id, _output_dir(), public_base_url() or str(request.base_url).rstrip("/"))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    if format == "text":
+        return PlainTextResponse(res["prompt"])
+    return JSONResponse(res)
 
 
 @app.get("/ui/timers", response_class=HTMLResponse)
