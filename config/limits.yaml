@@ -19,7 +19,7 @@ spend:
   total_usd: 400   # was 305; raised 2026-12-10; kept for the rest of December, re-evaluated in January (#501)
   # USD a budget month per outside provider (auditor/providers.py), each counted on its own, not in total_usd.
   providers:
-    gemini_usd: 30   # Google Gemini
+    gemini_usd: 100  # Google Gemini; was 30, raised 2026-12-16 for Carbon/Hydrogen/Flash comparison arms
     xai_usd: 110     # xAI (Grok); was 30, raised 2026-12-10; kept for the rest of December,
                      # re-evaluated in January (#501)
     openai_usd: 10   # OpenAI
@@ -53,7 +53,7 @@ spend:
     xai: 25         # Grok fix-loop sessions (auditor/fix_loop.py); the month cap under providers: still binds. Was 5,
                     # raised 2026-12-10 (Grok's LOW share is 50%); kept for the rest of December, re-evaluated in
                     # January (#501)
-    gemini: 5       # Gemini fix-loop sessions: likewise
+    gemini: 20      # Gemini fix-loop sessions: raised 2026-12-16 from 5 for 25% Carbon/Hydrogen/Flash shares
     openai: null    # no OpenAI model takes packs
   # USD of Anthropic's night budget above that `ai-audit compare run --nightly` (a comparison's fixed sample, run by
   # ai-audit-pack-loop.service before the nightly loop) may spend on Claude sessions; the nightly loop gets what it

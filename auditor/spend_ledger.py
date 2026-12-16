@@ -72,8 +72,10 @@ PRICES: dict[str, tuple[float, float]] = {
     "grok-4.20-0309-non-reasoning": (1.25, 2.50),
     # Google's model page, read 2026-11-29: an introductory price until 2026-12-31 (see PRICE_CHANGES).
     "gemini-3.8-flash": (0.75, 3.75),
-    # Google's pricing page, read 2026-12-08 (paid tier, standard; output includes thinking).
+    # Google's pricing page, read 2026-12-08 / 2026-12-16 (paid tier, standard; output includes thinking).
+    "gemini-4-hydrogen": (1.50, 7.50),
     "gemini-4-neon": (3.00, 15.00),
+    "gemini-4-carbon": (4.00, 20.00),
 }
 # Announced price changes: from each date on, the model is charged the new (input, output) rate.
 PRICE_CHANGES: dict[str, list[tuple[date, tuple[float, float]]]] = {
@@ -88,8 +90,12 @@ CACHE_READ_MULT: dict[str, float] = {
     # xAI's /v1/language-models listing (cached 0.50 of 2.00 per 1M): checked on 2026-12-09 against the
     # cost_in_usd_ticks two live replies carried, to the tick.
     "grok-4.7": 0.25,
-    # Google's pricing page, read 2026-12-08: context caching 0.15 of 3.00 per 1M.
+    # Google's pricing page, read 2026-12-08 / 2026-12-16: context caching (0.05x on Gemini 4; 0.10x on Flash/Lite).
+    "gemini-2.5-flash-lite": 0.10,
+    "gemini-3.8-flash": 0.10,
+    "gemini-4-hydrogen": 0.05,
     "gemini-4-neon": 0.05,
+    "gemini-4-carbon": 0.05,
 }
 # Providers with their own monthly cap; spend on anything else (Anthropic, manual entries) counts
 # toward the total cap. The caps' defaults are in auditor/limits.py, their values in config/limits.yaml.
