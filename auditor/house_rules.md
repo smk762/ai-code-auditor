@@ -37,7 +37,7 @@ that opened the PR. The pack loop's CI pass does this for its own PRs. Before fi
 against the code: the review over-grades, and in its pilot only 6 of 28 HIGH/MEDIUM findings were really MEDIUM+.
 Fix what stays MEDIUM or above in the PR; leave LOWs to the nightly scan. Commit the fixes and push them to the PR's own
 branch (`git push origin HEAD:<branch>` from a worktree on another one). Never open a second PR for them: GitHub
-then treats the two as a stack, which `gh pr merge` refuses. Then record the review on the new head; the
+then treats the two as a stack, which the ordinary merge calls refuse. Then record the review on the new head; the
 `pre-merge review` status stays red until you do:
 
 ```bash
