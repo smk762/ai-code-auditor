@@ -19,22 +19,22 @@
   },
   "dependencies": {
     "chart.js": "4.6.3",
-    "d3": "7.9.0",
+    "d3": "7.9.2",
     "lucide-react": "1.92.0",
-    "next": "16.4.5",
-    "react": "19.2.4",
-    "react-dom": "19.2.4"
+    "next": "16.5.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@playwright/test": "1.66.0",
     "@types/d3": "7.4.3",
-    "@types/node": "22.20.8",
+    "@types/node": "26.6.11",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
-    "eslint": "9.39.5",
-    "eslint-config-next": "16.4.5",
+    "eslint": "10.16.0",
+    "eslint-config-next": "16.5.1",
     "openapi-typescript": "7.13.0",
-    "typescript": "5.9.3",
-    "vitest": "4.1.12"
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
   }
 }
