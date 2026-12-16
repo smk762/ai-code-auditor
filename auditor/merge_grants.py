@@ -14,13 +14,14 @@ agent's token matches, or a draft. Green CI on the head, the repo's merge signal
 the merge route after decide, grant or not.
 
 ``reports/merge_grants.jsonl`` is the record: one line per ``grant`` or ``revoke``, only ever appended. The live
-grants are the fold of it, less the expired ones. Only a person adds or revokes one: the API routes refuse every
+grants are the fold of it, less the expired ones; while a line of it can't be read, there are none
+(``auditor/authority_log.py``). Only a person adds or revokes one: the API routes refuse every
 agent token, ``admin`` included (an agent must not grant itself), and the CLI needs an admin JWT when auth is on.
 This file is merge policy (``autonomy.POLICY_PATHS``).
 """
 from __future__ import annotations
 
-import json
+import logging
 import os
 import uuid
 from collections.abc import Iterable, Mapping
@@ -28,7 +29,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from auditor import risk
+from auditor import authority_log, risk
+
+logger = logging.getLogger(__name__)
 
 LOG_NAME = "merge_grants.jsonl"
 ANY = "*"
@@ -47,28 +50,24 @@ def _out(output_dir: str | Path | None) -> Path:
 
 
 def _read(output_dir: str | Path | None, log_name: str = LOG_NAME) -> list[dict[str, Any]]:
-    p = _out(output_dir) / log_name
-    try:
-        # strict-decode: a dropped line could be a revocation
-        text = p.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):  # no record, or one that can't be read: no grant, never a wider one
+    """The log's rows, or none of them when it doesn't read whole: the line that can't be read may be a revocation,
+    so no grant stands."""
+    log = authority_log.read(_out(output_dir) / log_name)
+    if log.damage:
+        logger.warning("%s: no grant in it counts until then", log.damage)
         return []
-    rows = []
-    for line in text.splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict):
-            rows.append(row)
-    return rows
+    return log.rows
 
 
 def _append(output_dir: str | Path | None, row: dict[str, Any], log_name: str = LOG_NAME) -> None:
-    p = _out(output_dir) / log_name
-    p.parent.mkdir(parents=True, exist_ok=True)
-    with p.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(row, sort_keys=True) + "\n")
+    authority_log.append(_out(output_dir) / log_name, row)
+
+
+def check_readable(output_dir: str | Path | None, log_name: str = LOG_NAME) -> None:
+    """GrantError when the log doesn't read whole: a grant added to it would not count, and every grant in it is off
+    already, so there is nothing to revoke. Tag grants ask the same of theirs."""
+    if damage := authority_log.read(_out(output_dir) / log_name).damage:
+        raise GrantError(f"{damage}, then try again. Until then no grant in it counts")
 
 
 def _when(v: Any) -> datetime | None:
@@ -139,6 +138,7 @@ def add(*, agent: str, repos: Iterable[str], reason: str, by: str, expires: date
            "agent": _agent(agent), "repos": _repos(repos), "tier_ceiling": tier or None,
            "reason": reason.strip(), "by": who, "recorded_by": recorded_by or "cli",
            "expires": exp.isoformat(timespec="seconds")}
+    check_readable(output_dir)
     _append(output_dir, row)
     return row
 
@@ -151,6 +151,7 @@ def revoke(grant_id: str, *, reason: str, by: str, output_dir: str | Path | None
     if not (by or "").strip():
         raise GrantError("a revocation names the person who made it (by)")
     now = now or datetime.now(UTC)
+    check_readable(output_dir)
     if not revocable(_read(output_dir), grant_id, now):
         raise GrantError(f"no live grant {grant_id!r}")
     row = {"action": "revoke", "id": "mgr-" + uuid.uuid4().hex[:10], "grant": grant_id,

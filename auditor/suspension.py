@@ -18,7 +18,8 @@ a scope rose again. A suspension covers a scope (repo, finding class, agent; ``*
   watch. The kill switch is for a broken checker, and it lifts when no checker is broken.
 
 ``reports/autonomy_suspensions.jsonl`` is the record: one line per suspend or resume, only ever appended. The
-current state is the fold of it.
+current state is the fold of it. While a line of it can't be read, everything is suspended until a person repairs the
+log (``auditor/authority_log.py``): that line may be a suspension.
 """
 from __future__ import annotations
 
@@ -31,10 +32,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from auditor import authority_log
+
 logger = logging.getLogger(__name__)
 
 LOG_NAME = "autonomy_suspensions.jsonl"
 ANY = "*"
+UNREADABLE = "sus-unreadable-log"  # the suspension a damaged log stands for; no resume lifts it, repairing the log does
 MIN_REASON = 20
 MAX_GATES_AGE = timedelta(hours=1)  # `autonomy resume` evaluates the gates just before it asks
 GATE_STATUSES = frozenset({"pass", "fail", "insufficient", "pending"})  # trust_eval.Gate.status
@@ -48,38 +52,25 @@ def _out(output_dir: str | Path | None) -> Path:
     return Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
 
 
-def _read(output_dir: str | Path | None) -> list[dict[str, Any]]:
-    p = _out(output_dir) / LOG_NAME
-    if not p.exists():
-        return []
-    rows = []
-    # strict-decode: a dropped line could be a suspension, so a damaged log raises
-    for line in p.read_text(encoding="utf-8").splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict):
-            rows.append(row)
-    return rows
-
-
 def _append(output_dir: str | Path | None, row: dict[str, Any]) -> None:
-    p = _out(output_dir) / LOG_NAME
-    p.parent.mkdir(parents=True, exist_ok=True)
-    with p.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(row, sort_keys=True) + "\n")
+    authority_log.append(_out(output_dir) / LOG_NAME, row)
 
 
 def active(output_dir: str | Path | None = None) -> list[dict[str, Any]]:
-    """Suspensions not yet resumed, oldest first."""
+    """Suspensions not yet resumed, oldest first. A log that doesn't read whole adds one over everything
+    (:data:`UNREADABLE`): the line that can't be read may be a suspension."""
+    log = authority_log.read(_out(output_dir) / LOG_NAME)
     live: dict[str, dict[str, Any]] = {}
-    for row in _read(output_dir):
+    for row in log.rows:
         if row.get("action") == "suspend":
             live[str(row.get("id"))] = row
         elif row.get("action") == "resume":
             live.pop(str(row.get("suspension")), None)
-    return list(live.values())
+    out = list(live.values())
+    if log.damage:
+        out.append({"action": "suspend", "id": UNREADABLE, "at": "", "repo": ANY, "finding_class": ANY, "agent": ANY,
+                    "reason": log.damage, "by": "unreadable-log", "gates": []})
+    return out
 
 
 def _field_covers(field: str, value: str) -> bool:
@@ -159,6 +150,8 @@ def resume(suspension_id: str, *, reason: str, gates_report: dict[str, Any], by:
     """Lift one suspension. *gates_report* must be a fresh ``trust_eval.evaluate`` result."""
     if len((reason or "").strip()) < MIN_REASON:
         raise ResumeRefused(f"resuming needs a reason of at least {MIN_REASON} characters")
+    if suspension_id == UNREADABLE:
+        raise ResumeRefused("the suspension log doesn't read whole: repair it (auditor/authority_log.py), and this lifts")
     sus = next((s for s in active(output_dir) if s.get("id") == suspension_id), None)
     if sus is None:
         raise ResumeRefused(f"no active suspension {suspension_id!r}")

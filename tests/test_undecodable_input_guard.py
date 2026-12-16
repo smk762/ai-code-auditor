@@ -464,11 +464,9 @@ def test_record_readers_skip_only_the_damaged_line(tmp_path: Path) -> None:
 
 
 def test_a_damaged_authority_record_is_never_read_in_part(tmp_path: Path) -> None:
-    """The reads waived with ``# strict-decode:``. The bad byte sits in the row that takes authority away: skipping
-    it would leave the grant, or lift the suspension."""
+    """The bad byte sits in the row that takes authority away: skipping it would leave the grant, or lift the
+    suspension (``auditor/authority_log.py``; the validated-run record's read is waived with ``# strict-decode:``)."""
     from datetime import UTC, datetime, timedelta
-
-    import pytest
 
     from auditor import merge_grants, merge_trust, suspension
 
@@ -481,8 +479,7 @@ def test_a_damaged_authority_record_is_never_read_in_part(tmp_path: Path) -> Non
     (tmp_path / merge_trust.RECORD_NAME).write_bytes(b'{"repo": "r", "fingerprint": "f"}\n\xff\n')
     assert merge_trust.matching(tmp_path, "r", "f") == []
     (tmp_path / suspension.LOG_NAME).write_bytes(b'{"action": "suspend\xff", "id": "s"}\n')
-    with pytest.raises(UnicodeDecodeError):
-        suspension.active(tmp_path)
+    assert [s["id"] for s in suspension.active(tmp_path)] == [suspension.UNREADABLE]
 
 
 def test_a_message_holding_a_unicode_line_separator_is_one_row(tmp_path: Path) -> None:

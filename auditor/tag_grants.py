@@ -17,7 +17,8 @@ grant never tags anything by itself, and the server never adds one: the API rout
 ``admin`` included, and the CLI needs an admin JWT when auth is on.
 
 ``reports/tag_grants.jsonl`` is the record: one line per ``grant`` or ``revoke``, only ever appended. The live grants
-are the fold of it, less the expired ones; a line that doesn't read as a whole grant grants nothing. This file is
+are the fold of it, less the expired ones; a line that isn't a whole grant grants nothing, and
+one that can't be read turns every grant off (``auditor/authority_log.py``). This file is
 merge policy (``autonomy.POLICY_PATHS``).
 """
 from __future__ import annotations
@@ -57,6 +58,7 @@ def add(*, repo: str, level: str, reason: str, by: str, expires: datetime | str,
     row = {"action": "grant", "id": "tg-" + uuid.uuid4().hex[:10], "at": now.isoformat(timespec="seconds"),
            "repo": _repo(repo), "level": level, "reason": reason.strip(), "by": who,
            "recorded_by": recorded_by or "cli", "expires": exp.isoformat(timespec="seconds")}
+    merge_grants.check_readable(output_dir, LOG_NAME)
     merge_grants._append(output_dir, row, LOG_NAME)
     return row
 
@@ -69,6 +71,7 @@ def revoke(grant_id: str, *, reason: str, by: str, output_dir: str | Path | None
     if not (by or "").strip():
         raise GrantError("a revocation names the person who made it (by)")
     now = now or datetime.now(UTC)
+    merge_grants.check_readable(output_dir, LOG_NAME)
     if not merge_grants.revocable(merge_grants._read(output_dir, LOG_NAME), grant_id, now):
         raise GrantError(f"no live tag grant {grant_id!r}")
     row = {"action": "revoke", "id": "tgr-" + uuid.uuid4().hex[:10], "grant": grant_id,
