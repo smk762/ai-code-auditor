@@ -571,12 +571,27 @@ def check_prices(*, ledger_path: str | Path | None = None, now: float | None = N
 
 # ── agent tokens (#512) ─────────────────────────────────────────────────────
 
+# The product names agent clients put in User-Agent, as the action log records them.
+AGENT_CLIENTS = frozenset({"claude-code", "Cursor", "antigravity-client"})
+
+
+def _agent_on_the_shared_token(row: dict[str, Any]) -> str:
+    """What says this write request came from an agent though it carried the shared token, or "". The labels are the
+    client's own (``action_log``: Origin), so this only tells a person where to look; nothing gates on it."""
+    if row.get("caller") != "token":
+        return ""
+    ua, origin = str(row.get("ua") or ""), str(row.get("origin") or "")
+    if ua in AGENT_CLIENTS:
+        return ua
+    return origin if origin == "mcp" or ":" in origin else ""  # an agent id, <tool>:<model>
+
 def check_tokens(*, rows: list[dict[str, Any]] | None = None, actions: list[dict[str, Any]] | None = None,
                  now: float | None = None) -> list[Check]:
     """A live agent token expiring within ``tokens.expiry_notice_days``, and one with no write request in the
     action log (or since it was issued) for ``tokens.unused_days``: a candidate to revoke. Also one whose expiry or
-    revocation date can't be read, which the API refuses. Each is a notice, sent
-    once per token (and per expiry date). Names the token by its sha256 prefix, agent and label, never the token."""
+    revocation date can't be read, which the API refuses. And write requests in the last day that an agent's client
+    sent with the shared token (#762): that work counts toward no agent's merge trust. Each is a notice, sent
+    once per token (and per expiry date), or per day for the shared token. Names the token by its sha256 prefix, agent and label, never the token."""
     from auditor import action_log, agent_tokens
 
     now = time.time() if now is None else now
@@ -597,6 +612,15 @@ def check_tokens(*, rows: list[dict[str, Any]] | None = None, actions: list[dict
         return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
     out: list[Check] = []
+    shared = [(w, str(a.get("route") or "")) for a in actions if (w := _agent_on_the_shared_token(a))
+              and (t := when(a.get("at"))) and 0 <= (at - t).total_seconds() < DAY]
+    if shared:
+        out.append(Check("tokens:shared", "warn",
+                         f"{len(shared)} write request(s) in the last day came from an agent "
+                         f"({', '.join(sorted({w for w, _ in shared}))}) on the shared token, so no agent is credited: "
+                         f"{', '.join(sorted({r for _, r in shared})[:3])}",
+                         "Give that client its own work token (ai-audit agent-token add --scope work), or have its "
+                         "launcher get one from agent_tokens.session_token", alert_key=f"shared:{at.date()}"))
     live = 0
     for r in rows:
         due, exp = when(r.get("revoke_at")), when(r.get("expires"))
