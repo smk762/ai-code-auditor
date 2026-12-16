@@ -36,6 +36,9 @@ each only logged a warning. So these checks look for a signal that should be the
   old, or one that couldn't read a repo, is a warning.
 - ``night``: the nightly pack loop's last start that reached its work (``auditor/night_start.py``). None in 30 hours while
   Anthropic has a night budget is a warning, once per last start: a night with no loop is otherwise silent.
+- ``standing``: a recurring agent job (``auditor/standing_agents.py``) with no run recorded past its cadence, its
+  term over with no verdict, or stopped (failed runs in a row, spend over its cap). A notice, once per case: the
+  job stays quiet when all is well, so nothing else tells quiet from dead.
 
 The host timer runs every check, then ``model`` and ``canary`` again inside the API container (where merge audits run,
 with its own env and its own semgrep), so a container whose env drifted from ``.env`` is caught too. A failure is sent
@@ -68,7 +71,7 @@ REPORT_NAME = "watchdog.json"
 ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
 CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "circuits", "forecast",
-          "merges", "night", "keys")
+          "merges", "night", "keys", "standing")
 CONTAINER_CHECKS = ("model", "canary")
 DAY = 86400.0
 CLOCK_SKEW_S = 300.0  # a stamp further ahead of now than this is a bad one, not a fast clock
@@ -898,6 +901,22 @@ def check_keys() -> list[Check]:
     return out
 
 
+def check_standing(*, output_dir: str | Path | None = None, now: datetime | None = None,
+                   path: str | Path | None = None) -> list[Check]:
+    """Each standing agent job that missed a run, outlived its term without a verdict, or stopped."""
+    from auditor import standing_agents
+
+    rows = standing_agents.overview(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports", now=now, path=path)
+    steps = {"overdue": "Its schedule may be gone (a Claude Code cron job fires only while a session is open): check "
+                        "it, then copy its instruction again from /ui/timers",
+             "expired": "Run it once more for its verdict, or move term.until in config/standing_agents.yaml and "
+                        "rebuild the API",
+             "stopped": f"Fix the cause, then {standing_agents.RESTART}"}
+    out = [Check(f"standing:{r['id']}", "warn", f"standing agent {r['id']}: {r['why']}", steps[r["status"]],
+                 alert_key=f"{r['status']}:{r['last_run']}") for r in rows if r["status"] in steps]
+    return out or [Check("standing", "ok", f"{len(rows)} standing agent job(s), none missed or stopped")]
+
+
 RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "model": check_models,
     "lanes": check_lanes,
@@ -912,6 +931,7 @@ RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "merges": check_merges,
     "night": check_night,
     "keys": check_keys,
+    "standing": check_standing,
 }
 
 

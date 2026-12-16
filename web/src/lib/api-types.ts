@@ -1238,6 +1238,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/standing-agents.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Standing Agents
+         * @description Every recurring agent job, where it stands and its recorded runs (``auditor/standing_agents.py``). Read-only,
+         *     no auth.
+         */
+        get: operations["get_standing_agents_audit_standing_agents_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/standing-agents/{agent_id}/handoff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Standing Agent Handoff
+         * @description One run's instructions for a recurring agent job: what its schedule fetches, and what the timers page copies a
+         *     line fetching. Read-only, no auth; a stopped or ended job's say not to run.
+         */
+        get: operations["get_standing_agent_handoff_audit_standing_agents__agent_id__handoff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/summary.json": {
         parameters: {
             query?: never;
@@ -7919,6 +7961,69 @@ export interface components {
             /** Size */
             size: number;
         };
+        /** StandingAgent */
+        StandingAgent: {
+            /** Id */
+            id: string;
+            /** Last Run */
+            last_run: string;
+            /** Responsibility */
+            responsibility: string;
+            /** Runs */
+            runs: components["schemas"]["StandingRun"][];
+            /** Spend Cap Usd */
+            spend_cap_usd: number;
+            /** Spent Usd */
+            spent_usd: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "waiting" | "ok" | "overdue" | "expired" | "stopped" | "ended";
+            /** Until */
+            until: string;
+            /** When */
+            when: string;
+            /** Why */
+            why: string;
+        };
+        /** StandingAgents */
+        StandingAgents: {
+            /** Agents */
+            agents: components["schemas"]["StandingAgent"][];
+        };
+        /** StandingHandoff */
+        StandingHandoff: {
+            /** Id */
+            id: string;
+            /** Instruction */
+            instruction: string;
+            /** Prompt */
+            prompt: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "waiting" | "ok" | "overdue" | "expired" | "stopped" | "ended";
+            /** Url */
+            url: string;
+            /** Why */
+            why: string;
+        };
+        /** StandingRun */
+        StandingRun: {
+            /** At */
+            at: string;
+            /** Cost Usd */
+            cost_usd: number;
+            /** Note */
+            note: string;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "quiet" | "messaged" | "failed" | "done";
+        };
         /** StartRank */
         StartRank: {
             /** Rank */
@@ -11676,6 +11781,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SearchAnswer"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_standing_agents_audit_standing_agents_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StandingAgents"];
+                };
+            };
+        };
+    };
+    get_standing_agent_handoff_audit_standing_agents__agent_id__handoff_get: {
+        parameters: {
+            query?: {
+                format?: "json" | "text";
+            };
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StandingHandoff"];
                 };
             };
             /** @description Validation Error */
