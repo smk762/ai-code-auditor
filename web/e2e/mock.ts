@@ -39,6 +39,7 @@ export const test = base.extend<{ api: Mock }>({
     page.on("pageerror", (e) => problems.push(String(e)));
     page.on("console", (m) => { if (/Content Security Policy|Hydration|hydrat/i.test(m.text())) problems.push(m.text()); });
     await page.route(/^https?:\/\/[^/]+\/(audit|mcp|docs|reports)(\/|$|\?)/, async (route) => {
+      if (route.request().isNavigationRequest()) return route.fallback(); // a page's old address: the server's to redirect
       const url = new URL(route.request().url());
       calls.push(`${route.request().method()} ${url.pathname}${url.search}`);
       if (route.request().method() !== "GET") sent.push(route.request().postDataJSON());

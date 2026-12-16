@@ -1,5 +1,9 @@
 """FastAPI service exposing the ai-code-auditor as a submit-poll HTTP API.
 
+It serves no pages: those are the web app's (``web/``), and their old addresses here lead to it
+(``auditor/routes/moved.py``). The routes the app reads are in ``auditor/routes``, their shapes in ``auditor/api_models``
+and ``web/openapi.json``; the list below is the rest.
+
 Endpoints
 ---------
 GET  /audit/health                    Liveness, the active run, slow requests
@@ -12,42 +16,24 @@ POST /audit/runs/{run_id}/cancel      Stop an in-flight run (pending/running); i
 DELETE /audit/runs/{run_id}           Remove a finished run and related DB rows (not while active)
 GET  /audit/reports/{run_id}          Return combined markdown report for a completed run
 GET  /audit/topology                  Redirect to /ui/topology (generated HTML: /audit/topology/legacy)
-GET  /ui/topology                     Ecosystem map (data: /audit/topology/map.json)
 GET  /audit/topology.json             Return the latest service topology JSON sidecar
-GET  /                               Web UI landing page (also /ui); shared nav + /audit/static assets
 GET  /audit/summary.json             Landing-page headline numbers (last run, findings, packs, spend, PRs) and what needs attention
-GET  /audit/usage                    Model API usage dashboard, every provider (+ /audit/usage.json)
 GET  /audit/usage/<section>.json     One page's part of it: budget, burn, lanes or models (the last two: ?range=)
 GET  /audit/usage/forecast.json      Scheduled paid runs in the next 7 days against the caps they draw on
 POST /audit/usage/credit             Record a provider account's prepaid-credit reading (a person only: no agent token)
-GET  /audit/agents/tokens            Agent token page (#512; data: /audit/agents/tokens.json, admin only)
 POST /audit/agents/tokens            Issue an agent token, shown once with its suite file line (a person only)
 POST /audit/agents/tokens/revoke     Revoke by sha256 prefix, agent or label (a person only)
 POST /audit/agents/tokens/{sha}/rotate  Replace a token; the old one stops after the grace period (a person only)
-GET  /ui/runs, /ui/runs/{run_id}      Runs list and run summary pages (live via the SSE stream)
-GET  /ui/findings                     Findings page: trend, severity × repo matrix with +/-, filters, new/fixed
 GET  /audit/dropped-findings.json    Candidates the newest scan dropped, per repo, stage and reason (#166)
-GET  /ui/reports/{name}               A markdown report from output_dir, rendered server-side
-GET  /ui/pack-savings                 Pack token-savings page (data: /audit/pack-savings.json)
-GET  /ui/trust                        Agent trust metrics page (data: /audit/trust.json)
-GET  /ui/trust/policy                 Trust policy: what defines trust, how it is earned, what it unlocks (data: /audit/trust/policy.json)
-GET  /ui/trust/comparisons            Hash-split comparisons: each arm's packs and the paired gaps (data: /audit/trust/comparisons.json)
-GET  /ui/repos                        Repo summary cards (data: /audit/repos/summary.json; one repo: /audit/repos/{repo}/page.json)
-GET  /ui/work                         Work page: a repo's packs of every kind to select and hand to an agent (data: /audit/work.json)
 GET  /audit/work/queue.json           One page of a repo's packs (?repo=&show=&kind=&severity=&q=&sort=&limit=&offset=), counts and the next to hand over
 GET  /audit/work/history.json         A repo's closures per week and nightly backlog (?repo=)
 GET  /audit/work/pack.json            One pack's row and its brief as HTML (?id=)
 GET  /audit/work/handoff              Agent instructions for chosen packs (?ids=[&repo=][&format=text][&loop=1]): what the work and findings pages copy
 GET  /audit/work/clear-packs          The clear-packs loop for an interactive agent (?severity=&count=&repo=[&format=text]): MCP prompt clear_packs
 GET  /audit/work/next                 The next pack an interactive agent takes in a repo (?repo=&severity=&skip=), its brief and what is left; claims nothing
-GET  /ui/packs, /ui/packs/{id}        Packs board and pack page (data: /audit/packs/board.json)
-GET  /ui/wiki, /ui/wiki/{repo}/{page}  Generated wiki (data: /audit/wiki[/{repo}[/{page}]]; rendered: /audit/wiki/{repo}/{page}/view.json)
 POST /audit/wiki/{repo}/regenerate   Rebuild stale (or all, force=1) pages + publish (auth); GET /audit/wiki/refresh
 POST /audit/wiki/{repo}/ask           Answer a question from the repo's wiki + notes, cited (auth; ask lane)
-GET  /ui/night                        Night summary (data: /audit/night.json?run=)
 GET  /audit/night/provider-errors.json  Errors the pack loop's sessions ended in, per provider, with first-seen dates
-GET  /ui/timers                       Host timers and jobs: health, schedule, recent runs (data: /audit/timers.json)
-GET  /ui/architecture                 Architecture & patterns (data: /audit/architecture.json, every part at once)
 GET  /audit/architecture/violations.json  Architecture-rule violations and their packs (?rule=&repo=&limit=&offset=)
 GET  /audit/architecture/patterns.json  Usage patterns that could be standardised
 GET  /audit/extraction.json           Extraction candidates without their copies (?view=open|approved|dismissed&repo=&limit=&offset=)
@@ -85,8 +71,6 @@ GET  /audit/actions/records.json     The action record (#546): each agent action
 GET  /audit/actions/summary.json     The action record grouped (group_by=, default action_type,model,tier)
 POST /audit/actions/refresh          Rebuild the stored action record and agent usage in a child process (auth; 409 while
                                      one runs). The GETs serve what the nightly run, the pack loop or this wrote
-GET  /ui/cost                         Cost efficiency (#546): cost per successful outcome, waste, cheaper-model cells
-                                     (data: /audit/cost/efficiency.json, the stored last 30 days; cost never moves a rank)
 POST /audit/cost/refresh             Rebuild that report now, in a child process (auth; 409 while one runs)
 GET  /audit/test-env.json             Test-env readiness: can validate_patch collect each project's tests
 GET  /audit/readiness.json            Agent readiness per repo (#164): levels, failing checks, level vs. waived/unverified rates
@@ -94,29 +78,18 @@ GET  /audit/prose-rules.json          Rules in each repo's agent docs and the ch
 GET  /audit/verification-targets.json Where each repo would gain from a property test or a formal check, with the tool
                                      and property per language (#917; report-only; ?repo=)
 GET  /audit/trust.json                Trust metrics (?history=1 for the trend); POST /audit/trust/refresh (auth)
-GET  /ui/outcome-labels               Blind hand-labelling of why packs end unverified or waived (#165)
 GET  /audit/labelling.json            How many items wait in each labelling queue below. Outcome, repro, recurrence, harm
                                      and introduced queues: ?index=1 ids and labels only, ?id= one item
 GET  /audit/outcome-labels.json       Its queue (no rule causes); POST /audit/outcome-labels (auth) saves one label
-GET  /ui/repro-labels                 Hand-labelling whether repro tests exercise the bug their pack describes (#251)
 GET  /audit/repro-labels.json         Its queue; POST /audit/repro-labels (auth) saves one label
-GET  /ui/recurrence-labels            Hand-labelling semantic recurrence candidates the same-file matcher misses (#334)
 GET  /audit/recurrence-labels.json    Its queue (no distances); POST /audit/recurrence-labels (auth) saves one label.
                                      ?round=recheck (both): the #336 blind recheck, its own pairs and labels file
-GET  /ui/harm-labels                  Harm review (#546): a person says whether a fix-forward means the PR broke something
 GET  /audit/trust/harm-candidates.json Its list (?all=1 includes labelled ones; the commit diff as untrusted data);
                                      POST /audit/trust/harm-labels (a person only: every agent token is refused)
-GET  /ui/introduced-labels            Precision of introduced findings (#617): a person labels a fixed sample of open
-                                     introduced MEDIUM+ diff-audit packs real / not real / unsure
 GET  /audit/introduced-labels.json    Its sample (?size=, default 60) with code and PR, labels and the precision summary;
                                      POST /audit/introduced-labels (a person only: every agent token is refused)
-GET  /ui/class-review                 What pack neighbourhoods say about the class taxonomy (#360); JSON at /audit/class-review.json
-GET  /ui/class-relabel                Relabelling class-gold rows a taxonomy change may have moved (#360)
 GET  /audit/class-relabel.json        Its queue; POST /audit/class-relabel (auth) saves one relabel
-GET  /ui/class-gold                   Blind labelling of a fresh held-out set for the finding classifier
 GET  /audit/class-gold.json           Its queue (text only); POST /audit/class-gold (auth) saves one label
-GET  /ui/class-gold?recheck=1         Re-checking its data_integrity / silent_failure labels against the definitions; POST /audit/class-gold/recheck (auth)
-GET  /ui/class-gold?settle=1          Re-picking a scored set's misses, mixed with as many it got right; POST /audit/class-gold/settle (auth)
 GET  /reports/mithrandir/LATEST.json  Atomic rest-session status for mithrandir (Jarrah)
 GET  /reports/mithrandir/LATEST.md    TTS-safe companion briefing for Holly
 POST /audit/ingest                    Trigger RAG briefing ingest to the audit_docs collection
@@ -134,7 +107,6 @@ GET  /audit/packs/{pack_id}/similar   Earlier findings near it by meaning (pgvec
                                      Each match has area_recurrence (same file, close, resolved before; #336)
 GET  /audit/area-recurrence.json      Active packs in a file where a close finding was resolved before, plus the gate
 POST /audit/packs/{pack_id}/status    Set pack lifecycle status (open|claimed|in_progress|unverified|wontfix|obsolete; resolved only via validate_patch or a person's override_reason)
-GET  /ui/mcp                         MCP tools page: how to connect a client, the loop, each tool's arguments
 GET|POST /mcp                         MCP server (streamable HTTP): the agent pack loop as tools (#239, docs/mcp.md)
 POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + message (auth; never moves the pack, #242)
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
@@ -163,7 +135,6 @@ from __future__ import annotations
 
 import asyncio
 import hmac
-import html
 import json
 import logging
 import os
@@ -187,10 +158,9 @@ from urllib.parse import urlsplit
 from dataclasses import asdict
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import SQLAlchemyError
@@ -219,6 +189,7 @@ from auditor.routes import UI_TAG
 from auditor.routes import agents as agents_routes
 from auditor.routes import findings as findings_routes
 from auditor.routes import labelling as labelling_routes
+from auditor.routes import moved as moved_routes
 from auditor.routes import ops as ops_routes
 from auditor.routes import packs as packs_routes
 from auditor.routes import review as review_routes
@@ -230,7 +201,6 @@ from auditor.routes import trust as trust_routes
 from auditor.routes import wiki as wiki_routes
 from auditor.routes import work as work_routes
 from auditor.run_views import run_to_dict as _row_to_dict
-from auditor.ui import STATIC_DIR, STATIC_URL, render_page
 from auditor.textio import LENIENT_TEXT
 
 logger = logging.getLogger(__name__)
@@ -243,10 +213,9 @@ except PackageNotFoundError:  # a source tree that was never installed
 UI_ROUTERS = (runs_routes.router, labelling_routes.router, trust_routes.router, spend_routes.router, ops_routes.router, findings_routes.router, packs_routes.router, structure_routes.router, review_routes.router, wiki_routes.router, work_routes.router, agents_routes.router, search_routes.router,)
 
 app = FastAPI(title="ai-code-auditor API", version=_VERSION)
-app.mount(STATIC_URL, StaticFiles(directory=STATIC_DIR), name="static")
 # The web app's read routes (auditor/routes). Added as plain routes: FastAPI keeps an included router as one opaque
 # entry, so the checks that walk ``app.routes`` (every write route's auth, the action log's route names) would miss it.
-for _router in UI_ROUTERS:
+for _router in (*UI_ROUTERS, moved_routes.router):
     app.router.routes.extend(_router.routes)
 app.state.output_dir = lambda: _output_dir()  # what they read it through (auditor/routes)
 mcp_server.mount(app)  # the agent pack loop as MCP tools at /mcp (#239), calling the routes below
@@ -289,20 +258,17 @@ async def _time_requests(request: Request, call_next):
     return response
 
 
-# ── revalidate the UI ────────────────────────────────────────────────────────
-# Pages link /audit/static/ui.js and ui.css with no version in the URL. A response with only an etag and
-# last-modified is heuristically cacheable, so after a deploy a browser ran its old ui.js against new HTML
-# ("UI.until is not a function"). Every static asset and every HTML page is sent `no-cache`: the browser asks
-# each time, and the etag keeps an unchanged asset a 304. A route that sets its own Cache-Control keeps it.
+# ── revalidate what a person opens ───────────────────────────────────────────
+# The HTML files served here (the generated reports and the old topology map) change under one address. With only an
+# etag and last-modified a browser may keep its copy, so they are sent `no-cache`: it asks each time, and the etag keeps
+# an unchanged file a 304. A route that sets its own Cache-Control keeps it. The web app's pages are its own server's.
 REVALIDATE = "no-cache"
 
 
 @app.middleware("http")
-async def _revalidate_ui(request: Request, call_next):
+async def _revalidate_html(request: Request, call_next):
     response = await call_next(request)
-    if "cache-control" not in response.headers and (
-            request.url.path.startswith(STATIC_URL + "/")
-            or response.headers.get("content-type", "").startswith("text/html")):
+    if "cache-control" not in response.headers and response.headers.get("content-type", "").startswith("text/html"):
         response.headers["Cache-Control"] = REVALIDATE
     return response
 
@@ -1110,12 +1076,6 @@ def get_service_topology_legacy() -> FileResponse:
     return FileResponse(path, media_type="text/html")
 
 
-@app.get("/ui/topology", response_class=HTMLResponse)
-def get_topology_page() -> HTMLResponse:
-    """Ecosystem map: argus packages, shared and external services, and how they connect."""
-    return HTMLResponse(render_page("topology.html", "/ui/topology"))
-
-
 @app.get("/audit/brand/packages/{package}.svg")
 def get_brand_mark(package: str, variant: Literal["light", "dark", "mono"] = "light"):
     """An Argus package mark (argus-cortex brand/), served from this origin for the UI."""
@@ -1129,51 +1089,6 @@ def get_brand_mark(package: str, variant: Literal["light", "dark", "mono"] = "li
         "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
         "X-Content-Type-Options": "nosniff",
     })
-
-
-@app.get("/audit/usage", response_class=HTMLResponse)
-def get_usage_dashboard() -> HTMLResponse:
-    """Model API usage dashboard: spend per provider and model, budget and credit left, and by lane, process and hour."""
-    from auditor.usage_dashboard import HTML_PATH
-
-    return HTMLResponse(render_page(HTML_PATH.name, "/audit/usage"))
-
-
-@app.get("/", response_class=HTMLResponse)
-@app.get("/ui", response_class=HTMLResponse, include_in_schema=False)
-def get_landing_page() -> HTMLResponse:
-    """Web UI landing page: last run, findings by severity, open packs, month spend."""
-    return HTMLResponse(render_page("index.html", "/"))
-
-
-@app.get("/ui/runs", response_class=HTMLResponse)
-def get_runs_page() -> HTMLResponse:
-    """Runs list: every pipeline, filterable by pipeline and status."""
-    return HTMLResponse(render_page("runs.html", "/ui/runs"))
-
-
-@app.get("/ui/runs/{run_id}", response_class=HTMLResponse)
-def get_run_page(run_id: str) -> HTMLResponse:
-    """Run summary: stages, per-repo results, findings delta, reports; live while running."""
-    return HTMLResponse(render_page("run.html", "/ui/runs"))
-
-
-@app.get("/ui/findings", response_class=HTMLResponse)
-def get_findings_page() -> HTMLResponse:
-    """Findings: severity × repo matrix and a filterable table, with new/fixed since last run."""
-    return HTMLResponse(render_page("findings.html", "/ui/findings"))
-
-
-@app.get("/ui/repos", response_class=HTMLResponse)
-def get_repos_page() -> HTMLResponse:
-    """Repo summary cards: dev tip, last audit, findings, packs, architecture violations."""
-    return HTMLResponse(render_page("repos.html", "/ui/repos"))
-
-
-@app.get("/ui/work", response_class=HTMLResponse)
-def get_work_page() -> HTMLResponse:
-    """Work page: pick a repo, select any of its packs (every kind), copy the agent hand-off; trend above."""
-    return HTMLResponse(render_page("work.html", "/ui/work"))
 
 
 @app.get("/audit/work.json")
@@ -1232,56 +1147,6 @@ def get_work_next(
     if res.get("pack"):
         res["brief"] = bytes(get_agent_pack_brief(res["pack"]["id"]).body).decode("utf-8")
     return JSONResponse(res)
-
-
-@app.get("/ui/packs", response_class=HTMLResponse)
-def get_packs_board_page() -> HTMLResponse:
-    """Packs board: columns by lifecycle status, filters, status change (auth)."""
-    return HTMLResponse(render_page("packs.html", "/ui/packs"))
-
-
-@app.get("/ui/packs/{pack_id}", response_class=HTMLResponse)
-def get_pack_page(pack_id: str) -> HTMLResponse:
-    """One pack: rendered brief, lifecycle status form (auth) and status history."""
-    from auditor.ui_repos import render_pack_page
-
-    page = render_pack_page(_output_dir(), pack_id)
-    if page is None:
-        raise HTTPException(status_code=404, detail=f"Pack {pack_id!r} not found.")
-    return HTMLResponse(page)
-
-
-@app.get("/ui/wiki", response_class=HTMLResponse)
-def get_wiki_home() -> HTMLResponse:
-    """Generated wiki: every built repo with freshness, and repos without a wiki."""
-    from auditor.ui_wiki import render_wiki_home
-
-    return HTMLResponse(render_wiki_home(_output_dir()))
-
-
-@app.get("/ui/wiki/{repo}")
-def get_wiki_repo_page(repo: str):
-    """Redirect to the repo's first wiki page."""
-    from fastapi.responses import RedirectResponse
-
-    from auditor.ui_wiki import page_entries, repo_index
-
-    idx = repo_index(_output_dir(), repo)
-    pages = page_entries(idx) if idx is not None else []
-    if not pages:
-        raise HTTPException(status_code=404, detail=f"No wiki for {repo!r}.")
-    return RedirectResponse(f"/ui/wiki/{repo}/{pages[0]['slug']}", status_code=307)
-
-
-@app.get("/ui/wiki/{repo}/{page}", response_class=HTMLResponse)
-def get_wiki_page(repo: str, page: str) -> HTMLResponse:
-    """One wiki page, rendered server-side; citations link to GitHub at the built SHA."""
-    from auditor.ui_wiki import render_wiki_page
-
-    out = render_wiki_page(_output_dir(), repo, page)
-    if out is None:
-        raise HTTPException(status_code=404, detail=f"No wiki page {page!r} for {repo!r}.")
-    return HTMLResponse(out)
 
 
 # Output dirs with a regenerate claimed in this process, from the 202 until its thread ends.
@@ -1446,33 +1311,6 @@ def get_wiki_page_json(repo: str, page: str) -> JSONResponse:
                          "source_sha": d["index"].get("source_sha")})
 
 
-@app.get("/ui/night", response_class=HTMLResponse)
-def get_night_page() -> HTMLResponse:
-    """Conductor / night summary: missions, findings, draft PRs, decisions, spend per rest session."""
-    return HTMLResponse(render_page("night.html", "/ui/night"))
-
-
-@app.get("/ui/architecture", response_class=HTMLResponse)
-def get_architecture_page() -> HTMLResponse:
-    """Architecture violations, extraction candidates (approve: auth) and pattern proposals."""
-    return HTMLResponse(render_page("architecture.html", "/ui/architecture"))
-
-
-@app.get("/ui/mcp", response_class=HTMLResponse)
-def get_mcp_page(request: Request) -> HTMLResponse:
-    """The MCP server's tools and how to connect a client, from docs/mcp.md and the registered tools."""
-    from conductor.publish import public_base_url
-
-    from auditor import mcp_server
-    from auditor.ui import render_markdown
-    from auditor.ui_mcp import page_markdown
-
-    # The base this request reached the API on, when no public base is set: the URL a client on this network uses.
-    base = public_base_url() or str(request.base_url).rstrip("/")
-    return HTMLResponse(render_page("mcp.html", "/ui/mcp", {
-        "endpoint": html.escape(base + mcp_server.PATH), "content": render_markdown(page_markdown(base))}))
-
-
 @app.get("/audit/architecture.json")
 def get_architecture_json() -> JSONResponse:
     """Architecture violations, pattern proposals and extraction candidates (with approval state)."""
@@ -1626,73 +1464,6 @@ def post_cycle_proposal(cycle_id: str, request: _CycleProposal) -> JSONResponse:
                           cycle_id, "cycle proposal", proposals_path())
 
 
-@app.get("/ui/pack-savings", response_class=HTMLResponse)
-def get_pack_savings_page() -> HTMLResponse:
-    """Estimated token savings from agent packs: headline numbers, trend, per-repo table."""
-    return HTMLResponse(render_page("pack_savings.html", "/ui/pack-savings"))
-
-
-@app.get("/ui/trust", response_class=HTMLResponse)
-def get_trust_page() -> HTMLResponse:
-    """Agent trust (#52): lint-only resolutions, regressions, disputes, reverts, scan persistence."""
-    return HTMLResponse(render_page("trust.html", "/ui/trust"))
-
-
-@app.get("/ui/trust/policy", response_class=HTMLResponse)
-def get_trust_policy_page() -> HTMLResponse:
-    """The trust policy on one page (#546): what defines trust, how it is earned, what it unlocks, what overrides it."""
-    return HTMLResponse(render_page("trust_policy.html", "/ui/trust/policy"))
-
-
-@app.get("/ui/trust/comparisons", response_class=HTMLResponse)
-def get_trust_comparisons_page() -> HTMLResponse:
-    """The hash-split comparisons (#546 task 6): each arm's packs and the paired gaps, from
-    /audit/trust/comparisons.json. Informs a person; moves no rank."""
-    return HTMLResponse(render_page("trust_comparisons.html", "/ui/trust/comparisons"))
-
-
-@app.get("/ui/cost", response_class=HTMLResponse)
-def get_cost_efficiency_page() -> HTMLResponse:
-    """Cost efficiency (#546 task 7): where token use could be cut without losing accuracy."""
-    return HTMLResponse(render_page("cost_efficiency.html", "/audit/usage"))
-
-
-@app.get("/ui/outcome-labels", response_class=HTMLResponse)
-def get_outcome_labels_page() -> HTMLResponse:
-    """Blind hand labels for the causes of unverified and waived packs (#165)."""
-    return HTMLResponse(render_page("outcome_labels.html", "/ui/outcome-labels"))
-
-
-@app.get("/ui/recurrence-labels", response_class=HTMLResponse)
-def get_recurrence_labels_page() -> HTMLResponse:
-    """Hand-labelling semantic recurrence candidates the same-file matcher misses (#334)."""
-    return HTMLResponse(render_page("recurrence_labels.html", "/ui/recurrence-labels"))
-
-
-@app.get("/ui/harm-labels", response_class=HTMLResponse)
-def get_harm_labels_page() -> HTMLResponse:
-    """Harm review (#546): a person labels each fix-forward candidate harmful, incomplete or a false match."""
-    return HTMLResponse(render_page("harm_labels.html", "/ui/harm-labels"))
-
-
-@app.get("/ui/introduced-labels", response_class=HTMLResponse)
-def get_introduced_labels_page() -> HTMLResponse:
-    """#617 task 2: a person labels a sample of open introduced MEDIUM+ diff-audit findings real or not."""
-    return HTMLResponse(render_page("introduced_labels.html", "/ui/introduced-labels"))
-
-
-@app.get("/ui/class-review", response_class=HTMLResponse)
-def get_class_review_page() -> HTMLResponse:
-    """What active packs' neighbourhoods say about the class taxonomy (#360)."""
-    return HTMLResponse(render_page("class_review.html", "/ui/class-review"))
-
-
-@app.get("/ui/class-relabel", response_class=HTMLResponse)
-def get_class_relabel_page() -> HTMLResponse:
-    """Relabelling class-gold rows the current taxonomy change may have moved (#360)."""
-    return HTMLResponse(render_page("class_relabel.html", "/ui/class-relabel"))
-
-
 class _Relabel(BaseModel):
     id: str = Field(min_length=1, max_length=200)
     label: str = Field(default="", max_length=40)  # "" clears the relabel
@@ -1715,12 +1486,6 @@ def post_class_relabel(body: _Relabel) -> JSONResponse:
         raise HTTPException(status_code=404, detail=f"{body.id} is not in the relabel queue") from exc
     except OSError as exc:
         raise HTTPException(status_code=503, detail=f"can't write the review file: {exc}") from exc
-
-
-@app.get("/ui/class-gold", response_class=HTMLResponse)
-def get_class_gold_page() -> HTMLResponse:
-    """Blind labelling of a fresh held-out set for the finding classifier."""
-    return HTMLResponse(render_page("class_gold.html", "/ui/class-gold"))
 
 
 class _GoldLabel(BaseModel):
@@ -1776,23 +1541,6 @@ def post_class_gold_recheck(body: _GoldLabel) -> JSONResponse:
         raise HTTPException(status_code=503, detail=f"can't write the review file: {exc}") from exc
 
 
-@app.get("/ui/repro-labels", response_class=HTMLResponse)
-def get_repro_labels_page() -> HTMLResponse:
-    """Hand labels for whether a repro test exercises the bug its pack describes (#251)."""
-    return HTMLResponse(render_page("repro_labels.html", "/ui/repro-labels"))
-
-
-@app.get("/ui/reports/{name}", response_class=HTMLResponse)
-def get_report_page(name: str) -> HTMLResponse:
-    """One markdown report from the output dir, rendered server-side."""
-    from auditor.ui import render_report_page
-
-    page = render_report_page(name, _output_dir())
-    if page is None:
-        raise HTTPException(status_code=404, detail=f"No report named {name!r}.")
-    return HTMLResponse(page)
-
-
 @app.get("/audit/findings.json")
 def get_findings_json(
     run_id: str = Query(default="", description="default: newest finished run with findings stored"),
@@ -1829,12 +1577,6 @@ def get_usage_json(range: str = "month") -> Response:
     if range not in {"month", "7d", "14d", "30d", "90d"}:
         raise HTTPException(status_code=400, detail="range must be month, 7d, 14d, 30d or 90d")
     return Response(usage_json(range), media_type="application/json")
-
-
-@app.get("/audit/agents/usage", response_class=HTMLResponse)
-def get_agent_usage_page() -> HTMLResponse:
-    """Usage per agent (#501): calls, claims, validate_patch runs, pack outcomes, PRs and pack-loop spend."""
-    return HTMLResponse(render_page("agent_usage.html", "/audit/agents/usage"))
 
 
 # ── agent tokens (#512): admin only, the token shown once ───────────────────
@@ -1886,13 +1628,6 @@ class _TokenRevoke(BaseModel):
 
 class _TokenRotate(BaseModel):
     grace_hours: float | None = Field(default=None, ge=0, le=720)
-
-
-@app.get("/audit/agents/tokens", response_class=HTMLResponse)
-def get_agent_tokens_page() -> HTMLResponse:
-    """The agent token page (#512). The page holds no data: it asks for an admin credential and reads
-    ``/audit/agents/tokens.json`` with it."""
-    return HTMLResponse(render_page("agent_tokens.html", "/audit/agents/usage"))
 
 
 @app.get("/audit/agents/tokens.json", dependencies=[Depends(_require_admin_auth)], tags=[UI_TAG],
@@ -1993,14 +1728,6 @@ def post_usage_credit(body: _CreditReading) -> JSONResponse:
         return JSONResponse(provider_credit.record(body.provider, body.usd, body.note))
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@app.get("/audit/prs")
-def get_pr_dashboard() -> HTMLResponse:
-    """Blocked-PR dashboard: what is stuck, why, and the suggested order to clear it."""
-    from auditor.pr_intel import HTML_PATH
-
-    return HTMLResponse(render_page(HTML_PATH.name, "/audit/prs"))
 
 
 @app.post("/audit/prs/refresh", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
@@ -4015,12 +3742,6 @@ def post_validate_circuit_clear(body: _CircuitClear) -> JSONResponse:
     cleared = validate_circuit.clear(_output_dir(), body.repo.strip(), by=who)
     action_log.note(repo=body.repo.strip(), circuit="cleared", cleared=len(cleared))
     return JSONResponse({"repo": body.repo.strip(), "cleared": cleared, "reason": body.reason.strip()})
-
-
-@app.get("/ui/timers", response_class=HTMLResponse)
-def get_timers_page() -> HTMLResponse:
-    """Every host timer and job: health, schedule, next run, recent runs and a line of results."""
-    return HTMLResponse(render_page("timers.html", "/ui/timers"))
 
 
 @app.get("/audit/autonomy/decide")

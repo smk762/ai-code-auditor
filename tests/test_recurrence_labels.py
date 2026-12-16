@@ -188,7 +188,6 @@ def test_no_status_metric_or_autonomy_path_reads_the_labels() -> None:
 
 def test_label_endpoints(client, tmp_path: Path) -> None:
     assert client.get("/audit/recurrence-labels.json").status_code == 404
-    assert client.get("/ui/recurrence-labels").status_code == 200
     _queue(tmp_path, [_item("a>b", d=0.1)])
     q = client.get("/audit/recurrence-labels.json").json()
     assert q["labelled"] == 0 and "distance" not in q["items"][0]

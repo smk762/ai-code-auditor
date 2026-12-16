@@ -82,3 +82,20 @@ test("an unknown address is a 404 that still has the menu", async ({ page }) => 
   await expect(page.getByRole("heading", { name: "No such page" })).toBeVisible();
   await expect(page.getByRole("navigation", { name: "Main" })).toBeVisible();
 });
+
+test("the current entry is in view in a long menu and a long row of tabs", async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 420 });
+  await page.goto("/ui/architecture/patterns");
+  const menu = page.getByRole("navigation", { name: "Main" });
+  await expect(menu.getByRole("link", { name: "Patterns" })).toBeInViewport();
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.goto("/ui/trust/comparisons");
+  await expect(page.getByRole("navigation", { name: "Trust" }).getByRole("link", { name: "Comparisons" })).toBeInViewport();
+});
+
+test("an old address leads to its page with its query, and an unknown one to the app's own 404", async ({ page }) => {
+  await page.goto("/audit/prs?repo=forge");
+  await expect(page).toHaveURL(/\/ui\/prs\?repo=forge$/);
+  await page.goto("/ui/not-a-page");
+  await expect(page.getByRole("heading", { name: "No such page" })).toBeVisible();
+});

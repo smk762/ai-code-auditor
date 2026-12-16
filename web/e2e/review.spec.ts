@@ -51,6 +51,11 @@ test.describe("Repos", () => {
     await expect(panel).toContainText("holds customer data");
   });
 
+  test("readiness is set against how fixes ended", async ({ page }) => {
+    await page.goto("/ui/repos");
+    await expect(page.getByText("Readiness against fix outcomes")).toBeVisible();
+  });
+
   test("a repo's page links its work with the repo as the filter", async ({ page }) => {
     await page.goto("/ui/repos/forge");
     await expect(page.getByRole("heading", { name: "forge" })).toBeVisible();

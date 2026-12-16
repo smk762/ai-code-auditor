@@ -49,8 +49,6 @@ def test_usage_endpoints() -> None:
     from auditor.audit_api import app
 
     client = TestClient(app)
-    page = client.get("/audit/usage")
-    assert page.status_code == 200 and "Model API usage" in page.text
     assert client.get("/audit/usage.json?range=14d").json()["range"] == "14d"
     assert client.get("/audit/usage.json?range=bogus").status_code == 400
 
@@ -177,15 +175,3 @@ def test_status_text_at_the_edges_of_a_cap() -> None:
     two = usage_status(_status_input(10, 100, 50, 9, [("audit", 13, 15), ("wiki", 9, 10)]))
     assert "The audit and wiki lanes are close to their caps." in two["spoken"]
     assert not set("$%_;:/") & set(two["spoken"])
-
-
-def test_process_table_escapes_process_names() -> None:
-    """Process names carry repo and mission text: the table row must escape them, not parse them as HTML."""
-    import re
-    from pathlib import Path
-
-    html = (Path(__file__).resolve().parents[1] / "auditor/static/usage_dashboard.html").read_text()
-    row = re.search(r'#proc-table tbody"\)\.innerHTML = .*?</tr>`', html, re.S)
-    assert row, "process table row template not found"
-    assert "${p.name}" not in row.group(0)
-    assert "${esc(p.name)}" in row.group(0)

@@ -150,6 +150,11 @@ test("a class pack shows its guards and the findings it stands for", async ({ pa
   await expect(page.getByText("guard can't express it")).toBeVisible();
 });
 
+test("what agents reported is on the pack's page", async ({ page }) => {
+  await page.goto("/ui/packs/pack-forge-0001");
+  await expect(page.getByText("Agent feedback")).toBeVisible();
+});
+
 test("the pack stands when the similar packs can't be read, and an unknown pack says so", async ({ page, api }) => {
   api.answer("/audit/packs/pack-forge-0001/similar", { status: 500, json: { detail: "no database" } });
   await page.goto("/ui/packs/pack-forge-0001");

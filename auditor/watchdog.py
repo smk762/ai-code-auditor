@@ -363,7 +363,7 @@ def check_spend(*, ledger_path: str | Path | None = None, now: float | None = No
             out.append(Check(f"spend:{acc}:jump", "fail",
                              f"{_usd(day[acc])} in the last 24h, {day[acc] / avg:.1f}x its {_usd(avg)}/day "
                              f"average over the 7 days before (flagged over {factor:g}x and {_usd(floor)})",
-                             "Find the lane and the run behind it (ai-audit budget, /audit/usage): a loop that "
+                             "Find the lane and the run behind it (ai-audit budget, /ui/usage/lanes): a loop that "
                              "doesn't stop, or a campaign bigger than planned", alert_key="jump"))
 
     margin = limits.number("watchdog.cap_margin_pct")
@@ -606,7 +606,7 @@ def check_tokens(*, rows: list[dict[str, Any]] | None = None, actions: list[dict
             out.append(Check(f"tokens:unreadable:{sha}", "warn",
                              f"agent token {sha} for {who}: its {' and '.join(bad)} can't be read as a date, so the "
                              "API refuses it",
-                             f"Issue a new one and revoke this (/audit/agents/tokens, or ai-audit agent-token revoke "
+                             f"Issue a new one and revoke this (/ui/agents/tokens, or ai-audit agent-token revoke "
                              f"--sha {sha})", alert_key="unreadable:" + ",".join(bad)))
             continue
         live += 1
@@ -614,7 +614,7 @@ def check_tokens(*, rows: list[dict[str, Any]] | None = None, actions: list[dict
             days = (exp - at).total_seconds() / DAY
             out.append(Check(f"tokens:expiring:{sha}", "warn",
                              f"agent token {sha} for {who} expires {exp.date()}, in {days:.0f} day(s)",
-                             f"Rotate it (/audit/agents/tokens, or ai-audit agent-token rotate --sha {sha}) and put "
+                             f"Rotate it (/ui/agents/tokens, or ai-audit agent-token rotate --sha {sha}) and put "
                              "the new line in that machine's suite file", alert_key=f"expires:{exp.date()}"))
         since = when(used.get(sha)) or when(r.get("created"))
         if since and (at - since).total_seconds() >= idle * DAY:

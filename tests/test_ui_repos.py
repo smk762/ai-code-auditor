@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -90,28 +89,6 @@ def test_index_entries_carry_status_time_and_draft_pr(tmp_path: Path) -> None:
 
 
 # ── pack page ────────────────────────────────────────────────────────────────
-
-def test_pack_page_renders_brief_and_embeds_safe_json(packs: Path) -> None:
-    update_pack_status(packs, "pack-low", "wontfix", "</script><script>alert(1)</script> <!-- x")
-    page = ui_repos.render_pack_page(packs, "pack-low")
-    assert "<h1>title pack-low</h1>" in page and page.count("<h1") == 1
-    assert 'aria-current="page">Packs</a>' in page
-    data = page.split('<script id="pack-data" type="application/json">', 1)[1].split("</script>", 1)[0]
-    assert "<" not in data  # nothing in the JSON can end the script block
-    meta = json.loads(data)
-    assert meta["status"] == "wontfix" and meta["history"][-1]["note"].startswith("</script>")
-    assert ui_repos.render_pack_page(packs, "pack-nope") is None
-
-
-def test_pack_page_ids_are_unique_when_a_brief_heading_matches_a_page_id(tmp_path: Path) -> None:
-    p = _pack("pack-ids")
-    p.location["evidence"] = "x = 1"  # gives the brief an "Evidence" heading
-    p.narrative["description"] = "text\n\n## Status\n\n## History\n\n## Note"
-    write_pack(p, tmp_path)
-    page = ui_repos.render_pack_page(tmp_path, "pack-ids")
-    ids = re.findall(r'\sid="([^"]+)"', page)
-    assert "brief-evidence" in ids and "evidence" in ids
-    assert len(ids) == len(set(ids))
 
 
 # ── violations ───────────────────────────────────────────────────────────────
@@ -250,12 +227,7 @@ def test_a_repos_page_holds_its_own_work_worst_first(client: TestClient, packs: 
 
 # ── routes ───────────────────────────────────────────────────────────────────
 
-def test_pages_and_json_routes(client: TestClient, packs: Path) -> None:
-    for path, active in (("/ui/repos", "Repos"), ("/ui/packs", "Packs"), ("/ui/packs/pack-low", "Packs")):
-        r = client.get(path)
-        assert r.status_code == 200, path
-        assert f'aria-current="page">{active}</a>' in r.text
-    assert client.get("/ui/packs/pack-nope").status_code == 404
+def test_json_routes(client: TestClient, packs: Path) -> None:
     b = client.get("/audit/packs/board.json?severity=HIGH")  # not swallowed by /audit/packs/{pack_id}
     assert b.status_code == 200 and b.json()["total"] == 2
 

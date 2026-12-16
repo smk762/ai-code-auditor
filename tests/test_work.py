@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import re
 import shlex
 import subprocess
 from datetime import UTC, datetime, timedelta
@@ -114,15 +113,6 @@ def test_a_dedupe_duplicate_is_its_own_group_and_a_decided_wontfix_stays_wontfix
     d = work.work_data(tmp_path, "r")
     assert {i["id"]: i["group"] for i in d["items"]} == {"w1": "wontfix", "dup": "duplicate", "o1": "todo"}
     assert d["counts"] == {"wontfix": 1, "duplicate": 1, "todo": 1}
-
-
-def test_the_work_page_shows_open_work_by_default_and_resets_the_saved_choice() -> None:
-    page = (Path(work.__file__).parent / "static" / "work.html").read_text(encoding="utf-8")
-    default = re.search(r"const SHOW_DEFAULT = \[([^\]]*)\]", page).group(1)
-    assert "wontfix" not in default and "duplicate" not in default and "todo" in default
-    assert '["duplicate", "Duplicates"]' in page
-    assert 'store.get("work-show")' not in page  # the old key saved wontfix as shown: it must not be read
-
 
 
 def test_the_queue_is_one_page_of_what_matches_with_the_counts_of_the_whole_repo(tmp_path: Path) -> None:
@@ -278,7 +268,6 @@ def test_every_agent_surface_says_only_the_listed_models_work_packs() -> None:
     ask the user to switch, and asks a token only for a listed agent id."""
     from auditor import agent_tokens
 
-    root = Path(__file__).resolve().parents[1]
     for name, text in _agent_surfaces().items():
         flat = " ".join(text.split())  # AGENTS.md and the flow wrap lines
         assert agent_tokens.LISTED_ONLY in flat, name
@@ -291,12 +280,8 @@ def test_every_agent_surface_says_only_the_listed_models_work_packs() -> None:
     # An MCP session that already holds a token never sees the 401: the server's instructions say it first.
     assert agent_tokens.LISTED_ONLY in mcp_server.INSTRUCTIONS
     assert all(aid in mcp_server.INSTRUCTIONS for _, aid, _ in agent_tokens.LISTED_MODELS)
-    page = (root / "auditor/static/architecture.html").read_text(encoding="utf-8")
     # The page can't import the list: it points at the served flow, quoted (zsh globs an unquoted `?`) and for a
     # repo the route knows, and keeps every clause of the rule.
-    assert agent_tokens.LISTED_ONLY.split(". ", 1)[1].replace("model's token.", "model's token") in page
-    assert "curl -s '${base}/audit/agent-flow?repo=${encodeURIComponent(flowRepo)}'" in page
-    assert "<tool>:<model> --scope" not in page
 
 
 def test_each_listed_model_names_the_line_its_token_is_issued_under() -> None:
@@ -398,7 +383,6 @@ def test_routes_serve_the_page_data_and_the_hand_off_as_json_or_text(tmp_path: P
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://h:8765")
     c = TestClient(audit_api.app)
-    assert c.get("/ui/work").status_code == 200
     assert [i["id"] for i in c.get("/audit/work.json", params={"repo": "r"}).json()["items"]] == ["f1"]
     j = c.get("/audit/work/handoff", params={"repo": "r", "ids": "f1"}).json()
     assert j["ids"] == ["f1"]
@@ -407,18 +391,6 @@ def test_routes_serve_the_page_data_and_the_hand_off_as_json_or_text(tmp_path: P
     assert c.get("/audit/work/handoff", params={"repo": "r"}).status_code == 422  # ids are required
     many = c.get("/audit/work/handoff", params={"ids": "f1"}).json()  # no repo: grouped by repo
     assert many["repos"] == ["r"] and many["instruction"] == j["instruction"]
-
-
-@pytest.mark.parametrize("page", ["findings.html", "work.html"])
-def test_pages_take_their_agent_instructions_from_the_api(page: str) -> None:
-    """Every agent hand-off has a UI path and an API path, and the UI's text comes from the API: a page that
-    wrote its own instructions would drift from what an agent calling /audit/work/handoff gets."""
-    from auditor import ui
-
-    html = (ui.STATIC_DIR / page).read_text(encoding="utf-8")
-    assert re.search(r"UI\.handoff(Copy)?\(", html)  # handoffCopy fetches through UI.handoff too
-    for own in ("/audit/validate_patch", "/brief", '"status":"claimed"', "X-API-Token"):
-        assert own not in html, f"{page} builds its own agent instructions ({own}); fetch them with UI.handoff"
 
 
 def test_a_pack_an_agent_said_is_blocked_on_another_repo_is_not_handed_out_again(tmp_path) -> None:

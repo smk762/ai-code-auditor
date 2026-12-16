@@ -278,10 +278,7 @@ def test_one_candidate_has_its_copies_and_how_far_each_is(client: TestClient, ar
 
 # ── routes ───────────────────────────────────────────────────────────────────
 
-def test_pages_and_json(client: TestClient, nights: Path) -> None:
-    for path, active in (("/ui/night", "Night"), ("/ui/architecture", "Architecture")):
-        r = client.get(path)
-        assert r.status_code == 200 and f'aria-current="page">{active}</a>' in r.text
+def test_json_routes(client: TestClient, nights: Path) -> None:
     assert client.get("/audit/night.json").json()["session"]["run_id"] == "rest-20261113T163007-ab44e6"
     assert client.get("/audit/night.json?run=rest-nope").status_code == 404
     assert client.get("/audit/architecture.json").status_code == 200

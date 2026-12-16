@@ -14,6 +14,17 @@ export const DYNAMIC = [
   { base: "/ui/reports", depth: 1 },
 ];
 
+// Addresses that changed, old to new. A link handed out with the old one still works: both servers redirect it, keeping
+// the query, and the API sends its own old page addresses here (auditor/routes/moved.py).
+/** @type {Readonly<Record<string, string>>} */
+export const REDIRECTS = {
+  "/ui": "/",
+  "/audit/usage": "/ui/usage",
+  "/audit/prs": "/ui/prs",
+  "/audit/agents/usage": "/ui/agents",
+  "/audit/agents/tokens": "/ui/agents/tokens",
+};
+
 /**
  * The exported file for a request path, given `exists(file)`: the page itself, else the placeholder of the dynamic
  * route it falls under, else null (a 404).

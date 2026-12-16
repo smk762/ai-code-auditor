@@ -103,6 +103,11 @@ test.describe("timers", () => {
     await expect(link).toBeFocused();
   });
 
+  test("a job another one starts says which, and when", async ({ page }) => {
+    await page.goto("/ui/timers");
+    await expect(page.locator("main")).toContainText("when it succeeds");
+  });
+
   test("an old link naming several jobs opens the first", async ({ page }) => {
     await page.goto("/ui/timers?open=ai-audit-rest,ai-audit-replay");
     await expect(page.getByRole("region", { name: "Job" })).toContainText("ai-audit-rest.service");

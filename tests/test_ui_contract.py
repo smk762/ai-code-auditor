@@ -18,6 +18,8 @@ from auditor.audit_api import app
 from scripts import ui_contract as script
 
 FIXTURES = script.ROOT / "web" / "fixtures"
+# The API's tests pass in a checkout without the web app; the two that hold its files to the API have nothing to hold there.
+needs_web = pytest.mark.skipif(not (script.ROOT / "web").is_dir(), reason="no web app in this checkout")
 
 
 def _fixtures() -> dict[str, str]:
@@ -26,6 +28,7 @@ def _fixtures() -> dict[str, str]:
             for name, path in json.loads(index.read_text(encoding="utf-8")).items()}
 
 
+@needs_web
 def test_the_contract_file_matches_the_routes() -> None:
     assert script.TARGET.read_text(encoding="utf-8") == script.text(), (
         "a route the web app reads changed: run python scripts/ui_contract.py, then npm run api:types in web/")

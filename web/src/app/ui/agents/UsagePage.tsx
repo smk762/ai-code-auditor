@@ -39,7 +39,7 @@ export function UsagePage() {
     <div className="agents-page">
       <PageHead title="Agent usage" sub={<>
         {data && <>Counted {ago(data.generated_at)} · </>}
-        <AppLink href="/ui/agents/tokens">agent tokens</AppLink> · <a href="/audit/usage">spend by lane and model</a>
+        <AppLink href="/ui/agents/tokens">agent tokens</AppLink> · <AppLink href="/ui/usage/lanes">spend by lane</AppLink>
         {" · "}<a href="/audit/actions/summary.json">each action by type, model and tier</a> · <a href="/audit/agents/usage.json">JSON</a>
       </>}>
         {([["month", "This budget month"], ["7d", "Last 7 days"]] as const).map(([k, label]) => (

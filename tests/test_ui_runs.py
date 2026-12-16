@@ -344,13 +344,6 @@ def test_display_path_is_repo_relative() -> None:
 
 # ── routes ───────────────────────────────────────────────────────────────────
 
-def test_pages_render_in_shell(client: TestClient) -> None:
-    for path, active in (("/ui/runs", "Runs"), ("/ui/runs/x-2", "Runs"), ("/ui/findings", "Findings")):
-        r = client.get(path)
-        assert r.status_code == 200
-        assert f'aria-current="page">{active}</a>' in r.text
-        assert "<!--#nav-->" not in r.text
-
 
 def test_json_endpoints(client: TestClient, history) -> None:
     assert client.get("/audit/runs.json?pipeline=repo-audit").json()["filters"]["pipeline"] == "repo-audit"
@@ -363,9 +356,9 @@ def test_json_endpoints(client: TestClient, history) -> None:
     assert client.get("/audit/findings.json?change=bogus").status_code == 422
 
 
-def test_report_page_renders_markdown_and_refuses_other_paths(
+def test_a_report_is_rendered_and_other_paths_are_refused(
         client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from auditor.ui import render_report_page
+    from auditor.ui import report_view
 
     out = tmp_path / "out"  # the decoy sits beside it, inside this test's own tmp_path
     out.mkdir()
@@ -374,18 +367,12 @@ def test_report_page_renders_markdown_and_refuses_other_paths(
     (tmp_path / "secret.md").write_text("# nope")
     (out / "sub").mkdir()
     (out / "sub" / "nested.md").write_text("# nope")
-    r = client.get("/ui/reports/security_report.md")
-    assert r.status_code == 200
-    assert '<h1 id="security">Security</h1>' in r.text and "&lt;script&gt;" in r.text
-    assert '<td class="align-center">1</td>' in r.text
-    assert client.get("/ui/reports/missing.md").status_code == 404
     # The guard itself: the router never hands it a "/" name, so call it with one directly.
     for name in ("../secret.md", "sub/nested.md", str(tmp_path / "secret.md"), "sub/../security_report.md"):
-        assert render_report_page(name, out) is None, name
-    r = client.get("/ui/reports/..%2Fsecret.md")
-    assert r.status_code == 404 and "nope" not in r.text
+        assert report_view(name, out) is None, name
     d = client.get("/audit/reports/security_report.md/view.json").json()
     assert d["name"] == "security_report.md" and "&lt;script&gt;" in d["html"] and "<script" not in d["html"]
+    assert '<h1 id="security">Security</h1>' in d["html"] and '<td class="align-center">1</td>' in d["html"]
     for name in ("missing.md", "..%2Fsecret.md", "sub%2Fnested.md"):
         r = client.get(f"/audit/reports/{name}/view.json")
         assert r.status_code == 404 and "nope" not in r.text, name

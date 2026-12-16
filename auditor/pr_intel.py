@@ -18,7 +18,7 @@ Nothing here comments on, pushes to or merges a PR. The one write is opt-in: wit
 ``--label-p0`` (or ``AI_AUDIT_LINCHPIN_LABELS=1``) linchpins get a ``P0`` label.
 
 The hourly ``merge-poll`` refreshes it after polling (``--no-pr-intel`` skips that), writing
-``reports/pr_intel.json``, which ``/audit/prs`` serves.
+``reports/pr_intel.json``, which ``/audit/prs.json`` serves.
 """
 from __future__ import annotations
 
@@ -48,7 +48,6 @@ from auditor.pr_model import (
 logger = logging.getLogger(__name__)
 
 REPORT_NAME = "pr_intel.json"
-HTML_PATH = Path(__file__).parent / "static" / "pr_dashboard.html"
 GRAPHQL_URL = "https://api.github.com/graphql"
 STALE_DAYS = 14
 

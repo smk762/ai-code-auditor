@@ -203,7 +203,6 @@ def test_save_label_records_clears_and_refuses_what_it_cannot_place(tmp_path: Pa
 
 def test_label_endpoints(client, tmp_path: Path) -> None:
     assert client.get("/audit/repro-labels.json").status_code == 404
-    assert client.get("/ui/repro-labels").status_code == 200
     _queue(tmp_path)
     q = client.get("/audit/repro-labels.json").json()
     assert q["labelled"] == 0 and q["min_sample"] == rf.MIN_LABELS and len(q["choices"]) == len(rf.LABEL_CHOICES)

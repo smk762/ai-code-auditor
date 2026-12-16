@@ -7,13 +7,11 @@ The "behind" badge compares that SHA with the ``dev`` tip from the merge-poll st
 """
 from __future__ import annotations
 
-import html
 import json
 import logging
 import posixpath
 import re
 import subprocess
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -284,89 +282,3 @@ def search_view(query: str, repo: str, limit: int) -> dict[str, Any]:
 
 
 # ── rendering ────────────────────────────────────────────────────────────────
-
-def _ago(iso: str | None) -> str:
-    if not iso:
-        return "unknown"
-    try:
-        dt = datetime.fromisoformat(iso)
-    except ValueError:
-        return iso
-    s = (datetime.now(timezone.utc) - dt.astimezone(timezone.utc)).total_seconds()
-    for unit, n in (("d", 86400), ("h", 3600), ("min", 60)):
-        if s >= n:
-            return f"{int(s // n)} {unit} ago"
-    return "just now"
-
-
-def _behind_badge(b: dict[str, Any]) -> str:
-    if b.get("behind") is None:
-        return ""
-    if not b["behind"]:
-        return '<span class="badge ok-badge">up to date with dev</span>'
-    n = b.get("commits")
-    text = f"{n} commit{'s' if n != 1 else ''} behind dev" if n is not None else "behind dev"
-    return f'<span class="badge warn-badge" title="dev tip {html.escape(str(b.get("tip_sha") or "")[:10])}">{html.escape(text)}</span>'
-
-
-def render_wiki_home(output_dir: str | Path) -> str:
-    data = wiki_repos(output_dir)
-    cards = []
-    for r in data["repos"]:
-        first = r["pages"][0]["slug"] if r["pages"] else "overview"
-        links = " · ".join(f'<a href="/ui/wiki/{html.escape(r["repo"])}/{html.escape(p["slug"])}">{html.escape(p["title"])}</a>'
-                           for p in r["pages"])
-        cards.append(
-            f'<article class="card span-4 wiki-card"><h2><a href="/ui/wiki/{html.escape(r["repo"])}/{html.escape(first)}">'
-            f'{html.escape(r["repo"])}</a></h2>'
-            f'<p class="muted"><span class="mono">{html.escape(str(r["source_sha"] or "")[:8])}</span> · built {_ago(r["built_at"])} '
-            f'{_behind_badge(r)}</p><p class="pages">{links}</p>'
-            f'<p class="muted small">{r["citations"]:,} citations checked · {r["dropped_claims"]} claims dropped</p></article>')
-    missing = "".join(f'<li><b>{html.escape(m["repo"])}</b>: {html.escape(m["reason"])}</li>' for m in data["missing"])
-    body = ('<section class="grid">' + ("".join(cards) or '<div class="card span-12 empty">No wiki built yet. '
-            'Run <code>ai-audit wiki build --dry-run</code>.</div>') + "</section>")
-    if missing:
-        body += f'<section class="card" style="margin-top:12px"><h2>Without a wiki</h2><ul class="missing">{missing}</ul></section>'
-    sub = f"{len(data['repos'])} repos · generated from the code, every claim cited and checked · updated {_ago(data['updated_at'])}"
-    return ui.render_page("wiki_home.html", "/ui/wiki", {"sub": html.escape(sub), "body": body})
-
-
-def render_wiki_page(output_dir: str | Path, repo: str, slug: str) -> str | None:
-    d = page_data(output_dir, repo, slug)
-    if d is None:
-        return None
-    idx, entry = d["index"], d["page"]
-    sha = entry.get("source_sha") or idx.get("source_sha")
-    current, stale = ' aria-current="page"', ' <span class="badge">stale</span>'
-    nav = "".join(
-        f'<li><a href="/ui/wiki/{html.escape(repo)}/{html.escape(p["slug"])}"'
-        f'{current if p["slug"] == slug else ""}>{html.escape(p["title"])}'
-        f'{stale if p.get("stale") else ""}</a></li>'
-        for p in page_entries(idx))
-    gh = idx.get("github_slug")
-    meta = [f'<span class="mono">{html.escape(repo)} @ {html.escape(str(sha or "")[:8])}</span>']
-    if gh and sha:
-        meta.append(f'<a href="https://github.com/{html.escape(gh)}/tree/{html.escape(sha)}">GitHub</a>')
-    meta.append(f"built {_ago(entry.get('generated_at'))}")
-    badge = _behind_badge(idx)
-    c = entry.get("citations") or {}
-    dropped = entry.get("dropped_claims") or []
-    if entry.get("generator") == "data":
-        foot = "Built from the audit data (findings, packs, violations), not by a model."
-    else:
-        foot = (f"Written by {html.escape(str(entry.get('model') or 'a model'))} from file notes, then checked against the "
-                f"cited code. {c.get('total', 0)} citations, all pointing at real lines"
-                + (f"; {c.get('named', 0)} name a symbol found in the cited lines" if c.get("named") else "") + ".")
-        if dropped:
-            items = "".join(f"<li><span class=\"badge\">{html.escape(x.get('reason', ''))}</span> {html.escape(x.get('claim', '')[:300])}</li>"
-                            for x in dropped)
-            foot += (f'<details><summary>{len(dropped)} claim{"s" if len(dropped) != 1 else ""} dropped by the citation check</summary>'
-                     f'<ul class="dropped">{items}</ul></details>')
-    return ui.render_page("wiki_page.html", "/ui/wiki", {
-        "title": html.escape(f"{entry['title']} · {repo}"),
-        "repo": html.escape(repo),
-        "pages": nav,
-        "meta": " · ".join(meta) + (" " + badge if badge else ""),
-        "content": _render(d),
-        "foot": foot,
-    })

@@ -7,8 +7,7 @@ glyph in the map's own line style. Rerun after changing SIMPLE_ICONS_VERSION or 
 
     python scripts/build_service_icons.py
 
-The app is built with that file inside it, so nothing serves it. The page audit-api still serves reads the same icons
-as ready-made SVG from auditor/static/service-icons.json, written too while that folder exists.
+The app is built with that file inside it, so nothing serves it.
 """
 from __future__ import annotations
 
@@ -22,7 +21,6 @@ from typing import Any
 SIMPLE_ICONS_VERSION = "16.36.0"  # published 2026-10-25
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "web" / "src" / "app" / "ui" / "topology" / "service-icons.json"
-STATIC = ROOT / "auditor" / "static" / "service-icons.json"
 LICENSE = "Brand paths from Simple Icons (CC0 1.0); logos are trademarks of their owners."
 
 # service id (auditor/ui_topology.py SERVICES) → Simple Icons slug
@@ -31,7 +29,6 @@ BRANDS = {
     "redis": "redis", "s3": "minio", "ipfs": "ipfs", "ethereum": "ethereum",
     "huggingface": "huggingface", "geo": "gdal",
 }
-_STROKE = 'fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"'
 GENERIC = {  # 24-unit line glyphs for services without a brand icon
     "shield": ["M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z", "M9 12l2 2 4-4"],
     "braces": ["M8 4C6 4 5 5 5 7v2c0 1-1 2-2 2 1 0 2 1 2 2v2c0 2 1 3 3 3"
@@ -53,11 +50,6 @@ def brand_path(slug: str) -> str:
     return m.group(1)
 
 
-def svg_body(icon: dict[str, Any]) -> str:
-    attrs = 'fill="currentColor"' if icon["style"] == "fill" else _STROKE
-    return "".join(f'<path {attrs} d="{d}"/>' for d in icon["paths"])
-
-
 def main() -> int:
     icons: dict[str, dict[str, Any]] = {}
     for sid, slug in BRANDS.items():
@@ -67,8 +59,6 @@ def main() -> int:
     icons = dict(sorted(icons.items()))
     meta = {"viewBox": "0 0 24 24", "license": LICENSE, "generated_by": "scripts/build_service_icons.py"}
     _write(APP, meta, icons)
-    if STATIC.parent.is_dir():
-        _write(STATIC, meta, {sid: {"body": svg_body(i), "source": i["source"]} for sid, i in icons.items()})
     return 0
 
 

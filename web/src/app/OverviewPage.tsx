@@ -32,7 +32,7 @@ const ABOUT: Record<string, string> = {
 };
 const menu = (label: string, otherwise: string) =>
   GROUPS.flatMap((g) => g.items).find((i) => i.label === label)?.href ?? otherwise;
-const USAGE = menu("Usage", "/audit/usage");
+const USAGE = menu("Usage", "/ui/usage");
 
 function target(kind: Data["attention"][number]["kind"], d: Data): string {
   switch (kind) {

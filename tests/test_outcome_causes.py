@@ -218,7 +218,6 @@ def test_the_trust_refresh_writes_the_queue(tmp_path: Path, monkeypatch) -> None
 
 def test_label_endpoints(client, tmp_path: Path) -> None:
     assert client.get("/audit/outcome-labels.json").status_code == 404
-    assert client.get("/ui/outcome-labels").status_code == 200
     _queue(tmp_path)
     q = client.get("/audit/outcome-labels.json").json()
     assert q["labelled"] == 0 and q["min_sample"] == oc.MIN_LABELS and len(q["choices"]) == len(oc.LABEL_CHOICES)

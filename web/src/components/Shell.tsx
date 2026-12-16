@@ -22,6 +22,15 @@ function SubNav({ path }: { path: string }) {
   );
 }
 
+/** Scroll a box just far enough to show its current entry. Not `scrollIntoView`, which would move the page too. */
+function reveal(box: Element | null) {
+  const at = box?.querySelector("[aria-current='page']")?.getBoundingClientRect();
+  if (!box || !at) return;
+  const b = box.getBoundingClientRect();
+  box.scrollLeft += Math.min(0, at.left - b.left) + Math.max(0, at.right - b.right);
+  box.scrollTop += Math.min(0, at.top - b.top) + Math.max(0, at.bottom - b.bottom);
+}
+
 /** The page's path as the menu knows it. On a detail page the exported file is a placeholder (`/ui/runs/_`), which
  *  sits in the same place in the menu as the real address. */
 export function Shell({ children }: { children: ReactNode }) {
@@ -32,6 +41,10 @@ export function Shell({ children }: { children: ReactNode }) {
   const close = () => setDrawerOn(null);
   const place = locate(path);
   useKeys({ Escape: open ? close : undefined });
+  useEffect(() => {
+    reveal(document.querySelector(".side-scroll"));
+    reveal(document.querySelector(".subnav"));
+  }, [path]);
   useEffect(() => {
     document.body.classList.toggle("drawer-open", open);
     return () => document.body.classList.remove("drawer-open");

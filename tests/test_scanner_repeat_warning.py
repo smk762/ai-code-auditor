@@ -3,7 +3,6 @@ one night, different scanners, or no readable record of the night before stay ``
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 from auditor import ui_night
@@ -109,7 +108,3 @@ def test_night_page_marks_the_repeated_scanner(tmp_path: Path) -> None:
     s = ui_night.night_data(tmp_path)["session"]
     assert s["scanner_repeated"] == ["semgrep"]
     assert [p["repeated"] for p in s["problems"] if p["kind"] == "scanner"] == [["semgrep"], []]
-    html = STATIC.read_text(encoding="utf-8")
-    assert "esc(s.scanner_repeated.join(" in html and "esc(names.join(" in html
-    assert re.search(r"\$\{(?:s\.scanner_repeated|x\.repeated|names)(?!\.length)[^}]*\}", html.replace(
-        "${esc(", "")) is None

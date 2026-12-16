@@ -1,16 +1,10 @@
-"""Web UI shell for audit-api: shared nav partial, page rendering, markdown, landing summary.
+"""What the web app's pages share on the server: the report list, the headline numbers, and markdown.
 
-Pages are static HTML under ``auditor/static/`` that link ``/audit/static/ui.css`` and
-``ui.js``. The server injects the nav at the ``<!--#nav-->`` marker so every page shares one
-header, and each page fetches its own JSON endpoint. Markdown is rendered here, in Python,
-so the internal UI and the public wiki export share one renderer (no client-side markdown).
-There is no build step. Pages carry no ``<style>`` or ``style=""``: a page's own rules sit at the end of
-``ui.css`` under ``:where(.page-<name>)`` on its ``<body>``, and ``:where`` adds no specificity, so they
-cascade as the page-local block they replaced did.
+Markdown is rendered here, in Python, so the app and the public wiki export share one renderer: the app shows the HTML
+it is given and has no renderer of its own. The pages themselves are in ``web/``.
 """
 from __future__ import annotations
 
-import html
 import json
 import re
 from datetime import datetime
@@ -20,61 +14,11 @@ from typing import Any, Callable
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
-
-STATIC_DIR = Path(__file__).parent / "static"
-STATIC_URL = "/audit/static"
-NAV_MARKER = "<!--#nav-->"
-
-# The menu of the pages served here, in the web app's groups. The app has its own (web/src/lib/nav.json), which also
-# holds the sub-pages only it has; this one goes when the last page here has moved.
-NAV: dict[str, Any] = json.loads((STATIC_DIR / "nav.json").read_text(encoding="utf-8"))
-# (path, label) of every entry, sub-menus included, in menu order.
-NAV_ITEMS: list[tuple[str, str]] = list(dict.fromkeys(
-    (e["href"], e["label"]) for g in NAV["groups"] for i in g["items"] for e in (i.get("children") or [i])))
-
 SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
 PACK_STATUSES = ["open", "claimed", "in_progress", "unverified", "resolved", "wontfix", "obsolete"]
 
 
-# ── nav + pages ──────────────────────────────────────────────────────────────
-
-def nav_html(active: str) -> str:
-    """The sidebar, grouped as in the web app. ``active`` is the menu address the page belongs to: it is marked, and
-    its sub-menu is open."""
-
-    def link(entry: dict[str, Any], current: bool) -> str:
-        mark = ' aria-current="page"' if current else ""
-        return f'<a href="{html.escape(entry["href"])}"{mark}>{html.escape(entry["label"])}</a>'
-
-    groups = []
-    for group in NAV["groups"]:
-        items = []
-        for item in group["items"]:
-            kids = item.get("children") or []
-            at_child = any(k["href"] == active for k in kids)
-            sub = "".join(f"<li>{link(k, k['href'] == active)}</li>" for k in kids)
-            opened = " open" if at_child else ""
-            items.append(f"<li>{link(item, item['href'] == active and not at_child)}</li>" if not kids else
-                         f"<li><details{opened}><summary>{html.escape(item['label'])}</summary><ul>{sub}</ul></details></li>")
-        groups.append(f'<details class="group" data-group="{html.escape(group["label"])}" open>'
-                      f'<summary>{html.escape(group["label"])}</summary><ul>{"".join(items)}</ul></details>')
-    return (
-        '<div class="ui-bar"><button id="ui-menu" type="button" aria-expanded="false" aria-controls="ui-nav">Menu</button></div>'
-        '<nav class="ui-nav" id="ui-nav" aria-label="Main"><a class="brand" href="/">ai-code-auditor</a>'
-        f'<div class="links">{"".join(groups)}</div>'
-        '<button class="theme" id="ui-theme" type="button">Theme: auto</button></nav>'
-    )
-
-
-def render_page(filename: str, active: str, slots: dict[str, str] | None = None) -> str:
-    """Read ``auditor/static/<filename>``, inject the shared nav at ``<!--#nav-->`` and fill
-    any ``<!--#name-->`` slots with the given (already-escaped) HTML."""
-    text = (STATIC_DIR / filename).read_text(encoding="utf-8")
-    text = text.replace(NAV_MARKER, nav_html(active), 1)
-    for name, value in (slots or {}).items():
-        text = text.replace(f"<!--#{name}-->", value)
-    return text
-
+# ── reports ──────────────────────────────────────────────────────────────────
 
 def report_names(output_dir: str | Path) -> list[str]:
     """Markdown reports directly under output_dir (the only files the report viewer serves)."""
@@ -90,19 +34,6 @@ def report_view(name: str, output_dir: str | Path) -> dict[str, Any] | None:
     return {"name": name, "bytes": stat.st_size,
             "modified_at": datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(timespec="seconds"),
             "html": render_markdown(path.read_text(encoding="utf-8", errors="replace"))}
-
-
-def render_report_page(name: str, output_dir: str | Path) -> str | None:
-    """A report from output_dir rendered to HTML inside the shell; None if it isn't one."""
-    d = report_view(name, output_dir)
-    if d is None:
-        return None
-    written = d["modified_at"][:16].replace("T", " ")
-    return render_page("report.html", "/ui/runs", {
-        "title": html.escape(name),
-        "meta": html.escape(f"{d['bytes']:,} bytes · written {written} · overwritten by each run"),
-        "content": d["html"],
-    })
 
 
 # ── markdown ─────────────────────────────────────────────────────────────────

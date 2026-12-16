@@ -2,8 +2,8 @@ import { existsSync, readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ICONS } from "@/components/Icon";
-import { DYNAMIC, resolveFile, STATIC } from "../../routes.mjs";
-import { locations } from "../../scripts/nginx-routes.mjs";
+import { DYNAMIC, REDIRECTS, resolveFile, STATIC } from "../../routes.mjs";
+import { locations, redirects } from "../../scripts/nginx-routes.mjs";
 import { GROUPS, LEFT_OUT, locate } from "./nav";
 
 const APP = join(import.meta.dirname, "..", "app");
@@ -44,6 +44,30 @@ describe("the menu", () => {
     expect(at("/ui/trust/comparisons")).toEqual(["Agents", "Trust", "Comparisons"]);
     expect(at("/ui/nothing-here")).toBeNull();
     expect(at("/ui/runsabc")).toBeNull();
+  });
+});
+
+/** Every page address the API served before the app existed: links to them have been handed out. */
+const OLD = [
+  "/", "/ui", "/ui/runs", "/ui/runs/x", "/ui/findings", "/ui/repos", "/ui/work", "/ui/packs", "/ui/packs/x", "/ui/wiki",
+  "/ui/wiki/x/y", "/ui/night", "/ui/architecture", "/ui/mcp", "/ui/pack-savings", "/ui/trust", "/ui/trust/policy",
+  "/ui/trust/comparisons", "/ui/cost", "/ui/outcome-labels", "/ui/recurrence-labels", "/ui/harm-labels",
+  "/ui/introduced-labels", "/ui/class-review", "/ui/class-relabel", "/ui/class-gold", "/ui/repro-labels",
+  "/ui/reports/x.md", "/ui/topology", "/ui/timers", "/audit/usage", "/audit/prs", "/audit/agents/usage", "/audit/agents/tokens",
+];
+
+describe("old addresses", () => {
+  const files = new Set([...STATIC.map((p) => (p === "/" ? "/index.html" : `${p}.html`)), ...DYNAMIC.map((d) => `${d.base}${"/_".repeat(d.depth)}.html`)]);
+  it.each(OLD)("%s still leads to a page", (old) => {
+    expect(files.has(resolveFile(REDIRECTS[old] ?? old, (f) => files.has(f)) ?? "")).toBe(true);
+  });
+  it("redirects only to pages, in nginx too, and leaves the data routes alone", () => {
+    for (const to of Object.values(REDIRECTS)) expect(STATIC).toContain(to);
+    // reading only: POST /audit/agents/tokens issues a token
+    expect(redirects({ "/audit/agents/tokens": "/ui/agents/tokens" })).toBe(
+      "location = /audit/agents/tokens { if ($request_method ~ ^(GET|HEAD)$) { return 302 /ui/agents/tokens$is_args$args; }" +
+      " proxy_pass $audit_api; include /etc/nginx/audit-proxy.conf; }\n");
+    expect(() => redirects({ "/a;b": "/ui" })).toThrow();
   });
 });
 

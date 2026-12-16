@@ -35,10 +35,6 @@ def _type(schema: dict[str, Any]) -> str:
     return kind
 
 
-def _cell(text: str) -> str:
-    return " ".join(text.replace("|", "\\|").splitlines())  # a line break would end the table row
-
-
 def tools() -> list[dict[str, Any]]:
     """Each registered tool, read-only ones first: what it does and its arguments (``default`` is ``required``,
     ``optional``, or the value as JSON)."""
@@ -56,21 +52,6 @@ def tools() -> list[dict[str, Any]]:
         out.append({"name": tool.name, "read_only": mcp_server.TOOLS[tool.name] == "read",
                     "description": " ".join(inspect.cleandoc(tool.description or "").split()), "arguments": args})
     return out
-
-
-def tools_markdown() -> str:
-    """Each registered tool: what it does and a table of its arguments (type; required, optional, or its default)."""
-    lines: list[str] = []
-    for tool in tools():
-        lines += [f"### `{tool['name']}`", "",
-                  f"**{'Read-only' if tool['read_only'] else 'Changes state (needs the token)'}.** {tool['description']}", ""]
-        if tool["arguments"]:
-            lines += ["| Argument | Type | Default |", "| --- | --- | --- |"]
-            for a in tool["arguments"]:
-                default = a["default"] if a["default"] in ("required", "optional") else f"`{a['default']}`"
-                lines.append(f"| `{a['name']}` | {_cell(a['type'])} | {default} |")
-            lines.append("")
-    return "\n".join(lines)
 
 
 def _doc_prose(base_url: str) -> str:
@@ -94,15 +75,3 @@ def page_data(base_url: str) -> dict[str, Any]:
             "loop": mcp_server.INSTRUCTIONS.strip(),
             "tools": [{"name": t["name"], "read_only": t["read_only"], "html": render_markdown(t["description"]),
                        "arguments": t["arguments"]} for t in tools()]}
-
-
-def page_markdown(base_url: str) -> str:
-    return "\n".join([
-        _doc_prose(base_url),
-        "## The loop", "",
-        "What the server tells every client that connects:", "",
-        "```text", mcp_server.INSTRUCTIONS.strip(), "```", "",
-        "## Tools", "",
-        "Read from the running server, so this is what a client's `tools/list` returns.", "",
-        tools_markdown(),
-    ])

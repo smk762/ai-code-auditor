@@ -168,21 +168,6 @@ def test_a_call_past_its_deadline_fails_instead_of_hanging(monkeypatch) -> None:
     assert time.monotonic() - began < 2
 
 
-def test_the_ui_page_shows_every_tool_its_arguments_and_this_servers_url(mcp, monkeypatch) -> None:
-    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "https://audit.test")
-    page = mcp.get("/ui/mcp")
-    assert page.status_code == 200 and 'aria-current="page">MCP</a>' in page.text
-    listed = {t["name"]: t for t in _rpc(mcp, "tools/list")["tools"]}
-    for name, tool in listed.items():
-        assert f"<code>{name}</code></h3>" in page.text
-        section = page.text.split(f"<code>{name}</code></h3>", 1)[1].split("<h3", 1)[0]
-        assert all(f"<td><code>{arg}</code></td>" in section for arg in tool["inputSchema"]["properties"]), name
-        assert ("Changes state" in section) == (mcp_server.TOOLS[name] == "write"), name
-    # the connect command is the doc's, with the URL a client really uses
-    assert "claude mcp add" in page.text and "https://audit.test/mcp" in page.text
-    assert "$AI_AUDIT_PUBLIC_BASE_URL/mcp" not in page.text and 'href="../' not in page.text
-
-
 def test_the_web_apps_mcp_page_has_every_tool_its_arguments_and_this_servers_url(mcp, monkeypatch) -> None:
     monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "https://audit.test")
     d = mcp.get("/audit/mcp.json").json()
@@ -196,7 +181,7 @@ def test_the_web_apps_mcp_page_has_every_tool_its_arguments_and_this_servers_url
 
 def test_the_ui_page_uses_the_requests_own_base_without_a_public_one(mcp, monkeypatch) -> None:
     monkeypatch.delenv("AI_AUDIT_PUBLIC_BASE_URL", raising=False)
-    assert "http://testserver/mcp" in mcp.get("/ui/mcp").text
+    assert mcp.get("/audit/mcp.json").json()["endpoint"] == "http://testserver/mcp"
 
 
 def test_the_image_carries_the_doc_the_ui_page_renders() -> None:

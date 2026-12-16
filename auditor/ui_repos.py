@@ -474,34 +474,3 @@ def _class_meta(output_dir: str | Path, pack: Any) -> dict[str, Any]:
                "proof": g.get("proof") or {}} for r, g in sorted((gov.get("class_guard") or {}).items())]
     return {**out, "class_id": gov.get("class_id", ""), "guard_type": gov.get("guard_type", ""),
             "children": kids, "guards": guards}
-
-
-def render_pack_page(output_dir: str | Path, pack_id: str) -> str | None:
-    """Server-rendered pack page: header, brief (markdown → HTML), status history."""
-    import html as _html
-
-    from auditor import pack_feedback
-    from auditor.agent_pack import AgentCodingPack, load_pack
-
-    data = load_pack(output_dir, pack_id)
-    if data is None:
-        return None
-    pack = AgentCodingPack.from_dict(data)
-    meta = {
-        "id": pack.work_item_id,
-        "status": pack.status or "open",
-        "status_note": pack.status_note,
-        "draft_pr_url": (pack.repair or {}).get("draft_pr_url") or "",
-        "history": pack.status_history,
-        "evidence": (pack.verification or {}).get("evidence") or None,
-        "feedback": pack_feedback.for_pack(output_dir, pack.work_item_id),
-        **_class_meta(output_dir, pack),
-    }
-    title = (pack.narrative or {}).get("title") or pack.work_item_id
-    return ui.render_page("pack.html", "/ui/packs", {
-        "title": _html.escape(title),
-        # the page header already shows the title, so drop the brief's own "# …" heading
-        "brief": ui.render_markdown(re.sub(r"\A# [^\n]*\n", "", pack.to_brief_md()), id_prefix="brief-"),
-        # JSON for the page script; every "<" is escaped so the data can't end the <script> block.
-        "data": json.dumps(meta).replace("<", "\\u003c"),
-    })

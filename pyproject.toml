@@ -102,5 +102,5 @@ py-modules = ["cli"]
 include = ["auditor*", "conductor*", "ecosystem*", "patterns*", "semantic*", "copilot*", "pipelines*", "qa*", "wiki*"]
 
 [tool.setuptools.package-data]
-# Web UI pages and shared assets served by audit-api (auditor/ui.py).
-auditor = ["static/*", "house_rules.md"]
+# Served by audit-api at GET /audit/house-rules.
+auditor = ["house_rules.md"]

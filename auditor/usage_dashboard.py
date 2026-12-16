@@ -1,4 +1,4 @@
-"""Aggregations for the model API usage dashboard (GET /audit/usage, /audit/usage.json): every provider's spend per
+"""Aggregations for the model API usage dashboard (``/ui/usage``, GET /audit/usage.json): every provider's spend per
 model this budget month and last (``spend_by_provider``), budget and credit left (``accounts``), and the lane, process
 and hour charts of the active profile's spend.
 
@@ -35,7 +35,6 @@ from auditor.provider_spend import provider_spend
 from auditor.providers import PROVIDERS, free_tier, key_set, key_source, key_var, provider_of
 from auditor.spend_ledger import OUTSIDE_PROVIDERS, budget_month_start, get_ledger
 
-HTML_PATH = Path(__file__).parent / "static" / "usage_dashboard.html"
 TOP_PROCESSES = 12
 ONE_OFF_PREFIX = "baseline:"
 NEAR_CAP = 0.85  # same threshold as the dashboard's "Close to cap"

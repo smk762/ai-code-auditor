@@ -287,14 +287,12 @@ def test_wrapup_cache_respects_kill_switch(tmp_path: Path, monkeypatch: pytest.M
 # ── API ───────────────────────────────────────────────────────────────────────
 
 
-def test_api_dashboard_and_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_the_api_serves_the_stored_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from auditor.audit_api import app
 
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     client = TestClient(app)
     assert client.get("/audit/prs.json").status_code == 404
-    page = client.get("/audit/prs")
-    assert page.status_code == 200 and "Suggested resolution path" in page.text and "Linchpins (P0)" in page.text
     report = pr_intel.build_report([], lambda query, variables: {})
     (tmp_path / pr_intel.REPORT_NAME).write_text(json.dumps(report))
     r = client.get("/audit/prs.json")

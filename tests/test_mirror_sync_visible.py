@@ -5,7 +5,6 @@ leaves the server log."""
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -164,13 +163,6 @@ def test_a_clean_run_sends_nothing_and_shows_nothing(tmp_path) -> None:
     sent: list[dict] = []
     assert not pack_loop.notify_mirror_sync(rep, notify=sent.append) and not sent
     assert "mirror sync" not in pack_loop.render(rep)
-
-
-def test_night_html_escapes_the_mirror_sync_line() -> None:
-    html = STATIC.read_text(encoding="utf-8")
-    branch = re.search(r'x\.kind === "mirror_sync"\s*\?\s*`([^`]*)`', html)
-    assert branch, "the night page has no mirror_sync branch"
-    assert all(v.startswith("esc(") for v in re.findall(r"\$\{([^}]*)\}", branch.group(1)))
 
 
 def _mirror_rows(out: Path, run_id: str = "") -> list[tuple]:

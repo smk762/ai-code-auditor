@@ -4,7 +4,7 @@ import { createReadStream, statSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveFile } from "../routes.mjs";
+import { REDIRECTS, resolveFile } from "../routes.mjs";
 
 const OUT = fileURLToPath(new URL("../out", import.meta.url));
 const PORT = Number(process.env.PORT || 3116);
@@ -17,6 +17,11 @@ const API_PATHS = /^\/(audit|mcp|docs|openapi\.json|reports)(\/|$|\?)/;
 const isFile = (p) => { try { return statSync(join(OUT, p)).isFile(); } catch { return false; } };
 
 createServer((req, res) => {
+  const [asked = "", query] = (req.url ?? "").split(/\?(.*)/s);
+  if (["GET", "HEAD"].includes(req.method) && Object.hasOwn(REDIRECTS, asked)) {
+    res.writeHead(302, { Location: REDIRECTS[asked] + (query ? `?${query}` : "") }).end();
+    return;
+  }
   if (API && API_PATHS.test(req.url)) {
     const up = request(new URL(req.url, API), { method: req.method, headers: req.headers }, (r) => {
       res.writeHead(r.statusCode, r.headers);

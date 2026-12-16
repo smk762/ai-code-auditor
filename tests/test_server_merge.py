@@ -651,9 +651,6 @@ def test_the_policy_page_lists_live_grants_and_the_routes_conditions(world) -> N
     assert (cred["kind"], cred["set"], cred["setting"], cred["problem"]) == ("static_token", True,
                                                                             "AI_AUDIT_MERGE_TOKEN", None)
     assert cred["source"].startswith("auditor/github_auth.py: merge_credential")
-    page = world["client"].get("/ui/trust/policy").text
-    assert 'id="grant-form"' in page and 'id="merge-form"' in page and "/audit/autonomy/merge" in page
-    assert "Only verified records earn a rank, so a grant is how a person vouches" in page
 
 
 # ── the merge policy covers its own gate ─────────────────────────────────────
@@ -1110,7 +1107,6 @@ def test_the_policy_row_names_the_app_without_minting(app_world, monkeypatch) ->
     assert cred["kind"] == "app" and cred["set"] is True and cred["problem"] is None
     assert cred["permissions"]["contents"] == "write" and "GET /app" in cred["identity"]
     assert app_world["app"].calls == []
-    assert "credential.text" in app_world["client"].get("/ui/trust/policy").text
 
 
 def test_in_app_mode_the_reconciliation_tells_the_routes_merges_by_the_apps_slug(app_world, monkeypatch) -> None:

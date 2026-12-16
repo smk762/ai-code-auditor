@@ -80,8 +80,6 @@ def test_no_reading_is_unknown_never_zero() -> None:
         assert "credit unknown" in provider_credit.line(a)
     d = usage_data("month")
     assert all(a["credit_left"] is None for a in d["accounts"])
-    html = TestClient(audit_api.app).get("/audit/usage").text
-    assert 'a.credit_left == null ? `<span class="status warn">unknown</span>`' in html
 
 
 def test_run_out_projection_warns_before_the_reset() -> None:

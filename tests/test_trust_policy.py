@@ -15,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from auditor import agent_tokens, autonomy, limits, pack_loop, suspension, trailers, trust_eval
-from auditor import trust_policy, ui
+from auditor import trust_policy
 
 
 @pytest.fixture
@@ -287,48 +287,12 @@ def test_a_bad_autonomy_config_is_an_error_not_an_empty_policy(client: TestClien
     assert r.status_code == 500 and "autonomy config" in r.json()["detail"]
 
 
-def test_the_page_uses_the_shell_and_is_linked_from_the_trust_page(client: TestClient) -> None:
-    r = client.get("/ui/trust/policy")
-    assert r.status_code == 200 and '<a href="/ui/trust/policy" aria-current="page">Trust policy</a>' in r.text
-    assert 'aria-current="page">Trust</a>' not in r.text
-    assert "/audit/trust/policy.json" in r.text
-    for heading in ("What defines trust", "How it is earned", "What it unlocks", "What overrides it",
-                    "Reliability gates"):
-        assert f"<h2>{heading}</h2>" in r.text
-    assert 'href="/ui/trust/policy"' in (ui.STATIC_DIR / "trust.html").read_text(encoding="utf-8")
-
-
-def test_the_menu_links_the_policy_page_right_after_trust(client: TestClient) -> None:
-    paths = [p for p, _ in ui.NAV_ITEMS]
-    assert paths[paths.index("/ui/trust"):][:3] == ["/ui/trust", "/ui/trust/comparisons", "/ui/trust/policy"]
-    page = client.get("/ui/trust").text
-    assert '<a href="/ui/trust" aria-current="page">Status</a>' in page and '<a href="/ui/trust/policy">Trust policy</a>' in page
-
-
-def test_the_page_says_a_person_does_not_merge_here(client: TestClient) -> None:
-    """The merge form only copies the agent's line; the page says who does what, so a grant isn't read as a merge."""
-    text = client.get("/ui/trust/policy").text
-    assert 'id="merge-who"' in text and 'id="grants-who"' in text
-    assert "Nothing on this page merges a PR" in text
-    assert "After a grant, nothing merges until the agent asks" in text
-    assert "A grant merges nothing by itself" in text and "merge the PR on GitHub yourself" in text
-
-
-def test_grant_expiry_renders_as_a_future_time_with_the_exact_time_as_title() -> None:
-    """ui.js has no JS test runner here: this pins the wiring, not UI.until's arithmetic."""
-    page = (ui.STATIC_DIR / "trust_policy.html").read_text(encoding="utf-8")
-    assert "UI.ago(r.expires)" not in page
-    assert '`<span title="${esc(r.expires || "")}">${esc(UI.until(r.expires))}</span>`' in page
-    js = (ui.STATIC_DIR / "ui.js").read_text(encoding="utf-8")
-    assert "until(iso) {" in js and '"expired"' in js
-
-
 def test_the_routes_are_in_the_api_docstring() -> None:
     from auditor import audit_api
 
     doc = audit_api.__doc__ or ""
-    assert "GET  /ui/trust/policy " in doc and "GET  /audit/trust/policy.json " in doc
-    assert "GET  /ui/trust/comparisons " in doc and "GET  /audit/trust/comparisons.json " in doc
+    assert "GET  /audit/trust/policy.json " in doc
+    assert "GET  /audit/trust/comparisons.json " in doc
     assert "GET  /audit/trust/comparisons/assign " in doc
 
 
@@ -361,12 +325,6 @@ def test_each_outside_models_share_tier_and_agent_are_shown(set_limits, set_comp
     assert c["arms"][0]["night_budget_usd"] == 1 and c["arms"][0]["outside"] and c["salt"] == "outside-1"
     order = [r["tier"] for r in tiers["rules"]]
     assert order.index("compare") > order.index("opus") and order.index("compare") < order.index("sonnet")
-
-
-def test_the_policy_page_links_the_comparisons_page_and_the_nav_lists_it(client: TestClient) -> None:
-    text = client.get("/ui/trust/policy").text
-    assert 'href="/ui/trust/comparisons"' in text and 'id="comparisons"' in text
-    assert "/ui/trust/comparisons" in [p for p, _ in ui.NAV_ITEMS]
 
 
 def test_the_policy_file_is_named_relative_to_the_checkout(monkeypatch) -> None:
