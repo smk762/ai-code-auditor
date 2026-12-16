@@ -77,7 +77,7 @@ def dev_at(mirror: Path, branch: str, when: str) -> str | None:
 
 def _latest(path: Path) -> dict[str, Any] | None:
     last = None
-    for line in read_text_lenient(path).splitlines():
+    for line in read_text_lenient(path).split("\n"):  # as pack_feedback reads it: a message can hold U+2028
         try:
             row = json.loads(line)
         except json.JSONDecodeError:

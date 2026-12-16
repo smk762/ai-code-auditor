@@ -129,6 +129,11 @@ def git(repo: str, *args: str) -> str:
     return subprocess.run(["git", "-C", repo, *args], capture_output=True, **LENIENT_TEXT).stdout
 
 
+def branch_tip(repo: str) -> str:
+    cmd = ["git", "-C", repo, "rev-parse", "HEAD"]
+    return subprocess.run(cmd, capture_output=True, text=True).stdout  # ASCII only
+
+
 def version() -> str:
     cmd = ["node", "--version"]
     return subprocess.run(cmd, capture_output=True, text=True).stdout

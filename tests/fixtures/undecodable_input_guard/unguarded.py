@@ -113,6 +113,18 @@ def rows_locale(path: Path) -> list:
     return out
 
 
+def rows_two_steps(path: Path) -> list:
+    text = path.read_text(encoding="utf-8")  # expect: UDI002
+    lines: list[str] = text.splitlines()
+    out = []
+    for line in lines:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
+
+
 def git(repo: str, *args: str) -> str:
     return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=True).stdout  # expect: UDI003
 
@@ -131,6 +143,25 @@ def patch(repo: str) -> str:
 
 def sh(args: list[str]) -> str:
     return subprocess.run(args, capture_output=True, text=True).stdout  # expect: UDI003
+
+
+def sh_varargs(*cmd: str) -> str:
+    return subprocess.run(cmd, capture_output=True, text=True).stdout  # expect: UDI003
+
+
+def authors(repo: str) -> str:
+    cmd = ["git", "-C", repo, "log", "--format=%an"]
+    return subprocess.run(cmd, capture_output=True, text=True).stdout  # expect: UDI003
+
+
+def git_extended(repo: str, *args: str) -> str:
+    cmd = ["git"]
+    cmd += ["-C", repo]
+    return subprocess.run([*cmd, *args], capture_output=True, text=True).stdout  # expect: UDI003
+
+
+def apply(patch_file: str) -> str:
+    return subprocess.run(["git", "apply", patch_file], capture_output=True, text=True).stderr  # expect: UDI003
 
 
 def report(path: Path) -> dict:

@@ -688,7 +688,7 @@ def stage_pages(repo_names: list[str], arm_names: list[str], run: Path, concurre
         if "text" in r:
             d = run / "pages" / repo.name / arm
             d.mkdir(parents=True, exist_ok=True)
-            (d / f"{page}.md").write_text(r["text"])
+            (d / f"{page}.md").write_text(r["text"], encoding="utf-8")
             rec["words"] = len(r["text"].split())
             rec["citations"] = check_citations(r["text"], repo)
         return rec

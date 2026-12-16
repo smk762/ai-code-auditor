@@ -74,3 +74,7 @@ UDI003 scripts/build_example_reports.py: return subprocess.run(["git", "-c", "us
 UDI003 scripts/check_branch_rules.py: return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=False)
 UDI003 scripts/record_demo_tape.py: return subprocess.run(["git", "-C", str(mirror), *args], check=True, capture_output=True, text=True).stdout
 UDI003 wiki/publish.py: r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=120)
+UDI003 auditor/validate_base.py: return subprocess.run([*cmd, *args], capture_output=True, text=True, timeout=timeout,
+UDI003 patterns/extraction_candidate_builder.py: result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+UDI003 patterns/extraction_candidate_builder.py: result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+UDI003 scripts/migrate_pack_awareness_stub.py: return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True, env=env).stdout.strip()

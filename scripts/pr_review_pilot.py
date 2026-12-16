@@ -156,7 +156,8 @@ def matches(finding: dict[str, Any], oracle_pack: dict[str, Any], tol: int = LIN
 
 
 def _sh(*cmd: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> str:
-    return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True, env=env).stdout
+    return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, env=env,
+                          encoding="utf-8", errors="replace").stdout
 
 
 def _commit(ref: str, clone: Path) -> str | None:

@@ -20,7 +20,8 @@ Three more rules cover what that one can't see. They run on product code only, n
 * ``UDI002``: a file decoded whole, then parsed line by line with ``json.loads`` in a ``try`` inside the loop. The
   loop means to lose one bad line, but one bad byte loses every line (caught outside) or crashes the caller.
 * ``UDI003``: a ``git`` process decoded strictly while it may print repo content (a subcommand in
-  ``_GIT_CONTENT``, or one only known at run time), or a runner that decodes whatever command its caller passes.
+  ``_GIT_CONTENT``, or one only known at run time), or a runner that decodes whatever command its caller passes
+  (``args`` or ``*args``). A command built in a local name is followed to the list assigned to it.
   ``git rev-parse`` and the like print ASCII and aren't flagged.
 * ``UDI004``: ``read_text`` or a text-mode ``open`` with no ``encoding=``: the host's locale picks the decoder.
 
@@ -41,7 +42,9 @@ that no longer fires (delete it when you fix one). It fires on ``unguarded.py``,
 from __future__ import annotations
 
 import ast
+import io
 import re
+import tokenize
 from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
@@ -127,7 +130,7 @@ def _walk(node: ast.AST, in_try: bool, covered: bool, out: list[ast.Call]) -> No
 
 
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
-_GIT_CONTENT = {"blame", "branch", "cat-file", "diff", "diff-tree", "for-each-ref", "grep", "log", "ls-files",
+_GIT_CONTENT = {"apply", "blame", "branch", "cat-file", "diff", "diff-tree", "for-each-ref", "grep", "log", "ls-files",
                 "ls-tree", "shortlog", "show", "status", "tag"}
 _GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree"}
 
@@ -144,6 +147,15 @@ def _strict_in(node: ast.AST) -> list[ast.Call]:
     return [c for c in ast.walk(node) if isinstance(c, ast.Call) and strict_decode(c)]
 
 
+def _binding(n: ast.AST) -> tuple[str, ast.expr] | None:
+    """``(name, value)`` when *n* assigns a value to one plain name, annotated or not."""
+    if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+        return n.targets[0].id, n.value
+    if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and n.value is not None:
+        return n.target.id, n.value
+    return None
+
+
 def _parses_lines_in_a_try(loop: ast.For | ast.AsyncFor) -> bool:
     tries = [t for stmt in loop.body for t in ast.walk(stmt) if isinstance(t, ast.Try)]
     return any(isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "loads"
@@ -155,8 +167,10 @@ def _whole_file_jsonl(scope: ast.AST) -> list[ast.Call]:
     named: dict[str, list[ast.Call]] = {}
     nodes = list(_own(scope))
     for n in nodes:
-        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
-            named.setdefault(n.targets[0].id, []).extend(_strict_in(n.value))
+        if (bound := _binding(n)) is not None:
+            name, value = bound
+            via = [c for x in ast.walk(value) if isinstance(x, ast.Name) for c in named.get(x.id, [])]
+            named.setdefault(name, []).extend(_strict_in(value) + via)  # text = read_text(); lines = text.splitlines()
         elif isinstance(n, (ast.With, ast.AsyncWith)):
             for item in n.items:
                 if isinstance(item.optional_vars, ast.Name):
@@ -176,7 +190,7 @@ def _git_subcommand(args: list[ast.expr]) -> str | None:
         a = args[i]
         if not (isinstance(a, ast.Constant) and isinstance(a.value, str)):
             # an f-string option ("--git-dir={x}") isn't the subcommand; anything else computed may be
-            if isinstance(a, ast.JoinedStr) and isinstance(a.values[0], ast.Constant) \
+            if isinstance(a, ast.JoinedStr) and a.values and isinstance(a.values[0], ast.Constant) \
                     and str(a.values[0].value).startswith("-"):
                 i += 1
                 continue
@@ -195,20 +209,40 @@ def _strict_process_output(scope: ast.AST) -> list[ast.Call]:
     params: set[str] = set()
     if isinstance(scope, _FUNCTIONS):
         params = {a.arg for a in (*scope.args.posonlyargs, *scope.args.args, *scope.args.kwonlyargs)}
+        if scope.args.vararg:
+            params.add(scope.args.vararg.arg)
+    nodes = list(_own(scope))
+    lists: dict[str, list[ast.List]] = {}
+    for n in nodes:
+        if (bound := _binding(n)) is not None and isinstance(bound[1], ast.List):
+            lists.setdefault(bound[0], []).append(bound[1])
     out = []
-    for c in _own(scope):
+    for c in nodes:
         if not (isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr in _SUBPROCESS
                 and strict_decode(c) and c.args):
             continue
         cmd = c.args[0]
-        if isinstance(cmd, ast.Name) and cmd.id in params:
+        if (isinstance(cmd, ast.Name) and cmd.id in params) or any(_prints_content(e) for e in _commands(cmd, lists)):
             out.append(c)
-        elif isinstance(cmd, ast.List) and cmd.elts and isinstance(cmd.elts[0], ast.Constant) \
-                and cmd.elts[0].value == "git":
-            sub = _git_subcommand(cmd.elts)
-            if sub is None or sub in _GIT_CONTENT:
-                out.append(c)
     return out
+
+
+def _commands(cmd: ast.expr, lists: dict[str, list[ast.List]]) -> list[list[ast.expr]]:
+    """The argument lists *cmd* can be: a list literal, a local name bound to one, or ``[*name, …]``."""
+    if isinstance(cmd, ast.Name):
+        return [v.elts for v in lists.get(cmd.id, [])]
+    if not isinstance(cmd, ast.List):
+        return []
+    if cmd.elts and isinstance(cmd.elts[0], ast.Starred) and isinstance(cmd.elts[0].value, ast.Name):
+        return [[*v.elts, *cmd.elts[1:]] for v in lists.get(cmd.elts[0].value.id, [])]
+    return [cmd.elts]
+
+
+def _prints_content(args: list[ast.expr]) -> bool:
+    if not (args and isinstance(args[0], ast.Constant) and args[0].value == "git"):
+        return False
+    sub = _git_subcommand(args)
+    return sub is None or sub in _GIT_CONTENT
 
 
 def _locale_decode(c: ast.Call) -> bool:
@@ -222,11 +256,13 @@ def _locale_decode(c: ast.Call) -> bool:
 
 
 def _waived(lines: list[str], lineno: int) -> bool:
-    """``# strict-decode: <why>`` on the line, or in the comment block right above it."""
-    texts = [lines[lineno - 1]]
-    i = lineno - 2
-    while i >= 0 and lines[i].lstrip().startswith("#"):
-        texts.append(lines[i])
+    """``# strict-decode: <why>`` in a comment (not a string) on the line, or in the comment block right above it."""
+    comments = {t.start[0]: t for t in tokenize.generate_tokens(io.StringIO("\n".join(lines) + "\n").readline)
+                if t.type == tokenize.COMMENT}
+    texts = [comments[lineno].string] if lineno in comments else []
+    i = lineno - 1
+    while i in comments and not comments[i].line[:comments[i].start[1]].strip():
+        texts.append(comments[i].string)
         i -= 1
     return any((m := re.search(r"# strict-decode:(.*)", t)) and len(m.group(1).strip()) >= MIN_REASON for t in texts)
 
@@ -235,7 +271,7 @@ def hits(path: Path, *, product: bool = True) -> list[tuple[int, str, str]]:
     """``(line, code, stripped source line)`` for each hit in *path*, one per call. Only UDI001 runs on a file that
     isn't *product* code."""
     source = path.read_text(encoding="utf-8")
-    lines = source.splitlines()
+    lines = source.split("\n")  # as ast and tokenize count them: a string can hold a raw U+2028
     tree = ast.parse(source, filename=str(path))
     escaping: list[ast.Call] = []
     _walk(tree, False, False, escaping)
@@ -261,7 +297,7 @@ def test_fires_on_the_unguarded_fixture() -> None:
     path = FIXTURES / "unguarded.py"
     got = [(line, code) for line, code, _ in hits(path)]
     assert got == _expected(path), got
-    assert Counter(code for _, code in got) == {"UDI001": 8, "UDI002": 4, "UDI003": 5, "UDI004": 3}
+    assert Counter(code for _, code in got) == {"UDI001": 8, "UDI002": 5, "UDI003": 9, "UDI004": 3}
 
 
 def test_silent_on_the_guarded_fixture() -> None:
@@ -278,6 +314,14 @@ def test_a_waiver_needs_a_reason() -> None:
     assert _waived(["# strict-decode: a dropped line", "# could be a revocation", call], 3)
     assert not _waived([f"{call}  # strict-decode: ok"], 1)
     assert not _waived(["# strict-decode: a dropped line could be a revocation", "y = 1", call], 3)
+    assert not _waived([f"{call} or '# strict-decode: a string, not a comment'"], 1)
+
+
+def test_source_the_scan_must_not_trip_on(tmp_path: Path) -> None:
+    """A raw U+2028 in a string isn't a line end, and an empty f-string in a command has no first part."""
+    src = tmp_path / "odd.py"
+    src.write_text('import subprocess\nSEP = "a\u2028b"\nsubprocess.run(["git", f"", "log"], text=True)\n', encoding="utf-8")
+    assert [(line, code) for line, code, _ in hits(src)] == [(3, "UDI003")]
 
 
 def test_the_helper_replaces_instead_of_raising(tmp_path: Path) -> None:
@@ -439,6 +483,28 @@ def test_a_damaged_authority_record_is_never_read_in_part(tmp_path: Path) -> Non
     (tmp_path / suspension.LOG_NAME).write_bytes(b'{"action": "suspend\xff", "id": "s"}\n')
     with pytest.raises(UnicodeDecodeError):
         suspension.active(tmp_path)
+
+
+def test_a_message_holding_a_unicode_line_separator_is_one_row(tmp_path: Path) -> None:
+    """``json.dumps(ensure_ascii=False)`` writes U+2028 raw, and ``str.splitlines`` would cut the row there."""
+    from auditor import judge_eval, pack_feedback
+
+    pack_feedback.record(tmp_path, "pack-x", category="false_positive",
+                         message="every caller already checks this path\u2028so the input can never get here\x85at all")
+    assert [r["category"] for r in pack_feedback.for_pack(tmp_path, "pack-x")] == ["false_positive"]
+    assert judge_eval.known_false(tmp_path, {})[1] == {"pack missing": 1}
+
+
+def test_merge_credit_reads_a_subject_holding_a_line_separator(tmp_path: Path) -> None:
+    import subprocess
+
+    from auditor.merge_credit import prs_in_range
+
+    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-F", "-"], check=True, input="a\u2028b (#7)\n".encode())
+    sha = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True).stdout.decode().strip()
+    assert prs_in_range(tmp_path, "", sha) == ([7], {sha: 7})
 
 
 def test_merge_credit_reads_a_commit_subject_that_is_not_utf8(tmp_path: Path) -> None:

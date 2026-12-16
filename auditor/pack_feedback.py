@@ -114,7 +114,7 @@ def record(output_dir: str | Path, pack_id: str, *, category: str, message: str,
 
 def _read(path: Path) -> list[dict[str, Any]]:
     rows = []
-    for line in read_text_lenient(path).splitlines():
+    for line in read_text_lenient(path).split("\n"):  # not splitlines(): a message can hold a raw U+2028
         try:
             row = json.loads(line)
         except json.JSONDecodeError:

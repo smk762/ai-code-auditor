@@ -23,8 +23,6 @@ import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from auditor.textio import LENIENT_TEXT
-
 logger = logging.getLogger(__name__)
 
 ZERO_SHA = "0" * 40
@@ -36,7 +34,7 @@ TIMEOUT_S = 60
 
 def _git(git_dir: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(git_dir), *args], capture_output=True, timeout=TIMEOUT_S, check=True,
-                          **LENIENT_TEXT).stdout
+                          encoding="utf-8", errors="replace").stdout
 
 
 def _range(before: str, after: str) -> list[str]:
@@ -48,7 +46,7 @@ def prs_in_range(git_dir: Path, before: str, after: str) -> tuple[list[int], dic
     prs: list[int] = []
     owner: dict[str, int] = {}
     log = _git(git_dir, "log", "--first-parent", "--reverse", "--format=%H%x00%P%x00%s", *_range(before, after), "--")
-    for line in log.splitlines():
+    for line in log.split("\n"):  # not splitlines(): a subject can hold U+2028 or a form feed
         sha, parents, subject = (line.split("\0") + ["", ""])[:3]
         parents_l = parents.split()
         if len(parents_l) > 1 and (m := _MERGE_PR.match(subject)):
