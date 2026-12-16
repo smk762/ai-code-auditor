@@ -1,0 +1,58 @@
+"use client";
+import { Menu, X } from "lucide-react";
+import { usePathname } from "next/navigation";
+import { type ReactNode, Suspense, useEffect, useState } from "react";
+import { locate } from "@/lib/nav";
+import { useKeys } from "@/lib/keys";
+import { AppLink } from "./AppLink";
+import { Sidebar } from "./Sidebar";
+import { TokenPrompt } from "./TokenPrompt";
+
+/** The section's sub-menu across the top of its pages, the same entries as under it in the sidebar. */
+function SubNav({ path }: { path: string }) {
+  const place = locate(path);
+  if (!place?.item.children) return null;
+  return (
+    <nav className="subnav" aria-label={place.item.label}>
+      {place.item.children.map((c) => (
+        <AppLink key={c.href} href={c.href} aria-current={place.child === c ? "page" : undefined}>{c.label}</AppLink>
+      ))}
+    </nav>
+  );
+}
+
+/** The page's path as the menu knows it. On a detail page the exported file is a placeholder (`/ui/runs/_`), which
+ *  sits in the same place in the menu as the real address. */
+export function Shell({ children }: { children: ReactNode }) {
+  const path = usePathname() || "/";
+  // The drawer belongs to the page it was opened on: going anywhere closes it.
+  const [drawerOn, setDrawerOn] = useState<string | null>(null);
+  const open = drawerOn === path;
+  const close = () => setDrawerOn(null);
+  const place = locate(path);
+  useKeys({ Escape: open ? close : undefined });
+  useEffect(() => {
+    document.body.classList.toggle("drawer-open", open);
+    return () => document.body.classList.remove("drawer-open");
+  }, [open]);
+  return (
+    <div className="shell">
+      <a className="skip" href="#main">Skip to content</a>
+      <header className="topbar">
+        <button type="button" aria-label={open ? "Close the menu" : "Open the menu"} aria-expanded={open} aria-controls="sidebar"
+          onClick={() => setDrawerOn(open ? null : path)}>
+          {open ? <X size={18} aria-hidden="true" /> : <Menu size={18} aria-hidden="true" />}
+        </button>
+        <span className="where">{place ? `${place.group.label} › ${place.item.label}` : "ai-code-auditor"}</span>
+      </header>
+      <Sidebar place={place} open={open} onGo={close} />
+      {open && <div className="scrim" onClick={close} />}
+      <main id="main" tabIndex={-1}>
+        <SubNav path={path} />
+        {/* Pages read the address bar (filters, ids), which the exported HTML doesn't have. */}
+        <Suspense fallback={<p className="empty">Loading…</p>}>{children}</Suspense>
+      </main>
+      <TokenPrompt />
+    </div>
+  );
+}

@@ -206,13 +206,15 @@ def _history(session, upto: AuditRun) -> list[dict[str, Any]]:
 
 # ── runs list ────────────────────────────────────────────────────────────────
 
-def runs_data(pipeline: str = "", status: str = "", limit: int = 100) -> dict[str, Any]:
+def runs_data(pipeline: str = "", status: str = "", limit: int = 100, offset: int = 0) -> dict[str, Any]:
+    """One page of runs, newest first. ``total`` counts the runs that match the filters, the facets count every run."""
     with ui._db_session() as s:
-        q = select(AuditRun).order_by(AuditRun.started_at.desc()).limit(limit)
+        wanted = [x.strip() for x in status.split(",") if x.strip()]
+        q = select(AuditRun).order_by(AuditRun.started_at.desc(), AuditRun.run_id).limit(limit).offset(offset)
         if pipeline:
             q = q.where(AuditRun.pipeline == pipeline)
         if status:
-            q = q.where(AuditRun.status.in_([x.strip() for x in status.split(",") if x.strip()]))
+            q = q.where(AuditRun.status.in_(wanted))
         runs = [run_to_dict(r) for r in s.execute(q).scalars().all()]
         facets = s.execute(select(AuditRun.pipeline, AuditRun.status, func.count())
                            .group_by(AuditRun.pipeline, AuditRun.status)).all()
@@ -228,11 +230,13 @@ def runs_data(pipeline: str = "", status: str = "", limit: int = 100) -> dict[st
         statuses[st] += n
     for r in runs:
         r["findings_stored"] = int(stored.get(r["run_id"], 0))
+    total = sum(int(n) for p, st, n in facets if (not pipeline or p == pipeline) and (not status or st in wanted))
     return {
         "runs": runs,
+        "total": total,
         "pipelines": dict(sorted(pipelines.items())),
         "statuses": dict(sorted(statuses.items())),
-        "filters": {"pipeline": pipeline, "status": status, "limit": limit},
+        "filters": {"pipeline": pipeline, "status": status, "limit": limit, "offset": offset},
     }
 
 
@@ -270,7 +274,7 @@ def run_summary(run_id: str, output_dir: str | Path) -> dict[str, Any] | None:
         previous = run_to_dict(base) if base else None
         prev_findings = _findings(s, base.run_id) if base else []
 
-    findings: dict[str, Any] = {"stored": len(current), "by_severity": _sev_counts(current)}
+    findings: dict[str, Any] = {"stored": len(current), "by_severity": _sev_counts(current), "delta": None}
     by_repo: dict[str, Counter] = defaultdict(Counter)
     for f in current:
         by_repo[f["repo"]][f["severity"]] += 1

@@ -104,3 +104,27 @@ services:
         alembic upgrade head &&
         exec uvicorn auditor.audit_api:app --host 0.0.0.0 --port 8765
       '
+
+  # The web app (web/): static pages, and one address for the browser, since nginx sends every API path on to
+  # audit-api. It has no env file, no mounts and no dependency on audit-api, so each is rebuilt and restarted without
+  # the other: `docker compose up -d --build audit-web`. Agents and scripts keep calling audit-api directly, so
+  # rebuilding this never cuts off a running validate_patch.
+  audit-web:
+    build: ./web
+    container_name: audit-web
+    init: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      # Loopback-only by default, like the API.
+      - "${AUDIT_WEB_BIND_IP:-127.0.0.1}:${AUDIT_WEB_PORT:-8766}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

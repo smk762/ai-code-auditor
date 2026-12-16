@@ -12,7 +12,12 @@ pip install -e .[dev]            # ai-audit CLI; .[semantic] adds faiss-cpu; sem
 alembic upgrade head             # audit DB (Postgres or SQLite)
 python -m pytest tests/ -q -n auto
 docker compose up -d --build audit-api        # API on :8765
+docker compose up -d --build audit-web        # web app on :8766, the API behind it
+cd web && npm ci && npm run build && npm run e2e   # the web app, against fixtures; also lint, typecheck, test
 ```
+
+A route the web app reads lives in `auditor/routes/`, tagged `ui`, with its shape in `auditor/api_models/`. After
+changing one: `python scripts/ui_contract.py`, then `npm run api:types` in `web/`.
 
 `ai-audit --help` lists every command. Config is `config/*.yaml`; any key in `auditor/config.py` can be overridden by
 an `AI_AUDIT_*` env var (copy `.env.example` to `.env`). Real hosts and `AI_AUDIT_PUBLIC_BASE_URL` live only in the
@@ -39,7 +44,8 @@ local `.env`.
   variable) needs `scripts/migrate_pack_awareness_stub.py`, after the API serving it is deployed.
 - Every agent hand-off is a UI form plus an API route: the page copies a line that fetches its instructions from
   the route, so a loop can call it without the page (`auditor/work.py`).
-- UI pages render markdown through `render_markdown()` (raw HTML escaped), never their own renderer.
+- UI pages render markdown through `render_markdown()` (raw HTML escaped), never their own renderer. In the web app
+  that HTML goes in through `<Markdown>` only.
 - A new rule goes in as a check plus an INVARIANTS.md row, not as prose here.
 
 ## Known gaps

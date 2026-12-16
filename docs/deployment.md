@@ -70,7 +70,8 @@ with a unique local commit is never reset.
 ## Docker
 
 ```bash
-docker compose up -d --build audit-api        # HTTP API and web UI on port 8765
+docker compose up -d --build audit-api        # HTTP API on port 8765
+docker compose up -d --build audit-web        # web app on port 8766, the API behind it on the same address
 docker compose run --rm --no-deps --build auditor   # one ecosystem pass, then exit
 ```
 
@@ -91,6 +92,16 @@ docker compose run --rm --no-deps --build auditor   # one ecosystem pass, then e
   no agent token, admin scope included; #512). The API writes the token store, so compose mounts `~/.config/ai-code-auditor/agents` read-write; the host
   CLI and the API share its lock. Rebuild the API after pulling that change (`docker compose up -d --build
   audit-api`), or the routes answer with a read-only file system error.
+
+### The web app
+
+`audit-web` ([web/](../web)) serves the pages and passes every API path on to `audit-api`, so a browser needs one
+address. Point people's address at it (port 8766, `AUDIT_WEB_PORT`, loopback unless `AUDIT_WEB_BIND_IP` says
+otherwise; the same caution as the API's port applies, since it reaches every route). Agents, the CLI and webhooks can
+keep the API's own address. A page the app doesn't have yet is still the API's.
+
+Each container is rebuilt without the other, and the app serves its pages while the API is down. Rebuild the API first
+when both changed: a page may need a route the running API lacks.
 
 ## Nightly timers
 

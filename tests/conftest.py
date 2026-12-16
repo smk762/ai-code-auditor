@@ -333,6 +333,32 @@ def _isolate_model_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AI_AUDIT_AUTH_OPEN", "1")
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _hold_ui_answers_to_their_models():
+    """Every 200 a ``ui`` route gives in any test is checked against the model it names (auditor/ui_contract.py), so
+    a response that changes shape fails the tests that already read it, not the web app in a browser."""
+    from starlette.testclient import TestClient
+
+    from auditor import ui_contract
+    from auditor.audit_api import app
+
+    real = TestClient.request
+    routes = {id(r) for r in ui_contract.ui_routes(app)}
+
+    def request(self, method, url, *args, **kwargs):
+        response = real(self, method, url, *args, **kwargs)
+        if self.app is app and response.status_code == 200:
+            route = ui_contract.route_for(app, str(method), response.request.url.path)
+            if route is not None and id(route) in routes:
+                problem = ui_contract.mismatch(route, response.json())
+                assert not problem, problem
+        return response
+
+    TestClient.request = request
+    yield
+    TestClient.request = real
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch: pytest.MonkeyPatch):
     """API test client with output_dir pointed at tmp_path."""

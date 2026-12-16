@@ -1,0 +1,149 @@
+{
+ "run": {
+  "run_id": "repo-audit-0001",
+  "pipeline": "repo-audit",
+  "status": "success",
+  "started_at": "2026-01-28T02:00:00+00:00",
+  "finished_at": "2026-01-28T02:12:00+00:00",
+  "scanned_repos": [
+   "forge",
+   "harbour"
+  ],
+  "scanned_files": 240,
+  "code_units": 1800,
+  "findings": 12,
+  "violations": 1,
+  "errors": [],
+  "duration_ms": 720000,
+  "current_stage": "reports",
+  "repos_total": 2,
+  "repos_completed": 2,
+  "stage_timings_ms": {
+   "scan": 600000,
+   "reports": 120000
+  },
+  "stage_status": {
+   "scan": "success",
+   "reports": "success"
+  },
+  "extra": {}
+ },
+ "repos": [
+  {
+   "repo_name": "forge",
+   "status": "success",
+   "attempts": 1,
+   "error_message": "",
+   "updated_at": "2026-01-28T02:10:00+00:00"
+  },
+  {
+   "repo_name": "harbour",
+   "status": "failed",
+   "attempts": 3,
+   "error_message": "scanner timed out",
+   "updated_at": "2026-01-28T02:12:00+00:00"
+  }
+ ],
+ "previous": {
+  "run_id": "repo-audit-0003",
+  "pipeline": "repo-audit",
+  "status": "success",
+  "started_at": "2026-01-27T01:00:00+00:00",
+  "finished_at": "2026-01-27T01:12:00+00:00",
+  "scanned_repos": [
+   "forge",
+   "harbour"
+  ],
+  "scanned_files": 240,
+  "code_units": 1800,
+  "findings": 12,
+  "violations": 3,
+  "errors": [],
+  "duration_ms": 720000,
+  "current_stage": "reports",
+  "repos_total": 2,
+  "repos_completed": 2,
+  "stage_timings_ms": {
+   "scan": 600000,
+   "reports": 120000
+  },
+  "stage_status": {
+   "scan": "success",
+   "reports": "success"
+  },
+  "extra": {}
+ },
+ "findings": {
+  "stored": 12,
+  "by_severity": {
+   "CRITICAL": 1,
+   "HIGH": 2,
+   "MEDIUM": 4,
+   "LOW": 5,
+   "INFO": 0
+  },
+  "by_repo": {
+   "forge": {
+    "CRITICAL": 1,
+    "HIGH": 2,
+    "MEDIUM": 4,
+    "LOW": 5
+   }
+  },
+  "delta": {
+   "new": 2,
+   "fixed": 1,
+   "reworded": 1,
+   "by_severity": {
+    "CRITICAL": 1,
+    "HIGH": 0,
+    "MEDIUM": -1,
+    "LOW": 1,
+    "INFO": 0
+   },
+   "new_findings": [
+    {
+     "repo": "forge",
+     "file_path": "/srv/forge/src/mod1.py",
+     "path": "src/mod1.py",
+     "line": 10,
+     "type": "resource_leak",
+     "severity": "CRITICAL",
+     "title": "File handle kept open after an early return",
+     "source": "llm"
+    },
+    {
+     "repo": "forge",
+     "file_path": "/srv/forge/src/mod2.py",
+     "path": "src/mod2.py",
+     "line": 20,
+     "type": "resource_leak",
+     "severity": "LOW",
+     "title": "Socket closed only on success",
+     "source": "llm"
+    }
+   ],
+   "fixed_findings": [
+    {
+     "repo": "forge",
+     "file_path": "/srv/forge/src/mod3.py",
+     "path": "src/mod3.py",
+     "line": 30,
+     "type": "resource_leak",
+     "severity": "MEDIUM",
+     "title": "Temp directory never removed",
+     "source": "llm"
+    }
+   ]
+  }
+ },
+ "reports": [
+  {
+   "name": "nightly_report.md",
+   "url": "/ui/reports/nightly_report.md",
+   "modified_at": "2026-01-28T02:12:00+00:00",
+   "from_this_run": true
+  }
+ ],
+ "combined_report_url": "/audit/reports/repo-audit-0001"
+}

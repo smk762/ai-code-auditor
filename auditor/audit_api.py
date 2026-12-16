@@ -183,6 +183,7 @@ from auditor.agent_pack import BUNDLE_STATUSES, CHARS_PER_TOKEN, DEFAULT_BUNDLE_
 from auditor.config import load_ecosystem_config
 from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_session, utcnow
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
+from auditor.routes import runs as runs_routes
 from auditor.run_views import run_to_dict as _row_to_dict
 from auditor.ui import STATIC_DIR, STATIC_URL, render_page
 from auditor.textio import LENIENT_TEXT
@@ -194,8 +195,15 @@ try:
 except PackageNotFoundError:  # a source tree that was never installed
     _VERSION = "0+unknown"
 
+UI_ROUTERS = (runs_routes.router,)
+
 app = FastAPI(title="ai-code-auditor API", version=_VERSION)
 app.mount(STATIC_URL, StaticFiles(directory=STATIC_DIR), name="static")
+# The web app's read routes (auditor/routes). Added as plain routes: FastAPI keeps an included router as one opaque
+# entry, so the checks that walk ``app.routes`` (every write route's auth, the action log's route names) would miss it.
+for _router in UI_ROUTERS:
+    app.router.routes.extend(_router.routes)
+app.state.output_dir = lambda: _output_dir()  # what they read it through (auditor/routes)
 mcp_server.mount(app)  # the agent pack loop as MCP tools at /mcp (#239), calling the routes below
 
 # ── slow-request monitor ─────────────────────────────────────────────────────
@@ -1883,29 +1891,6 @@ def get_report_page(name: str) -> HTMLResponse:
     if page is None:
         raise HTTPException(status_code=404, detail=f"No report named {name!r}.")
     return HTMLResponse(page)
-
-
-@app.get("/audit/runs.json")
-def get_runs_json(
-    pipeline: str = Query(default="", description="ecosystem-audit | repo-audit | …"),
-    status: str = Query(default="", description="comma-separated statuses"),
-    limit: int = Query(default=100, ge=1, le=500),
-) -> JSONResponse:
-    """Runs of every pipeline (``GET /audit/runs`` lists ecosystem runs only), plus facet counts."""
-    from auditor.ui_runs import runs_data
-
-    return JSONResponse(runs_data(pipeline=pipeline, status=status, limit=limit))
-
-
-@app.get("/audit/runs/{run_id}/summary.json")
-def get_run_summary_json(run_id: str) -> JSONResponse:
-    """Run + per-repo rows + findings by severity and delta vs the previous comparable run."""
-    from auditor.ui_runs import run_summary
-
-    out = run_summary(run_id, _output_dir())
-    if out is None:
-        raise HTTPException(status_code=404, detail=f"Run {run_id!r} not found.")
-    return JSONResponse(out)
 
 
 @app.get("/audit/findings.json")

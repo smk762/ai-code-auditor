@@ -1,0 +1,30 @@
+// Pages whose last part is an id the build can't know. Each is exported once, as `<base>/_.html`, and served for
+// any id under its base. Both servers read this list: scripts/serve.mjs directly, and nginx through
+// scripts/nginx-routes.mjs. A test holds it to the `[id]` folders in src/app (src/lib/nav.test.ts).
+/** @type {{ base: string, depth: number }[]} `depth`: how many path parts follow the base (wiki pages have two). */
+export const DYNAMIC = [
+  { base: "/ui/runs", depth: 1 },
+];
+
+/**
+ * The exported file for a request path, given `exists(file)`: the page itself, else the placeholder of the dynamic
+ * route it falls under, else null (a 404).
+ * @param {string} path @param {(file: string) => boolean} exists @returns {string | null}
+ */
+export function resolveFile(path, exists) {
+  const clean = path.replace(/\/+$/, "") || "/index";
+  for (const f of [clean, `${clean}.html`]) if (exists(f)) return f;
+  for (const { base, depth } of DYNAMIC) {
+    if (!clean.startsWith(`${base}/`)) continue;
+    const parts = clean.slice(base.length + 1).split("/");
+    if (parts.length === depth && parts.every(Boolean)) return `${base}/${parts.map(() => "_").join("/")}.html`;
+  }
+  return null;
+}
+
+// Every page with a fixed address. Links between them change the page without a load (src/components/AppLink.tsx);
+// any other link is a plain one. A test holds it to src/app (src/lib/nav.test.ts).
+/** @type {readonly string[]} */
+export const STATIC = [
+  "/ui/runs",
+];

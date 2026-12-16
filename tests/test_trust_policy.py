@@ -298,11 +298,11 @@ def test_the_page_uses_the_shell_and_is_linked_from_the_trust_page(client: TestC
     assert 'href="/ui/trust/policy"' in (ui.STATIC_DIR / "trust.html").read_text(encoding="utf-8")
 
 
-def test_the_top_bar_links_the_policy_page_right_after_trust(client: TestClient) -> None:
+def test_the_menu_links_the_policy_page_right_after_trust(client: TestClient) -> None:
     paths = [p for p, _ in ui.NAV_ITEMS]
-    assert paths[paths.index("/ui/trust") + 1] == "/ui/trust/policy"
+    assert paths[paths.index("/ui/trust"):][:3] == ["/ui/trust", "/ui/trust/comparisons", "/ui/trust/policy"]
     page = client.get("/ui/trust").text
-    assert 'aria-current="page">Trust</a>' in page and '<a href="/ui/trust/policy">Trust policy</a>' in page
+    assert '<a href="/ui/trust" aria-current="page">Status</a>' in page and '<a href="/ui/trust/policy">Trust policy</a>' in page
 
 
 def test_the_page_says_a_person_does_not_merge_here(client: TestClient) -> None:
@@ -366,8 +366,7 @@ def test_each_outside_models_share_tier_and_agent_are_shown(set_limits, set_comp
 def test_the_policy_page_links_the_comparisons_page_and_the_nav_lists_it(client: TestClient) -> None:
     text = client.get("/ui/trust/policy").text
     assert 'href="/ui/trust/comparisons"' in text and 'id="comparisons"' in text
-    paths = [p for p, _ in ui.NAV_ITEMS]
-    assert paths[paths.index("/ui/trust/policy") + 1] == "/ui/trust/comparisons"
+    assert "/ui/trust/comparisons" in [p for p, _ in ui.NAV_ITEMS]
 
 
 def test_the_policy_file_is_named_relative_to_the_checkout(monkeypatch) -> None:

@@ -214,6 +214,23 @@
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initPanels);
   else initPanels();
 
+  // Menu: a folded group stays folded (the web app keeps the same keys), and on a narrow screen the menu is a drawer.
+  document.addEventListener("DOMContentLoaded", () => {
+    const nav = document.getElementById("ui-nav"), btn = document.getElementById("ui-menu");
+    if (!nav || !btn) return;
+    nav.querySelectorAll("details[data-group]").forEach((g) => {
+      const key = `ai-audit-nav-folded:${g.dataset.group}`;
+      try { if (localStorage.getItem(key) === "1" && !g.querySelector("[aria-current]")) g.open = false; } catch (_) {}
+      g.querySelector("summary").addEventListener("click", () => {  // before the toggle: open is the old state
+        try { g.open ? localStorage.setItem(key, "1") : localStorage.removeItem(key); } catch (_) {}
+      });
+    });
+    const show = (open) => { nav.toggleAttribute("data-open", open); btn.setAttribute("aria-expanded", String(open)); };
+    btn.addEventListener("click", (e) => { e.stopPropagation(); show(!nav.hasAttribute("data-open")); });
+    document.addEventListener("click", (e) => { if (!nav.contains(e.target)) show(false); });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") show(false); });
+  });
+
   // Theme button (rendered by the server-side nav partial): auto → light → dark → auto.
   document.addEventListener("DOMContentLoaded", () => {
     const btn = document.getElementById("ui-theme");

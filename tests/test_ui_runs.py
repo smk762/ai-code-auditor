@@ -83,7 +83,7 @@ def test_run_summary_compares_with_last_finished_run_of_same_repos(history, tmp_
 
 def test_run_summary_without_baseline_or_unknown(history, tmp_path) -> None:
     d = ui_runs.run_summary("x-1", tmp_path)
-    assert d["previous"] is None and "delta" not in d["findings"]
+    assert d["previous"] is None and d["findings"]["delta"] is None
     assert ui_runs.run_summary("nope", tmp_path) is None
     assert ui_runs.run_summary("x-failed", tmp_path)["combined_report_url"] is None
 

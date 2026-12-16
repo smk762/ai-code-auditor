@@ -502,7 +502,7 @@ def test_api_serves_report_history_and_page(tmp_path: Path, memdb, monkeypatch) 
     assert body["agent_prs"] is None  # no PR list cached: unknown, not zero
     assert len(client.get("/audit/trust.json?history=1").json()["history"]) == 1
     page = client.get("/ui/trust")
-    assert page.status_code == 200 and 'aria-current="page">Trust</a>' in page.text
+    assert page.status_code == 200 and '<a href="/ui/trust" aria-current="page">Status</a>' in page.text
     assert "/audit/trust.json" in page.text
 
 

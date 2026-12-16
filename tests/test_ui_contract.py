@@ -1,0 +1,93 @@
+"""The contract between the API and the web app (web/): every route the app may call names the shape of its answer,
+and that shape, the app's generated client and the app's fixture data can't drift apart."""
+from __future__ import annotations
+
+import json
+from collections import Counter
+
+import pytest
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+
+from auditor import ui_contract
+from auditor.api_models import Shape, answers
+from auditor.audit_api import app
+from scripts import ui_contract as script
+
+FIXTURES = script.ROOT / "web" / "fixtures"
+
+
+def _fixtures() -> dict[str, str]:
+    """File name → the request path it answers (web/fixtures/index.json, which the browser tests read too)."""
+    return json.loads((FIXTURES / "index.json").read_text(encoding="utf-8"))
+
+
+def test_the_contract_file_matches_the_routes() -> None:
+    assert script.TARGET.read_text(encoding="utf-8") == script.text(), (
+        "a route the web app reads changed: run python scripts/ui_contract.py, then npm run api:types in web/")
+
+
+def test_every_ui_route_names_a_model_that_refuses_extra_keys() -> None:
+    routes = ui_contract.ui_routes(app)
+    assert routes, "no route is tagged ui"
+    for r in routes:
+        model = ui_contract.model_of(r)
+        assert model is not None and issubclass(model, Shape), r.path
+
+
+def test_every_json_route_is_reached_by_its_own_path() -> None:
+    """A router's routes sit before audit_api's, so ``/audit/packs/{pack_id}`` there would swallow
+    ``/audit/packs/bundle`` here: each route's own path must lead to it."""
+    routes = [r for r in app.routes if isinstance(r, APIRoute)]
+    for r in routes:
+        for method in r.methods:
+            found = ui_contract.route_for(app, method, r.path)
+            assert found is not None and found.path == r.path, f"{method} {r.path} is answered by {found and found.path}"
+    twice = [k for k, n in Counter((m, r.path) for r in routes for m in r.methods).items() if n > 1]
+    assert twice == []
+
+
+@pytest.mark.parametrize("name", sorted(_fixtures()))
+def test_every_fixture_has_the_shape_of_the_route_it_stands_for(name: str) -> None:
+    path = _fixtures()[name].split("?", 1)[0]
+    route = ui_contract.route_for(app, "GET", path)
+    assert route is not None, f"{name}: no route answers {path}"
+    assert ui_contract.mismatch(route, json.loads((FIXTURES / name).read_text(encoding="utf-8"))) == ""
+
+
+def test_every_fixture_file_is_listed() -> None:
+    assert {p.name for p in FIXTURES.glob("*.json")} - {"index.json"} == set(_fixtures())
+
+
+class _Seeded(Shape):
+    n: int
+
+
+def _seeded(body: object) -> str:
+    other = FastAPI()
+
+    @other.get("/x.json", tags=["ui"], responses=answers(_Seeded))
+    def x() -> JSONResponse:
+        return JSONResponse(body)
+
+    route, = ui_contract.ui_routes(other)
+    return ui_contract.mismatch(route, TestClient(other).get("/x.json").json())
+
+
+def test_a_changed_shape_is_caught() -> None:
+    assert _seeded({"n": 1}) == ""
+    assert "Field required" in _seeded({})
+    assert "Extra inputs" in _seeded({"n": 1, "more": 2})
+    assert "valid integer" in _seeded({"n": "1"})
+
+
+def test_every_answer_in_the_suite_is_checked(client: TestClient, memdb, monkeypatch) -> None:
+    """The conftest hook: a route whose answer stops matching its model fails the test that read it."""
+    from auditor import ui_runs
+
+    assert client.get("/audit/runs.json").status_code == 200
+    monkeypatch.setattr(ui_runs, "runs_data", lambda **_: {"runs": []})
+    with pytest.raises(AssertionError, match="RunsList"):
+        client.get("/audit/runs.json")

@@ -1,0 +1,31 @@
+// Dev aid: screenshots of the built app over the fixtures.  node scripts/shot.mjs <outDir> <path[@WxH][#dark]> ...
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { chromium } from "@playwright/test";
+
+const root = join(import.meta.dirname, "..");
+const index = JSON.parse(readFileSync(join(root, "fixtures/index.json"), "utf8"));
+const [out, ...shots] = process.argv.slice(2);
+const server = spawn("node", [join(root, "scripts/serve.mjs")], { env: { ...process.env, PORT: "3117" } });
+await new Promise((r) => server.stdout.once("data", r));
+const browser = await chromium.launch();
+try {
+  for (const [i, spec] of shots.entries()) {
+    const [, path, w = "1440", h = "900", dark] = /^(.*?)(?:@(\d+)x(\d+))?(#dark)?$/.exec(spec);
+    const page = await browser.newPage({ viewport: { width: +w, height: +h }, colorScheme: dark ? "dark" : "light" });
+    page.on("pageerror", (e) => console.log(`${path}: ${e}`));
+    await page.route(/\/(audit|reports)(\/|$|\?)/, (route) => {
+      const u = new URL(route.request().url());
+      const hit = Object.entries(index).map(([f, p]) => [f, new URL(p, "http://x")])
+        .filter(([, p]) => p.pathname === u.pathname && [...p.searchParams].every(([k, v]) => u.searchParams.get(k) === v))
+        .sort((a, b) => b[1].searchParams.size - a[1].searchParams.size)[0];
+      return hit ? route.fulfill({ contentType: "application/json", body: readFileSync(join(root, "fixtures", hit[0]), "utf8") })
+        : (console.log(`no fixture: ${u.pathname}${u.search}`), route.fulfill({ status: 404, body: "{}" }));
+    });
+    await page.goto(`http://127.0.0.1:3117${path}`);
+    await page.waitForTimeout(600);
+    await page.screenshot({ path: join(out, `shot-${i}.png`) });
+    await page.close();
+  }
+} finally { await browser.close(); server.kill(); }

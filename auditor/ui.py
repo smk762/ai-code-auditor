@@ -25,28 +25,12 @@ STATIC_DIR = Path(__file__).parent / "static"
 STATIC_URL = "/audit/static"
 NAV_MARKER = "<!--#nav-->"
 
-# (path, label). Order is the nav order.
-NAV_ITEMS: list[tuple[str, str]] = [
-    ("/", "Overview"),
-    ("/ui/repos", "Repos"),
-    ("/ui/runs", "Runs"),
-    ("/ui/work", "Work"),
-    ("/ui/findings", "Findings"),
-    ("/ui/packs", "Packs"),
-    ("/ui/wiki", "Wiki"),
-    ("/ui/pack-savings", "Pack savings"),
-    ("/ui/trust", "Trust"),
-    ("/ui/trust/policy", "Trust policy"),
-    ("/ui/trust/comparisons", "Comparisons"),
-    ("/ui/night", "Night"),
-    ("/ui/timers", "Timers"),
-    ("/ui/architecture", "Architecture"),
-    ("/audit/usage", "Usage"),
-    ("/audit/agents/usage", "Agents"),
-    ("/ui/topology", "Topology"),
-    ("/ui/mcp", "MCP"),
-    ("/docs", "API"),
-]
+# The menu, shared with the web app: a copy of web/src/lib/nav.json, which a test holds it to. This one goes when the
+# last page here has moved to the app.
+NAV: dict[str, Any] = json.loads((STATIC_DIR / "nav.json").read_text(encoding="utf-8"))
+# (path, label) of every entry, sub-menus included, in menu order.
+NAV_ITEMS: list[tuple[str, str]] = list(dict.fromkeys(
+    (e["href"], e["label"]) for g in NAV["groups"] for i in g["items"] for e in (i.get("children") or [i])))
 
 SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
 PACK_STATUSES = ["open", "claimed", "in_progress", "unverified", "resolved", "wontfix", "obsolete"]
@@ -55,17 +39,30 @@ PACK_STATUSES = ["open", "claimed", "in_progress", "unverified", "resolved", "wo
 # ── nav + pages ──────────────────────────────────────────────────────────────
 
 def nav_html(active: str) -> str:
-    current = ' aria-current="page"'
-    links = "".join(
-        f'<a href="{path}"{current if path == active else ""}>{html.escape(label)}</a>'
-        for path, label in NAV_ITEMS
-    )
+    """The sidebar, grouped as in the web app. ``active`` is the menu address the page belongs to: it is marked, and
+    its sub-menu is open."""
+
+    def link(entry: dict[str, Any], current: bool) -> str:
+        mark = ' aria-current="page"' if current else ""
+        return f'<a href="{html.escape(entry["href"])}"{mark}>{html.escape(entry["label"])}</a>'
+
+    groups = []
+    for group in NAV["groups"]:
+        items = []
+        for item in group["items"]:
+            kids = item.get("children") or []
+            at_child = any(k["href"] == active for k in kids)
+            sub = "".join(f"<li>{link(k, k['href'] == active)}</li>" for k in kids)
+            opened = " open" if at_child else ""
+            items.append(f"<li>{link(item, item['href'] == active and not at_child)}</li>" if not kids else
+                         f"<li><details{opened}><summary>{html.escape(item['label'])}</summary><ul>{sub}</ul></details></li>")
+        groups.append(f'<details class="group" data-group="{html.escape(group["label"])}" open>'
+                      f'<summary>{html.escape(group["label"])}</summary><ul>{"".join(items)}</ul></details>')
     return (
-        '<nav class="ui-nav" aria-label="Main"><div class="inner">'
-        '<a class="brand" href="/">ai-code-auditor</a>'
-        f'<div class="links">{links}</div>'
-        '<button class="theme" id="ui-theme" type="button">Theme: auto</button>'
-        "</div></nav>"
+        '<div class="ui-bar"><button id="ui-menu" type="button" aria-expanded="false" aria-controls="ui-nav">Menu</button></div>'
+        '<nav class="ui-nav" id="ui-nav" aria-label="Main"><a class="brand" href="/">ai-code-auditor</a>'
+        f'<div class="links">{"".join(groups)}</div>'
+        '<button class="theme" id="ui-theme" type="button">Theme: auto</button></nav>'
     )
 
 

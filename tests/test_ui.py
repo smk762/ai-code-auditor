@@ -21,6 +21,33 @@ def test_nav_marks_active_page() -> None:
     assert '<a href="/">Overview</a>' in nav
 
 
+def test_the_menu_is_the_web_apps() -> None:
+    web = Path(ui.__file__).resolve().parents[1] / "web" / "src" / "lib" / "nav.json"
+    assert json.loads(web.read_text(encoding="utf-8")) == ui.NAV, "copy web/src/lib/nav.json to auditor/static/nav.json"
+
+
+def _page_routes() -> set[str]:
+    """Every address the API answers with a page: an HTMLResponse, or anything under /ui."""
+    from fastapi.responses import HTMLResponse
+    from fastapi.routing import APIRoute
+
+    from auditor.audit_api import app
+
+    return {r.path for r in app.routes if isinstance(r, APIRoute) and "GET" in r.methods and (
+        r.path.startswith("/ui") or r.response_class is HTMLResponse
+        or "HTMLResponse" in str(r.endpoint.__annotations__.get("return")))}
+
+
+def test_every_page_is_in_the_menu_or_listed_as_left_out() -> None:
+    """A page nobody can reach: harm labels, agent tokens, cost and the PR page were opened only by typing the URL."""
+    pages = _page_routes()
+    menu = {path for path, _ in ui.NAV_ITEMS}
+    out = {e["path"]: e["why"] for e in ui.NAV["leftOut"]}
+    assert len(pages) > 30 and {"/", "/audit/prs", "/audit/agents/tokens", "/ui/cost"} <= menu
+    assert sorted(pages - menu - set(out)) == []
+    assert sorted(menu & set(out)) == [] and all(out.values())
+
+
 # Files under auditor/static/ that are not full pages, each with the reason. Every other *.html there
 # must use the shared shell. Empty today: every .html file is a whole page.
 NOT_PAGES: dict[str, str] = {}

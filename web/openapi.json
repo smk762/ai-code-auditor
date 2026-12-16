@@ -1,0 +1,809 @@
+{
+  "components": {
+    "schemas": {
+      "FindingRef": {
+        "additionalProperties": false,
+        "properties": {
+          "file_path": {
+            "title": "File Path",
+            "type": "string"
+          },
+          "line": {
+            "title": "Line",
+            "type": "integer"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "file_path",
+          "path",
+          "line",
+          "type",
+          "severity",
+          "title",
+          "source"
+        ],
+        "title": "FindingRef",
+        "type": "object"
+      },
+      "FindingsDelta": {
+        "additionalProperties": false,
+        "properties": {
+          "by_severity": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Severity",
+            "type": "object"
+          },
+          "fixed": {
+            "title": "Fixed",
+            "type": "integer"
+          },
+          "fixed_findings": {
+            "items": {
+              "$ref": "#/components/schemas/FindingRef"
+            },
+            "title": "Fixed Findings",
+            "type": "array"
+          },
+          "new": {
+            "title": "New",
+            "type": "integer"
+          },
+          "new_findings": {
+            "items": {
+              "$ref": "#/components/schemas/FindingRef"
+            },
+            "title": "New Findings",
+            "type": "array"
+          },
+          "reworded": {
+            "title": "Reworded",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "new",
+          "fixed",
+          "reworded",
+          "by_severity",
+          "new_findings",
+          "fixed_findings"
+        ],
+        "title": "FindingsDelta",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "RepoRunRow": {
+        "additionalProperties": false,
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "error_message": {
+            "title": "Error Message",
+            "type": "string"
+          },
+          "repo_name": {
+            "title": "Repo Name",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "repo_name",
+          "status",
+          "attempts",
+          "error_message",
+          "updated_at"
+        ],
+        "title": "RepoRunRow",
+        "type": "object"
+      },
+      "ReportFile": {
+        "additionalProperties": false,
+        "properties": {
+          "from_this_run": {
+            "title": "From This Run",
+            "type": "boolean"
+          },
+          "modified_at": {
+            "title": "Modified At",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "url",
+          "modified_at",
+          "from_this_run"
+        ],
+        "title": "ReportFile",
+        "type": "object"
+      },
+      "Run": {
+        "additionalProperties": false,
+        "properties": {
+          "code_units": {
+            "title": "Code Units",
+            "type": "integer"
+          },
+          "current_stage": {
+            "title": "Current Stage",
+            "type": "string"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "errors": {
+            "items": {},
+            "title": "Errors",
+            "type": "array"
+          },
+          "extra": {
+            "additionalProperties": true,
+            "title": "Extra",
+            "type": "object"
+          },
+          "findings": {
+            "title": "Findings",
+            "type": "integer"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "pipeline": {
+            "title": "Pipeline",
+            "type": "string"
+          },
+          "repos_completed": {
+            "title": "Repos Completed",
+            "type": "integer"
+          },
+          "repos_total": {
+            "title": "Repos Total",
+            "type": "integer"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "scanned_files": {
+            "title": "Scanned Files",
+            "type": "integer"
+          },
+          "scanned_repos": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scanned Repos",
+            "type": "array"
+          },
+          "stage_status": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Stage Status",
+            "type": "object"
+          },
+          "stage_timings_ms": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            },
+            "title": "Stage Timings Ms",
+            "type": "object"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "violations": {
+            "title": "Violations",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "pipeline",
+          "status",
+          "started_at",
+          "finished_at",
+          "scanned_repos",
+          "scanned_files",
+          "code_units",
+          "findings",
+          "violations",
+          "errors",
+          "duration_ms",
+          "current_stage",
+          "repos_total",
+          "repos_completed",
+          "stage_timings_ms",
+          "stage_status",
+          "extra"
+        ],
+        "title": "Run",
+        "type": "object"
+      },
+      "RunFilters": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "pipeline": {
+            "title": "Pipeline",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pipeline",
+          "status",
+          "limit",
+          "offset"
+        ],
+        "title": "RunFilters",
+        "type": "object"
+      },
+      "RunFindings": {
+        "additionalProperties": false,
+        "properties": {
+          "by_repo": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            "title": "By Repo",
+            "type": "object"
+          },
+          "by_severity": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Severity",
+            "type": "object"
+          },
+          "delta": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FindingsDelta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stored": {
+            "title": "Stored",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "stored",
+          "by_severity",
+          "by_repo",
+          "delta"
+        ],
+        "title": "RunFindings",
+        "type": "object"
+      },
+      "RunRow": {
+        "additionalProperties": false,
+        "properties": {
+          "code_units": {
+            "title": "Code Units",
+            "type": "integer"
+          },
+          "current_stage": {
+            "title": "Current Stage",
+            "type": "string"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "errors": {
+            "items": {},
+            "title": "Errors",
+            "type": "array"
+          },
+          "extra": {
+            "additionalProperties": true,
+            "title": "Extra",
+            "type": "object"
+          },
+          "findings": {
+            "title": "Findings",
+            "type": "integer"
+          },
+          "findings_stored": {
+            "title": "Findings Stored",
+            "type": "integer"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "pipeline": {
+            "title": "Pipeline",
+            "type": "string"
+          },
+          "repos_completed": {
+            "title": "Repos Completed",
+            "type": "integer"
+          },
+          "repos_total": {
+            "title": "Repos Total",
+            "type": "integer"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "scanned_files": {
+            "title": "Scanned Files",
+            "type": "integer"
+          },
+          "scanned_repos": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scanned Repos",
+            "type": "array"
+          },
+          "stage_status": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Stage Status",
+            "type": "object"
+          },
+          "stage_timings_ms": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            },
+            "title": "Stage Timings Ms",
+            "type": "object"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "violations": {
+            "title": "Violations",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "pipeline",
+          "status",
+          "started_at",
+          "finished_at",
+          "scanned_repos",
+          "scanned_files",
+          "code_units",
+          "findings",
+          "violations",
+          "errors",
+          "duration_ms",
+          "current_stage",
+          "repos_total",
+          "repos_completed",
+          "stage_timings_ms",
+          "stage_status",
+          "extra",
+          "findings_stored"
+        ],
+        "title": "RunRow",
+        "type": "object"
+      },
+      "RunSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "combined_report_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Combined Report Url"
+          },
+          "findings": {
+            "$ref": "#/components/schemas/RunFindings"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Run"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reports": {
+            "items": {
+              "$ref": "#/components/schemas/ReportFile"
+            },
+            "title": "Reports",
+            "type": "array"
+          },
+          "repos": {
+            "items": {
+              "$ref": "#/components/schemas/RepoRunRow"
+            },
+            "title": "Repos",
+            "type": "array"
+          },
+          "run": {
+            "$ref": "#/components/schemas/Run"
+          }
+        },
+        "required": [
+          "run",
+          "repos",
+          "previous",
+          "findings",
+          "reports",
+          "combined_report_url"
+        ],
+        "title": "RunSummary",
+        "type": "object"
+      },
+      "RunsList": {
+        "additionalProperties": false,
+        "properties": {
+          "filters": {
+            "$ref": "#/components/schemas/RunFilters"
+          },
+          "pipelines": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Pipelines",
+            "type": "object"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/RunRow"
+            },
+            "title": "Runs",
+            "type": "array"
+          },
+          "statuses": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Statuses",
+            "type": "object"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "runs",
+          "total",
+          "pipelines",
+          "statuses",
+          "filters"
+        ],
+        "title": "RunsList",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "ai-code-auditor UI contract",
+    "version": "1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/audit/runs.json": {
+      "get": {
+        "description": "Runs of every pipeline (``GET /audit/runs`` lists ecosystem runs only), plus facet counts.",
+        "operationId": "get_runs_json_audit_runs_json_get",
+        "parameters": [
+          {
+            "description": "ecosystem-audit | repo-audit | …",
+            "in": "query",
+            "name": "pipeline",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "ecosystem-audit | repo-audit | …",
+              "title": "Pipeline",
+              "type": "string"
+            }
+          },
+          {
+            "description": "comma-separated statuses",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "comma-separated statuses",
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunsList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Runs Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/runs/{run_id}/summary.json": {
+      "get": {
+        "description": "Run + per-repo rows + findings by severity and delta vs the previous comparable run.",
+        "operationId": "get_run_summary_json_audit_runs__run_id__summary_json_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Run Summary Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    }
+  }
+}
