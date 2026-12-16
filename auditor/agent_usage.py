@@ -24,9 +24,10 @@ validate_failed    applied and the suite passed, failed when it didn't apply or 
                    to its caller through the action log, never through the attempt's own ``agent``, which a
                    shared-token request may have named itself. Runs that named no pack have no attempt, and a
                    pack keeps only its last 10, so these two can sum to less than ``validate_runs``.
-prs_opened         ``reports/prs_opened.jsonl``: the PR an agent registered with its own token, under that agent.
-                   A pack-loop PR that was never registered still counts, under the session's agent. A PR in both
-                   counts once, under the token. A later registration is an attempt and is not counted.
+prs_opened         A pack-loop PR, under the agent the loop ran, and from ``reports/prs_opened.jsonl`` a PR an agent
+                   registered with its own token, under that agent. A PR in both counts once, under the loop's
+                   agent: the run log is the server's record, a registration only a token's claim. A later
+                   registration is an attempt and is not counted.
 prs_merged         The trust metrics' PR cache (``reports/trust_prs.json``), by merge date. **Attributed by the
                    PRs' own ``Agent:`` trailers (or known Co-Authored-By lines)**, which the agent writes: display
                    only, never a basis for trust or spend. A PR no trailer names counts under ``unattributed``.
@@ -93,8 +94,8 @@ SOURCES = {
     "validate_runs": "API action log, POST /audit/validate_patch served",
     "validate_passed / validate_failed": "packs' kept validate_patch attempts, one run per request, attributed "
                                          "through the action log (never the attempt's own agent field)",
-    "prs_opened": "prs_opened.jsonl: the PR an agent registered with its own token, plus a pack-loop PR that was "
-                  "never registered; a PR in both counts once, under the token's agent",
+    "prs_opened": "pack-loop run logs, under the agent the loop ran, plus prs_opened.jsonl: a PR an agent "
+                  "registered with its own token; a PR in both counts once, under the loop's agent",
     "prs_merged": "trust_prs.json by merge date, attributed by the PRs' own Agent: trailers: display only",
     "prs_merged_verified": "the same PRs, credited to the agent whose token validated the merged diff (the trust "
                            "metrics' attribution, as of the last trust refresh)",
@@ -104,8 +105,8 @@ CAVEATS = (
     "API calls count write requests only: the action log keeps no reads.",
     ("validate_passed + validate_failed can be less than validate_runs: a run that named no pack leaves no attempt, "
      "and a pack keeps its last 10."),
-    ("prs_opened counts a registration (the token's agent) and a pack-loop PR that was never registered. "
-     "A PR in both counts once. A later registration of the same PR is logged and not counted."),
+    ("prs_opened counts a pack-loop PR (the loop's agent) and a registration (the token's agent) of a PR the loop "
+     "didn't open. A PR in both counts once. A later registration of the same PR is logged and not counted."),
     "prs_merged trusts the PRs' Agent: trailers, which the agent writes itself.",
     ("spend_usd is pack-loop spend only; an interactive agent's own spend isn't in the ledger (\"not recorded\")."),
 )
@@ -317,26 +318,22 @@ def compute(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]
             if col and _in(run["at"], win):
                 count(key, label_of.get(rid, NOT_RECORDED), w, col)
 
-    # PRs opened: a registration (the token's agent) and a pack-loop PR that was never registered.
-    # A PR in both counts once, under the token. Attempt lines are not records, so they are not here.
+    # PRs opened: a pack-loop PR under the agent the server launched, and a registered PR the loop didn't open.
+    # A PR in both counts once, under the loop's agent: a registration is a token's claim, the run log the
+    # server's own record. Attempt lines are not records, so they are not here.
+    opened_by_loop: dict[tuple[str, int] | str, tuple[str, datetime | None]] = {}
+    for o in loop_runs:
+        url, model = str(o.get("pr_url") or ""), str(o.get("model") or "")
+        if not url or not model:
+            continue
+        opened_by_loop.setdefault(_github_pr(url) or url,
+                                  (f"agent:{o.get('agent') or agent_for(model)}", _ts(o.get("started_at"))))
     registered: dict[tuple[str, int], tuple[str, datetime | None]] = {}
     for o in opened or ():
         repo, pr, opener = str(o.get("repo") or ""), o.get("pr"), str(o.get("agent") or "")
-        if repo and isinstance(pr, int) and opener:
+        if repo and isinstance(pr, int) and opener and (repo, pr) not in opened_by_loop:
             registered.setdefault((repo, pr), (f"agent:{opener}", _ts(o.get("at"))))
-    for key, at in registered.values():
-        for w, win in wins.items():
-            rows[key][w]["prs_opened"] += _in(at, win)
-    opened_by_loop: dict[str, tuple[str, datetime | None]] = {}
-    for o in loop_runs:
-        url, model = str(o.get("pr_url") or ""), str(o.get("model") or "")
-        if not url or not model or url in opened_by_loop:
-            continue
-        parsed = _github_pr(url)
-        if parsed and parsed in registered:
-            continue
-        opened_by_loop[url] = (f"agent:{o.get('agent') or agent_for(model)}", _ts(o.get("started_at")))
-    for key, at in opened_by_loop.values():
+    for key, at in [*opened_by_loop.values(), *registered.values()]:
         for w, win in wins.items():
             rows[key][w]["prs_opened"] += _in(at, win)
     for pr in merged_prs or []:
