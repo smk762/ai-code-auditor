@@ -1,7 +1,13 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { send, useApi } from "@/lib/api";
+import { type Json, send, useApi } from "@/lib/api";
 import { ago, money } from "@/lib/format";
+
+type Last = NonNullable<Json<"/audit/wiki/{repo}/refresh.json">["last"]>;
+
+/** "rebuilt overview; failed: interfaces". Only a run that left nothing undone may say nothing was stale. */
+const outcome = (l: Last) =>
+  [l.pages_written.length ? `rebuilt ${l.pages_written.join(", ")}` : l.not_rebuilt.length ? "nothing rebuilt" : "nothing was stale", ...l.not_rebuilt].join("; ");
 
 /** Rebuild this repo's stale pages. The status is read every 15 s while a refresh runs; `done` reloads the page's
  *  text when it ends. */
@@ -28,6 +34,7 @@ export function Regenerate({ repo, done }: { repo: string; done: () => Promise<v
       await reload();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      void reload(); // refused because one is already running: follow that one
     }
     setAsking(false);
   };
@@ -37,7 +44,7 @@ export function Regenerate({ repo, done }: { repo: string; done: () => Promise<v
       <span role="status" className={error ? "err" : undefined}>
         {error || (running ? "A wiki refresh is running (batch jobs usually take a few minutes)"
           : data?.paused ? <span title={data.paused}>Refreshes are paused</span>
-            : last ? `Regenerated ${ago(last.finished_at)}: ${last.pages_written.length ? `rebuilt ${last.pages_written.join(", ")}` : "nothing was stale"}, ${money(last.cost_usd)}` : "")}
+            : last ? `Regenerated ${ago(last.finished_at)}: ${outcome(last)}, ${money(last.cost_usd)}` : "")}
       </span>
       <button type="button" className="secondary" disabled={asking || running || !!data?.paused} onClick={start}
         title="Rebuild this repo's stale pages now (Batch API, costs a little), then publish">Regenerate</button>

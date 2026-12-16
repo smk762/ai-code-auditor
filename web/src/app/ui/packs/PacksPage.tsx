@@ -41,11 +41,12 @@ export function PacksPage() {
   // Statuses saved from this page. The rows stay put until the panel closes or the list is read again, so stepping on
   // to the next pack still works after one leaves the filter.
   const [moved, setMoved] = useState<Record<string, string>>({});
+  const [moves, setMoves] = useState(0); // moves made in the rows: the open panel reads its pack again after one
   const [busy, setBusy] = useState("");
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
   const refresh = async () => { await reload(); setMoved({}); };
   const close = () => { panel.close(); if (Object.keys(moved).length) void refresh(); };
-  const filter = (patch: Partial<typeof FILTERS>) => { panel.close(); setSaid(null); setMoved({}); set({ ...patch, offset: "" }); };
+  const filter = (patch: Partial<typeof FILTERS>) => { close(); setSaid(null); set({ ...patch, offset: "" }); };
 
   const move = async (p: Row, to: Status) => {
     if (busy) return;
@@ -60,6 +61,7 @@ export function PacksPage() {
       const out = await send("post", "/audit/packs/{pack_id}/status", { path: { pack_id: p.id } },
         { status: to, note: "set from the packs list", force: false, override_reason: "" });
       setSaid({ ok: true, text: `Moved ${out.id} to ${words(out.status)}` });
+      setMoves((n) => n + 1);
       await refresh();
     } catch (e) {
       setSaid({ ok: false, text: `Not moved: ${e instanceof Error ? e.message : String(e)}` });
@@ -139,7 +141,7 @@ export function PacksPage() {
         {data && <Pager offset={offset} limit={LIMIT} total={data.total} go={(o) => { close(); set({ offset: String(o) }); window.scrollTo(0, 0); }} />}
       </section>
       <SidePanel panel={{ ...panel, close }} label="Pack">
-        {(id) => <PackDetail id={id} compact onSaved={(pid, s) => setMoved((m) => ({ ...m, [pid]: s }))} />}
+        {(id) => <PackDetail key={moves} id={id} compact onSaved={(pid, s) => setMoved((m) => ({ ...m, [pid]: s }))} />}
       </SidePanel>
     </div>
   );

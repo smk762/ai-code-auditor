@@ -44,6 +44,24 @@ test("filters go to the server, and the ticks stay while they change", async ({ 
   await expect(page).toHaveURL(/q=cache/);
 });
 
+test("the search box follows the address: the menu's link clears it for good, and typing is kept", async ({ page, api }) => {
+  await page.goto("/ui/work?repo=forge");
+  const box = page.getByLabel("Search packs");
+  await box.pressSequentially("cache", { delay: 60 });
+  await expect(page).toHaveURL(/q=cache/);
+  await expect(box).toHaveValue("cache");
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Work", exact: true }).click();
+  await expect(page).not.toHaveURL(/q=/);
+  await expect(box).toHaveValue("");
+  await page.waitForTimeout(400); // longer than the pause after typing: nothing puts the old search back
+  await expect(page).not.toHaveURL(/q=/);
+  expect(api.calls.at(-1)).not.toContain("q=");
+  await page.goBack();
+  await expect(box).toHaveValue("cache");
+  await page.waitForTimeout(400);
+  await expect(page).toHaveURL(/q=cache/);
+});
+
 test("a second page is asked for, and changing a filter goes back to the first", async ({ page }) => {
   await page.goto("/ui/work?repo=forge");
   await page.getByRole("button", { name: "Next page" }).click();
@@ -72,6 +90,17 @@ test("only open and unverified packs can be ticked, and the most severe go to th
   const asked = new URL(api.calls.find((c) => c.includes("/work/handoff"))?.split(" ")[1] ?? "", "http://x").searchParams;
   expect(asked.get("repo")).toBe("forge");
   expect(asked.get("ids")?.split(",")).toEqual(expect.arrayContaining(FORGE.next_up));
+});
+
+test("a ticked pack that has since been claimed is no longer selected", async ({ page, api }) => {
+  await page.goto("/ui/work?repo=forge");
+  const id = FORGE.rows[0]?.id;
+  await page.getByLabel(`Select ${id}`).check();
+  api.answer("/audit/work/queue.json", { json: { ...FORGE, rows: FORGE.rows.map((r) => (r.id === id ? { ...r, status: "claimed", group: "in_flight" } : r)) } });
+  await page.getByLabel("Severity").selectOption("MEDIUM");
+  await expect(page.getByLabel(`Select ${id}`)).toBeDisabled();
+  await expect(page.getByLabel(`Select ${id}`)).not.toBeChecked();
+  await expect(page.getByRole("button", { name: "Copy agent instruction", exact: true })).toBeDisabled();
 });
 
 test("a row opens the pack beside the list, with its brief, its full page and its own hand-off", async ({ page, api }) => {

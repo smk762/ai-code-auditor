@@ -18,7 +18,8 @@
  "previous": {
   "run_id": "repo-audit-0002",
   "started_at": "2026-01-09T03:00:00+00:00",
-  "finding": null
+  "finding": null,
+  "unreviewed": false
  },
  "newest": null,
  "pack": {

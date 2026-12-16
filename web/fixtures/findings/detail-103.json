@@ -24,7 +24,8 @@
    "severity": "HIGH",
    "line": 22,
    "reworded": false
-  }
+  },
+  "unreviewed": false
  },
  "newest": null,
  "pack": {
