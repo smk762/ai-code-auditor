@@ -2,8 +2,11 @@
 # forever. Each class says which kind of guard could eliminate it (#54, #55, #56):
 #   ruff / semgrep  — a lint rule in the suite catalogue (argus-ci)
 #   helper          — a paved-road helper in argus-cortex, plus a rule pointing at it
+#   check           — a repo-wide check in CI (a lint rule, or a test that reads the code), with no shared helper
 #   import_contract — an import-linter contract (#57)
 #   none            — judgment; no mechanical guard (stays a reviewed finding)
+# `guard_scope` (optional) says which part of the class the guard covers when a guard can't cover all of it (#771).
+# It is shown on the class pack; the rest of the class stays as ordinary findings.
 #
 # Classification (auditor/finding_class.py) is rules first: a static tool's rule id, then the
 # `title` patterns below in file order, first match wins. Patterns are case-insensitive Python
@@ -102,6 +105,10 @@ classes:
     description: An auth or safety check allows by default when its configuration, input or dependency is missing.
     cwe: 636
     guard: helper  # cortex.auth dependency that fails closed
+    guard_scope: >-
+      Admin, bearer and write-route checks that let a request through when their token is unset, or on a dev opt-out
+      flag: those go through argus_cortex.auth (admin_bearer, bearer). Trust logic, docs, CI gates and network
+      exposure are out of scope.
     title:
       - '\bfails? open\b'
       - '\bfail-open\b'
@@ -156,6 +163,10 @@ classes:
     description: Input size, count or work has no upper bound the code sets, so one input or request can exhaust memory, GPU or cost. Something acquired and never released is resource_leak, not this.
     cwe: 400
     guard: helper  # bounded read / bounded queue helpers
+    guard_scope: >-
+      Reads and decodes of outside data with no size cap (a request body, an upload, a response body, an archive
+      member, an image, audio or base64 payload): those go through argus_cortex.limits or net.fetch. Algorithmic cost,
+      growing caches and queues, and count or size parameters are out of scope.
     title:
       - '\bunbounded (read|decode|decompression|memory|growth|queue|cache|image|width|height|n|count|loop)\b'
       - '\bunbounded\b.*\b(exhaustion|amplification|DoS)\b'
@@ -257,7 +268,7 @@ classes:
       is one of several ways malformed input fails ("non-UTF-8 or truncated or invalid"), or which exception
       surfaces depends on the path, it is unhandled_error. Non-JSON bodies are unhandled_error too.
     cwe: 172
-    guard: helper  # a lenient read/decode helper in argus-cortex (not built yet: the class pack builds it), plus a rule
+    guard: check  # decided on #771: no shared helper, the check is what stops new ones
     title:
       - '^(?!.*\b(bypass(ed)?|lossy)\b).*\bnon-UTF-?8\b'  # not a bypass, nor the lossy-decode opposite
       - '\b(invalid|strict|corrupt|undecodable) UTF-?8\b'
