@@ -318,7 +318,33 @@ def test_test_importing_new_code_proves_nothing(tmp_path: Path, host_python) -> 
     })
     res = evidence.python_repro(patched, _fresh(base, tmp_path), ["svc/tests/test_add3.py"], cache_dir=tmp_path / "c")
     assert res.repro == [] and res.patched == {"svc/tests/test_add3.py::test_add3": "passed"}
-    assert any("couldn't be collected on dev" in n for n in res.notes)
+    (note,) = [n for n in res.notes if "couldn't be collected on dev" in n]
+    assert "likely imports something the patch adds" in note and "cannot import name 'add3'" in note
+
+
+def test_a_dev_run_that_never_collected_says_why_not_that_the_patch_adds_something(tmp_path: Path, host_python) -> None:
+    """#990: the test imports only what dev has, and dev's own conftest is what fails. The note used to guess at a
+    missing import, so the agent went looking in the wrong place and waived the evidence."""
+    base, patched = _trees(tmp_path, {
+        "svc/app/calc.py": "def add(a, b):\n    return a + b\n",
+        "svc/tests/test_calc.py": "from app.calc import add\n\ndef test_add():\n    assert add(2, 3) == 5\n",
+    })
+    (base / "svc/conftest.py").write_text("raise RuntimeError('no settings file')\n")
+    res = evidence.python_repro(patched, _fresh(base, tmp_path), ["svc/tests/test_calc.py"], cache_dir=tmp_path / "c")
+    assert res.repro == []
+    (note,) = [n for n in res.notes if "couldn't be collected on dev" in n]
+    assert "no settings file" in note and "likely imports" not in note
+
+
+@pytest.mark.parametrize(("output", "tail", "want"), [
+    ("ERROR tests/test_a.py - ImportError: cannot import name 'x' from 'm'\n", "", "ImportError: cannot import name 'x' from 'm'"),
+    ("ERROR tests/test_b.py - SyntaxError: bad\nE   SyntaxError: bad\n", "", "SyntaxError: bad"),  # only another file named
+    ("ERROR: file or directory not found: tests/test_a.py\n", "", "ERROR: file or directory not found: tests/test_a.py"),
+    ("", "timed out after 120s", "timed out after 120s"),
+    ("no tests ran in 0.01s\n", "no tests ran in 0.01s\n", ""),
+])
+def test_why_a_file_gave_no_result_is_in_pytests_own_words(output: str, tail: str, want: str) -> None:
+    assert evidence._collection_error("tests/test_a.py", output, tail) == want
 
 
 ADD3 = "def add(a, b):\n    return a + b\n\ndef add3(a, b, c):\n    return a + b + c\n"

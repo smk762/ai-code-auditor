@@ -281,6 +281,23 @@ def parse_pytest_failure_messages(output: str) -> dict[str, str]:
     return {tid: msg.strip() for tid, msg in _PYTEST_FAIL_MSG_RE.findall(output) if "::" in tid}
 
 
+_PYTEST_COLLECT_ERR_RE = re.compile(r"^ERROR\s+(\S+\.py)(?:\s+-\s+(.+))?$", re.MULTILINE)
+_REASON_CHARS = 300
+
+
+def _collection_error(file: str, output: str, tail: str) -> str:
+    """Why pytest gave no result for *file*, in its own words (#990): the summary's ``ERROR <file> - <why>`` line,
+    else the last error line of a run that stopped before collecting (a conftest that doesn't import, a usage error),
+    else what ended the run (*tail*: a timeout). "" when it says nothing."""
+    for f, why in _PYTEST_COLLECT_ERR_RE.findall(output):
+        if f == file and why:
+            return why.strip()[:_REASON_CHARS]
+    errors = [x.strip() for x in output.splitlines() if re.match(r"(?:E\s+|ERROR: |INTERNALERROR> |\w*Error: )\S", x)]
+    if errors:
+        return re.sub(r"^E\s+", "", errors[-1])[:_REASON_CHARS]
+    return "" if output else tail.strip()[:_REASON_CHARS]
+
+
 def missing_name(message: str) -> str | None:
     """The name a failure says is missing (the last part of a dotted module), or None for any other failure."""
     for rx in _MISSING_NAME_RES:
@@ -618,9 +635,11 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
                         if base_out.get(k) == "failed" and patched.get(k) == "passed"}
         _record_new_api(res, label, prefix, new_api_failures(dev_failures, root, base_root))
         uncollected = sorted(set(runnable) - {k.split("::")[0] for k in base_out})
-        if uncollected:
-            res.notes.append(f"{label}: {', '.join(uncollected)} couldn't be collected on dev (it likely imports "
-                             f"something the patch adds), so it proves nothing there")
+        for f in uncollected:
+            why = _collection_error(f, full_b, out_b)
+            guess = " (it likely imports something the patch adds)" if not why or missing_name(why) else ""
+            res.notes.append(f"{label}: {f} couldn't be collected on dev{guess}, so it proves nothing there"
+                             + (f". pytest said: {why}" if why else ""))
         res.output += f"\n== patched {label}\n{out_p}\n== dev {label}\n{out_b}"
     return res
 
