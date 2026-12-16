@@ -221,7 +221,8 @@ def _rule_skipping(*skipped: str, blind: bool = False):
 
 
 def _rule_only_guard(tmp_path: Path, monkeypatch) -> tuple[Path, Path, Path]:
-    """A guard whose proof test reads its fixture alone, in a repo with most of its files in scripts/."""
+    """A guard whose proof test reads its fixture alone, in a repo with most of its files in scripts/ and none at the
+    root, so a rule given a path with no folder is being asked about the neutral path."""
     out, mirrors, seeds = _setup(tmp_path, monkeypatch, rule={"tool": "suite", "select": ["demo"]})
     repo = tmp_path / "mirror" / "demo"
     (repo / "tests/test_guard.py").write_text(PROOF.format(kinds="(ast.Pass,)").split("def test_repo_is_clean")[0])
@@ -263,7 +264,7 @@ def test_a_rule_that_skips_every_file_tried_is_still_a_miss(tmp_path: Path, monk
 def test_a_miss_stands_when_the_rule_cannot_run_under_the_neutral_path(tmp_path: Path, monkeypatch) -> None:
     """Invalid would drop a blind guard's miss from the gate, which passes on the guard's other seeds."""
     out, mirrors, seeds = _rule_only_guard(tmp_path, monkeypatch)
-    r = _run(out, mirrors, seeds, rule_runner=lambda src, path, rule: None if path == gs._NEUTRAL_PATH else [])
+    r = _run(out, mirrors, seeds, rule_runner=lambda src, path, rule: [] if "/" in path else None)
     assert all(s["status"] == "missed" and s["skipped_sites"] == [] and "neutral path" in s["note"]
                for s in r["guards"][0]["seeds"])
     assert _gate(r).status == "fail"
@@ -272,7 +273,7 @@ def test_a_miss_stands_when_the_rule_cannot_run_under_the_neutral_path(tmp_path:
 def test_a_hit_on_the_host_files_own_code_never_moves_a_seed(tmp_path: Path, monkeypatch) -> None:
     out, mirrors, seeds = _rule_only_guard(tmp_path, monkeypatch)
     r = _run(out, mirrors, seeds,
-             rule_runner=lambda src, path, rule: [gs_hit(1, "S110", "")] if path == gs._NEUTRAL_PATH else [])
+             rule_runner=lambda src, path, rule: [] if "/" in path else [gs_hit(1, "S110", "")])
     assert all(s["status"] == "missed" and s["skipped_sites"] == [] for s in r["guards"][0]["seeds"])
 
 
