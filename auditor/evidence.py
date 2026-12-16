@@ -293,14 +293,22 @@ def _own_collection_error(file: str, output: str) -> str:
     return next((x for x in lines if re.match(r"[\w.]+(?:: |$)", x)), lines[-1] if lines else "").strip()
 
 
+# the last line of a run that got to the end: "1 skipped, 1 error in 0.06s" (-q), "=== 2 passed in 1.2s (0:00:01) ==="
+_PYTEST_SUMMARY_RE = re.compile(r"^(?:=+ )?(?:no tests ran|\d+ \w+(?:, \d+ \w+)*) in [\d.]+s\b", re.MULTILINE)
+
+
 def _collection_error(file: str, output: str, tail: str) -> str:
-    """Why pytest gave no result for *file*, in its own words (#990): the file's own collection error, else the one
-    that stopped the run, under the name of the file it is in, else the last error line of a run that stopped before
-    collecting (a conftest that doesn't import, a usage error), else what ended the run (*tail*: a timeout). "" when it
-    says nothing."""
+    """Why pytest gave no result for *file*, in its own words (#990): the file's own collection error; else, in a run
+    that went to the end, its skip reason or that it ran no test; else the error that stopped the run, under the name
+    of the file it is in, else the last error line of a run that stopped before collecting (a conftest that doesn't
+    import, a usage error), else what ended the run (*tail*: a timeout). "" when it says nothing."""
     failed = {f: why.strip() or _own_collection_error(f, output) for f, why in _PYTEST_COLLECT_ERR_RE.findall(output)}
     if failed.get(file):
         return failed[file][:_REASON_CHARS]
+    if file not in failed and _PYTEST_SUMMARY_RE.search(output) and "Interrupted:" not in output:
+        # it ran to the end (--continue-on-collection-errors): another file's error is no reason for this one
+        skip = re.search(rf"^SKIPPED \[\d+\] {re.escape(file)}(?::\d+)?: (.+)$", output, re.MULTILINE)
+        return (f"skipped: {skip.group(1).strip()}" if skip else "none of its tests gave a result")[:_REASON_CHARS]
     if file not in failed:
         for f, why in failed.items():
             if why:
@@ -540,8 +548,11 @@ def _record_new_api(res: ReproResult, label: str, prefix: str, new_api: dict[str
                          "which the patch adds, so they prove nothing there")
 
 
-def _pytest_run(root: Path, python: Path, files: list[str], timeout_s: int) -> tuple[dict[str, str], str, str]:
-    """``_pytest`` plus the whole output, whose failure lines a long run would push out of the kept tail."""
+def _pytest_run(root: Path, python: Path, files: list[str], timeout_s: int,
+                keep_going: bool = False) -> tuple[dict[str, str], str, str]:
+    """``_pytest`` plus the whole output, whose failure lines a long run would push out of the kept tail.
+    *keep_going*: a file that doesn't import doesn't stop the rest (the repro runs, #990). A whole-suite judge leaves
+    it off, so one broken module still means the suite didn't run."""
     paths = [str(root / "src")] if (root / "src").is_dir() else []
     # a wide terminal, or the summary cuts a failure message (and the missing name in it) at 80 columns
     env = child_env(PYTHONPATH=os.pathsep.join([*paths, str(root)]), PYTHONDONTWRITEBYTECODE="1", COLUMNS="4000")
@@ -551,9 +562,8 @@ def _pytest_run(root: Path, python: Path, files: list[str], timeout_s: int) -> t
     if not validate_cache.touch_venv(python):  # in use again: eviction must not take it mid-run
         return {}, validate_cache.ENV_GONE, ""  # no outcomes: nothing here can read as a repro (#291)
     try:
-        # one file that doesn't import on dev (it uses what the patch adds) must not stop the run for the rest (#990)
         proc = proc_run(net.wrap([str(python), "-m", "pytest", "-q", "-rA", "--tb=line", "-p", "no:cacheprovider",
-                                  "--continue-on-collection-errors",
+                                  *(["--continue-on-collection-errors"] if keep_going else []),
                                   "--", *files]),  # a file name from the patch is never read as an option
                         cwd=root, env=env, capture_output=True, text=True, timeout=timeout_s, check=False)
     except subprocess.TimeoutExpired:
@@ -627,11 +637,17 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
             res.notes.append(f"{label}: test env did not build: {err[:200]}")
             continue
         stub_version_files(root)
-        patched, out_p = _pytest(root, python, runnable, timeout_s)
+        # keep_going: one file that doesn't import (on dev: it uses what the patch adds) doesn't stop the rest (#990)
+        patched, out_p, full_p = _pytest_run(root, python, runnable, timeout_s, keep_going=True)
         if not patched:
             res.notes.append(f"{label}: the patch's tests produced no results on the patched tree")
             res.output += f"\n== patched {label}\n{out_p}"
             continue
+        for f in [f for f in runnable if f not in _files_of(patched)]:  # broken with the fix too: not dev's doing
+            why = _collection_error(f, full_p, out_p)
+            res.notes.append(f"{label}: {f} gave no result on the patched tree either, so it proves nothing"
+                             + (f". pytest said: {why}" if why else ""))
+        runnable = [f for f in runnable if f in _files_of(patched)]
         base = base or fresh_base()
         if base is None:
             res.notes.append("no dev tree to compare against")
@@ -639,24 +655,44 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
         base_root = base.resolve() / root_label
         _copy_into(tree, base, material)
         stub_version_files(base_root)
-        base_out, out_b, full_b = _pytest_run(base_root, python, runnable, timeout_s)
-        if out_b == validate_cache.ENV_GONE or (not full_b and out_b.startswith("network isolation")):
+        base_out, out_b, full_b = _pytest_run(base_root, python, runnable, timeout_s, keep_going=True)
+        if _dev_never_ran(out_b, full_b):
             res.notes.append(f"{label}: {out_b}")  # the dev side never ran: no repro, and no "uncollected" note
             continue
-        prefix = "" if root_label == "." else f"{root_label}/"
-        res.patched.update({prefix + k: v for k, v in patched.items()})
-        res.base.update({prefix + k: v for k, v in base_out.items()})
-        dev_failures = {k: m for k, m in parse_pytest_failure_messages(full_b).items()
-                        if base_out.get(k) == "failed" and patched.get(k) == "passed"}
-        _record_new_api(res, label, prefix, new_api_failures(dev_failures, root, base_root))
-        uncollected = sorted(set(runnable) - {k.split("::")[0] for k in base_out})
+        res.output += f"\n== patched {label}\n{out_p}\n== dev {label}\n{out_b}"
+        uncollected = [f for f in runnable if f not in _files_of(base_out)]
         for f in uncollected:
             why = _collection_error(f, full_b, out_b)
             guess = " (it likely imports something the patch adds)" if not why or missing_name(why) else ""
             res.notes.append(f"{label}: {f} couldn't be collected on dev{guess}, so it proves nothing there"
                              + (f". pytest said: {why}" if why else ""))
-        res.output += f"\n== patched {label}\n{out_p}\n== dev {label}\n{out_b}"
+        compared, cmp_full_b = patched, full_b
+        collected = [f for f in runnable if f in _files_of(base_out)]
+        if uncollected and collected:
+            # both trees again with only the files dev imports: whatever the others did at import time on one tree
+            # and not the other must not decide a dev result
+            compared, out_p2, _ = _pytest_run(root, python, collected, timeout_s, keep_going=True)
+            base_out, out_b2, cmp_full_b = _pytest_run(base_root, python, collected, timeout_s, keep_going=True)
+            res.output += f"\n== patched {label}, files dev imports\n{out_p2}\n== dev {label}, same files\n{out_b2}"
+            if _dev_never_ran(out_b2, cmp_full_b):
+                res.notes.append(f"{label}: {out_b2}")
+                base_out = {}
+        prefix = "" if root_label == "." else f"{root_label}/"
+        res.patched.update({prefix + k: v for k, v in patched.items() if k.split("::")[0] in uncollected})
+        res.patched.update({prefix + k: v for k, v in compared.items()})
+        res.base.update({prefix + k: v for k, v in base_out.items()})
+        dev_failures = {k: m for k, m in parse_pytest_failure_messages(cmp_full_b).items()
+                        if base_out.get(k) == "failed" and compared.get(k) == "passed"}
+        _record_new_api(res, label, prefix, new_api_failures(dev_failures, root, base_root))
     return res
+
+
+def _files_of(outcomes: dict[str, str]) -> set[str]:
+    return {k.split("::")[0] for k in outcomes}
+
+
+def _dev_never_ran(tail: str, full: str) -> bool:
+    return tail == validate_cache.ENV_GONE or (not full and tail.startswith("network isolation"))
 
 
 _VITEST_RANK = {"passed": 0, "skipped": 1, "failed": 2}
