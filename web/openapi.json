@@ -628,6 +628,59 @@
         "title": "AgentPrs",
         "type": "object"
       },
+      "AgentQuota": {
+        "additionalProperties": false,
+        "properties": {
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "read_at": {
+            "title": "Read At",
+            "type": "string"
+          },
+          "remaining_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Remaining Pct"
+          },
+          "resets_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resets At"
+          },
+          "stale": {
+            "title": "Stale",
+            "type": "boolean"
+          },
+          "window": {
+            "title": "Window",
+            "type": "string"
+          }
+        },
+        "required": [
+          "group",
+          "window",
+          "remaining_pct",
+          "resets_at",
+          "read_at",
+          "stale"
+        ],
+        "title": "AgentQuota",
+        "type": "object"
+      },
       "AgentToken": {
         "additionalProperties": false,
         "description": "One token without anything that could be used: ``sha256`` is a prefix. An absent field has no value.",
@@ -1797,6 +1850,89 @@
           "waiver_rate"
         ],
         "title": "BarWindow",
+        "type": "object"
+      },
+      "BilledBalance": {
+        "additionalProperties": false,
+        "properties": {
+          "left": {
+            "title": "Left",
+            "type": "number"
+          },
+          "net_since": {
+            "title": "Net Since",
+            "type": "number"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "read_at": {
+            "title": "Read At",
+            "type": "string"
+          },
+          "reading": {
+            "title": "Reading",
+            "type": "number"
+          },
+          "through": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Through"
+          }
+        },
+        "required": [
+          "provider",
+          "reading",
+          "read_at",
+          "net_since",
+          "left",
+          "through"
+        ],
+        "title": "BilledBalance",
+        "type": "object"
+      },
+      "BilledService": {
+        "additionalProperties": false,
+        "properties": {
+          "credits": {
+            "title": "Credits",
+            "type": "number"
+          },
+          "gross": {
+            "title": "Gross",
+            "type": "number"
+          },
+          "net": {
+            "title": "Net",
+            "type": "number"
+          },
+          "projects": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Projects",
+            "type": "array"
+          },
+          "service": {
+            "title": "Service",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service",
+          "projects",
+          "gross",
+          "credits",
+          "net"
+        ],
+        "title": "BilledService",
         "type": "object"
       },
       "Boundary": {
@@ -7411,6 +7547,121 @@
         "title": "GoldQueue",
         "type": "object"
       },
+      "GoogleBill": {
+        "additionalProperties": false,
+        "properties": {
+          "credits": {
+            "title": "Credits",
+            "type": "number"
+          },
+          "gross": {
+            "title": "Gross",
+            "type": "number"
+          },
+          "ledger_gemini": {
+            "title": "Ledger Gemini",
+            "type": "number"
+          },
+          "month_start": {
+            "title": "Month Start",
+            "type": "string"
+          },
+          "net": {
+            "title": "Net",
+            "type": "number"
+          },
+          "services": {
+            "items": {
+              "$ref": "#/components/schemas/BilledService"
+            },
+            "title": "Services",
+            "type": "array"
+          },
+          "through": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Through"
+          }
+        },
+        "required": [
+          "month_start",
+          "through",
+          "services",
+          "gross",
+          "credits",
+          "net",
+          "ledger_gemini"
+        ],
+        "title": "GoogleBill",
+        "type": "object"
+      },
+      "GoogleUsage": {
+        "additionalProperties": false,
+        "description": "A source that was never read is null or an empty list, never a zero.",
+        "properties": {
+          "balances": {
+            "items": {
+              "$ref": "#/components/schemas/BilledBalance"
+            },
+            "title": "Balances",
+            "type": "array"
+          },
+          "billing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GoogleBill"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "live": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LiveUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "quotas": {
+            "items": {
+              "$ref": "#/components/schemas/AgentQuota"
+            },
+            "title": "Quotas",
+            "type": "array"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/UsageSource"
+            },
+            "title": "Sources",
+            "type": "array"
+          }
+        },
+        "required": [
+          "generated_at",
+          "sources",
+          "billing",
+          "balances",
+          "live",
+          "quotas"
+        ],
+        "title": "GoogleUsage",
+        "type": "object"
+      },
       "GrantRevoked": {
         "additionalProperties": false,
         "properties": {
@@ -9615,6 +9866,98 @@
         "title": "ListPacks",
         "type": "object"
       },
+      "LiveLimit": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          },
+          "limit_name": {
+            "title": "Limit Name",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "project": {
+            "title": "Project",
+            "type": "string"
+          },
+          "refused": {
+            "title": "Refused",
+            "type": "number"
+          },
+          "used": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Used"
+          }
+        },
+        "required": [
+          "model",
+          "project",
+          "limit_name",
+          "used",
+          "limit",
+          "refused"
+        ],
+        "title": "LiveLimit",
+        "type": "object"
+      },
+      "LiveRequests": {
+        "additionalProperties": false,
+        "properties": {
+          "credential": {
+            "title": "Credential",
+            "type": "string"
+          },
+          "day": {
+            "title": "Day",
+            "type": "number"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "number"
+          },
+          "hour": {
+            "title": "Hour",
+            "type": "number"
+          },
+          "project": {
+            "title": "Project",
+            "type": "string"
+          },
+          "service": {
+            "title": "Service",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service",
+          "project",
+          "credential",
+          "day",
+          "hour",
+          "failed"
+        ],
+        "title": "LiveRequests",
+        "type": "object"
+      },
       "LiveTagGrants": {
         "additionalProperties": false,
         "properties": {
@@ -9653,6 +9996,63 @@
           "levels"
         ],
         "title": "LiveTagGrants",
+        "type": "object"
+      },
+      "LiveTokens": {
+        "additionalProperties": false,
+        "properties": {
+          "day": {
+            "title": "Day",
+            "type": "number"
+          },
+          "hour": {
+            "title": "Hour",
+            "type": "number"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "day",
+          "hour"
+        ],
+        "title": "LiveTokens",
+        "type": "object"
+      },
+      "LiveUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "limits": {
+            "items": {
+              "$ref": "#/components/schemas/LiveLimit"
+            },
+            "title": "Limits",
+            "type": "array"
+          },
+          "output_tokens": {
+            "items": {
+              "$ref": "#/components/schemas/LiveTokens"
+            },
+            "title": "Output Tokens",
+            "type": "array"
+          },
+          "requests": {
+            "items": {
+              "$ref": "#/components/schemas/LiveRequests"
+            },
+            "title": "Requests",
+            "type": "array"
+          }
+        },
+        "required": [
+          "requests",
+          "output_tokens",
+          "limits"
+        ],
+        "title": "LiveUsage",
         "type": "object"
       },
       "LoopBilling": {
@@ -22532,6 +22932,59 @@
         "title": "UsageModels",
         "type": "object"
       },
+      "UsageSource": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "ok_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ok At"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "tried_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tried At"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "status",
+          "detail",
+          "tried_at",
+          "ok_at"
+        ],
+        "title": "UsageSource",
+        "type": "object"
+      },
       "UsageWindows": {
         "additionalProperties": false,
         "properties": {
@@ -30127,6 +30580,28 @@
           }
         },
         "summary": "Get Usage Forecast",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/usage/google.json": {
+      "get": {
+        "description": "What Google says was billed and used, and Antigravity's quota windows, as ``ai-audit provider-usage sync`` last\nread them on the host (``auditor/provider_usage.py``), with each source's state. Read-only: it asks Google nothing.",
+        "operationId": "get_usage_google_audit_usage_google_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleUsage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Usage Google",
         "tags": [
           "ui"
         ]

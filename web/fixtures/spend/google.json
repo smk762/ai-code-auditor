@@ -1,0 +1,148 @@
+{
+ "generated_at": "2026-11-20T14:05:00Z",
+ "sources": [
+  {
+   "id": "billing",
+   "label": "Google Cloud bill (BigQuery export)",
+   "status": "ok",
+   "detail": "",
+   "tried_at": "2026-11-20T13:35:00Z",
+   "ok_at": "2026-11-20T13:35:00Z"
+  },
+  {
+   "id": "monitoring",
+   "label": "Live API usage (Cloud Monitoring)",
+   "status": "ok",
+   "detail": "no Gemini quotas for demo-tools: PermissionDenied: 403",
+   "tried_at": "2026-11-20T14:00:00Z",
+   "ok_at": "2026-11-20T14:00:00Z"
+  },
+  {
+   "id": "antigravity",
+   "label": "Antigravity quotas (agy)",
+   "status": "error",
+   "detail": "agy usage exited 1: signed out, or older than 1.5.22?",
+   "tried_at": "2026-11-20T14:00:00Z",
+   "ok_at": "2026-11-20T11:00:00Z"
+  }
+ ],
+ "billing": {
+  "month_start": "2026-11-01",
+  "through": "2026-11-20T02:00:00Z",
+  "gross": 17.9,
+  "credits": -4.25,
+  "net": 13.65,
+  "ledger_gemini": 9.069,
+  "services": [
+   {
+    "service": "Gemini API",
+    "projects": [
+     "demo-audit",
+     "demo-tools"
+    ],
+    "gross": 14.5,
+    "credits": -2.25,
+    "net": 12.25
+   },
+   {
+    "service": "Vertex AI",
+    "projects": [
+     "demo-audit"
+    ],
+    "gross": 2.0,
+    "credits": -2.0,
+    "net": 0.0
+   },
+   {
+    "service": "BigQuery",
+    "projects": [
+     "demo-audit"
+    ],
+    "gross": 1.4,
+    "credits": 0.0,
+    "net": 1.4
+   }
+  ]
+ },
+ "balances": [
+  {
+   "provider": "gemini",
+   "reading": 20.0,
+   "read_at": "2026-11-10T09:30:00Z",
+   "net_since": 21.5,
+   "left": -1.5,
+   "through": "2026-11-20T02:00:00Z"
+  }
+ ],
+ "live": {
+  "requests": [
+   {
+    "service": "generativelanguage.googleapis.com",
+    "project": "demo-audit",
+    "credential": "apikey:11111111-2222-3333-4444-555555555555",
+    "day": 412.0,
+    "hour": 18.0,
+    "failed": 7.0
+   },
+   {
+    "service": "bigquery.googleapis.com",
+    "project": "demo-audit",
+    "credential": "",
+    "day": 24.0,
+    "hour": 1.0,
+    "failed": 0.0
+   }
+  ],
+  "output_tokens": [
+   {
+    "model": "gemini-4-neon",
+    "day": 182340.0,
+    "hour": 9120.0
+   }
+  ],
+  "limits": [
+   {
+    "model": "gemini-4-neon",
+    "project": "demo-audit",
+    "limit_name": "GenerateContentPaidTierInputTokensPerModelPerMinute",
+    "used": 960000.0,
+    "limit": 1000000.0,
+    "refused": 3.0
+   },
+   {
+    "model": "gemini-4-neon",
+    "project": "demo-audit",
+    "limit_name": "GenerateRequestsPerDayPerProjectPerModel",
+    "used": 412.0,
+    "limit": null,
+    "refused": 0.0
+   }
+  ]
+ },
+ "quotas": [
+  {
+   "group": "Claude and GPT models",
+   "window": "5h",
+   "remaining_pct": 100.0,
+   "resets_at": null,
+   "read_at": "2026-11-20T11:00:00Z",
+   "stale": false
+  },
+  {
+   "group": "Gemini Models",
+   "window": "5h",
+   "remaining_pct": 3.5,
+   "resets_at": "2026-11-20T13:00:00Z",
+   "read_at": "2026-11-20T11:00:00Z",
+   "stale": true
+  },
+  {
+   "group": "Gemini Models",
+   "window": "weekly",
+   "remaining_pct": 9.2,
+   "resets_at": "2026-11-23T10:54:28Z",
+   "read_at": "2026-11-20T11:00:00Z",
+   "stale": false
+  }
+ ]
+}

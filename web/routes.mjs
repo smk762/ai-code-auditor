@@ -63,7 +63,7 @@ export const STATIC = [
   "/ui/usage",
   "/ui/usage/forecast",
   "/ui/usage/lanes",
-  "/ui/usage/models",
+  "/ui/usage/models", "/ui/usage/google",
   "/ui/cost",
   "/ui/pack-savings",
   "/ui/night",

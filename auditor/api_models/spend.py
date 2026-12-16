@@ -169,6 +169,94 @@ class UsageModels(UsageSection):
     models: list[ModelSpend]
 
 
+# ── Google's own figures (auditor/provider_usage.py) ─────────────────────────
+
+class UsageSource(Shape):
+    id: str
+    label: str
+    status: str  # ok | error | off | never
+    detail: str
+    tried_at: str | None
+    ok_at: str | None
+
+
+class BilledService(Shape):
+    service: str
+    projects: list[str]
+    gross: float
+    credits: float  # negative, as Google writes them
+    net: float
+
+
+class GoogleBill(Shape):
+    month_start: str
+    through: str | None
+    services: list[BilledService]
+    gross: float
+    credits: float
+    net: float
+    ledger_gemini: float  # this auditor's own count of its Gemini calls over the same month
+
+
+class BilledBalance(Shape):
+    provider: str
+    reading: float
+    read_at: str
+    net_since: float
+    left: float
+    through: str | None
+
+
+class LiveRequests(Shape):
+    service: str
+    project: str
+    credential: str
+    day: float
+    hour: float
+    failed: float
+
+
+class LiveTokens(Shape):
+    model: str
+    day: float
+    hour: float
+
+
+class LiveLimit(Shape):
+    model: str
+    project: str
+    limit_name: str
+    used: float | None
+    limit: float | None
+    refused: float
+
+
+class LiveUsage(Shape):
+    requests: list[LiveRequests]
+    output_tokens: list[LiveTokens]
+    limits: list[LiveLimit]
+
+
+class AgentQuota(Shape):
+    group: str
+    window: str
+    remaining_pct: float | None
+    resets_at: str | None
+    read_at: str
+    stale: bool
+
+
+class GoogleUsage(Shape):
+    """A source that was never read is null or an empty list, never a zero."""
+
+    generated_at: str
+    sources: list[UsageSource]
+    billing: GoogleBill | None
+    balances: list[BilledBalance]
+    live: LiveUsage | None
+    quotas: list[AgentQuota]
+
+
 # ── the forecast ─────────────────────────────────────────────────────────────
 
 class ForecastStage(Shape):

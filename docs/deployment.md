@@ -128,6 +128,7 @@ Units are in [contrib/systemd/user](../contrib/systemd/user), all in the host's 
 | `ai-audit-stranded` | daily 17:00 | `ai-audit stranded`: agent work left outside a PR (uncommitted, unpushed, pushed with no PR) in every suite checkout and its worktrees, and open PRs that are red, conflicting or labelled `needs-human`, to `reports/stranded.json`. Reports only; `--prune` removes merged, clean worktrees |
 | `ai-audit-watchdog` | hourly | `ai-audit watchdog` (#364): a free model check per lane, spend lanes gone quiet, merges the poll stopped retrying, repos the poll can't read, a scanner canary, provider spend that stopped, jumped or heads for its cap (or recorded credit running out), and models with no price or a price change coming (#501; thresholds under `watchdog` in `config/limits.yaml`), then the model check and canary again inside `audit-api`. Writes `reports/watchdog.json` (`GET /audit/watchdog.json`), sends each failure to the status webhooks once a day, each recovery once and each notice (an unpriced model, a price change) once. No paid model |
 | `ai-audit-replay` | Sunday 22:00 | `ai-audit replay`, the history replay. The informational `replay.identity` gate reads its report and is `insufficient` once that is 8 days old |
+| `ai-audit-provider-usage` | every 5 minutes | `ai-audit provider-usage sync` (#1019): Google's bill, live API usage and Antigravity's quotas, each read when it is due. It does nothing until a source is set up ([below](#googles-bill-live-usage-and-antigravity-quotas)) |
 
 Set `AI_AUDIT_REST_TZ` to the host's timezone; the window
 is in `config/rest_windows.yaml`. `ai-audit rest-run --force` runs outside it, and `--dry-run` stubs the workers.
@@ -164,6 +165,34 @@ What would change this: a lane whose cost per evidenced resolution is far from t
 are mostly closed unworked. `reports/api_actions.jsonl` says which job sent each `validate_patch` (its `origin`) and
 where each run's time went (`detail`), which is what a change to the validator's schedule or caching should be
 judged on.
+
+## Google's bill, live usage and Antigravity quotas
+
+The spend ledger counts only the auditor's own calls. `ai-audit provider-usage sync` reads what Google counted, on the
+host, and the **Usage > Google** page (`/ui/usage/google`) and `ai-audit provider-usage show` show it. Each source is
+off until it is set up, and the API container needs no Google credential.
+
+1. Install the libraries on the host: `pip install -e .[google]`.
+2. Give the host Google credentials: a service account's key file in `GOOGLE_APPLICATION_CREDENTIALS`, or
+   `gcloud auth application-default login`. It needs these roles and no others: BigQuery Job User on the project that
+   holds the export, BigQuery Data Viewer on the export's dataset, and Monitoring Viewer on each project to watch.
+3. Set what you want read in `.env`:
+
+| Source | Set | Read | Needs |
+|---|---|---|---|
+| Bill | `GCP_BILLING_BQ_TABLE` | hourly | Cloud Billing's *standard usage cost* export to BigQuery, switched on in the console. A new export takes up to a day to fill |
+| Live usage | `GCP_MONITORING_PROJECTS` | every 10 minutes | the Cloud Monitoring API enabled in each project |
+| Antigravity quotas | `AGY_CLI_PATH`, only if `agy` isn't on the PATH or in `~/.local/bin` | every 10 minutes | `agy` 1.5.22 or later, signed in on this host |
+
+If `agy` is signed in on another machine, point `AGY_CLI_PATH` at a small script that runs it there:
+`exec ssh -o BatchMode=yes <machine> agy usage --json`.
+
+What the figures mean:
+
+- The bill is converted to USD at each line's own exchange rate. Credits are negative, so net is cost plus credits.
+- The balance left is your last reading (`ai-audit credit set gemini <usd>`, in USD) minus the net bill for the hours
+  after it. Google's bill can lag by a day or more; the page says how far it reaches.
+- Promotional credit is already taken off the net bill. Its own remaining balance isn't tracked.
 
 ## Audit profiles
 

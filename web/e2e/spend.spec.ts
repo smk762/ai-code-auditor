@@ -6,7 +6,7 @@ const row = (page: Page, title: string, text: string) => card(page, title).getBy
 
 test.beforeEach(({ page }) => page.clock.setFixedTime(new Date("2026-11-20T14:10:00Z")));
 
-const PAGES = { "/ui/usage": "budget", "/ui/usage/forecast": "burn", "/ui/usage/lanes": "lanes", "/ui/usage/models": "models" };
+const PAGES = { "/ui/usage": "budget", "/ui/usage/forecast": "burn", "/ui/usage/lanes": "lanes", "/ui/usage/models": "models", "/ui/usage/google": "google" };
 for (const [path, name] of Object.entries(PAGES)) {
   test(`${path} reads only its own part of the usage data`, async ({ page, api }) => {
     await page.goto(path);
@@ -18,6 +18,37 @@ for (const [path, name] of Object.entries(PAGES)) {
     expect(read()).toEqual(own);
   });
 }
+
+test.describe("google", () => {
+  test("shows the bill with its credits, and what the balance comes to", async ({ page }) => {
+    await page.goto("/ui/usage/google");
+    const kpis = page.getByRole("group", { name: "Google this budget month" });
+    for (const s of ["$13.65", "$17.90", "−$4.25 credits", "$9.07", "$1.50 overdrawn"]) await expect(kpis).toContainText(s);
+    await expect(row(page, "Bill by service", "Vertex AI")).toContainText("−$2.00");
+    await expect(row(page, "Requests, last 24 hours", "generativelanguage")).toContainText("412");
+    await expect(row(page, "Gemini tokens and limits", "PerDay")).toContainText("unknown"); // no limit read is not 0
+  });
+
+  test("never shows what was left of a window that has reset since", async ({ page }) => {
+    await page.goto("/ui/usage/google");
+    const quota = row(page, "Antigravity quotas", "Gemini Models");
+    await expect(quota.filter({ hasText: "5 hours" })).toContainText("unknown");
+    await expect(quota.filter({ hasText: "5 hours" })).not.toContainText("3%");
+    await expect(quota.filter({ hasText: "weekly" })).toContainText("9%");
+    await expect(quota.filter({ hasText: "weekly" })).toContainText("in 2 d");
+    await expect(row(page, "Sources", "Antigravity")).toContainText("failed");
+  });
+
+  test("says nothing was read rather than $0 when no source is set up", async ({ page, api }) => {
+    const g = fixture<{ sources: object[] }>("spend/google.json");
+    api.answer("/audit/usage/google.json", { json: { ...g, billing: null, live: null, balances: [], quotas: [],
+      sources: g.sources.map((s) => ({ ...s, status: "off", ok_at: null })) } });
+    await page.goto("/ui/usage/google");
+    await expect(card(page, "Bill by service")).toContainText("No bill read yet");
+    await expect(row(page, "Sources", "BigQuery")).toContainText("not set up");
+    await expect(page.locator("main")).not.toContainText("$0");
+  });
+});
 
 test.describe("budget", () => {
   test("says what is spent, left and unknown", async ({ page }) => {
