@@ -108,22 +108,27 @@ def test_taxonomy_maps_every_suite_guard_rule() -> None:
     assert set(tax.static_rules["suite"]) == {"missing-timeout", "predictable-tmp", "request-path-to-fs",
                                               "request-url-outbound", "token-compare", "agpl-import",
                                               "admin-fail-open", "data-path-join",
+                                              "inter-path-join",  # #791 (argus-ci#135)
                                               "urllib-scheme-allowlist",  # #771; these three ship in argus-ci v1.2.0
                                               "blocking-in-async", "handler-scans-all"}
     assert all(tax.get(c).guard != "none" for c in tax.static_rules["suite"].values())
 
 
-def test_suite_packs_get_their_class_without_a_model(tmp_path: Path) -> None:
+@pytest.mark.parametrize("rule,path,cls", [
+    ("token-compare", "app/auth.py", "secret_exposure"),
+    ("inter-path-join", "app/store.py", "path_traversal"),  # #791: argus-ci#135's rule, live on its dev
+])
+def test_suite_packs_get_their_class_without_a_model(tmp_path: Path, rule: str, path: str, cls: str) -> None:
     d = packs_dir(tmp_path)
     d.mkdir(parents=True)
     (d / "p1.yaml").write_text(json.dumps({
         "work_item_id": "p1", "kind": "nightly", "status": "open", "repo": {"name": "r"},
-        "narrative": {"title": "token-compare: A secret is compared with ==", "description": "d"},
-        "provenance": {"source": "suite", "finding_id": "suite:token-compare:app/auth.py:12"}}))
+        "narrative": {"title": f"{rule}: a suite rule hit", "description": "d"},
+        "provenance": {"source": "suite", "finding_id": f"suite:{rule}:{path}:12"}}))
     rep = pack_classes.run(tmp_path, runner_factory=lambda: pytest.fail("no model call for a static rule"))
     assert rep["written"] == 1 and rep["classified_now"] == 0
     got = load_pack(tmp_path, "p1")["governance"]["finding_class"]
-    assert got["id"] == "secret_exposure" and got["by"] == "static:suite"
+    assert got["id"] == cls and got["by"] == "static:suite"
 
 
 def test_catalogue_is_read_from_dev_not_the_checkout(tmp_path: Path, monkeypatch) -> None:

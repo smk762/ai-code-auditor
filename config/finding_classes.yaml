@@ -329,6 +329,7 @@ static_rules:
     predictable-tmp: path_traversal
     request-path-to-fs: path_traversal
     data-path-join: path_traversal
+    inter-path-join: path_traversal  # #791, argus-ci#135
     request-url-outbound: ssrf
     urllib-scheme-allowlist: ssrf
     token-compare: secret_exposure
