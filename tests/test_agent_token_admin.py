@@ -124,6 +124,45 @@ def test_the_scope_policy_refuses_a_model_above_its_cap_in_the_api_and_the_cli(a
     assert sorted(r["scope"] for r in agent_tokens.listing()) == ["admin", "work"]
 
 
+def test_a_work_token_is_issued_only_to_a_listed_model(api: TestClient, monkeypatch) -> None:
+    """#933: agents were told only LISTED_MODELS may work packs, while any id could still be given a token."""
+    monkeypatch.delenv("AI_AUDIT_AGENT_TOKEN", raising=False)
+
+    def cli(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, str(ROOT / "cli.py"), "agent-token", *args], check=False,
+                              capture_output=True, text=True, cwd=ROOT)
+
+    r = api.post("/audit/agents/tokens", headers=_h(SHARED), json={"tool": "cursor", "model": "composer"})
+    assert r.status_code == 422 and "LISTED_MODELS" in r.json()["detail"]
+    got = cli("add", "--agent", "cursor:composer", "--scope", "work")
+    assert got.returncode != 0 and "LISTED_MODELS" in got.stderr and agent_tokens.listing() == []
+    for _, aid, _ in agent_tokens.LISTED_MODELS:
+        tool, _, model = aid.partition(":")
+        assert _issue(api, tool=tool, model=model)["agent"] == aid
+    read = _issue(api, tool="cursor", model="composer", scope="read")  # works no packs
+    assert read["scope"] == "read"
+    bad = cli("add", "--agent", "claude-code:anthropic/claude-opus-5.5", "--scope", "work")
+    assert bad.returncode != 0 and "not an agent id" in bad.stderr and "LISTED_MODELS" not in bad.stderr
+    offered = agent_tokens.report()["issue"]  # the issue form offers every listed tool and model
+    for _, aid, _ in agent_tokens.LISTED_MODELS:
+        tool, _, model = aid.partition(":")
+        assert tool in offered["tools"] and model in offered["models"], aid
+    # the host's own sessions aren't on the list: minted, and no warning about them
+    session = agent_tokens.session_token("fix-loop:grok-4.7")
+    assert "warning" not in cli("list").stderr
+    old = agent_tokens.add("cursor:composer", "work")  # as one issued before the rule: it works, and is named
+    assert agent_tokens.resolve(old).agent == "cursor:composer"
+    sha = agent_tokens.digest(old)[:agent_tokens.SHA_SHOWN]
+    warned = cli("list").stderr  # by sha256, so what it says to run leaves the agent's read token alone
+    assert f"cursor:composer ({sha})" in warned and "--sha" in warned and read["sha256"] not in warned
+    agent_tokens.revoke(sha_prefix=sha)
+    assert "warning" not in cli("list").stderr
+    assert agent_tokens.resolve(read["token"]).scope == "read"
+    # a session token a person rotated is in that person's hands: named, though it keeps the session's note
+    _, new = agent_tokens.rotate(agent_tokens.digest(session)[:12], grace_hours=0)
+    assert agent_tokens.unlisted_holders() == [("fix-loop:grok-4.7", new["sha256"])]
+
+
 def test_a_bad_scope_policy_value_is_a_config_error(set_limits) -> None:
     from auditor import limits
 

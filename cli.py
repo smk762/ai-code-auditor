@@ -574,7 +574,8 @@ def _build_parser() -> argparse.ArgumentParser:
                         "keeps hashes only; same as /ui/agents/tokens)")
     at_sub = at.add_subparsers(dest="at_command", required=True)
     ata = at_sub.add_parser("add", help="Make a token for one agent; it is printed once and never stored")
-    ata.add_argument("--agent", required=True, help="<tool>[:<model>], e.g. claude-code:claude-opus-5.5")
+    ata.add_argument("--agent", required=True, help="<tool>[:<model>], e.g. claude-code:claude-opus-5.5; a work token "
+                     "only for a model in agent_tokens.LISTED_MODELS")
     ata.add_argument("--scope", choices=["read", "work", "admin"], default="work",
                      help="work: claim, status, feedback, validate_patch; admin: decisions and overrides too")
     ata.add_argument("--expires-days", type=int, default=None, help="Refuse the token after this many days")
@@ -1987,6 +1988,7 @@ def _run_agent_token(args: argparse.Namespace) -> None:
         if args.at_command == "add":
             if args.scope == "admin" and not args.confirm_admin:
                 raise ValueError("an admin token can decide and override: pass --confirm-admin")
+            agent_tokens.check_listed(args.agent, args.scope)
             token = agent_tokens.add(args.agent, args.scope, expires_days=args.expires_days, note=args.note,
                                      label=args.label)
             agent = trailers.parse_agent(args.agent)
@@ -2012,6 +2014,10 @@ def _run_agent_token(args: argparse.Namespace) -> None:
         return
     for row in rows:
         print("  ".join(f"{k}={v}" for k, v in row.items()))
+    if old := agent_tokens.unlisted_holders():
+        held = ", ".join(f"{agent} ({sha})" for agent, sha in old)
+        print(f"warning: work tokens held by models not in LISTED_MODELS, which may not work packs: {held}. "
+              "They still work; revoke one with `agent-token revoke --sha <sha256>`", file=sys.stderr)
 
 
 def _run_compare(args: argparse.Namespace) -> None:

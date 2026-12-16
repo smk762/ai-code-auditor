@@ -1671,7 +1671,8 @@ def get_agent_tokens_json(model: str = "", scope: str = "", label: str = "", age
           responses=answers(TokenIssued))
 def post_agent_token(body: _TokenIssue) -> JSONResponse:
     """Issue a token: returned once, with the line for that machine's Argus suite file. ``admin`` needs
-    ``confirm_admin``; a scope above ``tokens.max_scope_by_model`` is refused. Same as ``ai-audit agent-token add``."""
+    ``confirm_admin``; a scope above ``tokens.max_scope_by_model``, or ``work`` for a model not in
+    ``agent_tokens.LISTED_MODELS``, is refused. Same as ``ai-audit agent-token add``."""
     from auditor import agent_tokens, trailers
 
     if body.scope == "admin" and not body.confirm_admin:
@@ -1679,6 +1680,7 @@ def post_agent_token(body: _TokenIssue) -> JSONResponse:
                                                     "send confirm_admin: true to issue one")
     try:
         agent = trailers.agent_id(body.tool, body.model)
+        agent_tokens.check_listed(agent, body.scope)
         token = agent_tokens.add(agent, body.scope, expires_days=body.expires_days, note=body.note.strip(),
                                  label=body.label, by="api")
     except ValueError as exc:

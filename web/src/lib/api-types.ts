@@ -36,7 +36,8 @@ export interface paths {
         /**
          * Post Agent Token
          * @description Issue a token: returned once, with the line for that machine's Argus suite file. ``admin`` needs
-         *     ``confirm_admin``; a scope above ``tokens.max_scope_by_model`` is refused. Same as ``ai-audit agent-token add``.
+         *     ``confirm_admin``; a scope above ``tokens.max_scope_by_model``, or ``work`` for a model not in
+         *     ``agent_tokens.LISTED_MODELS``, is refused. Same as ``ai-audit agent-token add``.
          */
         post: operations["post_agent_token_audit_agents_tokens_post"];
         delete?: never;
