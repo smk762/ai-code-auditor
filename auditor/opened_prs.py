@@ -24,6 +24,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from auditor.textio import read_text_lenient
+
 logger = logging.getLogger(__name__)
 
 LOG_NAME = "prs_opened.jsonl"
@@ -138,10 +140,7 @@ def path(output_dir: str | Path) -> Path:
 
 
 def _read(file: Path) -> list[dict[str, Any]]:
-    try:
-        lines = file.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return []
+    lines = read_text_lenient(file, default="").splitlines()
     out = []
     for line in lines:
         try:

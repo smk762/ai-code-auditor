@@ -52,6 +52,8 @@ def test_a_pr_that_is_not_open_against_dev_is_refused(meta: dict, messages: list
 
 
 def test_a_missing_pr_and_a_forge_error_are_different(monkeypatch) -> None:
+    import http.client
+    import io
     import urllib.error
 
     class Hub:
@@ -60,7 +62,7 @@ def test_a_missing_pr_and_a_forge_error_are_different(monkeypatch) -> None:
 
         def _call(self, method: str, path: str) -> dict:
             self.calls += 1
-            raise urllib.error.HTTPError(path, 404, "gone", hdrs=None, fp=None)  # type: ignore[arg-type]
+            raise urllib.error.HTTPError(path, 404, "gone", http.client.HTTPMessage(), io.BytesIO())
 
         def _pr_commits(self, slug: str, number: int) -> list:
             raise AssertionError("commits are not read after a 404")
