@@ -802,6 +802,15 @@ def _build_parser() -> argparse.ArgumentParser:
                         "line of results each, to reports/timers.json for /ui/timers (no LLM; the watchdog runs it hourly)")
     tm.add_argument("--json", action="store_true", help="Print the snapshot as JSON")
 
+    sa = sub.add_parser("standing-agent", help="Recurring agent jobs (config/standing_agents.yaml): list where each "
+                        "stands, print one run's prompt, or record a run, quiet ones too (no LLM)")
+    sa.add_argument("action", choices=["list", "prompt", "record"])
+    sa.add_argument("id", nargs="?", default="", help="The job's id (prompt, record)")
+    sa.add_argument("--outcome", choices=["quiet", "messaged", "failed", "done"], default=None, help="record: how it went")
+    sa.add_argument("--note", default="", help="record: one line; required unless quiet")
+    sa.add_argument("--cost-usd", type=float, default=0.0, help="record: model spend of this run")
+    sa.add_argument("--json", action="store_true", help="list: print as JSON")
+
     rd = sub.add_parser("readiness", help="Agent readiness level per repo from its mirror's dev (#164): Runs, Checked, "
                         "Documented, Guarded, beside its waived and unverified rates; --packs opens readiness packs (no LLM)")
     rd.add_argument("--repo", action="append", default=[], help="Only this repo (repeatable); others keep their last result")
@@ -1515,6 +1524,30 @@ def _run_watchdog(args, out: str) -> None:
     print(json.dumps({"checks": [asdict(c) for c in checks]}, indent=1) if args.json else watchdog.render(checks))
     if any(c.status == "fail" for c in checks):
         raise SystemExit(1)
+
+
+def _run_standing_agent(args, out: str) -> None:
+    from auditor import standing_agents
+
+    try:
+        if args.action == "list":
+            rows = standing_agents.overview(out)
+            print(json.dumps(rows, indent=1) if args.json else "\n".join(
+                f"{r['status']:8} {r['id']:28} until {r['until']}  last {r['last_run'][:16] or '—':16} {r['why']}"
+                for r in rows) or "no standing agents")
+            return
+        if not args.id:
+            raise SystemExit(f"standing-agent {args.action}: name the job")
+        if args.action == "prompt":
+            agent = standing_agents.get(args.id)
+            print(standing_agents.prompt(agent, standing_agents.state(agent, out)))
+            return
+        if not args.outcome:
+            raise SystemExit("standing-agent record: --outcome is required")
+        st = standing_agents.record(args.id, out, outcome=args.outcome, note=args.note, cost_usd=args.cost_usd)
+        print(f"recorded {args.outcome} for {args.id}; now {st.status}" + (f": {st.why}" if st.why else ""))
+    except (KeyError, ValueError) as exc:
+        raise SystemExit(f"standing-agent: {exc.args[0]}") from exc
 
 
 def _run_stranded(args, out: str) -> None:
@@ -3867,6 +3900,8 @@ def main() -> None:
 
         snap = timers.write(_output_dir_default())
         print(json.dumps(snap, indent=1) if args.json else timers.render(snap))
+    elif args.command == "standing-agent":
+        _run_standing_agent(args, _output_dir_default())
     elif args.command == "watchdog":
         _run_watchdog(args, _output_dir_default())
     elif args.command == "agent-box":
