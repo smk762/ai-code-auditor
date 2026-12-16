@@ -88,13 +88,15 @@ def test_the_rendered_page_the_app_reads(wiki: Path, monkeypatch) -> None:
 
     client = TestClient(app)
     page = wiki / "wiki" / "svc" / "overview.md"
-    page.write_text(page.read_text() + "\n<script>x</script> [code](pkg/b.py#L2) [up](../../x) [here](#svc-overview) [own](/ui/packs)\n")
+    page.write_text(page.read_text() + "\n<script>x</script> [code](pkg/b.py#L2) [up](../../x) [here](#svc-overview) [own](/ui/packs)"
+                    " [next](findings.md#top)\n")
     d = client.get("/audit/wiki/svc/overview/view.json").json()
     assert d["title"] == "Overview" and [p["slug"] for p in d["pages"]] == ["overview", "findings", "evil"]
     assert "&lt;script&gt;" in d["html"] and "<script" not in d["html"]
     # a relative link is to the repo's own file, which only GitHub serves
     assert f'href="https://github.com/o/svc/blob/{d["source_sha"]}/pkg/b.py#L2"' in d["html"]
     assert 'href="#svc-overview"' in d["html"] and 'href="/ui/packs"' in d["html"]
+    assert 'href="/ui/wiki/svc/findings#top"' in d["html"]  # another page of this wiki, not a file of the repo
     assert (d["citations"], d["named"], d["dropped"][0]["reason"], d["from_data"]) == (3, 1, "symbol", False)
     assert d["behind"] is True and d["commits"] == 2
     assert client.get("/audit/wiki/svc/findings/view.json").json()["from_data"] is True
@@ -111,10 +113,28 @@ def test_the_refresh_status_is_only_about_this_repo(wiki: Path, monkeypatch) -> 
                        "public": {"repos": {"svc": {"pages_written": ["overview", "interfaces"]}}}}}
     monkeypatch.setattr("wiki.refresh.last_run", lambda out: last)
     got = client.get("/audit/wiki/svc/refresh.json").json()
-    assert got["last"] == {"finished_at": last["finished_at"], "pages_written": ["overview", "interfaces"], "cost_usd": 0.5}
+    assert got["last"] == {"finished_at": last["finished_at"], "pages_written": ["overview", "interfaces"],
+                           "not_rebuilt": [], "cost_usd": 0.5}
     assert client.get("/audit/wiki/other/refresh.json").json()["last"] is None
     last["repos"] = None  # the weekly refresh: its cost is every repo's
     assert client.get("/audit/wiki/svc/refresh.json").json()["last"] is None
+
+
+def test_a_regenerate_that_left_pages_stale_says_why() -> None:
+    """Failed, over budget or inside the interval: none of these is "nothing was stale"."""
+    def why(**record) -> list[str]:
+        got = ui_wiki.last_regenerate({"repos": ["svc"], "finished_at": "2026-11-14T05:00:00+00:00", **record}, "svc")
+        assert got is not None
+        return got["not_rebuilt"]
+
+    assert why() == []
+    assert why(skipped={"svc/internal": "built 2d ago (every 7d at most)", "svc/public": "not needed"}) == [
+        "built 2d ago (every 7d at most)"]
+    assert why(builds={"internal": {"stopped": "wiki budget spent", "repos": {"svc": {"pages_written": ["overview"],
+               "pages_failed": {"interfaces": "draft: refusal"}}}}},
+               deferred=[{"repo": "svc", "pages": ["integration"]}, {"repo": "other", "pages": ["x"]}],
+               skipped={"svc/public": "not needed"}) == [
+        "failed: interfaces", "left for a later run, over the wiki budget: integration", "stopped early: wiki budget spent"]
 
 
 def test_search_links_stay_on_this_site(monkeypatch) -> None:

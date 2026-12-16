@@ -109,6 +109,7 @@ GET  /ui/class-gold?settle=1          Re-picking a scored set's misses, mixed wi
 GET  /reports/mithrandir/LATEST.json  Atomic rest-session status for mithrandir (Jarrah)
 GET  /reports/mithrandir/LATEST.md    TTS-safe companion briefing for Holly
 POST /audit/ingest                    Trigger RAG briefing ingest to the audit_docs collection
+GET  /audit/jump.json                 Packs, repos, runs and wiki pages by name, for the web app's search box (q; no model)
 GET  /audit/search                    Search audit_docs (wiki sections, packs) via rag-chat (q, repo, kind, top_k)
 POST /audit/merge                     Schedule lightweight merge-to-dev pack/RAG refresh (debounced)
 GET  /audit/merge                     Pending/running merge-hook status
@@ -1263,6 +1264,8 @@ def get_wiki_page(repo: str, page: str) -> HTMLResponse:
 # Output dirs with a regenerate claimed in this process, from the 202 until its thread ends.
 _wiki_regen_lock = threading.Lock()
 _wiki_regen_claimed: set[str] = set()
+# For the status routes: the thread takes the refresh's file lock some time after the 202.
+app.state.wiki_regenerating = lambda: _output_dir() in _wiki_regen_claimed
 
 
 @app.post("/audit/wiki/{repo}/regenerate", status_code=202, dependencies=[Depends(_require_mutating_auth)],
@@ -1340,8 +1343,9 @@ def post_wiki_ask(repo: str, request: _AskRequest) -> JSONResponse:
     # line numbers come from the notes, i.e. the mirror's code: link at the mirror's HEAD
     sha = _head(cfg.path) if cfg else None
     res["source_sha"] = sha
+    # shown on a wiki page, whose own sections a heading of the answer could be named like
     res["answer_html"] = render_markdown(link_citations(res.get("answer_md", ""), slug, sha,
-                                                        getattr(cfg, "subpath", "") or ""))
+                                                        getattr(cfg, "subpath", "") or ""), id_prefix="answer-")
     return JSONResponse(res)
 
 
@@ -1396,7 +1400,8 @@ def get_wiki_refresh_status() -> JSONResponse:
     """Whether a wiki refresh is running or paused on purpose (``wiki.refresh_paused``), and the record of the last one."""
     from wiki.refresh import is_running, last_run, paused
 
-    return JSONResponse({"running": is_running(_output_dir()), "paused": paused(), "last": last_run(_output_dir())})
+    running = app.state.wiki_regenerating() or is_running(_output_dir())
+    return JSONResponse({"running": running, "paused": paused(), "last": last_run(_output_dir())})
 
 
 @app.get("/audit/wiki/{repo}")

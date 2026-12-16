@@ -77,6 +77,7 @@ class WikiSearch(Shape):
 class LastRegenerate(Shape):
     finished_at: str
     pages_written: list[str]
+    not_rebuilt: list[str]  # why pages were left as they are, a phrase each; empty: nothing was stale
     cost_usd: float
 
 

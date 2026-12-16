@@ -78,7 +78,7 @@
   {
    "kind": "prs_p0",
    "level": "critical",
-   "text": "3 pull requests or issues hold up another repo"
+   "text": "3 pull requests or issues are P0: other work waits on them"
   },
   {
    "kind": "packs_high",

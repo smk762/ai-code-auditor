@@ -106,7 +106,7 @@ function ClearPacks() {
             <option value="medium">medium</option><option value="low">low (low and info)</option>
           </select>
         </label>
-        <label>Count <input type="text" inputMode="numeric" placeholder="all" size={5} aria-label="Packs to take, or all" value={count} onChange={(e) => setCount(e.target.value)} /></label>
+        <label>Count <input type="text" inputMode="numeric" placeholder="all" size={5} maxLength={10} aria-label="Packs to take, or all" value={count} onChange={(e) => setCount(e.target.value)} /></label>
         <label><input type="checkbox" checked={named} disabled={!repo} onChange={(e) => set({ named: e.target.checked ? "1" : "0" })} /> name the repo (else the agent takes its checkout&apos;s)</label>
       </div>
       {repos.error && <p className="err" role="alert">Could not load the repos: {repos.error}</p>}

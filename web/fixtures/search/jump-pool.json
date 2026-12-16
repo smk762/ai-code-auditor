@@ -6,7 +6,7 @@
    "id": "harbour-pool",
    "title": "harbour-pool",
    "note": "",
-   "url": "/ui/repos/harbour-pool",
+   "url": "/ui/repos?q=harbour-pool",
    "severity": "",
    "status": ""
   },

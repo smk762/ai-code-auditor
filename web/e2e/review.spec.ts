@@ -8,7 +8,7 @@ test.describe("Overview", () => {
     await page.goto("/");
     const links = page.locator(".attention a");
     await expect(links).toHaveCount(6);
-    await expect(links.first()).toContainText("3 pull requests or issues hold up another repo");
+    await expect(links.first()).toContainText("3 pull requests or issues are P0: other work waits on them");
     await expect(page.getByRole("link", { name: "2 pull requests are blocked" })).toHaveAttribute("href", "/ui/prs?state=blocked");
     await expect(page.getByRole("link", { name: /critical or high/ })).toHaveAttribute("href", "/ui/packs?severity=CRITICAL%2CHIGH");
     await expect(page.getByRole("group", { name: "Headline numbers" })).toContainText("83% of $50.00 cap");
@@ -38,6 +38,14 @@ test.describe("Repos", () => {
     await page.goto("/ui/repos?q=quill");
     await expect(rows(page)).toContainText("not read from GitHub yet");
     await expect(rows(page)).toContainText("not polled");
+  });
+
+  test("a repo with no findings stored is not said to have none", async ({ page, api }) => {
+    const d = fixture<{ repo: object }>("review/repo-forge.json");
+    api.answer("/audit/repos/forge/page.json", { json: { ...d, repo: { ...d.repo, findings: null }, findings_run: null, top_findings: [] } });
+    await page.goto("/ui/repos/forge");
+    await expect(page.getByText("No run has findings stored.")).toBeVisible();
+    await expect(page.getByText("No findings.")).toHaveCount(0);
   });
 
   test("a row opens with the reasons behind its state", async ({ page }) => {
@@ -97,6 +105,9 @@ test.describe("Pull requests", () => {
     const panel = page.getByRole("region", { name: "Pull request" });
     await panel.getByRole("link", { name: "harbour#31" }).click();
     await expect(panel.getByRole("heading", { name: "Read the queue through the new client" })).toBeVisible();
+    await page.goto("/ui/prs?state=p0&open=forge%2312");
+    await panel.getByRole("link", { name: "harbour#31" }).click();
+    await expect(page).toHaveURL(/state=p0&open=harbour%2331$/); // the list keeps its filter
   });
 
   test("refresh asks for the token once, then reads the list again; a failure keeps the page", async ({ page, api }) => {
@@ -163,7 +174,7 @@ test.describe("Wiki", () => {
   test("asking keeps the answer, and a bug in it is filed with the exchange", async ({ page, api }) => {
     api.answer("/audit/wiki/forge/ask", { json: {
       repo: "forge", question: "q", answer_md: "It **queues**.", dropped_claims: [{ claim: "x" }], citations: {}, model: "a-model",
-      cost_usd: 0.004, truncated: false, source_sha: "1a2b", answer_html: "<p>It <strong>queues</strong>.</p>",
+      cost_usd: 0.004, truncated: false, source_sha: "1a2b", answer_html: '<p>It <strong>queues</strong>.</p><ul><li>First <a href="https://example.org/a">a.py:L1</a> then</li></ul>',
     } });
     api.answer("/audit/wiki/forge/report", { json: { id: "pack-forge-9", status: "open", created: true, url: "/ui/packs/pack-forge-9" } });
     await page.goto("/ui/wiki/forge/overview");
@@ -173,6 +184,11 @@ test.describe("Wiki", () => {
     await page.keyboard.press("Control+Enter");
     await expect(dialog).toContainText("It queues.");
     await expect(dialog).toContainText("a-model · $0.004 · 1 claim removed by the citation check");
+    await expect(dialog.getByRole("link", { name: "a.py:L1" })).toHaveCSS("display", "inline"); // not the page list's style
+    await expect(dialog.getByRole("list")).toHaveCSS("list-style-type", "disc");
+    const box = (await dialog.boundingBox())!;
+    await page.mouse.click(box.x + 5, box.y + 5); // its own padding is not the backdrop
+    await expect(dialog).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
     await page.getByRole("button", { name: "Ask this repo…" }).click();
@@ -213,6 +229,12 @@ test.describe("Wiki", () => {
     await page.reload();
     await expect(page.getByText("Refreshes are paused")).toBeVisible();
     await expect(button).toBeDisabled();
+  });
+
+  test("a regenerate that rebuilt nothing says why", async ({ page, api }) => {
+    api.answer("/audit/wiki/forge/refresh.json", { json: { running: false, paused: null, last: { finished_at: "2026-01-20T05:10:00+00:00", pages_written: [], not_rebuilt: ["failed: interfaces"], cost_usd: 0.1 } } });
+    await page.goto("/ui/wiki/forge/overview");
+    await expect(page.getByText("nothing rebuilt; failed: interfaces, $0.10")).toBeVisible();
   });
 
   test("the page stands when the refresh status can't be read", async ({ page, api }) => {

@@ -103,10 +103,14 @@ def _packs(idx: _Index, words: list[str], filters: dict[str, str]) -> list[dict[
                 or (status and not p.status.startswith(status)):
             continue
         pid = p.id.lower()
-        if needle and needle in pid:
-            rank = 0 if needle == pid or pid.endswith(f"-{needle}") else 1
+        if needle and (needle == pid or pid.endswith(f"-{needle}")):
+            rank = 0
+        elif needle and f"-{needle}" in pid:
+            rank = 1
         elif all(w in p.text for w in words):
             rank = 2 if needle in p.text else 3
+        elif needle in pid:  # last: a short word such as "add" is inside many an id's hash
+            rank = 4
         else:
             continue
         sev_rank = SEVERITIES.index(p.severity) if p.severity in SEVERITIES else len(SEVERITIES)
@@ -198,7 +202,7 @@ def jump(output_dir: str | Path, q: str) -> dict[str, Any]:
     in_repo = filters.get("repo", "").lower()
     items: list[dict[str, Any]] = []
     if words and set(filters) <= {"repo"}:
-        items += [_item("repo", r, r, "", f"/ui/repos/{quote(r, safe='')}") for r in repos
+        items += [_item("repo", r, r, "", f"/ui/repos?q={quote(r, safe='')}") for r in repos
                   if in_repo in r.lower() and all(w in r.lower() for w in words)][:PER_KIND]
     items += _packs(idx, words, filters)
     if words and not filters:
