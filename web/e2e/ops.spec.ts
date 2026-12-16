@@ -144,6 +144,17 @@ test.describe("standing agents", () => {
     await expect(page.getByRole("textbox", { name: "Agent instruction" })).toHaveCount(0);
   });
 
+  test("keeps its place below the jobs while one is open", async ({ page }) => {
+    const gap = () => card(page, "Standing agents").evaluate((el) => getComputedStyle(el.closest(".grid")!).marginTop);
+    await page.goto("/ui/timers");
+    await expect(card(page, "Standing agents")).toBeVisible();
+    const closed = await gap();
+    await page.goto("/ui/timers?open=ai-audit-rest");
+    await expect(page.getByRole("region", { name: "Job" })).toBeVisible();
+    await expect(card(page, "Standing agents")).toBeVisible();
+    expect(await gap()).toBe(closed);
+  });
+
   test("needs no timers snapshot, says why it can't load, and is left out when there are none", async ({ page, api }) => {
     api.answer("/audit/timers.json", { status: 404, json: { detail: "no snapshot" } });
     await page.goto("/ui/timers");
