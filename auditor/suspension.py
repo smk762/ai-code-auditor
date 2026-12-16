@@ -219,9 +219,9 @@ def _measured_before(gate_id: str, sus: dict[str, Any], output_dir: str | Path |
     """Why *gate_id* in tonight's gates still shows the data from before *sus* ("" when it doesn't). A seeded eval
     runs weekly and its gate is judged from its last report: a report from before the suspension is the one that
     failed, not proof of a fix. A gate with no report of its own is measured afresh by each evaluation."""
-    from auditor.harness_changes import POINT
+    from auditor.gate_reports import GATE_REPORTS
 
-    name = POINT.get(gate_id)
+    name = GATE_REPORTS.get(gate_id)
     if not name:
         return ""
     try:

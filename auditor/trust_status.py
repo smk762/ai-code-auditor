@@ -141,7 +141,7 @@ def _next(rank: str, u: Mapping[str, Any], eff: Mapping[str, Any], cfg: Any, age
     if rank == "report":
         held = (f"suspension {suspended.get('id')}: {suspended.get('reason')}" if suspended
                 else f"the override pinning it: {pinned.get('reason')}" if pinned else "its rank")
-        auto = bool(suspended) and str(suspended.get("by", "")).startswith("auto:")
+        auto = suspended is not None and str(suspended.get("by", "")).startswith("auto:")
         gates = list((suspended or {}).get("gates") or [])
         lift = (f"{held}. It lifts by itself the night {', '.join(gates)} {'passes' if len(gates) == 1 else 'pass'} "
                 "on a fresh run, or a person lifts it" if auto else f"a person lifts {held}")

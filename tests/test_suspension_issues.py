@@ -77,8 +77,9 @@ def test_the_issue_closes_with_the_run_that_lifted_it(tmp_path: Path) -> None:
 
 
 def test_no_token_is_reported_and_a_profile_refuses(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(suspension_issues, "_github", lambda: None)
-    assert suspension_issues.sync(tmp_path)["errors"]
+    for var in ("GITHUB_TOKEN", "GH_TOKEN", "AI_AUDIT_GITHUB_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    assert suspension_issues.sync(tmp_path)["errors"] == ["no GitHub token or no GitHub mirror for this repo"]
     from auditor import profile
 
     monkeypatch.setattr(profile, "active", lambda: type("P", (), {"name": "p"})())
@@ -96,4 +97,5 @@ def test_the_watchdog_warns_while_a_suspension_holds_and_fails_once_it_is_overdu
     assert held.status == "warn" and "due 2026-12-19" in held.detail and "lifts the night" in held.next_step
     [late] = watchdog.check_suspensions(output_dir=tmp_path, now=at + timedelta(days=3, hours=1))
     assert late.status == "fail" and late.name == f"suspension:overdue:{sus['id']}" and "overdue" in late.detail
-    assert watchdog._family(late.name) == watchdog._family(watchdog.check_suspensions(output_dir=tmp_path / "x")[0].name)
+    # the all-clear shares the failures' family (the name before the first colon), so a lifted one reads as cleared
+    assert late.name.split(":")[0] == watchdog.check_suspensions(output_dir=tmp_path / "x")[0].name

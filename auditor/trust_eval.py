@@ -536,13 +536,13 @@ def _held_reports(out: Path) -> set[str]:
     """The seeded reports behind the gates an automatic suspension waits on. Those evals re-run every night while it
     holds, not weekly: a fix merged today lifts it tomorrow night, well inside its three days (suspension.DEADLINE).
     The week's seed is kept, so the re-run judges the very sample that failed."""
-    try:
-        from auditor.harness_changes import POINT
-        from auditor.suspension import held_gates
+    from auditor.gate_reports import GATE_REPORTS
+    from auditor.suspension import held_gates
 
-        return {POINT[g] for g in held_gates(out) if POINT.get(g)}
-    except Exception as exc:  # noqa: BLE001 — at worst the weekly schedule stands
-        logger.warning("suspension gates unreadable, seeded evals keep their weekly schedule: %s", exc)
+    try:
+        return {r for g in held_gates(out) if (r := GATE_REPORTS.get(g))}
+    except Exception:  # at worst the weekly schedule stands
+        logger.exception("suspension gates unreadable, seeded evals keep their weekly schedule")
         return set()
 
 

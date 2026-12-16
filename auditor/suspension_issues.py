@@ -120,7 +120,8 @@ def sync(output_dir: str | Path, *, gates_report: dict[str, Any] | None = None,
                 call("POST", f"/repos/{slug}/issues/{n}/comments",
                      {"body": f"Reopened: suspension `{sus['id']}` still holds. Closing the issue lifts nothing."})
                 done["reopened"].append(f"#{n}")
-        except Exception as exc:  # noqa: BLE001 — one issue failing never stops the others
+        except Exception as exc:  # one issue failing never stops the others; reported and logged
+            logger.exception("suspension issue for %s failed", sus["id"])
             done["errors"].append(f"{sus['id']}: {type(exc).__name__}: {str(exc)[:200]}")
     held = {s["id"] for s in suspension.active(output_dir)}
     lifted = suspension.resumed(output_dir)
@@ -135,7 +136,8 @@ def sync(output_dir: str | Path, *, gates_report: dict[str, Any] | None = None,
                           f"{r.get('gates_at')})."})
             call("PATCH", f"/repos/{slug}/issues/{n}", {"state": "closed", "state_reason": "completed"})
             done["closed"].append(f"#{n}")
-        except Exception as exc:  # noqa: BLE001 — one issue failing never stops the others; it is reported
+        except Exception as exc:  # one issue failing never stops the others; reported and logged
+            logger.exception("closing suspension issue #%s failed", n)
             done["errors"].append(f"#{n}: {type(exc).__name__}: {str(exc)[:200]}")
     return done
 
