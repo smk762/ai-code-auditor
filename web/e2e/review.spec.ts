@@ -10,7 +10,7 @@ test.describe("Overview", () => {
     await expect(links).toHaveCount(6);
     await expect(links.first()).toContainText("3 pull requests or issues hold up another repo");
     await expect(page.getByRole("link", { name: "2 pull requests are blocked" })).toHaveAttribute("href", "/ui/prs?state=blocked");
-    await expect(page.getByRole("link", { name: /critical or high/ })).toHaveAttribute("href", "/ui/packs?severity=CRITICAL%2CHIGH");
+    await expect(page.getByRole("link", { name: /critical or high/ })).toHaveAttribute("href", "/ui/packs?severity=CRITICAL%2CHIGH&status=open&layer=specialist");
     await expect(page.getByRole("group", { name: "Headline numbers" })).toContainText("83% of $50.00 cap");
     await expect(page.getByRole("img", { name: /^Critical 1, High 2/ })).toBeVisible();
   });

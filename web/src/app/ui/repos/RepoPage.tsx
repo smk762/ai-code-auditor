@@ -5,7 +5,7 @@ import { SEVERITY_PARTS, StackBar } from "@/components/StackBar";
 import { Card, Empty, Grid, Kpi, RunStatus, Severity, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { ago, int, words } from "@/lib/format";
-import { findingUrl, findingsUrl, packsUrl, packUrl, prsUrl, repoUrl, runUrl } from "@/lib/links";
+import { findingUrl, findingsUrl, openPacksUrl, packsUrl, packUrl, prsUrl, repoUrl, runUrl } from "@/lib/links";
 import { usePathIds } from "@/lib/location";
 import { highFindings, RepoFacts, RepoHead } from "./RepoDetail";
 
@@ -19,8 +19,8 @@ function Body({ d }: { d: Data }) {
     <>
       {!!d.errors.length && <p className="err" role="alert">Some data is missing: {d.errors.join("; ")}</p>}
       <Grid label="Headline numbers">
-        <Kpi label="Open packs" value={<AppLink href={packsUrl({ repo: r.name })}>{int(packs.open)}</AppLink>}
-          note={<><AppLink href={packsUrl({ repo: r.name, severity: "CRITICAL,HIGH" })}>{int(packs.open_high)} high+</AppLink> · {int(active)} in flight · {int(packs.unverified)} unverified · {int(packs.resolved)} resolved</>} />
+        <Kpi label="Open packs" value={<AppLink href={openPacksUrl({ repo: r.name })}>{int(packs.open)}</AppLink>}
+          note={<><AppLink href={openPacksUrl({ repo: r.name, severity: "CRITICAL,HIGH" })}>{int(packs.open_high)} high+</AppLink> · {int(active)} in flight · {int(packs.unverified)} unverified · {int(packs.resolved)} resolved</>} />
         <Kpi label="Findings" value={findings ? <AppLink href={findingsUrl({ repo: r.name })}>{int(findings.total)}</AppLink> : "—"}
           note={findings ? <><AppLink href={findingsUrl({ repo: r.name, change: "new" })}>{int(findings.new)} new</AppLink> · {int(highFindings(r))} high+{!d.findings_has_baseline && " · no baseline for “new”"}</> : "no run has findings stored"} />
         <Kpi label="Pull requests" value={github ? <AppLink href={prsUrl({ repo: r.name })}>{int(github.prs.open)}</AppLink> : "—"}
