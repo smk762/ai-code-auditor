@@ -93,3 +93,24 @@ def test_class_coverage_route_handles_empty_output_dir(tmp_path: Path, monkeypat
     resp = client.get("/audit/night/class-coverage.json")
     assert resp.status_code == 200
     assert resp.json() == {"days": 7, "classes": [], "shared_helpers": []}
+
+
+def test_class_coverage_tolerates_malformed_numbers_naive_now_and_blank_remaining(tmp_path: Path) -> None:
+    cg_path = _write_pack(tmp_path, "pack-class-ssrf", {
+        "work_item_id": "pack-class-ssrf",
+        "kind": "class_guard",
+        "governance": {
+            "class_id": "ssrf",
+            "class_coverage": {"n_covered": "bad", "n_total": None, "remaining": ["", "argus-lens"]},
+        },
+    })
+    (tmp_path / "agent_packs" / "INDEX.json").write_text(json.dumps({
+        "packs": [{"id": "pack-class-ssrf", "kind": "class_guard", "layer": "specialist", "path": cg_path}],
+    }), encoding="utf-8")
+    (tmp_path / "shared_helpers.json").write_text(json.dumps({
+        "rules": {"cortex-copy": {"since": "0.8.0", "summary": {"done": "?", "repos": True, "copies": []}}},
+    }), encoding="utf-8")
+    rep = class_coverage_report(tmp_path, now=datetime(2026, 12, 17, 12, 0))  # naive now
+    assert rep["classes"][0]["repos_covered"] == 0
+    assert rep["classes"][0]["remaining"] == ["(unreadable child)", "argus-lens"]
+    assert rep["shared_helpers"][0]["done"] == 0 and rep["shared_helpers"][0]["repos"] == 0

@@ -22,6 +22,15 @@ from auditor.shared_helpers import REPORT_NAME as SHARED_HELPERS_REPORT
 logger = logging.getLogger(__name__)
 
 
+def _as_int(val: Any) -> int:
+    if isinstance(val, bool) or val is None:
+        return 0
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _parse_iso(raw: Any) -> datetime | None:
     if not raw:
         return None
@@ -48,15 +57,17 @@ def _shared_helpers_rows(out_dir: Path) -> list[dict[str, Any]]:
     for rule, entry in sorted(rules.items()):
         if not isinstance(entry, dict):
             continue
-        summary = entry.get("summary") if isinstance(entry.get("summary"), dict) else {}
-        not_reached = summary.get("not_reached") if isinstance(summary.get("not_reached"), list) else []
+        raw_summary = entry.get("summary")
+        summary: dict[str, Any] = raw_summary if isinstance(raw_summary, dict) else {}
+        raw_nr = summary.get("not_reached")
+        not_reached: list[Any] = raw_nr if isinstance(raw_nr, list) else []
         rows.append({
             "rule": str(rule),
             "since": str(entry.get("since") or ""),
-            "done": int(summary.get("done") or 0),
-            "repos": int(summary.get("repos") or 0),
-            "copies": int(summary.get("copies") or 0),
-            "exempt": int(summary.get("exempt") or 0),
+            "done": _as_int(summary.get("done")),
+            "repos": _as_int(summary.get("repos")),
+            "copies": _as_int(summary.get("copies")),
+            "exempt": _as_int(summary.get("exempt")),
             "not_reached": [str(r) for r in not_reached],
         })
     return rows
@@ -70,7 +81,10 @@ def class_coverage_report(
 ) -> dict[str, Any]:
     """Per-class coverage, open baseline, and weekly new findings, plus shared-helper adoption."""
     out_dir = Path(output_dir)
-    cutoff = (now or datetime.now(UTC)) - timedelta(days=days)
+    ref_now = now or datetime.now(UTC)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=UTC)
+    cutoff = ref_now - timedelta(days=days)
     idx_file = index_path(out_dir)
     entries: list[dict[str, Any]] = []
     if idx_file.is_file():
@@ -106,19 +120,22 @@ def class_coverage_report(
         if not pid:
             continue
         pack = load_pack(out_dir, pid) or {}
-        gov = pack.get("governance") if isinstance(pack.get("governance"), dict) else {}
+        raw_gov = pack.get("governance")
+        gov: dict[str, Any] = raw_gov if isinstance(raw_gov, dict) else {}
         cls = str(gov.get("class_id") or pid.removeprefix("pack-class-").replace("-", "_"))
-        cov = gov.get("class_coverage") if isinstance(gov.get("class_coverage"), dict) else {}
-        remaining = cov.get("remaining") if isinstance(cov.get("remaining"), list) else []
+        raw_cov = gov.get("class_coverage")
+        cov: dict[str, Any] = raw_cov if isinstance(raw_cov, dict) else {}
+        raw_rem = cov.get("remaining")
+        remaining: list[Any] = raw_rem if isinstance(raw_rem, list) else []
         classes.append({
             "class_id": cls,
             "pack_id": pid,
             "status": str(e.get("status") or pack.get("status") or "open"),
             "guard_type": str(gov.get("guard_type") or ""),
             "reference_helper": str(gov.get("reference_helper") or cov.get("reference_helper") or "") or None,
-            "repos_covered": int(cov.get("n_covered") or 0),
-            "repos_affected": int(cov.get("n_total") or 0),
-            "remaining": [str(r) for r in remaining],
+            "repos_covered": _as_int(cov.get("n_covered")),
+            "repos_affected": _as_int(cov.get("n_total")),
+            "remaining": [str(r) if r else "(unreadable child)" for r in remaining],
             "done": bool(cov.get("done")),
             "open_baseline": int(open_by_class.get(cls, 0)),
             "new_last_week": int(new_by_class.get(cls, 0)),

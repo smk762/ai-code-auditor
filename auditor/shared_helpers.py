@@ -87,8 +87,15 @@ def load_registry(path: str | Path = REGISTRY) -> dict[str, dict[str, Any]]:
 
 
 def _git(repo: Path, *args: str, timeout: int = 120) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=timeout,
-                          check=False)
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
 
 
 def suite_rules_pins(mirror: Path) -> list[str]:
@@ -120,9 +127,11 @@ def _comment_lines(text: str) -> list[tuple[int, str]]:
             if tok.type == tokenize.COMMENT:
                 out.append((tok.start[0], tok.string))
     except (tokenize.TokenError, IndentationError):
-        for lineno, line in enumerate(text.splitlines(), 1):
-            if "#" in line:
-                out.append((lineno, line[line.index("#"):]))
+        out = [
+            (lineno, line[line.index("#"):])
+            for lineno, line in enumerate(text.splitlines(), 1)
+            if "#" in line
+        ]
     return out
 
 
@@ -132,13 +141,14 @@ def _exemptions(mirror: Path, rules: list[str]) -> tuple[dict[str, list[str]], d
     rule). Only real Python ``#`` comments count; mentions in docstrings or string literals do not."""
     reasoned: dict[str, list[str]] = {r: [] for r in rules}
     bare: dict[str, list[str]] = {r: [] for r in rules}
-    res = _git(mirror, "grep", "-lE", "nosem", DEV, "--", "*.py")
+    res = _git(mirror, "-c", "core.quotePath=false", "grep", "-lE", "nosem", DEV, "--", "*.py")
     for raw_path in res.stdout.splitlines() if res.returncode == 0 else []:
         rel = raw_path.split(":", 1)[1] if ":" in raw_path else raw_path
         if SCAN_EXCLUDE.intersection(Path(rel).parts[:-1]):
             continue
         blob = _git(mirror, "show", f"{DEV}:{rel}")
         if blob.returncode != 0:
+            logger.warning("shared helpers: could not read %s:%s for exemptions", mirror.name, rel)
             continue
         for lineno, comment in _comment_lines(blob.stdout):
             m = _NOSEM.search(comment)

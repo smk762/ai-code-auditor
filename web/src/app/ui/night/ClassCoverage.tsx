@@ -55,7 +55,7 @@ function HelpersTable({ rows }: { rows: Coverage["shared_helpers"] }) {
   if (!rows.length) return null;
   return (
     <>
-      <h4 style={{ marginTop: "1rem", marginBottom: "0.4rem" }}>Shared helpers (argus-cortex)</h4>
+      <h3 style={{ marginTop: "1rem", marginBottom: "0.4rem" }}>Shared helpers (argus-cortex)</h3>
       <div className="table-wrap"><table>
         <thead>
           <tr>
@@ -75,7 +75,7 @@ function HelpersTable({ rows }: { rows: Coverage["shared_helpers"] }) {
               <td className="num">{int(h.done)} / {int(h.repos)}</td>
               <td className="num">{h.copies ? <span className="status warn">{int(h.copies)}</span> : "0"}</td>
               <td className="num">{int(h.exempt)}</td>
-              <td className="num">{int(h.not_reached.length)}</td>
+              <td className="num" title={h.not_reached.length ? h.not_reached.join(", ") : undefined}>{int(h.not_reached.length)}</td>
             </tr>
           ))}
         </tbody>

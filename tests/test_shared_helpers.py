@@ -198,7 +198,9 @@ def test_nosemgrep_in_docstrings_or_strings_is_not_counted_as_a_copy(suite, tmp_
             'MSG = "use # nosemgrep to waive"\n'
             "def ok():\n    return 1\n"
         ),
+        # Unclosed paren triggers tokenize.TokenError fallback without duplicating earlier comments
+        "app/broken.py": "x = 1  # nosemgrep: cortex-util-copy\ny = (\n",
     })
     registry = {RULE: {"since": "0.21.0", "helpers": ["argus_cortex.numeric.clamp01"]}}
     row = _rows(sh.report(mirrors=suite, cdir=_catalogue(tmp_path, {}), registry=registry))["docs"]
-    assert row["done"] and row["copies"] == [] and row["exempt"] == []
+    assert not row["done"] and row["copies"] == ["app/broken.py:1"] and row["exempt"] == []
