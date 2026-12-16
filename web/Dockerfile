@@ -1,6 +1,6 @@
 # The web app's own image: built to static files, served by nginx, which sends the API's paths to the API. It holds
 # no secret and mounts nothing, so rebuilding it never touches audit-api (docker-compose.yml, service audit-web).
-FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS build
+FROM node:25-bookworm-slim@sha256:81db02c4b671288a03915da9534dbd54f96d0e7c24d80ccc54f5b36b2e684370 AS build
 WORKDIR /web
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY package.json package-lock.json ./
