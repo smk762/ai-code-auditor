@@ -4,6 +4,27 @@
  */
 
 export interface paths {
+    "/audit/jump.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Jump Json
+         * @description Packs, repos, runs and wiki pages matching what is typed. Reads files and the audit DB only: no model, and no
+         *     search service (``GET /audit/search`` is the meaning-based one).
+         */
+        get: operations["get_jump_json_audit_jump_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/runs.json": {
         parameters: {
             query?: never;
@@ -36,6 +57,31 @@ export interface paths {
          * @description Run + per-repo rows + findings by severity and delta vs the previous comparable run.
          */
         get: operations["get_run_summary_json_audit_runs__run_id__summary_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Audit Search
+         * @description Semantic search over the audit collection (wiki sections, agent packs) through rag-chat.
+         *
+         *     Read-only, so no auth, like the wiki pages it returns passages of. Filters are tags:
+         *     ``repo`` → ``repo:<name>``, ``kind`` → ``kind:<kind>`` (``wiki``, ``agent_coding_pack``).
+         *     Each hit's link is rebuilt on the current public base (see ``_rebased``), and its title, text and path are
+         *     scanned-repo text, so each comes in an untrusted-data block (``rag_client.untrusted_hits``, #311).
+         */
+        get: operations["get_audit_search_audit_search_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -144,6 +190,39 @@ export interface components {
             repo: string;
             /** Skipped */
             skipped: components["schemas"]["Skipped"][];
+            /** Url */
+            url: string;
+        };
+        /** Jump */
+        Jump: {
+            /** Complete */
+            complete: string[];
+            /** Did You Mean */
+            did_you_mean: string;
+            /** Errors */
+            errors: string[];
+            /** Items */
+            items: components["schemas"]["JumpItem"][];
+            /** Q */
+            q: string;
+        };
+        /** JumpItem */
+        JumpItem: {
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "pack" | "repo" | "run" | "wiki";
+            /** Note */
+            note: string;
+            /** Severity */
+            severity: string;
+            /** Status */
+            status: string;
+            /** Title */
+            title: string;
             /** Url */
             url: string;
         };
@@ -318,6 +397,41 @@ export interface components {
             /** Total */
             total: number;
         };
+        /** SearchAnswer */
+        SearchAnswer: {
+            /** Hits */
+            hits: components["schemas"]["SearchHit"][];
+            /** Note */
+            note: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
+         * SearchHit
+         * @description rag-chat's hit, passed on: it may carry more than the app reads, or less. ``title`` and ``text`` each come in an
+         *     untrusted-data block.
+         */
+        SearchHit: {
+            /**
+             * Tags
+             * @default []
+             */
+            tags: string[];
+            /**
+             * Text
+             * @default
+             */
+            text: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /** Url */
+            url?: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** Skipped */
         Skipped: {
             /** Id */
@@ -347,6 +461,38 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    get_jump_json_audit_jump_json_get: {
+        parameters: {
+            query?: {
+                /** @description words, a pack id, and repo: severity: status: filters */
+                q?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Jump"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_runs_json_audit_runs_json_get: {
         parameters: {
             query?: {
@@ -401,6 +547,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_audit_search_audit_search_get: {
+        parameters: {
+            query: {
+                q: string;
+                repo?: string | null;
+                kind?: string | null;
+                top_k?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchAnswer"];
                 };
             };
             /** @description Validation Error */

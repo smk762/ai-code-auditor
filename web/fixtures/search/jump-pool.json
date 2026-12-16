@@ -1,0 +1,35 @@
+{
+ "q": "pool",
+ "items": [
+  {
+   "kind": "repo",
+   "id": "harbour-pool",
+   "title": "harbour-pool",
+   "note": "",
+   "url": "/ui/repos/harbour-pool",
+   "severity": "",
+   "status": ""
+  },
+  {
+   "kind": "pack",
+   "id": "pack-forge-cc33",
+   "title": "Connection pool leaks a file",
+   "note": "forge",
+   "url": "/ui/packs/pack-forge-cc33",
+   "severity": "CRITICAL",
+   "status": "open"
+  },
+  {
+   "kind": "pack",
+   "id": "pack-forge-bb22",
+   "title": "Connection pool leaks a socket on retry",
+   "note": "forge",
+   "url": "/ui/packs/pack-forge-bb22",
+   "severity": "LOW",
+   "status": "in_progress"
+  }
+ ],
+ "complete": [],
+ "did_you_mean": "",
+ "errors": []
+}

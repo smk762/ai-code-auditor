@@ -5,6 +5,7 @@ import { GROUPS, type NavGroup, type NavItem, type Place } from "@/lib/nav";
 import { applyTheme, RAIL_KEY, THEME_KEY, usePref } from "@/lib/prefs";
 import { AppLink } from "./AppLink";
 import { Icon } from "./Icon";
+import { SearchButton } from "./Palette";
 
 function Item({ item, place, onGo }: { item: NavItem; place: Place | null; onGo: () => void }) {
   const here = place?.item === item;
@@ -88,6 +89,7 @@ export function Sidebar({ place, open, onGo }: { place: Place | null; open: bool
       <AppLink className="brand" href="/" title="ai-code-auditor" onClick={onGo}>
         <ShieldMark /><span className="side-text">ai-code-auditor</span>
       </AppLink>
+      <SearchButton onGo={onGo} />
       <div className="side-scroll">
         {GROUPS.map((g) => <Group key={g.label} group={g} place={place} onGo={onGo} />)}
       </div>
