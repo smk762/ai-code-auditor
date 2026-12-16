@@ -257,12 +257,34 @@ def test_sweep_removes_old_leftover_boxes_only(tmp_path):
     os.utime(tmp_path / "old", (old, old))
     os.utime(tmp_path / "live", (old, old))
 
+    (tmp_path / "paused").mkdir()
+    os.utime(tmp_path / "paused", (old, old))
+
     def run(argv, **_kw):
-        out = "argus-box-live running\n" if argv[1] == "ps" else ""
+        out = "argus-box-live running\nargus-box-paused paused\n" if argv[1] == "ps" else ""
         return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
 
     assert agent_box.sweep(cfg, run=run) == ["old"]
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["live", "young"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["live", "paused", "young"]
+
+
+def test_sweep_removes_nothing_when_docker_ps_fails(tmp_path):
+    cfg = agent_box.BoxConfig(root=str(tmp_path))
+    (tmp_path / "live").mkdir()
+    old = time.time() - agent_box.SWEEP_AGE_S - 60
+    os.utime(tmp_path / "live", (old, old))
+    calls = []
+
+    def run(argv, **kw):
+        calls.append(argv[1])
+        if argv[1] == "ps":  # daemon down: non-zero exit, no listing
+            if kw.get("check"):
+                raise subprocess.CalledProcessError(1, argv, "", "Cannot connect to the Docker daemon")
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="Cannot connect to the Docker daemon")
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    assert agent_box.sweep(cfg, run=run) == []  # an unknown running set deletes nothing
+    assert (tmp_path / "live").is_dir() and "rm" not in calls
 
 
 def test_sweep_leaves_a_kept_box_for_a_person_and_survives_a_hung_docker(tmp_path):
