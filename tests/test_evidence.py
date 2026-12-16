@@ -337,8 +337,8 @@ def test_a_dev_run_that_never_collected_says_why_not_that_the_patch_adds_somethi
 
 
 def test_each_file_that_gave_no_result_on_dev_gets_its_own_error(tmp_path: Path, host_python) -> None:
-    """pytest lists a failed import as a bare ``ERROR <file>``, and one such file stops the whole run: no note may pass
-    another file's error off as its own."""
+    """pytest lists a failed import as a bare ``ERROR <file>``: each note quotes its own file's error, and a file
+    that imports fine still runs."""
     base, patched = _trees(tmp_path, {
         "svc/app/calc.py": "def add(a, b):\n    return a + b\n\ndef add3():\n    pass\n\ndef add4():\n    pass\n",
         "svc/tests/test_add3.py": "from app.calc import add3\n\ndef test_add3():\n    add3()\n",
@@ -348,10 +348,74 @@ def test_each_file_that_gave_no_result_on_dev_gets_its_own_error(tmp_path: Path,
     files = [f"svc/tests/test_{n}.py" for n in ("add3", "add4", "plain")]
     res = evidence.python_repro(patched, _fresh(base, tmp_path), files, cache_dir=tmp_path / "c")
     assert res.repro == []
-    add3, add4, plain = (n for n in res.notes if "couldn't be collected on dev" in n)
+    add3, add4 = (n for n in res.notes if "couldn't be collected on dev" in n)
     assert "pytest said: ImportError: cannot import name 'add3'" in add3 and "likely imports" in add3
     assert "pytest said: ImportError: cannot import name 'add4'" in add4 and "likely imports" in add4
-    assert "pytest said: tests/test_add3.py: ImportError" in plain and "likely imports" not in plain
+    assert res.base == {"svc/tests/test_plain.py::test_plain": "passed"}
+
+
+def test_a_file_using_new_code_does_not_stop_another_files_repro(tmp_path: Path, host_python) -> None:
+    """#990: the patch adds a helper with a test that imports it, and a second test that reaches the bug through code
+    dev already has. pytest stopped the whole dev run at the first file's import error, so the second gave no result
+    there either and the fix needed a waiver."""
+    base, patched = _trees(tmp_path, {
+        "svc/app/refs.py": "def check(ref):\n    if ref.startswith('-'):\n        raise ValueError(ref)\n    return ref\n\n"
+                           "def diff(ref):\n    return ['git', 'diff', check(ref)]\n",
+        "svc/tests/test_check.py": "from app.refs import check\n\ndef test_check():\n    assert check('dev') == 'dev'\n",
+        "svc/tests/test_diff.py": "import pytest\nfrom app.refs import diff\n\ndef test_option_refused():\n"
+                                  "    with pytest.raises(ValueError):\n        diff('--output=/tmp/x')\n",
+    })
+    (base / "svc/app/refs.py").write_text("def diff(ref):\n    return ['git', 'diff', ref]\n")
+    files = ["svc/tests/test_check.py", "svc/tests/test_diff.py"]
+    res = evidence.python_repro(patched, _fresh(base, tmp_path), files, cache_dir=tmp_path / "c")
+    assert res.repro == ["svc/tests/test_diff.py::test_option_refused"]
+    (note,) = [n for n in res.notes if "couldn't be collected on dev" in n]
+    assert "test_check.py" in note and "cannot import name 'check'" in note
+
+
+def test_a_file_with_no_result_on_dev_is_not_blamed_on_another_files_error(tmp_path: Path, host_python) -> None:
+    """The dev run goes on past a file that doesn't import, so that file's error is no reason for another file's
+    missing result: a file whose tests are all skipped on dev says so."""
+    base, patched = _trees(tmp_path, {
+        "svc/app/calc.py": "def add(a, b):\n    return a + b\n\ndef add3():\n    pass\n",
+        "svc/tests/test_add3.py": "from app.calc import add3\n\ndef test_add3():\n    add3()\n",
+        "svc/tests/test_skips.py": "import pytest\nfrom app import calc\n\n"
+                                   "@pytest.mark.skipif(not hasattr(calc, 'add3'), reason='needs add3')\n"
+                                   "def test_skips():\n    pass\n",
+    })
+    files = ["svc/tests/test_add3.py", "svc/tests/test_skips.py"]
+    res = evidence.python_repro(patched, _fresh(base, tmp_path), files, cache_dir=tmp_path / "c")
+    (skips,) = [n for n in res.notes if "test_skips.py couldn't be collected on dev" in n]
+    assert "skipped: needs add3" in skips and "add3'" not in skips and "likely imports" not in skips
+
+
+def test_a_file_broken_on_the_patched_tree_too_is_not_blamed_on_dev(tmp_path: Path, host_python) -> None:
+    base, patched = _trees(tmp_path, {
+        "svc/app/calc.py": "def add(a, b):\n    return a + b\n",
+        "svc/tests/test_calc.py": "from app.calc import add\n\ndef test_add():\n    assert add(2, 3) == 5\n",
+        "svc/tests/test_broken.py": "import foo_missing\n\ndef test_x():\n    pass\n",
+    })
+    files = ["svc/tests/test_calc.py", "svc/tests/test_broken.py"]
+    res = evidence.python_repro(patched, _fresh(base, tmp_path), files, cache_dir=tmp_path / "c")
+    assert res.repro == ["svc/tests/test_calc.py::test_add"]
+    (note,) = [n for n in res.notes if "test_broken.py" in n]
+    assert "no result on the patched tree either" in note and "foo_missing" in note
+
+
+def test_dev_compares_only_the_files_it_imports_on_both_trees(tmp_path: Path, host_python) -> None:
+    """A file that doesn't import on dev may have set things up at import time on the patched tree (here an env var)
+    that a sibling's test leans on. Run with it on one tree and without it on the other, the sibling would fail on
+    dev for that, not for the bug, and fake a repro."""
+    base, patched = _trees(tmp_path, {
+        "svc/app/calc.py": "def add(a, b):\n    return a + b\n\ndef add3():\n    pass\n",
+        "svc/tests/test_a_setup.py": "from app.calc import add3\nimport os\nos.environ['APP_MODE'] = 'test'\n\n"
+                                     "def test_add3():\n    add3()\n",
+        "svc/tests/test_b_mode.py": "import os\n\ndef test_mode():\n    assert os.environ.get('APP_MODE') == 'test'\n",
+    })
+    files = ["svc/tests/test_a_setup.py", "svc/tests/test_b_mode.py"]
+    res = evidence.python_repro(patched, _fresh(base, tmp_path), files, cache_dir=tmp_path / "c")
+    assert res.repro == []
+    assert res.patched["svc/tests/test_b_mode.py::test_mode"] == "failed"  # without its sibling, as on dev
 
 
 @pytest.mark.parametrize(("output", "want"), [
@@ -359,7 +423,7 @@ def test_each_file_that_gave_no_result_on_dev_gets_its_own_error(tmp_path: Path,
     ("ERROR tests/test_b.py - SyntaxError: bad\nE   SyntaxError: bad\n", "tests/test_b.py: SyntaxError: bad"),  # only another file named
     ("ERROR: file or directory not found: tests/test_a.py\n", "ERROR: file or directory not found: tests/test_a.py"),
     (None, "timed out after 120s"),
-    ("no tests ran in 0.01s\n", ""),
+    ("no tests ran in 0.01s\n", "none of its tests gave a result"),
 ])
 def test_why_a_file_gave_no_result_is_in_pytests_own_words(tmp_path: Path, host_python, monkeypatch, output: str | None,
                                                            want: str) -> None:
