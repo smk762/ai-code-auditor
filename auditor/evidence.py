@@ -551,7 +551,9 @@ def _pytest_run(root: Path, python: Path, files: list[str], timeout_s: int) -> t
     if not validate_cache.touch_venv(python):  # in use again: eviction must not take it mid-run
         return {}, validate_cache.ENV_GONE, ""  # no outcomes: nothing here can read as a repro (#291)
     try:
+        # one file that doesn't import on dev (it uses what the patch adds) must not stop the run for the rest (#990)
         proc = proc_run(net.wrap([str(python), "-m", "pytest", "-q", "-rA", "--tb=line", "-p", "no:cacheprovider",
+                                  "--continue-on-collection-errors",
                                   "--", *files]),  # a file name from the patch is never read as an option
                         cwd=root, env=env, capture_output=True, text=True, timeout=timeout_s, check=False)
     except subprocess.TimeoutExpired:

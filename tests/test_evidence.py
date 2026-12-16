@@ -337,8 +337,8 @@ def test_a_dev_run_that_never_collected_says_why_not_that_the_patch_adds_somethi
 
 
 def test_each_file_that_gave_no_result_on_dev_gets_its_own_error(tmp_path: Path, host_python) -> None:
-    """pytest lists a failed import as a bare ``ERROR <file>``, and one such file stops the whole run: no note may pass
-    another file's error off as its own."""
+    """pytest lists a failed import as a bare ``ERROR <file>``: each note quotes its own file's error, and a file
+    that imports fine still runs."""
     base, patched = _trees(tmp_path, {
         "svc/app/calc.py": "def add(a, b):\n    return a + b\n\ndef add3():\n    pass\n\ndef add4():\n    pass\n",
         "svc/tests/test_add3.py": "from app.calc import add3\n\ndef test_add3():\n    add3()\n",
@@ -348,10 +348,29 @@ def test_each_file_that_gave_no_result_on_dev_gets_its_own_error(tmp_path: Path,
     files = [f"svc/tests/test_{n}.py" for n in ("add3", "add4", "plain")]
     res = evidence.python_repro(patched, _fresh(base, tmp_path), files, cache_dir=tmp_path / "c")
     assert res.repro == []
-    add3, add4, plain = (n for n in res.notes if "couldn't be collected on dev" in n)
+    add3, add4 = (n for n in res.notes if "couldn't be collected on dev" in n)
     assert "pytest said: ImportError: cannot import name 'add3'" in add3 and "likely imports" in add3
     assert "pytest said: ImportError: cannot import name 'add4'" in add4 and "likely imports" in add4
-    assert "pytest said: tests/test_add3.py: ImportError" in plain and "likely imports" not in plain
+    assert res.base == {"svc/tests/test_plain.py::test_plain": "passed"}
+
+
+def test_a_file_using_new_code_does_not_stop_another_files_repro(tmp_path: Path, host_python) -> None:
+    """#990: the patch adds a helper with a test that imports it, and a second test that reaches the bug through code
+    dev already has. pytest stopped the whole dev run at the first file's import error, so the second gave no result
+    there either and the fix needed a waiver."""
+    base, patched = _trees(tmp_path, {
+        "svc/app/refs.py": "def check(ref):\n    if ref.startswith('-'):\n        raise ValueError(ref)\n    return ref\n\n"
+                           "def diff(ref):\n    return ['git', 'diff', check(ref)]\n",
+        "svc/tests/test_check.py": "from app.refs import check\n\ndef test_check():\n    assert check('dev') == 'dev'\n",
+        "svc/tests/test_diff.py": "import pytest\nfrom app.refs import diff\n\ndef test_option_refused():\n"
+                                  "    with pytest.raises(ValueError):\n        diff('--output=/tmp/x')\n",
+    })
+    (base / "svc/app/refs.py").write_text("def diff(ref):\n    return ['git', 'diff', ref]\n")
+    files = ["svc/tests/test_check.py", "svc/tests/test_diff.py"]
+    res = evidence.python_repro(patched, _fresh(base, tmp_path), files, cache_dir=tmp_path / "c")
+    assert res.repro == ["svc/tests/test_diff.py::test_option_refused"]
+    (note,) = [n for n in res.notes if "couldn't be collected on dev" in n]
+    assert "test_check.py" in note and "cannot import name 'check'" in note
 
 
 @pytest.mark.parametrize(("output", "want"), [
