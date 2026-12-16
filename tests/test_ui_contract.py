@@ -18,7 +18,7 @@ from auditor.audit_api import app
 from scripts import ui_contract as script
 
 FIXTURES = script.ROOT / "web" / "fixtures"
-# The API's tests pass in a checkout without the web app; the two that hold its files to the API have nothing to hold there.
+# The API's tests pass in a checkout without the web app; the ones that hold its files to the API have nothing to check.
 needs_web = pytest.mark.skipif(not (script.ROOT / "web").is_dir(), reason="no web app in this checkout")
 
 
@@ -63,6 +63,7 @@ def test_every_fixture_has_the_shape_of_the_route_it_stands_for(name: str) -> No
     assert ui_contract.mismatch(route, json.loads((FIXTURES / name).read_text(encoding="utf-8"))) == ""
 
 
+@needs_web
 def test_every_fixture_file_is_listed() -> None:
     files = {str(p.relative_to(FIXTURES)) for p in FIXTURES.rglob("*.json") if p.name != "index.json"}
     assert files == set(_fixtures()) and files
