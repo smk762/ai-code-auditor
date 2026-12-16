@@ -66,3 +66,18 @@ def test_a_module_behind_an_absolute_link_that_stays_in_the_tree_is_never_a_targ
     t = root / "tests/test_x.py"
     t.write_text("from pkg.linked import f\nfrom linkdir.impl import f\nfrom pkg.real import g\n")
     assert [(m.name, fn) for m, fn in eval_seeded.targets(root, t)] == [("real.py", "g")]
+
+
+def test_a_test_helper_is_never_a_target(tmp_path: Path) -> None:
+    # 2026-W51: a mutant seeded into argus-mask's tests/helpers.py made a "fix" that changes only test files. The bar
+    # copies those onto dev, so no test fails there, and it refused the fix: seeded recall read 5/6 and suspended all
+    # autonomy (sus-d0d739270a) over a case no fix could prove.
+    root = tmp_path / "repo"
+    (root / "src/pkg").mkdir(parents=True)
+    (root / "src/pkg/geometry.py").write_text("def area(x):\n    return x * 2\n")
+    (root / "tests").mkdir()
+    (root / "tests/helpers.py").write_text("def make_face(x):\n    return x is None\n")
+    (root / "test_support.py").write_text("def probe(x):\n    return x < 1\n")
+    t = root / "tests/test_x.py"
+    t.write_text("from tests.helpers import make_face\nfrom test_support import probe\nfrom pkg.geometry import area\n")
+    assert [(m.name, fn) for m, fn in eval_seeded.targets(root, t)] == [("geometry.py", "area")]
