@@ -1,0 +1,817 @@
+"""Nightly Bombadil violations as findings and agent packs (#50).
+
+A repo whose mirror has a *scheduled* workflow that runs Bombadil is ingested from GitHub: the latest
+completed run of that workflow. A failure's ``bombadil-output`` artifact is downloaded and
+``trace.jsonl`` parsed into one finding per violated property (``source: bombadil``,
+``type: ui_property``). The title is the property name. Uncaught exceptions and HTTP 5xx are HIGH;
+other properties, and the leak-check job, are MEDIUM. The file is the spec, or the route when the
+workflow names no spec.
+
+Each finding is an open pack. The id changes with the GitHub run, so a property that fails again on
+a later night is the same pack through ``finding_match`` (same repo, same file, same title) rather
+than a second one. The brief carries the replay command (``bombadil browser test --reproduce …``
+with the run's options), the artifact URL, and how to build and serve the static export.
+
+Findings are stored on the newest finished repo-audit run, which is what ``/ui/findings`` shows, and
+replaced the next time that repo is ingested. A green night drops them. Packs are left open: a later
+green run does not prove a property-test failure is gone.
+
+Replaying a trace to decide ``validate_patch`` is a separate, opt-in check. It is not part of this
+ingest and not part of the default validation path: a replay takes minutes, needs Chromium, and a
+divergence is inconclusive.
+"""
+from __future__ import annotations
+
+import http.client
+import io
+import json
+import logging
+import re
+import shlex
+import tempfile
+import urllib.error
+import urllib.request
+import zipfile
+from collections import defaultdict
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, BinaryIO
+from urllib.parse import quote, urlsplit
+
+from auditor import http_open, yamlio
+from auditor.contracts import Finding
+from auditor.github_auth import github_token
+from auditor.merge_poll import parse_github_slug
+
+logger = logging.getLogger(__name__)
+
+SOURCE = "bombadil"
+TYPE = "ui_property"
+KIND = "bombadil"
+API = "https://api.github.com"
+DEFAULT_ORIGIN = "http://127.0.0.1:4173/"
+DEFAULT_ARTIFACT = "bombadil-output"
+# A 45-minute run's screenshots ride in the same zip. Past this it is refused rather than read whole.
+MAX_ZIP_BYTES = 512 * 1024 * 1024
+MAX_TRACE_BYTES = 32 * 1024 * 1024
+# Property names reach a shell in the workflow that opens the issue. Same filter here.
+_PROPERTY_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_EXPR_DEFAULT = re.compile(r"\|\|\s*'([^']+)'")
+_STATUS_5XX = re.compile(r"\b5\d\d\b")
+_EXCEPTION_NAMES = frozenset({
+    "nouncaughtexceptions", "nouncaughtexception", "nounhandledpromiserejections",
+    "nounhandledrejection",
+})
+
+
+class BombadilError(RuntimeError):
+    """GitHub or the artifact could not be read. One repo's error does not drop the others."""
+
+
+@dataclass
+class Workflow:
+    """A scheduled Bombadil workflow, as its file describes the run."""
+
+    filename: str
+    origin: str = DEFAULT_ORIGIN
+    spec: str = ""  # repo-relative; empty when the file doesn't name one
+    workdir: str = ""
+    time_limit: str = ""
+    artifact_name: str = DEFAULT_ARTIFACT
+    build_steps: list[str] = field(default_factory=list)
+    serve: str = ""
+    leak_command: str = ""
+    leak_script: str = ""
+    # The leak check step as the jobs API names it: its ``name``, else GitHub's "Run <first line>".
+    leak_step: str = ""
+
+    @property
+    def spec_for_replay(self) -> str:
+        """The spec path the replay is run with, from the workflow's working directory."""
+        spec = self.spec or "bombadil/spec.ts"
+        prefix = f"{self.workdir}/" if self.workdir and self.workdir != "." else ""
+        return spec[len(prefix):] if prefix and spec.startswith(prefix) else spec
+
+
+@dataclass
+class PropertyHit:
+    name: str
+    detail: str = ""
+    routes: list[str] = field(default_factory=list)
+
+
+@dataclass
+class RunOutcome:
+    """What the latest completed nightly run did. ``trace`` is empty when there is no artifact."""
+
+    run_id: int
+    conclusion: str
+    artifact_url: str = ""
+    trace: str = ""
+    leak_failed: bool = False
+
+
+Opener = Callable[[str], bytes]
+
+
+def _fold(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+
+
+def severity_for(name: str, detail: str = "") -> str:
+    """HIGH for an uncaught exception or a 5xx response; MEDIUM for every other property and for leaks."""
+    folded = _fold(name)
+    if "leak" in folded:
+        return "MEDIUM"
+    if folded in _EXCEPTION_NAMES or "uncaughtexception" in folded or "unhandledrejection" in folded:
+        return "HIGH"
+    if _STATUS_5XX.search(name):
+        return "HIGH"
+    # A 5xx in the detail counts only for an HTTP-status property: other details carry times and sizes.
+    if any(word in folded for word in ("http", "status", "response")) and _STATUS_5XX.search(detail or ""):
+        return "HIGH"
+    return "MEDIUM"
+
+
+def replay_command(wf: Workflow, trace: str = DEFAULT_ARTIFACT) -> str:
+    """``bombadil browser test --reproduce <trace> <origin> <spec>``, plus the options the run used.
+
+    ``--headless --no-sandbox`` are how the action drives Chromium in CI; ``--time-limit`` is the
+    workflow's, when it names one.
+    """
+    options = ["--headless", "--no-sandbox"]
+    if wf.time_limit:
+        options += ["--time-limit", wf.time_limit]
+    return shlex.join([
+        "bombadil", "browser", "test", *options, "--reproduce", trace or DEFAULT_ARTIFACT,
+        wf.origin or DEFAULT_ORIGIN, wf.spec_for_replay,
+    ])
+
+
+def _brief(wf: Workflow, *, artifact_url: str, replay: str) -> str:
+    """The three things the pack brief has to carry: replay, artifact, build and serve."""
+    where = f" from `{wf.workdir}`" if wf.workdir and wf.workdir != "." else ""
+    steps = [*wf.build_steps, *([wf.serve] if wf.serve else [])]
+    lines = [f"Replay: {replay}", ""]
+    if artifact_url:
+        lines += [f"Artifact: {artifact_url}", ""]
+    lines.append(f"Build and serve the static export{where}:")
+    lines += [*(steps or ["(the workflow does not name a build command)"])]
+    return "\n".join(lines)
+
+
+def _literal(value: Any) -> str:
+    """A workflow scalar, or the default inside ``${{ … || '45m' }}``. An unresolved expression is empty."""
+    text = str(value or "").strip()
+    if not text.startswith("${{"):
+        return text
+    found = _EXPR_DEFAULT.search(text)
+    return found.group(1) if found else ""
+
+
+def _safe_rel(path: str) -> str:
+    """A repo-relative path with no ``..`` and no absolute root. Empty when it isn't one."""
+    text = path.strip().removeprefix("./")
+    if not text or text.startswith(("/", "$")) or ".." in Path(text).parts:
+        return ""
+    return text
+
+
+def _join_workdir(workdir: str, rel: str) -> str:
+    rel = _safe_rel(rel)
+    if not rel:
+        return ""
+    wd = _safe_rel(workdir) if workdir and workdir != "." else ""
+    if not wd or rel == wd or rel.startswith(wd + "/"):
+        return rel
+    return f"{wd}/{rel}"
+
+
+def _as_dict(value: Any) -> dict[Any, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _as_list(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _trigger(data: dict[Any, Any]) -> Any:
+    # YAML 1.1 reads an unquoted `on:` as boolean true, so the key is True, not "on".
+    if True in data:
+        return data[True]
+    return data.get("on")
+
+
+def _scheduled(trigger: Any) -> bool:
+    if trigger is True or trigger == "schedule":
+        return True
+    if isinstance(trigger, list):
+        return any(item == "schedule" or (isinstance(item, dict) and "schedule" in item) for item in trigger)
+    return isinstance(trigger, dict) and "schedule" in trigger
+
+
+def _is_bombadil_job(job: dict[str, Any]) -> bool:
+    uses = str(job.get("uses") or "")
+    if "bombadil.yml" in uses or "bombadil-action" in uses:
+        return True
+    for step in job.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        step_uses = str(step.get("uses") or "")
+        run = str(step.get("run") or "")
+        if "bombadil-action" in step_uses or "bombadil browser" in run or "npx bombadil" in run:
+            return True
+    return False
+
+
+def _command(script: str, marker: str) -> str:
+    for line in script.splitlines():
+        stripped = line.strip()
+        if marker in stripped and stripped.startswith(("node ", "npm ")):
+            return stripped.split("|", 1)[0].split(">", 1)[0].split("&", 1)[0].strip()
+    return ""
+
+
+def _build_steps(steps: list[Any]) -> list[str]:
+    out: list[str] = []
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        run = str(step.get("run") or "").strip()
+        if not run or "\n" in run:
+            continue
+        if run == "npm ci" or run.startswith("npm run "):
+            out.append(run)
+    return out
+
+
+def parse_workflow(text: str, filename: str) -> Workflow | None:
+    """The scheduled Bombadil workflow in *text*, or None when this file isn't one.
+
+    A pull-request Bombadil job is not nightly. A scheduled workflow that never runs Bombadil isn't either.
+    """
+    loaded = yamlio.safe_load(text) or {}
+    if not isinstance(loaded, dict) or not _scheduled(_trigger(loaded)):
+        return None
+    data: dict[Any, Any] = loaded
+    jobs = _as_dict(data.get("jobs"))
+    if not jobs:
+        return None
+    bombadil: dict[str, Any] | None = None
+    leak_job: dict[str, Any] | None = None
+    for name, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        if bombadil is None and _is_bombadil_job(job):
+            bombadil = job
+        if leak_job is None and "leak" in str(name).lower():
+            leak_job = job
+    if bombadil is None:
+        return None
+    with_ = _as_dict(bombadil.get("with"))
+    defaults = _as_dict(bombadil.get("defaults"))
+    run_defaults = _as_dict(defaults.get("run"))
+    workdir = _safe_rel(_literal(run_defaults.get("working-directory") or with_.get("working-directory") or ""))
+    steps = _as_list(bombadil.get("steps"))
+    spec_raw = _literal(with_.get("specification") or "")
+    if not spec_raw:
+        for step in steps:
+            if isinstance(step, dict) and "bombadil-action" in str(step.get("uses") or ""):
+                step_with = _as_dict(step.get("with"))
+                spec_raw = _literal(step_with.get("specification") or "")
+                if not workdir:
+                    workdir = _safe_rel(_literal(run_defaults.get("working-directory") or ""))
+                origin = _literal(step_with.get("origin") or "") or DEFAULT_ORIGIN
+                time_limit = _literal(step_with.get("time-limit") or "")
+                break
+        else:
+            origin, time_limit = DEFAULT_ORIGIN, _literal(with_.get("time-limit") or "")
+    else:
+        origin = _literal(with_.get("origin") or "") or DEFAULT_ORIGIN
+        time_limit = _literal(with_.get("time-limit") or "")
+    spec = _join_workdir(workdir, spec_raw) if spec_raw else _join_workdir(workdir, "bombadil/spec.ts")
+    uploads: list[tuple[str, str]] = []
+    serve = ""
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        step_with = _as_dict(step.get("with"))
+        uses = str(step.get("uses") or "")
+        if "upload-artifact" in uses and step_with.get("name"):
+            uploads.append((str(step_with["name"]), str(step_with.get("path") or "")))
+        if "bombadil-action" in uses:
+            step_origin = _literal(step_with.get("origin") or "")
+            if step_origin:
+                origin = step_origin
+            step_limit = _literal(step_with.get("time-limit") or "")
+            if step_limit:
+                time_limit = step_limit
+            if not spec_raw:
+                spec = _join_workdir(workdir, _literal(step_with.get("specification") or "") or "bombadil/spec.ts")
+        found = _command(str(step.get("run") or ""), "server")
+        if found.startswith("node "):
+            serve = found
+    # The trace's upload, not whichever upload (a server log, screenshots) comes last.
+    named = [name for name, path in uploads if "bombadil" in f"{name} {path}".lower()]
+    artifact = (named or [name for name, _ in uploads] or [DEFAULT_ARTIFACT])[0]
+    build = [_literal(with_.get("build-command") or "")] if with_.get("build-command") else _build_steps(steps)
+    build = [s for s in build if s]
+    if with_.get("build-command") and "npm ci" not in build:
+        build = ["npm ci", *build]
+    serve_dir = _literal(with_.get("serve-dir") or "")
+    if not serve and serve_dir:
+        serve = f"serve {serve_dir} on {origin}"
+    leak_command = ""
+    leak_script = ""
+    leak_step = ""
+    leak = _as_dict(leak_job)
+    leak_steps = _as_list(leak.get("steps"))
+    leak_defaults = _as_dict(leak.get("defaults"))
+    leak_run = _as_dict(leak_defaults.get("run"))
+    leak_wd = _safe_rel(_literal(leak_run.get("working-directory") or "")) or workdir
+    for step in leak_steps:
+        if not isinstance(step, dict):
+            continue
+        leak_command = _command(str(step.get("run") or ""), "check-leaks")
+        if leak_command:
+            script = leak_command.split()[1] if len(leak_command.split()) > 1 else ""
+            leak_script = _join_workdir(leak_wd, script)
+            first = next((ln.strip() for ln in str(step.get("run") or "").splitlines() if ln.strip()), "")
+            leak_step = str(step.get("name") or "").strip() or f"Run {first}"
+            break
+    return Workflow(
+        filename=filename, origin=origin or DEFAULT_ORIGIN, spec=spec, workdir=workdir,
+        time_limit=time_limit, artifact_name=artifact or DEFAULT_ARTIFACT, build_steps=build,
+        serve=serve, leak_command=leak_command, leak_script=leak_script, leak_step=leak_step,
+    )
+
+
+def discover(mirror: Path) -> list[Workflow]:
+    """Scheduled Bombadil workflows under *mirror*/.github/workflows."""
+    root = mirror / ".github" / "workflows"
+    if not root.is_dir():
+        return []
+    found: list[Workflow] = []
+    for path in sorted(root.glob("*.yml")) + sorted(root.glob("*.yaml")):
+        if not path.is_file():
+            continue
+        try:
+            wf = parse_workflow(path.read_text(encoding="utf-8", errors="replace"), path.name)
+        except (OSError, yamlio.yaml.YAMLError) as exc:
+            logger.warning("bombadil: skip %s: %s", path, exc)
+            continue
+        if wf is not None:
+            found.append(wf)
+    return found
+
+
+def _route(url: str) -> str:
+    try:
+        path = urlsplit(url).path or ""
+    except ValueError:
+        return ""
+    if not path.startswith("/") or ".." in path.split("/"):
+        return ""
+    return path[:200]
+
+
+def properties_in_trace(text: str) -> list[PropertyHit]:
+    """One hit per violated property name in a ``trace.jsonl``. Later states add routes, not findings."""
+    by_name: dict[str, PropertyHit] = {}
+    order: list[str] = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        state = entry.get("state")
+        state_url = state.get("url") if isinstance(state, dict) else ""
+        route = _route(str(entry.get("url") or state_url or ""))
+        for raw in entry.get("violations") or []:
+            if not isinstance(raw, dict):
+                continue
+            name = str(raw.get("name") or "").strip()
+            if not _PROPERTY_NAME.match(name):
+                continue
+            try:
+                detail = json.dumps(raw.get("violation"), ensure_ascii=False, default=str)
+            except (TypeError, ValueError):
+                detail = ""
+            detail = " ".join(detail.split())[:500]
+            hit = by_name.get(name)
+            if hit is None:
+                hit = PropertyHit(name=name, detail=detail)
+                by_name[name] = hit
+                order.append(name)
+            elif severity_for(name, detail) == "HIGH" and severity_for(name, hit.detail) != "HIGH":
+                # The worst violation sets the severity: a 503 after a 404 is still a 5xx.
+                hit.detail = detail
+            if route and route not in hit.routes and len(hit.routes) < 8:
+                hit.routes.append(route)
+    return [by_name[name] for name in order]
+
+
+def _property_line(mirror: Path | None, spec: str, name: str) -> int:
+    if mirror is None or not spec:
+        return 0
+    path = mirror / spec
+    try:
+        if not path.resolve().is_relative_to(mirror.resolve()) or not path.is_file():
+            return 0
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except (OSError, RuntimeError, ValueError):
+        return 0
+    needle = re.compile(rf"\b{re.escape(name)}\b")
+    for i, line in enumerate(lines, 1):
+        if needle.search(line):
+            return i
+    return 0
+
+
+def _finding(wf: Workflow, *, repo: str, name: str, severity: str, file_path: str, line: int,
+             description: str, evidence: str, artifact_url: str, replay: str) -> Finding:
+    return Finding(
+        id="", type=TYPE, severity=severity, repo=repo, file_path=file_path, line=line, title=name,
+        description=description, evidence=evidence[:2000],
+        recommendation=_brief(wf, artifact_url=artifact_url, replay=replay), source=SOURCE,
+    )
+
+
+def findings_for(wf: Workflow, outcome: RunOutcome, *, repo: str, mirror: Path | None = None) -> list[Finding]:
+    """Findings for one failed run: one per trace property, plus the leak check when that job failed."""
+    replay = replay_command(wf)
+    out: list[Finding] = []
+    for hit in properties_in_trace(outcome.trace):
+        file_path = wf.spec or (hit.routes[0] if hit.routes else wf.filename)
+        where = ", ".join(hit.routes) if hit.routes else "the trace"
+        out.append(_finding(
+            wf, repo=repo, name=hit.name, severity=severity_for(hit.name, hit.detail),
+            file_path=file_path, line=_property_line(mirror, wf.spec, hit.name),
+            description=f"Nightly Bombadil violated `{hit.name}` at {where}.",
+            evidence=hit.detail, artifact_url=outcome.artifact_url, replay=replay,
+        ))
+    if outcome.leak_failed and not any(f.title == "leakCheck" for f in out):
+        file_path = wf.leak_script or wf.filename
+        replay_leak = wf.leak_command or "node scripts/check-leaks.mjs"
+        out.append(_finding(
+            wf, repo=repo, name="leakCheck", severity="MEDIUM", file_path=file_path, line=0,
+            description="The nightly leak check failed after a forced GC.",
+            evidence=wf.leak_command, artifact_url=outcome.artifact_url, replay=replay_leak,
+        ))
+    return out
+
+
+_NO_VIOLATIONS = re.compile(rb'"violations"\s*:\s*\[\s*\]')
+_MAX_TRACE_LINE = 4 * 1024 * 1024
+
+
+def trace_from_zip(src: BinaryIO) -> str:
+    """``trace.jsonl`` from an actions artifact. The shallowest member wins, so ``shrunk/`` is not the run.
+
+    Only the lines that carry violations are kept (they are all :func:`properties_in_trace` reads), so a
+    long run's trace is read to its end instead of cut at ``MAX_TRACE_BYTES``."""
+    with zipfile.ZipFile(src) as zf:
+        names = [
+            n for n in zf.namelist()
+            if n.endswith("trace.jsonl") and ".." not in n.split("/") and not n.startswith("/")
+        ]
+        if not names:
+            return ""
+        names.sort(key=lambda n: (n.count("/"), len(n)))
+        info = zf.getinfo(names[0])
+        kept: list[bytes] = []
+        size = 0
+        with zf.open(info) as fh:
+            while line := fh.readline(_MAX_TRACE_LINE):
+                if b'"violations"' not in line or _NO_VIOLATIONS.search(line):
+                    continue
+                size += len(line)
+                if size > MAX_TRACE_BYTES:
+                    logger.warning("bombadil: violations in %s past %d bytes left out", names[0], MAX_TRACE_BYTES)
+                    break
+                kept.append(line if line.endswith(b"\n") else line + b"\n")
+        return b"".join(kept).decode("utf-8", errors="replace")
+
+
+class GitHub:
+    """The REST reads merge-poll uses, for workflow runs and their artifacts."""
+
+    def __init__(self, token: str = "", opener: Opener | None = None, timeout_s: float = 60.0) -> None:
+        self.token = token
+        self._opener = opener
+        self.timeout_s = timeout_s
+
+    def get(self, path: str) -> bytes:
+        if self._opener is not None:
+            return self._opener(path)
+        url = path if path.startswith("https://") else f"{API}{path}"
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "ai-code-auditor-bombadil",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        try:
+            with http_open.urlopen(req, timeout=self.timeout_s) as resp:
+                return resp.read(MAX_ZIP_BYTES + 1)
+        except urllib.error.HTTPError as exc:
+            raise BombadilError(f"GitHub {exc.code} for {path}") from exc
+        except urllib.error.URLError as exc:
+            raise BombadilError(f"GitHub unreachable for {path}: {exc.reason}") from exc
+
+    def get_json(self, path: str) -> Any:
+        raw = self.get(path)
+        if len(raw) > MAX_ZIP_BYTES:
+            raise BombadilError(f"GitHub response over {MAX_ZIP_BYTES} bytes for {path}")
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise BombadilError(f"GitHub response was not JSON for {path}") from exc
+
+    @contextmanager
+    def open_zip(self, path: str) -> Iterator[BinaryIO]:
+        """The artifact zip, on disk when it came from GitHub so a large trace isn't held twice."""
+        if self._opener is not None:
+            yield io.BytesIO(self._opener(path))
+            return
+        url = f"{API}{path}"
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "ai-code-auditor-bombadil",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        if self.token:
+            # GitHub answers with a redirect to a signed storage URL on another host. urllib copies
+            # ordinary headers onto the redirect, so the token goes as an unredirected header: it
+            # reaches api.github.com only, never the storage host.
+            req.add_unredirected_header("Authorization", f"Bearer {self.token}")
+        with tempfile.TemporaryFile() as tmp:
+            try:
+                with http_open.urlopen(req, timeout=max(self.timeout_s, 180.0)) as resp:
+                    total = 0
+                    while chunk := resp.read(1 << 20):
+                        total += len(chunk)
+                        if total > MAX_ZIP_BYTES:
+                            raise BombadilError(f"artifact over {MAX_ZIP_BYTES} bytes")
+                        tmp.write(chunk)
+            except urllib.error.HTTPError as exc:
+                raise BombadilError(f"GitHub {exc.code} for {path}") from exc
+            except urllib.error.URLError as exc:
+                raise BombadilError(f"GitHub unreachable for {path}: {exc.reason}") from exc
+            tmp.seek(0)
+            yield tmp
+
+
+def _check_slug(slug: str) -> str:
+    if parse_github_slug(f"https://github.com/{slug}") != slug:
+        raise BombadilError(f"not a GitHub repo: {slug!r}")
+    return slug
+
+
+def fetch_outcome(gh: GitHub, slug: str, wf: Workflow) -> RunOutcome | None:
+    """The latest completed scheduled run. None when that workflow has no completed one yet.
+
+    Only ``schedule`` runs count: a manual dispatch (a short time limit, another branch) is not the night's."""
+    slug = _check_slug(slug)
+    listed = gh.get_json(
+        f"/repos/{slug}/actions/workflows/{quote(wf.filename)}/runs?per_page=1&event=schedule&status=completed"
+    )
+    runs = listed.get("workflow_runs") if isinstance(listed, dict) else None
+    run = runs[0] if isinstance(runs, list) and runs else None
+    if not isinstance(run, dict) or not run.get("id"):
+        return None
+    run_id = int(run["id"])
+    conclusion = str(run.get("conclusion") or "")
+    outcome = RunOutcome(run_id=run_id, conclusion=conclusion)
+    if conclusion not in {"failure", "timed_out"}:
+        return outcome
+    jobs = gh.get_json(f"/repos/{slug}/actions/runs/{run_id}/jobs?per_page=100")
+    for job in (jobs.get("jobs") if isinstance(jobs, dict) else None) or []:
+        if isinstance(job, dict) and "leak" in str(job.get("name") or "").lower() and job.get("conclusion") == "failure":
+            # A leak job that failed in its install or build found no leak: when the steps are listed,
+            # the failed one has to be the leak check.
+            steps = [s for s in _as_list(job.get("steps")) if isinstance(s, dict)]
+            failed = [str(s.get("name") or "").lower() for s in steps if s.get("conclusion") == "failure"]
+            leak_step = wf.leak_step.lower()
+            if not steps or any("leak" in name or (leak_step and name == leak_step) for name in failed):
+                outcome.leak_failed = True
+    arts = gh.get_json(f"/repos/{slug}/actions/runs/{run_id}/artifacts?per_page=100")
+    chosen: dict[str, Any] | None = None
+    for art in (arts.get("artifacts") if isinstance(arts, dict) else None) or []:
+        if isinstance(art, dict) and art.get("name") == wf.artifact_name and not art.get("expired") and art.get("id"):
+            chosen = art
+            break
+    if chosen is None:
+        return outcome
+    art_id = int(chosen["id"])
+    outcome.artifact_url = f"https://github.com/{slug}/actions/runs/{run_id}/artifacts/{art_id}"
+    with gh.open_zip(f"/repos/{slug}/actions/artifacts/{art_id}/zip") as blob:
+        outcome.trace = trace_from_zip(blob)
+    return outcome
+
+
+@dataclass(frozen=True)
+class Mirror:
+    repo: str
+    slug: str
+    path: Path
+
+
+def mirrors_from_config(mirrors_path: str | Path | None = None, repos: list[str] | None = None) -> list[Mirror]:
+    """Configured mirrors that are GitHub repos. *repos* limits them by mirror name."""
+    from conductor.mirrors import load_mirrors_config
+
+    cfg = load_mirrors_config(mirrors_path)
+    want = set(repos or [])
+    out: list[Mirror] = []
+    for item in cfg.get("mirrors") or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        url = str(item.get("url") or "").strip()
+        raw_path = str(item.get("path") or "").strip()
+        if not name or (want and name not in want):
+            continue
+        slug = parse_github_slug(url)
+        if not slug or not raw_path:
+            continue
+        out.append(Mirror(name, slug, Path(raw_path).expanduser()))
+    return out
+
+
+def _attach(findings: list[Finding], drop_repos: list[str]) -> str:
+    """Replace this source's findings for *drop_repos* on the newest finished repo-audit run.
+
+    That is the run ``/ui/findings`` shows. With no such run, a ``bombadil`` run is recorded so the
+    page still has them.
+    """
+    from sqlalchemy import delete, select
+
+    from auditor.db import AuditRun, FindingRecord, utcnow
+    from auditor.run_views import SUCCESS_STATUSES
+    # db_session is annotated as returning a Session. This wrapper is the context manager that type-checks.
+    from auditor.ui import _db_session
+
+    with _db_session() as session:
+        row = session.execute(
+            select(AuditRun).where(
+                AuditRun.pipeline == "repo-audit",
+                AuditRun.status.in_(SUCCESS_STATUSES),
+            ).order_by(AuditRun.started_at.desc()).limit(1)
+        ).scalar_one_or_none()
+        now = utcnow()
+        if row is None:
+            from auditor.runtime import RunMetadata
+
+            meta = RunMetadata.start("bombadil")
+            session.add(AuditRun(
+                run_id=meta.run_id, pipeline="bombadil", status="success",
+                started_at=now, finished_at=now,
+                metadata_json={
+                    "scanned_repos": sorted({f.repo for f in findings} | set(drop_repos)),
+                    "findings": len(findings),
+                },
+            ))
+            run_id = meta.run_id
+        else:
+            run_id = row.run_id
+        if drop_repos:
+            session.execute(delete(FindingRecord).where(
+                FindingRecord.run_id == run_id,
+                FindingRecord.source == SOURCE,
+                FindingRecord.repo.in_(drop_repos),
+            ))
+        for f in findings:
+            f.validate()
+            session.add(FindingRecord(
+                run_id=run_id, repo=f.repo, file_path=f.file_path, line=f.line,
+                finding_type=f.type, severity=f.severity, title=f.title,
+                source=f.source, created_at=now,
+            ))
+        return run_id
+
+
+def _emit(findings: list[Finding], *, output_dir: Path, run_ids: dict[int, str],
+          mirrors: dict[str, Path], public_base_url: str) -> list[str]:
+    """Packs for *findings*. *run_ids* maps each finding (by id()) to its GitHub run, so nights stay distinct."""
+    from auditor.agent_pack import emit_packs_from_findings, pack_rag_ingest_enabled
+
+    groups: dict[tuple[str, str], list[Finding]] = defaultdict(list)
+    for f in findings:
+        groups[(f.repo, run_ids.get(id(f), "local"))].append(f)
+    ids: list[str] = []
+    for (repo, gh_run), group in groups.items():
+        try:
+            packs = emit_packs_from_findings(
+                group, output_dir=output_dir, kind=KIND, run_id=f"bombadil-{repo}-{gh_run}",
+                repo_path=mirrors.get(repo, ""), public_base_url=public_base_url,
+                ingest_rag=pack_rag_ingest_enabled(),
+            )
+        except Exception:
+            logger.exception("bombadil: pack emit failed for %s", repo)
+            continue
+        ids.extend(p.work_item_id for p in packs)
+    return ids
+
+
+def ingest(
+    mirrors: list[Mirror],
+    *,
+    output_dir: str | Path,
+    github: GitHub | None = None,
+    token: str | None = None,
+    dry_run: bool = False,
+    public_base_url: str | None = None,
+) -> dict[str, Any]:
+    """Fetch each mirror's latest nightly run and store findings and packs.
+
+    A repo whose latest run succeeded contributes no findings (and drops the ones stored for it).
+    A repo that errors is left as it was. ``dry_run`` fetches and reports, and writes nothing.
+    """
+    gh = github or GitHub(token if token is not None else github_token())
+    if public_base_url is None:
+        from conductor.publish import public_base_url as base
+
+        public_base_url = base()
+    findings: list[Finding] = []
+    run_ids: dict[int, str] = {}
+    mirror_paths = {m.repo: m.path for m in mirrors}
+    errors: list[dict[str, str]] = []
+    skipped: list[dict[str, str]] = []
+    cleared: list[str] = []
+    replace: list[str] = []
+    kept: set[str] = set()
+    for mirror in mirrors:
+        if not mirror.path.is_dir():
+            errors.append({"repo": mirror.repo, "error": f"mirror not found: {mirror.path}"})
+            continue
+        workflows = discover(mirror.path)
+        if not workflows:
+            skipped.append({"repo": mirror.repo, "reason": "no nightly Bombadil workflow"})
+            continue
+        for wf in workflows:
+            try:
+                outcome = fetch_outcome(gh, mirror.slug, wf)
+            # A cut download (a read timeout, a reset, a truncated zip) is this repo's error, not the run's.
+            except (BombadilError, OSError, ValueError, zipfile.BadZipFile, http.client.HTTPException) as exc:
+                errors.append({"repo": mirror.repo, "error": f"{type(exc).__name__}: {exc}"})
+                continue
+            if outcome is None:
+                skipped.append({"repo": mirror.repo, "reason": f"no completed run of {wf.filename}"})
+                continue
+            if outcome.conclusion == "success":
+                cleared.append(mirror.repo)
+                continue
+            if outcome.conclusion not in {"failure", "timed_out"}:
+                skipped.append({"repo": mirror.repo, "reason": f"{wf.filename} concluded {outcome.conclusion}"})
+                kept.add(mirror.repo)
+                continue
+            if not outcome.trace and not outcome.leak_failed:
+                skipped.append({"repo": mirror.repo, "reason": f"{wf.filename} failed with no trace"})
+                kept.add(mirror.repo)
+                continue
+            found = findings_for(wf, outcome, repo=mirror.repo, mirror=mirror.path)
+            if not found:
+                # Failed for something the trace doesn't name (a build, a crash): that proves nothing gone.
+                skipped.append({"repo": mirror.repo, "reason": f"{wf.filename} failed with no violation in its trace"})
+                kept.add(mirror.repo)
+                continue
+            for f in found:
+                run_ids[id(f)] = str(outcome.run_id)
+            findings.extend(found)
+            replace.append(mirror.repo)
+    # A repo we could not read, or one of whose runs proved nothing, keeps the findings it already has,
+    # including when another of its workflows came back green.
+    errored = {e["repo"] for e in errors}
+    cleared = [repo for repo in cleared if repo not in errored and repo not in kept]
+    drop = sorted(set(cleared) | set(replace))
+    stored_run = ""
+    pack_ids: list[str] = []
+    if not dry_run and (findings or drop):
+        stored_run = _attach(findings, drop)
+        if findings:
+            pack_ids = _emit(
+                findings, output_dir=Path(output_dir), run_ids=run_ids,
+                mirrors=mirror_paths, public_base_url=public_base_url,
+            )
+    return {
+        "run_id": stored_run,
+        "dry_run": dry_run,
+        "findings": [
+            {"repo": f.repo, "title": f.title, "severity": f.severity, "file": f.file_path, "line": f.line}
+            for f in findings
+        ],
+        "packs": pack_ids,
+        "cleared": sorted(set(cleared)),
+        "skipped": skipped,
+        "errors": errors,
+    }
