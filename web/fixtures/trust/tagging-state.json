@@ -1,0 +1,127 @@
+{
+ "levels": [
+  {
+   "level": "nightly",
+   "tags": "dev's tip as nightly-YYYY-MM-DD",
+   "requires": [
+    {
+     "code": "ci_green",
+     "text": "every check on the commit is green"
+    },
+    {
+     "code": "fresh_trust",
+     "text": "the trust numbers are from the last day"
+    }
+   ],
+   "includes": []
+  },
+  {
+   "level": "rc",
+   "tags": "a nightly that has aged, as vX.Y.Z-rc.N",
+   "requires": [
+    {
+     "code": "aged",
+     "text": "the nightly is at least 2 nights old"
+    },
+    {
+     "code": "no_harm",
+     "text": "no revert since it was tagged"
+    }
+   ],
+   "includes": [
+    "nightly"
+   ]
+  },
+  {
+   "level": "release",
+   "tags": "main's merge commit as vX.Y.Z",
+   "requires": [
+    {
+     "code": "merged_by_person",
+     "text": "a person merged the release PR"
+    }
+   ],
+   "includes": [
+    "nightly",
+    "rc"
+   ]
+  }
+ ],
+ "every_level": [
+  {
+   "code": "grant",
+   "text": "a person's live grant covers the repo at this level"
+  },
+  {
+   "code": "no_suspension",
+   "text": "no suspension covers the repo"
+  }
+ ],
+ "grants": [
+  {
+   "id": "tg-20260105-b1",
+   "repo": "forge",
+   "level": "rc",
+   "by": "Robin",
+   "reason": "nightlies and candidates for the winter release",
+   "at": "2026-01-05T09:00:00+00:00",
+   "expires": "2026-01-25T09:00:00+00:00"
+  }
+ ],
+ "recent": [
+  {
+   "at": "2026-01-09T03:00:00+00:00",
+   "repo": "forge",
+   "level": "nightly",
+   "tag": "nightly-2026-01-09",
+   "sha": "0123456789abcdef0123456789abcdef01234567",
+   "caller": "nightly step",
+   "grant": "tg-20260105-b1"
+  }
+ ],
+ "nightly": {
+  "at": "2026-01-10T03:00:00+00:00",
+  "date": "2026-01-10",
+  "dry_run": false,
+  "grants": 1,
+  "repos": [
+   "forge"
+  ],
+  "calls": [
+   {
+    "repo": "forge",
+    "level": "nightly",
+    "outcome": "refused",
+    "tag": null,
+    "sha": null,
+    "codes": [
+     "ci_green"
+    ],
+    "reasons": [
+     "one check is still running"
+    ],
+    "text": "Would not tag"
+   },
+   {
+    "repo": "forge",
+    "level": "rc",
+    "outcome": "refused",
+    "tag": null,
+    "sha": null,
+    "codes": [
+     "aged",
+     "no_harm"
+    ],
+    "reasons": [],
+    "text": "Would not tag"
+   }
+  ],
+  "failed": false,
+  "counts": {
+   "refused": 2
+  },
+  "note": null
+ },
+ "forecast": "/audit/trust/tagging.json",
+ "source": "auditor/server_tag.py"
+}

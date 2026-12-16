@@ -53,8 +53,11 @@ export function rowProps(panel: ListPanel, id: string) {
   };
 }
 
-/** The panel itself. `children` draws the open item; keys: J next, K previous, Esc close. */
-export function SidePanel({ panel, label, children }: { panel: ListPanel; label: string; children: (id: string) => ReactNode }) {
+/** The panel itself. `children` draws the open item; keys: J next, K previous, Esc close. `ownPage={false}` for items
+ *  with no page of their own: there is no "Full page" to offer. */
+export function SidePanel({ panel, label, ownPage = true, children }: {
+  panel: ListPanel; label: string; ownPage?: boolean; children: (id: string) => ReactNode;
+}) {
   const { openId, ids } = panel;
   const { at, prev, next } = around(ids, openId);
   const box = useRef<HTMLElement>(null);
@@ -80,7 +83,7 @@ export function SidePanel({ panel, label, children }: { panel: ListPanel; label:
       <div className="side-panel-bar">
         {at >= 0 && <Stepper at={at} of={ids.length} prev={prev} next={next}
           link={(to, l, body) => <button type="button" className="btn" title={l} aria-label={l} onClick={() => panel.show(to)}>{body}</button>} />}
-        <a className="btn" href={panel.urlOf(openId)}><Maximize2 size={13} aria-hidden="true" /> Full page</a>
+        {ownPage && <a className="btn" href={panel.urlOf(openId)}><Maximize2 size={13} aria-hidden="true" /> Full page</a>}
         <button type="button" className="btn" title="Close (Esc)" aria-label="Close" onClick={panel.close}><X size={14} aria-hidden="true" /></button>
       </div>
       <div className="side-panel-body" key={openId}>{children(openId)}</div>

@@ -27,4 +27,14 @@ export function resolveFile(path, exists) {
 /** @type {readonly string[]} */
 export const STATIC = [
   "/ui/runs",
+  "/ui/trust",
+  "/ui/trust/activity",
+  "/ui/trust/comparisons",
+  "/ui/trust/evidence",
+  "/ui/trust/gates",
+  "/ui/trust/harness-changes",
+  "/ui/trust/policy",
+  "/ui/trust/policy/merge-grants",
+  "/ui/trust/policy/tag-grants",
+  "/ui/trust/tagging",
 ];

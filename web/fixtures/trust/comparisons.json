@@ -1,0 +1,197 @@
+{
+ "generated_at": "2026-01-10T03:10:00+00:00",
+ "config": "config/comparisons.yaml",
+ "comparisons": [
+  {
+   "name": "low-winter",
+   "tier": "LOW",
+   "salt": "low-winter",
+   "deal": "sha256",
+   "start": "2026-01-01",
+   "covers_pct": 100.0,
+   "rule": "half of LOW packs each by a hash of the pack id",
+   "note": "Both arms work the same queue on the same nights.",
+   "source": "config/comparisons.yaml:4",
+   "sample": null,
+   "sample_per_arm": null,
+   "arms": [
+    {
+     "agent": "claude-code:opus-demo",
+     "model": "opus-demo",
+     "share_pct": 50.0,
+     "assigned": 60,
+     "assigned_open": 9,
+     "assigned_open_by_repo": {
+      "forge": 9
+     },
+     "assigned_share": 0.5,
+     "held": {
+      "claimed": 2,
+      "resolved": 33
+     },
+     "attempted": 44,
+     "sessions": 47,
+     "forced_not_counted": {
+      "packs": 0,
+      "sessions": 0
+     },
+     "resolved": 33,
+     "resolve_rate": 0.75,
+     "resolve_interval": [
+      0.62,
+      0.85
+     ],
+     "by_evidence": {
+      "repro": 29,
+      "tests": 4
+     },
+     "outcomes": {
+      "resolved": 33,
+      "resolved_not_credited": 1,
+      "wontfix": 2,
+      "unverified": 3,
+      "error": 1,
+      "no_verdict": 0
+     },
+     "errors": {
+      "timed out": 1
+     },
+     "skipped": {},
+     "skipped_for_budget": 0,
+     "later": {
+      "known": true,
+      "why": null,
+      "prs": 11,
+      "mature": 7,
+      "reverted": 0,
+      "harm_labelled": 1,
+      "harm_pending_label": 1,
+      "came_back": 2,
+      "signal": "linked_undisputed",
+      "packs_without_pr": 1
+     },
+     "cost": {
+      "usd": 12.5,
+      "priced_packs": 44,
+      "ci_fix_sessions": 1,
+      "usd_per_resolved": 0.3788,
+      "usd_per_resolved_interval": [
+       0.2,
+       0.6
+      ],
+      "tokens": 4000000,
+      "tokens_per_resolved": 121212,
+      "plan_sessions": 0,
+      "plan_estimate_usd": null
+     }
+    },
+    {
+     "agent": "fix-loop:grok-demo",
+     "model": "grok-demo",
+     "share_pct": 50.0,
+     "assigned": 57,
+     "assigned_open": 9,
+     "assigned_open_by_repo": {
+      "forge": 9
+     },
+     "assigned_share": 0.5,
+     "held": {
+      "claimed": 2,
+      "resolved": 24
+     },
+     "attempted": 38,
+     "sessions": 41,
+     "forced_not_counted": {
+      "packs": 2,
+      "sessions": 3
+     },
+     "resolved": 24,
+     "resolve_rate": 0.6316,
+     "resolve_interval": [
+      0.5,
+      0.76
+     ],
+     "by_evidence": {
+      "repro": 20,
+      "tests": 4
+     },
+     "outcomes": {
+      "resolved": 24,
+      "resolved_not_credited": 1,
+      "wontfix": 2,
+      "unverified": 3,
+      "error": 1,
+      "no_verdict": 0
+     },
+     "errors": {
+      "timed out": 1
+     },
+     "skipped": {
+      "budget": {
+       "runs": 4,
+       "events": 9,
+       "packs": 6,
+       "never_attempted": 3,
+       "budget": true,
+       "text": "night budget spent",
+       "last_why": "the night's 5 dollars were used"
+      }
+     },
+     "skipped_for_budget": 6,
+     "later": {
+      "known": false,
+      "why": "no PR list yet"
+     },
+     "cost": {
+      "usd": 12.5,
+      "priced_packs": 38,
+      "ci_fix_sessions": 1,
+      "usd_per_resolved": 0.5208,
+      "usd_per_resolved_interval": [
+       0.2,
+       0.6
+      ],
+      "tokens": 4000000,
+      "tokens_per_resolved": 166666,
+      "plan_sessions": 0,
+      "plan_estimate_usd": null
+     }
+    }
+   ],
+   "started": true,
+   "pairs": [
+    {
+     "a": "claude-code:opus-demo",
+     "b": "fix-loop:grok-demo",
+     "n_a": 44,
+     "n_b": 38,
+     "rate_a": 0.75,
+     "rate_b": 0.6316,
+     "gap": 0.1184,
+     "gap_interval": [
+      -0.05,
+      0.28
+     ],
+     "detectable_gap": 0.24,
+     "n_for_10_points": 330,
+     "state": "no_gap_shown",
+     "text": "75% of 44 against 63% of 38: the sample could only show a gap of about 24 points."
+    }
+   ],
+   "eligible_in_tier": 131,
+   "no_sessions_why": null
+  }
+ ],
+ "tier_model": {
+  "LOW": 0
+ },
+ "eligible": {
+  "LOW": 131,
+  "MEDIUM": 80
+ },
+ "min_per_arm": 20,
+ "rule": "A comparison informs a person; it moves no rank.",
+ "method": {
+  "interval": "90% exact"
+ }
+}

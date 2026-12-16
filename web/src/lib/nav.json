@@ -12,10 +12,19 @@
     { "label": "Agents", "items": [
       { "href": "/ui/work", "label": "Work", "icon": "list-checks" },
       { "href": "/ui/trust", "label": "Trust", "icon": "shield-check", "children": [
-        { "href": "/ui/trust", "label": "Status" },
+        { "href": "/ui/trust", "label": "Ranks" },
+        { "href": "/ui/trust/gates", "label": "Gates" },
+        { "href": "/ui/trust/tagging", "label": "Tagging" },
+        { "href": "/ui/trust/harness-changes", "label": "Harness changes" },
+        { "href": "/ui/trust/evidence", "label": "Evidence" },
+        { "href": "/ui/trust/activity", "label": "Activity" },
         { "href": "/ui/trust/comparisons", "label": "Comparisons" }
       ] },
-      { "href": "/ui/trust/policy", "label": "Trust policy", "icon": "scroll-text" },
+      { "href": "/ui/trust/policy", "label": "Trust policy", "icon": "scroll-text", "children": [
+        { "href": "/ui/trust/policy", "label": "Policy" },
+        { "href": "/ui/trust/policy/merge-grants", "label": "Merge grants" },
+        { "href": "/ui/trust/policy/tag-grants", "label": "Tag grants" }
+      ] },
       { "href": "/audit/agents/usage", "label": "Agent usage", "icon": "bot" },
       { "href": "/audit/agents/tokens", "label": "Agent tokens", "icon": "key-round" },
       { "href": "/ui/mcp", "label": "MCP", "icon": "plug" }

@@ -62,6 +62,10 @@ GET  /audit/trust/tagging.json        What the tag route would do next per grant
 GET  /audit/trust/comparisons.json    The hash-split comparisons' paired report (#546 task 6); informs a person, moves no rank
 GET  /audit/trust/comparisons/assign  Which comparison and arm a pack falls in, and why (?pack=)
 POST /audit/trust/comparisons/refresh  Rebuild the stored comparisons report in a child process (auth; 409 while one runs)
+GET  /audit/trust/{units,headline,history,evidence,activity,gates}.json  Parts of trust.json, ranks.json and eval.json, as the
+                                     trust pages show them (auditor/ui_trust.py); also trust/tagging/state.json
+GET  /audit/trust/policy/{rules,merge,tag}.json  Parts of policy.json, the same way
+GET  /audit/trust/harness-changes.json  Harness change log (#223): each change, its metric and verdict (?state=&limit=&offset=)
 GET  /audit/actions.json             Write requests and refusals per route per day, from the action log (#269)
 GET  /audit/actions/records.json     The action record (#546): each agent action with model, tier, outcome, tokens,
                                      backed cost (agent, model, tier, action_type, repo, since, until, limit, offset;
@@ -181,12 +185,14 @@ from auditor import action_log, mcp_server
 from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.api_models import answers
 from auditor.api_models.handoff import HandoffMany, HandoffPart
+from auditor.api_models.trust import GrantRevoked, MergeGrant, MergeGrants, TagGrant, TagGrants
 from auditor.agent_pack import BUNDLE_STATUSES, CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY
 from auditor.config import load_ecosystem_config
 from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_session, utcnow
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
 from auditor.routes import UI_TAG
 from auditor.routes import runs as runs_routes
+from auditor.routes import trust as trust_routes
 from auditor.run_views import run_to_dict as _row_to_dict
 from auditor.ui import STATIC_DIR, STATIC_URL, render_page
 from auditor.textio import LENIENT_TEXT
@@ -198,7 +204,7 @@ try:
 except PackageNotFoundError:  # a source tree that was never installed
     _VERSION = "0+unknown"
 
-UI_ROUTERS = (runs_routes.router,)
+UI_ROUTERS = (runs_routes.router, trust_routes.router)
 
 app = FastAPI(title="ai-code-auditor API", version=_VERSION)
 app.mount(STATIC_URL, StaticFiles(directory=STATIC_DIR), name="static")
@@ -2302,12 +2308,6 @@ def post_outcome_label(body: _OutcomeLabel) -> JSONResponse:
         raise HTTPException(status_code=503, detail=f"can't write the labels file: {exc}") from exc
 
 
-@app.get("/audit/actions.json")
-def get_actions_json(days: int = 14) -> JSONResponse:
-    """Write requests and refusals per route per day from the append-only action log (#269). Read-only."""
-    return JSONResponse(action_log.summary(_output_dir(), days=max(1, min(days, 90))))
-
-
 _actions_refresh_lock = threading.Lock()
 
 
@@ -2559,62 +2559,6 @@ def get_trust_policy_json() -> JSONResponse:
         raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {exc}") from exc
 
 
-@app.get("/audit/trust/ranks.json")
-def get_trust_ranks_json(agent: str = "", tier: str = "") -> JSONResponse:
-    """Where each agent stands in each tier (#546 task 8): ``trust_status.build``, the same answer as ``ai-audit trust
-    status``. Read-only, no GitHub call. 422 for an unknown tier; 500 when the autonomy config is invalid."""
-    from auditor import risk, trust_status
-
-    if tier and not risk.is_tier(tier):
-        raise HTTPException(status_code=422, detail=f"tier must be one of {list(risk.TIERS)}")
-    try:
-        return JSONResponse(trust_status.build(_output_dir(), agent=agent.strip(), tier=tier))
-    except ValueError as exc:
-        raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {exc}") from exc
-
-
-TAG_FORECAST_TTL_S = 300  # GitHub is read a few times per granted repo and level: one answer serves reloads for this long
-_tag_forecast_cache: dict[str, Any] = {"key": None, "at": 0.0, "doc": None}
-_tag_forecast_lock = threading.Lock()
-
-
-@app.get("/audit/trust/tagging.json")
-def get_trust_tagging_json() -> JSONResponse:
-    """For each repo with a live tag grant, what the tag route would do at each level now, or the reason it wouldn't
-    (``trust_status.tag_forecast``: ``server_tag.decide``, which reads the forge with the read token and creates
-    nothing). The trust page loads it after the rest. One answer is kept ``TAG_FORECAST_TTL_S`` seconds, until the
-    live grants change. Read-only, no auth."""
-    from auditor import tag_grants, trust_status
-
-    out = _output_dir()
-    key = json.dumps([out, sorted(str(g.get("id")) for g in tag_grants.live(out))])
-    with _tag_forecast_lock:
-        c = dict(_tag_forecast_cache)
-    if c["key"] == key and c["doc"] is not None and time.monotonic() - c["at"] < TAG_FORECAST_TTL_S:
-        return JSONResponse({**c["doc"], "cached": True})
-    doc = trust_status.tag_forecast(out)
-    with _tag_forecast_lock:
-        _tag_forecast_cache.update(key=key, at=time.monotonic(), doc=doc)
-    return JSONResponse({**doc, "cached": False})
-
-
-@app.get("/audit/trust/comparisons.json")
-def get_trust_comparisons_json() -> JSONResponse:
-    """The hash-split comparisons' paired report (#546 task 6, ``auditor/comparison_report.py``): per comparison
-    and arm, packs assigned, attempted, resolved with credited evidence, wontfix, errors, skipped and why, later
-    outcomes and cost per resolved pack; per pair, the gap with its interval and what the n can detect. Serves the
-    report the nightly tail, the pack loop and ``POST /audit/trust/comparisons/refresh`` write: building one walks
-    the whole pack index, which never runs in this process. It informs a person: nothing reads it to move a rank."""
-    from auditor import comparison_report
-
-    rep = comparison_report.load_report(_output_dir())
-    if rep is None:
-        raise HTTPException(status_code=404, detail=(
-            "No comparisons report yet: it is written after each nightly audit and pack-loop run, or POST "
-            "/audit/trust/comparisons/refresh, or `ai-audit compare report` on the host."))
-    return JSONResponse(rep)
-
-
 _comparisons_refresh_lock = threading.Lock()
 
 
@@ -2635,29 +2579,6 @@ def post_trust_comparisons_refresh() -> JSONResponse:
         raise HTTPException(status_code=500, detail=f"the comparisons config is invalid: {exc}") from exc
     finally:
         _comparisons_refresh_lock.release()
-
-
-@app.get("/audit/trust/comparisons/assign")
-def get_trust_comparison_assign(pack: str = Query(..., min_length=1, max_length=200)) -> JSONResponse:
-    """Which comparison and arm *pack* falls in, and why: each comparison of its tier in order with the hash it
-    computed, and the route the pack loop would give it now. Read-only; 404 for a pack the index doesn't hold."""
-    from auditor import comparison_report
-    from auditor.comparisons import ComparisonsError
-
-    try:
-        return JSONResponse(comparison_report.assign(_output_dir(), pack))
-    except KeyError:
-        raise HTTPException(status_code=404, detail=f"no pack {pack!r} in the pack index") from None
-    except ComparisonsError as exc:
-        raise HTTPException(status_code=500, detail=f"the comparisons config is invalid: {exc}") from exc
-
-
-@app.get("/audit/trust/harness-changes.json")
-def get_harness_changes_json() -> JSONResponse:
-    """Harness change log (#223): each change, the metric that judges it, and its latest verdict."""
-    from auditor.harness_changes import report
-
-    return JSONResponse(report(_output_dir()))
 
 
 @app.post("/audit/trust/refresh", dependencies=[Depends(_require_mutating_auth)])
@@ -4512,7 +4433,7 @@ class _GrantRevoke(BaseModel):
     by: str = Field(..., min_length=1, max_length=80)
 
 
-@app.get("/audit/autonomy/grants.json")
+@app.get("/audit/autonomy/grants.json", tags=[UI_TAG], responses=answers(MergeGrants))
 def get_merge_grants() -> JSONResponse:
     """The live merge grants (``auditor/merge_grants.py``). Read-only, no auth: the policy page lists them too."""
     from auditor import merge_grants
@@ -4521,7 +4442,7 @@ def get_merge_grants() -> JSONResponse:
                          "min_reason": merge_grants.MIN_REASON})
 
 
-@app.post("/audit/autonomy/grants")
+@app.post("/audit/autonomy/grants", tags=[UI_TAG], responses=answers(MergeGrant))
 def post_merge_grant(body: _GrantAdd, person: str = Depends(_require_person)) -> JSONResponse:
     """Record a merge grant: a person's standing permission for the merge route, with a required expiry (at most
     30 days). It never beats the sensitive list, policy paths, a suspension, the validated-diff match, green CI or
@@ -4539,7 +4460,7 @@ def post_merge_grant(body: _GrantAdd, person: str = Depends(_require_person)) ->
     return JSONResponse(row)
 
 
-@app.post("/audit/autonomy/grants/{grant_id}/revoke")
+@app.post("/audit/autonomy/grants/{grant_id}/revoke", tags=[UI_TAG], responses=answers(GrantRevoked))
 def post_merge_grant_revoke(grant_id: str, body: _GrantRevoke,
                             person: str = Depends(_require_person)) -> JSONResponse:
     """End a live merge grant now. Same as ``ai-audit merge-grant revoke``."""
@@ -4562,7 +4483,7 @@ class _TagGrantAdd(BaseModel):
     expires: str = Field(..., min_length=10, max_length=40, description="ISO time, at most 30 days ahead")
 
 
-@app.get("/audit/autonomy/tag-grants.json")
+@app.get("/audit/autonomy/tag-grants.json", tags=[UI_TAG], responses=answers(TagGrants))
 def get_tag_grants() -> JSONResponse:
     """The live tag grants (``auditor/tag_grants.py``), each with the tag route's answer for its repo at its level
     (``server_tag.decide``: reads the forge with the read token, creates nothing). Read-only, no auth: the policy
@@ -4577,7 +4498,7 @@ def get_tag_grants() -> JSONResponse:
                          "min_reason": merge_grants.MIN_REASON})
 
 
-@app.post("/audit/autonomy/tag-grants")
+@app.post("/audit/autonomy/tag-grants", tags=[UI_TAG], responses=answers(TagGrant))
 def post_tag_grant(body: _TagGrantAdd, person: str = Depends(_require_person)) -> JSONResponse:
     """Record a tag grant: a person's standing permission for the tag route in one repo at one level (and those
     below it), with a required expiry (at most 30 days). It tags nothing by itself. Same as ``ai-audit tag-grant
@@ -4594,7 +4515,7 @@ def post_tag_grant(body: _TagGrantAdd, person: str = Depends(_require_person)) -
     return JSONResponse(row)
 
 
-@app.post("/audit/autonomy/tag-grants/{grant_id}/revoke")
+@app.post("/audit/autonomy/tag-grants/{grant_id}/revoke", tags=[UI_TAG], responses=answers(GrantRevoked))
 def post_tag_grant_revoke(grant_id: str, body: _GrantRevoke,
                           person: str = Depends(_require_person)) -> JSONResponse:
     """End a live tag grant now. Same as ``ai-audit tag-grant revoke``."""

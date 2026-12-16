@@ -4,6 +4,152 @@
  */
 
 export interface paths {
+    "/audit/actions.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Actions Json
+         * @description Write requests and refusals per route per day from the append-only action log (#269). Read-only.
+         */
+        get: operations["get_actions_json_audit_actions_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/autonomy/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Merge Grant
+         * @description Record a merge grant: a person's standing permission for the merge route, with a required expiry (at most
+         *     30 days). It never beats the sensitive list, policy paths, a suspension, the validated-diff match, green CI or
+         *     the merge signal. Same as ``ai-audit merge-grant add``.
+         */
+        post: operations["post_merge_grant_audit_autonomy_grants_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/autonomy/grants.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Merge Grants
+         * @description The live merge grants (``auditor/merge_grants.py``). Read-only, no auth: the policy page lists them too.
+         */
+        get: operations["get_merge_grants_audit_autonomy_grants_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/autonomy/grants/{grant_id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Merge Grant Revoke
+         * @description End a live merge grant now. Same as ``ai-audit merge-grant revoke``.
+         */
+        post: operations["post_merge_grant_revoke_audit_autonomy_grants__grant_id__revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/autonomy/tag-grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Tag Grant
+         * @description Record a tag grant: a person's standing permission for the tag route in one repo at one level (and those
+         *     below it), with a required expiry (at most 30 days). It tags nothing by itself. Same as ``ai-audit tag-grant
+         *     add``.
+         */
+        post: operations["post_tag_grant_audit_autonomy_tag_grants_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/autonomy/tag-grants.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Tag Grants
+         * @description The live tag grants (``auditor/tag_grants.py``), each with the tag route's answer for its repo at its level
+         *     (``server_tag.decide``: reads the forge with the read token, creates nothing). Read-only, no auth: the policy
+         *     page lists them.
+         */
+        get: operations["get_tag_grants_audit_autonomy_tag_grants_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/autonomy/tag-grants/{grant_id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Tag Grant Revoke
+         * @description End a live tag grant now. Same as ``ai-audit tag-grant revoke``.
+         */
+        post: operations["post_tag_grant_revoke_audit_autonomy_tag_grants__grant_id__revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/runs.json": {
         parameters: {
             query?: never;
@@ -44,6 +190,320 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/trust/activity.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trust Activity Json
+         * @description From ``/audit/trust.json``: the packs that came back, the agents' merged PRs and the weekly finding flow.
+         */
+        get: operations["get_trust_activity_json_audit_trust_activity_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/trust/comparisons.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trust Comparisons Json
+         * @description The hash-split comparisons' paired report (#546 task 6, ``auditor/comparison_report.py``): per comparison
+         *     and arm, packs assigned, attempted, resolved with credited evidence, wontfix, errors, skipped and why, later
+         *     outcomes and cost per resolved pack; per pair, the gap with its interval and what the n can detect. Serves the
+         *     report the nightly tail, the pack loop and ``POST /audit/trust/comparisons/refresh`` write: building one walks
+         *     the whole pack index, which never runs in this process. It informs a person: nothing reads it to move a rank.
+         */
+        get: operations["get_trust_comparisons_json_audit_trust_comparisons_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/trust/comparisons/assign": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trust Comparison Assign
+         * @description Which comparison and arm *pack* falls in, and why: each comparison of its tier in order with the hash it
+         *     computed, and the route the pack loop would give it now. Read-only; 404 for a pack the index doesn't hold.
+         */
+        get: operations["get_trust_comparison_assign_audit_trust_comparisons_assign_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/trust/evidence.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trust Evidence Json
+         * @description From ``/audit/trust.json``: why packs end unverified or waived, whether repro tests show the bug, fixes nothing
+         *     has run against a live system, and the rates per repo.
+         */
+        get: operations["get_trust_evidence_json_audit_trust_evidence_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/trust/gates.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trust Gates Json
+         * @description Every reliability gate with its threshold, minimum sample, last reading, bounds and whether a fail suspends
+         *     everything, plus the epic's exit criteria (None before the first evaluation).
+         */
+        get: operations["get_trust_gates_json_audit_trust_gates_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/trust/harness-changes.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Harness Changes Json
+         * @description Harness change log (#223), newest first: each change, the metric that judges it, and its latest verdict. The
+         *     counts and the spend are of every change, whatever the filter; ``total`` is how many the filter leaves.
+         */
+        get: operations["get_harness_changes_json_audit_trust_harness_changes_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/trust/headline.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trust Headline Json
+         * @description The headline numbers of ``/audit/trust.json``, without its per-repo, per-scope and per-unit tables.
+         */
+        get: operations["get_trust_headline_json_audit_trust_headline_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/trust/history.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trust History Json
+         * @description The recorded headline trend, oldest first: the same rows as ``/audit/trust.json?history=1``.
+         */
+        get: operations["get_trust_history_json_audit_trust_history_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/trust/policy/merge.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trust Policy Merge Json
+         * @description From ``/audit/trust/policy.json``: the merge route, its conditions and credential, and what a merge grant is.
+         */
+        get: operations["get_trust_policy_merge_json_audit_trust_policy_merge_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/trust/policy/rules.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trust Policy Rules Json
+         * @description From ``/audit/trust/policy.json``: what defines trust, how it is earned, what it unlocks, what overrides it.
+         */
+        get: operations["get_trust_policy_rules_json_audit_trust_policy_rules_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/trust/policy/tag.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trust Policy Tag Json
+         * @description From ``/audit/trust/policy.json``: the tag route and its conditions, what a tag grant is, and the live ones.
+         */
+        get: operations["get_trust_policy_tag_json_audit_trust_policy_tag_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/trust/ranks.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trust Ranks Json
+         * @description Where each agent stands in each tier (#546 task 8): ``trust_status.build``, the same answer as ``ai-audit trust
+         *     status``. Read-only, no GitHub call. 422 for an unknown tier; 500 when the autonomy config is invalid.
+         */
+        get: operations["get_trust_ranks_json_audit_trust_ranks_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/trust/tagging.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trust Tagging Json
+         * @description For each repo with a live tag grant, what the tag route would do at each level now, or the reason it wouldn't
+         *     (``trust_status.tag_forecast``: ``server_tag.decide``, which reads the forge with the read token and creates
+         *     nothing). The trust page loads it after the rest. One answer is kept ``TAG_FORECAST_TTL_S`` seconds, until the
+         *     live grants change. Read-only, no auth.
+         */
+        get: operations["get_trust_tagging_json_audit_trust_tagging_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/trust/tagging/state.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trust Tagging State Json
+         * @description The tag levels and their conditions, the live tag grants, the last tags made and the last nightly step: the
+         *     ``tagging`` block of ``ranks.json``. Local files only; what the next tag would do is ``tagging.json``.
+         */
+        get: operations["get_trust_tagging_state_json_audit_trust_tagging_state_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/trust/units.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trust Units Json
+         * @description Every agent and tier with a history as one row: rank, harm run, effectiveness and what blocks the next rank.
+         *     The same numbers as ``ranks.json``, which gives one unit in full. 500 when the autonomy config is invalid.
+         */
+        get: operations["get_trust_units_json_audit_trust_units_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/work/handoff": {
         parameters: {
             query?: never;
@@ -72,6 +532,572 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ActiveSuspension */
+        ActiveSuspension: {
+            /** Action */
+            action: string;
+            /** Agent */
+            agent: string;
+            /** At */
+            at: string;
+            /** By */
+            by: string;
+            /** Finding Class */
+            finding_class: string;
+            /** Gates */
+            gates?: string[] | null;
+            /** Id */
+            id: string;
+            /** Reason */
+            reason: string;
+            /** Repo */
+            repo: string;
+        };
+        /** AgentPr */
+        AgentPr: {
+            /** Agent */
+            agent: string | null;
+            /** Attribution */
+            attribution: string | null;
+            /** Attribution Problem */
+            attribution_problem: string | null;
+            /** Claimed Agents */
+            claimed_agents: string[] | null;
+            /** Fixes */
+            fixes: string[] | null;
+            /** Mature */
+            mature: boolean;
+            /** Merged At */
+            merged_at: string | null;
+            /** Number */
+            number: number;
+            /** Observed */
+            observed: boolean;
+            /** Pack Ids */
+            pack_ids: string[] | null;
+            /** Repo */
+            repo: string;
+            /** Reverts */
+            reverts: string[] | null;
+            /** Title */
+            title: string;
+            /** Url */
+            url: string | null;
+        };
+        /** AgentPrs */
+        AgentPrs: {
+            /** Attribution */
+            attribution: {
+                [key: string]: number;
+            };
+            /** Mature Days */
+            mature_days: number;
+            /** Merged */
+            merged: number;
+            /** Prs */
+            prs: components["schemas"]["AgentPr"][];
+        };
+        /** ArmCost */
+        ArmCost: {
+            /** Ci Fix Sessions */
+            ci_fix_sessions: number;
+            /** Plan Estimate Usd */
+            plan_estimate_usd: number | null;
+            /** Plan Sessions */
+            plan_sessions: number;
+            /** Priced Packs */
+            priced_packs: number;
+            /** Tokens */
+            tokens: number | null;
+            /** Tokens Per Resolved */
+            tokens_per_resolved: number | null;
+            /** Usd */
+            usd: number | null;
+            /** Usd Per Resolved */
+            usd_per_resolved: number | null;
+            /** Usd Per Resolved Interval */
+            usd_per_resolved_interval: (number | null)[] | null;
+        };
+        /** ArmOutcomes */
+        ArmOutcomes: {
+            /** Error */
+            error: number;
+            /** No Verdict */
+            no_verdict: number;
+            /** Resolved */
+            resolved: number;
+            /** Resolved Not Credited */
+            resolved_not_credited: number;
+            /** Unverified */
+            unverified: number;
+            /** Wontfix */
+            wontfix: number;
+        };
+        /** ArmReport */
+        ArmReport: {
+            /** Agent */
+            agent: string;
+            /** Assigned */
+            assigned: number;
+            /** Assigned Open */
+            assigned_open: number;
+            /** Assigned Open By Repo */
+            assigned_open_by_repo: {
+                [key: string]: number;
+            };
+            /** Assigned Share */
+            assigned_share: number | null;
+            /** Attempted */
+            attempted: number;
+            /** By Evidence */
+            by_evidence: {
+                [key: string]: number;
+            };
+            cost: components["schemas"]["ArmCost"];
+            /** Errors */
+            errors: {
+                [key: string]: number;
+            };
+            forced_not_counted: components["schemas"]["NotCounted"];
+            /** Held */
+            held: {
+                [key: string]: number;
+            };
+            later: components["schemas"]["LaterOutcomes"];
+            /** Model */
+            model: string;
+            outcomes: components["schemas"]["ArmOutcomes"];
+            /** Resolve Interval */
+            resolve_interval: number[] | null;
+            /** Resolve Rate */
+            resolve_rate: number | null;
+            /** Resolved */
+            resolved: number;
+            /** Sessions */
+            sessions: number;
+            /** Share Pct */
+            share_pct: number | null;
+            /** Skipped */
+            skipped: {
+                [key: string]: components["schemas"]["SkippedPacks"];
+            };
+            /** Skipped For Budget */
+            skipped_for_budget: number;
+        };
+        /** AssignStep */
+        AssignStep: {
+            /** Agent */
+            agent?: string | null;
+            /** Comparison */
+            comparison: string | null;
+            /** Model */
+            model?: string | null;
+            /** Outcome */
+            outcome: string;
+            /** Why */
+            why: string;
+        };
+        /** Badges */
+        Badges: {
+            /** Earned */
+            earned: ("report" | "pr" | "merge") | null;
+            /** Eligible For */
+            eligible_for: ("report" | "pr" | "merge") | null;
+            /** Grants */
+            grants: components["schemas"]["GrantView"][];
+            /** Inherited From */
+            inherited_from: string | null;
+            pinned: components["schemas"]["Pin"] | null;
+            /** Provisional */
+            provisional: boolean;
+            /** Repo Pins */
+            repo_pins: components["schemas"]["Pin"][];
+            /** Suspended */
+            suspended: components["schemas"]["SuspendedScope"][];
+            /** Suspended Everywhere */
+            suspended_everywhere: boolean;
+        };
+        /** BarWindow */
+        BarWindow: {
+            /** Days */
+            days: number;
+            /** Lint Only */
+            lint_only: number;
+            /** Rate */
+            rate: number | null;
+            /** Resolutions */
+            resolutions: number;
+            /** Since */
+            since: string;
+            /** Waived */
+            waived: number;
+            /** Waiver Rate */
+            waiver_rate: number | null;
+        };
+        /** CameBack */
+        CameBack: {
+            /** Disputed */
+            disputed: number;
+            /** Disputed Rereports */
+            disputed_rereports: number;
+            /** Observed */
+            observed: number;
+            /** Pending */
+            pending: number;
+            /** Rate */
+            rate: number | null;
+            /** Regressed */
+            regressed: number;
+            /** Unlanded */
+            unlanded: number;
+        };
+        /** CauseExample */
+        CauseExample: {
+            /** Pack Id */
+            pack_id: string;
+            /** Repo */
+            repo: string;
+            /** Title */
+            title: string;
+        };
+        /** CausePrecision */
+        CausePrecision: {
+            /** N */
+            n: number;
+            /** Precision */
+            precision: number;
+        };
+        /** Causes */
+        Causes: {
+            /** By Cause */
+            by_cause: {
+                [key: string]: number;
+            };
+            /** By Outcome */
+            by_outcome: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            };
+            /** By Repo */
+            by_repo: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            };
+            /** Causes */
+            causes: string[];
+            /** Examples */
+            examples: {
+                [key: string]: components["schemas"]["CauseExample"][];
+            };
+            precision: components["schemas"]["CausesPrecision"];
+            /** Total */
+            total: number;
+        };
+        /** CausesPrecision */
+        CausesPrecision: {
+            /** By Cause */
+            by_cause?: {
+                [key: string]: components["schemas"]["CausePrecision"];
+            } | null;
+            /** Min Sample */
+            min_sample: number;
+            /** N */
+            n: number;
+            /** Overall */
+            overall?: number | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "insufficient" | "measured";
+        };
+        /** ChangeSpend */
+        ChangeSpend: {
+            /** Accruing */
+            accruing: boolean;
+            /** Lanes */
+            lanes: string[];
+            /** Ledger Usd */
+            ledger_usd: number | null;
+            /** Manual Usd */
+            manual_usd: number | null;
+            /** Note Prefix */
+            note_prefix: string;
+            /** Profile */
+            profile: string;
+            /** Since */
+            since: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "unknown" | "known" | "accruing" | "ledger_unreadable";
+            /** Until */
+            until: string | null;
+            /** Usd */
+            usd: number | null;
+        };
+        /** ClosedByHand */
+        ClosedByHand: {
+            /** Closed */
+            closed: number;
+            /** Reopened */
+            reopened: number;
+        };
+        /** CodeRule */
+        CodeRule: {
+            /** Code */
+            code: string;
+            /** Rule */
+            rule: string;
+            /** Source */
+            source: string;
+        };
+        /** CodeText */
+        CodeText: {
+            /** Code */
+            code: string;
+            /** Text */
+            text: string;
+        };
+        /** ComparisonReport */
+        ComparisonReport: {
+            /** Arms */
+            arms: components["schemas"]["ArmReport"][];
+            /** Covers Pct */
+            covers_pct: number;
+            /** Deal */
+            deal: string;
+            /** Eligible In Tier */
+            eligible_in_tier: number;
+            /** Name */
+            name: string;
+            /** No Sessions Why */
+            no_sessions_why: string | null;
+            /** Note */
+            note: string;
+            /** Pairs */
+            pairs: components["schemas"]["PairGap"][];
+            /** Rule */
+            rule: string;
+            /** Salt */
+            salt: string;
+            /** Sample */
+            sample: string | null;
+            /** Sample Per Arm */
+            sample_per_arm: {
+                [key: string]: number;
+            } | null;
+            /** Source */
+            source: string;
+            /** Start */
+            start: string | null;
+            /** Started */
+            started: boolean;
+            /**
+             * Tier
+             * @enum {string}
+             */
+            tier: "LOW" | "MEDIUM" | "HIGH";
+        };
+        /** Comparisons */
+        Comparisons: {
+            /** Comparisons */
+            comparisons: components["schemas"]["ComparisonReport"][];
+            /** Config */
+            config: string;
+            /** Eligible */
+            eligible: {
+                [key: string]: number;
+            };
+            /** Generated At */
+            generated_at: string;
+            /** Method */
+            method: {
+                [key: string]: string;
+            };
+            /** Min Per Arm */
+            min_per_arm: number;
+            /** Rule */
+            rule: string;
+            /** Tier Model */
+            tier_model: {
+                [key: string]: number;
+            };
+        };
+        /** ComparisonsLink */
+        ComparisonsLink: {
+            /** Json */
+            json: string;
+            /** Page */
+            page: string;
+        };
+        /** CostRow */
+        CostRow: {
+            /** Action Type */
+            action_type: string;
+            /** Correct Verdict */
+            correct_verdict: number;
+            /** Estimate Per Success */
+            estimate_per_success: number | null;
+            /** Estimated */
+            estimated: number | null;
+            /** Is Estimate */
+            is_estimate: boolean;
+            /** Model */
+            model: string | null;
+            /** N */
+            n: number;
+            /** Nothing */
+            nothing: number;
+            /** Priced */
+            priced: number;
+            /** Resolved */
+            resolved: number;
+            /** Tokens In */
+            tokens_in: number | null;
+            /** Tokens Out */
+            tokens_out: number | null;
+            /** Tokens Per Success */
+            tokens_per_success: number | null;
+            /** Usd */
+            usd: number | null;
+            /** Usd Estimate */
+            usd_estimate: number | null;
+            /** Usd Per Success */
+            usd_per_success: number | null;
+            /** Usd Per Success Interval */
+            usd_per_success_interval: (number | null)[] | null;
+        };
+        /** CostSource */
+        CostSource: {
+            /** By Agent */
+            by_agent: boolean;
+            /** Generated At */
+            generated_at: string | null;
+            /** Missing */
+            missing: string | null;
+            /** Note */
+            note: string;
+            /** Page */
+            page: string;
+            /** Window Days */
+            window_days: number | null;
+        };
+        /** Decision */
+        Decision: {
+            /** Eligible For */
+            eligible_for: ("report" | "pr" | "merge") | null;
+            /** Irreversible */
+            irreversible: boolean;
+            /** Level */
+            level: string;
+            /** May Merge */
+            may_merge: boolean;
+            /** May Open Pr */
+            may_open_pr: boolean;
+            /** Provisional */
+            provisional: boolean;
+            /**
+             * Rank
+             * @enum {string}
+             */
+            rank: "report" | "pr" | "merge";
+            /** Reason */
+            reason: string;
+            /** Scope */
+            scope: string;
+            /** Sensitive */
+            sensitive: boolean;
+            /** Tiers */
+            tiers: {
+                [key: string]: string;
+            };
+            /** Unit */
+            unit: string;
+        };
+        /** Defines */
+        Defines: {
+            /** Effectiveness */
+            effectiveness: components["schemas"]["RuleInForce"][];
+            /** Evidence Kinds */
+            evidence_kinds: components["schemas"]["EvidenceKind"][];
+            /** Harm */
+            harm: components["schemas"]["RuleInForce"][];
+            /** Identity */
+            identity: components["schemas"]["IdentityRule"][];
+            /** Settings */
+            settings: components["schemas"]["Setting"][];
+            /** Tiers */
+            tiers: components["schemas"]["TierRule"][];
+            unit: components["schemas"]["TextItem"];
+        };
+        /** Earned */
+        Earned: {
+            /** Cost */
+            cost: string;
+            /** Demote */
+            demote: components["schemas"]["RuleItem"][];
+            /** Earn */
+            earn: components["schemas"]["RuleItem"][];
+            predecessor_rule: components["schemas"]["RuleItem"];
+            /** Predecessors */
+            predecessors: components["schemas"]["Predecessor"][];
+            /** Schedule */
+            schedule: string;
+            start: components["schemas"]["StartRank"];
+        };
+        /** EffectivenessRule */
+        EffectivenessRule: {
+            /** Min Sample */
+            min_sample: number;
+            /** Signal */
+            signal: string;
+            /** Tolerance */
+            tolerance: {
+                [key: string]: number;
+            };
+            /** Window */
+            window: number;
+        };
+        /** EpicExit */
+        EpicExit: {
+            gates_two_weeks: components["schemas"]["GatesExit"];
+            /** Met */
+            met: boolean;
+            metrics_four_weeks: components["schemas"]["MetricsExit"];
+        };
+        /** EvidenceKind */
+        EvidenceKind: {
+            /** Kind */
+            kind: string;
+            /** Needs */
+            needs: string;
+            /** Source */
+            source: string;
+        };
+        /** Fidelity */
+        Fidelity: {
+            /** Exercises Rate */
+            exercises_rate: number | null;
+            /** Labels */
+            labels: {
+                [key: string]: number;
+            };
+            /** Min Sample */
+            min_sample: number;
+            /** N */
+            n: number;
+            /** Repro Resolved */
+            repro_resolved: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "insufficient" | "measured";
+        };
         /** FindingRef */
         FindingRef: {
             /** File Path */
@@ -107,6 +1133,141 @@ export interface components {
             new_findings: components["schemas"]["FindingRef"][];
             /** Reworded */
             reworded: number;
+        };
+        /** ForecastLevel */
+        ForecastLevel: {
+            /** Codes */
+            codes: components["schemas"]["CodeText"][];
+            harm: components["schemas"]["OtherHarm"] | null;
+            /**
+             * Level
+             * @enum {string}
+             */
+            level: "nightly" | "rc" | "release";
+            /** Not Checked */
+            not_checked: {
+                [key: string]: string;
+            };
+            /** Reasons */
+            reasons: string[];
+            /** Sha */
+            sha: string | null;
+            /** Tag */
+            tag: string | null;
+            /** Text */
+            text: string;
+            /** Would Tag */
+            would_tag: boolean;
+        };
+        /** ForecastRepo */
+        ForecastRepo: {
+            /** Granted */
+            granted: ("nightly" | "rc" | "release")[];
+            /** Levels */
+            levels: components["schemas"]["ForecastLevel"][];
+            /** Repo */
+            repo: string;
+        };
+        /** GateRow */
+        GateRow: {
+            /** Bound Note */
+            bound_note: string;
+            /** Component */
+            component: string;
+            /** Description */
+            description: string;
+            /** Id */
+            id: string;
+            /** Informational */
+            informational: boolean;
+            /** Interval */
+            interval: number[] | null;
+            /** Issue */
+            issue: number;
+            /** Min N */
+            min_n: number;
+            /** N */
+            n: number | null;
+            /** Note */
+            note: string;
+            /**
+             * Op
+             * @enum {string}
+             */
+            op: "<=" | ">=";
+            /** Source */
+            source: string;
+            /** Status */
+            status: ("pass" | "fail" | "insufficient" | "pending") | null;
+            /** Suspends On Fail */
+            suspends_on_fail: boolean;
+            /** Threshold */
+            threshold: number;
+            /** Value */
+            value: number | null;
+        };
+        /** GateSummary */
+        GateSummary: {
+            /** Fail */
+            fail: number;
+            /** Informational */
+            informational: number;
+            /** Insufficient */
+            insufficient: number;
+            /** Pass */
+            pass: number;
+            /** Pending */
+            pending: number;
+        };
+        /** GateWeek */
+        GateWeek: {
+            /** Green */
+            green: boolean;
+            /** Week */
+            week: string;
+        };
+        /** GatesExit */
+        GatesExit: {
+            /** Met */
+            met: boolean;
+            /** Weeks */
+            weeks: components["schemas"]["GateWeek"][];
+        };
+        /** GrantRevoked */
+        GrantRevoked: {
+            /** Action */
+            action: string;
+            /** At */
+            at: string;
+            /** By */
+            by: string;
+            /** Grant */
+            grant: string;
+            /** Id */
+            id: string;
+            /** Reason */
+            reason: string;
+            /** Recorded By */
+            recorded_by: string;
+        };
+        /** GrantView */
+        GrantView: {
+            /** Agent */
+            agent: string;
+            /** At */
+            at: string;
+            /** By */
+            by: string;
+            /** Expires */
+            expires: string;
+            /** Id */
+            id: string;
+            /** Reason */
+            reason: string;
+            /** Repos */
+            repos: string[];
+            /** Tier Ceiling */
+            tier_ceiling: string | null;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -147,6 +1308,851 @@ export interface components {
             /** Url */
             url: string;
         };
+        /** HarmRun */
+        HarmRun: {
+            /** Bounds Harm Below */
+            bounds_harm_below: number | null;
+            candidates: components["schemas"]["WaitingLabels"];
+            /** Fixed Forward */
+            fixed_forward: number;
+            /** Harms */
+            harms: number;
+            maturing: components["schemas"]["Maturing"];
+            /** N */
+            n: number;
+            /** Not Counted */
+            not_counted: number;
+            /** Prs */
+            prs: number;
+            /** Run */
+            run: number;
+            /** To Go */
+            to_go: number;
+            /** Unproven */
+            unproven: number;
+        };
+        /** HarnessChange */
+        HarnessChange: {
+            /** At */
+            at: string;
+            before: components["schemas"]["Reading"];
+            /** Better */
+            better: string;
+            /** Change */
+            change: string;
+            /** Component */
+            component: string;
+            /** Due */
+            due: boolean;
+            /** Expect */
+            expect: string;
+            /** Expected Effect */
+            expected_effect?: number | null;
+            /** Expected Value */
+            expected_value?: string | null;
+            /** Gain */
+            gain: number | null;
+            /** Give Up After */
+            give_up_after: string | null;
+            /** Gulf */
+            gulf?: string | null;
+            /** Id */
+            id: string;
+            /** Judge After */
+            judge_after: string;
+            latest: components["schemas"]["Observation"] | null;
+            /** Metric */
+            metric: string;
+            /** Observations */
+            observations: number;
+            /** Observed Effect */
+            observed_effect: number | null;
+            /** Problem */
+            problem?: string | null;
+            /** Rationale */
+            rationale: string;
+            spend: components["schemas"]["ChangeSpend"];
+            /** Spend Lines */
+            spend_lines: components["schemas"]["SpendLine"][];
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "waiting" | "as_expected" | "no_change" | "contrary" | "insufficient";
+            /** Type */
+            type: string;
+            /** Usd Per Unit */
+            usd_per_unit: number | null;
+            /** Window */
+            window: string;
+        };
+        /** HarnessChanges */
+        HarnessChanges: {
+            /** By Gulf */
+            by_gulf: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            };
+            /** Changes */
+            changes: components["schemas"]["HarnessChange"][];
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+            spend: components["schemas"]["SpendTotal"];
+            /** Total */
+            total: number;
+        };
+        /** HeadlineInputs */
+        HeadlineInputs: {
+            /** Finding Packs */
+            finding_packs: number;
+            /** First Scan */
+            first_scan: string | null;
+            /** Open Finding Packs */
+            open_finding_packs: number;
+            /** Runs */
+            runs: number;
+        };
+        /**
+         * HistoryPoint
+         * @description One measurement. A field added later is absent from the rows before it.
+         */
+        HistoryPoint: {
+            /** Agent Prs */
+            agent_prs?: number | null;
+            /** At */
+            at: string;
+            /** Dispute Rate */
+            dispute_rate?: number | null;
+            /** False Resolve Rate */
+            false_resolve_rate?: number | null;
+            /** False Resolve Rate Since Bar */
+            false_resolve_rate_since_bar?: number | null;
+            /** False Resolve Rate Window */
+            false_resolve_rate_window?: number | null;
+            /** Gc Closed */
+            gc_closed?: number | null;
+            /** Gc Reopen Rate */
+            gc_reopen_rate?: number | null;
+            /** Introduced Medium Plus Per Merge */
+            introduced_medium_plus_per_merge?: number | null;
+            /** Open Finding Packs */
+            open_finding_packs?: number | null;
+            /** Pack Revert Rate */
+            pack_revert_rate?: number | null;
+            /** Recurrence Observed */
+            recurrence_observed?: number | null;
+            /** Recurrence Rate */
+            recurrence_rate?: number | null;
+            /** Reopen Rate */
+            reopen_rate?: number | null;
+            /** Revert Rate */
+            revert_rate?: number | null;
+            /** Scan Persistence */
+            scan_persistence?: number | null;
+            /** Trailer Packs */
+            trailer_packs?: number | null;
+            /** Unlanded Fixes */
+            unlanded_fixes?: number | null;
+            /** Unverified Packs */
+            unverified_packs?: number | null;
+            /** Verified Agent Prs */
+            verified_agent_prs?: number | null;
+            /** Verified Mature Share */
+            verified_mature_share?: number | null;
+            /** Waiver Rate */
+            waiver_rate?: number | null;
+        };
+        /** IdentityRule */
+        IdentityRule: {
+            /** How */
+            how: string;
+            /** Source */
+            source: string;
+            /** Where */
+            where: string;
+        };
+        /** LastHarm */
+        LastHarm: {
+            /** At */
+            at: string | null;
+            /** Candidate */
+            candidate?: string | null;
+            /** Kind */
+            kind: string;
+            /** Labelled At */
+            labelled_at?: string | null;
+            /** Labelled By */
+            labelled_by?: string | null;
+            /** Note */
+            note?: string | null;
+            /** Pr */
+            pr: string | null;
+            /** Reverts */
+            reverts?: string[] | null;
+            /** Why */
+            why: string;
+        };
+        /** LaterOutcomes */
+        LaterOutcomes: {
+            /** Came Back */
+            came_back?: number | null;
+            /** Harm Labelled */
+            harm_labelled?: number | null;
+            /** Harm Pending Label */
+            harm_pending_label?: number | null;
+            /** Known */
+            known: boolean;
+            /** Mature */
+            mature?: number | null;
+            /** Packs Without Pr */
+            packs_without_pr?: number | null;
+            /** Prs */
+            prs?: number | null;
+            /** Reverted */
+            reverted?: number | null;
+            /** Signal */
+            signal?: string | null;
+            /** Why */
+            why?: string | null;
+        };
+        /** LintOnly */
+        LintOnly: {
+            /** Lint Only */
+            lint_only: number;
+            /** Lint Only Since Bar */
+            lint_only_since_bar: number;
+            /** Manual */
+            manual: number;
+            /** Rate */
+            rate: number | null;
+            /** Rate Since Bar */
+            rate_since_bar: number | null;
+            /** Since Bar */
+            since_bar: number;
+            /** Validator */
+            validator: number;
+            /** Waiver Rate */
+            waiver_rate: number | null;
+            window: components["schemas"]["BarWindow"];
+        };
+        /** LiveTagGrants */
+        LiveTagGrants: {
+            /** Levels */
+            levels: ("nightly" | "rc" | "release")[];
+            /** Live */
+            live: components["schemas"]["TagGrant"][];
+            /** Rule */
+            rule: string;
+            /** Source */
+            source: string;
+        };
+        /** LoopRoute */
+        LoopRoute: {
+            /** Agent */
+            agent: string;
+            /** Comparison */
+            comparison: string | null;
+            /** Model */
+            model: string;
+            /** Tier */
+            tier: string;
+            /** Why */
+            why: string;
+        };
+        /** Maturing */
+        Maturing: {
+            /** Count */
+            count: number;
+            /** Listed */
+            listed: boolean;
+            /** Mature Days */
+            mature_days: number;
+            /** Oldest Matures At */
+            oldest_matures_at: string | null;
+            /** Prs */
+            prs: components["schemas"]["MaturingPr"][];
+        };
+        /** MaturingPr */
+        MaturingPr: {
+            /** Matures At */
+            matures_at: string | null;
+            /** Merged At */
+            merged_at: string | null;
+            /** Pr */
+            pr: string | null;
+        };
+        /** MergeCap */
+        MergeCap: {
+            /** Cap */
+            cap: string;
+            /** Source */
+            source: string;
+            /** When */
+            when: string;
+        };
+        /** MergeCredential */
+        MergeCredential: {
+            /** Identity */
+            identity: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "none" | "static_token" | "app" | "misconfigured";
+            /** Permissions */
+            permissions: {
+                [key: string]: string;
+            } | null;
+            /** Problem */
+            problem: string | null;
+            /** Rule */
+            rule: string;
+            /** Set */
+            set: boolean;
+            /** Setting */
+            setting: string;
+            /** Source */
+            source: string;
+            /** Text */
+            text: string;
+        };
+        /** MergeGrant */
+        MergeGrant: {
+            /** Action */
+            action: string;
+            /** Agent */
+            agent: string;
+            /** At */
+            at: string;
+            /** By */
+            by: string;
+            /** Expires */
+            expires: string;
+            /** Id */
+            id: string;
+            /** Reason */
+            reason: string;
+            /** Recorded By */
+            recorded_by: string;
+            /** Repos */
+            repos: string[];
+            /** Tier Ceiling */
+            tier_ceiling: ("LOW" | "MEDIUM" | "HIGH") | null;
+        };
+        /** MergeGrants */
+        MergeGrants: {
+            /** Grants */
+            grants: components["schemas"]["MergeGrant"][];
+            /** Max Days */
+            max_days: number;
+            /** Min Reason */
+            min_reason: number;
+        };
+        /** MergeRoute */
+        MergeRoute: {
+            /** Base */
+            base: string;
+            /** Conditions */
+            conditions: components["schemas"]["CodeRule"][];
+            credential: components["schemas"]["MergeCredential"];
+            /** Method */
+            method: string;
+            /** Not Previewed */
+            not_previewed: string[];
+            /** Route */
+            route: string;
+            /** Rule */
+            rule: string;
+            /** Source */
+            source: string;
+        };
+        /** MetricsExit */
+        MetricsExit: {
+            /** Met */
+            met: boolean;
+            /** Note */
+            note?: string | null;
+            /** Weeks */
+            weeks: number;
+            /** Worse */
+            worse?: components["schemas"]["WorseMetric"][] | null;
+        };
+        /** ModelRule */
+        ModelRule: {
+            /** Agents */
+            agents: string[];
+            /** Comparison */
+            comparison?: string | null;
+            /** Max Token Scope */
+            max_token_scope: string[];
+            /** Models */
+            models: string[];
+            /** Source */
+            source: string;
+            /** Tier */
+            tier: string;
+            /** When */
+            when: string;
+        };
+        /** ModelScope */
+        ModelScope: {
+            /** Max Scope */
+            max_scope: string;
+            /** Model */
+            model: string;
+            /** Source */
+            source: string;
+        };
+        /** ModelTiers */
+        ModelTiers: {
+            /** Comparisons */
+            comparisons: components["schemas"]["Split"][];
+            /** Comparisons Page */
+            comparisons_page: string;
+            /** Comparisons Source */
+            comparisons_source: string;
+            /** Note */
+            note: string;
+            /** Rules */
+            rules: components["schemas"]["ModelRule"][];
+            /** Security Title Pattern */
+            security_title_pattern: string;
+        };
+        /** Need */
+        Need: {
+            /** Code */
+            code: string;
+            /** Have */
+            have?: number | null;
+            /** More */
+            more?: number | null;
+            /** Need */
+            need?: number | null;
+            /** Text */
+            text: string;
+        };
+        /** NextRank */
+        NextRank: {
+            /** Keeps */
+            keeps?: string | null;
+            /** Needs */
+            needs: components["schemas"]["Need"][];
+            progress: components["schemas"]["Progress"];
+            /** Rank */
+            rank: ("report" | "pr" | "merge") | null;
+        };
+        /** NightlyTagCall */
+        NightlyTagCall: {
+            /** Codes */
+            codes: string[];
+            /** Level */
+            level: string;
+            /** Outcome */
+            outcome: string;
+            /** Reasons */
+            reasons: string[];
+            /** Repo */
+            repo: string;
+            /** Sha */
+            sha: string | null;
+            /** Tag */
+            tag: string | null;
+            /** Text */
+            text: string;
+        };
+        /** NightlyTags */
+        NightlyTags: {
+            /** At */
+            at: string;
+            /** Calls */
+            calls: components["schemas"]["NightlyTagCall"][];
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+            /** Date */
+            date: string;
+            /** Dry Run */
+            dry_run: boolean;
+            /** Failed */
+            failed: boolean;
+            /** Grants */
+            grants: number;
+            /** Note */
+            note: string | null;
+            /** Repos */
+            repos: string[];
+        };
+        /** NoHistory */
+        NoHistory: {
+            /** Agent */
+            agent: string;
+            /**
+             * Rank
+             * @enum {string}
+             */
+            rank: "report" | "pr" | "merge";
+            /**
+             * Tier
+             * @enum {string}
+             */
+            tier: "LOW" | "MEDIUM" | "HIGH";
+        };
+        /** NotCounted */
+        NotCounted: {
+            /** Packs */
+            packs: number;
+            /** Sessions */
+            sessions: number;
+        };
+        /** Observation */
+        Observation: {
+            after: components["schemas"]["Reading"];
+            /** At */
+            at: string;
+            /** Change Id */
+            change_id: string;
+            /** Final */
+            final?: boolean | null;
+            /** Source */
+            source?: string | null;
+            /** Type */
+            type: string;
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "waiting" | "as_expected" | "no_change" | "contrary" | "insufficient";
+            /** Window */
+            window?: string | null;
+        };
+        /**
+         * OtherHarm
+         * @description Harm that doesn't block a tag, counted, with where a person looks.
+         */
+        OtherHarm: {
+            /** Blocking Kinds */
+            blocking_kinds: string[];
+            /** Came Back */
+            came_back: number;
+            /** Note */
+            note: string;
+            /** Unlabelled */
+            unlabelled: number;
+            /** Where */
+            where: {
+                [key: string]: string;
+            };
+            /** Window */
+            window: string;
+        };
+        /** PackArm */
+        PackArm: {
+            /** Agent */
+            agent: string | null;
+            /** Comparison */
+            comparison: string | null;
+            /** Deterministic */
+            deterministic: string;
+            /** Excluded */
+            excluded: string | null;
+            loop_route: components["schemas"]["LoopRoute"];
+            /** Model */
+            model: string | null;
+            /** Pack Id */
+            pack_id: string;
+            /** Repo */
+            repo: string | null;
+            /** Severity */
+            severity: string | null;
+            /** Status */
+            status: string | null;
+            /** Steps */
+            steps: components["schemas"]["AssignStep"][];
+            /** Tier */
+            tier: string;
+        };
+        /** PackGc */
+        PackGc: {
+            /** Closed */
+            closed: number;
+            not_gc: components["schemas"]["ClosedByHand"];
+            /** Rate */
+            rate: number | null;
+        };
+        /** PairGap */
+        PairGap: {
+            /** A */
+            a: string;
+            /** B */
+            b: string;
+            /** Detectable Gap */
+            detectable_gap: number | null;
+            /** Gap */
+            gap: number | null;
+            /** Gap Interval */
+            gap_interval: number[] | null;
+            /** N A */
+            n_a: number;
+            /** N B */
+            n_b: number;
+            /** N For 10 Points */
+            n_for_10_points: number | null;
+            /** Rate A */
+            rate_a: number | null;
+            /** Rate B */
+            rate_b: number | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "not_enough_data" | "no_gap_shown" | "gap_shown";
+            /** Text */
+            text: string;
+        };
+        /** Persistence */
+        Persistence: {
+            /** Findings */
+            findings: number;
+            /** Rate */
+            rate: number | null;
+            /** Refound */
+            refound: number;
+        };
+        /** Pin */
+        Pin: {
+            /** Agent */
+            agent: string;
+            /**
+             * Rank
+             * @enum {string}
+             */
+            rank: "report" | "pr" | "merge";
+            /** Reason */
+            reason: string;
+            /** Repo */
+            repo: string;
+            /** Tier */
+            tier: string;
+        };
+        /** Pins */
+        Pins: {
+            /** Entries */
+            entries: components["schemas"]["Pin"][];
+            /** Rule */
+            rule: string;
+            /** Source */
+            source: string;
+        };
+        /** PolicyMerge */
+        PolicyMerge: {
+            merge_grants: components["schemas"]["RuleItem"];
+            merge_route: components["schemas"]["MergeRoute"];
+        };
+        /** PolicyPaths */
+        PolicyPaths: {
+            /** Cap */
+            cap: string;
+            /** Paths */
+            paths: string[];
+            /** Rule */
+            rule: string;
+            /** Source */
+            source: string;
+        };
+        /** PolicyRules */
+        PolicyRules: {
+            defines: components["schemas"]["Defines"];
+            earned: components["schemas"]["Earned"];
+            /** Generated At */
+            generated_at: string;
+            overrides: components["schemas"]["RuleOverrides"];
+            /** Profile */
+            profile: string | null;
+            unlocks: components["schemas"]["RuleUnlocks"];
+        };
+        /** PolicyTag */
+        PolicyTag: {
+            tag_grants: components["schemas"]["LiveTagGrants"];
+            tag_route: components["schemas"]["TagRoute"];
+        };
+        /** Predecessor */
+        Predecessor: {
+            /** New */
+            new: string;
+            /** Replaces */
+            replaces: string;
+            /** Rule */
+            rule: string;
+            /** Source */
+            source: string;
+        };
+        /** Prior */
+        Prior: {
+            /** Attributions */
+            attributions: {
+                [key: string]: number;
+            };
+            /** By */
+            by: string;
+            /** Came Back */
+            came_back: {
+                [key: string]: number;
+            };
+            /** Fixed Forward */
+            fixed_forward: number;
+            /** Packs */
+            packs: number;
+            /** Prs */
+            prs: number;
+            /** Rate */
+            rate: number | null;
+            /** Reverted */
+            reverted: number;
+            /** Text */
+            text: string;
+        };
+        /** Progress */
+        Progress: {
+            /** Fraction */
+            fraction: number;
+            /** N */
+            n: number;
+            /** Run */
+            run: number;
+        };
+        /** RankPolicy */
+        RankPolicy: {
+            /**
+             * Ceiling
+             * @enum {string}
+             */
+            ceiling: "report" | "pr" | "merge";
+            /**
+             * Default
+             * @enum {string}
+             */
+            default: "report" | "pr" | "merge";
+            /** Earn */
+            earn: {
+                [key: string]: number;
+            };
+            effectiveness: components["schemas"]["EffectivenessRule"];
+            /**
+             * Floor
+             * @enum {string}
+             */
+            floor: "report" | "pr" | "merge";
+            /** Mature Days */
+            mature_days: number;
+            /** Page */
+            page: string;
+        };
+        /** RankRule */
+        RankRule: {
+            /** Level */
+            level: string;
+            /** Marks */
+            marks: string[];
+            /** Order */
+            order: number;
+            /** Permits */
+            permits: string;
+            /** Rank */
+            rank: string;
+            /** Reached */
+            reached: string;
+            /** Source */
+            source: string;
+        };
+        /** Reading */
+        Reading: {
+            /** Measured At */
+            measured_at?: string | null;
+            /** Min N */
+            min_n?: number | null;
+            /** N */
+            n?: number | null;
+            /** Since */
+            since?: string | null;
+            /** Status */
+            status?: string | null;
+            /** Value */
+            value?: number | null;
+        };
+        /** RecentMerge */
+        RecentMerge: {
+            /** At */
+            at: string | null;
+            /** Codes */
+            codes: components["schemas"]["CodeText"][];
+            /** Grant */
+            grant?: string | null;
+            /** Merge Sha */
+            merge_sha?: string | null;
+            /** Outcome */
+            outcome: string;
+            /** Pr */
+            pr: number | null;
+            /** Reasons */
+            reasons: string[];
+            /** Repo */
+            repo: string;
+            /** Source */
+            source: string;
+            /** Url */
+            url?: string | null;
+            /** Who */
+            who: string;
+        };
+        /** Recurrence */
+        Recurrence: {
+            /** Evidence */
+            evidence: string;
+            /** Kind */
+            kind: string;
+            /** Pack Id */
+            pack_id: string;
+            /** Path */
+            path: string;
+            /** Repo */
+            repo: string;
+            /** Resolve Note */
+            resolve_note: string;
+            /** Resolved At */
+            resolved_at: string;
+            /** Title */
+            title: string;
+        };
+        /** Refusals */
+        Refusals: {
+            /** Count */
+            count: number;
+            /** Day */
+            day: string;
+            /** Route */
+            route: string;
+        };
+        /** RepoRates */
+        RepoRates: {
+            /** Disputed */
+            disputed: number;
+            /** Lint Rate */
+            lint_rate: number | null;
+            /** Observed */
+            observed: number;
+            /** Persistence */
+            persistence: number | null;
+            /** Regressed */
+            regressed: number;
+            /** Repo */
+            repo: string;
+            /** Validator */
+            validator: number;
+        };
         /** RepoRunRow */
         RepoRunRow: {
             /** Attempts */
@@ -170,6 +2176,55 @@ export interface components {
             name: string;
             /** Url */
             url: string;
+        };
+        /** RevertedPrs */
+        RevertedPrs: {
+            /** Fixed Forward */
+            fixed_forward: number;
+            /** Mature */
+            mature: number;
+            /** Mature Days */
+            mature_days: number;
+            /** Observed */
+            observed: number;
+            /** Rate */
+            rate: number | null;
+            /** Reverted */
+            reverted: number;
+        };
+        /** RuleInForce */
+        RuleInForce: {
+            /** Applies */
+            applies: boolean;
+            /** Key */
+            key?: string | null;
+            /** Rule */
+            rule: string;
+            /** Source */
+            source: string;
+        };
+        /** RuleItem */
+        RuleItem: {
+            /** Rule */
+            rule: string;
+            /** Source */
+            source: string;
+        };
+        /** RuleOverrides */
+        RuleOverrides: {
+            config_overrides: components["schemas"]["Pins"];
+            /** Merge Caps */
+            merge_caps: components["schemas"]["MergeCap"][];
+            policy_paths: components["schemas"]["PolicyPaths"];
+            sensitive: components["schemas"]["Sensitive"];
+            suspensions: components["schemas"]["Suspensions"];
+        };
+        /** RuleUnlocks */
+        RuleUnlocks: {
+            model_tiers: components["schemas"]["ModelTiers"];
+            /** Ranks */
+            ranks: components["schemas"]["RankRule"][];
+            tokens: components["schemas"]["Tokens"];
         };
         /** Run */
         Run: {
@@ -318,12 +2373,706 @@ export interface components {
             /** Total */
             total: number;
         };
+        /** RuntimeItem */
+        RuntimeItem: {
+            /** Needs */
+            needs: string;
+            /** Pack Id */
+            pack_id: string;
+            /** Repo */
+            repo: string;
+            /** Resolved At */
+            resolved_at: string | null;
+            /** Title */
+            title: string;
+            /** Waiver */
+            waiver: string;
+        };
+        /** RuntimeUnchecked */
+        RuntimeUnchecked: {
+            /** By Repo */
+            by_repo: {
+                [key: string]: number;
+            };
+            /** Items */
+            items: components["schemas"]["RuntimeItem"][];
+            /** Not Runtime */
+            not_runtime: {
+                [key: string]: number;
+            };
+            /** Total */
+            total: number;
+        };
+        /** ScopeRule */
+        ScopeRule: {
+            /** Permits */
+            permits: string;
+            /** Scope */
+            scope: string;
+            /** Source */
+            source: string;
+        };
+        /** Sensitive */
+        Sensitive: {
+            /** Cap */
+            cap: string;
+            /** Classes */
+            classes: string[];
+            /** Paths */
+            paths: string[];
+            /** Rule */
+            rule: string;
+            /** Security Classes */
+            security_classes: string[];
+            /** Security Title Pattern */
+            security_title_pattern: string;
+            /** Source */
+            source: string;
+            /** Title Patterns */
+            title_patterns: string[];
+        };
+        /** Setting */
+        Setting: {
+            /** Key */
+            key: string;
+            /** Meaning */
+            meaning: string;
+            /** Source */
+            source: string;
+            /** Value */
+            value: string | number | boolean | unknown[] | {
+                [key: string]: unknown;
+            } | null;
+        };
         /** Skipped */
         Skipped: {
             /** Id */
             id: string;
             /** Why */
             why: string;
+        };
+        /** SkippedPacks */
+        SkippedPacks: {
+            /** Budget */
+            budget: boolean;
+            /** Events */
+            events: number;
+            /** Last Why */
+            last_why: string;
+            /** Never Attempted */
+            never_attempted: number;
+            /** Packs */
+            packs: number;
+            /** Runs */
+            runs: number;
+            /** Text */
+            text: string;
+        };
+        /** SpendLine */
+        SpendLine: {
+            /** At */
+            at: string;
+            /** Change Id */
+            change_id: string;
+            /** Note */
+            note: string;
+            /** Type */
+            type: string;
+            /** Usd */
+            usd: number;
+        };
+        /** SpendTotal */
+        SpendTotal: {
+            /** Changes Priced */
+            changes_priced: number;
+            /** Changes Unknown */
+            changes_unknown: number;
+            /** Usd */
+            usd: number;
+        };
+        /** Split */
+        Split: {
+            /** Arms */
+            arms: components["schemas"]["SplitArm"][];
+            /** Covers Pct */
+            covers_pct: number;
+            /** Deal */
+            deal: string;
+            /** Name */
+            name: string;
+            /** Note */
+            note: string;
+            /** Rule */
+            rule: string;
+            /** Salt */
+            salt: string;
+            /** Sample */
+            sample: string | null;
+            /** Sample Per Arm */
+            sample_per_arm: {
+                [key: string]: number;
+            } | null;
+            /** Source */
+            source: string;
+            /** Start */
+            start: string | null;
+            /** Tier */
+            tier: string;
+        };
+        /** SplitArm */
+        SplitArm: {
+            /** Agent */
+            agent: string;
+            /** Max Token Scope */
+            max_token_scope: string;
+            /** Model */
+            model: string;
+            /** Night Budget Usd */
+            night_budget_usd: number | null;
+            /** Outside */
+            outside: boolean;
+            /** Share Pct */
+            share_pct: number | null;
+            /** Source */
+            source: string;
+            /** Stop */
+            stop: string | null;
+        };
+        /** StartRank */
+        StartRank: {
+            /** Rank */
+            rank: string;
+            /** Source */
+            source: string;
+        };
+        /** SuspendedScope */
+        SuspendedScope: {
+            /** Agent */
+            agent: string;
+            /** At */
+            at: string | null;
+            /** By */
+            by: string | null;
+            /** Finding Class */
+            finding_class: string;
+            /** Id */
+            id: string;
+            /** Reason */
+            reason: string;
+            /** Repo */
+            repo: string;
+        };
+        /** Suspensions */
+        Suspensions: {
+            /** Active */
+            active: components["schemas"]["ActiveSuspension"][];
+            /** Rule */
+            rule: string;
+            /** Source */
+            source: string;
+        };
+        /** TagCondition */
+        TagCondition: {
+            /** Code */
+            code: string;
+            /** Levels */
+            levels: string[];
+            /** Rule */
+            rule: string;
+            /** Source */
+            source: string;
+        };
+        /** TagDecision */
+        TagDecision: {
+            /** Codes */
+            codes: string[];
+            /** Facts */
+            facts: {
+                [key: string]: unknown;
+            };
+            /** Grant */
+            grant: string | null;
+            /** How */
+            how: string;
+            /** Level */
+            level: string;
+            /** Not Checked */
+            not_checked: {
+                [key: string]: string;
+            };
+            /** Reasons */
+            reasons: string[];
+            /** Repo */
+            repo: string;
+            /** Sha */
+            sha: string | null;
+            /** Tag */
+            tag: string | null;
+            /** Text */
+            text: string;
+            /** Would Tag */
+            would_tag: boolean;
+        };
+        /** TagForecast */
+        TagForecast: {
+            /** Cached */
+            cached: boolean;
+            /** Generated At */
+            generated_at: string;
+            /** Not Checked */
+            not_checked: {
+                [key: string]: string;
+            };
+            /** Repos */
+            repos: components["schemas"]["ForecastRepo"][];
+            /** Source */
+            source: string;
+        };
+        /** TagGrant */
+        TagGrant: {
+            /** Action */
+            action: string;
+            /** At */
+            at: string;
+            /** By */
+            by: string;
+            /** Expires */
+            expires: string;
+            /** Id */
+            id: string;
+            /**
+             * Level
+             * @enum {string}
+             */
+            level: "nightly" | "rc" | "release";
+            /** Reason */
+            reason: string;
+            /** Recorded By */
+            recorded_by: string;
+            /** Repo */
+            repo: string;
+        };
+        /** TagGrantDecided */
+        TagGrantDecided: {
+            /** Action */
+            action: string;
+            /** At */
+            at: string;
+            /** By */
+            by: string;
+            decide: components["schemas"]["TagDecision"];
+            /** Expires */
+            expires: string;
+            /** Id */
+            id: string;
+            /**
+             * Level
+             * @enum {string}
+             */
+            level: "nightly" | "rc" | "release";
+            /** Reason */
+            reason: string;
+            /** Recorded By */
+            recorded_by: string;
+            /** Repo */
+            repo: string;
+        };
+        /** TagGrantView */
+        TagGrantView: {
+            /** At */
+            at: string;
+            /** By */
+            by: string;
+            /** Expires */
+            expires: string;
+            /** Id */
+            id: string;
+            /**
+             * Level
+             * @enum {string}
+             */
+            level: "nightly" | "rc" | "release";
+            /** Reason */
+            reason: string;
+            /** Repo */
+            repo: string;
+        };
+        /** TagGrants */
+        TagGrants: {
+            /** Grants */
+            grants: components["schemas"]["TagGrantDecided"][];
+            /** Levels */
+            levels: ("nightly" | "rc" | "release")[];
+            /** Max Days */
+            max_days: number;
+            /** Min Reason */
+            min_reason: number;
+        };
+        /** TagLevelRule */
+        TagLevelRule: {
+            /** Includes */
+            includes: ("nightly" | "rc" | "release")[];
+            /**
+             * Level
+             * @enum {string}
+             */
+            level: "nightly" | "rc" | "release";
+            /** Requires */
+            requires: components["schemas"]["CodeText"][];
+            /** Tags */
+            tags: string;
+        };
+        /** TagMade */
+        TagMade: {
+            /** At */
+            at: string | null;
+            /** Caller */
+            caller: string | null;
+            /** Grant */
+            grant: string | null;
+            /** Level */
+            level: string;
+            /** Repo */
+            repo: string;
+            /** Sha */
+            sha: string | null;
+            /** Tag */
+            tag: string;
+        };
+        /** TagRoute */
+        TagRoute: {
+            /** Conditions */
+            conditions: components["schemas"]["TagCondition"][];
+            /** Decide */
+            decide: string;
+            /** Levels */
+            levels: ("nightly" | "rc" | "release")[];
+            /** Next Version */
+            next_version: {
+                [key: string]: string;
+            };
+            /** Rc Age Nights */
+            rc_age_nights: number;
+            /** Route */
+            route: string;
+            /** Rule */
+            rule: string;
+            /** Source */
+            source: string;
+            /** Trust Max Age Hours */
+            trust_max_age_hours: number;
+        };
+        /** Tagging */
+        Tagging: {
+            /** Every Level */
+            every_level: components["schemas"]["CodeText"][];
+            /** Forecast */
+            forecast: string;
+            /** Grants */
+            grants: components["schemas"]["TagGrantView"][];
+            /** Levels */
+            levels: components["schemas"]["TagLevelRule"][];
+            nightly: components["schemas"]["NightlyTags"] | null;
+            /** Recent */
+            recent: components["schemas"]["TagMade"][];
+            /** Source */
+            source: string;
+        };
+        /** TextItem */
+        TextItem: {
+            /** Source */
+            source: string;
+            /** Text */
+            text: string;
+        };
+        /** TierRule */
+        TierRule: {
+            /** Failure Rate Bound */
+            failure_rate_bound: number;
+            /** Meaning */
+            meaning: string;
+            /** N */
+            n: number;
+            /** Severities */
+            severities: string[];
+            /** Source */
+            source: string;
+            /** Tier */
+            tier: string;
+            /** Tolerance */
+            tolerance?: number | null;
+        };
+        /** Tokens */
+        Tokens: {
+            /** Max Scope By Model */
+            max_scope_by_model: components["schemas"]["ModelScope"][];
+            /** Scopes */
+            scopes: components["schemas"]["ScopeRule"][];
+            /** Unlisted Model */
+            unlisted_model: string;
+            /** Work Routes */
+            work_routes: components["schemas"]["WorkRoute"][];
+        };
+        /** TrustActivity */
+        TrustActivity: {
+            agent_prs: components["schemas"]["AgentPrs"] | null;
+            /** Flow */
+            flow: {
+                [key: string]: components["schemas"]["WeekFlow"];
+            };
+            /** Generated At */
+            generated_at: string;
+            /** Recurrences */
+            recurrences: components["schemas"]["Recurrence"][];
+            /** Recurrences Total */
+            recurrences_total: number;
+        };
+        /** TrustEvidence */
+        TrustEvidence: {
+            causes: components["schemas"]["Causes"];
+            fidelity: components["schemas"]["Fidelity"];
+            /** Generated At */
+            generated_at: string;
+            /** Repos */
+            repos: components["schemas"]["RepoRates"][];
+            runtime: components["schemas"]["RuntimeUnchecked"];
+        };
+        /** TrustGates */
+        TrustGates: {
+            /** Evaluated At */
+            evaluated_at: string | null;
+            exit: components["schemas"]["EpicExit"] | null;
+            /** Gates */
+            gates: components["schemas"]["GateRow"][];
+            /** Rule */
+            rule: string;
+            /** Source */
+            source: string;
+            summary: components["schemas"]["GateSummary"] | null;
+        };
+        /** TrustHeadline */
+        TrustHeadline: {
+            agent_prs: components["schemas"]["RevertedPrs"] | null;
+            false_resolve: components["schemas"]["LintOnly"];
+            gc: components["schemas"]["PackGc"];
+            /** Generated At */
+            generated_at: string;
+            inputs: components["schemas"]["HeadlineInputs"];
+            recurrence: components["schemas"]["CameBack"];
+            /** Reopen Rate */
+            reopen_rate: number | null;
+            scan_persistence: components["schemas"]["Persistence"];
+            /** Unverified Packs */
+            unverified_packs: number;
+        };
+        /** TrustHistory */
+        TrustHistory: {
+            /** History */
+            history: components["schemas"]["HistoryPoint"][];
+        };
+        /** TrustRanks */
+        TrustRanks: {
+            /** Agents */
+            agents: string[];
+            comparisons: components["schemas"]["ComparisonsLink"];
+            cost: components["schemas"]["CostSource"];
+            /** Generated At */
+            generated_at: string;
+            /** Grants Live */
+            grants_live: number;
+            /** Harm Label Page */
+            harm_label_page: string;
+            policy: components["schemas"]["RankPolicy"];
+            /** Profile */
+            profile: string | null;
+            /** Ranks */
+            ranks: ("report" | "pr" | "merge")[];
+            /** Refreshed At */
+            refreshed_at: string | null;
+            /** Source */
+            source: string;
+            /** State Has Ranks */
+            state_has_ranks: boolean;
+            /** Suspensions Active */
+            suspensions_active: number;
+            tagging: components["schemas"]["Tagging"];
+            /** Tiers */
+            tiers: ("LOW" | "MEDIUM" | "HIGH")[];
+            /** Units */
+            units: components["schemas"]["Unit"][];
+        };
+        /** TrustUnits */
+        TrustUnits: {
+            /** Generated At */
+            generated_at: string;
+            /** Grants Live */
+            grants_live: number;
+            /** Harm Label Page */
+            harm_label_page: string;
+            /** No History */
+            no_history: components["schemas"]["NoHistory"][];
+            /** Pending Harm Candidates */
+            pending_harm_candidates: number;
+            /** Pending Harm Candidates Verified */
+            pending_harm_candidates_verified: number;
+            policy: components["schemas"]["RankPolicy"];
+            /** Refreshed At */
+            refreshed_at: string | null;
+            /** State Has Ranks */
+            state_has_ranks: boolean;
+            /** Suspensions Active */
+            suspensions_active: number;
+            /** Units */
+            units: components["schemas"]["UnitRow"][];
+        };
+        /** Unit */
+        Unit: {
+            /** Agent */
+            agent: string;
+            badges: components["schemas"]["Badges"];
+            /** By Class */
+            by_class: {
+                [key: string]: number;
+            };
+            /** By Repo */
+            by_repo: {
+                [key: string]: number;
+            };
+            cost: components["schemas"]["UnitCost"];
+            decide: components["schemas"]["Decision"];
+            effectiveness: components["schemas"]["UnitEffectiveness"];
+            /** History */
+            history: boolean;
+            /** In State */
+            in_state: boolean;
+            last_harm: components["schemas"]["LastHarm"] | null;
+            next: components["schemas"]["NextRank"];
+            prior: components["schemas"]["Prior"] | null;
+            /**
+             * Rank
+             * @enum {string}
+             */
+            rank: "report" | "pr" | "merge";
+            /** Reason */
+            reason: string;
+            /** Recent */
+            recent: components["schemas"]["RecentMerge"][];
+            run: components["schemas"]["HarmRun"];
+            /** Since */
+            since: string | null;
+            /**
+             * Tier
+             * @enum {string}
+             */
+            tier: "LOW" | "MEDIUM" | "HIGH";
+            /** Unit */
+            unit: string;
+            unlocks: components["schemas"]["Unlocks"];
+        };
+        /** UnitCost */
+        UnitCost: {
+            /** Note */
+            note: string;
+            /** Rows */
+            rows: components["schemas"]["CostRow"][];
+        };
+        /** UnitEffectiveness */
+        UnitEffectiveness: {
+            /** Came Back */
+            came_back: number;
+            /** Lower */
+            lower: number;
+            /** Min Sample */
+            min_sample: number;
+            /** Packs */
+            packs: number;
+            /** Rate */
+            rate: number | null;
+            /** Sample Fraction */
+            sample_fraction: number;
+            /** Signal */
+            signal: string;
+            /** Tolerance */
+            tolerance: number;
+            /** Upper */
+            upper: number;
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "short" | "below" | "above" | "unclear";
+            /** Window */
+            window: number;
+        };
+        /** UnitRow */
+        UnitRow: {
+            /** Agent */
+            agent: string;
+            badges: components["schemas"]["Badges"];
+            /** Blocker */
+            blocker: string | null;
+            /** Blockers */
+            blockers: number;
+            /** Came Back */
+            came_back: number;
+            /** Fraction */
+            fraction: number;
+            /** Harms */
+            harms: number;
+            /** In State */
+            in_state: boolean;
+            /** Lower */
+            lower: number;
+            /** Maturing */
+            maturing: number;
+            /** May Merge */
+            may_merge: boolean;
+            /** Merge By Grant */
+            merge_by_grant: boolean;
+            /** Min Sample */
+            min_sample: number;
+            /** N */
+            n: number;
+            /** Next Rank */
+            next_rank: ("report" | "pr" | "merge") | null;
+            /** Packs */
+            packs: number;
+            /**
+             * Rank
+             * @enum {string}
+             */
+            rank: "report" | "pr" | "merge";
+            /** Run */
+            run: number;
+            /**
+             * Tier
+             * @enum {string}
+             */
+            tier: "LOW" | "MEDIUM" | "HIGH";
+            /** Tolerance */
+            tolerance: number;
+            /** Unit */
+            unit: string;
+            /** Upper */
+            upper: number;
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "short" | "below" | "above" | "unclear";
+            /** Waiting Labels */
+            waiting_labels: number;
+        };
+        /** Unlocks */
+        Unlocks: {
+            /** Lines */
+            lines: string[];
+            /** May Merge */
+            may_merge: boolean;
+            /** May Open Pr */
+            may_open_pr: boolean;
+            /** Route May Merge By Grant */
+            route_may_merge_by_grant: boolean;
         };
         /** ValidationError */
         ValidationError: {
@@ -338,6 +3087,122 @@ export interface components {
             /** Error Type */
             type: string;
         };
+        /** WaitingLabels */
+        WaitingLabels: {
+            /** Count */
+            count: number;
+            /** Ids */
+            ids: string[];
+            /** Page */
+            page: string;
+        };
+        /** WeekFlow */
+        WeekFlow: {
+            /** Gone */
+            gone: {
+                [key: string]: number;
+            };
+            /** New */
+            new: {
+                [key: string]: number;
+            };
+        };
+        /** WorkRoute */
+        WorkRoute: {
+            /** Method */
+            method: string;
+            /** Route */
+            route: string;
+            /** Source */
+            source: string;
+        };
+        /** WorseMetric */
+        WorseMetric: {
+            /** From */
+            from: number;
+            /** Metric */
+            metric: string;
+            /** To */
+            to: number;
+        };
+        /** WriteRequests */
+        WriteRequests: {
+            /** By Caller */
+            by_caller: {
+                [key: string]: number;
+            };
+            /** By Origin */
+            by_origin: {
+                [key: string]: number;
+            };
+            /** By Route */
+            by_route: {
+                [key: string]: number;
+            };
+            /** Days */
+            days: number;
+            /** Refused */
+            refused: components["schemas"]["Refusals"][];
+            /** Requests */
+            requests: number;
+        };
+        /** _GrantAdd */
+        _GrantAdd: {
+            /**
+             * Agent
+             * @description <tool>[:<model>], or * for any agent
+             */
+            agent: string;
+            /**
+             * By
+             * @description the person giving the grant
+             */
+            by: string;
+            /**
+             * Expires
+             * @description ISO time, at most 30 days ahead
+             */
+            expires: string;
+            /** Reason */
+            reason: string;
+            /** Repos */
+            repos: string[];
+            /**
+             * Tier Ceiling
+             * @description LOW, MEDIUM or HIGH; empty for any tier
+             * @default
+             */
+            tier_ceiling: string;
+        };
+        /** _GrantRevoke */
+        _GrantRevoke: {
+            /** By */
+            by: string;
+            /** Reason */
+            reason: string;
+        };
+        /** _TagGrantAdd */
+        _TagGrantAdd: {
+            /**
+             * By
+             * @description the person giving the grant
+             */
+            by: string;
+            /**
+             * Expires
+             * @description ISO time, at most 30 days ahead
+             */
+            expires: string;
+            /**
+             * Level
+             * @enum {string}
+             */
+            level: "nightly" | "rc" | "release";
+            /** Reason */
+            reason: string;
+            /** Repo */
+            repo: string;
+        };
     };
     responses: never;
     parameters: never;
@@ -347,6 +3212,229 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    get_actions_json_audit_actions_json_get: {
+        parameters: {
+            query?: {
+                days?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WriteRequests"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_merge_grant_audit_autonomy_grants_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_GrantAdd"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MergeGrant"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_merge_grants_audit_autonomy_grants_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MergeGrants"];
+                };
+            };
+        };
+    };
+    post_merge_grant_revoke_audit_autonomy_grants__grant_id__revoke_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+            };
+            path: {
+                grant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_GrantRevoke"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GrantRevoked"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_tag_grant_audit_autonomy_tag_grants_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_TagGrantAdd"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TagGrant"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_tag_grants_audit_autonomy_tag_grants_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TagGrants"];
+                };
+            };
+        };
+    };
+    post_tag_grant_revoke_audit_autonomy_tag_grants__grant_id__revoke_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+            };
+            path: {
+                grant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_GrantRevoke"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GrantRevoked"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_runs_json_audit_runs_json_get: {
         parameters: {
             query?: {
@@ -410,6 +3498,344 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_trust_activity_json_audit_trust_activity_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrustActivity"];
+                };
+            };
+        };
+    };
+    get_trust_comparisons_json_audit_trust_comparisons_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Comparisons"];
+                };
+            };
+        };
+    };
+    get_trust_comparison_assign_audit_trust_comparisons_assign_get: {
+        parameters: {
+            query: {
+                pack: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackArm"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_trust_evidence_json_audit_trust_evidence_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrustEvidence"];
+                };
+            };
+        };
+    };
+    get_trust_gates_json_audit_trust_gates_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrustGates"];
+                };
+            };
+        };
+    };
+    get_harness_changes_json_audit_trust_harness_changes_json_get: {
+        parameters: {
+            query?: {
+                /** @description waiting | as_expected | no_change | contrary | insufficient */
+                state?: string;
+                /** @description changes returned; all of them by default */
+                limit?: number | null;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HarnessChanges"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_trust_headline_json_audit_trust_headline_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrustHeadline"];
+                };
+            };
+        };
+    };
+    get_trust_history_json_audit_trust_history_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrustHistory"];
+                };
+            };
+        };
+    };
+    get_trust_policy_merge_json_audit_trust_policy_merge_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyMerge"];
+                };
+            };
+        };
+    };
+    get_trust_policy_rules_json_audit_trust_policy_rules_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyRules"];
+                };
+            };
+        };
+    };
+    get_trust_policy_tag_json_audit_trust_policy_tag_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicyTag"];
+                };
+            };
+        };
+    };
+    get_trust_ranks_json_audit_trust_ranks_json_get: {
+        parameters: {
+            query?: {
+                agent?: string;
+                tier?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrustRanks"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_trust_tagging_json_audit_trust_tagging_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TagForecast"];
+                };
+            };
+        };
+    };
+    get_trust_tagging_state_json_audit_trust_tagging_state_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Tagging"];
+                };
+            };
+        };
+    };
+    get_trust_units_json_audit_trust_units_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrustUnits"];
                 };
             };
         };
