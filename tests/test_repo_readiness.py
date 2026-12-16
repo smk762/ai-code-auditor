@@ -553,6 +553,42 @@ def test_python_ci_counts_a_coverage_floor_only_when_its_caller_sets_one(with_: 
     assert r.status == want, r.detail
 
 
+@pytest.mark.parametrize(("with_", "want"), [({}, FAIL), ({"cov-fail-under": 0}, FAIL), ({"cov-fail-under": 80}, PASS)])
+def test_a_config_floor_counts_only_when_the_caller_turns_coverage_on(with_: dict, want: str) -> None:
+    """#951: with coverage off python-ci.yml runs a plain pytest, so a fail_under in config is never applied. The
+    branch that would measure coverage is still in the step, behind a shell test on the input."""
+    files = {"src/a.py": "", "tests/test_a.py": "", "pyproject.toml": "[tool.coverage.report]\nfail_under = 80\n"}
+    r = rr.check_coverage_threshold(*_python_ci_caller(files, **with_))
+    assert r.status == want, r.detail
+    assert rr.check_ci_tests(*_python_ci_caller(files, **with_)).status == PASS  # the branch that runs is kept
+
+
+@pytest.mark.parametrize(("script", "want"), [
+    ('if [ "0" != 0 ]; then\n  a\nelse\n  b\nfi\nc', ["b", "c"]),
+    ('if [ "80" != 0 ]; then\n  a\nelse\n  b\nfi\nc', ["a", "c"]),
+    ('if [[ "on" == "on" ]]; then\n  a\nfi', ["a"]),
+    ('if [ "" = on ]; then\n  a\nfi\nc', ["c"]),
+    # nested: the inner if is the dead branch's own, and one in the live branch is read in turn
+    ('if [ 0 != 0 ]; then\n  if x; then\n    a\n  else\n    b\n  fi\nelse\n  c\nfi', ["c"]),
+    ('if [ 1 != 0 ]; then\n  if [ 0 = 1 ]; then\n    a\n  fi\n  b\nfi', ["b"]),
+    ('if [ 0 != 0 ]; then\n  if x; then a; fi\n  b\nfi\nc', ["c"]),
+])
+def test_a_shell_branch_on_known_values_is_cut_to_the_one_that_runs(script: str, want: list[str]) -> None:
+    assert [x.strip() for x in rr._live_branches(script).split("\n")] == want
+
+
+@pytest.mark.parametrize("script", [
+    'if [ "$X" != 0 ]; then\n  a\nfi',                                # not known here
+    'if [ 0 != 0 ]; then\n  a\nelif y; then\n  b\nfi',
+    'if [ 0 != 0 ]; then\n  a\nelse b\nfi',
+    'if [ 0 != 0 ]; then\n  a',
+    'if [ 0 != 0 ]; then\n  a\nfi && b',
+    'cat <<E\nif [ 0 != 0 ]; then\n  a\nfi\nE',
+])
+def test_a_shell_branch_that_cannot_be_read_for_sure_is_kept_whole(script: str) -> None:
+    assert rr._live_branches(script) == script
+
+
 @pytest.mark.parametrize(("with_", "want"), [
     ({}, FAIL),                     # typecheck defaults to false: its steps don't run
     ({"typecheck": False}, FAIL),

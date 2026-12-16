@@ -426,6 +426,44 @@ def _with_inputs(text: str, env: dict[str, Any], inputs: dict[str, Any] | None) 
     return text
 
 
+_KNOWN_IF_RE = re.compile(r"""^\s*if\s+\[\[?\s+(["']?)([\w.-]*)\1\s+(==?|!=)\s+(["']?)([\w.-]*)\4\s+\]\]?\s*;\s*then\s*$""")
+_IF_RE, _FI_RE = re.compile(r"^\s*if\b"), re.compile(r"(?:^|;)\s*fi\b")
+_ELSE_RE, _ELIF_RE = re.compile(r"^\s*else\b(.*)$"), re.compile(r"^\s*elif\b")
+
+
+def _live_branches(script: str) -> str:
+    """*script* with each ``if [ <value> =/!= <value> ]; then`` both of whose sides are plain text cut to the branch
+    that runs (#951): argus-ci's test step reads ``if [ "0" != 0 ]`` once its caller's input is in it, and its dead
+    branch is the one that measures coverage. One this can't read for sure (an ``elif``, code on the ``else`` line,
+    no ``fi``, a heredoc in the script) is left whole."""
+    if "<<" in script:
+        return script
+    out, rest = [], script.split("\n")
+    while rest:
+        line = rest.pop(0)
+        m = _KNOWN_IF_RE.match(line)
+        if not m:
+            out.append(line)
+            continue
+        depth, split, end = 1, None, None
+        for i, x in enumerate(rest):
+            if depth == 1 and (_ELIF_RE.match(x) or ((e := _ELSE_RE.match(x)) and (split is not None or e.group(1).strip()))):
+                break
+            if depth == 1 and _ELSE_RE.match(x):
+                split = i
+            depth += bool(_IF_RE.match(x)) - bool(_FI_RE.search(x))
+            if depth == 0:
+                end = i
+                break
+        if end is None or rest[end].strip() != "fi":
+            out.append(line)
+            continue
+        cut = end if split is None else split
+        runs = (m.group(2) == m.group(5)) == (m.group(3) != "!=")
+        rest = (rest[:cut] if runs else rest[cut + 1:end]) + rest[end + 1:]
+    return "\n".join(out)
+
+
 def read_ci(tree: Tree, ctx: Ctx, depth: int = 2) -> CI:
     ci = CI([], [], [], [])
     seen: set[tuple[int, str, str]] = set()
@@ -497,7 +535,7 @@ def read_ci(tree: Tree, ctx: Ctx, depth: int = 2) -> CI:
                 continue
             if isinstance(st.get("run"), str):
                 step_env = {**env, **(st.get("env") if isinstance(st.get("env"), dict) else {})}
-                ci.commands.append(_with_inputs(st["run"], step_env, inputs))
+                ci.commands.append(_live_branches(_with_inputs(st["run"], step_env, inputs)))
             if isinstance(st.get("uses"), str):
                 follow(st["uses"], src, level, given(st.get("with"), inputs))
 
