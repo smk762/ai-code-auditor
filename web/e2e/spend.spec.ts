@@ -11,10 +11,11 @@ for (const [path, name] of Object.entries(PAGES)) {
   test(`${path} reads only its own part of the usage data`, async ({ page, api }) => {
     await page.goto(path);
     await expect(page.locator("main .card").first()).toBeVisible();
-    await page.waitForLoadState("networkidle"); // a page with two reads draws the first answer before it has both
-    const usage = api.calls.filter((c) => c.includes("/audit/usage"));
-    const own = [`/audit/usage/${name}.json`, ...(name === "burn" ? ["/audit/usage/forecast.json"] : [])];
-    expect([...new Set(usage.map((c) => c.replace(/^GET |\?.*$/g, "")))].sort()).toEqual(own.sort());
+    const own = [`/audit/usage/${name}.json`, ...(name === "burn" ? ["/audit/usage/forecast.json"] : [])].sort();
+    const read = () => [...new Set(api.calls.filter((c) => c.includes("/audit/usage")).map((c) => c.replace(/^GET |\?.*$/g, "")))].sort();
+    await expect.poll(read).toEqual(own); // a page with two reads draws the first answer before it has both
+    await page.waitForLoadState("networkidle");
+    expect(read()).toEqual(own);
   });
 }
 

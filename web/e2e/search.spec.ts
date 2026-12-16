@@ -70,13 +70,13 @@ test("opening a second page keeps the first in the recent list", async ({ page }
     // recorded once the page's scripts run, which is after the load goto waits for
     await expect.poll(() => page.evaluate(() => localStorage.getItem("ai-audit-recent"))).toContain(id);
   }
-  await page.goto("/ui/runs");
+  await open(page, "/ui/runs");
   await page.keyboard.press("Control+k");
   await expect(page.getByRole("option", { name: /^Recent: / })).toHaveText([/repo-audit-0002/, /repo-audit-0001/]);
 });
 
 test("Enter pressed before the answer waits for it, and never opens a row of the query before", async ({ page }) => {
-  await page.goto("/ui/runs");
+  await open(page, "/ui/runs");
   await page.keyboard.press("Control+k");
   await box(page).fill("pool");
   await expect(page.getByRole("option", { name: "Packs: Connection pool leaks a file" })).toBeVisible();
@@ -87,7 +87,7 @@ test("Enter pressed before the answer waits for it, and never opens a row of the
 
 test("the nearest match is offered although search by meaning found something", async ({ page, api }) => {
   api.answer("/audit/search", { json: fixture("search/search-pool.json") });
-  await page.goto("/ui/runs");
+  await open(page, "/ui/runs");
   await page.keyboard.press("Control+k");
   await box(page).fill("conection");
   await expect(page.getByRole("option", { name: /by meaning/ }).first()).toBeVisible();
@@ -95,7 +95,7 @@ test("the nearest match is offered although search by meaning found something", 
 });
 
 test("adding a repo filter asks the meaning search again, for that repo", async ({ page, api }) => {
-  await page.goto("/ui/runs");
+  await open(page, "/ui/runs");
   await page.keyboard.press("Control+k");
   await box(page).fill("pool");
   await expect(page.getByRole("option", { name: /^Wiki, by meaning/ })).toBeVisible();
@@ -106,7 +106,7 @@ test("adding a repo filter asks the meaning search again, for that repo", async 
 
 test("Enter on a word that could start a filter opens the page; Tab completes the filter", async ({ page, api }) => {
   api.answer("/audit/jump.json", { json: { q: "repo", items: [], complete: ["repo:"], did_you_mean: "", errors: [] } });
-  await page.goto("/ui/runs");
+  await open(page, "/ui/runs");
   await page.keyboard.press("Control+k");
   await box(page).fill("repo");
   await expect(page.getByRole("option", { name: "repo:", exact: true })).toBeVisible();
@@ -116,7 +116,7 @@ test("Enter on a word that could start a filter opens the page; Tab completes th
 });
 
 test("closing the box gives the focus back", async ({ page }) => {
-  await page.goto("/ui/runs");
+  await open(page, "/ui/runs");
   const opener = page.getByRole("button", { name: "Search" }).first();
   await opener.click();
   await expect(box(page)).toBeFocused();
