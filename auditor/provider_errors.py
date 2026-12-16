@@ -6,7 +6,8 @@ values, file paths, query strings, amounts and numbers. An HTTP status stays, si
 Masking also keeps a host's paths and a URL's parameters off the page.
 
 A session that stopped at one of its own limits (turns, budget, a plan's usage limit) is counted apart: the provider
-answered as it should.
+answered as it should. So is a boxed session that ended without a PR: the loop adds where it kept the box to that
+session's ``error``, whatever its verdict, so that note is taken off first.
 """
 from __future__ import annotations
 
@@ -35,6 +36,7 @@ _MASKS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 _NUMBER = re.compile(r"(?<![\w.<-])\d[\d,]*(?:\.\d+)?(?=(?:ms|s|k|M)?\b)(?!-)")
 _STATUS = re.compile(r"[45]\d\d")
+_BOX_NOTE = re.compile(r"(?:^|; )agent box kept at .*", re.DOTALL)  # pack_loop.work_one's, after any error
 
 
 def signature(text: str) -> str:
@@ -86,10 +88,11 @@ def provider_errors(output_dir: str | Path, *, days: int = DAYS, now: datetime |
         if row.get("limited") or subtype in AT_LIMIT:
             p["at_limit"] += 1
             continue
-        if not (row.get("error") or row.get("is_error")):
+        error = _BOX_NOTE.sub("", str(row.get("error") or ""))
+        if not (error or row.get("is_error")):
             continue
         p["errors"] += 1
-        text, started = signature(str(row.get("error") or "")), bool(subtype)
+        text, started = signature(error), bool(subtype)
         s = found.setdefault((pid, text, started), {
             "provider": pid, "label": label, "models": set(), "text": text, "started": started, "sessions": 0,
             "nights": set(), "first_seen": day})

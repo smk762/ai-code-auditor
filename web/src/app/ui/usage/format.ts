@@ -8,9 +8,19 @@ export function left(x: number | null | undefined, word = "over"): string {
 /** A whole-number share of a total, "0%" of nothing. */
 export const share = (part: number, total: number) => `${total ? ((part / total) * 100).toFixed(0) : 0}%`;
 
-/** "Fri 20 Nov" for "2026-11-20": a calendar day, so never moved by the reader's time zone. */
-export function day(iso: string, weekday = false): string {
-  return new Date(`${iso.slice(0, 10)}T00:00`).toLocaleDateString(undefined, { ...(weekday ? { weekday: "short" } : {}), day: "numeric", month: "short" });
+/** A whole percent of a cap. Below the cap it stops at 99, so 100% always means the cap is reached; a cap of $0 always is. */
+export function ofCap(spent: number, cap: number): string {
+  if (spent >= cap) return `${cap > 0 ? Math.round((spent / cap) * 100) : 100}%`;
+  return `${Math.min(Math.round((spent / cap) * 100), 99)}%`;
+}
+
+/** "Fri 20 Nov" for "2026-11-20": a calendar day, so never moved by the reader's time zone. Another year's day names
+ *  its year: credit can last for years. */
+export function day(iso: string, weekday = false, now = new Date()): string {
+  const d = new Date(`${iso.slice(0, 10)}T00:00`);
+  return d.toLocaleDateString(undefined, {
+    ...(weekday ? { weekday: "short" } : {}), day: "numeric", month: "short", ...(d.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
+  });
 }
 
 /** An hour of a day as a span: "01:00–01:59". */
@@ -19,8 +29,8 @@ export function hourSpan(h: number): string {
   return `${hh}:00–${hh}:59`;
 }
 
-/** The time the server built an answer, as it wrote it (its own local time, with no offset). */
-export const builtAt = (iso: string) => iso.slice(11, 16);
+/** The time the server built an answer. It writes its own local time with no offset, so the page says whose it is. */
+export const builtAt = (iso: string) => `${iso.slice(11, 16)} server time`;
 
 // A lane's or a model's colour is its own, never its rank, so a filter doesn't repaint what stays.
 const LANES: Record<string, { slot: number; label?: string }> = {

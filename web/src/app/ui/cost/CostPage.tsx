@@ -27,18 +27,22 @@ function Range({ of, as }: { of: Interval; as: (x: number | null) => string }) {
   return <span className="muted"> [{as(lo ?? null)}–{hi == null ? "∞" : as(hi)}]</span>;
 }
 
+/** Whether any session has a backed cost: with none, what they cost is unknown, never $0. */
+const anyPriced = (r: Report) => r.efficiency.some((x) => x.action_type !== "interactive" && x.priced > 0);
+
 function Headline({ r }: { r: Report }) {
   const sessions = r.efficiency.filter((x) => x.action_type === "session");
   const n = sessions.reduce((a, x) => a + x.n, 0);
   const ok = sessions.reduce((a, x) => a + x.resolved + x.correct_verdict, 0);
   const interactive = r.estimates.by_agent_week.reduce((a, g) => a + g.interactive_estimate_usd, 0);
+  const priced = anyPriced(r);
   const verdicts = r.cheaper_model.filter((c) => !c.verdict.startsWith("insufficient")).length;
   return (
     <Grid label="Headline numbers">
       <Kpi label="Pack-loop sessions" value={int(n)} note={`${pct(n ? ok / n : null)} ended resolved or with a verdict that stood`} />
-      <Kpi label="Backed session spend" value={money(r.waste.session_usd)} note={`${money(r.waste.wasted_usd)} (${pct(r.waste.wasted_share)}) achieved nothing`} />
+      <Kpi label="Backed session spend" value={priced ? money(r.waste.session_usd) : "—"} note={priced ? `${money(r.waste.wasted_usd)} (${pct(r.waste.wasted_share)}) achieved nothing` : "no session has a backed cost"} />
       <Kpi label="Cheaper-model cells" value={`${verdicts} of ${r.cheaper_model.length}`} note="with enough data for a verdict" />
-      <Kpi label="Interactive work, estimated" value={money(interactive)} note={`${int(r.estimates.units_estimated)} of ${int(r.estimates.units)} units, at API prices; not money spent`} />
+      <Kpi label="Interactive work, estimated" value={r.estimates.units_estimated ? money(interactive) : "—"} note={`${int(r.estimates.units_estimated)} of ${int(r.estimates.units)} units, at API prices; not money spent`} />
     </Grid>
   );
 }
@@ -61,10 +65,10 @@ const EfficiencyCard = ({ r }: { r: Report }) => (
   </Card>
 );
 
-function WasteCard({ w }: { w: Report["waste"] }) {
+function WasteCard({ w, priced }: { w: Report["waste"]; priced: boolean }) {
   return (
     <Card title="Waste: spend that achieved nothing" hint={
-      <>{int(w.wasted_sessions)} of {int(w.sessions)} sessions ended in <b>nothing</b>: {money(w.wasted_usd)} of {money(w.session_usd)} backed. A wontfix that stood is a correct outcome and is not counted here. Grouped by cause (the session&apos;s own error, the blocking feedback it left, or the validate_patch outcome and its cause), ordered by how often. Interactive units are estimates, in their own column.</>}>
+      <>{int(w.wasted_sessions)} of {int(w.sessions)} sessions ended in <b>nothing</b>: {priced ? `${money(w.wasted_usd)} of ${money(w.session_usd)} backed` : "none has a backed cost"}. A wontfix that stood is a correct outcome and is not counted here. Grouped by cause (the session&apos;s own error, the blocking feedback it left, or the validate_patch outcome and its cause), ordered by how often. Interactive units are estimates, in their own column.</>}>
       <DataTable cols={[["Cause", "text"], ["Sessions", "num"], ["Backed $", "num"], ["Interactive units", "num"], ["Estimated $", "num"]]} empty="no work ended in nothing"
         rows={w.by_cause.map((g) => [g.cause, int(g.sessions), usd(g.usd), int(g.units), est(g.usd_estimate)])} />
 
@@ -102,9 +106,9 @@ const CheaperCard = ({ r }: { r: Report }) => (
   </Card>
 );
 
-const LanesCard = ({ rows }: { rows: Report["lanes_without_outcome"] }) => (
+const LanesCard = ({ rows, readable }: { rows: Report["lanes_without_outcome"]; readable: boolean }) => (
   <Card title={<span id="lanes">Lanes with cost but no outcome measure</span>} hint="Spend in the window with nothing here to set it against. The last column says which existing measure could serve as its accuracy side; none is invented here. Until one is joined, these lanes can't be judged for efficiency.">
-    <DataTable cols={["Work", "Ledger lanes", ["Calls", "num"], ["Backed $", "num"], "By model", "Measure", ["What could serve", "text"]]} empty="no lane spent in this window"
+    <DataTable cols={["Work", "Ledger lanes", ["Calls", "num"], ["Backed $", "num"], "By model", "Measure", ["What could serve", "text"]]} empty={readable ? "no lane spent in this window" : "unknown: the spend ledger could not be read"}
       rows={rows.map((g) => [
         g.action_type, <Mono key="l">{g.lanes.join(", ")}</Mono>, int(g.calls), usd(g.usd),
         Object.entries(g.by_model).map(([m, v]) => <div key={m}><Mono>{m}</Mono> {money(v)}</div>), <b key="b">{g.measure}</b>, g.could_serve,
@@ -169,9 +173,9 @@ export function CostPage() {
           <Headline r={r} />
           <Grid>
             <EfficiencyCard r={r} />
-            <WasteCard w={r.waste} />
+            <WasteCard w={r.waste} priced={anyPriced(r)} />
             <CheaperCard r={r} />
-            <LanesCard rows={r.lanes_without_outcome} />
+            <LanesCard rows={r.lanes_without_outcome} readable={r.ledger_readable} />
             <EstimatesCard r={r} />
             <BasisCard b={r.cost_basis} method={r.method} />
           </Grid>
