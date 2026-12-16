@@ -264,9 +264,7 @@ repos:
   - name: argus-squire
     path: ~/mirrors/argus-squire
     branch: dev
-    # Planning stub. The entry stays so config/repo_mirrors.yaml stays in sync: tests/test_repo_sets.py
-    # compares the YAML lists, not the enabled set. The conductor loads only enabled repos.
-    enabled: false
+    enabled: true  # scanned again 2026-12-17: its merges are audited, and a disabled repo's audit fails
     allow_outside_models: false  # private on GitHub (checked 2026-12-12)
     provider: local
     subpath: ""
