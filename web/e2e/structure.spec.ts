@@ -116,6 +116,34 @@ test.describe("extraction", () => {
     expect(api.calls).toContain("DELETE /audit/extraction/ext-0030/decision");
   });
 
+  test("the buttons stay off until the page shows what was saved", async ({ page, api }) => {
+    api.answer("/audit/extraction/ext-0030/decision", { json: { id: "ext-0030", decision: null, pack_status: null } });
+    await page.goto("/ui/architecture/extraction/ext-0030");
+    const restore = page.getByRole("button", { name: "Restore" });
+    await expect(restore).toBeEnabled();
+    let answer = () => {};
+    const held = new Promise<void>((done) => { answer = done; });
+    await page.route("**/audit/extraction/ext-0030", async (route) => { await held; await route.fallback(); });
+    const reread = page.waitForRequest((r) => r.method() === "GET" && r.url().endsWith("/audit/extraction/ext-0030"));
+    await restore.click();
+    await reread;
+    await expect(restore).toBeDisabled();
+    answer();
+    await expect(page.getByText("ext-0030 is a proposal again")).toBeVisible();
+    expect(api.calls.filter((c) => c.startsWith("DELETE"))).toHaveLength(1);
+  });
+
+  test("withdrawing one the latest run doesn't report leaves nothing to act on", async ({ page, api }) => {
+    await page.goto("/ui/architecture/extraction/ext-0030");
+    await expect(page.getByRole("button", { name: "Restore" })).toBeVisible();
+    api.answer("/audit/extraction/ext-0030/decision", { json: { id: "ext-0030", decision: null, pack_status: null } });
+    api.answer("/audit/extraction/ext-0030", { status: 404, json: { detail: "gone" } });
+    await page.getByRole("button", { name: "Restore" }).click();
+    await expect(page.getByText("ext-0030 is withdrawn")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Restore" })).toHaveCount(0);
+    await expect(page.getByText("Could not refresh")).toHaveCount(0);
+  });
+
   test("an unreadable decisions file is said beside the list", async ({ page, api }) => {
     api.answer("/audit/extraction.json", { json: {
       found: true, generated_at: null, candidates: [], total: 0, views: { open: 0, approved: 0, dismissed: 0 }, by_repo: {},
@@ -226,6 +254,43 @@ test.describe("the ecosystem map", () => {
     await expect(node(page, "looms")).not.toHaveClass(/dim/);
     await search.press("Enter");
     await expect(details(page).getByRole("heading", { name: "looms" })).toBeVisible();
+  });
+
+  test("typing in the middle of a search keeps the caret there", async ({ page }) => {
+    await page.goto("/ui/topology");
+    const search = page.getByRole("searchbox", { name: "Search repos and services" });
+    await search.fill("loms");
+    await expect(page).toHaveURL(/q=loms$/);
+    await search.press("Home");
+    await search.press("ArrowRight");
+    await search.pressSequentially("ooo", { delay: 30 });
+    await expect(search).toHaveValue("looooms");
+    await expect(page).toHaveURL(/q=looooms$/);
+  });
+
+  test("an arrow with Alt on a node is the browser's", async ({ page }) => {
+    await page.goto("/ui/topology");
+    await node(page, "lantern").focus();
+    await page.keyboard.press("Alt+ArrowRight");
+    await expect(node(page, "lantern")).toBeFocused();
+  });
+
+  test("a link in the details keeps the keyboard there", async ({ page }) => {
+    await page.goto("/ui/topology?node=forge");
+    await details(page).getByRole("button", { name: "cortex" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(details(page).getByRole("heading", { name: "argus-cortex" })).toBeVisible();
+    await expect(details(page)).toBeFocused();
+  });
+
+  test("picking the open node from the list doesn't take the keyboard off the map later", async ({ page }) => {
+    await page.goto("/ui/topology?node=forge");
+    await page.getByRole("row").getByRole("button", { name: "forge", exact: true }).click();
+    await expect(details(page)).toBeFocused();
+    await node(page, "lantern").focus();
+    await page.keyboard.press("Enter");
+    await expect(details(page).getByRole("heading", { name: "lantern" })).toBeVisible();
+    await expect(node(page, "lantern")).toBeFocused();
   });
 
   test("the mouse drags a node without opening it, pans the background, and zooms", async ({ page }) => {

@@ -3,6 +3,7 @@
 import { type KeyboardEvent, type ReactNode, useCallback, useRef, useState } from "react";
 import "./architecture.css";
 import { AppLink } from "@/components/AppLink";
+import { ApiError } from "@/lib/api";
 import { int, words } from "@/lib/format";
 import { packUrl } from "@/lib/links";
 
@@ -59,6 +60,9 @@ export function useSave() {
   const refuse = useCallback((error: string) => setState({ busy: false, error, said: null }), []);
   return { ...state, save, refuse };
 }
+
+/** False only when the API says there is no such item; any other failure is left for the reload to report. */
+export const isThere = (read: Promise<unknown>) => read.then(() => true, (e: unknown) => !(e instanceof ApiError && e.status === 404));
 
 /** The result of the last save, and the way on to the next item in the list. */
 export function Said({ error, said, next }: { error: string; said: ReactNode; next?: (() => void) | undefined }) {
