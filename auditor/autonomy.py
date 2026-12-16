@@ -925,7 +925,8 @@ POLICY_PATHS: tuple[str, ...] = (
     "auditor/autonomy.py", "auditor/evidence.py", "auditor/reland.py", "auditor/suspension.py",
     "auditor/house_rules.md", "auditor/merge_trust.py",
     # the server-side merge (#546 task 5): the route's gate and the grants it honours
-    "auditor/server_merge.py", "auditor/merge_grants.py",
+    "auditor/server_merge.py", "auditor/merge_grants.py", "auditor/authority_log.py",
+    "auditor/fsutil.py",  # append_line: every row of the suspension and grant logs is written by it
     # the server-side tags (#608): the tag route's gate and the tag grants it honours
     "auditor/server_tag.py", "auditor/tag_grants.py",
     # the recompute the nightly tags wait on (#641): which of its steps stop the tags, and what it reads dev from

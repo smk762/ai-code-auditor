@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, autonomy, suspension
+from auditor import agent_tokens, audit_api, authority_log, autonomy, suspension
 from auditor.agent_pack import rebuild_index, write_pack
 from tests.test_agent_pack import _mk_pack
 
@@ -137,9 +137,11 @@ def test_the_record_is_append_only(tmp_path: Path) -> None:
     first = log.read_text()
     suspension.resume(s["id"], reason=REASON, gates_report=_green(), output_dir=tmp_path)
     assert log.read_text().startswith(first) and len(log.read_text().splitlines()) == 2
-    src = inspect.getsource(suspension)
-    modes = {m.split(",")[0].strip('"') for m in re.findall(r"\.open\(([^)]*)\)", src)}
-    assert modes == {"a"} and "write_text" not in src and "unlink" not in src
+    # the module writes only through authority_log.append, which writes only through fsutil.append_line
+    for module in (suspension, authority_log):
+        src = inspect.getsource(module)
+        assert not re.search(r"\bopen\(|write_text|write_bytes|unlink|os\.replace|truncate", src), module.__name__
+    assert "append_line(" in inspect.getsource(authority_log.append)
 
 
 @pytest.mark.parametrize("case", ["no_report", "empty_gates", "no_at", "unparseable_at", "stale",
