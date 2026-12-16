@@ -124,6 +124,40 @@ test.describe("timers", () => {
   });
 });
 
+test.describe("standing agents", () => {
+  test("shows where each job stands and its last run", async ({ page }) => {
+    await page.goto("/ui/timers");
+    const jobs = card(page, "Standing agents").locator("tbody tr");
+    await expect(jobs).toHaveCount(3);
+    await expect(jobs.nth(0)).toContainText("two checks are red");
+    await expect(jobs.nth(1)).toContainText("3 failed run(s) in a row");
+    await expect(jobs.nth(2)).toContainText("none yet");
+  });
+
+  test("hands over the line that fetches the job's instructions", async ({ page, api }) => {
+    await page.goto("/ui/timers");
+    await page.getByRole("button", { name: "Copy agent instruction for release-check" }).click();
+    await expect(page.getByRole("textbox", { name: "Agent instruction" })).toHaveValue(/standing-agents\/release-check\/handoff\?format=text/);
+    expect(api.calls).toContain("GET /audit/standing-agents/release-check/handoff");
+    await page.getByRole("button", { name: "Copy agent instruction for log-watch" }).click(); // no fixture: a 404
+    await expect(page.getByRole("alert").filter({ hasText: "Could not fetch the hand-off" })).toBeVisible();
+    await expect(page.getByRole("textbox", { name: "Agent instruction" })).toHaveCount(0);
+  });
+
+  test("needs no timers snapshot, says why it can't load, and is left out when there are none", async ({ page, api }) => {
+    api.answer("/audit/timers.json", { status: 404, json: { detail: "no snapshot" } });
+    await page.goto("/ui/timers");
+    await expect(card(page, "Standing agents").locator("tbody tr")).toHaveCount(3);
+    api.answer("/audit/standing-agents.json", { status: 500, json: { detail: "job: ask_first is missing" } });
+    await page.reload();
+    await expect(page.getByRole("alert").filter({ hasText: "ask_first is missing" })).toBeVisible();
+    api.answer("/audit/standing-agents.json", { json: { agents: [] } });
+    await page.reload();
+    await expect(page.getByText("No snapshot yet")).toBeVisible();
+    await expect(card(page, "Standing agents")).toHaveCount(0);
+  });
+});
+
 for (const path of ["/ui/night", "/ui/timers"]) {
   test(`${path} fits a phone without sideways scrolling`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 800 });

@@ -1,0 +1,60 @@
+{
+  "agents": [
+    {
+      "id": "release-check",
+      "responsibility": "Say each morning whether the release branch is ready.",
+      "when": "daily at 08:30 UTC",
+      "until": "2026-11-30",
+      "status": "ok",
+      "why": "",
+      "last_run": "2026-11-20T08:31:00+00:00",
+      "spent_usd": 0.0,
+      "spend_cap_usd": 0.0,
+      "runs": [
+        {
+          "at": "2026-11-19T08:30:00+00:00",
+          "outcome": "quiet",
+          "note": "",
+          "cost_usd": 0.0
+        },
+        {
+          "at": "2026-11-20T08:31:00+00:00",
+          "outcome": "messaged",
+          "note": "two checks are red",
+          "cost_usd": 0.0
+        }
+      ]
+    },
+    {
+      "id": "cache-trial",
+      "responsibility": "Decide whether the new cache stays on.",
+      "when": "every 12 hours",
+      "until": "2026-11-25",
+      "status": "stopped",
+      "why": "3 failed run(s) in a row, the last: report missing",
+      "last_run": "2026-11-19T06:00:00+00:00",
+      "spent_usd": 0.4,
+      "spend_cap_usd": 2.0,
+      "runs": [
+        {
+          "at": "2026-11-19T06:00:00+00:00",
+          "outcome": "failed",
+          "note": "report missing",
+          "cost_usd": 0.0
+        }
+      ]
+    },
+    {
+      "id": "log-watch",
+      "responsibility": "Report new error lines.",
+      "when": "weekly",
+      "until": "2026-12-31",
+      "status": "waiting",
+      "why": "starts 2026-11-24",
+      "last_run": "",
+      "spent_usd": 0.0,
+      "spend_cap_usd": 0.0,
+      "runs": []
+    }
+  ]
+}

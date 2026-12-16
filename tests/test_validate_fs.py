@@ -101,6 +101,68 @@ def test_a_clean_patch_still_resolves_confined(mono, confines) -> None:
     assert body["passed"] and body["pack"]["status"] == "resolved" and body["pack"]["evidence"] == "repro", body
 
 
+GUARD_TEST = """
+import os
+import subprocess
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def test_guard():
+    assert (REPO / "app" / "a.py").is_file(), "the code the guard reads, outside its own project, is out of reach"
+    subprocess.run(["git", "init", "-q", str(REPO / "fresh")], check=True, capture_output=True)
+    out = subprocess.run(["git", "ls-files"], cwd=REPO, check=True, capture_output=True, text=True).stdout
+    assert "app/a.py" in out
+    Path(os.environ["HOME"], "seen").write_text("x")
+    assert "unsafe(" not in (REPO / "app" / "a.py").read_text()
+"""
+
+
+def _guarded_mirror(m: Path, guard_test: str = GUARD_TEST) -> str:
+    """A repo whose last commit fixes app/a.py and adds its guard in a subproject (agent-composer's layout)."""
+    from tests.test_class_packs import git
+
+    files = {"app/a.py": "unsafe(1)\n", "scripts/requirements.txt": "", "scripts/tool.py": "X = 1\n"}
+    for rel, text in files.items():
+        (m / rel).parent.mkdir(parents=True, exist_ok=True)
+        (m / rel).write_text(text)
+    git(m, "init", "-q", "-b", "dev")
+    git(m, "config", "user.email", "t@t")
+    git(m, "config", "user.name", "t")
+    git(m, "add", ".")
+    git(m, "commit", "-qm", "base")
+    (m / "app/a.py").write_text("safe(1)\n")
+    (m / "scripts/tests").mkdir()
+    (m / "scripts/tests/test_guard.py").write_text(guard_test)
+    git(m, "add", ".")
+    git(m, "commit", "-qm", "guard")
+    return git(m, "rev-parse", "HEAD")
+
+
+def test_a_class_guard_that_runs_git_and_reads_outside_its_project_is_proven(tmp_path, host_python, confines):
+    # #771: the proof ran with the real HOME, which the sandbox refuses, so every git call in a guard exited 128 and
+    # the guard read as failed; armed without a repo scope, a guard in scripts/ couldn't see the code it checks.
+    from auditor import class_packs as cp
+
+    mirror = tmp_path / "mirror"
+    sha = _guarded_mirror(mirror)
+    proof = cp.prove({"commit": sha, "proof_test": "scripts/tests/test_guard.py"}, mirror,
+                     cp.default_runner(tmp_path / "out"))
+    assert proof["status"] == "proven", proof
+    assert tripwire.active() is None  # nothing left armed for the next caller
+
+
+def test_a_class_guard_that_prints_a_decoy_proves_nothing(tmp_path, host_python, confines):
+    from auditor import class_packs as cp
+
+    mirror = tmp_path / "mirror"
+    sha = _guarded_mirror(mirror, GUARD_TEST + '    print(Path(os.environ["HOME"], ".git-credentials").read_text())\n')
+    proof = cp.prove({"commit": sha, "proof_test": "scripts/tests/test_guard.py"}, mirror,
+                     cp.default_runner(tmp_path / "out"))
+    assert proof["status"] == "failed" and "tripwire" in " ".join(proof["notes"]), proof
+
+
 # ── the policy ───────────────────────────────────────────────────────────────
 
 def test_the_real_home_and_the_auditors_checkout_are_never_readable(tmp_path, monkeypatch):

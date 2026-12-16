@@ -17535,6 +17535,175 @@
         "title": "SplitArm",
         "type": "object"
       },
+      "StandingAgent": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_run": {
+            "title": "Last Run",
+            "type": "string"
+          },
+          "responsibility": {
+            "title": "Responsibility",
+            "type": "string"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/StandingRun"
+            },
+            "title": "Runs",
+            "type": "array"
+          },
+          "spend_cap_usd": {
+            "title": "Spend Cap Usd",
+            "type": "number"
+          },
+          "spent_usd": {
+            "title": "Spent Usd",
+            "type": "number"
+          },
+          "status": {
+            "enum": [
+              "waiting",
+              "ok",
+              "overdue",
+              "expired",
+              "stopped",
+              "ended"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "until": {
+            "title": "Until",
+            "type": "string"
+          },
+          "when": {
+            "title": "When",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "responsibility",
+          "when",
+          "until",
+          "status",
+          "why",
+          "last_run",
+          "spent_usd",
+          "spend_cap_usd",
+          "runs"
+        ],
+        "title": "StandingAgent",
+        "type": "object"
+      },
+      "StandingAgents": {
+        "additionalProperties": false,
+        "properties": {
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/StandingAgent"
+            },
+            "title": "Agents",
+            "type": "array"
+          }
+        },
+        "required": [
+          "agents"
+        ],
+        "title": "StandingAgents",
+        "type": "object"
+      },
+      "StandingHandoff": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "instruction": {
+            "title": "Instruction",
+            "type": "string"
+          },
+          "prompt": {
+            "title": "Prompt",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "waiting",
+              "ok",
+              "overdue",
+              "expired",
+              "stopped",
+              "ended"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "why",
+          "url",
+          "prompt",
+          "instruction"
+        ],
+        "title": "StandingHandoff",
+        "type": "object"
+      },
+      "StandingRun": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "cost_usd": {
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "quiet",
+              "messaged",
+              "failed",
+              "done"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "outcome",
+          "note",
+          "cost_usd"
+        ],
+        "title": "StandingRun",
+        "type": "object"
+      },
       "StartRank": {
         "additionalProperties": false,
         "properties": {
@@ -25681,6 +25850,85 @@
           }
         },
         "summary": "Get Audit Search",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/standing-agents.json": {
+      "get": {
+        "description": "Every recurring agent job, where it stands and its recorded runs (``auditor/standing_agents.py``). Read-only,\nno auth.",
+        "operationId": "get_standing_agents_audit_standing_agents_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandingAgents"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Standing Agents",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/standing-agents/{agent_id}/handoff": {
+      "get": {
+        "description": "One run's instructions for a recurring agent job: what its schedule fetches, and what the timers page copies a\nline fetching. Read-only, no auth; a stopped or ended job's say not to run.",
+        "operationId": "get_standing_agent_handoff_audit_standing_agents__agent_id__handoff_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agent_id",
+            "required": true,
+            "schema": {
+              "title": "Agent Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "json",
+              "enum": [
+                "json",
+                "text"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StandingHandoff"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Standing Agent Handoff",
         "tags": [
           "ui"
         ]

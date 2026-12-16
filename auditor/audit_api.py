@@ -153,6 +153,8 @@ GET  /audit/watchdog.json             The last early-warning run (#364): each ch
 GET  /audit/validate/circuits.json    The timeout circuit: (repo, base commit)s whose validate_patch runs keep timing out
 POST /audit/validate/circuits/clear   A person (no agent token) closes a repo's timeout circuits
 GET  /audit/timers.json               The host's timers and jobs: health, schedule, next run, recent runs, results
+GET  /audit/standing-agents.json      Recurring agent jobs: where each stands and its recorded runs
+GET  /audit/standing-agents/{id}/handoff  One run's instructions for a recurring agent job (?format=text)
 GET  /audit/pack-loop.json            The nightly pack loop: its last run (each pack's result, cost, PR) and recent days
 
 Start:
