@@ -116,7 +116,7 @@ function Trend({ data }: { data: History }) {
       <Grid label="Headline numbers">
         <Kpi span={4} label="Resolved, last 4 weeks" value={int(four.resolved)} note="closed with a fix" />
         <Kpi span={4} label="Dismissed, last 4 weeks" value={int(four.wontfix + four.obsolete)} note="wontfix or obsolete" />
-        <Kpi span={4} label="Open now" value={now ? int(openOf(now)) : "—"}
+        <Kpi span={4} label="Open at the last count" value={now ? int(openOf(now)) : "—"}
           note={change ? <><Delta n={change.by} /> since {day(change.since)}</> : "to do, in flight and unverified"} />
       </Grid>
       <Grid>
