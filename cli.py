@@ -1987,6 +1987,7 @@ def _run_agent_token(args: argparse.Namespace) -> None:
         if args.at_command == "add":
             if args.scope == "admin" and not args.confirm_admin:
                 raise ValueError("an admin token can decide and override: pass --confirm-admin")
+            agent_tokens.check_listed(args.agent, args.scope)
             token = agent_tokens.add(args.agent, args.scope, expires_days=args.expires_days, note=args.note,
                                      label=args.label)
             agent = trailers.parse_agent(args.agent)
@@ -2012,6 +2013,9 @@ def _run_agent_token(args: argparse.Namespace) -> None:
         return
     for row in rows:
         print("  ".join(f"{k}={v}" for k, v in row.items()))
+    if old := agent_tokens.unlisted_holders():
+        print(f"warning: work tokens held by models not in LISTED_MODELS, which may not work packs: {', '.join(old)}. "
+              "They still work; revoke with `agent-token revoke --agent <id>`", file=sys.stderr)
 
 
 def _run_compare(args: argparse.Namespace) -> None:

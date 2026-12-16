@@ -90,6 +90,7 @@ def refuse_agent_session(what: str) -> None:
                          "from a shell without it")
 SESSION_STORE_PATH = "~/.config/ai-code-auditor/agent-sessions/tokens.yaml"
 SESSION_EXPIRES_DAYS = 30
+SESSION_NOTE = "minted for the agent sessions this host launches (pack loop)"
 # The audit API's people-and-CLI secrets, which an agent never holds: not in a pack-loop session's env
 # (pack_loop.session_env), nor in a checkout's settings the awareness install rewrites
 # (pack_awareness.without_shared_secrets). The CLI's admin JWT and the merge route's own GitHub token are a person's
@@ -328,6 +329,23 @@ def check_scope(agent: str, scope: str) -> None:
                          f"not {scope!r}")
 
 
+def unlisted(agent: str) -> bool:
+    """Whether *agent* is no model in ``LISTED_MODELS``: it may not work packs."""
+    from auditor.trailers import parse_agent
+
+    return (parse_agent(agent) or agent) not in {aid for _, aid, _ in LISTED_MODELS}
+
+
+def check_listed(agent: str, scope: str) -> None:
+    """ValueError when a person asks for a ``work`` token for an unlisted model (#933): both places one is issued (the
+    CLI, the API route) call it. The sessions this host launches get theirs from :func:`session_token`, whose ids
+    (``fix-loop:<model>``) the host's own config names, so they are not on the list and not refused."""
+    if scope == "work" and unlisted(agent):
+        raise ValueError(f"{agent} is not a listed model, and only those may work packs: "
+                         f"{', '.join(aid for _, aid, _ in LISTED_MODELS)}. To list a model, add it to LISTED_MODELS "
+                         "in auditor/agent_tokens.py by a PR")
+
+
 def _new_row(aid: str, scope: str, *, expires_days: float | None, label: str, note: str,
              now: datetime) -> tuple[str, dict[str, Any]]:
     token = TOKEN_PREFIX + secrets.token_urlsafe(32)
@@ -484,6 +502,15 @@ def listing(*, now: datetime | None = None) -> list[dict[str, Any]]:
     return out
 
 
+def unlisted_holders(now: datetime | None = None) -> list[str]:
+    """The unlisted agents a person gave a work token that still works: issued before :func:`check_listed`, or their
+    model has left the list since. Revoking one is a person's call."""
+    now = now or datetime.now(UTC)
+    return sorted({str(r.get("agent")) for r in _rows_for_edit()
+                   if r.get("scope") == "work" and _live(r, now) and not ((exp := _when(r.get("expires"))) and exp <= now)
+                   and r.get("note") != SESSION_NOTE and unlisted(str(r.get("agent")))})
+
+
 def suite_var(agent: str, scope: str) -> str:
     """The Argus suite file variable a machine keeps this token in: ``AUDIT_WORK_<MODEL>`` (OPUS, SONNET, HAIKU, FABLE)
     for a Claude Code work token, ``AUDIT_<SCOPE>_<TOOL>_<MODEL>`` otherwise: LISTED_MODELS names the lines agents
@@ -542,7 +569,7 @@ def session_token(agent: str, *, now: datetime | None = None) -> str:
             return old
         revoke(sha_prefix=digest(old), now=now, by="pack-loop")  # a no-op when it is already revoked or gone
     token = add(aid, "work", expires_days=SESSION_EXPIRES_DAYS, now=now, by="pack-loop",
-                note="minted for the agent sessions this host launches (pack loop)")
+                note=SESSION_NOTE)
     store[aid] = token
     p = session_store_path()
     p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)

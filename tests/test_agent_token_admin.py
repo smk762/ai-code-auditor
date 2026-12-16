@@ -124,6 +124,32 @@ def test_the_scope_policy_refuses_a_model_above_its_cap_in_the_api_and_the_cli(a
     assert sorted(r["scope"] for r in agent_tokens.listing()) == ["admin", "work"]
 
 
+def test_a_work_token_is_issued_only_to_a_listed_model(api: TestClient, monkeypatch) -> None:
+    """#933: agents were told only LISTED_MODELS may work packs, while any id could still be given a token."""
+    monkeypatch.delenv("AI_AUDIT_AGENT_TOKEN", raising=False)
+
+    def cli(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, str(ROOT / "cli.py"), "agent-token", *args], check=False,
+                              capture_output=True, text=True, cwd=ROOT)
+
+    r = api.post("/audit/agents/tokens", headers=_h(SHARED), json={"tool": "cursor", "model": "composer"})
+    assert r.status_code == 422 and "LISTED_MODELS" in r.json()["detail"]
+    got = cli("add", "--agent", "cursor:composer", "--scope", "work")
+    assert got.returncode != 0 and "LISTED_MODELS" in got.stderr and agent_tokens.listing() == []
+    for _, aid, _ in agent_tokens.LISTED_MODELS:
+        tool, _, model = aid.partition(":")
+        assert _issue(api, tool=tool, model=model)["agent"] == aid
+    assert _issue(api, tool="cursor", model="composer", scope="read")["scope"] == "read"  # works no packs
+    # the host's own sessions aren't on the list: minted, and no warning about them
+    agent_tokens.session_token("fix-loop:grok-4.7")
+    assert "warning" not in cli("list").stderr
+    old = agent_tokens.add("cursor:composer", "work")  # as one issued before the rule: it works, and is named
+    assert agent_tokens.resolve(old).agent == "cursor:composer"
+    assert "cursor:composer" in cli("list").stderr
+    agent_tokens.revoke(agent="cursor:composer")
+    assert "warning" not in cli("list").stderr
+
+
 def test_a_bad_scope_policy_value_is_a_config_error(set_limits) -> None:
     from auditor import limits
 
