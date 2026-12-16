@@ -35,7 +35,11 @@ function Headline({ g, bill }: { g: Google; bill: Bill }) {
       <Kpi label="Cost before credits" value={signed(bill.gross)} note={`${signed(bill.credits)} credits`} />
       <Kpi label="Gemini calls in our ledger" value={money(bill.ledger_gemini)} note="this auditor's own count; the bill also has every other use of the account" />
       <Kpi label="Gemini balance left" value={gemini ? left(gemini.left, "overdrawn") : "unknown"}
-        note={gemini ? `${money(gemini.reading)} read ${ago(gemini.read_at)}, ${signed(gemini.net_since)} billed since` : "record a reading on the Budget page"} />
+        note={gemini ? `${money(gemini.reading)} read ${ago(gemini.read_at)}, ${signed(gemini.net_since)} billed since` : "needs a reading on the Budget page from after the bill's first day"} />
+      {g.balances.filter((b) => b.provider === "vertex").map((b) => (
+        <Kpi key={b.provider} label="Vertex AI balance left" value={left(b.left, "overdrawn")}
+          note={`${money(b.reading)} read ${ago(b.read_at)}, ${signed(b.net_since)} billed since`} />
+      ))}
     </Grid>
   );
 }
@@ -100,11 +104,18 @@ function Quotas({ rows }: { rows: Google["quotas"] }) {
           {/* what was left before the window started again says nothing about now */}
           <td className="num">{q.stale || q.remaining_pct == null ? "unknown"
             : <span className={q.remaining_pct < 10 ? "status warn" : undefined}>{Math.floor(q.remaining_pct)}%</span>}</td>
-          <td title={when(q.resets_at)}>{q.stale ? "has reset since it was read" : q.resets_at ? until(q.resets_at) : "not started"}</td>
+          <td title={when(q.resets_at)}>{q.stale ? "has reset since it was read" : q.resets_at ? until(q.resets_at) : q.remaining_pct === 100 ? "not started" : "unknown"}</td>
           <td title={when(q.read_at)}>{ago(q.read_at)}</td></tr>
       ))}</tbody>
     </table></div>
   );
+}
+
+/** After a failed read the figures are the last good ones: say so beside them, not only under Sources. */
+function LiveStale({ g }: { g: Google }) {
+  const s = g.sources.find((x) => x.id === "monitoring");
+  if (!g.live || !s || s.status === "ok") return null;
+  return <p className="status warn">Not up to date: the last read {s.status === "off" ? "is from before this was switched off" : "failed"}. Each project&apos;s figures end at its own last good read.</p>;
 }
 
 const NotRead = ({ children }: { children: ReactNode }) => <Empty>{children} See &ldquo;Google&apos;s bill, live usage and Antigravity quotas&rdquo; in docs/deployment.md.</Empty>;
@@ -122,10 +133,12 @@ export function GooglePage() {
             <Card title="Bill by service" hint="Every Google Cloud service on the billing account, from its BigQuery export. It lags by up to a day or more.">
               {data.billing ? <Services bill={data.billing} /> : <NotRead>No bill read yet.</NotRead>}
             </Card>
-            <Card title="Requests, last 24 hours" hint="From Cloud Monitoring, about 3 minutes behind. Failed: any answer that isn't a 2xx.">
+            <Card title="Requests, last 24 hours" hint="From Cloud Monitoring, about 3 minutes behind, up to the last read. Failed: any answer that isn't a 2xx.">
+              <LiveStale g={data} />
               {data.live ? <Requests rows={data.live.requests} /> : <NotRead>No live usage read yet.</NotRead>}
             </Card>
             <Card title="Gemini tokens and limits" hint="Used: the busiest minute of the last hour for a per-minute limit, the total since midnight Pacific for a per-day one.">
+              <LiveStale g={data} />
               {data.live ? <Limits live={data.live} /> : <NotRead>No live usage read yet.</NotRead>}
             </Card>
             <Card title="Antigravity quotas" hint="What is left of each rolling window, from agy on the host."><Quotas rows={data.quotas} /></Card>

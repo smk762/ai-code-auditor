@@ -5,6 +5,7 @@ import json
 import sqlite3
 import stat
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -134,6 +135,15 @@ def test_the_balance_is_the_reading_minus_the_net_bill_of_the_hours_after_it(sto
     assert (b["provider"], b["net_since"], b["left"]) == ("gemini", 11.0, 39.0)
 
 
+def test_a_bill_that_starts_after_the_reading_gives_no_balance(store, db) -> None:
+    ledger = SpendLedger(db)
+    ledger.record_credit("gemini", 50.0, ts=_hour(8, 5).timestamp())
+    store.replace_bill(0, [BillRow(_hour(10, 6).timestamp(), "Gemini API", "p", "USD", 12.0, 12.0)])
+    assert report(store, ledger, now=NOW)["balances"] == []  # what was used on the 8th and 9th is on no bill we have
+    ledger.record_credit("gemini", 40.0, ts=_hour(10, 7).timestamp())
+    assert [b["left"] for b in report(store, ledger, now=NOW)["balances"]] == [40.0]
+
+
 def test_nothing_read_is_null_never_zero(store, db) -> None:
     ledger = SpendLedger(db)
     ledger.record_credit("gemini", 50.0)
@@ -182,7 +192,6 @@ def test_live_requests_and_tokens_are_stored_by_minute(store, db, monkeypatch) -
     fake = FakeMonitoring(_live())
     for _ in range(2):  # the overlap read again must not add up
         gc.collect_monitoring(store, now=AT, client=fake)
-    store.synced("monitoring", "ok", "", now=AT)
     live = report(store, SpendLedger(db), now=NOW)["live"]
     assert live["requests"] == [{"service": "generativelanguage.googleapis.com", "project": "my-project",
                                  "credential": "apikey:abc", "day": 27.0, "hour": 7.0, "failed": 2.0}]
@@ -204,7 +213,6 @@ def test_each_read_overlaps_the_last_and_ends_on_a_whole_minute(store, monkeypat
 
     start, end = span(AT + 17)
     assert end == AT and end - start == gc.FIRST_READ_S
-    store.synced("monitoring", "ok", "", now=AT)
     start, end = span(AT + 617)
     assert end == AT + 600 and start <= AT - gc.OVERLAP_S + 60
     start, end = span(AT + 30 * gc.DAY)
@@ -221,17 +229,102 @@ def test_a_per_minute_limit_is_held_against_its_busiest_minute(store, db, monkey
         [SimpleNamespace(type=f"{QUOTA}/usage", metric_kind=SimpleNamespace(name="DELTA")),
          SimpleNamespace(type=f"{QUOTA}/limit", metric_kind=SimpleNamespace(name="GAUGE"))])
     assert gc.collect_monitoring(store, now=AT, client=fake) == ""
-    store.synced("monitoring", "ok", "", now=AT)
     (limit,) = report(store, SpendLedger(db), now=NOW)["live"]["limits"]
     assert (limit["used"], limit["limit"], limit["refused"]) == (700.0, 1000.0, 3.0)
+
+
+def test_the_paid_tiers_request_limits_are_read(store, db, monkeypatch) -> None:
+    monkeypatch.setenv("GCP_MONITORING_PROJECTS", "my-project")
+    quota = "generativelanguage.googleapis.com/quota/generate_requests_per_model"
+    per_minute = {"model": "gemini-4-neon", "limit_name": "GenerateRequestsPerMinutePerProjectPerModel"}
+    fake = FakeMonitoring(_live(**{f"{quota}/usage": [_series(per_minute, {}, {AT - 60: 12})],
+                                   f"{quota}/limit": [_series(per_minute, {}, {AT - 60: 150})]}),
+                          [SimpleNamespace(type=t, metric_kind=SimpleNamespace(name="DELTA")) for t in (
+                              f"{quota}/usage", f"{quota}_per_day_internal/usage",
+                              "generativelanguage.googleapis.com/quota/generate_gemini_connect_pro_tier_requests/usage")])
+    gc.collect_monitoring(store, now=AT, client=fake)
+    (limit,) = report(store, SpendLedger(db), now=NOW)["live"]["limits"]
+    assert (limit["used"], limit["limit"]) == (12.0, 150.0)
+    # one filter asks for every generate_ quota; the ones with no limit of their own are never asked for
+    assert not any("_internal" in r.filter or "gemini_connect" in r.filter for r in fake.asked)
+
+
+def test_live_usage_stays_as_last_read_while_reads_fail(store, db) -> None:
+    per_day = "GenerateRequestsPerDayPerProjectPerModel"
+    store.add_live([LiveRow(AT - 120, "requests", 5, service="s", project="p", code_class="2xx")],
+                   part="usage", project="p", now=AT)
+    store.add_live([LiveRow(AT - 120, "quota_usage", 5, service="q", project="p", model="g", limit_name=per_day)],
+                   part="quotas", project="p", now=AT)
+    store.synced("monitoring", "error", "denied", now=AT + 30 * HOUR)
+    live = report(store, SpendLedger(db), now=datetime.fromtimestamp(AT + 30 * HOUR, UTC))["live"]
+    assert [(r["day"], r["hour"]) for r in live["requests"]] == [(5.0, 5.0)]
+    assert [x["used"] for x in live["limits"]] == [None]  # not read since midnight: unknown, not 0
+
+
+class DeniedIn(FakeMonitoring):
+    """Refuses the project *denied* names."""
+
+    denied = ""
+
+    def list_time_series(self, request, timeout):
+        if self.denied and self.denied in request.name:
+            raise PermissionDenied("no")
+        return super().list_time_series(request, timeout)
+
+
+def test_a_project_that_cannot_be_read_costs_no_other_its_usage(store, db, monkeypatch) -> None:
+    monkeypatch.setenv("GCP_MONITORING_PROJECTS", "bad-project,my-project")
+    fake = DeniedIn(_live())
+    fake.denied = "bad-project"
+    monkeypatch.setattr(gc, "COLLECTORS", {"monitoring": partial(gc.collect_monitoring, client=fake)})
+    done = gc.sync(["monitoring"], store=store, now=AT)["monitoring"]
+    assert done["status"] == "error" and "bad-project: PermissionDenied" in done["detail"]
+    assert [r["project"] for r in report(store, SpendLedger(db), now=NOW)["live"]["requests"]] == ["my-project"]
+    # once it answers, it is read from where it stopped (here: a whole first day), the other only from its last read
+    fake.denied = ""
+    fake.asked.clear()
+    gc.collect_monitoring(store, now=AT + 600, client=fake)
+    back = {r.name: r.interval.end_time.timestamp() - r.interval.start_time.timestamp() for r in fake.asked}
+    assert back == {"projects/bad-project": gc.FIRST_READ_S, "projects/my-project": 600 + gc.OVERLAP_S}
+    # one no longer watched leaves the page
+    monkeypatch.setenv("GCP_MONITORING_PROJECTS", "my-project")
+    gc.collect_monitoring(store, now=AT + 1200, client=fake)
+    live = report(store, SpendLedger(db), now=datetime.fromtimestamp(AT + 1200, UTC))["live"]
+    assert [r["project"] for r in live["requests"]] == ["my-project"]
+
+
+def test_quota_minutes_missed_by_failed_reads_are_read_later(store, db, monkeypatch) -> None:
+    monkeypatch.setenv("GCP_MONITORING_PROJECTS", "my-project")
+    descriptors = [SimpleNamespace(type=f"{QUOTA}/usage", metric_kind=SimpleNamespace(name="DELTA"))]
+    fake = FakeMonitoring(_live(), descriptors)
+    gc.collect_monitoring(store, now=AT, client=fake)
+    fake.descriptors = PermissionDenied("no")
+    for n in range(1, 7):  # an hour of quota reads that fail while the usage beside them is read
+        assert "no Gemini quotas" in gc.collect_monitoring(store, now=AT + n * 600, client=fake)
+    fake.descriptors = descriptors
+    fake.asked.clear()
+    gc.collect_monitoring(store, now=AT + 4200, client=fake)
+    (start,) = {r.interval.start_time.timestamp() for r in fake.asked if QUOTA in r.filter}
+    assert start == AT - gc.OVERLAP_S
+
+
+def test_a_limit_of_zero_is_a_limit(store, db, monkeypatch) -> None:
+    monkeypatch.setenv("GCP_MONITORING_PROJECTS", "my-project")
+    per_minute = {"model": "gemini-4-neon", "limit_name": "InputTokensPerModelPerMinute"}
+    fake = FakeMonitoring(_live(**{f"{QUOTA}/limit": [_series(per_minute, {}, {AT - 60: 0})],
+                                   f"{QUOTA}/exceeded": [_series(per_minute, {}, {AT - 60: 3})]}),
+                          [SimpleNamespace(type=f"{QUOTA}/usage", metric_kind=SimpleNamespace(name="DELTA"))])
+    gc.collect_monitoring(store, now=AT, client=fake)
+    (limit,) = report(store, SpendLedger(db), now=NOW)["live"]["limits"]
+    assert (limit["limit"], limit["refused"]) == (0.0, 3.0)
 
 
 def test_a_per_day_limit_counts_from_midnight_pacific(store, db) -> None:
     name = "RequestsPerDayPerModel"
     midnight = datetime(2026, 12, 16, 8, 0, tzinfo=UTC).timestamp()
     store.add_live([LiveRow(midnight - 60, "quota_usage", 50, service="q", model="g", limit_name=name),
-                    LiveRow(midnight + 60, "quota_usage", 4, service="q", model="g", limit_name=name)], now=AT)
-    store.synced("monitoring", "ok", "", now=AT)
+                    LiveRow(midnight + 60, "quota_usage", 4, service="q", model="g", limit_name=name)], part="quotas", project="", now=AT)
+    store.add_live([], part="usage", project="", now=AT)
     (limit,) = report(store, SpendLedger(db), now=NOW)["live"]["limits"]
     assert limit["used"] == 4.0 and limit["limit"] is None
 
@@ -240,7 +333,7 @@ def test_without_the_alpha_quota_metrics_the_rest_is_stored(store, monkeypatch) 
     monkeypatch.setenv("GCP_MONITORING_PROJECTS", "my-project")
     note = gc.collect_monitoring(store, now=AT, client=FakeMonitoring(_live(), PermissionDenied("no")))
     assert "no Gemini quotas for my-project" in note
-    assert store.live(AT)["requests"]
+    assert (store.live(AT) or {})["requests"]
 
 
 # ── Antigravity ──────────────────────────────────────────────────────────────
@@ -268,6 +361,8 @@ def test_agy_quotas_and_resets_are_read(store, db, tmp_path, monkeypatch) -> Non
     weekly = got["Gemini Models", "weekly"]
     assert (weekly["remaining_pct"], weekly["resets_at"], weekly["stale"]) == (92.5, "2026-12-21T10:54:28Z", False)
     assert got["Gemini Models", "5h"]["stale"] is True  # its window started again an hour ago
+    (text,) = [x for x in lines(report(store, SpendLedger(db), now=NOW)) if "Gemini Models 5h" in x]
+    assert "unknown" in text and "25%" not in text
     unused = got["Claude and GPT models", "weekly"]
     assert unused["remaining_pct"] == 100.0 and unused["resets_at"] is None and unused["stale"] is False
 
@@ -280,6 +375,13 @@ def test_agy_is_not_handed_this_processs_keys(store, tmp_path, monkeypatch) -> N
     gc.collect_antigravity(store, now=AT)
     seen = (tmp_path / "env").read_text()
     assert "PATH=" in seen and "work-token" not in seen and "provider-key" not in seen
+
+
+def test_a_disabled_window_is_not_shown_as_full() -> None:
+    """A 5h window is switched off while the weekly one is spent, and still answers a whole share."""
+    (q,) = gc.parse_agy(json.dumps({"status": "SUCCESS", "command": {"data": {"groups": [
+        {"name": "g", "buckets": [{"id": "3p-5h", "window": "5h", "disabled": True, "remaining_fraction": 1}]}]}}}))
+    assert q.remaining_pct is None
 
 
 def test_an_enterprise_login_has_no_reset_in_1970() -> None:
@@ -338,6 +440,20 @@ def test_a_source_runs_only_when_due_unless_forced(store, monkeypatch) -> None:
     assert status(AT + 601 + 3600 + 300) == "ok"
     monkeypatch.setenv("AI_AUDIT_USAGE_BILLING_MINUTES", "often")
     assert status(AT + 9 * HOUR) == "error"
+
+
+def test_a_slow_source_does_not_cost_the_next_one_its_turn(store, monkeypatch) -> None:
+    clock = [AT]
+    monkeypatch.setattr(gc.time, "time", lambda: clock[0])
+
+    def billing(_store, *, now):
+        clock[0] += 50
+        return ""
+
+    monkeypatch.setattr(gc, "COLLECTORS", {"billing": billing, "monitoring": lambda s, *, now: ""})
+    gc.sync(["billing", "monitoring"], store=store)
+    clock[0] = AT + 600
+    assert gc.sync(["billing", "monitoring"], store=store)["monitoring"]["status"] == "ok"
 
 
 def test_nothing_configured_is_off_and_the_command_succeeds(store, db, monkeypatch, capsys) -> None:

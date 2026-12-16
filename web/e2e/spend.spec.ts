@@ -39,6 +39,21 @@ test.describe("google", () => {
     await expect(row(page, "Sources", "Antigravity")).toContainText("failed");
   });
 
+  test("says live figures are old when the last read failed, and shows a Vertex balance and an unknown reset", async ({ page, api }) => {
+    const g = fixture<{ sources: { id: string }[]; balances: object[]; quotas: object[] }>("spend/google.json");
+    await page.goto("/ui/usage/google");
+    await expect(card(page, "Requests, last 24 hours")).not.toContainText("Not up to date");
+    api.answer("/audit/usage/google.json", { json: { ...g,
+      sources: g.sources.map((s) => (s.id === "monitoring" ? { ...s, status: "error" } : s)),
+      balances: [...g.balances, { ...g.balances[0], provider: "vertex", reading: 100, net_since: 40, left: 60 }],
+      quotas: [{ group: "All Models", window: "", remaining_pct: 40, resets_at: null, read_at: "2026-11-20T14:00:00Z", stale: false }] } });
+    await page.reload();
+    for (const title of ["Requests, last 24 hours", "Gemini tokens and limits"]) await expect(card(page, title)).toContainText("Not up to date");
+    await expect(page.getByRole("group", { name: "Google this budget month" })).toContainText("$60.00");
+    await expect(row(page, "Antigravity quotas", "All Models")).toContainText("40%");
+    await expect(row(page, "Antigravity quotas", "All Models")).not.toContainText("not started");
+  });
+
   test("says nothing was read rather than $0 when no source is set up", async ({ page, api }) => {
     const g = fixture<{ sources: object[] }>("spend/google.json");
     api.answer("/audit/usage/google.json", { json: { ...g, billing: null, live: null, balances: [], quotas: [],

@@ -16,14 +16,17 @@ they are compared with are there:
 - ``live_usage``: one row per minute and label set from Cloud Monitoring, kept :data:`LIVE_KEEP_DAYS` days.
 - ``agent_quota``: Antigravity's latest answer, one row per quota window.
 - ``usage_sync``: per source, the last try, the last success and what went wrong. A failed read changes nothing else,
-  so a page shows the last good figures and their age.
+  so a page shows the last good figures and their age. Live usage also has a row per project for its usage and one
+  for its quotas (``monitoring:usage:<project>``): where the next read resumes, and where its figures count back from.
 
 A balance left is a person's credit reading (``ai-audit credit set``) minus the net bill for usage hours that began
 after it. The hour the reading was taken in is left out: part of it is already in the balance read. Google's bill
-lags by up to a day or more, so the figure says how far it reaches (``through``).
+lags by up to a day or more, so the figure says how far it reaches (``through``). A new export may start after the
+reading: what was used in between is nowhere, so there is no balance until a newer reading.
 """
 from __future__ import annotations
 
+import math
 import os
 import sqlite3
 import time
@@ -136,8 +139,9 @@ class UsageStore:
     def has_bill(self, since: float) -> bool:
         return bool(self._all("SELECT 1 FROM gcp_bill WHERE hour >= ? LIMIT 1", (since,)))
 
-    def add_live(self, rows: list[LiveRow], *, now: float) -> None:
-        """Store each minute's value over the one before it: a minute read again may have grown."""
+    def add_live(self, rows: list[LiveRow], *, part: str, project: str, now: float) -> None:
+        """Store one read of *project*'s *part* (``usage`` or ``quotas``), and that it was read. Each minute's value goes
+        over the one before it: a minute read again may have grown."""
         with closing(self._open()) as db, db:
             db.executemany(
                 "INSERT OR REPLACE INTO live_usage (minute, metric, service, project, credential, code_class, model, "
@@ -145,6 +149,18 @@ class UsageStore:
                 [(r.minute, r.metric, r.service, r.project, r.credential, r.code_class, r.model, r.limit_name, r.value)
                  for r in rows])
             db.execute("DELETE FROM live_usage WHERE minute < ?", (now - LIVE_KEEP_DAYS * DAY,))
+            self._mark(db, f"monitoring:{part}:{project}", "ok", "", now)
+
+    def live_read_at(self, part: str, project: str) -> float | None:
+        """When *project*'s *part* was last read."""
+        return (self.last_sync(f"monitoring:{part}:{project}") or {}).get("ok_at")
+
+    def keep_projects(self, projects: list[str]) -> None:
+        """Forget the reads of any project not in *projects*: one no longer watched leaves the live figures."""
+        keep = [f"monitoring:{part}:{p}" for part in ("usage", "quotas") for p in projects]
+        with closing(self._open()) as db, db:
+            db.execute(f"DELETE FROM usage_sync WHERE source LIKE 'monitoring:%' AND source NOT IN "
+                       f"({','.join('?' * len(keep))})", keep)
 
     def replace_quota(self, source: str, rows: list[QuotaRow], *, now: float) -> None:
         with closing(self._open()) as db, db:
@@ -156,11 +172,15 @@ class UsageStore:
     def synced(self, source: str, status: str, detail: str, *, now: float) -> None:
         """Record a try: *status* is ``ok``, ``error`` or ``off``. The last success stays on record through the others."""
         with closing(self._open()) as db, db:
-            db.execute(
-                "INSERT INTO usage_sync (source, status, detail, tried_at, ok_at) VALUES (?,?,?,?,?) "
-                "ON CONFLICT(source) DO UPDATE SET status=excluded.status, detail=excluded.detail, "
-                "tried_at=excluded.tried_at, ok_at=COALESCE(excluded.ok_at, usage_sync.ok_at)",
-                (source, status, detail, now, now if status == "ok" else None))
+            self._mark(db, source, status, detail, now)
+
+    @staticmethod
+    def _mark(db: sqlite3.Connection, source: str, status: str, detail: str, now: float) -> None:
+        db.execute(
+            "INSERT INTO usage_sync (source, status, detail, tried_at, ok_at) VALUES (?,?,?,?,?) "
+            "ON CONFLICT(source) DO UPDATE SET status=excluded.status, detail=excluded.detail, "
+            "tried_at=excluded.tried_at, ok_at=COALESCE(excluded.ok_at, usage_sync.ok_at)",
+            (source, status, detail, now, now if status == "ok" else None))
 
     # ── reading ──────────────────────────────────────────────────────────────
     def last_sync(self, source: str) -> dict[str, Any] | None:
@@ -180,6 +200,11 @@ class UsageStore:
         hour = self._all("SELECT MAX(hour) AS h FROM gcp_bill")[0]["h"]
         return None if hour is None else float(hour) + HOUR
 
+    def billed_from(self) -> float | None:
+        """The start of the first usage hour on the bill."""
+        hour = self._all("SELECT MIN(hour) AS h FROM gcp_bill")[0]["h"]
+        return None if hour is None else float(hour)
+
     def net_after(self, account: str, at: float) -> float:
         """*account*'s net bill in USD for the usage hours that began after *at*."""
         names = ACCOUNT_SERVICES[account]
@@ -187,31 +212,36 @@ class UsageStore:
             f"SELECT COALESCE(SUM(usd), 0) AS net FROM gcp_bill WHERE hour > ? AND LOWER(service) IN "
             f"({','.join('?' * len(names))})", (at, *names))[0]["net"])
 
-    def live(self, now: float) -> dict[str, list[dict[str, Any]]]:
-        """The last day's live usage: requests per service and key, output tokens per model, and the Gemini quotas."""
-        day, hour = now - DAY, now - HOUR
+    def live(self, now: float) -> dict[str, list[dict[str, Any]]] | None:
+        """Live usage: requests per service and key, output tokens per model, and the Gemini quotas; None when no project
+        was ever read. Each project's day and hour count back from its own last read, not *now*: after a failed read
+        the minutes since are unknown, not 0."""
+        if not self._all("SELECT 1 FROM usage_sync WHERE source LIKE 'monitoring:usage:%' LIMIT 1"):
+            return None
+        read = "FROM live_usage u JOIN usage_sync s ON s.source = 'monitoring:usage:' || u.project"
         requests = self._all(
-            "SELECT service, project, credential, SUM(value) AS day, "
-            "SUM(CASE WHEN minute > ? THEN value ELSE 0 END) AS hour, "
-            "SUM(CASE WHEN code_class != '2xx' THEN value ELSE 0 END) AS failed "
-            "FROM live_usage WHERE metric='requests' AND minute > ? GROUP BY service, project, credential "
-            "ORDER BY day DESC, service, credential", (hour, day))
+            f"SELECT service, project, credential, SUM(value) AS day, "
+            f"SUM(CASE WHEN minute > s.ok_at - {HOUR} THEN value ELSE 0 END) AS hour, "
+            f"SUM(CASE WHEN code_class != '2xx' THEN value ELSE 0 END) AS failed "
+            f"{read} WHERE metric='requests' AND minute > s.ok_at - {DAY} GROUP BY service, project, credential "
+            f"ORDER BY day DESC, service, credential")
         tokens = self._all(
-            "SELECT model, SUM(value) AS day, SUM(CASE WHEN minute > ? THEN value ELSE 0 END) AS hour "
-            "FROM live_usage WHERE metric='output_tokens' AND minute > ? GROUP BY model ORDER BY day DESC, model",
-            (hour, day))
+            f"SELECT model, SUM(value) AS day, SUM(CASE WHEN minute > s.ok_at - {HOUR} THEN value ELSE 0 END) AS hour "
+            f"{read} WHERE metric='output_tokens' AND minute > s.ok_at - {DAY} GROUP BY model ORDER BY day DESC, model")
         return {"requests": [dict(r) for r in requests], "output_tokens": [dict(r) for r in tokens],
                 "limits": self._limits(now)}
 
     def _limits(self, now: float) -> list[dict[str, Any]]:
-        """Each Gemini quota used or refused in the last day. ``used`` is the busiest minute of the last hour for a
-        per-minute limit, and the total since midnight Pacific for a per-day one; None for any other kind."""
+        """Each Gemini quota used or refused in the day up to its project's last quota read. ``used`` is the busiest
+        minute of that read's last hour for a per-minute limit, and the total since midnight Pacific for a per-day one;
+        None for any other kind, and for a per-day one not read since that midnight."""
         midnight = datetime.fromtimestamp(now, QUOTA_DAY).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
         out = []
-        for r in self._all("SELECT service, project, model, limit_name, SUM(CASE WHEN metric='quota_exceeded' THEN value "
-                           "ELSE 0 END) AS refused FROM live_usage WHERE metric IN ('quota_usage','quota_exceeded') "
-                           "AND minute > ? GROUP BY service, project, model, limit_name ORDER BY model, limit_name",
-                           (now - DAY,)):
+        for r in self._all("SELECT service, project, model, limit_name, s.ok_at AS read_at, "
+                           "SUM(CASE WHEN metric='quota_exceeded' THEN value ELSE 0 END) AS refused "
+                           "FROM live_usage u JOIN usage_sync s ON s.source = 'monitoring:quotas:' || u.project "
+                           "WHERE metric IN ('quota_usage','quota_exceeded') AND minute > s.ok_at - ? "
+                           "GROUP BY service, project, model, limit_name ORDER BY model, limit_name", (DAY,)):
             key = (r["service"], r["project"], r["model"], r["limit_name"])
             where = "service=? AND project=? AND model=? AND limit_name=?"
             cap = self._all(f"SELECT value FROM live_usage WHERE metric='quota_limit' AND {where} "
@@ -219,8 +249,8 @@ class UsageStore:
             used = None
             if "PerMinute" in r["limit_name"]:
                 used = self._all(f"SELECT COALESCE(MAX(value),0) AS v FROM live_usage WHERE metric='quota_usage' AND {where} "
-                                 "AND minute > ?", (*key, now - HOUR))[0]["v"]
-            elif "PerDay" in r["limit_name"]:
+                                 "AND minute > ?", (*key, r["read_at"] - HOUR))[0]["v"]
+            elif "PerDay" in r["limit_name"] and r["read_at"] > midnight:
                 used = self._all(f"SELECT COALESCE(SUM(value),0) AS v FROM live_usage WHERE metric='quota_usage' AND {where} "
                                  "AND minute > ?", (*key, midnight))[0]["v"]
             out.append({"model": r["model"], "project": r["project"], "limit_name": r["limit_name"], "used": used,
@@ -253,9 +283,9 @@ def report(store: UsageStore | None = None, ledger: SpendLedger | None = None, *
         sources.append({"id": sid, "label": label, "status": s["status"], "detail": s["detail"],
                         "tried_at": iso(s["tried_at"]), "ok_at": iso(s["ok_at"])})
 
-    through = store.billed_through()
+    through, first = store.billed_through(), store.billed_from()
     billing, balances = None, []
-    if through is not None:
+    if through is not None and first is not None:
         rows = [{"service": r["service"], "projects": sorted(p for p in (r["projects"] or "").split(",") if p),
                  "gross": _usd(r["gross"]), "credits": _usd(r["credits"]), "net": _usd(r["net"])}
                 for r in store.bill(since)]
@@ -265,19 +295,18 @@ def report(store: UsageStore | None = None, ledger: SpendLedger | None = None, *
                    "ledger_gemini": _usd(ledger.spent_by_provider().get("gemini", 0.0))}
         for account in ACCOUNT_SERVICES:
             reading = ledger.latest_credit(account)
-            if reading is not None:
+            if reading is not None and first <= reading[0]:  # else the hours between them are on no bill we have
                 net = store.net_after(account, reading[0])
                 balances.append({"provider": account, "reading": _usd(reading[1]), "read_at": iso(reading[0]),
                                  "net_since": _usd(net), "left": _usd(reading[1] - net), "through": iso(through)})
 
-    read_live = (store.last_sync("monitoring") or {}).get("ok_at") is not None
     quotas = [{"group": r["label"], "window": r["span"], "remaining_pct": r["remaining_pct"],
                "resets_at": iso(r["resets_at"]), "read_at": iso(r["read_at"]),
                # the window has started again since it was read, so what was left then says nothing now
                "stale": r["resets_at"] is not None and r["resets_at"] <= at}
               for r in store.quotas("antigravity")]
     return {"generated_at": iso(at), "sources": sources, "billing": billing, "balances": balances,
-            "live": store.live(at) if read_live else None, "quotas": quotas}
+            "live": store.live(at), "quotas": quotas}
 
 
 def lines(rep: dict[str, Any]) -> list[str]:
@@ -295,7 +324,7 @@ def lines(rep: dict[str, Any]) -> list[str]:
     out += [f"Balance {x['provider']}: ${x['left']:,.2f} left = ${x['reading']:,.2f} read {x['read_at']} minus "
             f"${x['net_since']:,.2f} billed since, through {x['through']}" for x in rep["balances"]]
     if live := rep["live"]:
-        out.append("Live usage, last 24 h:")
+        out.append("Live usage, the 24 h up to each project's last read:")
         out += [f"  {r['service']} {r['credential'] or '(no key)'}: {r['day']:,.0f} requests ({r['hour']:,.0f} in the last "
                 f"hour), {r['failed']:,.0f} failed" for r in live["requests"]]
         out += [f"  {r['model']}: {r['day']:,.0f} output tokens ({r['hour']:,.0f} in the last hour)"
@@ -304,7 +333,8 @@ def lines(rep: dict[str, Any]) -> list[str]:
                 f"{'?' if r['limit'] is None else format(r['limit'], ',.0f')}, refused {r['refused']:,.0f}"
                 for r in live["limits"]]
     for q in rep["quotas"]:
-        left = "unknown" if q["remaining_pct"] is None else f"{q['remaining_pct']:.0f}% left"
-        when = "already reset since" if q["stale"] else f"resets {q['resets_at']}" if q["resets_at"] else "not started"
+        left = "unknown" if q["stale"] or q["remaining_pct"] is None else f"{math.floor(q['remaining_pct'])}% left"
+        when = ("has reset since it was read" if q["stale"] else f"resets {q['resets_at']}" if q["resets_at"]
+                else "not started" if q["remaining_pct"] == 100 else "reset time unknown")
         out.append(f"Antigravity {q['group']} {q['window'] or '(window not given)'}: {left}, {when} (read {q['read_at']})")
     return out

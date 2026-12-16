@@ -169,8 +169,8 @@ judged on.
 ## Google's bill, live usage and Antigravity quotas
 
 The spend ledger counts only the auditor's own calls. `ai-audit provider-usage sync` reads what Google counted, on the
-host, and the **Usage > Google** page (`/ui/usage/google`) and `ai-audit provider-usage show` show it. Each source is
-off until it is set up, and the API container needs no Google credential.
+host, and the **Usage > Google** page (`/ui/usage/google`) and `ai-audit provider-usage show` show it. The first two
+sources are off until set up, quotas are read wherever `agy` is found, and the API container needs no Google credential.
 
 1. Install the libraries on the host: `pip install -e .[google]`.
 2. Give the host Google credentials: a service account's key file in `GOOGLE_APPLICATION_CREDENTIALS`, or
@@ -192,6 +192,8 @@ What the figures mean:
 - The bill is converted to USD at each line's own exchange rate. Credits are negative, so net is cost plus credits.
 - The balance left is your last reading (`ai-audit credit set gemini <usd>`, in USD) minus the net bill for the hours
   after it. Google's bill can lag by a day or more; the page says how far it reaches.
+  A new export starts at the earliest on the first day of the month before, so a reading older than that gives no
+  balance: take a new one.
 - Promotional credit is already taken off the net bill. Its own remaining balance isn't tracked.
 
 ## Audit profiles

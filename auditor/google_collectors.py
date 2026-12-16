@@ -10,7 +10,8 @@ one failing never stops another: its error is stored and shown, and the figures 
   :data:`MAX_BYTES` scanned, so a wrong table can't run up a bill.
 - **monitoring**: requests, output tokens and Gemini quotas of the projects in ``GCP_MONITORING_PROJECTS``, a value
   per minute. Google shows a minute about 3 minutes late and may still add to it, so each run reads the last
-  :data:`OVERLAP_S` seconds again. The quota metrics are alpha: without them the rest is still stored.
+  :data:`OVERLAP_S` seconds again. Each project's usage and quotas are read and resumed apart, so one that fails
+  costs no other its figures, and its missed minutes are read once it answers again.
 - **antigravity**: ``agy usage --json`` (1.5.22 or later), which asks no model. ``AGY_CLI_PATH`` names the program,
   else ``agy`` on the PATH or in ``~/.local/bin``. The login is the machine's own, so it runs where someone signed in.
   There is no fallback to Antigravity's token files or private endpoints.
@@ -146,8 +147,22 @@ def _points(client: Any, project: str, metric: str, span: tuple[int, int], *, by
         labels = {**dict(series.resource.labels), **dict(series.metric.labels)}
         for p in series.points:
             value = float(p.value.int64_value or p.value.double_value)
-            if value:
+            if value or gauge:  # a limit of 0 is a limit
                 yield labels, p.interval.end_time.timestamp(), value
+
+
+def _usage(client: Any, project: str, span: tuple[int, int]) -> Iterator[LiveRow]:
+    """Requests per service and key, and Gemini output tokens per model."""
+    for labels, at, v in _points(
+            client, project, "serviceruntime.googleapis.com/api/request_count", span,
+            by=("resource.labels.service", "resource.labels.credential_id", "metric.labels.response_code_class"),
+            where=' AND resource.type = "consumed_api"'):
+        yield LiveRow(minute=at, metric="requests", value=v, project=project, service=labels.get("service", ""),
+                      credential=labels.get("credential_id", ""), code_class=labels.get("response_code_class", ""))
+    for labels, at, v in _points(client, project, f"{GEMINI}/generate_content_usage_output_token_count", span,
+                                 by=("metric.labels.model",)):
+        yield LiveRow(minute=at, metric="output_tokens", value=v, project=project, service=GEMINI,
+                      model=labels.get("model", ""))
 
 
 def _quotas(client: Any, project: str, span: tuple[int, int]) -> Iterator[LiveRow]:
@@ -157,9 +172,11 @@ def _quotas(client: Any, project: str, span: tuple[int, int]) -> Iterator[LiveRo
     by = ("metric.labels.model", "metric.labels.limit_name")
     prefix = f"{GEMINI}/quota/"
     found = client.list_metric_descriptors(request=m.ListMetricDescriptorsRequest(
-        name=f"projects/{project}", filter=f'metric.type = starts_with("{prefix}generate_content")'), timeout=60)
+        name=f"projects/{project}", filter=f'metric.type = starts_with("{prefix}generate_")'), timeout=60)
+    # the paid tier's requests are generate_requests_per_model, its tokens and the other tiers generate_content_*
     names = sorted({d.type.removeprefix(prefix).rsplit("/", 1)[0] for d in found
-                    if d.type.endswith("/usage") and d.metric_kind.name == "DELTA" and "_internal/" not in d.type})
+                    if d.type.startswith((f"{prefix}generate_content", f"{prefix}generate_requests"))
+                    and d.type.endswith("/usage") and d.metric_kind.name == "DELTA" and "_internal/" not in d.type})
     for name in names:
         rows = [LiveRow(minute=at, metric=f"quota_{kind}", value=v, service=name, project=project,
                         model=labels.get("model", ""), limit_name=labels.get("limit_name", ""))
@@ -185,27 +202,24 @@ def collect_monitoring(store: UsageStore, *, now: float, client: Any = None) -> 
     client = client or _monitoring()
     from google.api_core.exceptions import GoogleAPIError
 
-    last = (store.last_sync("monitoring") or {}).get("ok_at")
-    back = FIRST_READ_S if last is None else min(now - last + OVERLAP_S, MAX_READ_S)
+    store.keep_projects(projects)
     end = int(now // 60) * 60  # Google counts the minutes back from the end, so a whole one keeps them the same each run
-    span = (end - math.ceil(back / 60) * 60, end)
-    rows, notes = [], []
+    failed, notes = [], []
     for project in projects:
-        rows += [LiveRow(minute=at, metric="requests", value=v, project=project, service=labels.get("service", ""),
-                         credential=labels.get("credential_id", ""), code_class=labels.get("response_code_class", ""))
-                 for labels, at, v in _points(
-                     client, project, "serviceruntime.googleapis.com/api/request_count", span,
-                     by=("resource.labels.service", "resource.labels.credential_id", "metric.labels.response_code_class"),
-                     where=' AND resource.type = "consumed_api"')]
-        rows += [LiveRow(minute=at, metric="output_tokens", value=v, project=project, service=GEMINI,
-                         model=labels.get("model", ""))
-                 for labels, at, v in _points(client, project, f"{GEMINI}/generate_content_usage_output_token_count", span,
-                                              by=("metric.labels.model",))]
-        try:
-            rows += list(_quotas(client, project, span))
-        except GoogleAPIError as exc:  # alpha metrics: the rest stands without them, and the source says so
-            notes.append(f"no Gemini quotas for {project}: {_said(exc)}")
-    store.add_live(rows, now=now)
+        for part, read in (("usage", _usage), ("quotas", _quotas)):
+            last = store.live_read_at(part, project)
+            back = FIRST_READ_S if last is None else min(now - last + OVERLAP_S, MAX_READ_S)
+            try:
+                rows = list(read(client, project, (end - math.ceil(back / 60) * 60, end)))
+            except GoogleAPIError as exc:
+                if part == "usage":
+                    failed.append(f"{project}: {_said(exc)}")
+                    break  # its quotas would fail the same way
+                notes.append(f"no Gemini quotas for {project}: {_said(exc)}")  # the rest stands without them
+            else:
+                store.add_live(rows, part=part, project=project, now=now)
+    if failed:
+        raise SourceError("; ".join(failed + notes))
     return "; ".join(notes)
 
 
@@ -222,8 +236,10 @@ def _agy() -> str:
 
 def _reset(text: Any) -> float | None:
     """The reset time, or None: an unused window has none, and an enterprise login answers 1970."""
-    if not isinstance(text, str) or not text:
+    if text is None or text == "":
         return None
+    if not isinstance(text, str):
+        raise SourceError("agy usage: a reset time that isn't a date")
     try:
         at = datetime.fromisoformat(text)
     except ValueError as exc:
@@ -246,6 +262,8 @@ def parse_agy(text: str) -> list[QuotaRow]:
                 part = b.get("remaining_fraction")
                 if part is not None and not (isinstance(part, (int, float)) and 0 <= part <= 1):
                     raise SourceError("agy usage: a remaining share that isn't between 0 and 1")
+                if b.get("disabled"):  # it comes with a full share that can't be used
+                    part = None
                 label = str(g.get("name") or "")
                 bucket = str(b.get("id") or f"{label}:{b.get('window') or b.get('name')}")
                 rows[bucket] = QuotaRow(bucket=bucket, label=label, span=str(b.get("window") or ""),
@@ -304,8 +322,9 @@ def sync(sources: list[str] | None = None, *, force: bool = False, store: UsageS
     ``ok``, ``error``, ``off`` or ``not_due``."""
     store = store or UsageStore()
     out = {}
+    # one time for the whole run: a slow source must not date the next one's try later, or that one misses its next turn
+    at = time.time() if now is None else now
     for source in sources or list(SOURCES):
-        at = time.time() if now is None else now
         try:
             last = store.last_sync(source)
             # half a minute of slack: a timer that fires a second early must not skip its turn
