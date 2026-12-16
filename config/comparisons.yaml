@@ -62,8 +62,8 @@ comparisons:
       - {agent: "fix-loop:gemini-4-carbon", model: gemini/gemini-4-carbon, share_pct: 25}  # 4.00 in / 20.00 out per 1M
   # Outside models (auditor/fix_loop.py): of MEDIUM, Neon 10%, Grok 10% and Hydrogen 25% (added 2026-12-16); of LOW,
   # Neon 10% (stopped 2026-12-13), Grok 50% (10% until 2026-12-10), and 25% split evenly between Gemini 3.8 Flash and
-  # Gemini 2.5 Flash-Lite (added 2026-12-16). Both use the salt "outside-1" so existing packs keep their arms; new
-  # Gemini bands sit after Grok's so neither Neon's nor Grok's packs move.
+  # Gemini 3.5 Flash-Lite (added 2026-12-16; 2.5 Flash-Lite returned 404 for new API callers). Both use the salt
+  # "outside-1" so existing packs keep their arms; new Gemini bands sit after Grok's so neither Neon's nor Grok's packs move.
   - name: outside-medium
     tier: MEDIUM
     salt: outside-1
@@ -74,13 +74,13 @@ comparisons:
   - name: outside-low
     tier: LOW
     salt: outside-1
-    note: "Grok 10% -> 50% on 2026-12-10; Neon stopped 2026-12-13; Gemini 3.8 Flash + 2.5 Flash-Lite added at 12.5% each (25% total) on 2026-12-16"
+    note: "Grok 10% -> 50% on 2026-12-10; Neon stopped 2026-12-13; Gemini 3.8 Flash + 3.5 Flash-Lite added at 12.5% each (25% total) on 2026-12-16"
     arms:
       # stopped, not removed: removing it would shift Grok's band and move Grok's packs
       - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon, share_pct: 10, stop: 2026-12-13}
       - {agent: "fix-loop:grok-4.7", model: xai/grok-4.7, share_pct: 50}
       - {agent: "fix-loop:gemini-3.8-flash", model: gemini/gemini-3.8-flash, share_pct: 12.5}            # 0.75 in / 3.75 out per 1M
-      - {agent: "fix-loop:gemini-2.5-flash-lite", model: gemini/gemini-2.5-flash-lite, share_pct: 12.5}  # 0.10 in / 0.40 out per 1M
+      - {agent: "fix-loop:gemini-3.5-flash-lite", model: gemini/gemini-3.5-flash-lite, share_pct: 12.5}  # 0.30 in / 2.50 out per 1M
   # The LOW trial (2026-12): what the outside shares leave of LOW (40% since 2026-12-10, 80% before), half Haiku,
   # half Sonnet.
   - name: low-haiku-vs-sonnet-1
