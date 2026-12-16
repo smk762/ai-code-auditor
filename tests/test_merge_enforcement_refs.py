@@ -51,6 +51,14 @@ def test_double_star_ruleset_covers_nested_refs(monkeypatch) -> None:
     # ** is consumed before a following single *, which still stops at /
     assert merge_enforcement.ref_matches("refs/heads/**/release-*", "refs/heads/team/foo/release-1")
     assert not merge_enforcement.ref_matches("refs/heads/**/release-*", "refs/heads/team/foo/release-1/extra")
+    # **/ matches zero directories too, so an exclude written that way still excludes a top-level tag
+    assert merge_enforcement.ref_matches("refs/heads/**/release-*", "refs/heads/release-1")
+    assert merge_enforcement.ref_matches("refs/tags/**/v*", "refs/tags/v1.2.3")
+    # [...] is a character class, never crossing /
+    assert merge_enforcement.ref_matches("refs/tags/v[0-9]*", "refs/tags/v1.2.3")
+    assert not merge_enforcement.ref_matches("refs/tags/v[0-9]*", "refs/tags/vx")
+    assert merge_enforcement.ref_matches("refs/tags/v[!0-9]*", "refs/tags/vx")
+    assert not merge_enforcement.ref_matches("refs/tags/v[!0-9]", "refs/tags/v/")
     assert merge_enforcement.ref_matches("refs/tags/v?", "refs/tags/v1")
     assert not merge_enforcement.ref_matches("refs/tags/v?", "refs/tags/v1/2")
     assert merge_enforcement.ref_matches("~ALL", "refs/heads/feature/x")

@@ -265,7 +265,9 @@ NO_RULESET_PAGES = 3
 def ref_matches(pattern: str, ref: str) -> bool:
     """A ruleset's ``ref_name`` pattern against a full ref (``refs/heads/...`` or ``refs/tags/...``): fnmatch as
     GitHub matches ruleset ref names — ``*`` and ``?`` never cross a ``/``, ``**`` matches zero or more characters
-    including ``/`` (so ``refs/heads/**`` covers a nested branch); ``~ALL`` matches every ref."""
+    including ``/`` (so ``refs/heads/**`` covers a nested branch) and ``**/`` matches zero or more directories (so
+    ``refs/tags/**/v*`` covers ``refs/tags/v1``); ``[...]`` is a character class (``[!...]`` negated) that never
+    matches ``/``; ``~ALL`` matches every ref."""
     if pattern == "~ALL":
         return True
     # ``**`` is its own token (``.*``, crosses ``/``). Translate it before a lone ``*`` (``[^/]*``), or ``**``
@@ -273,9 +275,18 @@ def ref_matches(pattern: str, ref: str) -> bool:
     parts: list[str] = []
     i = 0
     while i < len(pattern):
-        if pattern.startswith("**", i):
+        if pattern.startswith("**/", i):
+            parts.append("(?:.*/)?")  # zero or more directories: ``**/v*`` also covers a top-level ``v1``
+            i += 3
+        elif pattern.startswith("**", i):
             parts.append(".*")
             i += 2
+        elif pattern[i] == "[" and (j := pattern.find("]", i + 2)) != -1:
+            body = pattern[i + 1:j]
+            neg = body[:1] in ("!", "^")
+            body = "".join("\\" + c if c in "\\[]^" else c for c in (body[1:] if neg else body))
+            parts.append(f"[^/{body}]" if neg else f"(?!/)[{body}]")
+            i = j + 1
         elif pattern[i] == "*":
             parts.append("[^/]*")
             i += 1
