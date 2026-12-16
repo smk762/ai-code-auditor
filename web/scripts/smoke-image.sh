@@ -19,6 +19,7 @@ want() { # want <status> <path> [text in the answer]
 for _ in $(seq 50); do curl -sf -o /dev/null "$base/healthz" && break; sleep 0.2; done
 
 want 200 /healthz
+want 200 / 'Content-Security-Policy'
 want 200 /ui/runs 'Content-Security-Policy'
 want 200 /ui/runs/any-run-id 'Content-Security-Policy'
 want 404 /_next/static/gone.js
@@ -35,8 +36,7 @@ want 200 '/audit/runs.json?limit=5' 'api /audit/runs.json?limit=5'
 want 200 /audit/health "${base#http://}"   # the Host the browser used
 want 200 /mcp 'api /mcp'
 want 200 /openapi.json 'api /openapi.json'
-want 200 / 'api / '   # the Overview is still the API's
-want 200 /ui/packs 'api /ui/packs'
+want 200 /ui/not-in-the-app 'api /ui/not-in-the-app'   # a page the app has not taken over is still the API's
 want 200 "/audit/work/handoff?ids=$(printf '0123456789%%2C%.0s' $(seq 1500))" 'api /audit/work/handoff'   # a long hand-off
 curl -sI "$base/ui/runs" | grep -qi "^cache-control: no-cache" || { echo "FAIL pages must be revalidated"; exit 1; }
 rm -f /tmp/smoke-body-$$
