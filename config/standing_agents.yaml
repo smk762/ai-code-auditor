@@ -1,0 +1,46 @@
+# Standing agents: recurring jobs an agent session works on a schedule (a cron job in Claude Code, a /loop), each
+# stated in the same six parts. auditor/standing_agents.py refuses a job with a part missing, renders the prompt
+# (`ai-audit standing-agent prompt <id>`, GET /audit/standing-agents/<id>/handoff) and reads the runs it records; the
+# hourly watchdog says when one goes missing. The scheduled prompt is only the line that fetches these instructions,
+# so a change here reaches the next run.
+#
+#   responsibility  the one outcome the job owns
+#   operations      look_at: what to read and how; ask_first: what it must not do without the user's yes
+#   cadence         every_hours between runs, when (in words, with the time zone), grace_hours before a run is missed
+#   key_result      done_when: what a good run leaves; checked_by: what shows it other than the agent's word
+#   engagement      when to message the user, and when to stay quiet (a quiet run is still recorded)
+#   term            until: the last day (UTC), by when it must end with a verdict; stop_after_failures: failed runs in
+#                   a row that stop it; spend_cap_usd: model spend over the whole term (0: none)
+#
+# `started` is when counting begins (a date or time, UTC). To restart a stopped job, fix the cause and move it.
+agents:
+  agent-box-trial:
+    started: 2026-12-17
+    responsibility: Decide, on numbers, whether the agent box stays on for the pack loop.
+    operations:
+      look_at: |
+        Read-only, and never run git in ~/ai-code-auditor (other sessions use that checkout): read its files directly.
+        1. Is the box on for the nightly loop? The ai-audit-pack-loop unit runs ~/ai-code-auditor's code and config, so
+           read `enabled` in its config/agent_box.yaml. If it is off, that is the headline.
+        2. Last night's and the day run's sessions: ~/ai-code-auditor/reports/pack_loop/<date>.jsonl (packs) and
+           ci-<date>.jsonl (CI fixes and reviews). A non-empty `box` field is a boxed session. Per day: boxed and host
+           sessions (and why host), resolve rate, cost, errors, BoxRefused messages, boxes kept in ~/agent-boxes.
+           Then the boxed resolve rate since 2026-12-16 against the 0.778 baseline (n=27).
+        3. `docker ps -a`: leftover session boxes, and argus-agent-box-proxy running.
+        4. PRs by app/argusauditagent since 2026-12-16: CI state, merged, needs-human labels, review results.
+        5. Sessions that failed on a refused host, an expired token (over an hour) or an image rebuild.
+      ask_first: Changing config, labels or PRs, removing a container, or messaging anyone but the user.
+    cadence:
+      every_hours: 24
+      when: daily at 08:43 Australia/Perth
+    key_result:
+      done_when: Every box failure has a cause, a next step and a link to its log or PR; the last run ends with keep or
+        turn off, and the numbers behind it.
+      checked_by: harness change hc-20261215-bfed59 (manual:pack_loop_resolve_rate, expect hold, min n 20) judged after
+        2026-12-22 with its after value and n recorded.
+    engagement: Message the user when the box is off, a session failed because of the box, or a decision is needed.
+      Otherwise one line saying nothing notable.
+    term:
+      until: 2026-12-23
+      stop_after_failures: 3
+      spend_cap_usd: 0
