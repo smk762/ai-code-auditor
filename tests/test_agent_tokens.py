@@ -125,10 +125,13 @@ def test_the_audit_log_tells_the_shared_token_from_an_agents(api: TestClient) ->
     assert [r["caller"] for r in action_log.read()[-2:]] == ["token", "agent:cursor"]
 
 
-def test_the_shared_token_can_be_refused_on_work_routes_but_is_not_by_default(api: TestClient, monkeypatch) -> None:
+def test_the_shared_token_can_be_refused_on_work_routes_but_is_not_by_default(api: TestClient, request: pytest.FixtureRequest) -> None:
     tok = agent_tokens.add("cursor", "work")
     assert api.post("/audit/packs/pack-a/status", headers=_h(SHARED), json={"status": "claimed"}).status_code == 200
-    monkeypatch.setattr(audit_api.app.state, "refuse_shared_on_work_routes", True)
+    flags = audit_api.app.state
+    # put back by hand: monkeypatch's undo deletes an attribute of a Starlette State rather than restoring it
+    request.addfinalizer(lambda was=flags.refuse_shared_on_work_routes: setattr(flags, "refuse_shared_on_work_routes", was))
+    flags.refuse_shared_on_work_routes = True
     r = api.post("/audit/packs/pack-a/status", headers=_h(SHARED), json={"status": "open"})
     assert r.status_code == 403 and "AI_AUDIT_AGENT_TOKEN" in r.json()["detail"]
     assert api.post("/audit/packs/pack-a/status", headers=_h(tok), json={"status": "open"}).status_code == 200
