@@ -262,13 +262,41 @@ ADMIN_ROLE = 5  # REPOSITORY_ROLES: the Repository admin role, the one person-he
 NO_RULESET_PAGES = 3
 
 
-def _ref_matches(pattern: str, ref: str) -> bool:
-    """A ruleset's ``ref_name`` pattern against a full ref (``refs/tags/...``): fnmatch, ``*`` never crossing a
-    ``/``, as GitHub matches them; ``~ALL`` matches every ref."""
+def ref_matches(pattern: str, ref: str) -> bool:
+    """A ruleset's ``ref_name`` pattern against a full ref (``refs/heads/...`` or ``refs/tags/...``): fnmatch as
+    GitHub matches ruleset ref names — ``*`` and ``?`` never cross a ``/``, ``**`` matches zero or more characters
+    including ``/`` (so ``refs/heads/**`` covers a nested branch) and ``**/`` matches zero or more directories (so
+    ``refs/tags/**/v*`` covers ``refs/tags/v1``); ``[...]`` is a character class (``[!...]`` negated) that never
+    matches ``/``; ``~ALL`` matches every ref."""
     if pattern == "~ALL":
         return True
-    rx = "".join("[^/]*" if ch == "*" else "[^/]" if ch == "?" else re.escape(ch) for ch in pattern)
-    return re.fullmatch(rx, ref) is not None
+    # ``**`` is its own token (``.*``, crosses ``/``). Translate it before a lone ``*`` (``[^/]*``), or ``**``
+    # collapses into two single stars and a nested ref never matches.
+    parts: list[str] = []
+    i = 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            parts.append("(?:.*/)?")  # zero or more directories: ``**/v*`` also covers a top-level ``v1``
+            i += 3
+        elif pattern.startswith("**", i):
+            parts.append(".*")
+            i += 2
+        elif pattern[i] == "[" and (j := pattern.find("]", i + 2)) != -1:
+            body = pattern[i + 1:j]
+            neg = body[:1] in ("!", "^")
+            body = "".join("\\" + c if c in "\\[]^" else c for c in (body[1:] if neg else body))
+            parts.append(f"[^/{body}]" if neg else f"(?!/)[{body}]")
+            i = j + 1
+        elif pattern[i] == "*":
+            parts.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            parts.append("[^/]")
+            i += 1
+        else:
+            parts.append(re.escape(pattern[i]))
+            i += 1
+    return re.fullmatch("".join(parts), ref) is not None
 
 
 def _covers(conditions: Any, tag: str) -> bool:
@@ -278,7 +306,7 @@ def _covers(conditions: Any, tag: str) -> bool:
     full = f"refs/tags/{tag}"
     inc = [str(p) for p in ref.get("include") or []]
     exc = [str(p) for p in ref.get("exclude") or []]
-    return any(_ref_matches(p, full) for p in inc) and not any(_ref_matches(p, full) for p in exc)
+    return any(ref_matches(p, full) for p in inc) and not any(ref_matches(p, full) for p in exc)
 
 
 def check_tags(name: str, slug: str, hub: ReadHub) -> dict[str, Any]:
