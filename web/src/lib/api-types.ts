@@ -998,6 +998,8 @@ export interface components {
             cost_usd: number;
             /** Finished At */
             finished_at: string;
+            /** Not Rebuilt */
+            not_rebuilt: string[];
             /** Pages Written */
             pages_written: string[];
         };

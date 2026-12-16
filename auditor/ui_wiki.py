@@ -127,18 +127,21 @@ def link_citations(md: str, slug: str | None, sha: str | None, subpath: str = ""
 
 def _render(d: dict[str, Any]) -> str:
     """A page's HTML. Its citations, and its links to the repo's own files, lead to GitHub at the SHA it was built
-    from: the wiki serves no such file."""
+    from: the wiki serves no such file. A link to another page of this wiki ("interfaces.md") leads to that page."""
     idx, entry = d["index"], d["page"]
     sha, slug = entry.get("source_sha") or idx.get("source_sha"), idx.get("github_slug")
     subpath = getattr(_repo_configs().get(d["repo"]), "subpath", "") or ""
+    pages = {p["slug"] for p in page_entries(idx)}
 
     def link(href: str) -> str:
         parts = urlsplit(href)
-        if parts.scheme or parts.netloc or not parts.path or parts.path.startswith("/") or not slug or not sha:
+        if parts.scheme or parts.netloc or not parts.path or parts.path.startswith("/"):
             return href
+        tail = f"#{parts.fragment}" if parts.fragment else ""
+        if (page := parts.path.removeprefix("./").removesuffix(".md")) in pages:
+            return f"/ui/wiki/{d['repo']}/{page}{tail}"
         path = posixpath.normpath(posixpath.join(subpath.strip("/"), parts.path))
-        return href if path.startswith("..") else f"https://github.com/{slug}/blob/{sha}/{path}" \
-            + (f"#{parts.fragment}" if parts.fragment else "")
+        return href if not slug or not sha or path.startswith("..") else f"https://github.com/{slug}/blob/{sha}/{path}{tail}"
 
     return ui.render_markdown(link_citations(d["markdown"], slug, sha, subpath), link=link)
 
@@ -249,9 +252,20 @@ def last_regenerate(last: dict[str, Any] | None, repo: str) -> dict[str, Any] | 
     names none, and its cost is the whole suite's."""
     if not last or repo not in (last.get("repos") or []) or not last.get("finished_at"):
         return None
-    built = [p for b in (last.get("builds") or {}).values()
-             for p in ((b.get("repos") or {}).get(repo) or {}).get("pages_written") or []]
-    return {"finished_at": last["finished_at"], "pages_written": list(dict.fromkeys(built)),
+    builds = list((last.get("builds") or {}).values())
+    mine = [(b.get("repos") or {}).get(repo) or {} for b in builds]
+    written = list(dict.fromkeys(p for r in mine for p in r.get("pages_written") or []))
+    failed = sorted({p for r in mine for p in r.get("pages_failed") or {}})
+    deferred = sorted({p for d in last.get("deferred") or [] if d.get("repo") == repo for p in d.get("pages") or []})
+    skipped = last.get("skipped") or {}
+    why = [f"failed: {', '.join(failed)}"] if failed else []
+    if deferred:
+        why.append(f"left for a later run, over the wiki budget: {', '.join(deferred)}")
+    why += dict.fromkeys(f"stopped early: {b['stopped']}" for b in builds if b.get("stopped"))
+    # the internal pages' reason: the public ones are often skipped because they aren't needed
+    if not written and not why and (skip := skipped.get(repo) or skipped.get(f"{repo}/internal")):
+        why.append(str(skip))
+    return {"finished_at": last["finished_at"], "pages_written": written, "not_rebuilt": why,
             "cost_usd": float(last.get("cost_usd") or 0)}
 
 

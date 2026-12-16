@@ -1199,6 +1199,13 @@
             "title": "Finished At",
             "type": "string"
           },
+          "not_rebuilt": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Not Rebuilt",
+            "type": "array"
+          },
           "pages_written": {
             "items": {
               "type": "string"
@@ -1210,6 +1217,7 @@
         "required": [
           "finished_at",
           "pages_written",
+          "not_rebuilt",
           "cost_usd"
         ],
         "title": "LastRegenerate",
