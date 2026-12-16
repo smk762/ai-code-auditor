@@ -909,8 +909,9 @@ def check_standing(*, output_dir: str | Path | None = None, now: datetime | None
     rows = standing_agents.overview(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports", now=now, path=path)
     steps = {"overdue": "Its schedule may be gone (a Claude Code cron job fires only while a session is open): check "
                         "it, then copy its instruction again from /ui/timers",
-             "expired": "Run it once more for its verdict, or move term.until in config/standing_agents.yaml",
-             "stopped": "Fix the cause, then move `started` in config/standing_agents.yaml to restart it"}
+             "expired": "Run it once more for its verdict, or move term.until in config/standing_agents.yaml and "
+                        "rebuild the API",
+             "stopped": f"Fix the cause, then {standing_agents.RESTART}"}
     out = [Check(f"standing:{r['id']}", "warn", f"standing agent {r['id']}: {r['why']}", steps[r["status"]],
                  alert_key=f"{r['status']}:{r['last_run']}") for r in rows if r["status"] in steps]
     return out or [Check("standing", "ok", f"{len(rows)} standing agent job(s), none missed or stopped")]

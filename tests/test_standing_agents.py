@@ -37,7 +37,21 @@ def _record(cfg: Path, out: Path, outcome: str, now: datetime, **kw) -> standing
 
 
 def test_the_checked_in_jobs_load() -> None:
-    assert standing_agents.load(profile.REPO_ROOT / "config/standing_agents.yaml")
+    path = profile.REPO_ROOT / "config/standing_agents.yaml"
+    assert path.is_file()
+    standing_agents.load(path)  # none is fine: a finished job is taken out
+
+
+@pytest.mark.parametrize("text,ok", [("", True), ("agents:\n", True), ("agents: {}\n", True), ("agents: []\n", False),
+                                     ("agentz:\n", False), ("- job\n", False)])
+def test_a_file_with_no_jobs_left_loads_and_a_misshapen_one_does_not(tmp_path: Path, text: str, ok: bool) -> None:
+    cfg = tmp_path / "standing_agents.yaml"
+    cfg.write_text(text)
+    if ok:
+        assert standing_agents.load(cfg) == {}
+    else:
+        with pytest.raises(ValueError, match="mapping"):
+            standing_agents.load(cfg)
 
 
 LEAVES = [(k,) for k in ("started", "responsibility", "operations", "cadence", "key_result", "engagement", "term")] + [
@@ -61,6 +75,7 @@ def test_a_job_with_a_part_missing_or_empty_is_refused(tmp_path: Path, where: tu
     ("cadence", "every_hours", 0), ("cadence", "every_hours", float("nan")), ("cadence", "grace_hours", -1),
     ("term", "stop_after_failures", 0), ("term", "stop_after_failures", True), ("term", "spend_cap_usd", float("inf")),
     ("term", "until", "2025-12-30"), ("term", "until", "until told to stop"), ("cadence", "evry_hours", 3),
+    ("term", "until", "9999-12-31"), ("cadence", "every_hours", 1e12),
 ])
 def test_a_term_or_cadence_that_never_ends_or_fires_is_refused(tmp_path: Path, part: str, key: str, val) -> None:
     job = copy.deepcopy(JOB)
@@ -93,6 +108,31 @@ def test_failed_runs_in_a_row_stop_the_job_until_a_person_restarts_it(tmp_path: 
         _record(cfg, tmp_path, "quiet", now)
     again = _cfg(tmp_path, {**JOB, "started": "2026-01-06"})
     assert _state(again, tmp_path, datetime(2026, 1, 6, 1, tzinfo=UTC)).status == "ok"
+
+
+def test_a_job_that_has_not_started_is_not_told_to_run_or_record(tmp_path: Path) -> None:
+    cfg, early = _cfg(tmp_path), datetime(2025, 12, 31, 9, tzinfo=UTC)
+    text = standing_agents.handoff("job", tmp_path, "http://x", now=early, path=cfg)["prompt"]
+    assert "don't run yet" in text and "starts 2026-01-01" in text
+    assert "standing-agent record" not in text and "remove this scheduled job" not in text
+    with pytest.raises(ValueError, match="hasn't started"):
+        _record(cfg, tmp_path, "quiet", early)
+
+
+def test_a_run_log_that_cannot_be_read_is_an_error_not_a_job_with_no_runs(tmp_path: Path) -> None:
+    (tmp_path / standing_agents.RUNS_DIR / "job.jsonl").mkdir(parents=True)  # any OSError but a missing file
+    with pytest.raises(ValueError, match="can't be read"):
+        _state(_cfg(tmp_path), tmp_path, DAY2)
+
+
+def test_a_profiles_prompt_records_in_that_profile(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    agent = standing_agents.get("job", _cfg(tmp_path))
+    st = standing_agents.state(agent, tmp_path, now=DAY2)
+    assert "--profile" not in standing_agents.prompt(agent, st, now=DAY2)
+    monkeypatch.setattr(profile, "active", lambda: SimpleNamespace(dir=Path("/p/my repos")))
+    assert "ai-audit --profile '/p/my repos' standing-agent record job" in standing_agents.prompt(agent, st, now=DAY2)
 
 
 def test_spend_over_the_cap_stops_the_job(tmp_path: Path) -> None:

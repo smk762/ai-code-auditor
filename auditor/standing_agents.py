@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
@@ -36,6 +37,10 @@ RUNS_DIR = "standing_agents"
 GRACE_HOURS = 6.0  # past its cadence before a run counts as missed, unless the job sets grace_hours
 OUTCOMES = ("quiet", "messaged", "failed", "done")
 NOTE_MAX = 500
+# A date is its midnight (UTC), so one that covers the runs that stopped a job leaves it stopped; and the API serves
+# the config baked into its image.
+RESTART = ("move `started` in config/standing_agents.yaml to a time after its last run, then rebuild the API "
+           "(it serves its image's copy)")
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,59}")
 _PARTS: dict[str, tuple[str, ...]] = {  # part → its required keys (none: the part is text)
     "responsibility": (), "operations": ("look_at", "ask_first"), "cadence": ("every_hours", "when"),
@@ -66,6 +71,11 @@ class Agent:
     def ends(self) -> datetime:
         """The end of its last day, UTC."""
         return datetime.combine(self.until + timedelta(days=1), time(), UTC)
+
+    @property
+    def overdue_after(self) -> timedelta:
+        """How long without a run before one counts as missed."""
+        return timedelta(hours=self.every_hours + self.grace_hours)
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,7 +143,11 @@ def _agent(aid: Any, raw: Any) -> Agent:
     if isinstance(stop, bool) or not isinstance(stop, int) or stop < 1:
         raise ValueError(f"stop_after_failures must be a whole number from 1, not {stop!r}")
     agent = Agent(id=aid, **flat)
-    if agent.ends <= agent.started:
+    try:
+        ends, _ = agent.ends, agent.overdue_after
+    except OverflowError as exc:
+        raise ValueError(f"term.until or the cadence is too far off: {exc}") from exc
+    if ends <= agent.started:
         raise ValueError("term.until is before it started")
     return agent
 
@@ -152,9 +166,9 @@ def load(path: str | Path | None = None) -> dict[str, Agent]:
         return {}
     except (yaml.YAMLError, UnicodeDecodeError) as exc:
         raise ValueError(f"{cfg.name} can't be read: {exc}") from exc
-    jobs = (raw or {}).get("agents") if isinstance(raw or {}, dict) else None
-    if jobs is None and not raw:
+    if not raw or raw == {"agents": None}:  # the last job taken out, its key left behind
         return {}
+    jobs = raw.get("agents") if isinstance(raw, dict) else None
     if not isinstance(jobs, dict):
         raise ValueError(f"{cfg.name} needs a mapping under `agents`")
     out = {}
@@ -176,9 +190,17 @@ def get(aid: str, path: str | Path | None = None) -> Agent:
 # ── runs ─────────────────────────────────────────────────────────────────────
 
 def runs(agent: Agent, output_dir: str | Path) -> list[dict[str, Any]]:
-    """Its recorded runs since ``started``, oldest first. A damaged line is skipped."""
+    """Its recorded runs since ``started``, oldest first. A damaged line is skipped; a log that is there but can't be
+    read is a ``ValueError``, since no runs would put a stopped or ended job back to work."""
+    log = Path(output_dir) / RUNS_DIR / f"{agent.id}.jsonl"
+    try:
+        text = read_text_lenient(log)
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise ValueError(f"{agent.id}: its run log can't be read: {exc}") from exc
     out = []
-    for line in read_text_lenient(Path(output_dir) / RUNS_DIR / f"{agent.id}.jsonl", default="").splitlines():
+    for line in text.splitlines():
         try:
             row = json.loads(line)
             at = _moment(row["at"])
@@ -210,7 +232,7 @@ def state(agent: Agent, output_dir: str | Path, *, now: datetime | None = None) 
         return at("expired", f"its term ended on {agent.until} with no verdict recorded")
     if now < agent.started:
         return at("waiting", f"starts {agent.started.date()}")
-    if now - (last or agent.started) > timedelta(hours=agent.every_hours + agent.grace_hours):
+    if now - (last or agent.started) > agent.overdue_after:
         return at("overdue", f"no run recorded since {last.isoformat(timespec='minutes')}" if last
                   else f"no run recorded since it started on {agent.started.date()}")
     return at("ok", "")
@@ -242,14 +264,19 @@ def record(aid: str, output_dir: str | Path, *, outcome: str, note: str = "", co
 def prompt(agent: Agent, st: State, *, now: datetime | None = None) -> str:
     """The run's instructions, or, for a job that is over, the instruction not to run."""
     now = now or datetime.now(UTC)
+    if st.status == "waiting":
+        return (f"Standing agent {agent.id}: don't run yet. It {st.why} (UTC). Leave the scheduled job in place, do "
+                "nothing else and record nothing.\n")
     if not st.runnable:
         return (f"Standing agent {agent.id}: don't run. It {'has ' if st.status == 'ended' else 'is '}{st.status}: "
                 f"{st.why}.\nTell the user in one line and offer to remove this scheduled job. Only a person restarts "
-                "it, by moving `started` in config/standing_agents.yaml.\n")
-    final = now + timedelta(hours=agent.every_hours) >= agent.ends
+                f"it: {RESTART}.\n")
+    final = agent.ends - now <= timedelta(hours=agent.every_hours)
     cap = (f"at most ${agent.spend_cap_usd:.2f} of model spend over the term, ${st.spent_usd:.2f} recorded so far"
            if agent.spend_cap_usd else "no calls to a paid model")
-    rec = f"cd ~/ai-code-auditor && .venv/bin/ai-audit standing-agent record {agent.id}"
+    prof = profile.active()  # its jobs and run logs are its own: without the flag the suite's are looked up
+    flag = f" --profile {shlex.quote(str(prof.dir))}" if prof else ""
+    rec = f"cd ~/ai-code-auditor && .venv/bin/ai-audit{flag} standing-agent record {agent.id}"
     if st.status == "overdue":
         history = f"Runs were missed ({st.why}): cover the time since, and say so.\n"
     else:
@@ -264,7 +291,8 @@ def prompt(agent: Agent, st: State, *, now: datetime | None = None) -> str:
         f"## Term\nUntil {agent.until} (UTC); {agent.stop_after_failures} failed run(s) in a row stop it; {cap}.",
         ("**This is the final run: reach the verdict, tell the user and record it as `done`.**\n" if final else ""),
         "## Record the run\nLast, always, even when nothing happened: an unrecorded run is reported as missed. On the "
-        f"audit host:\n\n    {rec} --outcome quiet|messaged|failed|done --note \"<one line>\"\n\n"
+        f"audit host:\n\n    {rec} --outcome quiet|messaged|failed|done --note '<one line>'\n\n"
+        "Keep the single quotes, with no apostrophe inside: in double ones the shell expands a `$`. "
         "`failed`: the checks couldn't be done (not that they found a problem). `done`: the verdict is in and the job "
         "is over. Add `--cost-usd` if it spent anything. Say so if recording fails.\n",
     ])
