@@ -387,6 +387,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     pri.add_argument("--dry-run", action="store_true", help="With --label-p0: show label changes, write nothing")
 
+    bom = sub.add_parser(
+        "bombadil",
+        help="Ingest nightly Bombadil violations as findings and agent packs (#50)",
+    )
+    bom.add_argument("--repo", action="append", default=None, help="Only this mirror (repeatable)")
+    bom.add_argument("--json", action="store_true", help="Print the ingest result as JSON")
+    bom.add_argument("--dry-run", action="store_true", help="Fetch and print; write no findings or packs")
+
     shh = sub.add_parser(
         "shared-helpers",
         help="Per repo: is it on cortex's shared helpers, and does the rule that refuses local copies reach it (#771)",
@@ -2676,6 +2684,31 @@ def _run_pack_savings(*, as_json: bool, cached: bool, history: bool) -> None:
     print(f"({report['method']} estimate, {report['generated_at'][:16]}Z)")
 
 
+def _run_bombadil(args: argparse.Namespace, cfg) -> None:
+    from auditor.bombadil import ingest, mirrors_from_config
+
+    result = ingest(
+        mirrors_from_config(repos=args.repo), output_dir=cfg.output_dir, dry_run=args.dry_run,
+    )
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        for row in result["findings"]:
+            print(f"{row['severity']:6}  {row['repo']:20}  {row['title']}  {row['file']}")
+        if result["cleared"]:
+            print(f"green, findings cleared: {', '.join(result['cleared'])}")
+        for row in result["skipped"]:
+            print(f"skip  {row['repo']}: {row['reason']}")
+        for row in result["errors"]:
+            print(f"error {row['repo']}: {row['error']}")
+        if result["packs"]:
+            print(f"packs: {', '.join(result['packs'])}")
+        elif not result["findings"] and not result["errors"]:
+            print("no nightly Bombadil violations")
+    if result["errors"]:
+        raise SystemExit(1)
+
+
 def _run_pr_intel(*, as_json: bool, cached: bool, label_p0: bool = False, dry_run: bool = False) -> None:
     from auditor.pr_intel import load_report, refresh
 
@@ -3345,7 +3378,8 @@ def main() -> None:
     # `autonomy --refresh` (and `trust recompute`, which runs it) rewrites the autonomy state and `autonomy suspend`
     # flips the kill switch: the same admin gate as the runs (listing suspensions only reads)
     if _person_only_action(args) or args.command in {
-            "repo-run", "ecosystem-run", "rest-run", "hunt-weekly", "merge-refresh", "merge-poll"} or (
+            "repo-run", "ecosystem-run", "rest-run", "hunt-weekly", "merge-refresh", "merge-poll",
+            "bombadil"} or (
             args.command == "autonomy" and (getattr(args, "refresh", False)
                                             or getattr(args, "action", None) == "suspend")) or (
             args.command == "trust" and getattr(args, "view", None) == "recompute") or (
@@ -3772,6 +3806,8 @@ def main() -> None:
         print(json.dumps(out, indent=2))
     elif args.command == "pr-intel":
         _run_pr_intel(as_json=args.json, cached=args.cached, label_p0=args.label_p0, dry_run=args.dry_run)
+    elif args.command == "bombadil":
+        _run_bombadil(args, cfg)
     elif args.command == "eval":
         _run_eval_classes(args) if args.eval_command == "classes" else _run_eval_trust(args)
     elif args.command == "pr-summary":

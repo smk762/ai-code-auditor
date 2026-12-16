@@ -1,0 +1,331 @@
+"""Nightly Bombadil violations become findings and one pack per property (#50)."""
+from __future__ import annotations
+
+import io
+import json
+import zipfile
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from auditor.agent_pack import AgentCodingPack, list_packs, load_pack
+from auditor.bombadil import (
+    GitHub,
+    Mirror,
+    RunOutcome,
+    Workflow,
+    findings_for,
+    ingest,
+    parse_workflow,
+    properties_in_trace,
+    severity_for,
+    trace_from_zip,
+)
+from auditor.db import AuditRun, FindingRecord
+
+NOW = datetime.now(UTC)
+
+NIGHTLY = """\
+name: Bombadil nightly
+on:
+  schedule:
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+    inputs:
+      time-limit:
+        default: 45m
+jobs:
+  explore:
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - run: npm ci
+      - run: npm run build:static
+      - name: Serve the export on :4173
+        run: |
+          node scripts/static-server.mjs out --port=4173 > "$RUNNER_TEMP/static-server.log" 2>&1 &
+      - name: Bombadil
+        uses: antithesishq/bombadil-action@abc # v3
+        with:
+          origin: http://127.0.0.1:4173/
+          specification: ./frontend/bombadil/spec.ts
+          time-limit: ${{ inputs.time-limit || '45m' }}
+          exit-on-violation: false
+      - uses: actions/upload-artifact@abc
+        with:
+          name: bombadil-output
+          path: bombadil-output
+  leaks:
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - run: node scripts/check-leaks.mjs out --cycles=30
+"""
+
+PR_ONLY = """\
+name: Bombadil
+on:
+  pull_request:
+jobs:
+  bombadil:
+    steps:
+      - uses: antithesishq/bombadil-action@abc
+"""
+
+NOT_BOMBADIL = """\
+name: Nightly other
+on:
+  schedule:
+    - cron: "0 0 * * *"
+jobs:
+  test:
+    steps:
+      - run: npm test
+"""
+
+REUSABLE = """\
+name: Bombadil nightly
+on:
+  schedule:
+    - cron: "0 4 * * *"
+jobs:
+  bombadil:
+    uses: smk762/argus-ci/.github/workflows/bombadil.yml@v1
+    with:
+      working-directory: web
+      build-command: npm run build:static
+      serve-dir: out
+      specification: bombadil/spec.ts
+      time-limit: 45m
+"""
+
+TRACE = "\n".join([
+    json.dumps({"url": "http://127.0.0.1:4173/darkroom/", "violations": [
+        {"name": "noUncaughtExceptions", "violation": {"False": {"condition": "TypeError"}}},
+    ]}),
+    json.dumps({"url": "http://127.0.0.1:4173/gallery/", "violations": [
+        {"name": "noUncaughtExceptions", "violation": {"False": {"condition": "again"}}},
+        {"name": "noHorizontalScroll", "violation": {"Always": {"time": 1}}},
+        {"name": "noHttpErrorCodes", "violation": {"False": {"condition": "status 503"}}},
+    ]}),
+    json.dumps({"url": "http://127.0.0.1:4173/heap/", "violations": [
+        {"name": "noResourceLeak", "violation": {"False": {"condition": "heap grew"}}},
+    ]}),
+    json.dumps({"url": "http://127.0.0.1:4173/nope/", "violations": [
+        {"name": "not a name", "violation": {}},
+    ]}),
+    "{not json",
+])
+
+
+def _zip(trace: str, shrunk: str = "") -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("trace.jsonl", trace)
+        if shrunk:
+            zf.writestr("shrunk/trace.jsonl", shrunk)
+    return buf.getvalue()
+
+
+class _GitHub:
+    def __init__(self, trace: bytes) -> None:
+        self.trace = trace
+        self.run_id = 42
+        self.conclusion = "failure"
+        self.leak = "success"
+        self.artifact = True
+        self.paths: list[str] = []
+
+    def __call__(self, path: str) -> bytes:
+        self.paths.append(path)
+        if "/workflows/" in path and path.endswith("status=completed"):
+            return json.dumps({"workflow_runs": [{"id": self.run_id, "conclusion": self.conclusion}]}).encode()
+        if path.endswith("/jobs?per_page=100"):
+            return json.dumps({"jobs": [
+                {"name": "explore", "conclusion": "failure"},
+                {"name": "leaks", "conclusion": self.leak},
+            ]}).encode()
+        if path.endswith("/artifacts?per_page=100"):
+            arts = [{"id": 9, "name": "bombadil-output", "expired": False}] if self.artifact else []
+            return json.dumps({"artifacts": arts}).encode()
+        if path.endswith("/zip"):
+            return self.trace
+        raise AssertionError(path)
+
+
+def _mirror(tmp_path: Path) -> Mirror:
+    root = tmp_path / "argus-studio"
+    wf = root / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    (wf / "bombadil-nightly.yml").write_text(NIGHTLY)
+    (wf / "bombadil.yml").write_text(PR_ONLY)
+    (wf / "other.yml").write_text(NOT_BOMBADIL)
+    spec = root / "frontend" / "bombadil"
+    spec.mkdir(parents=True)
+    (spec / "spec.ts").write_text(
+        "export const noUncaughtExceptions = 1\n"
+        "export const noHttpErrorCodes = 1\n"
+        "export const noHorizontalScroll = 1\n"
+        "export const noResourceLeak = 1\n"
+    )
+    return Mirror("argus-studio", "smk762/argus-studio", root)
+
+
+@pytest.fixture
+def quiet(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
+
+
+def test_only_a_scheduled_bombadil_workflow_is_ingested() -> None:
+    nightly = parse_workflow(NIGHTLY, "bombadil-nightly.yml")
+    assert nightly is not None
+    assert nightly.spec == "frontend/bombadil/spec.ts"
+    assert nightly.workdir == "frontend"
+    assert nightly.time_limit == "45m"
+    assert nightly.origin == "http://127.0.0.1:4173/"
+    assert nightly.build_steps == ["npm ci", "npm run build:static"]
+    assert nightly.serve == "node scripts/static-server.mjs out --port=4173"
+    assert nightly.leak_script == "frontend/scripts/check-leaks.mjs"
+    assert nightly.leak_command.startswith("node scripts/check-leaks.mjs")
+    assert parse_workflow(PR_ONLY, "bombadil.yml") is None
+    assert parse_workflow(NOT_BOMBADIL, "other.yml") is None
+    reused = parse_workflow(REUSABLE, "bombadil-nightly.yml")
+    assert reused is not None
+    assert reused.spec == "web/bombadil/spec.ts"
+    assert reused.build_steps == ["npm ci", "npm run build:static"]
+    assert "out" in reused.serve
+
+
+def test_severity_and_one_finding_per_property() -> None:
+    assert severity_for("noUncaughtExceptions", "") == "HIGH"
+    assert severity_for("noUnhandledPromiseRejections", "") == "HIGH"
+    assert severity_for("noHttpErrorCodes", "status 503") == "HIGH"
+    assert severity_for("noHttpErrorCodes", "status 404") == "MEDIUM"
+    assert severity_for("noHorizontalScroll", "") == "MEDIUM"
+    assert severity_for("noResourceLeak", "status 500") == "MEDIUM"
+    hits = properties_in_trace(TRACE)
+    assert [h.name for h in hits] == [
+        "noUncaughtExceptions", "noHorizontalScroll", "noHttpErrorCodes", "noResourceLeak",
+    ]
+    # the same property at two urls is one hit, and both routes are kept
+    caught = hits[0]
+    assert caught.routes == ["/darkroom/", "/gallery/"]
+    wf = parse_workflow(NIGHTLY, "bombadil-nightly.yml")
+    assert wf is not None
+    found = findings_for(wf, RunOutcome(
+        run_id=1, conclusion="failure", trace=TRACE,
+        artifact_url="https://github.com/smk762/argus-studio/actions/runs/1/artifacts/2",
+    ), repo="argus-studio")
+    by_title = {f.title: f for f in found}
+    assert set(by_title) == {"noUncaughtExceptions", "noHorizontalScroll", "noHttpErrorCodes", "noResourceLeak"}
+    assert by_title["noUncaughtExceptions"].severity == "HIGH"
+    assert by_title["noHttpErrorCodes"].severity == "HIGH"
+    assert by_title["noHorizontalScroll"].severity == "MEDIUM"
+    assert by_title["noUncaughtExceptions"].source == "bombadil"
+    assert by_title["noUncaughtExceptions"].type == "ui_property"
+    assert by_title["noUncaughtExceptions"].file_path == "frontend/bombadil/spec.ts"
+    assert "bombadil browser test" in by_title["noUncaughtExceptions"].recommendation
+    assert "--reproduce bombadil-output" in by_title["noUncaughtExceptions"].recommendation
+    assert "--time-limit 45m" in by_title["noUncaughtExceptions"].recommendation
+    assert "https://github.com/smk762/argus-studio/actions/runs/1/artifacts/2" in (
+        by_title["noUncaughtExceptions"].recommendation)
+    assert "npm run build:static" in by_title["noUncaughtExceptions"].recommendation
+    assert "static-server" in by_title["noUncaughtExceptions"].recommendation
+    # no spec: the route is the file
+    bare = findings_for(
+        Workflow(filename="b.yml", spec=""),
+        RunOutcome(run_id=1, conclusion="failure", trace=TRACE, leak_failed=True),
+        repo="argus-studio",
+    )
+    assert bare[0].file_path == "/darkroom/"
+    assert any(f.title == "leakCheck" and f.severity == "MEDIUM" for f in bare)
+
+
+def test_the_run_trace_wins_over_a_shrunk_one() -> None:
+    blob = _zip(TRACE, shrunk=json.dumps({"violations": [{"name": "onlyInShrunk", "violation": {}}]}))
+    text = trace_from_zip(io.BytesIO(blob))
+    assert "noUncaughtExceptions" in text
+    assert "onlyInShrunk" not in text
+
+
+def test_a_violation_is_a_finding_with_one_pack_and_the_replay(quiet, memdb, tmp_path: Path) -> None:
+    with memdb() as s:
+        s.add(AuditRun(run_id="scan-1", pipeline="repo-audit", status="success",
+                       started_at=NOW - timedelta(hours=1), finished_at=NOW - timedelta(minutes=30),
+                       metadata_json={"scanned_repos": ["argus-studio"]}))
+        s.add(FindingRecord(run_id="scan-1", repo="argus-studio", file_path="a.py", line=1,
+                            finding_type="bug", severity="LOW", title="unrelated", source="llm",
+                            created_at=NOW))
+    mirror = _mirror(tmp_path)
+    gh = _GitHub(_zip(TRACE, shrunk='{"violations":[{"name":"onlyInShrunk"}]}'))
+    out = tmp_path / "packs"
+    result = ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")
+    assert result["run_id"] == "scan-1"
+    assert result["errors"] == []
+    titles = {row["title"]: row for row in result["findings"]}
+    assert titles["noUncaughtExceptions"]["severity"] == "HIGH"
+    assert titles["noHttpErrorCodes"]["severity"] == "HIGH"
+    assert titles["noResourceLeak"]["severity"] == "MEDIUM"
+    assert "onlyInShrunk" not in titles
+    assert len(result["packs"]) == 4
+
+    from auditor import ui_runs
+
+    shown = {f["title"]: f for f in ui_runs.findings_data("scan-1", output_dir=out)["findings"]}
+    assert "unrelated" in shown
+    caught = shown["noUncaughtExceptions"]
+    assert caught["source"] == "bombadil" and caught["type"] == "ui_property"
+    assert caught["pack"]["status"] == "open"
+    pack = AgentCodingPack.from_dict(load_pack(out, caught["pack"]["id"]), fallback_id=caught["pack"]["id"])
+    brief = pack.to_brief_md()
+    assert "bombadil browser test" in brief
+    assert "--reproduce bombadil-output" in brief
+    assert "http://127.0.0.1:4173/" in brief
+    assert "bombadil/spec.ts" in brief
+    assert "--headless" in brief and "--no-sandbox" in brief and "--time-limit 45m" in brief
+    assert "https://github.com/smk762/argus-studio/actions/runs/42/artifacts/9" in brief
+    assert "npm run build:static" in brief
+    assert "node scripts/static-server.mjs out --port=4173" in brief
+
+    # the next night's failure is the same pack, through finding_match, not a second one
+    gh.run_id = 99
+    again = ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")
+    assert set(again["packs"]) == set(result["packs"])
+    assert len(list_packs(out, layer="specialist", limit=100)) == 4
+
+    # a green night drops the findings and leaves the packs
+    gh.conclusion = "success"
+    green = ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")
+    assert green["findings"] == [] and green["cleared"] == ["argus-studio"]
+    left = [f["title"] for f in ui_runs.findings_data("scan-1", output_dir=out)["findings"]]
+    assert left == ["unrelated"]
+    assert len(list_packs(out, layer="specialist", limit=100)) == 4
+
+
+def test_a_failed_run_with_no_trace_does_not_clear_findings(quiet, memdb, tmp_path: Path) -> None:
+    with memdb() as s:
+        s.add(AuditRun(run_id="scan-1", pipeline="repo-audit", status="success",
+                       started_at=NOW, finished_at=NOW, metadata_json={"scanned_repos": ["argus-studio"]}))
+    mirror = _mirror(tmp_path)
+    gh = _GitHub(_zip(TRACE))
+    out = tmp_path / "packs"
+    ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")
+    gh.artifact = False
+    gh.trace = b""
+    gh.run_id = 100
+    missed = ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")
+    assert missed["findings"] == [] and missed["cleared"] == []
+    assert any("no trace" in row["reason"] for row in missed["skipped"])
+    from auditor import ui_runs
+
+    assert any(f["source"] == "bombadil" for f in ui_runs.findings_data("scan-1", output_dir=out)["findings"])
+
+
+def test_cli_accepts_the_command() -> None:
+    import cli
+
+    args = cli._build_parser().parse_args(["bombadil", "--repo", "argus-studio", "--dry-run", "--json"])
+    assert args.command == "bombadil" and args.repo == ["argus-studio"] and args.dry_run and args.json
