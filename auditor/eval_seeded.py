@@ -46,6 +46,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from auditor.change_kinds import classify_changes
 from auditor.fsutil import atomic_write_text
 from auditor.safe_paths import extract_tar
 
@@ -146,6 +147,11 @@ def targets(root: Path, test: Path) -> list[tuple[Path, str]]:
             # a symlink, the file or a directory above it: the mutant would be written through it, onto anything
             # on disk the repo chose to point at. One that stays in the tree is no safer: an absolute link is
             # copied as it is (copytree(symlinks=True)), so a mutant tree's write lands back in the clean tree.
+            continue
+        if not classify_changes([str(mod.relative_to(root))])["code"]:
+            # A test helper (tests/helpers.py): undoing the bug there changes only test files, which the bar copies
+            # onto dev, so no test can fail on dev and the "fix" case can't be proven. The bar is right to refuse
+            # it (a bug pack isn't fixed by a test alone), and a seeded bug must be one a real fix can prove.
             continue
         try:
             defined = {n.name for n in ast.parse(mod.read_text(encoding="utf-8")).body
