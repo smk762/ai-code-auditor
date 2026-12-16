@@ -1,0 +1,8 @@
+.cost h3 { font-size: 13px; margin: 20px 0 2px; }
+.cost .card > .hint { max-width: 110ch; }
+.cost td { vertical-align: top; }
+.cost td.num { white-space: nowrap; }
+.cost td.text { min-width: 260px; }
+.cost details > summary { cursor: pointer; font-size: 13px; color: var(--text-secondary); margin-top: 14px; }
+.cost ul.notes { font-size: 12px; color: var(--text-muted); padding-left: 18px; max-width: 110ch; }
+.cost td .mono { white-space: nowrap; }

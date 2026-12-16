@@ -1,0 +1,380 @@
+{
+ "last": {
+  "started_at": "2026-12-15T03:05:00+00:00",
+  "stopped": "no packs left to try",
+  "spent": 4.2,
+  "eligible": 9,
+  "preflight": [
+   {
+    "id": "pack-harbour-0004",
+    "repo": "harbour",
+    "why": "code_gone: the cited lines are no longer in the file"
+   }
+  ],
+  "outcomes": [
+   {
+    "id": "pack-forge-0000",
+    "repo": "forge",
+    "severity": "CRITICAL",
+    "title": "File handle kept open after an early return",
+    "model": "claude-opus-5-5",
+    "tier": "HIGH",
+    "billing": "api",
+    "status_after": "resolved",
+    "cost_usd": 1.1,
+    "minutes": 9.5,
+    "pr_url": "https://git.example/forge/pull/201",
+    "result": "RESULT: resolved, the handle is closed on every path",
+    "breaches": []
+   },
+   {
+    "id": "pack-forge-0001",
+    "repo": "forge",
+    "severity": "HIGH",
+    "title": "Retry loop has no upper bound",
+    "model": "claude-opus-5-5",
+    "tier": "HIGH",
+    "billing": "api",
+    "status_after": "claimed",
+    "cost_usd": 0.9,
+    "minutes": 14.0,
+    "pr_url": "javascript:alert(1)",
+    "result": "RESULT: PR open, waiting for CI",
+    "breaches": []
+   },
+   {
+    "id": "pack-forge-0003",
+    "repo": "forge",
+    "severity": "HIGH",
+    "title": "Cache key leaves out the tenant",
+    "model": "claude-opus-5-5",
+    "tier": "HIGH",
+    "billing": "api",
+    "status_after": "open",
+    "cost_usd": 1.4,
+    "minutes": 30.0,
+    "pr_url": "",
+    "result": "RESULT: blocked, the fix belongs in harbour",
+    "breaches": [
+     "ran the whole test suite twice"
+    ]
+   }
+  ],
+  "ci": [
+   {
+    "url": "https://git.example/forge/pull/188",
+    "state": "red",
+    "action": "fix",
+    "cost_usd": 0.8
+   }
+  ]
+ },
+ "days": [
+  {
+   "sessions": 9,
+   "spent": 4.3,
+   "resolved": 6,
+   "prs": 6,
+   "date": "2026-12-15",
+   "preflight_skipped": 0,
+   "by_model": {
+    "claude-opus-5-5": {
+     "sessions": 6,
+     "spent": 3.1,
+     "resolved": 4,
+     "prs": 4
+    },
+    "xai/grok-4.7": {
+     "sessions": 3,
+     "spent": 1.2,
+     "resolved": 2,
+     "prs": 2
+    }
+   },
+   "by_billing": {
+    "api": {
+     "sessions": 9,
+     "spent": 4.3,
+     "resolved": 6,
+     "prs": 6,
+     "attempts": 10,
+     "limited": 0,
+     "errors": 1,
+     "mean_min": 7.5
+    }
+   }
+  },
+  {
+   "sessions": 10,
+   "spent": 4.4,
+   "resolved": 7,
+   "prs": 6,
+   "date": "2026-12-14",
+   "preflight_skipped": 1,
+   "by_model": {
+    "claude-opus-5-5": {
+     "sessions": 7,
+     "spent": 3.2,
+     "resolved": 5,
+     "prs": 4
+    },
+    "xai/grok-4.7": {
+     "sessions": 3,
+     "spent": 1.2,
+     "resolved": 2,
+     "prs": 2
+    }
+   },
+   "by_billing": {
+    "api": {
+     "sessions": 10,
+     "spent": 4.4,
+     "resolved": 7,
+     "prs": 6,
+     "attempts": 11,
+     "limited": 0,
+     "errors": 1,
+     "mean_min": 7.5
+    }
+   }
+  },
+  {
+   "sessions": 11,
+   "spent": 4.5,
+   "resolved": 8,
+   "prs": 6,
+   "date": "2026-12-13",
+   "preflight_skipped": 2,
+   "by_model": {
+    "claude-opus-5-5": {
+     "sessions": 8,
+     "spent": 3.3000000000000003,
+     "resolved": 6,
+     "prs": 4
+    },
+    "xai/grok-4.7": {
+     "sessions": 3,
+     "spent": 1.2,
+     "resolved": 2,
+     "prs": 2
+    }
+   },
+   "by_billing": {
+    "api": {
+     "sessions": 11,
+     "spent": 4.5,
+     "resolved": 8,
+     "prs": 6,
+     "attempts": 12,
+     "limited": 0,
+     "errors": 1,
+     "mean_min": 7.5
+    }
+   }
+  },
+  {
+   "sessions": 12,
+   "spent": 4.6,
+   "resolved": 6,
+   "prs": 6,
+   "date": "2026-12-12",
+   "preflight_skipped": 0,
+   "by_model": {
+    "claude-opus-5-5": {
+     "sessions": 9,
+     "spent": 3.4,
+     "resolved": 4,
+     "prs": 4
+    },
+    "xai/grok-4.7": {
+     "sessions": 3,
+     "spent": 1.2,
+     "resolved": 2,
+     "prs": 2
+    }
+   },
+   "by_billing": {
+    "api": {
+     "sessions": 12,
+     "spent": 4.6,
+     "resolved": 6,
+     "prs": 6,
+     "attempts": 13,
+     "limited": 0,
+     "errors": 1,
+     "mean_min": 7.5
+    }
+   }
+  },
+  {
+   "sessions": 9,
+   "spent": 4.7,
+   "resolved": 7,
+   "prs": 6,
+   "date": "2026-12-10",
+   "preflight_skipped": 1,
+   "by_model": {
+    "claude-opus-5-5": {
+     "sessions": 6,
+     "spent": 3.5,
+     "resolved": 5,
+     "prs": 4
+    },
+    "xai/grok-4.7": {
+     "sessions": 3,
+     "spent": 1.2,
+     "resolved": 2,
+     "prs": 2
+    }
+   },
+   "by_billing": {
+    "api": {
+     "sessions": 9,
+     "spent": 4.7,
+     "resolved": 7,
+     "prs": 6,
+     "attempts": 10,
+     "limited": 0,
+     "errors": 1,
+     "mean_min": 7.5
+    }
+   }
+  },
+  {
+   "sessions": 10,
+   "spent": 4.8,
+   "resolved": 8,
+   "prs": 6,
+   "date": "2026-12-09",
+   "preflight_skipped": 2,
+   "by_model": {
+    "claude-opus-5-5": {
+     "sessions": 7,
+     "spent": 3.6,
+     "resolved": 6,
+     "prs": 4
+    },
+    "xai/grok-4.7": {
+     "sessions": 3,
+     "spent": 1.2,
+     "resolved": 2,
+     "prs": 2
+    }
+   },
+   "by_billing": {
+    "api": {
+     "sessions": 10,
+     "spent": 4.8,
+     "resolved": 8,
+     "prs": 6,
+     "attempts": 11,
+     "limited": 0,
+     "errors": 1,
+     "mean_min": 7.5
+    }
+   }
+  },
+  {
+   "sessions": 11,
+   "spent": 4.9,
+   "resolved": 6,
+   "prs": 6,
+   "date": "2026-12-08",
+   "preflight_skipped": 0,
+   "by_model": {
+    "claude-opus-5-5": {
+     "sessions": 8,
+     "spent": 3.7,
+     "resolved": 4,
+     "prs": 4
+    },
+    "xai/grok-4.7": {
+     "sessions": 3,
+     "spent": 1.2,
+     "resolved": 2,
+     "prs": 2
+    }
+   },
+   "by_billing": {
+    "api": {
+     "sessions": 11,
+     "spent": 4.9,
+     "resolved": 6,
+     "prs": 6,
+     "attempts": 12,
+     "limited": 0,
+     "errors": 1,
+     "mean_min": 7.5
+    }
+   }
+  },
+  {
+   "sessions": 12,
+   "spent": 5.0,
+   "resolved": 7,
+   "prs": 6,
+   "date": "2026-12-07",
+   "preflight_skipped": 1,
+   "by_model": {
+    "claude-opus-5-5": {
+     "sessions": 9,
+     "spent": 3.8,
+     "resolved": 5,
+     "prs": 4
+    },
+    "xai/grok-4.7": {
+     "sessions": 3,
+     "spent": 1.2,
+     "resolved": 2,
+     "prs": 2
+    }
+   },
+   "by_billing": {
+    "api": {
+     "sessions": 12,
+     "spent": 5.0,
+     "resolved": 7,
+     "prs": 6,
+     "attempts": 13,
+     "limited": 0,
+     "errors": 1,
+     "mean_min": 7.5
+    }
+   }
+  },
+  {
+   "sessions": 9,
+   "spent": 5.1,
+   "resolved": 8,
+   "prs": 6,
+   "date": "2026-12-06",
+   "preflight_skipped": 2,
+   "by_model": {
+    "claude-opus-5-5": {
+     "sessions": 6,
+     "spent": 3.9000000000000004,
+     "resolved": 6,
+     "prs": 4
+    },
+    "xai/grok-4.7": {
+     "sessions": 3,
+     "spent": 1.2,
+     "resolved": 2,
+     "prs": 2
+    }
+   },
+   "by_billing": {
+    "api": {
+     "sessions": 9,
+     "spent": 5.1,
+     "resolved": 8,
+     "prs": 6,
+     "attempts": 10,
+     "limited": 0,
+     "errors": 1,
+     "mean_min": 7.5
+    }
+   }
+  }
+ ]
+}

@@ -13,4 +13,5 @@ COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY nginx-headers.conf /etc/nginx/audit-headers.conf
 COPY nginx-proxy.conf /etc/nginx/audit-proxy.conf
 COPY --from=build /web/routes.conf /etc/nginx/routes.conf
-COPY --from=build /web/out /usr/share/nginx/html
+# Its own folder: the base image keeps a welcome page in /usr/share/nginx/html, which would answer / in place of the API.
+COPY --from=build /web/out /srv/web

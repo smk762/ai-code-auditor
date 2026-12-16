@@ -1,0 +1,61 @@
+{
+ "finding": {
+  "id": 102,
+  "repo": "forge",
+  "file_path": "/srv/mirrors/forge/src/api/upload.py",
+  "path": "src/api/upload.py",
+  "line": 19,
+  "type": "bug",
+  "severity": "CRITICAL",
+  "title": "Timeout is in seconds but the caller passes milliseconds",
+  "source": "llm"
+ },
+ "run": {
+  "run_id": "repo-audit-0001",
+  "pipeline": "repo-audit",
+  "started_at": "2026-01-10T03:00:00+00:00"
+ },
+ "previous": {
+  "run_id": "repo-audit-0002",
+  "started_at": "2026-01-09T03:00:00+00:00",
+  "finding": {
+   "id": 2,
+   "title": "Seconds passed where milliseconds are expected",
+   "severity": "CRITICAL",
+   "line": 15,
+   "reworded": true
+  }
+ },
+ "newest": null,
+ "pack": {
+  "id": "pack-forge-0002",
+  "status": "open",
+  "kind": "nightly",
+  "title": "Timeout is in seconds but the caller passes milliseconds",
+  "description_html": "<p><code>drain()</code> returns before <code>close()</code> when the queue is empty, so each empty poll keeps one file open.</p>\n",
+  "recommendation_html": "<p>Open the file in a <code>with</code> block, so every return closes it.</p>\n",
+  "draft_pr_url": "",
+  "merged_prs": []
+ },
+ "same_file": [
+  {
+   "id": 108,
+   "repo": "harbour",
+   "file_path": "/srv/mirrors/harbour/src/api/upload.py",
+   "path": "src/api/upload.py",
+   "line": 61,
+   "type": "maintainability",
+   "severity": "HIGH",
+   "title": "Unused branch for the old format",
+   "source": "llm"
+  }
+ ],
+ "same_file_total": 1,
+ "wiki": [
+  {
+   "slug": "architecture",
+   "title": "Architecture",
+   "cites": true
+  }
+ ]
+}

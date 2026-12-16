@@ -1,0 +1,198 @@
+{
+ "at": "2026-01-09T18:00:00+00:00",
+ "cycles": [
+  {
+   "id": "cyc-0001",
+   "repo": "forge",
+   "members": [
+    "forge/anvil.py",
+    "forge/bellows.py"
+   ],
+   "cuts": [
+    {
+     "from": "forge/bellows.py",
+     "to": "forge/anvil.py",
+     "names": [
+      "load_anvil",
+      "LIMIT"
+     ]
+    }
+   ],
+   "reported": true,
+   "decision": null,
+   "decision_note": "",
+   "was": null,
+   "pack": null,
+   "proposal_state": "offered",
+   "proposal": {
+    "author": "example-model",
+    "verdict": "fix",
+    "confidence": "high",
+    "at": "2026-01-08T09:00:00+00:00"
+   }
+  },
+  {
+   "id": "cyc-0002",
+   "repo": "harbour",
+   "members": [
+    "harbour/tide.py",
+    "harbour/pier.py",
+    "harbour/crane.py"
+   ],
+   "cuts": [
+    {
+     "from": "harbour/crane.py",
+     "to": "harbour/tide.py",
+     "names": [
+      "load_tide"
+     ]
+    }
+   ],
+   "reported": true,
+   "decision": null,
+   "decision_note": "",
+   "was": null,
+   "pack": null,
+   "proposal_state": "review",
+   "proposal": {
+    "author": "example-model",
+    "verdict": "fix",
+    "confidence": "medium",
+    "at": "2026-01-08T09:00:00+00:00"
+   }
+  },
+  {
+   "id": "cyc-0003",
+   "repo": "lantern",
+   "members": [
+    "lantern/wick.py",
+    "lantern/glass.py"
+   ],
+   "cuts": [
+    {
+     "from": "lantern/glass.py",
+     "to": "lantern/wick.py",
+     "names": [
+      "load_wick",
+      "LIMIT"
+     ]
+    }
+   ],
+   "reported": true,
+   "decision": null,
+   "decision_note": "",
+   "was": null,
+   "pack": null,
+   "proposal_state": "stale",
+   "proposal": {
+    "author": "example-model",
+    "verdict": "fix",
+    "confidence": "high",
+    "at": "2026-01-08T09:00:00+00:00"
+   }
+  },
+  {
+   "id": "cyc-0004",
+   "repo": "mill",
+   "members": [
+    "mill/stone.py",
+    "mill/wheel.py"
+   ],
+   "cuts": [
+    {
+     "from": "mill/wheel.py",
+     "to": "mill/stone.py",
+     "names": [
+      "load_stone",
+      "LIMIT"
+     ]
+    }
+   ],
+   "reported": true,
+   "decision": null,
+   "decision_note": "",
+   "was": null,
+   "pack": null,
+   "proposal_state": "leave",
+   "proposal": {
+    "author": "example-model",
+    "verdict": "leave",
+    "confidence": "low",
+    "at": "2026-01-08T09:00:00+00:00"
+   }
+  },
+  {
+   "id": "cyc-0005",
+   "repo": "kiln",
+   "members": [
+    "kiln/clay.py",
+    "kiln/glaze.py",
+    "kiln/fire.py"
+   ],
+   "cuts": [
+    {
+     "from": "kiln/fire.py",
+     "to": "kiln/clay.py",
+     "names": [
+      "load_clay"
+     ]
+    }
+   ],
+   "reported": true,
+   "decision": null,
+   "decision_note": "",
+   "was": "cyc-0099",
+   "pack": null,
+   "proposal_state": "none",
+   "proposal": null
+  },
+  {
+   "id": "cyc-0006",
+   "repo": "forge",
+   "members": [
+    "forge/hammer.py",
+    "forge/tongs.py"
+   ],
+   "cuts": [
+    {
+     "from": "forge/tongs.py",
+     "to": "forge/hammer.py",
+     "names": [
+      "load_hammer",
+      "LIMIT"
+     ]
+    }
+   ],
+   "reported": true,
+   "decision": "approved",
+   "decision_note": "Move the tongs table into forge/tools.py.",
+   "was": null,
+   "pack": {
+    "id": "pack-cyc-0006",
+    "status": "open"
+   },
+   "proposal_state": "none",
+   "proposal": null
+  },
+  {
+   "id": "cyc-0007",
+   "repo": "signal",
+   "members": [
+    "signal/lamp.py",
+    "signal/code.py"
+   ],
+   "cuts": [],
+   "reported": null,
+   "decision": "dismissed",
+   "decision_note": "Type hints only.",
+   "was": null,
+   "pack": null,
+   "proposal_state": "none",
+   "proposal": null
+  }
+ ],
+ "unread": [
+  "signal"
+ ],
+ "decisions_error": ""
+}

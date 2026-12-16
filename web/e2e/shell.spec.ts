@@ -35,6 +35,15 @@ test.describe("the menu", () => {
     await expect(menu.getByRole("link", { name: "Findings" })).toBeHidden();
   });
 
+  test("shows a folded group's icons in the strip, which has no heading to unfold it", async ({ page }) => {
+    await page.goto("/ui/runs");
+    const menu = page.getByRole("navigation", { name: "Main" });
+    await menu.getByRole("button", { name: "Spend" }).click();
+    await expect(menu.getByTitle("Cost efficiency")).toBeHidden();
+    await menu.getByRole("button", { name: "Fold menu" }).click();
+    await expect(menu.getByTitle("Cost efficiency")).toBeVisible();
+  });
+
   test("is a drawer on a narrow screen", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 800 });
     await page.goto("/ui/runs");
@@ -56,6 +65,15 @@ test("the theme is kept and set before the page draws", async ({ page }) => {
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await page.reload({ waitUntil: "commit" });
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+});
+
+test("a theme or menu width chosen in another tab applies here too", async ({ page, context }) => {
+  await page.goto("/ui/runs");
+  const other = await context.newPage();
+  await other.goto("/ui/nothing-here"); // same origin; no API call, so no mock
+  await other.evaluate(() => { localStorage.setItem("ai-audit-theme", "dark"); localStorage.setItem("ai-audit-sidebar", "rail"); });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.locator("html")).toHaveAttribute("data-sidebar", "rail");
 });
 
 test("an unknown address is a 404 that still has the menu", async ({ page }) => {

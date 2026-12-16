@@ -102,7 +102,7 @@ export function HarnessChangesPage() {
         )}
         {data && <Pager offset={offset} limit={LIMIT} total={data.total} go={(o) => { panel.close(); set({ offset: String(o) }); window.scrollTo(0, 0); }} />}
       </Card>
-      <SidePanel panel={panel} label="Harness change" ownPage={false}>{(id) => {
+      <SidePanel panel={panel} label="Harness change" full={null}>{(id) => {
         const c = data?.changes.find((x) => x.id === id);
         return c ? <ChangeDetail of={c} /> : data ? <p className="muted">This change isn&apos;t in the list as filtered.</p> : <Waiting error={error} />;
       }}</SidePanel>

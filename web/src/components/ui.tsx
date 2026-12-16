@@ -88,9 +88,11 @@ export function Delta({ n, moreIsWorse = true }: { n: number; moreIsWorse?: bool
   return <span className={bad ? "delta-up" : "delta-down"}>{n > 0 ? "+" : "−"}{Math.abs(n).toLocaleString()}</span>;
 }
 
-/** A select with a label. `options` maps each value to its count, or to null for none shown. */
-export function Pick({ label, value, onChange, options, all = "all" }: {
+/** A select with a label. `options` maps each value to its count, or to null for none shown; `names` says a value in
+ *  other words. */
+export function Pick({ label, value, onChange, options, all = "all", names = {} }: {
   label: string; value: string; onChange: (v: string) => void; options: Record<string, number | null>; all?: string | null;
+  names?: Record<string, string>;
 }) {
   const keys = Object.keys(options);
   return (
@@ -98,8 +100,8 @@ export function Pick({ label, value, onChange, options, all = "all" }: {
       <select value={value} onChange={(e) => onChange(e.target.value)}>
         {all !== null && <option value="">{all}</option>}
         {/* a value from the URL the facets don't list stays selected rather than silently reading as "all" */}
-        {value && !keys.includes(value) && <option value={value}>{words(value)}</option>}
-        {keys.map((k) => <option key={k} value={k}>{words(k)}{options[k] == null ? "" : ` (${options[k].toLocaleString()})`}</option>)}
+        {value && !keys.includes(value) && <option value={value}>{names[value] ?? words(value)}</option>}
+        {keys.map((k) => <option key={k} value={k}>{names[k] ?? words(k)}{options[k] == null ? "" : ` (${options[k].toLocaleString()})`}</option>)}
       </select>
     </label>
   );

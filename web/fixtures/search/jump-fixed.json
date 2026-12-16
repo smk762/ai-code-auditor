@@ -1,0 +1,17 @@
+{
+ "q": "connection",
+ "items": [
+  {
+   "kind": "pack",
+   "id": "pack-forge-cc33",
+   "title": "Connection pool leaks a file",
+   "note": "forge",
+   "url": "/ui/packs/pack-forge-cc33",
+   "severity": "CRITICAL",
+   "status": "open"
+  }
+ ],
+ "complete": [],
+ "did_you_mean": "",
+ "errors": []
+}

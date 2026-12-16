@@ -1,0 +1,10 @@
+{
+ "repo": "forge",
+ "ids": [
+  "pack-forge-0001"
+ ],
+ "skipped": [],
+ "prompt": "# Work these packs\n\n1. Read the brief.\n2. Claim it.\n3. Fix it and run validate_patch.",
+ "url": "https://audit.example/audit/work/handoff?ids=x&format=text",
+ "instruction": "Fetch https://audit.example/audit/work/handoff?ids=x&format=text and follow it."
+}

@@ -57,6 +57,7 @@ class RepoRunRow(Shape):
 
 
 class FindingRef(Shape):
+    id: int
     repo: str
     file_path: str
     path: str

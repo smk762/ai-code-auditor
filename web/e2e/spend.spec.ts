@@ -1,0 +1,190 @@
+import type { Page } from "@playwright/test";
+import { expect, fixture, test } from "./mock";
+
+const card = (page: Page, title: string) => page.locator("main section.card").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+const row = (page: Page, title: string, text: string) => card(page, title).getByRole("row").filter({ hasText: text });
+
+test.beforeEach(({ page }) => page.clock.setFixedTime(new Date("2026-11-20T14:10:00Z")));
+
+const PAGES = { "/ui/usage": "budget", "/ui/usage/forecast": "burn", "/ui/usage/lanes": "lanes", "/ui/usage/models": "models" };
+for (const [path, name] of Object.entries(PAGES)) {
+  test(`${path} reads only its own part of the usage data`, async ({ page, api }) => {
+    await page.goto(path);
+    await expect(page.locator("main .card").first()).toBeVisible();
+    const usage = api.calls.filter((c) => c.includes("/audit/usage"));
+    const own = [`/audit/usage/${name}.json`, ...(name === "burn" ? ["/audit/usage/forecast.json"] : [])];
+    expect([...new Set(usage.map((c) => c.replace(/^GET |\?.*$/g, "")))].sort()).toEqual(own.sort());
+  });
+}
+
+test.describe("budget", () => {
+  test("says what is spent, left and unknown", async ({ page }) => {
+    await page.goto("/ui/usage");
+    const kpis = page.getByRole("group", { name: "This budget month" });
+    for (const s of ["$50.40", "56% of $90.00 cap", "$39.60", "$2.35/day", "$73.89"]) await expect(kpis).toContainText(s);
+    const title = "Budget and credit left, per provider";
+    await expect(row(page, title, "Google Gemini")).toContainText("$1.07 over of $8.00");
+    await expect(row(page, title, "Google Gemini")).toContainText("unknown"); // no reading is never $0
+    await expect(row(page, title, "xAI")).toContainText("before the 1 Dec reset");
+    await expect(card(page, "Lane budgets this month")).toContainText("switched off (cap $0)");
+  });
+
+  test("records a credit reading once, then reads the budget again", async ({ page, api }) => {
+    const account = fixture<{ accounts: { id: string }[] }>("spend/budget.json").accounts.find((a) => a.id === "gemini");
+    await page.goto("/ui/usage");
+    const form = page.getByRole("form", { name: "Record a credit reading" });
+    await form.getByLabel("Provider").selectOption("gemini");
+    await form.getByLabel("Balance (USD)").fill("20.5");
+    await form.getByLabel("Note").fill("after top-up");
+    let release = () => {};
+    const held = new Promise<void>((r) => { release = r; });
+    await page.route("**/audit/usage/credit", async (route) => { await held; await route.fallback(); });
+    api.answer("/audit/usage/credit", { json: { ...account, credit_left: 20.5 } });
+    const reads = () => api.calls.filter((c) => c.includes("budget.json")).length;
+    const before = reads();
+    await form.getByRole("button").click();
+    await expect(form.getByRole("button")).toBeDisabled();
+    await form.getByLabel("Note").press("Enter"); // a second save while the first is on its way
+    release();
+    await expect(form.getByRole("status")).toContainText("Recorded: Google Gemini credit, $20.50 left.");
+    expect(api.sent).toEqual([{ provider: "gemini", usd: 20.5, note: "after top-up" }]);
+    await expect(form.getByLabel("Balance (USD)")).toHaveValue("");
+    await expect.poll(reads).toBeGreaterThan(before);
+  });
+
+  test("a refused reading says why and keeps what was typed", async ({ page, api }) => {
+    api.answer("/audit/usage/credit", { status: 403, json: { detail: "a person's credential is needed" } });
+    await page.goto("/ui/usage");
+    const form = page.getByRole("form", { name: "Record a credit reading" });
+    await form.getByLabel("Balance (USD)").fill("7");
+    await form.getByRole("button").click();
+    await expect(form.getByRole("status")).toContainText("Not recorded: 403 a person's credential is needed");
+    await expect(form.getByLabel("Balance (USD)")).toHaveValue("7");
+  });
+});
+
+test.describe("forecast", () => {
+  test("the runs short of a cap can be shown alone, and the choice is in the address", async ({ page }) => {
+    await page.goto("/ui/usage/forecast");
+    await expect(page.getByText("7 of 22 runs are short of a cap")).toBeVisible();
+    const only = page.getByLabel("Only runs short of a cap");
+    await only.click(); // not check(): the box follows the address, which changes a moment after the click
+    await expect(only).toBeChecked();
+    await expect(page).toHaveURL(/\?show=short$/);
+    const runs = card(page, "Scheduled runs against the caps, next 7 days").locator("tbody tr");
+    await expect(runs).toHaveCount(7);
+    await page.reload();
+    await expect(runs).toHaveCount(7);
+  });
+
+  test("one part failing leaves the other", async ({ page, api }) => {
+    api.answer("/audit/usage/forecast.json", { status: 500, json: { detail: "no timers snapshot" } });
+    await page.goto("/ui/usage/forecast");
+    await expect(page.getByRole("alert").filter({ hasText: "no timers snapshot" })).toBeVisible();
+    await expect(page.getByText("by the 1 Dec reset, under the $90.00 cap")).toBeVisible();
+  });
+
+  test("the chart's numbers are in a table", async ({ page }) => {
+    await page.goto("/ui/usage/forecast");
+    await page.getByText("Show as table").click();
+    await expect(row(page, "Month burn against the cap", "20 Nov")).toContainText("$50.40");
+  });
+});
+
+test.describe("by lane and by model", () => {
+  test("the range is in the address and goes to the API", async ({ page, api }) => {
+    await page.goto("/ui/usage/lanes");
+    const total = card(page, "Share by lane").getByText("total");
+    await expect(total).toContainText("$65.73");
+    await page.getByRole("button", { name: "7 days" }).click();
+    await expect(page).toHaveURL(/\?range=7d$/);
+    await expect(total).not.toContainText("$65.73");
+    expect(api.calls.at(-1)).toBe("GET /audit/usage/lanes.json?range=7d");
+    await page.reload();
+    await expect(page.getByRole("button", { name: "7 days" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("an answer for a range no longer chosen is dropped", async ({ page }) => {
+    let release = () => {};
+    const held = new Promise<void>((r) => { release = r; });
+    await page.route("**/audit/usage/lanes.json?range=7d", async (route) => { await held; await route.fallback().catch(() => {}); });
+    await page.goto("/ui/usage/lanes");
+    const total = card(page, "Share by lane").getByText("total");
+    await expect(total).toContainText("$65.73");
+    await page.getByRole("button", { name: "7 days" }).click();
+    await page.getByRole("button", { name: "Budget month" }).click();
+    release();
+    await page.waitForTimeout(200);
+    await expect(total).toContainText("$65.73");
+  });
+
+  test("a provider's card stays folded after a reload", async ({ page }) => {
+    await page.goto("/ui/usage/models");
+    const fold = page.getByRole("button", { name: /^xAI \(Grok\)/ });
+    await fold.click();
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await page.reload();
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+  });
+});
+
+test.describe("cost efficiency", () => {
+  test("keeps estimates apart from backed money", async ({ page }) => {
+    await page.goto("/ui/cost");
+    const title = "Cost per successful outcome";
+    await expect(row(page, title, "Pack-loop session").first()).toContainText("$1.27 [$1.20–$1.40]");
+    await expect(row(page, title, "gemini-4-neon")).toContainText("[$0.68–∞]");
+    await expect(row(page, title, "Interactive").first()).toContainText("$29.60 est.");
+    await expect(page.getByText("This report was built")).toBeHidden(); // it is from last night
+    const basis = page.getByRole("button", { name: "Cost basis and caveats" });
+    await expect(page.getByText("2 sessions were costed that way")).toBeHidden();
+    await basis.click();
+    await expect(page.getByText("2 sessions were costed that way")).toBeVisible();
+  });
+
+  test("says when the ledger can't be read", async ({ page, api }) => {
+    api.answer("/audit/cost/efficiency.json", { json: { ...fixture<object>("spend/cost.json"), ledger_readable: false } });
+    await page.goto("/ui/cost");
+    await expect(page.getByRole("alert").filter({ hasText: "Spend ledger unreadable" })).toBeVisible();
+  });
+});
+
+test.describe("pack savings", () => {
+  test("sorts by a heading, kept in the address", async ({ page }) => {
+    await page.goto("/ui/pack-savings");
+    const first = card(page, "Per repo").locator("tbody tr").first();
+    await expect(first).toContainText("forge");
+    await page.getByRole("button", { name: "Saving vs targeted" }).press("Enter");
+    await expect(first).toContainText("orchard");
+    await page.getByRole("button", { name: "Bundle" }).click();
+    await expect(first).toContainText("harbour");
+    await expect(page).toHaveURL(/sort=bundle_tokens/);
+    await page.reload();
+    await expect(first).toContainText("harbour");
+  });
+
+  test("a failed history leaves the measurement", async ({ page }) => {
+    await page.route("**/audit/pack-savings.json?history=true", (r) => r.fulfill({ status: 500, json: { detail: "history file is broken" } }));
+    await page.goto("/ui/pack-savings");
+    await expect(page.getByRole("alert").filter({ hasText: "history file is broken" })).toBeVisible();
+    await expect(page.getByText("6.4× smaller")).toBeVisible();
+  });
+
+  test("copes with no measurement, and with one where no pack cites a readable file", async ({ page, api }) => {
+    api.answer("/audit/pack-savings.json", { json: { ...fixture<object>("spend/pack-savings.json"), per_pack: { packs: 0 } } });
+    await page.goto("/ui/pack-savings");
+    await expect(page.getByText("no pack cites a file that could be read")).toBeVisible();
+    api.answer("/audit/pack-savings.json", { status: 404, json: { detail: "none yet" } });
+    await page.reload();
+    await expect(page.getByText("No measurement yet.")).toBeVisible();
+  });
+});
+
+for (const path of [...Object.keys(PAGES), "/ui/cost", "/ui/pack-savings"]) {
+  test(`${path} fits a phone without sideways scrolling`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.goto(path);
+    await expect(page.locator("main table").first()).toBeAttached();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  });
+}

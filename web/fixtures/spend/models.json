@@ -1,0 +1,355 @@
+{
+ "generated_at": "2026-11-20T14:05:00",
+ "range": "month",
+ "range_start": "2026-11-01",
+ "range_totals": {
+  "cost": 65.7327,
+  "calls": 294,
+  "input_tokens": 34538000,
+  "output_tokens": 1672000
+ },
+ "spend_by_provider": {
+  "months": {
+   "this": {
+    "start": "2026-11-01",
+    "until": "2026-12-01"
+   },
+   "last": {
+    "start": "2026-10-01",
+    "until": "2026-11-01"
+   }
+  },
+  "providers": [
+   {
+    "id": "anthropic",
+    "label": "Anthropic (Claude)",
+    "this": {
+     "calls": 242,
+     "input_tokens": 29423000,
+     "output_tokens": 1410000,
+     "cost": 45.8957
+    },
+    "last": {
+     "calls": 368,
+     "input_tokens": 37978400,
+     "output_tokens": 2004000,
+     "cost": 55.848
+    },
+    "models": [
+     {
+      "model": "claude-opus-5-5",
+      "this": {
+       "calls": 132,
+       "input_tokens": 10096000,
+       "output_tokens": 647000,
+       "cost": 30.234
+      },
+      "last": {
+       "calls": 201,
+       "input_tokens": 9825400,
+       "output_tokens": 918000,
+       "cost": 34.1528
+      }
+     },
+     {
+      "model": "claude-sonnet-5-5",
+      "this": {
+       "calls": 32,
+       "input_tokens": 5365000,
+       "output_tokens": 332000,
+       "cost": 14.05
+      },
+      "last": {
+       "calls": 43,
+       "input_tokens": 7481000,
+       "output_tokens": 434000,
+       "cost": 19.302
+      }
+     },
+     {
+      "model": "claude-haiku-5-5",
+      "this": {
+       "calls": 78,
+       "input_tokens": 13962000,
+       "output_tokens": 431000,
+       "cost": 1.6117
+      },
+      "last": {
+       "calls": 124,
+       "input_tokens": 20672000,
+       "output_tokens": 652000,
+       "cost": 2.3932
+      }
+     }
+    ]
+   },
+   {
+    "id": "gemini",
+    "label": "Google Gemini",
+    "this": {
+     "calls": 26,
+     "input_tokens": 2383000,
+     "output_tokens": 128000,
+     "cost": 9.069
+    },
+    "last": {
+     "calls": 41,
+     "input_tokens": 3862000,
+     "output_tokens": 204000,
+     "cost": 14.646
+    },
+    "models": [
+     {
+      "model": "gemini-4-neon",
+      "this": {
+       "calls": 26,
+       "input_tokens": 2383000,
+       "output_tokens": 128000,
+       "cost": 9.069
+      },
+      "last": {
+       "calls": 41,
+       "input_tokens": 3862000,
+       "output_tokens": 204000,
+       "cost": 14.646
+      }
+     }
+    ]
+   },
+   {
+    "id": "xai",
+    "label": "xAI (Grok)",
+    "this": {
+     "calls": 25,
+     "input_tokens": 2732000,
+     "output_tokens": 134000,
+     "cost": 6.268
+    },
+    "last": {
+     "calls": 44,
+     "input_tokens": 4615000,
+     "output_tokens": 229000,
+     "cost": 10.604
+    },
+    "models": [
+     {
+      "model": "grok-4.7",
+      "this": {
+       "calls": 25,
+       "input_tokens": 2732000,
+       "output_tokens": 134000,
+       "cost": 6.268
+      },
+      "last": {
+       "calls": 44,
+       "input_tokens": 4615000,
+       "output_tokens": 229000,
+       "cost": 10.604
+      }
+     }
+    ]
+   },
+   {
+    "id": "other",
+    "label": "Other (manual entries, local and unrecognised models)",
+    "this": {
+     "calls": 1,
+     "input_tokens": 0,
+     "output_tokens": 0,
+     "cost": 4.5
+    },
+    "last": {
+     "calls": 0,
+     "input_tokens": 0,
+     "output_tokens": 0,
+     "cost": 0.0
+    },
+    "models": [
+     {
+      "model": "manual",
+      "this": {
+       "calls": 1,
+       "input_tokens": 0,
+       "output_tokens": 0,
+       "cost": 4.5
+      },
+      "last": {
+       "calls": 0,
+       "input_tokens": 0,
+       "output_tokens": 0,
+       "cost": 0.0
+      }
+     }
+    ]
+   }
+  ],
+  "totals": {
+   "this": {
+    "calls": 294,
+    "input_tokens": 34538000,
+    "output_tokens": 1672000,
+    "cost": 65.7327
+   },
+   "last": {
+    "calls": 453,
+    "input_tokens": 46455400,
+    "output_tokens": 2437000,
+    "cost": 81.098
+   }
+  }
+ },
+ "providers": [
+  {
+   "id": "anthropic",
+   "label": "Anthropic (Claude)",
+   "key_env": "ANTHROPIC_API_KEY",
+   "key_set": true,
+   "key_source": "shared",
+   "own_key_env": "",
+   "cap": 90.0,
+   "free_tier": false,
+   "month": {
+    "calls": 242,
+    "input_tokens": 29423000,
+    "output_tokens": 1410000,
+    "cost": 45.8957
+   },
+   "range": {
+    "calls": 242,
+    "input_tokens": 29423000,
+    "output_tokens": 1410000,
+    "cost": 45.8957
+   },
+   "today_calls": 9,
+   "last_used": "2026-11-20T13:02:00",
+   "models": [
+    {
+     "model": "claude-opus-5-5",
+     "calls": 132,
+     "input_tokens": 10096000,
+     "output_tokens": 647000,
+     "cost": 30.234
+    },
+    {
+     "model": "claude-sonnet-5-5",
+     "calls": 32,
+     "input_tokens": 5365000,
+     "output_tokens": 332000,
+     "cost": 14.05
+    },
+    {
+     "model": "claude-haiku-5-5",
+     "calls": 78,
+     "input_tokens": 13962000,
+     "output_tokens": 431000,
+     "cost": 1.6117
+    }
+   ],
+   "lanes": {
+    "conductor": 7.144,
+    "audit_batch": 23.09,
+    "pack_loop": 6.85,
+    "wiki": 7.2,
+    "audit": 1.6117
+   }
+  },
+  {
+   "id": "gemini",
+   "label": "Google Gemini",
+   "key_env": "AI_AUDIT_GEMINI_API_KEY",
+   "key_set": false,
+   "key_source": "",
+   "own_key_env": "AI_AUDIT_GEMINI_API_KEY",
+   "cap": 8.0,
+   "free_tier": false,
+   "month": {
+    "calls": 26,
+    "input_tokens": 2383000,
+    "output_tokens": 128000,
+    "cost": 9.069
+   },
+   "range": {
+    "calls": 26,
+    "input_tokens": 2383000,
+    "output_tokens": 128000,
+    "cost": 9.069
+   },
+   "today_calls": 2,
+   "last_used": "2026-11-20T03:27:00",
+   "models": [
+    {
+     "model": "gemini-4-neon",
+     "calls": 26,
+     "input_tokens": 2383000,
+     "output_tokens": 128000,
+     "cost": 9.069
+    }
+   ],
+   "lanes": {
+    "pack_loop": 9.069
+   }
+  },
+  {
+   "id": "xai",
+   "label": "xAI (Grok)",
+   "key_env": "XAI_API_KEY",
+   "key_set": true,
+   "key_source": "shared",
+   "own_key_env": "AI_AUDIT_XAI_API_KEY",
+   "cap": 12.0,
+   "free_tier": false,
+   "month": {
+    "calls": 25,
+    "input_tokens": 2732000,
+    "output_tokens": 134000,
+    "cost": 6.268
+   },
+   "range": {
+    "calls": 25,
+    "input_tokens": 2732000,
+    "output_tokens": 134000,
+    "cost": 6.268
+   },
+   "today_calls": 1,
+   "last_used": "2026-11-20T03:09:00",
+   "models": [
+    {
+     "model": "grok-4.7",
+     "calls": 25,
+     "input_tokens": 2732000,
+     "output_tokens": 134000,
+     "cost": 6.268
+    }
+   ],
+   "lanes": {
+    "pack_loop": 6.268
+   }
+  }
+ ],
+ "models": [
+  {
+   "model": "claude-opus-5-5",
+   "cost": 30.234
+  },
+  {
+   "model": "claude-sonnet-5-5",
+   "cost": 14.05
+  },
+  {
+   "model": "gemini-4-neon",
+   "cost": 9.069
+  },
+  {
+   "model": "grok-4.7",
+   "cost": 6.268
+  },
+  {
+   "model": "manual",
+   "cost": 4.5
+  },
+  {
+   "model": "claude-haiku-5-5",
+   "cost": 1.6117
+  }
+ ]
+}

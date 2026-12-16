@@ -70,6 +70,7 @@ def _display_path(repo: str, path: str) -> str:
 
 def _finding_dict(r: FindingRecord) -> dict[str, Any]:
     return {
+        "id": r.id,  # stable while the run is stored: a run's rows are written once, when it finishes
         "repo": r.repo,
         "file_path": r.file_path,
         "path": _display_path(r.repo, r.file_path),
@@ -116,10 +117,10 @@ def _baseline(session, run: AuditRun) -> AuditRun | None:
     return None
 
 
-def _delta(current: list[dict[str, Any]], previous: list[dict[str, Any]], repos: set[str]) -> dict[str, Any]:
-    """New/fixed findings. Only repos this run scanned count, so a repo it skipped isn't 'fixed'."""
-    if repos:
-        previous = [f for f in previous if f["repo"] in repos]
+def _changed(current: list[dict[str, Any]], previous: list[dict[str, Any]]) -> tuple[
+        list[dict[str, Any]], list[dict[str, Any]], list[tuple[int, int]]]:
+    """The findings only in *current*, those only in *previous*, and which of them are one issue reworded (pairs of
+    positions in the two lists)."""
     cur_keys = {_key(f) for f in current}
     prev_keys = {_key(f) for f in previous}
     new = [f for f in current if _key(f) not in prev_keys]
@@ -134,17 +135,38 @@ def _delta(current: list[dict[str, Any]], previous: list[dict[str, Any]], repos:
          if (score := _reworded(n, fixed[fi])) > 0),
         reverse=True,
     )
+    pairs: list[tuple[int, int]] = []
     paired_new: set[int] = set()
     paired_fixed: set[int] = set()
     for _score, ni, fi in candidates:
         if ni not in paired_new and fi not in paired_fixed:
             paired_new.add(ni)
             paired_fixed.add(fi)
+            pairs.append((ni, fi))
+    return new, fixed, pairs
+
+
+def _delta(current: list[dict[str, Any]], previous: list[dict[str, Any]], repos: set[str]) -> dict[str, Any]:
+    """New/fixed findings. Only repos this run scanned count, so a repo it skipped isn't 'fixed'."""
+    if repos:
+        previous = [f for f in previous if f["repo"] in repos]
+    new, fixed, pairs = _changed(current, previous)
+    paired_new, paired_fixed = {ni for ni, _ in pairs}, {fi for _, fi in pairs}
     return {
         "new": [f for i, f in enumerate(new) if i not in paired_new],
         "fixed": [f for i, f in enumerate(fixed) if i not in paired_fixed],
-        "reworded": len(paired_new),
+        "reworded": len(pairs),
     }
+
+
+def counterpart(finding: dict[str, Any], mine: list[dict[str, Any]],
+                theirs: list[dict[str, Any]]) -> tuple[dict[str, Any], bool] | None:
+    """*finding* (one of *mine*) as another run reported it (*theirs*), and whether it was reworded; None if that run
+    didn't report it. The rows of its file are enough on both sides: pairs never cross a file."""
+    if same := next((f for f in theirs if _key(f) == _key(finding)), None):
+        return same, False
+    new, fixed, pairs = _changed(mine, theirs)
+    return next(((fixed[fi], True) for ni, fi in pairs if new[ni]["id"] == finding["id"]), None)
 
 
 def _history(session, upto: AuditRun) -> list[dict[str, Any]]:
@@ -350,6 +372,7 @@ def findings_data(
     change: str = "all",
     pack_status: str = "",
     limit: int = FINDINGS_LIMIT,
+    offset: int = 0,
     output_dir: str | Path = "",
 ) -> dict[str, Any] | None:
     """Findings for one run (default: newest finished run with findings), filtered.
@@ -363,7 +386,7 @@ def findings_data(
     ``packs`` summarises the filtered rows' packs, including the open ones to hand an agent.
     """
     filters = {"repo": repo, "severity": severity, "source": source, "type": type, "q": q,
-               "change": change, "pack_status": pack_status, "limit": limit}
+               "change": change, "pack_status": pack_status, "limit": limit, "offset": offset}
     with ui._db_session() as s:
         row = resolve_run(s, run_id or None)
         if row is None:  # same keys as the full response below
@@ -470,7 +493,7 @@ def findings_data(
                   "first_scan_new": sum(f["repo"] in first_scan for f in d["new"])} if d else None,
         "total": len(current),
         "filtered_total": len(rows),
-        "findings": rows[:limit],
+        "findings": rows[offset:offset + limit],
         "packs": pack_summary,
         "filters": filters,
     }

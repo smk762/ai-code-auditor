@@ -39,25 +39,36 @@ def _cell(text: str) -> str:
     return " ".join(text.replace("|", "\\|").splitlines())  # a line break would end the table row
 
 
+def tools() -> list[dict[str, Any]]:
+    """Each registered tool, read-only ones first: what it does and its arguments (``default`` is ``required``,
+    ``optional``, or the value as JSON)."""
+    out = []
+    for tool in sorted(mcp_server.mcp._tool_manager.list_tools(),
+                       key=lambda t: (mcp_server.TOOLS[t.name] != "read", t.name)):
+        required = set(tool.parameters.get("required", []))
+        args = []
+        for name, schema in tool.parameters.get("properties", {}).items():
+            if name == "ctx":
+                continue
+            value = schema.get("default")
+            args.append({"name": name, "type": _type(schema),
+                         "default": "required" if name in required else "optional" if value in ("", None) else json.dumps(value)})
+        out.append({"name": tool.name, "read_only": mcp_server.TOOLS[tool.name] == "read",
+                    "description": " ".join(inspect.cleandoc(tool.description or "").split()), "arguments": args})
+    return out
+
+
 def tools_markdown() -> str:
     """Each registered tool: what it does and a table of its arguments (type; required, optional, or its default)."""
     lines: list[str] = []
-    tools = sorted(mcp_server.mcp._tool_manager.list_tools(),
-                   key=lambda t: (mcp_server.TOOLS[t.name] != "read", t.name))
-    for tool in tools:
-        read = mcp_server.TOOLS[tool.name] == "read"
-        props = {k: v for k, v in tool.parameters.get("properties", {}).items() if k != "ctx"}
-        required = set(tool.parameters.get("required", []))
-        lines += [f"### `{tool.name}`", "",
-                  f"**{'Read-only' if read else 'Changes state (needs the token)'}.** "
-                  + " ".join(inspect.cleandoc(tool.description or "").split()), ""]
-        if props:
+    for tool in tools():
+        lines += [f"### `{tool['name']}`", "",
+                  f"**{'Read-only' if tool['read_only'] else 'Changes state (needs the token)'}.** {tool['description']}", ""]
+        if tool["arguments"]:
             lines += ["| Argument | Type | Default |", "| --- | --- | --- |"]
-            for name, schema in props.items():
-                value = schema.get("default")
-                default = ("required" if name in required else "optional" if value in ("", None)
-                           else f"`{json.dumps(value)}`")
-                lines.append(f"| `{name}` | {_cell(_type(schema))} | {default} |")
+            for a in tool["arguments"]:
+                default = a["default"] if a["default"] in ("required", "optional") else f"`{a['default']}`"
+                lines.append(f"| `{a['name']}` | {_cell(a['type'])} | {default} |")
             lines.append("")
     return "\n".join(lines)
 
@@ -73,6 +84,16 @@ def _doc_prose(base_url: str) -> str:
     doc = re.sub(r"\A# .*\n", "", doc)
     doc = _REPO_LINK.sub(r"\1", doc)
     return doc.replace(f"{BASE_VAR}{mcp_server.PATH}", f"{base_url}{mcp_server.PATH}").strip() + "\n"
+
+
+def page_data(base_url: str) -> dict[str, Any]:
+    """The page for the web app: where to connect, the loop, and each tool with its arguments."""
+    from auditor.ui import render_markdown
+
+    return {"endpoint": base_url + mcp_server.PATH, "connect_html": render_markdown(_doc_prose(base_url)),
+            "loop": mcp_server.INSTRUCTIONS.strip(),
+            "tools": [{"name": t["name"], "read_only": t["read_only"], "html": render_markdown(t["description"]),
+                       "arguments": t["arguments"]} for t in tools()]}
 
 
 def page_markdown(base_url: str) -> str:

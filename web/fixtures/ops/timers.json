@@ -1,0 +1,755 @@
+{
+ "generated_at": "2026-11-20T14:05:30+00:00",
+ "run_days": 7,
+ "units": [
+  {
+   "unit": "ai-audit-replay",
+   "description": "Re-check resolved packs against the current code",
+   "health": "fail",
+   "paused": "",
+   "state": "inactive",
+   "result": "exit-code",
+   "exit_status": "1",
+   "last_start": "2026-11-20T05:00:00+00:00",
+   "last_exit": "2026-11-20T05:00:00+00:00",
+   "schedule": "*-*-* 05:00",
+   "started_by": "",
+   "started_when": "",
+   "enabled": true,
+   "last_trigger": "2026-11-20T05:00:00+00:00",
+   "next_run": "2026-11-21T05:00:00+00:00",
+   "runs": [
+    {
+     "started_at": "2026-11-20T05:00:00+00:00",
+     "ended_at": "2026-11-20T05:15:40+00:00",
+     "result": "failed",
+     "cpu": "12.4s",
+     "duration_s": 940,
+     "detail": "exit-code"
+    },
+    {
+     "started_at": "2026-11-19T05:00:00+00:00",
+     "ended_at": "2026-11-19T05:15:47+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 947
+    },
+    {
+     "started_at": "2026-11-18T05:00:00+00:00",
+     "ended_at": "2026-11-18T05:15:54+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 954
+    },
+    {
+     "started_at": "2026-11-17T05:00:00+00:00",
+     "ended_at": "2026-11-17T05:16:01+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 961
+    },
+    {
+     "started_at": "2026-11-16T05:00:00+00:00",
+     "ended_at": "2026-11-16T05:16:08+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 968
+    }
+   ],
+   "counts": {
+    "success": 4,
+    "failed": 1,
+    "skipped": 0
+   },
+   "median_s": 940,
+   "stats": {
+    "summary": "31 re-checked, 1 regressed",
+    "link": "/ui/trust",
+    "at": "2026-11-19T05:20:00+00:00"
+   }
+  },
+  {
+   "unit": "ai-audit-drill",
+   "description": "Restore the newest backup into a scratch database",
+   "health": "warn",
+   "paused": "",
+   "state": "inactive",
+   "result": "",
+   "exit_status": "1",
+   "last_start": "",
+   "last_exit": "",
+   "schedule": "Sun *-*-* 06:00",
+   "started_by": "",
+   "started_when": "",
+   "enabled": true,
+   "last_trigger": "",
+   "next_run": "2026-11-22T06:00:00+00:00",
+   "runs": [],
+   "counts": {
+    "success": 0,
+    "failed": 0,
+    "skipped": 0
+   },
+   "median_s": null,
+   "stats": {}
+  },
+  {
+   "unit": "ai-audit-merge-poll",
+   "description": "Audit what was merged since the last poll",
+   "health": "running",
+   "paused": "",
+   "state": "activating",
+   "result": "success",
+   "exit_status": "0",
+   "last_start": "2026-11-20T13:50:00+00:00",
+   "last_exit": "2026-11-20T13:50:00+00:00",
+   "schedule": "hourly",
+   "started_by": "",
+   "started_when": "",
+   "enabled": true,
+   "last_trigger": "2026-11-20T13:50:00+00:00",
+   "next_run": "2026-11-20T15:00:00+00:00",
+   "runs": [
+    {
+     "started_at": "2026-11-20T13:50:00+00:00",
+     "ended_at": "",
+     "result": "running",
+     "cpu": ""
+    },
+    {
+     "started_at": "2026-11-19T13:00:00+00:00",
+     "ended_at": "2026-11-19T13:00:48+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 48
+    },
+    {
+     "started_at": "2026-11-18T13:00:00+00:00",
+     "ended_at": "2026-11-18T13:00:55+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 55
+    },
+    {
+     "started_at": "2026-11-17T13:00:00+00:00",
+     "ended_at": "2026-11-17T13:01:02+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 62
+    },
+    {
+     "started_at": "2026-11-16T13:00:00+00:00",
+     "ended_at": "2026-11-16T13:01:09+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 69
+    },
+    {
+     "started_at": "2026-11-15T13:00:00+00:00",
+     "ended_at": "2026-11-15T13:01:16+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 76
+    },
+    {
+     "started_at": "2026-11-14T13:00:00+00:00",
+     "ended_at": "2026-11-14T13:01:23+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 83
+    },
+    {
+     "started_at": "2026-11-13T13:00:00+00:00",
+     "ended_at": "2026-11-13T13:01:30+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 90
+    },
+    {
+     "started_at": "2026-11-12T13:00:00+00:00",
+     "ended_at": "2026-11-12T13:01:37+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 97
+    },
+    {
+     "started_at": "2026-11-11T13:00:00+00:00",
+     "ended_at": "2026-11-11T13:01:44+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 104
+    },
+    {
+     "started_at": "2026-11-10T13:00:00+00:00",
+     "ended_at": "2026-11-10T13:01:51+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 111
+    },
+    {
+     "started_at": "2026-11-09T13:00:00+00:00",
+     "ended_at": "2026-11-09T13:01:58+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 118
+    },
+    {
+     "started_at": "2026-11-08T13:00:00+00:00",
+     "ended_at": "2026-11-08T13:02:05+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 125
+    },
+    {
+     "started_at": "2026-11-07T13:00:00+00:00",
+     "ended_at": "2026-11-07T13:02:12+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 132
+    },
+    {
+     "started_at": "2026-11-06T13:00:00+00:00",
+     "ended_at": "2026-11-06T13:02:19+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 139
+    },
+    {
+     "started_at": "2026-11-05T13:00:00+00:00",
+     "ended_at": "2026-11-05T13:02:26+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 146
+    },
+    {
+     "started_at": "2026-11-04T13:00:00+00:00",
+     "ended_at": "2026-11-04T13:02:33+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 153
+    },
+    {
+     "started_at": "2026-11-03T13:00:00+00:00",
+     "ended_at": "2026-11-03T13:02:40+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 160
+    },
+    {
+     "started_at": "2026-11-02T13:00:00+00:00",
+     "ended_at": "2026-11-02T13:02:47+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 167
+    },
+    {
+     "started_at": "2026-11-01T13:00:00+00:00",
+     "ended_at": "2026-11-01T13:02:54+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 174
+    },
+    {
+     "started_at": "2026-10-31T13:00:00+00:00",
+     "ended_at": "2026-10-31T13:03:01+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 181
+    },
+    {
+     "started_at": "2026-10-30T13:00:00+00:00",
+     "ended_at": "2026-10-30T13:03:08+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 188
+    },
+    {
+     "started_at": "2026-10-29T13:00:00+00:00",
+     "ended_at": "2026-10-29T13:03:15+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 195
+    },
+    {
+     "started_at": "2026-10-28T13:00:00+00:00",
+     "ended_at": "2026-10-28T13:03:22+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 202
+    }
+   ],
+   "counts": {
+    "success": 23,
+    "failed": 0,
+    "skipped": 0
+   },
+   "median_s": 41,
+   "stats": {
+    "summary": "2 merges audited"
+   }
+  },
+  {
+   "unit": "ai-audit-watchdog",
+   "description": "Check the overnight jobs and refresh this snapshot",
+   "health": "ok",
+   "paused": "",
+   "state": "inactive",
+   "result": "success",
+   "exit_status": "0",
+   "last_start": "2026-11-20T14:05:00+00:00",
+   "last_exit": "2026-11-20T14:05:00+00:00",
+   "schedule": "hourly",
+   "started_by": "",
+   "started_when": "",
+   "enabled": true,
+   "last_trigger": "2026-11-20T14:05:00+00:00",
+   "next_run": "2026-11-20T15:05:00+00:00",
+   "runs": [
+    {
+     "started_at": "2026-11-20T14:05:00+00:00",
+     "ended_at": "2026-11-20T14:05:06+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 6
+    },
+    {
+     "started_at": "2026-11-19T14:05:00+00:00",
+     "ended_at": "2026-11-19T14:05:13+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 13
+    },
+    {
+     "started_at": "2026-11-18T14:05:00+00:00",
+     "ended_at": "2026-11-18T14:05:20+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 20
+    },
+    {
+     "started_at": "2026-11-17T14:05:00+00:00",
+     "ended_at": "2026-11-17T14:05:27+00:00",
+     "result": "skipped",
+     "cpu": "",
+     "duration_s": 27
+    },
+    {
+     "started_at": "2026-11-16T14:05:00+00:00",
+     "ended_at": "2026-11-16T14:05:34+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 34
+    },
+    {
+     "started_at": "2026-11-15T14:05:00+00:00",
+     "ended_at": "2026-11-15T14:05:41+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 41
+    },
+    {
+     "started_at": "2026-11-14T14:05:00+00:00",
+     "ended_at": "2026-11-14T14:05:48+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 48
+    },
+    {
+     "started_at": "2026-11-13T14:05:00+00:00",
+     "ended_at": "2026-11-13T14:05:55+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 55
+    },
+    {
+     "started_at": "2026-11-12T14:05:00+00:00",
+     "ended_at": "2026-11-12T14:06:02+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 62
+    },
+    {
+     "started_at": "2026-11-11T14:05:00+00:00",
+     "ended_at": "2026-11-11T14:06:09+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 69
+    },
+    {
+     "started_at": "2026-11-10T14:05:00+00:00",
+     "ended_at": "2026-11-10T14:06:16+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 76
+    },
+    {
+     "started_at": "2026-11-09T14:05:00+00:00",
+     "ended_at": "2026-11-09T14:06:23+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 83
+    },
+    {
+     "started_at": "2026-11-08T14:05:00+00:00",
+     "ended_at": "2026-11-08T14:06:30+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 90
+    },
+    {
+     "started_at": "2026-11-07T14:05:00+00:00",
+     "ended_at": "2026-11-07T14:06:37+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 97
+    },
+    {
+     "started_at": "2026-11-06T14:05:00+00:00",
+     "ended_at": "2026-11-06T14:06:44+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 104
+    },
+    {
+     "started_at": "2026-11-05T14:05:00+00:00",
+     "ended_at": "2026-11-05T14:06:51+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 111
+    },
+    {
+     "started_at": "2026-11-04T14:05:00+00:00",
+     "ended_at": "2026-11-04T14:06:58+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 118
+    },
+    {
+     "started_at": "2026-11-03T14:05:00+00:00",
+     "ended_at": "2026-11-03T14:07:05+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 125
+    },
+    {
+     "started_at": "2026-11-02T14:05:00+00:00",
+     "ended_at": "2026-11-02T14:07:12+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 132
+    },
+    {
+     "started_at": "2026-11-01T14:05:00+00:00",
+     "ended_at": "2026-11-01T14:07:19+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 139
+    },
+    {
+     "started_at": "2026-10-31T14:05:00+00:00",
+     "ended_at": "2026-10-31T14:07:26+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 146
+    },
+    {
+     "started_at": "2026-10-30T14:05:00+00:00",
+     "ended_at": "2026-10-30T14:07:33+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 153
+    },
+    {
+     "started_at": "2026-10-29T14:05:00+00:00",
+     "ended_at": "2026-10-29T14:07:40+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 160
+    },
+    {
+     "started_at": "2026-10-28T14:05:00+00:00",
+     "ended_at": "2026-10-28T14:07:47+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 167
+    },
+    {
+     "started_at": "2026-10-27T14:05:00+00:00",
+     "ended_at": "2026-10-27T14:07:54+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 174
+    },
+    {
+     "started_at": "2026-10-26T14:05:00+00:00",
+     "ended_at": "2026-10-26T14:08:01+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 181
+    },
+    {
+     "started_at": "2026-10-25T14:05:00+00:00",
+     "ended_at": "2026-10-25T14:08:08+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 188
+    },
+    {
+     "started_at": "2026-10-24T14:05:00+00:00",
+     "ended_at": "2026-10-24T14:08:15+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 195
+    },
+    {
+     "started_at": "2026-10-23T14:05:00+00:00",
+     "ended_at": "2026-10-23T14:08:22+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 202
+    },
+    {
+     "started_at": "2026-10-22T14:05:00+00:00",
+     "ended_at": "2026-10-22T14:08:29+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 209
+    }
+   ],
+   "counts": {
+    "success": 29,
+    "failed": 0,
+    "skipped": 1
+   },
+   "median_s": 6,
+   "stats": {}
+  },
+  {
+   "unit": "ai-audit-rest",
+   "description": "The overnight session of hunts and checks",
+   "health": "ok",
+   "paused": "",
+   "state": "inactive",
+   "result": "success",
+   "exit_status": "0",
+   "last_start": "2026-11-20T00:30:00+00:00",
+   "last_exit": "2026-11-20T00:30:00+00:00",
+   "schedule": "*-*-* 00:30",
+   "started_by": "",
+   "started_when": "",
+   "enabled": true,
+   "last_trigger": "2026-11-20T00:30:00+00:00",
+   "next_run": "2026-11-21T00:30:00+00:00",
+   "runs": [
+    {
+     "started_at": "2026-11-20T00:30:00+00:00",
+     "ended_at": "2026-11-20T02:00:00+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 5400
+    },
+    {
+     "started_at": "2026-11-19T00:30:00+00:00",
+     "ended_at": "2026-11-19T02:00:07+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 5407
+    },
+    {
+     "started_at": "2026-11-18T00:30:00+00:00",
+     "ended_at": "2026-11-18T02:00:14+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 5414
+    },
+    {
+     "started_at": "2026-11-17T00:30:00+00:00",
+     "ended_at": "2026-11-17T02:00:21+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 5421
+    },
+    {
+     "started_at": "2026-11-16T00:30:00+00:00",
+     "ended_at": "2026-11-16T02:00:28+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 5428
+    }
+   ],
+   "counts": {
+    "success": 5,
+    "failed": 0,
+    "skipped": 0
+   },
+   "median_s": 5400,
+   "stats": {
+    "summary": "6 missions, 4 findings",
+    "link": "/ui/night",
+    "at": "2026-11-20T02:05:00+00:00"
+   }
+  },
+  {
+   "unit": "ai-audit-batch-review",
+   "description": "Review the day's changes in one batch",
+   "health": "ok",
+   "paused": "",
+   "state": "inactive",
+   "result": "success",
+   "exit_status": "0",
+   "last_start": "2026-11-20T01:30:00+00:00",
+   "last_exit": "2026-11-20T01:30:00+00:00",
+   "schedule": "*-*-* 01:30",
+   "started_by": "",
+   "started_when": "",
+   "enabled": true,
+   "last_trigger": "2026-11-20T01:30:00+00:00",
+   "next_run": "2026-11-21T01:30:00+00:00",
+   "runs": [
+    {
+     "started_at": "2026-11-20T01:30:00+00:00",
+     "ended_at": "2026-11-20T02:15:00+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 2700
+    },
+    {
+     "started_at": "2026-11-19T01:30:00+00:00",
+     "ended_at": "2026-11-19T02:15:07+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 2707
+    },
+    {
+     "started_at": "2026-11-18T01:30:00+00:00",
+     "ended_at": "2026-11-18T02:15:14+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 2714
+    },
+    {
+     "started_at": "2026-11-17T01:30:00+00:00",
+     "ended_at": "2026-11-17T02:15:21+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 2721
+    },
+    {
+     "started_at": "2026-11-16T01:30:00+00:00",
+     "ended_at": "2026-11-16T02:15:28+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 2728
+    }
+   ],
+   "counts": {
+    "success": 5,
+    "failed": 0,
+    "skipped": 0
+   },
+   "median_s": 2700,
+   "stats": {
+    "summary": "5 repos",
+    "link": "//elsewhere.example/x"
+   }
+  },
+  {
+   "unit": "ai-audit-report",
+   "description": "Build the cost report",
+   "health": "ok",
+   "paused": "",
+   "state": "inactive",
+   "result": "success",
+   "exit_status": "0",
+   "last_start": "2026-11-19T22:00:00+00:00",
+   "last_exit": "2026-11-19T22:00:00+00:00",
+   "schedule": "",
+   "started_by": "ai-audit-batch-review",
+   "started_when": "when it succeeds",
+   "enabled": true,
+   "last_trigger": "2026-11-19T22:00:00+00:00",
+   "next_run": "",
+   "runs": [],
+   "counts": {
+    "success": 0,
+    "failed": 0,
+    "skipped": 0
+   },
+   "median_s": null,
+   "stats": {}
+  },
+  {
+   "unit": "ai-audit-wiki-refresh",
+   "description": "Rebuild the wikis that are out of date",
+   "health": "paused",
+   "paused": "switched off in config until the budget resets",
+   "state": "inactive",
+   "result": "success",
+   "exit_status": "0",
+   "last_start": "2026-11-20T04:30:00+00:00",
+   "last_exit": "2026-11-20T04:30:00+00:00",
+   "schedule": "Mon *-*-* 04:30",
+   "started_by": "",
+   "started_when": "",
+   "enabled": false,
+   "last_trigger": "2026-11-20T04:30:00+00:00",
+   "next_run": "",
+   "runs": [
+    {
+     "started_at": "2026-11-20T04:30:00+00:00",
+     "ended_at": "2026-11-20T05:30:00+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 3600
+    },
+    {
+     "started_at": "2026-11-19T04:30:00+00:00",
+     "ended_at": "2026-11-19T05:30:07+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 3607
+    }
+   ],
+   "counts": {
+    "success": 2,
+    "failed": 0,
+    "skipped": 0
+   },
+   "median_s": 3600,
+   "stats": {}
+  },
+  {
+   "unit": "ai-audit-export",
+   "description": "Copy the public docs out",
+   "health": "ok",
+   "paused": "",
+   "state": "inactive",
+   "result": "success",
+   "exit_status": "0",
+   "last_start": "2026-11-20T09:15:00+00:00",
+   "last_exit": "2026-11-20T09:15:00+00:00",
+   "schedule": "",
+   "started_by": "",
+   "started_when": "",
+   "enabled": true,
+   "last_trigger": "2026-11-20T09:15:00+00:00",
+   "next_run": "",
+   "runs": [
+    {
+     "started_at": "2026-11-20T09:15:00+00:00",
+     "ended_at": "2026-11-20T09:16:15+00:00",
+     "result": "success",
+     "cpu": "12.4s",
+     "duration_s": 75
+    }
+   ],
+   "counts": {
+    "success": 1,
+    "failed": 0,
+    "skipped": 0
+   },
+   "median_s": 75,
+   "stats": {}
+  }
+ ]
+}

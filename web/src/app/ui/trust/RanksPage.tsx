@@ -144,7 +144,7 @@ export function RanksPage() {
           </p>
         </Card>
       </div>
-      <SidePanel panel={panel} label="Agent in a tier" ownPage={false}>{(unit) => <UnitDetail unit={unit} />}</SidePanel>
+      <SidePanel panel={panel} label="Agent in a tier" full={null}>{(unit) => <UnitDetail unit={unit} />}</SidePanel>
     </div>
   );
 }
