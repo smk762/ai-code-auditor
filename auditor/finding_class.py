@@ -42,6 +42,7 @@ class FindingClass:
     guard: str
     cwe: int | None = None
     title: list[re.Pattern[str]] = field(default_factory=list)
+    guard_scope: str = ""  # which part of the class its guard covers, when that isn't all of it (#771)
 
 
 @dataclass
@@ -69,6 +70,7 @@ def load_taxonomy(path: str | Path = CONFIG) -> Taxonomy:
         classes.append(FindingClass(
             id=str(c["id"]), description=str(c.get("description") or ""), guard=str(c.get("guard") or "none"),
             cwe=c.get("cwe"), title=[re.compile(p, re.IGNORECASE) for p in c.get("title") or []],
+            guard_scope=" ".join(str(c.get("guard_scope") or "").split()),
         ))
     ids = [c.id for c in classes]
     if len(ids) != len(set(ids)):
