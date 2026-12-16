@@ -7,6 +7,11 @@ on every member: no absolute names, no ``..`` out of the root, no links out of i
 static rule recorded on the class pack; it only sees an ``extractall`` without ``filter="data"``,
 so this test is the stricter half.
 
+Joins of a path from data are the other half (#771). Their rules are argus-ci's (``JOIN_RULES``), run over this
+repo by the suite-rules workflow, never copied here. This file holds the repo's side: the pinned catalogue carries
+every one of them and no hit is grandfathered, so a new unchecked join fails CI. The class pack records them as
+``suite:`` rules, so the proof, the seeded eval and child closure run the same rules.
+
 Baseline: none. Every call site in the repo was moved to the helper when the guard landed, so the
 repo test allows no hit outside ``auditor/safe_paths.py``.
 
@@ -17,6 +22,7 @@ from __future__ import annotations
 
 import ast
 import io
+import json
 import os
 import re
 import shutil
@@ -36,6 +42,7 @@ SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "fixtures",
              ".claude", "reports", "alembic"}
 MIN_REASON = 10
 _CALLS = {"extractall", "unpack_archive"}
+JOIN_RULES = {"cortex-fs-copy", "data-path-join", "predictable-tmp", "request-path-to-fs"}
 
 
 def _reasoned_noqa(line: str) -> bool:
@@ -105,6 +112,14 @@ def test_repo_unpacks_archives_only_through_the_helper() -> None:
     assert len(files) > 100, "the scan found too few files: REPO moved?"
     hits = [h for f in files for h in findings(f)]
     assert hits == [], "unpack with auditor.safe_paths.extract_tar, or add '# noqa: S202 <reason>'"
+
+
+def test_the_join_rules_run_in_ci_with_nothing_grandfathered() -> None:
+    base = json.loads((REPO / ".suite-rules-baseline.json").read_text(encoding="utf-8"))
+    missing = JOIN_RULES - set(base["rules"])
+    assert not missing, f"the pinned argus-ci catalogue doesn't carry {sorted(missing)}"
+    kept = [f"{e['rule']} {e['path']}" for e in base["entries"] if e["rule"] in JOIN_RULES]
+    assert kept == [], "join it with argus_cortex.fs (safe_join, safe_name) instead of baselining it"
 
 
 # ── the helpers ──────────────────────────────────────────────────────────────

@@ -17,12 +17,15 @@ ruff and semgrep come from ``$RUFF`` / ``$SEMGREP``, else from this environment.
 """
 from __future__ import annotations
 
+import ast
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -181,6 +184,47 @@ def raw_hits(repo_name: str, repo_root: str | Path, *, cdir: Path | None = None)
         return None
     return [h for h in data["hits"] if isinstance(h, dict) and isinstance(h.get("rule"), str)
             and isinstance(h.get("path"), str) and _in_repo(root, h["path"])]
+
+
+_WAIVER = re.compile(r"#(\s*)(nosemgrep|noqa)\b", re.IGNORECASE)
+
+
+def source_hits(source: str, path: str, rules: list[str], *, cdir: Path | None = None) -> list[tuple[str, int]] | None:
+    """``(rule id, line)`` for each hit of *rules* in *source*, read as the repo file *path*, waived lines included: a
+    waived line is still the pattern. The code is scanned alone, so a rule that reads other files sees none.
+
+    None when the scan couldn't run, *source* is Python that doesn't parse, or the catalogue lacks one of *rules*:
+    that is never "no hits" (#771)."""
+    cdir = cdir or catalogue_dir()
+    if cdir is None:
+        return None
+    if path.endswith(".py"):
+        try:
+            ast.parse(source)
+        except (SyntaxError, ValueError):
+            return None  # the rules skip what they can't parse, so the file would read as clean
+    with tempfile.TemporaryDirectory(prefix="suite-source-") as tmp:
+        root = Path(tmp).resolve()
+        try:
+            target = fs.safe_join(root, path, label="path")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(_WAIVER.sub(r"#\1waived", source), encoding="utf-8")
+            r = _run(cdir, ["scan", "--root", str(root), "--json"])
+            data = json.loads(r.stdout or "null") if r.returncode == 0 else None
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            logger.warning("suite rules: could not scan %s: %s", path, exc)
+            return None
+    known, hits = (data.get("rules"), data.get("hits")) if isinstance(data, dict) else (None, None)
+    if not isinstance(known, dict) or not isinstance(hits, list) or not set(rules) <= set(known):
+        logger.warning("suite rules: no usable answer for %s on %s", ", ".join(rules), path)
+        return None
+    out = []
+    for h in hits:
+        if not isinstance(h, dict) or not isinstance(h.get("line"), int):
+            return None  # a hit that can't be placed may be one of ours
+        if h.get("rule") in rules:
+            out.append((h["rule"], h["line"]))
+    return sorted(out)
 
 
 def scan_or_none(repo_name: str, repo_root: str | Path, paths: list[str] | None = None, *,

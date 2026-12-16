@@ -360,8 +360,11 @@ AFTER = [scan(NOW + timedelta(days=1), [])]
 
 def test_parse_rule() -> None:
     assert cp.parse_rule("ruff: s110, B905,B905") == {"tool": "ruff", "select": ["B905", "S110"]}
+    assert cp.parse_rule("suite:data-path-join, cortex-fs-copy") == {
+        "tool": "suite", "select": ["cortex-fs-copy", "data-path-join"]}
     assert cp.parse_rule("") is None
-    for bad in ("B905", "semgrep:x", "ruff:", "ruff:B905;rm -rf"):
+    for bad in ("B905", "semgrep:x", "ruff:", "ruff:B905;rm -rf", "suite:", "suite:B905 x", "suite:--root",
+                "ruff:data-path-join"):
         with pytest.raises(ValueError, match="rule must be"):
             cp.parse_rule(bad)
 
@@ -400,6 +403,33 @@ def test_rule_hits_ignores_noqa_and_never_reads_a_failure_as_clean(monkeypatch) 
     monkeypatch.setattr(cp.shutil, "which", lambda _x: None)
     monkeypatch.setattr(cp.sys, "executable", "/nonexistent/python")
     assert cp.rule_hits(src, "m.py", RULE) is None
+
+
+def test_a_suite_rule_runs_from_the_catalogue_and_never_reads_a_failure_as_clean(tmp_path: Path, monkeypatch) -> None:
+    """#771: a guard can name argus-ci's rules. A stand-in catalogue flags each line holding BAD that isn't waived."""
+    cdir = tmp_path / "suite-rules"
+    cdir.mkdir()
+    (cdir / "catalogue.toml").write_text("version = 1\n")
+    (cdir / "check.py").write_text(
+        "import json, pathlib, sys\n"
+        "root = pathlib.Path(sys.argv[sys.argv.index('--root') + 1])\n"
+        "hits = [{'rule': r, 'path': str(p.relative_to(root)), 'line': i}\n"
+        "        for p in root.rglob('*.py') for i, x in enumerate(p.read_text().splitlines(), 1)\n"
+        "        if 'BAD' in x and 'nosemgrep' not in x and 'noqa' not in x for r in ('a-join', 'other')]\n"
+        "print(json.dumps({'rules': {'a-join': {}, 'other': {}}, 'hits': hits}))\n")
+    monkeypatch.setenv("AI_AUDIT_SUITE_RULES_DIR", str(cdir))
+    rule = cp.parse_rule("suite:a-join")
+    src = "x = 1\ny = BAD  # nosemgrep: a-join checked by the caller\nz = BAD  # noqa: X1 why\n"
+    assert [(h.line, h.code) for h in cp.rule_hits(src, "pkg/m.py", rule)] == [(2, "a-join"), (3, "a-join")]
+    assert cp.rule_hits(src, "pkg/m.py", rule)[0].text == src.splitlines()[1]  # as written, waiver included
+    assert cp.rule_hits("x = 1\n", "m.py", rule) == []
+    assert cp.rule_hits(src, "m.py", cp.parse_rule("suite:not-in-the-catalogue")) is None
+    assert cp.rule_hits("def f(:\n", "m.py", rule) is None
+    assert cp.rule_hits(src, "../m.py", rule) is None and not (tmp_path / "m.py").exists()
+    (cdir / "check.py").write_text("raise SystemExit(2)\n")
+    assert cp.rule_hits(src, "m.py", rule) is None
+    monkeypatch.setenv("AI_AUDIT_SUITE_RULES_DIR", str(tmp_path / "none"))
+    assert cp.rule_hits(src, "m.py", rule) is None
 
 
 def test_child_closes_only_when_its_rule_hit_is_gone(tmp_path: Path) -> None:

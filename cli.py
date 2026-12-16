@@ -299,7 +299,8 @@ def _build_parser() -> argparse.ArgumentParser:
     packs.add_argument("--proof-test", default="", help="With --guard: test that shows the guard firing on fixtures")
     packs.add_argument("--fixture", action="append", default=[], help="With --guard: a fixture path (repeatable)")
     packs.add_argument("--rule", default="",
-                       help="With --guard: the static rule the guard enforces, e.g. ruff:B905,S110,S112. Only "
+                       help="With --guard: the static rule the guard enforces, e.g. ruff:B905,S110,S112 or "
+                            "suite:data-path-join (argus-ci's). Only "
                             "children that rule fired on before the guard can be closed by it")
     packs.add_argument("--exempt", action="store_true",
                        help="Record that --repo won't carry the class pack --id's guard, with --note as the reason "
