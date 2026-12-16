@@ -160,7 +160,7 @@ def judge(output_dir: str | Path, *, model: str = DEFAULT_MODEL, effort: str = E
             "est_usd": round(est, 4)}
     if dry_run:
         return base | {"preds": None}
-    runner = runner or Runner(output_dir, mode=mode, lane=LANE, subdir=SUBDIR)
+    runner = runner or Runner(output_dir, mode=mode, lane=LANE, subdir=SUBDIR, exclusive=True)
     results, stats = runner.run(f"recurrence-judge-{model}-{effort}", [r for r, _ in reqs])
     preds: dict[str, str] = {}
     reasons: dict[str, str] = {}

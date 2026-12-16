@@ -252,7 +252,7 @@ def run(rows: list[dict[str, Any]], output_dir: str | Path, packs_dir: str | Pat
     votes: dict[str, list[dict[str, str] | None]] = {r["id"]: [] for r in sub}
     cost, failed = 0.0, 0
     for model, reqs in plans.items():
-        runner = (runner_factory or (lambda: Runner(output_dir, mode=mode, lane=LANE, subdir="_classes")))()
+        runner = (runner_factory or (lambda: Runner(output_dir, mode=mode, lane=LANE, subdir="_classes", exclusive=True)))()
         results, stats = runner.run(f"council-{model}", [r for r, _ in reqs])
         cost += stats.cost_usd
         for req, idx in reqs:
