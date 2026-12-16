@@ -507,6 +507,12 @@ def test_a_deleted_file_closes_an_attributed_child(tmp_path: Path) -> None:
     assert cp.judge_child(view(), PROOF, AFTER, Mirror(z.path), z.rec, ZIP_TEXT)[0] == "close"
 
 
+def _rescanned_after_the_guard(monkeypatch) -> None:
+    """r1's nightly scan an hour after the guard landed, with no finding left: the scans run() reads from the DB."""
+    later = datetime.now(UTC) + timedelta(hours=1)
+    monkeypatch.setattr(cp, "_scans_by_repo", lambda *_: {"r1": [scan(later, [])]})
+
+
 def test_run_closes_attributed_children_only(tmp_path: Path, monkeypatch) -> None:
     out = tmp_path / "reports"
     z = zip_mirror(tmp_path, FIXED)
@@ -520,8 +526,7 @@ def test_run_closes_attributed_children_only(tmp_path: Path, monkeypatch) -> Non
     cp.record_guard(out, "pack-class-silent-failure", repo="r1", commit=z.guard, proof_test="tests/test_guard.py",
                     fixtures=["tests/bad.py"], rule="ruff:B905")
     monkeypatch.setattr("auditor.pack_gc.mirror_paths", lambda *_: {"r1": z.path})
-    later = datetime.now(UTC) + timedelta(hours=1)
-    monkeypatch.setattr(cp, "_scans_by_repo", lambda *_: {"r1": [scan(later, [])]})
+    _rescanned_after_the_guard(monkeypatch)
     runner = fake_runner({"tests/test_guard.py::test_fires": "passed"}, "failed")
 
     dry = cp.run(out, runner=runner, dry_run=True)
@@ -620,8 +625,7 @@ def test_run_never_overwrites_a_decision_recorded_while_it_proves(tmp_path: Path
     cp.record_guard(out, "pack-class-silent-failure", repo="r1", commit=z.guard, proof_test="tests/test_guard.py",
                     fixtures=["tests/bad.py"], rule="ruff:B905")
     monkeypatch.setattr("auditor.pack_gc.mirror_paths", lambda *_: {"r1": z.path})
-    later = datetime.now(UTC) + timedelta(hours=1)
-    monkeypatch.setattr(cp, "_scans_by_repo", lambda *_: {"r1": [scan(later, [])]})
+    _rescanned_after_the_guard(monkeypatch)
     inner = fake_runner({"tests/test_guard.py::test_fires": "passed"}, "failed")
 
     def runner(*a):  # a person acts on both packs while the proof runs
