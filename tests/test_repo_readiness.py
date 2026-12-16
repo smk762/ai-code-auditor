@@ -563,6 +563,12 @@ def test_a_config_floor_counts_only_when_the_caller_turns_coverage_on(with_: dic
     assert rr.check_ci_tests(*_python_ci_caller(files, **with_)).status == PASS  # the branch that runs is kept
 
 
+def _read_script(script: str) -> str:
+    """*script* as a workflow's one ``run:`` step, as ``read_ci`` hands it to the checks."""
+    ci = rr.read_ci(DictTree({".github/workflows/ci.yml": f"jobs:\n  t:\n    steps:\n      - run: {json.dumps(script)}\n"}), ctx())
+    return ci.commands[0]
+
+
 @pytest.mark.parametrize(("script", "want"), [
     ('if [ "0" != 0 ]; then\n  a\nelse\n  b\nfi\nc', ["b", "c"]),
     ('if [ "80" != 0 ]; then\n  a\nelse\n  b\nfi\nc', ["a", "c"]),
@@ -574,7 +580,7 @@ def test_a_config_floor_counts_only_when_the_caller_turns_coverage_on(with_: dic
     ('if [ 0 != 0 ]; then\n  if x; then a; fi\n  b\nfi\nc', ["c"]),
 ])
 def test_a_shell_branch_on_known_values_is_cut_to_the_one_that_runs(script: str, want: list[str]) -> None:
-    assert [x.strip() for x in rr._live_branches(script).split("\n")] == want
+    assert [x.strip() for x in _read_script(script).split("\n")] == want
 
 
 @pytest.mark.parametrize("script", [
@@ -586,7 +592,7 @@ def test_a_shell_branch_on_known_values_is_cut_to_the_one_that_runs(script: str,
     'cat <<E\nif [ 0 != 0 ]; then\n  a\nfi\nE',
 ])
 def test_a_shell_branch_that_cannot_be_read_for_sure_is_kept_whole(script: str) -> None:
-    assert rr._live_branches(script) == script
+    assert _read_script(script) == script
 
 
 @pytest.mark.parametrize(("with_", "want"), [
