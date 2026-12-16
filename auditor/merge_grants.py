@@ -49,6 +49,7 @@ def _out(output_dir: str | Path | None) -> Path:
 def _read(output_dir: str | Path | None, log_name: str = LOG_NAME) -> list[dict[str, Any]]:
     p = _out(output_dir) / log_name
     try:
+        # strict-decode: a dropped line could be a revocation
         text = p.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):  # no record, or one that can't be read: no grant, never a wider one
         return []

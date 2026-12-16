@@ -96,7 +96,7 @@ def main() -> int:
     base = Path(args.base)
 
     # ── Rebuild the exact round-1 units ─────────────────────────────────────
-    wanted = {u["id"]: u for u in json.loads((base / "sample.json").read_text())}
+    wanted = {u["id"]: u for u in json.loads((base / "sample.json").read_text(encoding="utf-8"))}
     units, roots, briefs = {}, {}, {}
     for repo in load_ecosystem_config().repos:
         if repo.name not in {u["repo"] for u in wanted.values()}:
@@ -145,7 +145,7 @@ def main() -> int:
 
     # ── Reused round-1 results ──────────────────────────────────────────────
     results: dict[tuple[str, str], dict] = {}
-    for line in (base / "raw.jsonl").open():
+    for line in (base / "raw.jsonl").open(encoding="utf-8"):
         r = json.loads(line)
         for new_name, old_name in REUSED.items():
             if r["arm"] == old_name and r["unit"] in units:

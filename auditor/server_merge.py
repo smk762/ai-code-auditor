@@ -61,6 +61,8 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
 
+from auditor.textio import read_text_lenient
+
 logger = logging.getLogger(__name__)
 
 LOG_NAME = "server_merges.jsonl"
@@ -667,8 +669,8 @@ def log_path(output_dir: str | Path | None = None) -> Path:
 
 def read_log(output_dir: str | Path | None = None) -> list[dict[str, Any]]:
     try:
-        lines = log_path(output_dir).read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
+        lines = read_text_lenient(log_path(output_dir)).splitlines()
+    except OSError:
         return []
     out = []
     for line in lines:

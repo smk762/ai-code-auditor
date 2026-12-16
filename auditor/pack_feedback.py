@@ -25,6 +25,7 @@ from typing import Any, Literal, get_args
 
 from auditor import untrusted
 from auditor.agent_pack import pack_file_path
+from auditor.textio import read_text_lenient
 
 Category = Literal["false_positive", "cant_reproduce", "blocked_by_env", "blocked_on_repo", "too_big", "unclear",
                    "already_fixed", "harness_problem", "root_example", "other"]
@@ -113,7 +114,7 @@ def record(output_dir: str | Path, pack_id: str, *, category: str, message: str,
 
 def _read(path: Path) -> list[dict[str, Any]]:
     rows = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in read_text_lenient(path).split("\n"):  # not splitlines(): a message can hold a raw U+2028
         try:
             row = json.loads(line)
         except json.JSONDecodeError:

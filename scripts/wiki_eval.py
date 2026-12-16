@@ -55,6 +55,7 @@ from auditor.fsutil import atomic_write_text
 from auditor.repo_resolver import resolve_repo_path, resolve_scan_root
 from auditor.repo_scanner import scan_repo
 from auditor.spend_ledger import get_ledger
+from auditor.textio import read_text_lenient
 from wiki.pages import readme_file
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -593,7 +594,7 @@ def copy_baseline(baseline_run: Path, run: Path, repo_names: list[str], src_arm:
     import shutil
 
     repos = repos_by_name()
-    old = [json.loads(l) for l in (baseline_run / "pages.jsonl").read_text().splitlines() if l.strip()]
+    old = [json.loads(l) for l in (baseline_run / "pages.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
     recs = []
     for r in old:
         if r["arm"] != src_arm or r["repo"] not in repo_names or "error" in r:
@@ -603,7 +604,7 @@ def copy_baseline(baseline_run: Path, run: Path, repo_names: list[str], src_arm:
         dst = run / "pages" / r["repo"] / dst_arm / f"{page}.md"
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(src, dst)
-        recs.append({**r, "arm": dst_arm, "citations": check_citations(src.read_text(), repos[r["repo"]])})
+        recs.append({**r, "arm": dst_arm, "citations": check_citations(src.read_text(encoding="utf-8"), repos[r["repo"]])})
     return recs
 
 
@@ -614,7 +615,7 @@ def earlier_pages(run: Path) -> list[dict]:
     if not path.is_file():
         return []
     keep: dict[tuple[str, str, str], dict] = {}
-    for line in path.read_text().splitlines():
+    for line in read_text_lenient(path).splitlines():
         try:
             r = json.loads(line)
         except json.JSONDecodeError:  # a line cut short by a crash
@@ -687,7 +688,7 @@ def stage_pages(repo_names: list[str], arm_names: list[str], run: Path, concurre
         if "text" in r:
             d = run / "pages" / repo.name / arm
             d.mkdir(parents=True, exist_ok=True)
-            (d / f"{page}.md").write_text(r["text"])
+            (d / f"{page}.md").write_text(r["text"], encoding="utf-8")
             rec["words"] = len(r["text"].split())
             rec["citations"] = check_citations(r["text"], repo)
         return rec
@@ -704,7 +705,7 @@ def stage_pages(repo_names: list[str], arm_names: list[str], run: Path, concurre
     def verify(job):
         repo, arm, page, base_rec, struct = job
         model, effort = ARMS[arm]
-        md = (run / "pages" / repo.name / VERIFY_BASE[arm] / f"{page}.md").read_text()
+        md = (run / "pages" / repo.name / VERIFY_BASE[arm] / f"{page}.md").read_text(encoding="utf-8")
         system = [{"type": "text", "text": VERIFY_SYSTEM},
                   {"type": "text", "text": struct, "cache_control": {"type": "ephemeral"}}]
         content = (f"## Cited code\n{cited_code(md, repo)}\n\n## Page brief\n{PAGES[page]}\n\n"
@@ -792,7 +793,7 @@ def stage_judge(run: Path, concurrency: int, seed: int = 7, judge_arms: list[str
     def work(job):
         repo, page, src, labels, repo_dir = job
         pages_txt = "\n\n".join(
-            f"===== PAGE {lab} =====\n{(repo_dir / arm / f'{page}.md').read_text()}"
+            f"===== PAGE {lab} =====\n{(repo_dir / arm / f'{page}.md').read_text(encoding="utf-8")}"
             for lab, arm in labels.items())
         system = [{"type": "text", "text": src, "cache_control": {"type": "ephemeral"}}]
         content = JUDGE_INSTRUCTIONS.format(brief=PAGES[page], pages=pages_txt)
@@ -830,8 +831,8 @@ def stage_judge(run: Path, concurrency: int, seed: int = 7, judge_arms: list[str
 # ---------------------------------------------------------------- summary
 
 def summarise(run: Path, notes_stats: dict | None) -> str:
-    pages = [json.loads(l) for l in (run / "pages.jsonl").read_text().splitlines() if l.strip()]
-    judg = [json.loads(l) for l in (run / "judgements.jsonl").read_text().splitlines()
+    pages = [json.loads(l) for l in (run / "pages.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    judg = [json.loads(l) for l in (run / "judgements.jsonl").read_text(encoding="utf-8").splitlines()
             if l.strip()] if (run / "judgements.jsonl").exists() else []
     arms = sorted({p["arm"] for p in pages}, key=list(ARMS).index)
     agg: dict[str, dict[str, Any]] = {a: {"cost": 0.0, "words": 0, "n": 0, "cites": 0, "valid": 0,
@@ -955,7 +956,7 @@ def main() -> int:
         (run / "notes_stats.json").write_text(json.dumps(notes_stats, indent=1))
         print(json.dumps(notes_stats, indent=1))
     elif (run / "notes_stats.json").exists():
-        notes_stats = json.loads((run / "notes_stats.json").read_text())
+        notes_stats = json.loads((run / "notes_stats.json").read_text(encoding="utf-8"))
     if args.stage in ("pages", "all"):
         stage_pages(page_repos, args.arms.split(","), run, args.concurrency,
                     Path(args.baseline_run) if args.baseline_run else None)

@@ -40,6 +40,7 @@ from auditor.agent_pack import load_pack
 from auditor.prompt_retention import Known, _relative
 from auditor.recurrence_labels import wilson
 from auditor.repo_scanner import SOURCE_EXTENSIONS
+from auditor.textio import read_text_lenient
 
 MIN_PER_SET = 30
 MIN_REASON = 40  # a false_positive note shorter than this rarely says why the code is fine
@@ -76,7 +77,7 @@ def dev_at(mirror: Path, branch: str, when: str) -> str | None:
 
 def _latest(path: Path) -> dict[str, Any] | None:
     last = None
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in read_text_lenient(path).split("\n"):  # as pack_feedback reads it: a message can hold U+2028
         try:
             row = json.loads(line)
         except json.JSONDecodeError:

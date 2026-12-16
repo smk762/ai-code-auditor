@@ -52,6 +52,7 @@ from auditor.repo_resolver import resolve_repo_path
 from auditor.repo_scanner import IGNORE_DIRS, SOURCE_EXTENSIONS
 from auditor.safe_paths import extract_tar
 from auditor.spend_ledger import get_ledger
+from auditor.textio import LENIENT_TEXT
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -124,7 +125,7 @@ Deterministic pre-checks already found (you may confirm, refine or ignore them):
 
 
 def sh(args: list[str], cwd: Path | None = None, check: bool = True) -> str:
-    r = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
+    r = subprocess.run(args, cwd=cwd, capture_output=True, **LENIENT_TEXT)
     if check and r.returncode:
         raise RuntimeError(f"{' '.join(args)}: {r.stderr.strip()[:300]}")
     return r.stdout.strip()
@@ -451,7 +452,7 @@ def main() -> int:
             print(f"  ! {name}: {label}" if name else f"  ! {label}", file=sys.stderr, flush=True)
         print("  nothing audited: fix --repos and rerun", file=sys.stderr, flush=True)
         return 1
-    vis = json.loads(Path(args.visibility).read_text()) if args.visibility else {}
+    vis = json.loads(Path(args.visibility).read_text(encoding="utf-8")) if args.visibility else {}
     run = _new_run_dir(ROOT / "reports" / "repo_readiness")
     snapdir = Path(args.snapshot_dir)
     cl = anthropic.Anthropic(max_retries=4) if args.llm else None

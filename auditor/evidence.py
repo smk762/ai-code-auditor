@@ -957,7 +957,7 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
         label = _inside(root, tree_r) if root != tree_r else "."
         assert label is not None, root  # by_root holds only roots inside the tree
         try:
-            script = str((json.loads((root / "package.json").read_text()).get("scripts") or {}).get("test") or "")
+            script = str((json.loads((root / "package.json").read_text(encoding="utf-8")).get("scripts") or {}).get("test") or "")
         except (OSError, ValueError):
             script = ""
         runner = js_test_runner(script)

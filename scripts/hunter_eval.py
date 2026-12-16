@@ -358,10 +358,10 @@ def rejudge(args: argparse.Namespace, db: Path) -> int:
     import model_eval
 
     out = Path(args.rejudge)
-    rows = [json.loads(x) for x in (out / "raw.jsonl").read_text().splitlines() if x.strip()]
+    rows = [json.loads(x) for x in (out / "raw.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
     paths = dict(eligible_repos())
     tasks = []
-    for t in json.loads((out / "tasks.json").read_text()):
+    for t in json.loads((out / "tasks.json").read_text(encoding="utf-8")):
         maker = security_task if t["mission"] == "security" else bughunt_task
         task = maker(repo=t["repo"], repo_path=paths[t["repo"]], **({"scanner_findings": []}
                                                                     if t["mission"] == "security" else {}))

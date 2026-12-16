@@ -11,7 +11,8 @@ Where a bad byte should be *reported* instead (a config file a person must fix),
 catch ``UnicodeDecodeError`` (or ``ValueError``) with the other load errors.
 
 ``tests/test_undecodable_input_guard.py`` (``UDI001``) flags a strict decode inside a ``try`` that misses
-the decode error.
+the decode error; ``UDI002`` to ``UDI004`` there cover line-by-line JSONL, ``git`` output and unnamed encodings. A
+read that must stay strict (a record that grants or withholds authority) says why in ``# strict-decode: <why>``.
 """
 
 from __future__ import annotations

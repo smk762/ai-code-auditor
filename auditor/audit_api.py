@@ -2024,7 +2024,7 @@ def get_trust_eval_json() -> JSONResponse:
     path = Path(_output_dir()) / REPORT_NAME
     if not path.exists():
         raise HTTPException(status_code=404, detail="No trust eval yet: run `ai-audit eval trust`.")
-    return JSONResponse(json.loads(path.read_text()))
+    return JSONResponse(json.loads(path.read_text(encoding="utf-8")))
 
 
 @app.get("/audit/trust/policy.json")
@@ -3001,7 +3001,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             ["git", "apply", "--whitespace=fix", str(patch_file)],
             cwd=repo_copy,
             capture_output=True,
-            text=True,
+            **LENIENT_TEXT,
         )
         if apply_result.returncode != 0:
             # Don't run the validator against the unmodified repo — the resulting
@@ -3096,7 +3096,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                     _export_clean_tree(Path(repo_path), tree, base)
                     if name == "structure_patched":
                         subprocess.run(["git", "apply", "--whitespace=fix", str(patch_file)], cwd=tree,
-                                       capture_output=True, text=True, check=True)
+                                       capture_output=True, check=True, **LENIENT_TEXT)
                 except Exception as exc:  # no tree, no verdict: the pack stays unverified
                     logger.warning("validate_patch: no %s tree for %s: %s", name, request.repo, exc, exc_info=True)
                     scans.append({"error": f"could not build the {name} tree", "complete": False})

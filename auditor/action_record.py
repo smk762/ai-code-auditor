@@ -61,6 +61,7 @@ from typing import Any, Literal, get_args
 
 from auditor import risk
 from auditor.risk import Tier
+from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
 
@@ -260,8 +261,8 @@ def load_ci_runs(output_dir: Path) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for path in sorted((output_dir / "pack_loop").glob("ci-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].jsonl")):
         try:
-            lines = path.read_text(encoding="utf-8").splitlines()
-        except (OSError, UnicodeDecodeError) as exc:
+            lines = read_text_lenient(path).splitlines()
+        except OSError as exc:
             logger.info("action record: skip unreadable CI log %s: %s", path.name, exc)
             continue
         for line in lines:

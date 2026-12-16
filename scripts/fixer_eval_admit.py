@@ -90,7 +90,7 @@ def _one_safely(repo: str, args: argparse.Namespace) -> dict:
 def summary(out: Path) -> dict:
     rows = {}
     for f in sorted(out.glob("*.json")):
-        d = json.loads(f.read_text())
+        d = json.loads(f.read_text(encoding="utf-8"))
         rows[d["repo"]] = {"admitted": d["verdicts"].get("admitted", 0),
                            "excluded": {**d["excluded"], **{k: v for k, v in d["verdicts"].items() if k != "admitted"}}}
     return rows

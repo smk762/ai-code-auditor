@@ -209,7 +209,7 @@ def write_raw(out: Path, results: dict[tuple[str, str], dict], mode: str = "w") 
 
 def read_raw(out: Path) -> dict[tuple[str, str], dict]:
     res = {}
-    for line in (out / "raw.jsonl").read_text().splitlines():
+    for line in (out / "raw.jsonl").read_text(encoding="utf-8").splitlines():
         if line.strip():
             d = json.loads(line)
             res[(d.pop("arm"), d.pop("unit"))] = d
@@ -273,7 +273,7 @@ def step_judge(args: argparse.Namespace) -> int:
     import anthropic
 
     out = Path(args.judge)
-    prompts: dict[str, dict] = json.loads((out / "prompts.json").read_text())
+    prompts: dict[str, dict] = json.loads((out / "prompts.json").read_text(encoding="utf-8"))
     results = read_raw(out)
     client = anthropic.Anthropic(max_retries=4)
     ledger = get_ledger()
@@ -313,7 +313,7 @@ def step_judge(args: argparse.Namespace) -> int:
     # judgements an earlier run paid for, reused when the findings shown to the judge are unchanged
     done: dict[str, dict] = {}
     if (out / "judgements.jsonl").exists():
-        for line in (out / "judgements.jsonl").read_text().splitlines():
+        for line in (out / "judgements.jsonl").read_text(encoding="utf-8").splitlines():
             if line.strip() and _usable_judgement((d := json.loads(line)).get("judgement")):
                 done[d.pop("unit")] = d
 

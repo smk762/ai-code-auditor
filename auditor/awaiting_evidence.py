@@ -240,7 +240,7 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
     timeout_s = timeout_s or test_timeout_s()
     out = Path(output_dir)
     try:
-        saved = dict(json.loads((out / REPORT_NAME).read_text()).get("prs") or {})
+        saved = dict(json.loads((out / REPORT_NAME).read_text(encoding="utf-8")).get("prs") or {})
     except (OSError, ValueError):
         saved = {}
     if hub is None:

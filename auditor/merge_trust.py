@@ -296,6 +296,7 @@ def matching(output_dir: str | Path | None, repo: str, fp: str, bfp: str = "",
     *fp* for a text-only diff; for one with a binary file, *bfp* and every binary file's blob (*blobs*)."""
     out = []
     try:
+        # strict-decode: a damaged record verifies nothing, so no merge trust comes from part of one
         lines = _record_path(output_dir).read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError):  # an unreadable record matches nothing: decide fails closed
         return []

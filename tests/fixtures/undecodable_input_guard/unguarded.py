@@ -1,4 +1,4 @@
-"""Positive fixture for UDI001: strict decodes inside a try that misses UnicodeDecodeError."""
+"""Positive fixture for UDI001 to UDI004: strict decodes that one bad byte can break."""
 
 import json
 import subprocess
@@ -66,3 +66,113 @@ def nested(path: Path) -> str:
             return ""
     except OSError:
         return ""
+
+
+def rows_direct(path: Path) -> list:
+    out = []
+    for line in path.read_text(encoding="utf-8").splitlines():  # expect: UDI002
+        try:
+            out.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return out
+
+
+def rows_named(path: Path) -> list:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()  # expect: UDI002
+    except (OSError, UnicodeDecodeError):
+        return []  # one bad byte loses the whole file
+    out = []
+    for line in lines:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
+
+
+def rows_from_handle(path: Path) -> list:
+    out = []
+    with path.open(encoding="utf-8") as fh:  # expect: UDI002
+        for n, line in enumerate(fh):
+            try:
+                out.append((n, json.loads(line)))
+            except ValueError:
+                continue
+    return out
+
+
+def rows_locale(path: Path) -> list:
+    out = []
+    for line in path.read_text().splitlines():  # expect: UDI002
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
+
+
+def rows_two_steps(path: Path) -> list:
+    text = path.read_text(encoding="utf-8")  # expect: UDI002
+    lines: list[str] = text.splitlines()
+    out = []
+    for line in lines:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
+
+
+def git(repo: str, *args: str) -> str:
+    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=True).stdout  # expect: UDI003
+
+
+def subjects(repo: str) -> str:
+    return subprocess.run(["git", "-C", repo, "log", "--format=%s"], capture_output=True, text=True).stdout  # expect: UDI003
+
+
+def files(git_dir: str) -> str:
+    return subprocess.run(["git", f"--git-dir={git_dir}", "ls-files"], capture_output=True, text=True).stdout  # expect: UDI003
+
+
+def patch(repo: str) -> str:
+    return subprocess.check_output(["git", "-c", "core.quotePath=off", "diff"], cwd=repo, text=True)  # expect: UDI003
+
+
+def sh(args: list[str]) -> str:
+    return subprocess.run(args, capture_output=True, text=True).stdout  # expect: UDI003
+
+
+def sh_varargs(*cmd: str) -> str:
+    return subprocess.run(cmd, capture_output=True, text=True).stdout  # expect: UDI003
+
+
+def authors(repo: str) -> str:
+    cmd = ["git", "-C", repo, "log", "--format=%an"]
+    return subprocess.run(cmd, capture_output=True, text=True).stdout  # expect: UDI003
+
+
+def git_extended(repo: str, *args: str) -> str:
+    cmd = ["git"]
+    cmd += ["-C", repo]
+    return subprocess.run([*cmd, *args], capture_output=True, text=True).stdout  # expect: UDI003
+
+
+def apply(patch_file: str) -> str:
+    return subprocess.run(["git", "apply", patch_file], capture_output=True, text=True).stderr  # expect: UDI003
+
+
+def report(path: Path) -> dict:
+    return json.loads(path.read_text())  # expect: UDI004
+
+
+def config(path: str) -> str:
+    with open(path) as fh:  # expect: UDI004
+        return fh.read()
+
+
+def notes(path: Path) -> str:
+    with path.open("r") as fh:  # expect: UDI004
+        return fh.read()

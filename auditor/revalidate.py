@@ -272,7 +272,7 @@ def revalidate_one(c: Candidate, prs: list[tuple[str, dict[str, Any]]], git_dir:
 
 def _attempts(out: Path) -> dict[str, str]:
     try:
-        return dict(json.loads((out / REPORT_NAME).read_text()).get("attempts") or {})
+        return dict(json.loads((out / REPORT_NAME).read_text(encoding="utf-8")).get("attempts") or {})
     except (OSError, ValueError, TypeError, AttributeError):
         return {}
 
