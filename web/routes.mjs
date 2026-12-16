@@ -4,6 +4,10 @@
 /** @type {{ base: string, depth: number }[]} `depth`: how many path parts follow the base (wiki pages have two). */
 export const DYNAMIC = [
   { base: "/ui/runs", depth: 1 },
+  { base: "/ui/repos", depth: 1 },
+  { base: "/ui/wiki", depth: 1 },
+  { base: "/ui/wiki", depth: 2 },
+  { base: "/ui/reports", depth: 1 },
 ];
 
 /**
@@ -26,5 +30,10 @@ export function resolveFile(path, exists) {
 // any other link is a plain one. A test holds it to src/app (src/lib/nav.test.ts).
 /** @type {readonly string[]} */
 export const STATIC = [
+  "/",
+  "/ui/repos",
   "/ui/runs",
+  "/ui/prs",
+  "/ui/wiki",
+  "/ui/mcp",
 ];

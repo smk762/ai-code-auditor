@@ -1,0 +1,109 @@
+"""The Overview page's data: the headline numbers (``ui.summary_data``) plus what needs a person's attention.
+
+Everything here is read from what other jobs already wrote, so the page can poll it: the pack index, the hourly PR
+report, the timers snapshot and the newest rest session's record. A source that isn't there yet adds nothing; one that
+can't be read is listed in ``errors``, so "nothing needs attention" is never said over missing data.
+"""
+from __future__ import annotations
+
+import json
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+from auditor import ui
+from auditor.page_section import section
+
+BUDGET_WARN = 0.8  # share of the month's cap from which spend is called out
+BAD_RUN = ("failed", "partial_success")
+
+
+def _read(path: Path) -> dict[str, Any] | None:
+    """A job's JSON record, or None before its first run."""
+    if not path.is_file():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path.name} is not a JSON object")
+    return data
+
+
+def _prs(out: Path) -> dict[str, Any] | None:
+    from auditor.pr_intel import REPORT_NAME
+
+    rep = _read(out / REPORT_NAME)
+    if rep is None:
+        return None
+    counts = rep.get("counts") or {}
+    return {"generated_at": rep.get("generated_at"), **{k: int(counts.get(k) or 0) for k in ("open", "blocked", "ready", "p0")}}
+
+
+def _night(out: Path) -> dict[str, Any] | None:
+    rec = _read(out / "mithrandir" / "LATEST.json")
+    if rec is None or not rec.get("run_id"):
+        return None
+    return {"run_id": str(rec["run_id"]), "generated_at": rec.get("generated_at"),
+            "headline": str(rec.get("summary_one_liner") or ""), "decisions_needed": len(rec.get("decisions_needed") or [])}
+
+
+def _failed_jobs(out: Path) -> list[str]:
+    snap = _read(out / "timers.json") or {}
+    return [str(u["unit"]) for u in snap.get("units") or [] if u.get("health") == "fail"]
+
+
+def _open_high(out: Path) -> Counter:
+    """Open packs that are critical or high, by severity. World-model packs describe the code; they aren't work."""
+    from auditor.agent_pack import index_path
+
+    idx = _read(index_path(out)) or {}
+    sevs = (str(e.get("severity") or "").upper() for e in idx.get("packs") or []
+            if e.get("layer") != "world_model" and str(e.get("status") or "open") == "open")
+    return Counter(s for s in sevs if s in ("CRITICAL", "HIGH"))
+
+
+def _n(count: int, one: str, many: str) -> str:
+    return f"{count:,} {one if count == 1 else many}"
+
+
+def _attention(d: dict[str, Any], jobs: list[str], high: Counter) -> list[dict[str, str]]:
+    """What to look at, worst first. Each ``kind`` is a page to go to."""
+    out: list[dict[str, str]] = []
+
+    def add(kind: str, level: str, text: str) -> None:
+        out.append({"kind": kind, "level": level, "text": text})
+
+    run, spend, prs, night, packs = (d[k] for k in ("last_run", "spend", "prs", "night", "packs"))
+    if run and run["status"] in BAD_RUN:
+        add("run", "critical" if run["status"] == "failed" else "warn",
+            f"The last run ({run['pipeline']}) {'failed' if run['status'] == 'failed' else 'finished with failures'}")
+    if jobs:
+        add("jobs", "critical", f"{_n(len(jobs), 'job', 'jobs')} failed on the host: {', '.join(jobs[:3])}"
+            + (f" and {len(jobs) - 3} more" if len(jobs) > 3 else ""))
+    if spend and spend["cap"] and spend["spent"] >= BUDGET_WARN * spend["cap"]:
+        over = spend["spent"] >= spend["cap"]
+        add("spend", "critical" if over else "warn",
+            "This month's budget is spent" if over else f"{spend['spent'] / spend['cap']:.0%} of this month's budget is spent")
+    if prs and prs["p0"]:
+        add("prs_p0", "critical", _n(prs["p0"], "pull request or issue holds", "pull requests or issues hold") + " up another repo")
+    if high:
+        add("packs_high", "critical" if high["CRITICAL"] else "warn",
+            f"{_n(high.total(), 'open pack is', 'open packs are')} critical or high")
+    if night and night["decisions_needed"]:
+        add("decisions", "warn", _n(night["decisions_needed"], "decision waits", "decisions wait") + " for you from the last night")
+    if prs and prs["blocked"]:
+        add("prs_blocked", "warn", f"{_n(prs['blocked'], 'pull request is', 'pull requests are')} blocked")
+    if packs and (n := packs["status_counts"].get("unverified", 0)):
+        add("packs_unverified", "warn", f"{_n(n, 'pack is', 'packs are')} fixed but unverified")
+    return sorted(out, key=lambda a: a["level"] != "critical")
+
+
+def overview_data(output_dir: str | Path) -> dict[str, Any]:
+    out = Path(output_dir)
+    d = ui.summary_data(out)
+    errors = d["errors"]
+    d["prs"] = section("pull requests", lambda: _prs(out), None, errors, page="summary")
+    d["night"] = section("night", lambda: _night(out), None, errors, page="summary")
+    jobs: list[str] = section("jobs", lambda: _failed_jobs(out), [], errors, page="summary")
+    high: Counter = section("open packs", lambda: _open_high(out), Counter(), errors, page="summary")
+    d["attention"] = _attention(d, jobs, high)
+    return d

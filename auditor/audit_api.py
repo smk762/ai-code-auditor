@@ -15,7 +15,7 @@ GET  /audit/topology                  Redirect to /ui/topology (generated HTML: 
 GET  /ui/topology                     Ecosystem map (data: /audit/topology/map.json)
 GET  /audit/topology.json             Return the latest service topology JSON sidecar
 GET  /                               Web UI landing page (also /ui); shared nav + /audit/static assets
-GET  /audit/summary.json             Landing-page headline numbers (last run, findings, packs, spend)
+GET  /audit/summary.json             Landing-page headline numbers (last run, findings, packs, spend, PRs) and what needs attention
 GET  /audit/usage                    Model API usage dashboard, every provider (+ /audit/usage.json)
 GET  /audit/usage/forecast.json      Scheduled paid runs in the next 7 days against the caps they draw on
 POST /audit/usage/credit             Record a provider account's prepaid-credit reading (a person only: no agent token)
@@ -31,13 +31,13 @@ GET  /ui/pack-savings                 Pack token-savings page (data: /audit/pack
 GET  /ui/trust                        Agent trust metrics page (data: /audit/trust.json)
 GET  /ui/trust/policy                 Trust policy: what defines trust, how it is earned, what it unlocks (data: /audit/trust/policy.json)
 GET  /ui/trust/comparisons            Hash-split comparisons: each arm's packs and the paired gaps (data: /audit/trust/comparisons.json)
-GET  /ui/repos                        Repo summary cards (data: /audit/repos/summary.json)
+GET  /ui/repos                        Repo summary cards (data: /audit/repos/summary.json; one repo: /audit/repos/{repo}/page.json)
 GET  /ui/work                         Work page: a repo's packs of every kind to select and hand to an agent (data: /audit/work.json)
 GET  /audit/work/handoff              Agent instructions for chosen packs (?ids=[&repo=][&format=text][&loop=1]): what the work and findings pages copy
 GET  /audit/work/clear-packs          The clear-packs loop for an interactive agent (?severity=&count=&repo=[&format=text]): MCP prompt clear_packs
 GET  /audit/work/next                 The next pack an interactive agent takes in a repo (?repo=&severity=&skip=), its brief and what is left; claims nothing
 GET  /ui/packs, /ui/packs/{id}        Packs board and pack page (data: /audit/packs/board.json)
-GET  /ui/wiki, /ui/wiki/{repo}/{page}  Generated wiki (data: /audit/wiki[/{repo}[/{page}]])
+GET  /ui/wiki, /ui/wiki/{repo}/{page}  Generated wiki (data: /audit/wiki[/{repo}[/{page}]]; rendered: /audit/wiki/{repo}/{page}/view.json)
 POST /audit/wiki/{repo}/regenerate   Rebuild stale (or all, force=1) pages + publish (auth); GET /audit/wiki/refresh
 POST /audit/wiki/{repo}/ask           Answer a question from the repo's wiki + notes, cited (auth; ask lane)
 GET  /ui/night                        Night summary (data: /audit/night.json?run=)
@@ -181,12 +181,16 @@ from auditor import action_log, mcp_server
 from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.api_models import answers
 from auditor.api_models.handoff import HandoffMany, HandoffPart
+from auditor.api_models.review import PrReport
+from auditor.api_models.wiki import AskAnswer, AskRefused, RegenerateStarted, ReportedBug
 from auditor.agent_pack import BUNDLE_STATUSES, CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY
 from auditor.config import load_ecosystem_config
 from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_session, utcnow
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
 from auditor.routes import UI_TAG
+from auditor.routes import review as review_routes
 from auditor.routes import runs as runs_routes
+from auditor.routes import wiki as wiki_routes
 from auditor.run_views import run_to_dict as _row_to_dict
 from auditor.ui import STATIC_DIR, STATIC_URL, render_page
 from auditor.textio import LENIENT_TEXT
@@ -198,7 +202,7 @@ try:
 except PackageNotFoundError:  # a source tree that was never installed
     _VERSION = "0+unknown"
 
-UI_ROUTERS = (runs_routes.router,)
+UI_ROUTERS = (runs_routes.router, review_routes.router, wiki_routes.router)
 
 app = FastAPI(title="ai-code-auditor API", version=_VERSION)
 app.mount(STATIC_URL, StaticFiles(directory=STATIC_DIR), name="static")
@@ -1112,14 +1116,6 @@ def get_landing_page() -> HTMLResponse:
     return HTMLResponse(render_page("index.html", "/"))
 
 
-@app.get("/audit/summary.json")
-def get_summary_json() -> JSONResponse:
-    """Headline numbers for the landing page; sections that fail to load are listed in ``errors``."""
-    from auditor.ui import summary_data
-
-    return JSONResponse(summary_data(_output_dir()))
-
-
 @app.get("/ui/runs", response_class=HTMLResponse)
 def get_runs_page() -> HTMLResponse:
     """Runs list: every pipeline, filterable by pipeline and status."""
@@ -1252,14 +1248,6 @@ def get_pack_page(pack_id: str) -> HTMLResponse:
     return HTMLResponse(page)
 
 
-@app.get("/audit/repos/summary.json")
-def get_repos_summary_json() -> JSONResponse:
-    """Per-repo cards: dev tip + commit time, last audit, findings, packs by status, violations."""
-    from auditor.ui_repos import repos_data
-
-    return JSONResponse(repos_data(_output_dir()))
-
-
 @app.get("/ui/wiki", response_class=HTMLResponse)
 def get_wiki_home() -> HTMLResponse:
     """Generated wiki: every built repo with freshness, and repos without a wiki."""
@@ -1298,7 +1286,8 @@ _wiki_regen_lock = threading.Lock()
 _wiki_regen_claimed: set[str] = set()
 
 
-@app.post("/audit/wiki/{repo}/regenerate", status_code=202, dependencies=[Depends(_require_mutating_auth)])
+@app.post("/audit/wiki/{repo}/regenerate", status_code=202, dependencies=[Depends(_require_mutating_auth)],
+          tags=[UI_TAG], response_model=RegenerateStarted)
 def post_wiki_regenerate(repo: str, force: bool = False) -> JSONResponse:
     """Rebuild a repo's stale wiki pages now (or every page with force=1), then export + publish.
 
@@ -1344,7 +1333,8 @@ class _AskRequest(BaseModel):
     question: str
 
 
-@app.post("/audit/wiki/{repo}/ask", dependencies=[Depends(_require_mutating_auth)])
+@app.post("/audit/wiki/{repo}/ask", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
+          responses=answers(AskAnswer | AskRefused))
 def post_wiki_ask(repo: str, request: _AskRequest) -> JSONResponse:
     """Answer a question about one repo from its wiki, notes and structure facts, with checked citations.
 
@@ -1430,14 +1420,6 @@ def get_wiki_refresh_status() -> JSONResponse:
     return JSONResponse({"running": is_running(_output_dir()), "paused": paused(), "last": last_run(_output_dir())})
 
 
-@app.get("/audit/wiki")
-def get_wiki_json() -> JSONResponse:
-    """Built wiki repos (source SHA, pages, behind-dev state) and enabled repos without one."""
-    from auditor.ui_wiki import wiki_repos
-
-    return JSONResponse(wiki_repos(_output_dir()))
-
-
 @app.get("/audit/wiki/{repo}")
 def get_wiki_repo_json(repo: str) -> JSONResponse:
     """A repo's wiki INDEX (page tree, citation stats, cited files) plus behind-dev state."""
@@ -1515,7 +1497,8 @@ class _ReportRequest(BaseModel):
     source_sha: str = ""
 
 
-@app.post("/audit/wiki/{repo}/report", dependencies=[Depends(_require_mutating_auth)])
+@app.post("/audit/wiki/{repo}/report", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
+          responses=answers(ReportedBug))
 def post_wiki_report(repo: str, request: _ReportRequest) -> JSONResponse:
     """File a bug spotted in an "Ask this repo" answer as an open agent coding pack."""
     from auditor.config import load_ecosystem_config
@@ -2124,21 +2107,8 @@ def get_pr_dashboard() -> HTMLResponse:
     return HTMLResponse(render_page(HTML_PATH.name, "/audit/prs"))
 
 
-@app.get("/audit/prs.json")
-def get_pr_intel_json() -> JSONResponse:
-    """Cached PR intel (refreshed by the hourly merge poll). 404 until the first refresh."""
-    from auditor.pr_intel import load_report
-
-    report = load_report(_output_dir())
-    if report is None:
-        raise HTTPException(
-            status_code=404,
-            detail="No PR intel yet: run `ai-audit pr-intel` or POST /audit/prs/refresh.",
-        )
-    return JSONResponse(report)
-
-
-@app.post("/audit/prs/refresh", dependencies=[Depends(_require_mutating_auth)])
+@app.post("/audit/prs/refresh", dependencies=[Depends(_require_mutating_auth)], tags=[UI_TAG],
+          responses=answers(PrReport))
 def post_pr_intel_refresh() -> JSONResponse:
     """Rebuild PR intel from GitHub now (read-only on GitHub; rewrites the cache)."""
     from auditor.pr_intel import refresh

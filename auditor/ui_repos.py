@@ -6,7 +6,7 @@ import re
 import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from sqlalchemy import select
 
@@ -234,8 +234,8 @@ def _autonomy_by_repo(out_dir: Path) -> dict[str, Any]:
             "pinned": pins}
 
 
-def repos_data(output_dir: str | Path) -> dict[str, Any]:
-    """One card per enabled repo. Each source degrades on its own (listed in ``errors``)."""
+def repos_data(output_dir: str | Path, only: str = "") -> dict[str, Any]:
+    """One card per enabled repo, or *only* that one's. Each source degrades on its own (listed in ``errors``)."""
     from auditor.config import load_ecosystem_config
     from auditor.merge_poll import load_state, merge_poll_state_path
 
@@ -271,6 +271,8 @@ def repos_data(output_dir: str | Path) -> dict[str, Any]:
 
     cards = []
     for repo in repos:
+        if only and repo.name != only:
+            continue
         tip = tips.get(repo.name) or {}
         sha = str(tip.get("sha") or "")
         local = Path(repo.path) if repo.path and "://" not in repo.path else None
@@ -316,6 +318,73 @@ def repos_data(output_dir: str | Path) -> dict[str, Any]:
         "autonomy": None if autonomy is None else {k: autonomy[k] for k in ("default", "ceiling", "earn")},
         # level beside waived and unverified rates (#164): report-only
         "readiness": None if readiness is None else {"at": readiness["at"], "comparison": readiness["comparison"]},
+        "errors": errors,
+    }
+
+
+REPO_PAGE_ROWS = 8  # findings, packs and runs listed on a repo's page; its lists have the rest
+
+
+def _repo_audits(repo: str) -> list[dict[str, Any]]:
+    with ui._db_session() as s:
+        rows = s.execute(
+            select(RepoRun.run_id, AuditRun.pipeline, RepoRun.status, RepoRun.updated_at)
+            .join(AuditRun, AuditRun.run_id == RepoRun.run_id)
+            .where(RepoRun.repo_name == repo).order_by(RepoRun.updated_at.desc()).limit(REPO_PAGE_ROWS)
+        ).all()
+    return [{"run_id": run_id, "pipeline": pipeline, "status": status, "at": at.isoformat() if at else None}
+            for run_id, pipeline, status, at in rows]
+
+
+def _top_findings(repo: str, run_id: str) -> list[dict[str, Any]]:
+    from auditor.ui_runs import _findings
+
+    with ui._db_session() as s:
+        rows = [f for f in _findings(s, run_id) if f["repo"] == repo]
+    return sorted(rows, key=lambda f: (_sev_rank(f["severity"]), f["path"], f["line"]))[:REPO_PAGE_ROWS]
+
+
+def _top_packs(output_dir: Path, repo: str) -> list[dict[str, Any]]:
+    """The repo's packs still to do, most severe then highest score first."""
+    from auditor.ui_runs import _display_path
+
+    rows = [e for e in _pack_entries(output_dir) if e.get("repo") == repo and e.get("layer") != "world_model"
+            and str(e.get("status") or "open") in ("open", "claimed", "in_progress", "unverified")]
+    rows.sort(key=lambda e: (_sev_rank(e.get("severity", "")), -float(e.get("score") or 0), e.get("id", "")))
+    return [{"id": str(e.get("id") or ""), "title": str(e.get("title") or ""), "severity": str(e.get("severity") or ""),
+             "status": str(e.get("status") or "open"),
+             "path": _display_path(repo, e["file_path"]) if e.get("file_path") else ""} for e in rows[:REPO_PAGE_ROWS]]
+
+
+def _repo_prs(output_dir: Path, repo: str) -> list[dict[str, Any]]:
+    from auditor.pr_intel import load_report
+
+    keep = ("ref", "number", "title", "url", "state", "next_action", "idle_days")
+    return [{k: p[k] for k in keep} for p in (load_report(output_dir) or {}).get("prs") or [] if p.get("repo") == repo]
+
+
+def repo_page(output_dir: str | Path, repo: str) -> dict[str, Any] | None:
+    """One repo's own page: its card, recent audits, worst findings, packs to do and open PRs. None if it isn't an
+    enabled repo."""
+    from auditor.page_section import section
+
+    out_dir = Path(output_dir)
+    d = repos_data(out_dir, only=repo)
+    if not d["repos"]:
+        return None
+    errors, run = d["errors"], d["findings_run"]
+
+    def rows(name: str, fn: Callable[[], list[dict[str, Any]]]) -> list[dict[str, Any]]:
+        none: list[dict[str, Any]] = []
+        return section(name, fn, none, errors, page="repo")
+
+    return {
+        "repo": d["repos"][0],
+        **{k: d[k] for k in ("findings_run", "findings_has_baseline", "poll_updated_at", "pr_intel_at")},
+        "audits": rows("recent audits", lambda: _repo_audits(repo)),
+        "top_findings": rows("top findings", lambda: _top_findings(repo, run["run_id"]) if run else []),
+        "top_packs": rows("top packs", lambda: _top_packs(out_dir, repo)),
+        "prs": rows("pull requests", lambda: _repo_prs(out_dir, repo)),
         "errors": errors,
     }
 

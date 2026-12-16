@@ -1,0 +1,12 @@
+.repos .track, .repo-facts .track { height: 6px; max-width: 220px; }
+.repos section.card + .grid { margin-top: 12px; }
+.repos td { vertical-align: top; }
+.repos .name { font-weight: 600; }
+.repos .hot, .repo-facts .hot { color: var(--critical); font-weight: 600; }
+.repos .readiness table { max-width: 680px; }
+.repos tr.few { color: var(--text-muted); }
+.repo-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; margin: 0; font-size: 13px; }
+.repo-facts dt { color: var(--text-secondary); font-size: 12px; }
+.repo-facts dd { margin: 0; overflow-wrap: anywhere; }
+.repo-facts ul { margin: 4px 0 0; padding-left: 18px; }
+.repo-facts details summary { cursor: pointer; color: var(--text-secondary); font-size: 12px; }

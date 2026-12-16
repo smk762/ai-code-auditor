@@ -384,6 +384,11 @@ def test_report_page_renders_markdown_and_refuses_other_paths(
         assert render_report_page(name, out) is None, name
     r = client.get("/ui/reports/..%2Fsecret.md")
     assert r.status_code == 404 and "nope" not in r.text
+    d = client.get("/audit/reports/security_report.md/view.json").json()
+    assert d["name"] == "security_report.md" and "&lt;script&gt;" in d["html"] and "<script" not in d["html"]
+    for name in ("missing.md", "..%2Fsecret.md", "sub%2Fnested.md"):
+        r = client.get(f"/audit/reports/{name}/view.json")
+        assert r.status_code == 404 and "nope" not in r.text, name
 
 
 def test_combined_report_accepts_pipeline_success_status(client: TestClient, tmp_path: Path) -> None:

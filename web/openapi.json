@@ -1,6 +1,326 @@
 {
   "components": {
     "schemas": {
+      "AskAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "answer_html": {
+            "title": "Answer Html",
+            "type": "string"
+          },
+          "answer_md": {
+            "title": "Answer Md",
+            "type": "string"
+          },
+          "citations": {
+            "additionalProperties": true,
+            "title": "Citations",
+            "type": "object"
+          },
+          "cost_usd": {
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "dropped_claims": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Dropped Claims",
+            "type": "array"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "question": {
+            "title": "Question",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "source_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Sha"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "repo",
+          "question",
+          "answer_md",
+          "dropped_claims",
+          "citations",
+          "model",
+          "cost_usd",
+          "truncated",
+          "source_sha",
+          "answer_html"
+        ],
+        "title": "AskAnswer",
+        "type": "object"
+      },
+      "AskRefused": {
+        "additionalProperties": false,
+        "properties": {
+          "answer_html": {
+            "title": "Answer Html",
+            "type": "string"
+          },
+          "answer_md": {
+            "title": "Answer Md",
+            "type": "string"
+          },
+          "cost_usd": {
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "error": {
+            "title": "Error",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "question": {
+            "title": "Question",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "source_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Sha"
+          }
+        },
+        "required": [
+          "repo",
+          "question",
+          "answer_md",
+          "model",
+          "cost_usd",
+          "error",
+          "source_sha",
+          "answer_html"
+        ],
+        "title": "AskRefused",
+        "type": "object"
+      },
+      "Attention": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "run",
+              "spend",
+              "jobs",
+              "prs_p0",
+              "prs_blocked",
+              "decisions",
+              "packs_high",
+              "packs_unverified"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "level": {
+            "enum": [
+              "critical",
+              "warn"
+            ],
+            "title": "Level",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "level",
+          "text"
+        ],
+        "title": "Attention",
+        "type": "object"
+      },
+      "AutonomyDefaults": {
+        "additionalProperties": false,
+        "properties": {
+          "ceiling": {
+            "title": "Ceiling",
+            "type": "string"
+          },
+          "default": {
+            "title": "Default",
+            "type": "string"
+          },
+          "earn": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Earn",
+            "type": "object"
+          }
+        },
+        "required": [
+          "default",
+          "ceiling",
+          "earn"
+        ],
+        "title": "AutonomyDefaults",
+        "type": "object"
+      },
+      "Cycle": {
+        "additionalProperties": false,
+        "properties": {
+          "cross_repo": {
+            "title": "Cross Repo",
+            "type": "boolean"
+          },
+          "cut": {
+            "$ref": "#/components/schemas/CycleCut"
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/Edge"
+            },
+            "title": "Edges",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "loop": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Loop",
+            "type": "array"
+          },
+          "members": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Members",
+            "type": "array"
+          },
+          "repos": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Repos",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "members",
+          "repos",
+          "cross_repo",
+          "loop",
+          "edges",
+          "cut"
+        ],
+        "title": "Cycle",
+        "type": "object"
+      },
+      "CycleCut": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "title": "From",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "suggestion": {
+            "title": "Suggestion",
+            "type": "string"
+          },
+          "to": {
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "source",
+          "suggestion"
+        ],
+        "title": "CycleCut",
+        "type": "object"
+      },
+      "DroppedClaim": {
+        "additionalProperties": false,
+        "properties": {
+          "claim": {
+            "title": "Claim",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "claim",
+          "reason"
+        ],
+        "title": "DroppedClaim",
+        "type": "object"
+      },
+      "Edge": {
+        "additionalProperties": false,
+        "description": "``from`` waits on ``to``.",
+        "properties": {
+          "from": {
+            "title": "From",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "to": {
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "source"
+        ],
+        "title": "Edge",
+        "type": "object"
+      },
       "FindingRef": {
         "additionalProperties": false,
         "properties": {
@@ -96,6 +416,100 @@
           "fixed_findings"
         ],
         "title": "FindingsDelta",
+        "type": "object"
+      },
+      "FindingsRun": {
+        "additionalProperties": false,
+        "properties": {
+          "pipeline": {
+            "title": "Pipeline",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          }
+        },
+        "required": [
+          "run_id",
+          "pipeline",
+          "started_at"
+        ],
+        "title": "FindingsRun",
+        "type": "object"
+      },
+      "FixOutcomes": {
+        "additionalProperties": false,
+        "properties": {
+          "insufficient": {
+            "title": "Insufficient",
+            "type": "boolean"
+          },
+          "resolved": {
+            "title": "Resolved",
+            "type": "integer"
+          },
+          "unverified": {
+            "title": "Unverified",
+            "type": "integer"
+          },
+          "unverified_n": {
+            "title": "Unverified N",
+            "type": "integer"
+          },
+          "unverified_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unverified Rate"
+          },
+          "waived": {
+            "title": "Waived",
+            "type": "integer"
+          },
+          "waived_n": {
+            "title": "Waived N",
+            "type": "integer"
+          },
+          "waived_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waived Rate"
+          }
+        },
+        "required": [
+          "resolved",
+          "waived",
+          "unverified",
+          "waived_rate",
+          "waived_n",
+          "unverified_rate",
+          "unverified_n",
+          "insufficient"
+        ],
+        "title": "FixOutcomes",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -217,6 +631,2107 @@
         "title": "HandoffPart",
         "type": "object"
       },
+      "LabelRun": {
+        "additionalProperties": false,
+        "properties": {
+          "added": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Added",
+            "type": "array"
+          },
+          "dry_run": {
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/RefError"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "removed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Removed",
+            "type": "array"
+          }
+        },
+        "required": [
+          "label",
+          "dry_run",
+          "added",
+          "removed",
+          "errors"
+        ],
+        "title": "LabelRun",
+        "type": "object"
+      },
+      "LastRegenerate": {
+        "additionalProperties": false,
+        "properties": {
+          "cost_usd": {
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "finished_at": {
+            "title": "Finished At",
+            "type": "string"
+          },
+          "pages_written": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Pages Written",
+            "type": "array"
+          }
+        },
+        "required": [
+          "finished_at",
+          "pages_written",
+          "cost_usd"
+        ],
+        "title": "LastRegenerate",
+        "type": "object"
+      },
+      "LatestFindings": {
+        "additionalProperties": false,
+        "properties": {
+          "by_severity": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Severity",
+            "type": "object"
+          },
+          "pipeline": {
+            "title": "Pipeline",
+            "type": "string"
+          },
+          "repos": {
+            "title": "Repos",
+            "type": "integer"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "run_id",
+          "pipeline",
+          "started_at",
+          "repos",
+          "by_severity",
+          "total"
+        ],
+        "title": "LatestFindings",
+        "type": "object"
+      },
+      "LevelOutcomes": {
+        "additionalProperties": false,
+        "properties": {
+          "insufficient": {
+            "title": "Insufficient",
+            "type": "boolean"
+          },
+          "level": {
+            "title": "Level",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "repos": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Repos",
+            "type": "array"
+          },
+          "resolved": {
+            "title": "Resolved",
+            "type": "integer"
+          },
+          "unverified": {
+            "title": "Unverified",
+            "type": "integer"
+          },
+          "unverified_n": {
+            "title": "Unverified N",
+            "type": "integer"
+          },
+          "unverified_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unverified Rate"
+          },
+          "waived": {
+            "title": "Waived",
+            "type": "integer"
+          },
+          "waived_n": {
+            "title": "Waived N",
+            "type": "integer"
+          },
+          "waived_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waived Rate"
+          }
+        },
+        "required": [
+          "resolved",
+          "waived",
+          "unverified",
+          "waived_rate",
+          "waived_n",
+          "unverified_rate",
+          "unverified_n",
+          "insufficient",
+          "level",
+          "name",
+          "repos"
+        ],
+        "title": "LevelOutcomes",
+        "type": "object"
+      },
+      "Linchpin": {
+        "additionalProperties": false,
+        "properties": {
+          "chains": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Chains",
+            "type": "array"
+          },
+          "cycle": {
+            "title": "Cycle",
+            "type": "string"
+          },
+          "draft": {
+            "title": "Draft",
+            "type": "boolean"
+          },
+          "external": {
+            "title": "External",
+            "type": "boolean"
+          },
+          "holds": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Holds",
+            "type": "array"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "labels": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Labels",
+            "type": "array"
+          },
+          "next_action": {
+            "title": "Next Action",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "repos_held": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Repos Held",
+            "type": "array"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "waits_on": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Waits On",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ref",
+          "slug",
+          "number",
+          "kind",
+          "repo",
+          "title",
+          "url",
+          "external",
+          "labels",
+          "reasons",
+          "cycle",
+          "holds",
+          "repos_held",
+          "chains",
+          "waits_on",
+          "state",
+          "draft",
+          "next_action"
+        ],
+        "title": "Linchpin",
+        "type": "object"
+      },
+      "McpArgument": {
+        "additionalProperties": false,
+        "properties": {
+          "default": {
+            "title": "Default",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type",
+          "default"
+        ],
+        "title": "McpArgument",
+        "type": "object"
+      },
+      "McpPage": {
+        "additionalProperties": false,
+        "properties": {
+          "connect_html": {
+            "title": "Connect Html",
+            "type": "string"
+          },
+          "endpoint": {
+            "title": "Endpoint",
+            "type": "string"
+          },
+          "loop": {
+            "title": "Loop",
+            "type": "string"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/McpTool"
+            },
+            "title": "Tools",
+            "type": "array"
+          }
+        },
+        "required": [
+          "endpoint",
+          "connect_html",
+          "loop",
+          "tools"
+        ],
+        "title": "McpPage",
+        "type": "object"
+      },
+      "McpTool": {
+        "additionalProperties": false,
+        "properties": {
+          "arguments": {
+            "items": {
+              "$ref": "#/components/schemas/McpArgument"
+            },
+            "title": "Arguments",
+            "type": "array"
+          },
+          "html": {
+            "title": "Html",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "read_only": {
+            "title": "Read Only",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "read_only",
+          "html",
+          "arguments"
+        ],
+        "title": "McpTool",
+        "type": "object"
+      },
+      "MonthSpend": {
+        "additionalProperties": false,
+        "properties": {
+          "cap": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cap"
+          },
+          "month_start": {
+            "title": "Month Start",
+            "type": "string"
+          },
+          "spent": {
+            "title": "Spent",
+            "type": "number"
+          }
+        },
+        "required": [
+          "spent",
+          "cap",
+          "month_start"
+        ],
+        "title": "MonthSpend",
+        "type": "object"
+      },
+      "NightHeadline": {
+        "additionalProperties": false,
+        "properties": {
+          "decisions_needed": {
+            "title": "Decisions Needed",
+            "type": "integer"
+          },
+          "generated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generated At"
+          },
+          "headline": {
+            "title": "Headline",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "generated_at",
+          "headline",
+          "decisions_needed"
+        ],
+        "title": "NightHeadline",
+        "type": "object"
+      },
+      "OpenIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "holds": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Holds",
+            "type": "array"
+          },
+          "labels": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Labels",
+            "type": "array"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "p0": {
+            "title": "P0",
+            "type": "boolean"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "waits_on": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Waits On",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ref",
+          "repo",
+          "number",
+          "title",
+          "url",
+          "labels",
+          "waits_on",
+          "holds",
+          "p0"
+        ],
+        "title": "OpenIssue",
+        "type": "object"
+      },
+      "OpenWork": {
+        "additionalProperties": false,
+        "properties": {
+          "blocked": {
+            "title": "Blocked",
+            "type": "integer"
+          },
+          "open": {
+            "title": "Open",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "open",
+          "blocked"
+        ],
+        "title": "OpenWork",
+        "type": "object"
+      },
+      "Overview": {
+        "additionalProperties": false,
+        "properties": {
+          "attention": {
+            "items": {
+              "$ref": "#/components/schemas/Attention"
+            },
+            "title": "Attention",
+            "type": "array"
+          },
+          "errors": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "findings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LatestFindings"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Run"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "night": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NightHeadline"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "packs": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PackCounts"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "prs": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrCounts"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "spend": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MonthSpend"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "generated_at",
+          "last_run",
+          "findings",
+          "packs",
+          "spend",
+          "prs",
+          "night",
+          "attention",
+          "errors"
+        ],
+        "title": "Overview",
+        "type": "object"
+      },
+      "PackCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "status_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Status Counts",
+            "type": "object"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "total",
+          "status_counts",
+          "updated_at"
+        ],
+        "title": "PackCounts",
+        "type": "object"
+      },
+      "PlanStep": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "after": {
+            "items": {
+              "type": "string"
+            },
+            "title": "After",
+            "type": "array"
+          },
+          "p0": {
+            "title": "P0",
+            "type": "boolean"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "release": {
+            "title": "Release",
+            "type": "boolean"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "step": {
+            "title": "Step",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "unblocks": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unblocks",
+            "type": "array"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "step",
+          "ref",
+          "url",
+          "title",
+          "state",
+          "action",
+          "after",
+          "unblocks",
+          "release",
+          "p0",
+          "score"
+        ],
+        "title": "PlanStep",
+        "type": "object"
+      },
+      "Pr": {
+        "additionalProperties": false,
+        "properties": {
+          "author": {
+            "title": "Author",
+            "type": "string"
+          },
+          "base": {
+            "title": "Base",
+            "type": "string"
+          },
+          "blockers": {
+            "items": {
+              "$ref": "#/components/schemas/PrBlocker"
+            },
+            "title": "Blockers",
+            "type": "array"
+          },
+          "blocks": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocks",
+            "type": "array"
+          },
+          "closes": {
+            "items": {
+              "$ref": "#/components/schemas/PrLink"
+            },
+            "title": "Closes",
+            "type": "array"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "cross_repo": {
+            "title": "Cross Repo",
+            "type": "boolean"
+          },
+          "default_branch": {
+            "title": "Default Branch",
+            "type": "string"
+          },
+          "dependants": {
+            "items": {
+              "$ref": "#/components/schemas/PrLink"
+            },
+            "title": "Dependants",
+            "type": "array"
+          },
+          "deps": {
+            "items": {
+              "$ref": "#/components/schemas/PrDep"
+            },
+            "title": "Deps",
+            "type": "array"
+          },
+          "draft": {
+            "title": "Draft",
+            "type": "boolean"
+          },
+          "failed_checks": {
+            "items": {
+              "$ref": "#/components/schemas/PrCheck"
+            },
+            "title": "Failed Checks",
+            "type": "array"
+          },
+          "head": {
+            "title": "Head",
+            "type": "string"
+          },
+          "idle_days": {
+            "title": "Idle Days",
+            "type": "number"
+          },
+          "labels": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Labels",
+            "type": "array"
+          },
+          "linchpin": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Linchpin",
+            "type": "array"
+          },
+          "merge_state": {
+            "title": "Merge State",
+            "type": "string"
+          },
+          "mergeable": {
+            "title": "Mergeable",
+            "type": "string"
+          },
+          "next_action": {
+            "title": "Next Action",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "open_days": {
+            "title": "Open Days",
+            "type": "number"
+          },
+          "p0": {
+            "title": "P0",
+            "type": "boolean"
+          },
+          "pending_checks": {
+            "title": "Pending Checks",
+            "type": "integer"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "release": {
+            "title": "Release",
+            "type": "boolean"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "review_decision": {
+            "title": "Review Decision",
+            "type": "string"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "slug",
+          "number",
+          "title",
+          "url",
+          "author",
+          "base",
+          "head",
+          "default_branch",
+          "draft",
+          "created_at",
+          "updated_at",
+          "mergeable",
+          "merge_state",
+          "review_decision",
+          "failed_checks",
+          "pending_checks",
+          "labels",
+          "release",
+          "deps",
+          "dependants",
+          "closes",
+          "blockers",
+          "blocks",
+          "state",
+          "next_action",
+          "score",
+          "p0",
+          "linchpin",
+          "cross_repo",
+          "ref",
+          "idle_days",
+          "open_days"
+        ],
+        "title": "Pr",
+        "type": "object"
+      },
+      "PrBlocker": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "detail",
+          "ref",
+          "url"
+        ],
+        "title": "PrBlocker",
+        "type": "object"
+      },
+      "PrCheck": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "url"
+        ],
+        "title": "PrCheck",
+        "type": "object"
+      },
+      "PrCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "blocked": {
+            "title": "Blocked",
+            "type": "integer"
+          },
+          "generated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generated At"
+          },
+          "open": {
+            "title": "Open",
+            "type": "integer"
+          },
+          "p0": {
+            "title": "P0",
+            "type": "integer"
+          },
+          "ready": {
+            "title": "Ready",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generated_at",
+          "open",
+          "blocked",
+          "ready",
+          "p0"
+        ],
+        "title": "PrCounts",
+        "type": "object"
+      },
+      "PrDep": {
+        "additionalProperties": false,
+        "properties": {
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          },
+          "verb": {
+            "title": "Verb",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "number",
+          "verb"
+        ],
+        "title": "PrDep",
+        "type": "object"
+      },
+      "PrLink": {
+        "additionalProperties": false,
+        "properties": {
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "number"
+        ],
+        "title": "PrLink",
+        "type": "object"
+      },
+      "PrReport": {
+        "additionalProperties": false,
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/PrStateCounts"
+          },
+          "cycles": {
+            "items": {
+              "$ref": "#/components/schemas/Cycle"
+            },
+            "title": "Cycles",
+            "type": "array"
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/Edge"
+            },
+            "title": "Edges",
+            "type": "array"
+          },
+          "errors": {
+            "items": {
+              "$ref": "#/components/schemas/RepoError"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/OpenIssue"
+            },
+            "title": "Issues",
+            "type": "array"
+          },
+          "labels": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LabelRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "linchpins": {
+            "items": {
+              "$ref": "#/components/schemas/Linchpin"
+            },
+            "title": "Linchpins",
+            "type": "array"
+          },
+          "plan": {
+            "items": {
+              "$ref": "#/components/schemas/PlanStep"
+            },
+            "title": "Plan",
+            "type": "array"
+          },
+          "prs": {
+            "items": {
+              "$ref": "#/components/schemas/Pr"
+            },
+            "title": "Prs",
+            "type": "array"
+          },
+          "repos_checked": {
+            "title": "Repos Checked",
+            "type": "integer"
+          },
+          "spoken": {
+            "title": "Spoken",
+            "type": "string"
+          },
+          "stale": {
+            "title": "Stale",
+            "type": "integer"
+          },
+          "stale_days": {
+            "title": "Stale Days",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generated_at",
+          "repos_checked",
+          "counts",
+          "stale_days",
+          "stale",
+          "prs",
+          "plan",
+          "linchpins",
+          "cycles",
+          "issues",
+          "edges",
+          "errors",
+          "spoken"
+        ],
+        "title": "PrReport",
+        "type": "object"
+      },
+      "PrStateCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "blocked": {
+            "title": "Blocked",
+            "type": "integer"
+          },
+          "cycles": {
+            "title": "Cycles",
+            "type": "integer"
+          },
+          "draft": {
+            "title": "Draft",
+            "type": "integer"
+          },
+          "open": {
+            "title": "Open",
+            "type": "integer"
+          },
+          "p0": {
+            "title": "P0",
+            "type": "integer"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "integer"
+          },
+          "ready": {
+            "title": "Ready",
+            "type": "integer"
+          },
+          "waiting": {
+            "title": "Waiting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "open",
+          "blocked",
+          "waiting",
+          "pending",
+          "ready",
+          "draft",
+          "p0",
+          "cycles"
+        ],
+        "title": "PrStateCounts",
+        "type": "object"
+      },
+      "ProjectEnv": {
+        "additionalProperties": false,
+        "properties": {
+          "missing": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing",
+            "type": "array"
+          },
+          "project": {
+            "title": "Project",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "status",
+          "missing"
+        ],
+        "title": "ProjectEnv",
+        "type": "object"
+      },
+      "RankPin": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "rank": {
+            "title": "Rank",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "tier": {
+            "title": "Tier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "agent",
+          "tier",
+          "rank",
+          "reason"
+        ],
+        "title": "RankPin",
+        "type": "object"
+      },
+      "RankUnit": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "eligible_for": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Eligible For"
+          },
+          "harms": {
+            "title": "Harms",
+            "type": "integer"
+          },
+          "n": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N"
+          },
+          "prior": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prior"
+          },
+          "prs_here": {
+            "title": "Prs Here",
+            "type": "integer"
+          },
+          "rank": {
+            "title": "Rank",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "run": {
+            "title": "Run",
+            "type": "integer"
+          },
+          "tier": {
+            "title": "Tier",
+            "type": "string"
+          },
+          "unit": {
+            "title": "Unit",
+            "type": "string"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verdict"
+          },
+          "waiting": {
+            "title": "Waiting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "unit",
+          "agent",
+          "tier",
+          "rank",
+          "run",
+          "n",
+          "eligible_for",
+          "harms",
+          "waiting",
+          "verdict",
+          "prior",
+          "reason",
+          "prs_here"
+        ],
+        "title": "RankUnit",
+        "type": "object"
+      },
+      "ReadinessCheck": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "level": {
+            "title": "Level",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "level",
+          "status",
+          "detail"
+        ],
+        "title": "ReadinessCheck",
+        "type": "object"
+      },
+      "ReadinessComparison": {
+        "additionalProperties": false,
+        "properties": {
+          "by_level": {
+            "items": {
+              "$ref": "#/components/schemas/LevelOutcomes"
+            },
+            "title": "By Level",
+            "type": "array"
+          },
+          "min_sample": {
+            "title": "Min Sample",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "min_sample",
+          "by_level"
+        ],
+        "title": "ReadinessComparison",
+        "type": "object"
+      },
+      "ReadinessSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReadinessComparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "at",
+          "comparison"
+        ],
+        "title": "ReadinessSummary",
+        "type": "object"
+      },
+      "RefError": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "title": "Error",
+            "type": "string"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "error"
+        ],
+        "title": "RefError",
+        "type": "object"
+      },
+      "RegenerateStarted": {
+        "additionalProperties": false,
+        "properties": {
+          "force": {
+            "title": "Force",
+            "type": "boolean"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "force",
+          "status"
+        ],
+        "title": "RegenerateStarted",
+        "type": "object"
+      },
+      "RepoAudit": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "pipeline": {
+            "title": "Pipeline",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "pipeline",
+          "status",
+          "at"
+        ],
+        "title": "RepoAudit",
+        "type": "object"
+      },
+      "RepoAutonomy": {
+        "additionalProperties": false,
+        "properties": {
+          "default": {
+            "title": "Default",
+            "type": "string"
+          },
+          "pinned": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RankPin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "units": {
+            "items": {
+              "$ref": "#/components/schemas/RankUnit"
+            },
+            "title": "Units",
+            "type": "array"
+          }
+        },
+        "required": [
+          "default",
+          "pinned",
+          "units"
+        ],
+        "title": "RepoAutonomy",
+        "type": "object"
+      },
+      "RepoCard": {
+        "additionalProperties": false,
+        "properties": {
+          "autonomy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RepoAutonomy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "findings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RepoFindings"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "github": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RepoGithub"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "github_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Github Url"
+          },
+          "last_audit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RepoAudit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "packs": {
+            "$ref": "#/components/schemas/RepoPacks"
+          },
+          "readiness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RepoReadiness"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "test_env": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RepoTestEnv"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tip": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RepoTip"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "violations": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Violations"
+          },
+          "wiki": {
+            "title": "Wiki",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "github_url",
+          "tip",
+          "last_audit",
+          "findings",
+          "packs",
+          "violations",
+          "wiki",
+          "test_env",
+          "readiness",
+          "autonomy",
+          "github"
+        ],
+        "title": "RepoCard",
+        "type": "object"
+      },
+      "RepoError": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "title": "Error",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "error"
+        ],
+        "title": "RepoError",
+        "type": "object"
+      },
+      "RepoFindings": {
+        "additionalProperties": false,
+        "properties": {
+          "by_severity": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Severity",
+            "type": "object"
+          },
+          "new": {
+            "title": "New",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "by_severity",
+          "total",
+          "new"
+        ],
+        "title": "RepoFindings",
+        "type": "object"
+      },
+      "RepoGithub": {
+        "additionalProperties": false,
+        "properties": {
+          "issues": {
+            "$ref": "#/components/schemas/OpenWork"
+          },
+          "prs": {
+            "$ref": "#/components/schemas/OpenWork"
+          }
+        },
+        "required": [
+          "prs",
+          "issues"
+        ],
+        "title": "RepoGithub",
+        "type": "object"
+      },
+      "RepoPackRef": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "severity",
+          "status",
+          "path"
+        ],
+        "title": "RepoPackRef",
+        "type": "object"
+      },
+      "RepoPacks": {
+        "additionalProperties": false,
+        "properties": {
+          "claimed": {
+            "title": "Claimed",
+            "type": "integer"
+          },
+          "in_progress": {
+            "title": "In Progress",
+            "type": "integer"
+          },
+          "obsolete": {
+            "title": "Obsolete",
+            "type": "integer"
+          },
+          "open": {
+            "title": "Open",
+            "type": "integer"
+          },
+          "open_high": {
+            "title": "Open High",
+            "type": "integer"
+          },
+          "resolved": {
+            "title": "Resolved",
+            "type": "integer"
+          },
+          "unverified": {
+            "title": "Unverified",
+            "type": "integer"
+          },
+          "wontfix": {
+            "title": "Wontfix",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "open",
+          "claimed",
+          "in_progress",
+          "unverified",
+          "resolved",
+          "wontfix",
+          "obsolete",
+          "open_high"
+        ],
+        "title": "RepoPacks",
+        "type": "object"
+      },
+      "RepoPage": {
+        "additionalProperties": false,
+        "properties": {
+          "audits": {
+            "items": {
+              "$ref": "#/components/schemas/RepoAudit"
+            },
+            "title": "Audits",
+            "type": "array"
+          },
+          "errors": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "findings_has_baseline": {
+            "title": "Findings Has Baseline",
+            "type": "boolean"
+          },
+          "findings_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FindingsRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "poll_updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Poll Updated At"
+          },
+          "pr_intel_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pr Intel At"
+          },
+          "prs": {
+            "items": {
+              "$ref": "#/components/schemas/RepoPrRef"
+            },
+            "title": "Prs",
+            "type": "array"
+          },
+          "repo": {
+            "$ref": "#/components/schemas/RepoCard"
+          },
+          "top_findings": {
+            "items": {
+              "$ref": "#/components/schemas/FindingRef"
+            },
+            "title": "Top Findings",
+            "type": "array"
+          },
+          "top_packs": {
+            "items": {
+              "$ref": "#/components/schemas/RepoPackRef"
+            },
+            "title": "Top Packs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "repo",
+          "findings_run",
+          "findings_has_baseline",
+          "poll_updated_at",
+          "pr_intel_at",
+          "audits",
+          "top_findings",
+          "top_packs",
+          "prs",
+          "errors"
+        ],
+        "title": "RepoPage",
+        "type": "object"
+      },
+      "RepoPrRef": {
+        "additionalProperties": false,
+        "properties": {
+          "idle_days": {
+            "title": "Idle Days",
+            "type": "number"
+          },
+          "next_action": {
+            "title": "Next Action",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "number",
+          "title",
+          "url",
+          "state",
+          "next_action",
+          "idle_days"
+        ],
+        "title": "RepoPrRef",
+        "type": "object"
+      },
+      "RepoReadiness": {
+        "additionalProperties": false,
+        "properties": {
+          "at_least": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At Least"
+          },
+          "failing": {
+            "items": {
+              "$ref": "#/components/schemas/ReadinessCheck"
+            },
+            "title": "Failing",
+            "type": "array"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "next_level": {
+            "items": {
+              "$ref": "#/components/schemas/ReadinessCheck"
+            },
+            "title": "Next Level",
+            "type": "array"
+          },
+          "outcomes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FixOutcomes"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "level",
+          "name",
+          "at_least",
+          "reason",
+          "next_level",
+          "failing",
+          "outcomes"
+        ],
+        "title": "RepoReadiness",
+        "type": "object"
+      },
       "RepoRunRow": {
         "additionalProperties": false,
         "properties": {
@@ -258,6 +2773,117 @@
         "title": "RepoRunRow",
         "type": "object"
       },
+      "RepoTestEnv": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "error": {
+            "title": "Error",
+            "type": "string"
+          },
+          "failing": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectEnv"
+            },
+            "title": "Failing",
+            "type": "array"
+          },
+          "projects": {
+            "title": "Projects",
+            "type": "integer"
+          },
+          "ready": {
+            "title": "Ready",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "projects",
+          "ready",
+          "failing",
+          "error",
+          "at"
+        ],
+        "title": "RepoTestEnv",
+        "type": "object"
+      },
+      "RepoTip": {
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branch"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "committed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Committed At"
+          },
+          "mirror_behind": {
+            "title": "Mirror Behind",
+            "type": "boolean"
+          },
+          "mirror_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mirror Sha"
+          },
+          "sha": {
+            "title": "Sha",
+            "type": "string"
+          }
+        },
+        "required": [
+          "branch",
+          "sha",
+          "committed_at",
+          "checked_at",
+          "mirror_sha",
+          "mirror_behind"
+        ],
+        "title": "RepoTip",
+        "type": "object"
+      },
       "ReportFile": {
         "additionalProperties": false,
         "properties": {
@@ -285,6 +2911,151 @@
           "from_this_run"
         ],
         "title": "ReportFile",
+        "type": "object"
+      },
+      "ReportView": {
+        "additionalProperties": false,
+        "properties": {
+          "bytes": {
+            "title": "Bytes",
+            "type": "integer"
+          },
+          "html": {
+            "title": "Html",
+            "type": "string"
+          },
+          "modified_at": {
+            "title": "Modified At",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "bytes",
+          "modified_at",
+          "html"
+        ],
+        "title": "ReportView",
+        "type": "object"
+      },
+      "ReportedBug": {
+        "additionalProperties": false,
+        "properties": {
+          "created": {
+            "title": "Created",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "created",
+          "url"
+        ],
+        "title": "ReportedBug",
+        "type": "object"
+      },
+      "ReposSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "autonomy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutonomyDefaults"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "errors": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "findings_has_baseline": {
+            "title": "Findings Has Baseline",
+            "type": "boolean"
+          },
+          "findings_run": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FindingsRun"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "poll_updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Poll Updated At"
+          },
+          "pr_intel_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pr Intel At"
+          },
+          "readiness": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReadinessSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "repos": {
+            "items": {
+              "$ref": "#/components/schemas/RepoCard"
+            },
+            "title": "Repos",
+            "type": "array"
+          }
+        },
+        "required": [
+          "repos",
+          "findings_run",
+          "findings_has_baseline",
+          "poll_updated_at",
+          "pr_intel_at",
+          "autonomy",
+          "readiness",
+          "errors"
+        ],
+        "title": "ReposSummary",
         "type": "object"
       },
       "Run": {
@@ -797,6 +3568,485 @@
         ],
         "title": "ValidationError",
         "type": "object"
+      },
+      "WikiHit": {
+        "additionalProperties": false,
+        "properties": {
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "text",
+          "url",
+          "repo",
+          "score"
+        ],
+        "title": "WikiHit",
+        "type": "object"
+      },
+      "WikiHome": {
+        "additionalProperties": false,
+        "properties": {
+          "missing": {
+            "items": {
+              "$ref": "#/components/schemas/WikiMissing"
+            },
+            "title": "Missing",
+            "type": "array"
+          },
+          "repos": {
+            "items": {
+              "$ref": "#/components/schemas/WikiRepo"
+            },
+            "title": "Repos",
+            "type": "array"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "repos",
+          "missing",
+          "updated_at"
+        ],
+        "title": "WikiHome",
+        "type": "object"
+      },
+      "WikiMissing": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "reason"
+        ],
+        "title": "WikiMissing",
+        "type": "object"
+      },
+      "WikiPageRef": {
+        "additionalProperties": false,
+        "properties": {
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          },
+          "stale": {
+            "title": "Stale",
+            "type": "boolean"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug",
+          "title",
+          "stale"
+        ],
+        "title": "WikiPageRef",
+        "type": "object"
+      },
+      "WikiPageView": {
+        "additionalProperties": false,
+        "properties": {
+          "behind": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Behind"
+          },
+          "citations": {
+            "title": "Citations",
+            "type": "integer"
+          },
+          "commits": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commits"
+          },
+          "dropped": {
+            "items": {
+              "$ref": "#/components/schemas/DroppedClaim"
+            },
+            "title": "Dropped",
+            "type": "array"
+          },
+          "from_data": {
+            "title": "From Data",
+            "type": "boolean"
+          },
+          "generated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generated At"
+          },
+          "github_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Github Url"
+          },
+          "html": {
+            "title": "Html",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "named": {
+            "title": "Named",
+            "type": "integer"
+          },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/WikiPageRef"
+            },
+            "title": "Pages",
+            "type": "array"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          },
+          "source_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Sha"
+          },
+          "tip_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tip Sha"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "slug",
+          "title",
+          "html",
+          "pages",
+          "source_sha",
+          "github_url",
+          "generated_at",
+          "from_data",
+          "model",
+          "citations",
+          "named",
+          "dropped",
+          "behind",
+          "commits",
+          "tip_sha"
+        ],
+        "title": "WikiPageView",
+        "type": "object"
+      },
+      "WikiRefresh": {
+        "additionalProperties": false,
+        "properties": {
+          "last": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LastRegenerate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "paused": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paused"
+          },
+          "running": {
+            "title": "Running",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "running",
+          "paused",
+          "last"
+        ],
+        "title": "WikiRefresh",
+        "type": "object"
+      },
+      "WikiRepo": {
+        "additionalProperties": false,
+        "properties": {
+          "behind": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Behind"
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branch"
+          },
+          "built_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Built At"
+          },
+          "citations": {
+            "title": "Citations",
+            "type": "integer"
+          },
+          "commits": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commits"
+          },
+          "dropped_claims": {
+            "title": "Dropped Claims",
+            "type": "integer"
+          },
+          "github_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Github Url"
+          },
+          "pages": {
+            "items": {
+              "$ref": "#/components/schemas/WikiPageRef"
+            },
+            "title": "Pages",
+            "type": "array"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "source_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Sha"
+          },
+          "tip_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tip Sha"
+          }
+        },
+        "required": [
+          "repo",
+          "built_at",
+          "source_sha",
+          "branch",
+          "pages",
+          "citations",
+          "dropped_claims",
+          "github_url",
+          "behind",
+          "commits",
+          "tip_sha"
+        ],
+        "title": "WikiRepo",
+        "type": "object"
+      },
+      "WikiSearch": {
+        "additionalProperties": false,
+        "properties": {
+          "hits": {
+            "items": {
+              "$ref": "#/components/schemas/WikiHit"
+            },
+            "title": "Hits",
+            "type": "array"
+          },
+          "query": {
+            "title": "Query",
+            "type": "string"
+          }
+        },
+        "required": [
+          "query",
+          "hits"
+        ],
+        "title": "WikiSearch",
+        "type": "object"
+      },
+      "_AskRequest": {
+        "properties": {
+          "question": {
+            "title": "Question",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "title": "_AskRequest",
+        "type": "object"
+      },
+      "_ReportRequest": {
+        "properties": {
+          "answer_md": {
+            "default": "",
+            "title": "Answer Md",
+            "type": "string"
+          },
+          "note": {
+            "default": "",
+            "title": "Note",
+            "type": "string"
+          },
+          "question": {
+            "default": "",
+            "title": "Question",
+            "type": "string"
+          },
+          "source_sha": {
+            "default": "",
+            "title": "Source Sha",
+            "type": "string"
+          }
+        },
+        "title": "_ReportRequest",
+        "type": "object"
       }
     }
   },
@@ -806,6 +4056,240 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/audit/mcp.json": {
+      "get": {
+        "description": "The MCP server: its address, how to connect a client, and its tools, from docs/mcp.md and the registered tools.",
+        "operationId": "get_mcp_json_audit_mcp_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Mcp Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/prs.json": {
+      "get": {
+        "description": "Cached PR intel (refreshed by the hourly merge poll). 404 until the first refresh.",
+        "operationId": "get_pr_intel_json_audit_prs_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Pr Intel Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/prs/refresh": {
+      "post": {
+        "description": "Rebuild PR intel from GitHub now (read-only on GitHub; rewrites the cache).",
+        "operationId": "post_pr_intel_refresh_audit_prs_refresh_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Pr Intel Refresh",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/reports/{name}/view.json": {
+      "get": {
+        "description": "One markdown report from the output dir, rendered to HTML.",
+        "operationId": "get_report_view_json_audit_reports__name__view_json_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Report View Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/repos/summary.json": {
+      "get": {
+        "description": "Per-repo cards: dev tip + commit time, last audit, findings, packs by status, violations.",
+        "operationId": "get_repos_summary_json_audit_repos_summary_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReposSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Repos Summary Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/repos/{repo}/page.json": {
+      "get": {
+        "description": "One repo: its card, recent audits, worst findings, packs still to do and open pull requests.",
+        "operationId": "get_repo_page_json_audit_repos__repo__page_json_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "title": "Repo",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepoPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Repo Page Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
     "/audit/runs.json": {
       "get": {
         "description": "Runs of every pipeline (``GET /audit/runs`` lists ecosystem runs only), plus facet counts.",
@@ -925,6 +4409,523 @@
           }
         },
         "summary": "Get Run Summary Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/summary.json": {
+      "get": {
+        "description": "Headline numbers for the landing page and what needs attention; sections that fail to load are listed in\n``errors``.",
+        "operationId": "get_summary_json_audit_summary_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Overview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Summary Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/wiki": {
+      "get": {
+        "description": "Built wiki repos (source SHA, pages, behind-dev state) and enabled repos without one.",
+        "operationId": "get_wiki_json_audit_wiki_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WikiHome"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Wiki Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/wiki/search.json": {
+      "get": {
+        "description": "Wiki sections that match, as plain text for a person. Agents use ``GET /audit/search``.",
+        "operationId": "get_wiki_search_json_audit_wiki_search_json_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": true,
+            "schema": {
+              "maxLength": 2000,
+              "minLength": 1,
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "maximum": 20,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WikiSearch"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Wiki Search Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/wiki/{repo}/ask": {
+      "post": {
+        "description": "Answer a question about one repo from its wiki, notes and structure facts, with checked citations.\n\nSpends a little (the auditor's configured model, ``ask`` lane), hence the auth.",
+        "operationId": "post_wiki_ask_audit_wiki__repo__ask_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_AskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AskAnswer"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AskRefused"
+                    }
+                  ],
+                  "title": "Response 200 Post Wiki Ask Audit Wiki  Repo  Ask Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Wiki Ask",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/wiki/{repo}/refresh.json": {
+      "get": {
+        "description": "Whether a wiki refresh is running or paused, and how the last one asked for this repo ended.",
+        "operationId": "get_wiki_repo_refresh_json_audit_wiki__repo__refresh_json_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "title": "Repo",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WikiRefresh"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Wiki Repo Refresh Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/wiki/{repo}/regenerate": {
+      "post": {
+        "description": "Rebuild a repo's stale wiki pages now (or every page with force=1), then export + publish.\n\nRuns in the background through the Batch API; GET /audit/wiki/refresh shows progress.\n409 while another refresh is running, or while ``wiki.refresh_paused`` is true.",
+        "operationId": "post_wiki_regenerate_audit_wiki__repo__regenerate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "force",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Force",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegenerateStarted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Wiki Regenerate",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/wiki/{repo}/report": {
+      "post": {
+        "description": "File a bug spotted in an \"Ask this repo\" answer as an open agent coding pack.",
+        "operationId": "post_wiki_report_audit_wiki__repo__report_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_ReportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportedBug"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Wiki Report",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/wiki/{repo}/{page}/view.json": {
+      "get": {
+        "description": "One page rendered to HTML, its citations linked to GitHub at the built SHA, with the repo's page list.",
+        "operationId": "get_wiki_page_view_json_audit_wiki__repo___page__view_json_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "page",
+            "required": true,
+            "schema": {
+              "title": "Page",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WikiPageView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Wiki Page View Json",
         "tags": [
           "ui"
         ]

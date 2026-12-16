@@ -6,7 +6,7 @@
       { "href": "/ui/runs", "label": "Runs", "icon": "play" },
       { "href": "/ui/findings", "label": "Findings", "icon": "bug" },
       { "href": "/ui/packs", "label": "Packs", "icon": "package" },
-      { "href": "/audit/prs", "label": "Pull requests", "icon": "git-pull-request" },
+      { "href": "/ui/prs", "label": "Pull requests", "icon": "git-pull-request" },
       { "href": "/ui/wiki", "label": "Wiki", "icon": "book-open" }
     ] },
     { "label": "Agents", "items": [
@@ -47,6 +47,7 @@
   ],
   "leftOut": [
     { "path": "/ui", "why": "the Overview's other address" },
+    { "path": "/ui/repos/{repo}", "why": "opened from Repos" },
     { "path": "/ui/runs/{run_id}", "why": "opened from Runs" },
     { "path": "/ui/packs/{pack_id}", "why": "opened from Packs" },
     { "path": "/ui/wiki/{repo}", "why": "opened from Wiki" },

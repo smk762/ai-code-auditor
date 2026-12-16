@@ -1,0 +1,25 @@
+.prs .spoken { margin: 0 0 14px; padding: 2px 0 2px 10px; border-left: 3px solid var(--series-1); color: var(--text-secondary); max-width: 900px; }
+.prs .states { display: flex; flex-wrap: wrap; gap: 4px; }
+.prs .states button { font: inherit; font-size: 13px; padding: 4px 10px; border-radius: 6px; cursor: pointer; background: var(--surface-1); color: var(--text-secondary); border: 1px solid var(--border); }
+.prs .states button b { color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.prs .states button[aria-pressed="true"], .prs .states button[aria-pressed="true"] b { background: var(--text-primary); color: var(--surface-1); border-color: var(--text-primary); }
+.prs td { vertical-align: top; }
+.prs .title { overflow-wrap: anywhere; min-width: 180px; }
+.prs .held { padding: 10px 0; }
+.prs .held + .held { border-top: 1px solid var(--border); }
+.prs .held.cycle { border-left: 3px solid var(--critical); padding-left: 10px; }
+.prs .chain { font-size: 13px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.prs ol.plan { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.prs ol.plan > li { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; }
+.prs ol.plan .n { width: 24px; height: 24px; border-radius: 50%; background: var(--surface-2); color: var(--text-secondary); font-size: 12px; display: grid; place-items: center; }
+.prs ol.plan .act { font-weight: 600; }
+.pr-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.pr-chip { font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-secondary); white-space: nowrap; }
+.pr-chip.critical { color: var(--critical); border-color: currentColor; } .pr-chip.warn { color: var(--warn); border-color: currentColor; }
+.pr-chip.wait { color: var(--series-7); border-color: currentColor; } .pr-chip.ok { color: var(--ok); }
+.pr-chip.p0 { background: var(--critical); color: var(--surface-1); border-color: var(--critical); font-weight: 700; }
+.pr-detail dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px 16px; margin: 0; font-size: 13px; }
+.pr-detail dt { color: var(--text-secondary); font-size: 12px; }
+.pr-detail dd { margin: 0; overflow-wrap: anywhere; }
+.pr-detail ul { margin: 0; padding-left: 18px; }
+.pr-detail .next { font-weight: 600; }

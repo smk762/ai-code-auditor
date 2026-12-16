@@ -4,6 +4,126 @@
  */
 
 export interface paths {
+    "/audit/mcp.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Mcp Json
+         * @description The MCP server: its address, how to connect a client, and its tools, from docs/mcp.md and the registered tools.
+         */
+        get: operations["get_mcp_json_audit_mcp_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/prs.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Pr Intel Json
+         * @description Cached PR intel (refreshed by the hourly merge poll). 404 until the first refresh.
+         */
+        get: operations["get_pr_intel_json_audit_prs_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/prs/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Pr Intel Refresh
+         * @description Rebuild PR intel from GitHub now (read-only on GitHub; rewrites the cache).
+         */
+        post: operations["post_pr_intel_refresh_audit_prs_refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/reports/{name}/view.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Report View Json
+         * @description One markdown report from the output dir, rendered to HTML.
+         */
+        get: operations["get_report_view_json_audit_reports__name__view_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/repos/summary.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Repos Summary Json
+         * @description Per-repo cards: dev tip + commit time, last audit, findings, packs by status, violations.
+         */
+        get: operations["get_repos_summary_json_audit_repos_summary_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/repos/{repo}/page.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Repo Page Json
+         * @description One repo: its card, recent audits, worst findings, packs still to do and open pull requests.
+         */
+        get: operations["get_repo_page_json_audit_repos__repo__page_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/runs.json": {
         parameters: {
             query?: never;
@@ -44,6 +164,172 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/summary.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Summary Json
+         * @description Headline numbers for the landing page and what needs attention; sections that fail to load are listed in
+         *     ``errors``.
+         */
+        get: operations["get_summary_json_audit_summary_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/wiki": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Wiki Json
+         * @description Built wiki repos (source SHA, pages, behind-dev state) and enabled repos without one.
+         */
+        get: operations["get_wiki_json_audit_wiki_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/wiki/search.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Wiki Search Json
+         * @description Wiki sections that match, as plain text for a person. Agents use ``GET /audit/search``.
+         */
+        get: operations["get_wiki_search_json_audit_wiki_search_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/wiki/{repo}/ask": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Wiki Ask
+         * @description Answer a question about one repo from its wiki, notes and structure facts, with checked citations.
+         *
+         *     Spends a little (the auditor's configured model, ``ask`` lane), hence the auth.
+         */
+        post: operations["post_wiki_ask_audit_wiki__repo__ask_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/wiki/{repo}/refresh.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Wiki Repo Refresh Json
+         * @description Whether a wiki refresh is running or paused, and how the last one asked for this repo ended.
+         */
+        get: operations["get_wiki_repo_refresh_json_audit_wiki__repo__refresh_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/wiki/{repo}/regenerate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Wiki Regenerate
+         * @description Rebuild a repo's stale wiki pages now (or every page with force=1), then export + publish.
+         *
+         *     Runs in the background through the Batch API; GET /audit/wiki/refresh shows progress.
+         *     409 while another refresh is running, or while ``wiki.refresh_paused`` is true.
+         */
+        post: operations["post_wiki_regenerate_audit_wiki__repo__regenerate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/wiki/{repo}/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Wiki Report
+         * @description File a bug spotted in an "Ask this repo" answer as an open agent coding pack.
+         */
+        post: operations["post_wiki_report_audit_wiki__repo__report_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/wiki/{repo}/{page}/view.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Wiki Page View Json
+         * @description One page rendered to HTML, its citations linked to GitHub at the built SHA, with the repo's page list.
+         */
+        get: operations["get_wiki_page_view_json_audit_wiki__repo___page__view_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/work/handoff": {
         parameters: {
             query?: never;
@@ -72,6 +358,124 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AskAnswer */
+        AskAnswer: {
+            /** Answer Html */
+            answer_html: string;
+            /** Answer Md */
+            answer_md: string;
+            /** Citations */
+            citations: {
+                [key: string]: unknown;
+            };
+            /** Cost Usd */
+            cost_usd: number;
+            /** Dropped Claims */
+            dropped_claims: {
+                [key: string]: unknown;
+            }[];
+            /** Model */
+            model: string;
+            /** Question */
+            question: string;
+            /** Repo */
+            repo: string;
+            /** Source Sha */
+            source_sha: string | null;
+            /** Truncated */
+            truncated: boolean;
+        };
+        /** AskRefused */
+        AskRefused: {
+            /** Answer Html */
+            answer_html: string;
+            /** Answer Md */
+            answer_md: string;
+            /** Cost Usd */
+            cost_usd: number;
+            /** Error */
+            error: string;
+            /** Model */
+            model: string;
+            /** Question */
+            question: string;
+            /** Repo */
+            repo: string;
+            /** Source Sha */
+            source_sha: string | null;
+        };
+        /** Attention */
+        Attention: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "run" | "spend" | "jobs" | "prs_p0" | "prs_blocked" | "decisions" | "packs_high" | "packs_unverified";
+            /**
+             * Level
+             * @enum {string}
+             */
+            level: "critical" | "warn";
+            /** Text */
+            text: string;
+        };
+        /** AutonomyDefaults */
+        AutonomyDefaults: {
+            /** Ceiling */
+            ceiling: string;
+            /** Default */
+            default: string;
+            /** Earn */
+            earn: {
+                [key: string]: number;
+            };
+        };
+        /** Cycle */
+        Cycle: {
+            /** Cross Repo */
+            cross_repo: boolean;
+            cut: components["schemas"]["CycleCut"];
+            /** Edges */
+            edges: components["schemas"]["Edge"][];
+            /** Id */
+            id: string;
+            /** Loop */
+            loop: string[];
+            /** Members */
+            members: string[];
+            /** Repos */
+            repos: string[];
+        };
+        /** CycleCut */
+        CycleCut: {
+            /** From */
+            from: string;
+            /** Source */
+            source: string;
+            /** Suggestion */
+            suggestion: string;
+            /** To */
+            to: string;
+        };
+        /** DroppedClaim */
+        DroppedClaim: {
+            /** Claim */
+            claim: string;
+            /** Reason */
+            reason: string;
+        };
+        /**
+         * Edge
+         * @description ``from`` waits on ``to``.
+         */
+        Edge: {
+            /** From */
+            from: string;
+            /** Source */
+            source: string;
+            /** To */
+            to: string;
+        };
         /** FindingRef */
         FindingRef: {
             /** File Path */
@@ -107,6 +511,34 @@ export interface components {
             new_findings: components["schemas"]["FindingRef"][];
             /** Reworded */
             reworded: number;
+        };
+        /** FindingsRun */
+        FindingsRun: {
+            /** Pipeline */
+            pipeline: string;
+            /** Run Id */
+            run_id: string;
+            /** Started At */
+            started_at: string | null;
+        };
+        /** FixOutcomes */
+        FixOutcomes: {
+            /** Insufficient */
+            insufficient: boolean;
+            /** Resolved */
+            resolved: number;
+            /** Unverified */
+            unverified: number;
+            /** Unverified N */
+            unverified_n: number;
+            /** Unverified Rate */
+            unverified_rate: number | null;
+            /** Waived */
+            waived: number;
+            /** Waived N */
+            waived_n: number;
+            /** Waived Rate */
+            waived_rate: number | null;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -147,6 +579,643 @@ export interface components {
             /** Url */
             url: string;
         };
+        /** LabelRun */
+        LabelRun: {
+            /** Added */
+            added: string[];
+            /** Dry Run */
+            dry_run: boolean;
+            /** Errors */
+            errors: components["schemas"]["RefError"][];
+            /** Label */
+            label: string;
+            /** Removed */
+            removed: string[];
+        };
+        /** LastRegenerate */
+        LastRegenerate: {
+            /** Cost Usd */
+            cost_usd: number;
+            /** Finished At */
+            finished_at: string;
+            /** Pages Written */
+            pages_written: string[];
+        };
+        /** LatestFindings */
+        LatestFindings: {
+            /** By Severity */
+            by_severity: {
+                [key: string]: number;
+            };
+            /** Pipeline */
+            pipeline: string;
+            /** Repos */
+            repos: number;
+            /** Run Id */
+            run_id: string;
+            /** Started At */
+            started_at: string | null;
+            /** Total */
+            total: number;
+        };
+        /** LevelOutcomes */
+        LevelOutcomes: {
+            /** Insufficient */
+            insufficient: boolean;
+            /** Level */
+            level: string;
+            /** Name */
+            name: string;
+            /** Repos */
+            repos: string[];
+            /** Resolved */
+            resolved: number;
+            /** Unverified */
+            unverified: number;
+            /** Unverified N */
+            unverified_n: number;
+            /** Unverified Rate */
+            unverified_rate: number | null;
+            /** Waived */
+            waived: number;
+            /** Waived N */
+            waived_n: number;
+            /** Waived Rate */
+            waived_rate: number | null;
+        };
+        /** Linchpin */
+        Linchpin: {
+            /** Chains */
+            chains: string[][];
+            /** Cycle */
+            cycle: string;
+            /** Draft */
+            draft: boolean;
+            /** External */
+            external: boolean;
+            /** Holds */
+            holds: string[];
+            /** Kind */
+            kind: string;
+            /** Labels */
+            labels: string[];
+            /** Next Action */
+            next_action: string;
+            /** Number */
+            number: number;
+            /** Reasons */
+            reasons: string[];
+            /** Ref */
+            ref: string;
+            /** Repo */
+            repo: string;
+            /** Repos Held */
+            repos_held: string[];
+            /** Slug */
+            slug: string;
+            /** State */
+            state: string;
+            /** Title */
+            title: string;
+            /** Url */
+            url: string;
+            /** Waits On */
+            waits_on: string[];
+        };
+        /** McpArgument */
+        McpArgument: {
+            /** Default */
+            default: string;
+            /** Name */
+            name: string;
+            /** Type */
+            type: string;
+        };
+        /** McpPage */
+        McpPage: {
+            /** Connect Html */
+            connect_html: string;
+            /** Endpoint */
+            endpoint: string;
+            /** Loop */
+            loop: string;
+            /** Tools */
+            tools: components["schemas"]["McpTool"][];
+        };
+        /** McpTool */
+        McpTool: {
+            /** Arguments */
+            arguments: components["schemas"]["McpArgument"][];
+            /** Html */
+            html: string;
+            /** Name */
+            name: string;
+            /** Read Only */
+            read_only: boolean;
+        };
+        /** MonthSpend */
+        MonthSpend: {
+            /** Cap */
+            cap: number | null;
+            /** Month Start */
+            month_start: string;
+            /** Spent */
+            spent: number;
+        };
+        /** NightHeadline */
+        NightHeadline: {
+            /** Decisions Needed */
+            decisions_needed: number;
+            /** Generated At */
+            generated_at: string | null;
+            /** Headline */
+            headline: string;
+            /** Run Id */
+            run_id: string;
+        };
+        /** OpenIssue */
+        OpenIssue: {
+            /** Holds */
+            holds: string[];
+            /** Labels */
+            labels: string[];
+            /** Number */
+            number: number;
+            /** P0 */
+            p0: boolean;
+            /** Ref */
+            ref: string;
+            /** Repo */
+            repo: string;
+            /** Title */
+            title: string;
+            /** Url */
+            url: string;
+            /** Waits On */
+            waits_on: string[];
+        };
+        /** OpenWork */
+        OpenWork: {
+            /** Blocked */
+            blocked: number;
+            /** Open */
+            open: number;
+        };
+        /** Overview */
+        Overview: {
+            /** Attention */
+            attention: components["schemas"]["Attention"][];
+            /** Errors */
+            errors: string[];
+            findings: components["schemas"]["LatestFindings"] | null;
+            /** Generated At */
+            generated_at: string;
+            last_run: components["schemas"]["Run"] | null;
+            night: components["schemas"]["NightHeadline"] | null;
+            packs: components["schemas"]["PackCounts"] | null;
+            prs: components["schemas"]["PrCounts"] | null;
+            spend: components["schemas"]["MonthSpend"] | null;
+        };
+        /** PackCounts */
+        PackCounts: {
+            /** Status Counts */
+            status_counts: {
+                [key: string]: number;
+            };
+            /** Total */
+            total: number;
+            /** Updated At */
+            updated_at: string | null;
+        };
+        /** PlanStep */
+        PlanStep: {
+            /** Action */
+            action: string;
+            /** After */
+            after: string[];
+            /** P0 */
+            p0: boolean;
+            /** Ref */
+            ref: string;
+            /** Release */
+            release: boolean;
+            /** Score */
+            score: number;
+            /** State */
+            state: string;
+            /** Step */
+            step: number;
+            /** Title */
+            title: string;
+            /** Unblocks */
+            unblocks: string[];
+            /** Url */
+            url: string;
+        };
+        /** Pr */
+        Pr: {
+            /** Author */
+            author: string;
+            /** Base */
+            base: string;
+            /** Blockers */
+            blockers: components["schemas"]["PrBlocker"][];
+            /** Blocks */
+            blocks: string[];
+            /** Closes */
+            closes: components["schemas"]["PrLink"][];
+            /** Created At */
+            created_at: string;
+            /** Cross Repo */
+            cross_repo: boolean;
+            /** Default Branch */
+            default_branch: string;
+            /** Dependants */
+            dependants: components["schemas"]["PrLink"][];
+            /** Deps */
+            deps: components["schemas"]["PrDep"][];
+            /** Draft */
+            draft: boolean;
+            /** Failed Checks */
+            failed_checks: components["schemas"]["PrCheck"][];
+            /** Head */
+            head: string;
+            /** Idle Days */
+            idle_days: number;
+            /** Labels */
+            labels: string[];
+            /** Linchpin */
+            linchpin: string[];
+            /** Merge State */
+            merge_state: string;
+            /** Mergeable */
+            mergeable: string;
+            /** Next Action */
+            next_action: string;
+            /** Number */
+            number: number;
+            /** Open Days */
+            open_days: number;
+            /** P0 */
+            p0: boolean;
+            /** Pending Checks */
+            pending_checks: number;
+            /** Ref */
+            ref: string;
+            /** Release */
+            release: boolean;
+            /** Repo */
+            repo: string;
+            /** Review Decision */
+            review_decision: string;
+            /** Score */
+            score: number;
+            /** Slug */
+            slug: string;
+            /** State */
+            state: string;
+            /** Title */
+            title: string;
+            /** Updated At */
+            updated_at: string;
+            /** Url */
+            url: string;
+        };
+        /** PrBlocker */
+        PrBlocker: {
+            /** Detail */
+            detail: string;
+            /** Kind */
+            kind: string;
+            /** Ref */
+            ref: string;
+            /** Url */
+            url: string;
+        };
+        /** PrCheck */
+        PrCheck: {
+            /** Name */
+            name: string;
+            /** Url */
+            url: string;
+        };
+        /** PrCounts */
+        PrCounts: {
+            /** Blocked */
+            blocked: number;
+            /** Generated At */
+            generated_at: string | null;
+            /** Open */
+            open: number;
+            /** P0 */
+            p0: number;
+            /** Ready */
+            ready: number;
+        };
+        /** PrDep */
+        PrDep: {
+            /** Number */
+            number: number;
+            /** Slug */
+            slug: string;
+            /** Verb */
+            verb: string;
+        };
+        /** PrLink */
+        PrLink: {
+            /** Number */
+            number: number;
+            /** Slug */
+            slug: string;
+        };
+        /** PrReport */
+        PrReport: {
+            counts: components["schemas"]["PrStateCounts"];
+            /** Cycles */
+            cycles: components["schemas"]["Cycle"][];
+            /** Edges */
+            edges: components["schemas"]["Edge"][];
+            /** Errors */
+            errors: components["schemas"]["RepoError"][];
+            /** Generated At */
+            generated_at: string;
+            /** Issues */
+            issues: components["schemas"]["OpenIssue"][];
+            labels?: components["schemas"]["LabelRun"] | null;
+            /** Linchpins */
+            linchpins: components["schemas"]["Linchpin"][];
+            /** Plan */
+            plan: components["schemas"]["PlanStep"][];
+            /** Prs */
+            prs: components["schemas"]["Pr"][];
+            /** Repos Checked */
+            repos_checked: number;
+            /** Spoken */
+            spoken: string;
+            /** Stale */
+            stale: number;
+            /** Stale Days */
+            stale_days: number;
+        };
+        /** PrStateCounts */
+        PrStateCounts: {
+            /** Blocked */
+            blocked: number;
+            /** Cycles */
+            cycles: number;
+            /** Draft */
+            draft: number;
+            /** Open */
+            open: number;
+            /** P0 */
+            p0: number;
+            /** Pending */
+            pending: number;
+            /** Ready */
+            ready: number;
+            /** Waiting */
+            waiting: number;
+        };
+        /** ProjectEnv */
+        ProjectEnv: {
+            /** Missing */
+            missing: string[];
+            /** Project */
+            project: string;
+            /** Status */
+            status: string;
+        };
+        /** RankPin */
+        RankPin: {
+            /** Agent */
+            agent: string;
+            /** Rank */
+            rank: string;
+            /** Reason */
+            reason: string;
+            /** Repo */
+            repo: string;
+            /** Tier */
+            tier: string;
+        };
+        /** RankUnit */
+        RankUnit: {
+            /** Agent */
+            agent: string;
+            /** Eligible For */
+            eligible_for: string | null;
+            /** Harms */
+            harms: number;
+            /** N */
+            n: number | null;
+            /** Prior */
+            prior: string | null;
+            /** Prs Here */
+            prs_here: number;
+            /** Rank */
+            rank: string;
+            /** Reason */
+            reason: string | null;
+            /** Run */
+            run: number;
+            /** Tier */
+            tier: string;
+            /** Unit */
+            unit: string;
+            /** Verdict */
+            verdict: string | null;
+            /** Waiting */
+            waiting: number;
+        };
+        /** ReadinessCheck */
+        ReadinessCheck: {
+            /** Detail */
+            detail: string | null;
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Level */
+            level: number;
+            /** Status */
+            status: string;
+        };
+        /** ReadinessComparison */
+        ReadinessComparison: {
+            /** By Level */
+            by_level: components["schemas"]["LevelOutcomes"][];
+            /** Min Sample */
+            min_sample: number;
+        };
+        /** ReadinessSummary */
+        ReadinessSummary: {
+            /** At */
+            at: string | null;
+            comparison: components["schemas"]["ReadinessComparison"] | null;
+        };
+        /** RefError */
+        RefError: {
+            /** Error */
+            error: string;
+            /** Ref */
+            ref: string;
+        };
+        /** RegenerateStarted */
+        RegenerateStarted: {
+            /** Force */
+            force: boolean;
+            /** Repo */
+            repo: string;
+            /** Status */
+            status: string;
+        };
+        /** RepoAudit */
+        RepoAudit: {
+            /** At */
+            at: string | null;
+            /** Pipeline */
+            pipeline: string;
+            /** Run Id */
+            run_id: string;
+            /** Status */
+            status: string;
+        };
+        /** RepoAutonomy */
+        RepoAutonomy: {
+            /** Default */
+            default: string;
+            pinned: components["schemas"]["RankPin"] | null;
+            /** Units */
+            units: components["schemas"]["RankUnit"][];
+        };
+        /** RepoCard */
+        RepoCard: {
+            autonomy: components["schemas"]["RepoAutonomy"] | null;
+            findings: components["schemas"]["RepoFindings"] | null;
+            github: components["schemas"]["RepoGithub"] | null;
+            /** Github Url */
+            github_url: string | null;
+            last_audit: components["schemas"]["RepoAudit"] | null;
+            /** Name */
+            name: string;
+            packs: components["schemas"]["RepoPacks"];
+            readiness: components["schemas"]["RepoReadiness"] | null;
+            test_env: components["schemas"]["RepoTestEnv"] | null;
+            tip: components["schemas"]["RepoTip"] | null;
+            /** Violations */
+            violations: number | null;
+            /** Wiki */
+            wiki: boolean;
+        };
+        /** RepoError */
+        RepoError: {
+            /** Error */
+            error: string;
+            /** Repo */
+            repo: string;
+        };
+        /** RepoFindings */
+        RepoFindings: {
+            /** By Severity */
+            by_severity: {
+                [key: string]: number;
+            };
+            /** New */
+            new: number;
+            /** Total */
+            total: number;
+        };
+        /** RepoGithub */
+        RepoGithub: {
+            issues: components["schemas"]["OpenWork"];
+            prs: components["schemas"]["OpenWork"];
+        };
+        /** RepoPackRef */
+        RepoPackRef: {
+            /** Id */
+            id: string;
+            /** Path */
+            path: string;
+            /** Severity */
+            severity: string;
+            /** Status */
+            status: string;
+            /** Title */
+            title: string;
+        };
+        /** RepoPacks */
+        RepoPacks: {
+            /** Claimed */
+            claimed: number;
+            /** In Progress */
+            in_progress: number;
+            /** Obsolete */
+            obsolete: number;
+            /** Open */
+            open: number;
+            /** Open High */
+            open_high: number;
+            /** Resolved */
+            resolved: number;
+            /** Unverified */
+            unverified: number;
+            /** Wontfix */
+            wontfix: number;
+        };
+        /** RepoPage */
+        RepoPage: {
+            /** Audits */
+            audits: components["schemas"]["RepoAudit"][];
+            /** Errors */
+            errors: string[];
+            /** Findings Has Baseline */
+            findings_has_baseline: boolean;
+            findings_run: components["schemas"]["FindingsRun"] | null;
+            /** Poll Updated At */
+            poll_updated_at: string | null;
+            /** Pr Intel At */
+            pr_intel_at: string | null;
+            /** Prs */
+            prs: components["schemas"]["RepoPrRef"][];
+            repo: components["schemas"]["RepoCard"];
+            /** Top Findings */
+            top_findings: components["schemas"]["FindingRef"][];
+            /** Top Packs */
+            top_packs: components["schemas"]["RepoPackRef"][];
+        };
+        /** RepoPrRef */
+        RepoPrRef: {
+            /** Idle Days */
+            idle_days: number;
+            /** Next Action */
+            next_action: string;
+            /** Number */
+            number: number;
+            /** Ref */
+            ref: string;
+            /** State */
+            state: string;
+            /** Title */
+            title: string;
+            /** Url */
+            url: string;
+        };
+        /** RepoReadiness */
+        RepoReadiness: {
+            /** At Least */
+            at_least: number | null;
+            /** Failing */
+            failing: components["schemas"]["ReadinessCheck"][];
+            /** Level */
+            level: number | null;
+            /** Name */
+            name: string | null;
+            /** Next Level */
+            next_level: components["schemas"]["ReadinessCheck"][];
+            outcomes: components["schemas"]["FixOutcomes"] | null;
+            /** Reason */
+            reason: string;
+        };
         /** RepoRunRow */
         RepoRunRow: {
             /** Attempts */
@@ -160,6 +1229,34 @@ export interface components {
             /** Updated At */
             updated_at: string | null;
         };
+        /** RepoTestEnv */
+        RepoTestEnv: {
+            /** At */
+            at: string | null;
+            /** Error */
+            error: string;
+            /** Failing */
+            failing: components["schemas"]["ProjectEnv"][];
+            /** Projects */
+            projects: number;
+            /** Ready */
+            ready: number;
+        };
+        /** RepoTip */
+        RepoTip: {
+            /** Branch */
+            branch: string | null;
+            /** Checked At */
+            checked_at: string | null;
+            /** Committed At */
+            committed_at: string | null;
+            /** Mirror Behind */
+            mirror_behind: boolean;
+            /** Mirror Sha */
+            mirror_sha: string | null;
+            /** Sha */
+            sha: string;
+        };
         /** ReportFile */
         ReportFile: {
             /** From This Run */
@@ -170,6 +1267,44 @@ export interface components {
             name: string;
             /** Url */
             url: string;
+        };
+        /** ReportView */
+        ReportView: {
+            /** Bytes */
+            bytes: number;
+            /** Html */
+            html: string;
+            /** Modified At */
+            modified_at: string;
+            /** Name */
+            name: string;
+        };
+        /** ReportedBug */
+        ReportedBug: {
+            /** Created */
+            created: boolean;
+            /** Id */
+            id: string;
+            /** Status */
+            status: string;
+            /** Url */
+            url: string;
+        };
+        /** ReposSummary */
+        ReposSummary: {
+            autonomy: components["schemas"]["AutonomyDefaults"] | null;
+            /** Errors */
+            errors: string[];
+            /** Findings Has Baseline */
+            findings_has_baseline: boolean;
+            findings_run: components["schemas"]["FindingsRun"] | null;
+            /** Poll Updated At */
+            poll_updated_at: string | null;
+            /** Pr Intel At */
+            pr_intel_at: string | null;
+            readiness: components["schemas"]["ReadinessSummary"] | null;
+            /** Repos */
+            repos: components["schemas"]["RepoCard"][];
         };
         /** Run */
         Run: {
@@ -338,6 +1473,147 @@ export interface components {
             /** Error Type */
             type: string;
         };
+        /** WikiHit */
+        WikiHit: {
+            /** Repo */
+            repo: string;
+            /** Score */
+            score: number | null;
+            /** Text */
+            text: string;
+            /** Title */
+            title: string;
+            /** Url */
+            url: string;
+        };
+        /** WikiHome */
+        WikiHome: {
+            /** Missing */
+            missing: components["schemas"]["WikiMissing"][];
+            /** Repos */
+            repos: components["schemas"]["WikiRepo"][];
+            /** Updated At */
+            updated_at: string | null;
+        };
+        /** WikiMissing */
+        WikiMissing: {
+            /** Reason */
+            reason: string;
+            /** Repo */
+            repo: string;
+        };
+        /** WikiPageRef */
+        WikiPageRef: {
+            /** Slug */
+            slug: string;
+            /** Stale */
+            stale: boolean;
+            /** Title */
+            title: string;
+        };
+        /** WikiPageView */
+        WikiPageView: {
+            /** Behind */
+            behind: boolean | null;
+            /** Citations */
+            citations: number;
+            /** Commits */
+            commits: number | null;
+            /** Dropped */
+            dropped: components["schemas"]["DroppedClaim"][];
+            /** From Data */
+            from_data: boolean;
+            /** Generated At */
+            generated_at: string | null;
+            /** Github Url */
+            github_url: string | null;
+            /** Html */
+            html: string;
+            /** Model */
+            model: string | null;
+            /** Named */
+            named: number;
+            /** Pages */
+            pages: components["schemas"]["WikiPageRef"][];
+            /** Repo */
+            repo: string;
+            /** Slug */
+            slug: string;
+            /** Source Sha */
+            source_sha: string | null;
+            /** Tip Sha */
+            tip_sha: string | null;
+            /** Title */
+            title: string;
+        };
+        /** WikiRefresh */
+        WikiRefresh: {
+            last: components["schemas"]["LastRegenerate"] | null;
+            /** Paused */
+            paused: string | null;
+            /** Running */
+            running: boolean;
+        };
+        /** WikiRepo */
+        WikiRepo: {
+            /** Behind */
+            behind: boolean | null;
+            /** Branch */
+            branch: string | null;
+            /** Built At */
+            built_at: string | null;
+            /** Citations */
+            citations: number;
+            /** Commits */
+            commits: number | null;
+            /** Dropped Claims */
+            dropped_claims: number;
+            /** Github Url */
+            github_url: string | null;
+            /** Pages */
+            pages: components["schemas"]["WikiPageRef"][];
+            /** Repo */
+            repo: string;
+            /** Source Sha */
+            source_sha: string | null;
+            /** Tip Sha */
+            tip_sha: string | null;
+        };
+        /** WikiSearch */
+        WikiSearch: {
+            /** Hits */
+            hits: components["schemas"]["WikiHit"][];
+            /** Query */
+            query: string;
+        };
+        /** _AskRequest */
+        _AskRequest: {
+            /** Question */
+            question: string;
+        };
+        /** _ReportRequest */
+        _ReportRequest: {
+            /**
+             * Answer Md
+             * @default
+             */
+            answer_md: string;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /**
+             * Question
+             * @default
+             */
+            question: string;
+            /**
+             * Source Sha
+             * @default
+             */
+            source_sha: string;
+        };
     };
     responses: never;
     parameters: never;
@@ -347,6 +1623,161 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    get_mcp_json_audit_mcp_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpPage"];
+                };
+            };
+        };
+    };
+    get_pr_intel_json_audit_prs_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrReport"];
+                };
+            };
+        };
+    };
+    post_pr_intel_refresh_audit_prs_refresh_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+                "X-API-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_report_view_json_audit_reports__name__view_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_repos_summary_json_audit_repos_summary_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReposSummary"];
+                };
+            };
+        };
+    };
+    get_repo_page_json_audit_repos__repo__page_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepoPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_runs_json_audit_runs_json_get: {
         parameters: {
             query?: {
@@ -401,6 +1832,257 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_summary_json_audit_summary_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Overview"];
+                };
+            };
+        };
+    };
+    get_wiki_json_audit_wiki_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WikiHome"];
+                };
+            };
+        };
+    };
+    get_wiki_search_json_audit_wiki_search_json_get: {
+        parameters: {
+            query: {
+                q: string;
+                repo?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WikiSearch"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_wiki_ask_audit_wiki__repo__ask_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+                "X-API-Token"?: string | null;
+            };
+            path: {
+                repo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_AskRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AskAnswer"] | components["schemas"]["AskRefused"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_wiki_repo_refresh_json_audit_wiki__repo__refresh_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WikiRefresh"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_wiki_regenerate_audit_wiki__repo__regenerate_post: {
+        parameters: {
+            query?: {
+                force?: boolean;
+            };
+            header?: {
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+                "X-API-Token"?: string | null;
+            };
+            path: {
+                repo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegenerateStarted"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_wiki_report_audit_wiki__repo__report_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+                "X-API-Token"?: string | null;
+            };
+            path: {
+                repo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_ReportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportedBug"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_wiki_page_view_json_audit_wiki__repo___page__view_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                repo: string;
+                page: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WikiPageView"];
                 };
             };
             /** @description Validation Error */
