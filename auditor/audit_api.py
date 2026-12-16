@@ -160,6 +160,7 @@ from urllib.parse import urlsplit
 
 from dataclasses import asdict
 
+from argus_cortex.server import env_flag
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.exception_handlers import request_validation_exception_handler
@@ -370,11 +371,10 @@ def slow_requests() -> dict[str, dict[str, Any]]:
 # Off by default. On, the shared token is refused on the agent work routes (claim/status, feedback,
 # validate_patch, a cycle proposal), so only agent tokens use them. The work page's and the pack loop's own calls
 # there still send the shared token, so it stays off until they have moved too (#270).
+# Read once, at startup: a value that is neither on nor off stops the API there, naming the variable. Read per request,
+# a typo would either leave the protection off without a word or answer 500 on every work route (#952).
 REFUSE_SHARED_ON_WORK_ROUTES = "AI_AUDIT_REFUSE_SHARED_TOKEN_ON_WORK_ROUTES"
-
-
-def _env_flag(name: str) -> bool:
-    return os.getenv(name, "").strip().lower() in ("1", "true", "yes")
+app.state.refuse_shared_on_work_routes = env_flag(REFUSE_SHARED_ON_WORK_ROUTES)
 
 
 def _secret_equal(given: str, expected: str) -> bool:
@@ -493,7 +493,7 @@ def _check_mutating_auth(
         # the shared token: people and the CLI, admin until it is retired (#270). Logged as caller "token", apart
         # from every agent token's "agent:<id>".
         action_log.set_caller("token")
-        if (method, route) in agent_tokens.WORK_ROUTES and _env_flag(REFUSE_SHARED_ON_WORK_ROUTES):
+        if (method, route) in agent_tokens.WORK_ROUTES and app.state.refuse_shared_on_work_routes:
             action_log.refuse("shared_token_on_work_route")
             raise HTTPException(status_code=403, detail=f"{method} {route} takes an agent's own token "
                                                         f"(AI_AUDIT_AGENT_TOKEN), not the shared one")
