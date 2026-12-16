@@ -117,6 +117,7 @@ LISTED_MODELS: tuple[tuple[str, str, str], ...] = (
     ("Grok 4.7 in Cursor", "cursor:grok-4.7", "AUDIT_WORK_CURSOR_GROK_4_7"),
     ("Gemini 4 Neon in Antigravity", "antigravity:gemini-4-neon", "AUDIT_WORK_ANTIGRAVITY_GEMINI_4_NEON"),
     ("Gemini 4 Carbon in Antigravity", "antigravity:gemini-4-carbon", "AUDIT_WORK_ANTIGRAVITY_GEMINI_4_CARBON"),
+    ("Gemini 4 Hydrogen in Antigravity", "antigravity:gemini-4-hydrogen", "AUDIT_WORK_ANTIGRAVITY_GEMINI_4_HYDROGEN"),
 )
 SUITE_OTHER_EXAMPLE = "AUDIT_WORK_CURSOR_GROK_4_7"  # a non-Claude line, so a Grok session finds its own name
 SUITE_OTHER_NOTE = ("the listed models, each with its agent id and line: "

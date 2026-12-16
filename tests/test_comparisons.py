@@ -56,17 +56,31 @@ GEMINI_STOPPED = {"LOW", "INFO"}
 
 
 def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
-    """The pack loop's split before #546 task 6, copied as the oracle: pack_loop.outside (Gemini and Grok, tier
-    sonnet, 10% each, model-id order, salt outside-1), then the LOW trial (salt low-haiku-vs-sonnet-1, mod 2); with
-    Grok's LOW band widened to :data:`GROK_SHARE` on 2026-12-10; Gemini off LOW and on 10% of HIGH (2026-12-13)."""
+    """Oracle for the checked-in comparisons.yaml split:
+    - HIGH (salt outside-high): 0-10% Neon, 10-35% Carbon, rest Opus.
+    - MEDIUM (salt outside-1): 0-10% Neon, 10-20% Grok, 20-45% Hydrogen, rest Sonnet.
+    - LOW/INFO (salt outside-1): 0-10% Neon (stopped, falls through), 10-60% Grok, 60-72.5% 3.8 Flash,
+      72.5-85% 2.5 Flash-Lite, rest Haiku/Sonnet 50/50."""
     if severity == "HIGH":
-        high = _h("outside-high", pid) % 10000 / 100 < 10.0
-        return "gemini/gemini-4-neon" if high and outside_may else pack_loop.MODEL
+        point = _h("outside-high", pid) % 10000 / 100
+        if outside_may:
+            if point < 10.0:
+                return "gemini/gemini-4-neon"
+            if point < 35.0:
+                return "gemini/gemini-4-carbon"
+        return pack_loop.MODEL
     point = _h("outside-1", pid) % 10000 / 100
+    arms = (
+        (("gemini/gemini-4-neon", 10.0), ("xai/grok-4.7", 10.0), ("gemini/gemini-4-hydrogen", 25.0))
+        if severity == "MEDIUM" else
+        (("gemini/gemini-4-neon", 10.0), ("xai/grok-4.7", 50.0),
+         ("gemini/gemini-3.8-flash", 12.5), ("gemini/gemini-2.5-flash-lite", 12.5))
+    )
     edge = 0.0
-    for model, share in (("gemini/gemini-4-neon", 10.0), ("xai/grok-4.7", GROK_SHARE[severity])):
+    for model, share in arms:
         lo, edge = edge, edge + share
-        if lo <= point < edge and outside_may and not (model.startswith("gemini/") and severity in GEMINI_STOPPED):
+        stopped = model == "gemini/gemini-4-neon" and severity in GEMINI_STOPPED
+        if lo <= point < edge and outside_may and not stopped:
             return model
     if severity == "MEDIUM":
         return pack_loop.SONNET

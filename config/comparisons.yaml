@@ -51,34 +51,36 @@ comparisons:
       # Stopped 2026-12-13 (owner: Gemini to MEDIUM and HIGH): 14 of 27 resolved at $0.69 each; the gaps to
       # Sonnet (+39 points) and Grok (+30) already show. Its unworked sample packs fall through.
       - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon, stop: 2026-12-13}
-  # HIGH (owner's call, 2026-12-13): Gemini takes 10% of the HIGH packs that aren't security or sensitive (those, and
-  # CRITICAL, stay on Opus); the rest go to Opus. The nightly loop works HIGH first, so these sessions spend Gemini's
-  # night budget before outside-medium does.
+  # HIGH (owner's calls, 2026-12-13 & 2026-12-16): Gemini Neon (10%) and Carbon (25%) take 35% of the HIGH packs
+  # that aren't security or sensitive (those, and CRITICAL, stay on Opus); the rest go to Opus. The nightly loop works
+  # HIGH first, so these sessions spend Gemini's night budget before outside-medium does.
   - name: outside-high
     tier: HIGH
     start: 2026-12-13
     arms:
       - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon, share_pct: 10}
-  # Outside models (auditor/fix_loop.py): 10% each of the MEDIUM packs; of the LOW packs, Gemini 10% and Grok 50%
-  # (10% until the owner's call of 2026-12-10, "Grok subscription increased, extend its use in testing"). Both use
-  # the salt "outside-1" that pack_loop.outside in config/limits.yaml used before #546 task 6: a pack keeps its
-  # model. Grok's band is the one after Gemini's, so widening it kept every pack either had; the packs it gained
-  # came out of the LOW trial below. Its night budget, month cap and per-severity cap (config/limits.yaml) still
-  # bind, and the nightly loop works MEDIUM before LOW, so Grok works far fewer LOW packs a night than its share.
+      - {agent: "fix-loop:gemini-4-carbon", model: gemini/gemini-4-carbon, share_pct: 25}  # 4.00 in / 20.00 out per 1M
+  # Outside models (auditor/fix_loop.py): of MEDIUM, Neon 10%, Grok 10% and Hydrogen 25% (added 2026-12-16); of LOW,
+  # Neon 10% (stopped 2026-12-13), Grok 50% (10% until 2026-12-10), and 25% split evenly between Gemini 3.8 Flash and
+  # Gemini 2.5 Flash-Lite (added 2026-12-16). Both use the salt "outside-1" so existing packs keep their arms; new
+  # Gemini bands sit after Grok's so neither Neon's nor Grok's packs move.
   - name: outside-medium
     tier: MEDIUM
     salt: outside-1
     arms:
-      - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon, share_pct: 10}  # 3.00 in / 15.00 out per 1M
-      - {agent: "fix-loop:grok-4.7", model: xai/grok-4.7, share_pct: 10}               # 2.00 in / 6.00 out per 1M
+      - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon, share_pct: 10}          # 3.00 in / 15.00 out per 1M
+      - {agent: "fix-loop:grok-4.7", model: xai/grok-4.7, share_pct: 10}                       # 2.00 in / 6.00 out per 1M
+      - {agent: "fix-loop:gemini-4-hydrogen", model: gemini/gemini-4-hydrogen, share_pct: 25}  # 1.50 in / 7.50 out per 1M
   - name: outside-low
     tier: LOW
     salt: outside-1
-    note: "Grok 10% -> 50% on 2026-12-10 (owner: Grok subscription increased); Gemini stopped 2026-12-13 (MEDIUM and HIGH only), its band falls through"
+    note: "Grok 10% -> 50% on 2026-12-10; Neon stopped 2026-12-13; Gemini 3.8 Flash + 2.5 Flash-Lite added at 12.5% each (25% total) on 2026-12-16"
     arms:
       # stopped, not removed: removing it would shift Grok's band and move Grok's packs
       - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon, share_pct: 10, stop: 2026-12-13}
       - {agent: "fix-loop:grok-4.7", model: xai/grok-4.7, share_pct: 50}
+      - {agent: "fix-loop:gemini-3.8-flash", model: gemini/gemini-3.8-flash, share_pct: 12.5}            # 0.75 in / 3.75 out per 1M
+      - {agent: "fix-loop:gemini-2.5-flash-lite", model: gemini/gemini-2.5-flash-lite, share_pct: 12.5}  # 0.10 in / 0.40 out per 1M
   # The LOW trial (2026-12): what the outside shares leave of LOW (40% since 2026-12-10, 80% before), half Haiku,
   # half Sonnet.
   - name: low-haiku-vs-sonnet-1
