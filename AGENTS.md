@@ -173,11 +173,13 @@ read it.
 
 ### Push and open the PR
 
-Push the branch and open a PR into dev without asking (never main), titled with the pr-summary's title (the same as the commit's subject; never the finding's title), with the pr-summary markdown in its "Audit packs" section. Open it ready for review; open it as a draft only when the change touches auth, secrets, migrations, data deletion or another sensitive area, or when it waits on something (a test that can't run yet, evidence still unverified), and say in its body what it waits for. Then take it to a result by the house rules at GET /audit/house-rules on the audit API: watch CI, fix red or label it needs-human with the reason and the way past it, resolve conflicts without asking, and once it is green merge only by asking the server (MCP merge_pr) where GET /audit/autonomy/decide answers route.would_merge, never any other way. The rules: [auditor/house_rules.md](auditor/house_rules.md).
+Push the branch and open a PR into dev without asking (never main), titled with the pr-summary's title (the same as the commit's subject; never the finding's title), with the pr-summary markdown in its "Audit packs" section. Open it ready for review; open it as a draft only when the change touches auth, secrets, migrations, data deletion or another sensitive area, or when it waits on something (a test that can't run yet, evidence still unverified), and say in its body what it waits for. Once the PR is open, register it with your own agent token (MCP pr_opened, or POST /audit/prs/opened with the repo and the PR number). The server records who opened it from that token. Registering does not merge the PR and does not change merge trust. Then take it to a result by the house rules at GET /audit/house-rules on the audit API: watch CI, fix red or label it needs-human with the reason and the way past it, resolve conflicts without asking, and once it is green merge only by asking the server (MCP merge_pr) where GET /audit/autonomy/decide answers route.would_merge, never any other way. The rules: [auditor/house_rules.md](auditor/house_rules.md).
 
 ```bash
 git push -u origin HEAD
 gh pr create --base dev --fill --body-file pr-body.md   # add --draft for auth, secrets, migrations, data deletion
+curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/prs/opened" -H "Content-Type: application/json" \
+  -H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" -d '{"repo":"<repo>","pr":<pr>}'  # who opened it; no merge trust
 gh pr checks <pr> --watch                                # red: fix (3 tries) or label needs-human with why
 curl -sG "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/decide" --data-urlencode "repo=<repo>" \
   --data-urlencode "pr=<pr>"   # route.would_merge; the server reads the PR and what validate_patch resolved on its diff

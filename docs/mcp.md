@@ -1,7 +1,7 @@
 # MCP server
 
 The audit API serves the agent pack loop as MCP tools at `/mcp`: fetch a bundle, claim a pack, validate a patch, get
-the commit trailers, search the wiki and say why a pack couldn't be fixed. It is the same flow as
+the commit trailers, search the wiki, say why a pack couldn't be fixed, and register the PR you opened. It is the same flow as
 [AGENTS.md](../AGENTS.md) describes over HTTP, with typed arguments and errors that say what to do next.
 
 ## Connect a client
@@ -97,6 +97,10 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 ### `pack_set_status(pack_id, status, note, force)`
 
 **Changes state (needs the token).** Claim a pack before working on it ("claimed"), mark it "in_progress", release it ("open"), or close it as "wontfix" with a note saying why. A claim fails when another agent holds the pack: pick another. force takes a claim over; use it only for your own earlier claim. A pack resolves only through validate_patch, never here.
+
+### `pr_opened(repo, pr)`
+
+**Changes state (needs the token).** Register the PR you just opened, with your own agent token. The server takes the agent from the token, never from this call or the PR text, checks on the forge that the PR exists and is open against dev, and appends a record: agent, repo, PR, head sha, time, and whether a pack backs it. A second call keeps the first record and logs the attempt. Information only: it does not merge the PR and does not change merge trust.
 
 ### `tag_repo(repo, level)`
 

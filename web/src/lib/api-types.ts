@@ -1009,6 +1009,48 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/prs/opened.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Opened Prs
+         * @description PRs an agent registered opening, newest first. Read-only, no auth: the record names the agent, never a token.
+         */
+        get: operations["get_opened_prs_audit_prs_opened_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/prs/opened/handoff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Opened Handoff
+         * @description The instruction for registering one PR: what the activity page copies, and what an agent fetches.
+         *
+         *     Read-only, no auth. The POST it describes takes the agent's own token.
+         */
+        get: operations["get_opened_handoff_audit_prs_opened_handoff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/prs/refresh": {
         parameters: {
             query?: never;
@@ -5800,6 +5842,43 @@ export interface components {
             blocked: number;
             /** Open */
             open: number;
+        };
+        /** OpenedHandoff */
+        OpenedHandoff: {
+            /** Instruction */
+            instruction: string;
+            /** Pr */
+            pr: number;
+            /** Prompt */
+            prompt: string;
+            /** Repo */
+            repo: string;
+            /** Url */
+            url: string;
+        };
+        /** OpenedPr */
+        OpenedPr: {
+            /** Agent */
+            agent: string;
+            /** At */
+            at: string;
+            /** Head */
+            head: string;
+            /** Pack Backed */
+            pack_backed: boolean;
+            /** Pr */
+            pr: number;
+            /** Repo */
+            repo: string;
+        };
+        /** OpenedPrs */
+        OpenedPrs: {
+            /** Attempts */
+            attempts: number;
+            /** Records */
+            records: components["schemas"]["OpenedPr"][];
+            /** Total */
+            total: number;
         };
         /**
          * OtherHarm
@@ -11605,6 +11684,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PrReport"];
+                };
+            };
+        };
+    };
+    get_opened_prs_audit_prs_opened_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenedPrs"];
+                };
+            };
+        };
+    };
+    get_opened_handoff_audit_prs_opened_handoff_get: {
+        parameters: {
+            query: {
+                repo: string;
+                pr: number;
+                format?: "json" | "text";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenedHandoff"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

@@ -1,0 +1,14 @@
+{
+  "records": [
+    {
+      "at": "2026-01-09T15:04:00+00:00",
+      "agent": "cursor:grok-4.7",
+      "repo": "lantern",
+      "pr": 210,
+      "head": "0123456789abcdef0123456789abcdef01234567",
+      "pack_backed": false
+    }
+  ],
+  "total": 1,
+  "attempts": 1
+}

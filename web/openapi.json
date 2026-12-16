@@ -12487,6 +12487,106 @@
         "title": "OpenWork",
         "type": "object"
       },
+      "OpenedHandoff": {
+        "additionalProperties": false,
+        "properties": {
+          "instruction": {
+            "title": "Instruction",
+            "type": "string"
+          },
+          "pr": {
+            "title": "Pr",
+            "type": "integer"
+          },
+          "prompt": {
+            "title": "Prompt",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "pr",
+          "prompt",
+          "url",
+          "instruction"
+        ],
+        "title": "OpenedHandoff",
+        "type": "object"
+      },
+      "OpenedPr": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "head": {
+            "title": "Head",
+            "type": "string"
+          },
+          "pack_backed": {
+            "title": "Pack Backed",
+            "type": "boolean"
+          },
+          "pr": {
+            "title": "Pr",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "agent",
+          "repo",
+          "pr",
+          "head",
+          "pack_backed"
+        ],
+        "title": "OpenedPr",
+        "type": "object"
+      },
+      "OpenedPrs": {
+        "additionalProperties": false,
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/OpenedPr"
+            },
+            "title": "Records",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "records",
+          "total",
+          "attempts"
+        ],
+        "title": "OpenedPrs",
+        "type": "object"
+      },
       "OtherHarm": {
         "additionalProperties": false,
         "description": "Harm that doesn't block a tag, counted, with where a person looks.",
@@ -28966,6 +29066,98 @@
           }
         },
         "summary": "Get Pr Intel Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/prs/opened.json": {
+      "get": {
+        "description": "PRs an agent registered opening, newest first. Read-only, no auth: the record names the agent, never a token.",
+        "operationId": "get_opened_prs_audit_prs_opened_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenedPrs"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Opened Prs",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/prs/opened/handoff": {
+      "get": {
+        "description": "The instruction for registering one PR: what the activity page copies, and what an agent fetches.\n\nRead-only, no auth. The POST it describes takes the agent's own token.",
+        "operationId": "get_opened_handoff_audit_prs_opened_handoff_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "repo",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "minLength": 1,
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pr",
+            "required": true,
+            "schema": {
+              "maximum": 100000000,
+              "minimum": 1,
+              "title": "Pr",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "json",
+              "enum": [
+                "json",
+                "text"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenedHandoff"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Opened Handoff",
         "tags": [
           "ui"
         ]

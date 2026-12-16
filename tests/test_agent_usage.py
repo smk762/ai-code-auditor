@@ -28,9 +28,11 @@ def _act(rid: str, caller: str, at: datetime, route: str = "/audit/packs/{pack_i
     return {"id": rid, "caller": caller, "at": _iso(at), "route": route, "method": "POST", "status": status}
 
 
-def _compute(*, actions=(), packs=(), loop_runs=(), merged=(), spend=None, ever=None, agents=(OPUS, SONNET, GROK)):
+def _compute(*, actions=(), packs=(), loop_runs=(), merged=(), spend=None, ever=None, agents=(OPUS, SONNET, GROK),
+             opened=()):
     return agent_usage.compute(actions=actions, packs=packs, loop_runs=loop_runs, merged_prs=merged,
-                               spend=spend, spend_ever=ever, unattributed_spend=None, wins=WINS, agents=agents)
+                               spend=spend, spend_ever=ever, unattributed_spend=None, wins=WINS, agents=agents,
+                               opened=opened)
 
 
 def _row(report, key: str, window: str = "month") -> dict:
@@ -106,6 +108,19 @@ def test_prs_opened_by_the_session_and_merged_by_trailer() -> None:
     assert _row(rep, f"agent:{OPUS}")["prs_merged"] == 1
     assert _row(rep, agent_usage.UNATTRIBUTED)["prs_merged"] == 1
     assert rep["sources"]["prs_merged"].endswith("display only")
+
+
+def test_a_loop_pr_counts_once_under_the_loop_not_a_registering_token() -> None:
+    """A PR the pack loop opened is the loop's agent's, whoever registers it; a registration counts only a PR the
+    loop didn't open."""
+    opened = [{"repo": "lantern", "pr": 1, "agent": OPUS, "at": _iso(D5)},
+              {"repo": "lantern", "pr": 9, "agent": GROK, "at": _iso(D2)}]
+    runs = [{"pr_url": "https://github.com/acme/lantern/pull/1", "model": "claude-sonnet-5-5", "started_at": _iso(D5)},
+            {"pr_url": "https://github.com/acme/other/pull/4", "model": "claude-sonnet-5-5", "started_at": _iso(D5)}]
+    rep = _compute(loop_runs=runs, opened=opened)
+    assert _row(rep, f"agent:{OPUS}")["prs_opened"] == 0  # its registration of the loop's PR takes no credit
+    assert _row(rep, f"agent:{SONNET}")["prs_opened"] == 2  # lantern#1 (registered by Opus too) and other#4
+    assert (_row(rep, f"agent:{GROK}")["prs_opened"], _row(rep, f"agent:{GROK}", "7d")["prs_opened"]) == (1, 0)
 
 
 def test_spend_per_agent_and_not_recorded_never_zero() -> None:
