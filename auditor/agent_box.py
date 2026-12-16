@@ -474,7 +474,7 @@ def sweep(cfg: BoxConfig, *, run: Runner = subprocess.run, now: float | None = N
     running = set()
     for line in out.splitlines():
         cname, _, state = line.partition(" ")
-        if state.strip() == "running":
+        if state.strip() in ("running", "paused", "restarting"):  # a paused box is still a live session's
             running.add(cname.removeprefix("argus-box-"))
     root = cfg.root_path
     if root.is_dir():
