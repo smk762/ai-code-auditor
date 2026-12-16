@@ -10,6 +10,7 @@ from auditor.api_models import answers
 from auditor.api_models.spend import (
     CostReport,
     Forecast,
+    GoogleUsage,
     SavingsHistory,
     SavingsReport,
     UsageBudget,
@@ -55,6 +56,15 @@ def get_usage_models(range: UsageRange = "month") -> JSONResponse:
     from auditor.usage_dashboard import usage_section
 
     return JSONResponse(usage_section("models", range))
+
+
+@router.get("/audit/usage/google.json", responses=answers(GoogleUsage))
+def get_usage_google() -> JSONResponse:
+    """What Google says was billed and used, and Antigravity's quota windows, as ``ai-audit provider-usage sync`` last
+    read them on the host (``auditor/provider_usage.py``), with each source's state. Read-only: it asks Google nothing."""
+    from auditor.provider_usage import report
+
+    return JSONResponse(report())
 
 
 @router.get("/audit/usage/forecast.json", responses=answers(Forecast))

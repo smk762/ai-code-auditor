@@ -42,7 +42,8 @@
         { "href": "/ui/usage", "label": "Budget" },
         { "href": "/ui/usage/forecast", "label": "Forecast" },
         { "href": "/ui/usage/lanes", "label": "By lane" },
-        { "href": "/ui/usage/models", "label": "By model" }
+        { "href": "/ui/usage/models", "label": "By model" },
+        { "href": "/ui/usage/google", "label": "Google" }
       ] },
       { "href": "/ui/cost", "label": "Cost efficiency", "icon": "gauge" },
       { "href": "/ui/pack-savings", "label": "Pack savings", "icon": "piggy-bank" }

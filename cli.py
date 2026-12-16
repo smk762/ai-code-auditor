@@ -80,6 +80,16 @@ def _build_parser() -> argparse.ArgumentParser:
     cset.add_argument("--auth-token", default="", help="JWT token with admin role (needed when auth_mode is on)")
     credit_sub.add_parser("show", help="Budget left, credit left (or unknown) and run-out per provider")
 
+    pusage = sub.add_parser("provider-usage", help="What Google says was billed and used, and Antigravity's quotas "
+                                                   "(auditor/google_collectors.py): read them now, or show them")
+    pusage_sub = pusage.add_subparsers(dest="provider_usage_command", required=True)
+    psync = pusage_sub.add_parser("sync", help="Read each configured source that is due; exits 1 when one fails")
+    psync.add_argument("--source", action="append", choices=["billing", "monitoring", "antigravity"],
+                       help="Only this source (repeatable)")
+    psync.add_argument("--force", action="store_true", help="Read it even if it isn't due yet")
+    pshow = pusage_sub.add_parser("show", help="The bill, balance left, live usage and quotas last read")
+    pshow.add_argument("--json", action="store_true", help="Machine-readable output")
+
     eco = sub.add_parser("ecosystem-run", help="Run ecosystem audit pipeline")
     eco.add_argument("--auth-code", default="", help="Auth code when auth mode is enabled")
     eco.add_argument("--auth-token", default="", help="JWT token with admin role")
@@ -3255,6 +3265,22 @@ def _credit(args: argparse.Namespace) -> None:
         print(provider_credit.line(a))
 
 
+def _provider_usage(args: argparse.Namespace) -> None:
+    from auditor import provider_usage
+
+    if args.provider_usage_command == "show":
+        rep = provider_usage.report()
+        print(json.dumps(rep, indent=2) if args.json else "\n".join(provider_usage.lines(rep)))
+        return
+    from auditor import google_collectors
+
+    done = google_collectors.sync(args.source, force=args.force)
+    for source, r in done.items():
+        print(f"{source}: {r['status'].replace('_', ' ')}" + (f" ({r['detail']})" if r["detail"] else ""))
+    if any(r["status"] == "error" for r in done.values()):
+        raise SystemExit(1)
+
+
 def _pct(rate: float | None) -> str:
     return "   -" if rate is None else f"{rate:4.0%}"
 
@@ -3331,6 +3357,9 @@ def main() -> None:
         return
     if args.command == "credit":
         _credit(args)
+        return
+    if args.command == "provider-usage":
+        _provider_usage(args)
         return
     if args.command in {"repo-run", "ecosystem-run"}:
         # The pipeline re-checks auth from the env: hand it the code and JWT accepted above (flags included)

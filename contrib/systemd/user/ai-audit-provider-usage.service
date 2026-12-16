@@ -1,0 +1,13 @@
+[Unit]
+Description=AI Code Auditor — read Google's bill, live API usage and Antigravity's quotas (#1019)
+Documentation=https://github.com/smk762/ai-code-auditor/issues/1019
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/ai-code-auditor
+EnvironmentFile=-%h/ai-code-auditor/.env
+# Asks no model. Each source is off until it is configured (.env.example), and is read only when it is due.
+ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit provider-usage sync
+
+[Install]
+WantedBy=default.target

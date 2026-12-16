@@ -1784,6 +1784,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/usage/google.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Usage Google
+         * @description What Google says was billed and used, and Antigravity's quota windows, as ``ai-audit provider-usage sync`` last
+         *     read them on the host (``auditor/provider_usage.py``), with each source's state. Read-only: it asks Google nothing.
+         */
+        get: operations["get_usage_google_audit_usage_google_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/usage/lanes.json": {
         parameters: {
             query?: never;
@@ -2225,6 +2246,21 @@ export interface components {
             /** Prs */
             prs: components["schemas"]["AgentPr"][];
         };
+        /** AgentQuota */
+        AgentQuota: {
+            /** Group */
+            group: string;
+            /** Read At */
+            read_at: string;
+            /** Remaining Pct */
+            remaining_pct: number | null;
+            /** Resets At */
+            resets_at: string | null;
+            /** Stale */
+            stale: boolean;
+            /** Window */
+            window: string;
+        };
         /**
          * AgentToken
          * @description One token without anything that could be used: ``sha256`` is a prefix. An absent field has no value.
@@ -2559,6 +2595,34 @@ export interface components {
             waived: number;
             /** Waiver Rate */
             waiver_rate: number | null;
+        };
+        /** BilledBalance */
+        BilledBalance: {
+            /** Left */
+            left: number;
+            /** Net Since */
+            net_since: number;
+            /** Provider */
+            provider: string;
+            /** Read At */
+            read_at: string;
+            /** Reading */
+            reading: number;
+            /** Through */
+            through: string | null;
+        };
+        /** BilledService */
+        BilledService: {
+            /** Credits */
+            credits: number;
+            /** Gross */
+            gross: number;
+            /** Net */
+            net: number;
+            /** Projects */
+            projects: string[];
+            /** Service */
+            service: string;
         };
         /** Boundary */
         Boundary: {
@@ -4257,6 +4321,39 @@ export interface components {
             /** Set */
             set: string;
         };
+        /** GoogleBill */
+        GoogleBill: {
+            /** Credits */
+            credits: number;
+            /** Gross */
+            gross: number;
+            /** Ledger Gemini */
+            ledger_gemini: number;
+            /** Month Start */
+            month_start: string;
+            /** Net */
+            net: number;
+            /** Services */
+            services: components["schemas"]["BilledService"][];
+            /** Through */
+            through: string | null;
+        };
+        /**
+         * GoogleUsage
+         * @description A source that was never read is null or an empty list, never a zero.
+         */
+        GoogleUsage: {
+            /** Balances */
+            balances: components["schemas"]["BilledBalance"][];
+            billing: components["schemas"]["GoogleBill"] | null;
+            /** Generated At */
+            generated_at: string;
+            live: components["schemas"]["LiveUsage"] | null;
+            /** Quotas */
+            quotas: components["schemas"]["AgentQuota"][];
+            /** Sources */
+            sources: components["schemas"]["UsageSource"][];
+        };
         /** GrantRevoked */
         GrantRevoked: {
             /** Action */
@@ -4911,6 +5008,36 @@ export interface components {
             /** Open Total */
             open_total: number;
         };
+        /** LiveLimit */
+        LiveLimit: {
+            /** Limit */
+            limit: number | null;
+            /** Limit Name */
+            limit_name: string;
+            /** Model */
+            model: string;
+            /** Project */
+            project: string;
+            /** Refused */
+            refused: number;
+            /** Used */
+            used: number | null;
+        };
+        /** LiveRequests */
+        LiveRequests: {
+            /** Credential */
+            credential: string;
+            /** Day */
+            day: number;
+            /** Failed */
+            failed: number;
+            /** Hour */
+            hour: number;
+            /** Project */
+            project: string;
+            /** Service */
+            service: string;
+        };
         /** LiveTagGrants */
         LiveTagGrants: {
             /** Levels */
@@ -4921,6 +5048,24 @@ export interface components {
             rule: string;
             /** Source */
             source: string;
+        };
+        /** LiveTokens */
+        LiveTokens: {
+            /** Day */
+            day: number;
+            /** Hour */
+            hour: number;
+            /** Model */
+            model: string;
+        };
+        /** LiveUsage */
+        LiveUsage: {
+            /** Limits */
+            limits: components["schemas"]["LiveLimit"][];
+            /** Output Tokens */
+            output_tokens: components["schemas"]["LiveTokens"][];
+            /** Requests */
+            requests: components["schemas"]["LiveRequests"][];
         };
         /** LoopBilling */
         LoopBilling: {
@@ -8929,6 +9074,21 @@ export interface components {
             range_totals: components["schemas"]["Counts"];
             spend_by_provider: components["schemas"]["SpendByProvider"];
         };
+        /** UsageSource */
+        UsageSource: {
+            /** Detail */
+            detail: string;
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Ok At */
+            ok_at: string | null;
+            /** Status */
+            status: string;
+            /** Tried At */
+            tried_at: string | null;
+        };
         /** UsageWindows */
         UsageWindows: {
             "7d": components["schemas"]["UsageCells"];
@@ -12421,6 +12581,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Forecast"];
+                };
+            };
+        };
+    };
+    get_usage_google_audit_usage_google_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoogleUsage"];
                 };
             };
         };

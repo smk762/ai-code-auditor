@@ -316,6 +316,9 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit credit` | Provider account credit: record a reading of the prepaid balance, or show credit left (the reading minus spend recorded since) |
 | `ai-audit credit set` | Record a reading of a provider account's prepaid balance, taken now |
 | `ai-audit credit show` | Budget left, credit left (or unknown) and run-out per provider |
+| `ai-audit provider-usage` | What Google says was billed and used, and Antigravity's quotas (auditor/google_collectors.py): read them now, or show them |
+| `ai-audit provider-usage sync` | Read each configured source that is due; exits 1 when one fails |
+| `ai-audit provider-usage show` | The bill, balance left, live usage and quotas last read |
 | `ai-audit ecosystem-run` | Run ecosystem audit pipeline |
 | `ai-audit rest-run` | Night conductor rest session (scanners → Opus workers → packs → status report) |
 | `ai-audit hunt-weekly` | Weekly Opus bughunt pass (conductor/weekly_hunt.py): the bughunt tool loop on the repos that changed most, in the hunter_weekly lane; findings become packs, counted new or already known |
