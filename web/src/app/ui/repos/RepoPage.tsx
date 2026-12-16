@@ -46,7 +46,7 @@ function Body({ d }: { d: Data }) {
           ? <>Most severe first, from <a className="mono" href={runUrl(run.run_id)}>{run.run_id}</a> ({ago(run.started_at)}) · <AppLink href={findingsUrl({ repo: r.name })}>all findings</AppLink></>
           : "From the newest finished audit."}>
           {findings && <StackBar parts={SEVERITY_PARTS} counts={findings.by_severity} legend />}
-          {!d.top_findings.length ? <Empty>No findings.</Empty> : (
+          {!d.top_findings.length ? <Empty>{findings ? "No findings." : "No run has findings stored."}</Empty> : (
             <div className="table-wrap"><table><tbody>
               {d.top_findings.map((f) => (
                 <tr key={f.id}>

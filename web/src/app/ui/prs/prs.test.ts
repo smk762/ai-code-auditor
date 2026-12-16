@@ -27,6 +27,11 @@ describe("what to clear first", () => {
     expect(held(d, "harbour").cycles).toEqual([]);
     expect(held(d, "quill").roots).toEqual([]);
   });
+  it("includes a cycle between other repos that holds this one up", () => {
+    const behind = { ...d, linchpins: d.linchpins.map((l) => (l.cycle ? { ...l, repos_held: [...l.repos_held, "quill"] } : l)) };
+    expect(held(behind, "quill").cycles.map((c) => c.id)).toEqual(["cycle-1"]);
+    expect(held(behind, "quill").roots).toEqual([]);
+  });
 });
 
 it("idle and P0 cut across the states", () => {

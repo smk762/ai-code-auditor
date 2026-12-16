@@ -28,12 +28,15 @@ def _read(path: Path) -> dict[str, Any] | None:
     return data
 
 
-def _prs(out: Path) -> dict[str, Any] | None:
+def _prs(out: Path, errors: list[str]) -> dict[str, Any] | None:
+    """The hourly report's counts. They leave out a repo GitHub didn't answer for, so those are named in *errors*."""
     from auditor.pr_intel import REPORT_NAME
 
     rep = _read(out / REPORT_NAME)
     if rep is None:
         return None
+    if unread := [str(e["repo"]) for e in rep.get("errors") or []]:
+        errors.append(f"pull requests: not read for {', '.join(unread[:3])}" + (f" and {len(unread) - 3} more" if len(unread) > 3 else ""))
     counts = rep.get("counts") or {}
     return {"generated_at": rep.get("generated_at"), **{k: int(counts.get(k) or 0) for k in ("open", "blocked", "ready", "p0")}}
 
@@ -84,7 +87,8 @@ def _attention(d: dict[str, Any], jobs: list[str], high: Counter) -> list[dict[s
         add("spend", "critical" if over else "warn",
             "This month's budget is spent" if over else f"{spend['spent'] / spend['cap']:.0%} of this month's budget is spent")
     if prs and prs["p0"]:
-        add("prs_p0", "critical", _n(prs["p0"], "pull request or issue holds", "pull requests or issues hold") + " up another repo")
+        add("prs_p0", "critical", _n(prs["p0"], "pull request or issue is", "pull requests or issues are") + " P0: other work waits on "
+            + ("it" if prs["p0"] == 1 else "them"))
     if high:
         add("packs_high", "critical" if high["CRITICAL"] else "warn",
             f"{_n(high.total(), 'open pack is', 'open packs are')} critical or high")
@@ -101,7 +105,7 @@ def overview_data(output_dir: str | Path) -> dict[str, Any]:
     out = Path(output_dir)
     d = ui.summary_data(out)
     errors = d["errors"]
-    d["prs"] = section("pull requests", lambda: _prs(out), None, errors, page="summary")
+    d["prs"] = section("pull requests", lambda: _prs(out, errors), None, errors, page="summary")
     d["night"] = section("night", lambda: _night(out), None, errors, page="summary")
     jobs: list[str] = section("jobs", lambda: _failed_jobs(out), [], errors, page="summary")
     high: Counter = section("open packs", lambda: _open_high(out), Counter(), errors, page="summary")
