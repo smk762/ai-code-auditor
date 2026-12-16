@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -66,8 +67,7 @@ def test_the_classifiers_and_the_recurrence_judge_run_one_at_a_time(tmp_path: Pa
         finding_class_llm.classify_rows(rows, "claude-haiku-5-5", tmp_path, system="s")
     with pytest.raises(_Stop):
         finding_class_council.run(rows, tmp_path, tmp_path, record=False)
-    monkeypatch.setattr(recurrence_judge, "_labelled", lambda *_: [])
-    monkeypatch.setattr(recurrence_judge, "build_requests", lambda *_, **__: [])
+    (tmp_path / "recurrence_pairs.json").write_text('{"items": []}', encoding="utf-8")
     with pytest.raises(_Stop):
         recurrence_judge.judge(tmp_path, labels={})
     assert made == [True, True, True]
@@ -77,9 +77,11 @@ def test_a_failed_request_harvested_later_frees_its_reservation(tmp_path: Path, 
     """It is never charged. Only the run that sent it released it, so one harvested by a later run held its money
     until the reservation lapsed, 26 hours on."""
     fake = FakeClient(reply=lambda p: "answer", fail_ids={_req(1).custom_id})
-    sender = Runner(tmp_path, client=fake, poll_s=0)
-    sender._harvest = lambda *a, **k: False  # type: ignore[method-assign]  # still running when its process ended
-    sender.run("t", [_req(1)])
+    batches = fake.messages.batches
+    ended, batches.retrieve = batches.retrieve, lambda bid: SimpleNamespace(
+        processing_status="in_progress", request_counts=SimpleNamespace(processing=1))
+    Runner(tmp_path, client=fake, poll_s=0, max_wait_s=0).run("t", [_req(1)])  # gives up while the batch still runs
+    batches.retrieve = ended
     assert ledger.reserved("wiki") > 0
     assert Runner(tmp_path, client=fake, poll_s=0).harvest_pending() == 1
     assert ledger.reserved("wiki") == 0
