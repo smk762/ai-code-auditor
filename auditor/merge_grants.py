@@ -39,6 +39,7 @@ MIN_REASON = 20
 MAX_DAYS = 30
 _AT_SKEW = timedelta(minutes=5)  # how far a grant's `at` may sit ahead of this host's clock
 MAX_REPOS = 50
+_ABOUT = {"grant": "id", "revoke": "grant"}  # each action and the field naming its grant (authority_log.read)
 
 
 class GrantError(ValueError):
@@ -52,7 +53,7 @@ def _out(output_dir: str | Path | None) -> Path:
 def _read(output_dir: str | Path | None, log_name: str = LOG_NAME) -> list[dict[str, Any]]:
     """The log's rows, or none of them when it doesn't read whole: the line that can't be read may be a revocation,
     so no grant stands."""
-    log = authority_log.read(_out(output_dir) / log_name)
+    log = authority_log.read(_out(output_dir) / log_name, _ABOUT)
     if log.damage:
         logger.warning("%s: no grant in it counts until then", log.damage)
         return []
@@ -66,7 +67,7 @@ def _append(output_dir: str | Path | None, row: dict[str, Any], log_name: str = 
 def check_readable(output_dir: str | Path | None, log_name: str = LOG_NAME) -> None:
     """GrantError when the log doesn't read whole: a grant added to it would not count, and every grant in it is off
     already, so there is nothing to revoke. Tag grants ask the same of theirs."""
-    if damage := authority_log.read(_out(output_dir) / log_name).damage:
+    if damage := authority_log.read(_out(output_dir) / log_name, _ABOUT).damage:
         raise GrantError(f"{damage}, then try again. Until then no grant in it counts")
 
 

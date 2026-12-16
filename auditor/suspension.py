@@ -39,6 +39,7 @@ logger = logging.getLogger(__name__)
 LOG_NAME = "autonomy_suspensions.jsonl"
 ANY = "*"
 UNREADABLE = "sus-unreadable-log"  # the suspension a damaged log stands for; no resume lifts it, repairing the log does
+_ABOUT = {"suspend": "id", "resume": "suspension"}  # each action and the field naming its suspension
 MIN_REASON = 20
 MAX_GATES_AGE = timedelta(hours=1)  # `autonomy resume` evaluates the gates just before it asks
 GATE_STATUSES = frozenset({"pass", "fail", "insufficient", "pending"})  # trust_eval.Gate.status
@@ -59,17 +60,21 @@ def _append(output_dir: str | Path | None, row: dict[str, Any]) -> None:
 def active(output_dir: str | Path | None = None) -> list[dict[str, Any]]:
     """Suspensions not yet resumed, oldest first. A log that doesn't read whole adds one over everything
     (:data:`UNREADABLE`): the line that can't be read may be a suspension."""
-    log = authority_log.read(_out(output_dir) / LOG_NAME)
+    log = authority_log.read(_out(output_dir) / LOG_NAME, _ABOUT)
+    # a line completed by hand may lack a field, or hold it empty or in another type: such a scope covers everything,
+    # and every reader finds each field
+    blank = {"action": "suspend", "id": "", "at": "", "repo": ANY, "finding_class": ANY, "agent": ANY, "reason": "",
+             "by": "", "gates": []}
     live: dict[str, dict[str, Any]] = {}
     for row in log.rows:
         if row.get("action") == "suspend":
-            live[str(row.get("id"))] = row
+            usable = {k: v for k, v in row.items() if type(v) is type(blank.get(k, v)) and str(v).strip()}
+            live[str(row.get("id"))] = {**blank, **usable}
         elif row.get("action") == "resume":
             live.pop(str(row.get("suspension")), None)
     out = list(live.values())
     if log.damage:
-        out.append({"action": "suspend", "id": UNREADABLE, "at": "", "repo": ANY, "finding_class": ANY, "agent": ANY,
-                    "reason": log.damage, "by": "unreadable-log", "gates": []})
+        out.append({**blank, "id": UNREADABLE, "reason": log.damage, "by": "unreadable-log"})
     return out
 
 
@@ -150,9 +155,11 @@ def resume(suspension_id: str, *, reason: str, gates_report: dict[str, Any], by:
     """Lift one suspension. *gates_report* must be a fresh ``trust_eval.evaluate`` result."""
     if len((reason or "").strip()) < MIN_REASON:
         raise ResumeRefused(f"resuming needs a reason of at least {MIN_REASON} characters")
-    if suspension_id == UNREADABLE:
-        raise ResumeRefused("the suspension log doesn't read whole: repair it (auditor/authority_log.py), and this lifts")
-    sus = next((s for s in active(output_dir) if s.get("id") == suspension_id), None)
+    held = active(output_dir)
+    if any(s["id"] == UNREADABLE for s in held):
+        raise ResumeRefused("the suspension log doesn't read whole, so everything stays suspended whatever is resumed: "
+                            "a person must repair it first (auditor/authority_log.py)")
+    sus = next((s for s in held if s.get("id") == suspension_id), None)
     if sus is None:
         raise ResumeRefused(f"no active suspension {suspension_id!r}")
     _check_fresh(gates_report, sus, now or datetime.now(UTC))
@@ -205,17 +212,27 @@ def auto_suspend(gates_report: dict[str, Any], *, output_dir: str | Path | None 
 def _notify(row: dict[str, Any]) -> list[dict[str, Any]]:
     from conductor.webhook import notify_extra_targets
 
-    summary = f"Autonomy suspended ({row['id']}): {row['reason']}. Resume: ai-audit autonomy resume {row['id']}"
+    way_out = ("No resume lifts it, repairing the log does (auditor/authority_log.py)" if row["id"] == UNREADABLE
+               else f"Resume: ai-audit autonomy resume {row['id']}")
+    summary = f"Autonomy suspended ({row['id']}): {row['reason']}. {way_out}"
     return notify_extra_targets(status={"type": "autonomy_suspended", "source": "ai-code-auditor",
                                         "summary": summary, "summary_one_liner": summary, "suspension": row})
 
 
 def auto_suspend_quietly(output_dir: str | Path) -> str:
-    """The nightly step after the gates. Never raises."""
+    """The nightly step after the gates. Never raises. A log that doesn't read whole suspends everything without a
+    row or a notice of its own, so this step sends one every night until it is repaired."""
+    damaged = next((s for s in active(output_dir) if s["id"] == UNREADABLE), None)
+    if damaged:
+        try:
+            _notify(damaged)
+        except Exception:  # the suspension stands whether or not the notice went out
+            logger.exception("autonomy suspension %s: notifying failed", UNREADABLE)
+    also = f"suspended {UNREADABLE}: {damaged['reason']}; " if damaged else ""
     try:
         rep = json.loads((_out(output_dir) / "trust_eval.json").read_text(encoding="utf-8"))
         row = auto_suspend(rep, output_dir=output_dir)
-        return f"suspended {row['id']}: {row['reason']}" if row else "no zero-tolerance breach"
+        return also + (f"suspended {row['id']}: {row['reason']}" if row else "no zero-tolerance breach")
     except Exception as exc:  # reported, never fatal to the nightly run
         logger.exception("autonomy auto-suspend failed")
-        return f"failed: {exc}"
+        return f"{also}failed: {exc}"
