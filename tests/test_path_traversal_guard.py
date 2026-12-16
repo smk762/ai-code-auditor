@@ -88,7 +88,8 @@ def test_silent_on_the_negative_fixture() -> None:
 
 def test_ruff_agrees_on_the_fixtures() -> None:
     """Ruff's S202 fires on the marked ``ruff`` lines (an extractall without ``filter="data"``)."""
-    ruff = shutil.which("ruff") or shutil.which("ruff", path=str(Path(sys.executable).parent))
+    # the interpreter's own first: the proof sandbox refuses to run one from a venv it finds on the host's PATH
+    ruff = shutil.which("ruff", path=str(Path(sys.executable).parent)) or shutil.which("ruff")
     if not ruff:
         pytest.skip("ruff is not installed")
     r = subprocess.run([ruff, "check", "--isolated", "--select", "S202", "--output-format", "concise",

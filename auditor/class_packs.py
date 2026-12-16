@@ -15,8 +15,8 @@ commit, proof test, fixtures). The nightly step then proves it and closes childr
    fixture and staying quiet on a negative one, and the second run shows the test isn't vacuous.
    It's the evidence bar's repro rule (#58), applied to the guard.
 3. **Attributed:** the guard closes only what its own rule covers. A guard recorded with a static
-   rule (``rule="ruff:B905,S110,S112"``, or argus-ci's: ``"suite:data-path-join"``) is run on the child's file as it was just before the guard
-   commit. A hit counts toward the child when the code around it names the finding's identifiers
+   rule (``rule="ruff:B905,S110,S112"``, or argus-ci's: ``"suite:data-path-join"``) is run on the
+   child's file as it was just before the guard commit. A hit counts toward the child when the code around it names the finding's identifiers
    (``rule_attributed``): two shared names, one of them distinctive, or one when the hit's text
    also sits in the child's cited snippet. Line numbers alone never attribute: a diff_audit child
    cites the start of its unit (a ``def``, a module docstring), not the bad line.
