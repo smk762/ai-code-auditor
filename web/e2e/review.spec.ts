@@ -15,6 +15,16 @@ test.describe("Overview", () => {
     await expect(page.getByRole("img", { name: /^Critical 1, High 2/ })).toBeVisible();
   });
 
+  test("a suspension is the first line, and it goes to the gates", async ({ page, api }) => {
+    const text = "Autonomy suspended since 2026-12-16 (sus-d0d739270a): every agent's PRs are held. zero-tolerance gate(s) failed: evidence.seeded_recall. It lifts by itself the night evidence.seeded_recall passes, due 2026-12-19";
+    const summary = fixture<{ attention: object[] }>("review/summary.json");
+    api.answer("/audit/summary.json", { json: { ...summary, attention: [{ kind: "suspended", level: "critical", text }, ...summary.attention] } });
+    await page.goto("/");
+    const first = page.locator(".attention a").first();
+    await expect(first).toContainText("every agent's PRs are held");
+    await expect(first).toHaveAttribute("href", "/ui/trust/gates#gates");
+  });
+
   test("a section that failed is named, and never reads as all clear", async ({ page, api }) => {
     api.answer("/audit/summary.json", { json: { ...fixture<object>("review/summary.json"), last_run: null, findings: null, packs: null, spend: null, prs: null, night: null, attention: [], errors: ["runs: RuntimeError: database is down"] } });
     await page.goto("/");

@@ -36,6 +36,7 @@ const USAGE = menu("Usage", "/ui/usage");
 
 function target(kind: Data["attention"][number]["kind"], d: Data): string {
   switch (kind) {
+    case "suspended": return "/ui/trust/gates#gates";
     case "run": return d.last_run ? runUrl(d.last_run.run_id) : "/ui/runs";
     case "spend": return USAGE;
     case "jobs": return menu("Timers", "/ui/timers");
@@ -52,8 +53,8 @@ function Attention({ d }: { d: Data }) {
     <Card title="Needs attention" hint={d.night?.headline ? <>Last night: {d.night.headline} ({ago(d.night.generated_at)}) · <AppLink href={menu("Night", "/ui/night")}>night summary</AppLink></> : undefined}>
       {d.attention.length ? (
         <ul className="attention">
-          {d.attention.map((a) => (
-            <li key={a.kind}><AppLink href={target(a.kind, d)} data-level={a.level}>{a.text}<ChevronRight size={14} aria-hidden="true" /></AppLink></li>
+          {d.attention.map((a, i) => (
+            <li key={`${a.kind}-${i}`}><AppLink href={target(a.kind, d)} data-level={a.level}>{a.text}<ChevronRight size={14} aria-hidden="true" /></AppLink></li>
           ))}
         </ul>
       ) : <Empty>{d.errors.length ? "Nothing in the data that loaded; some of it did not." : "Nothing needs you right now."}</Empty>}

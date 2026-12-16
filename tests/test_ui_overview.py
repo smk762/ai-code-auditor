@@ -72,3 +72,17 @@ def test_the_route_answers_with_no_reports_at_all(client: TestClient, memdb, tmp
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path / "empty"))
     d = client.get("/audit/summary.json").json()
     assert d["attention"] == [] and d["prs"] is None and d["errors"] == []
+
+
+def test_a_suspension_is_the_first_thing_the_overview_says(out: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from auditor import suspension
+
+    _write(out, "timers.json", {"units": [{"unit": "ai-audit-watchdog", "health": "fail"}]})
+    sus = suspension.suspend(reason="zero-tolerance gate(s) failed: evidence.seeded_recall", by="auto:evidence.seeded_recall",
+                             gates=["evidence.seeded_recall"], output_dir=out, now=datetime.now(UTC) - timedelta(days=4))
+    first = ui_overview.overview_data(out)["attention"][0]
+    assert (first["kind"], first["level"]) == ("suspended", "critical")
+    assert sus["id"] in first["text"] and "every agent's PRs are held" in first["text"]
+    assert "lifts by itself the night evidence.seeded_recall passes" in first["text"] and "overdue since" in first["text"]

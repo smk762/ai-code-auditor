@@ -1605,6 +1605,7 @@
         "properties": {
           "kind": {
             "enum": [
+              "suspended",
               "run",
               "spend",
               "jobs",

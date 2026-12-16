@@ -129,7 +129,7 @@ def _next(rank: str, u: Mapping[str, Any], eff: Mapping[str, Any], cfg: Any, age
           pinned: Mapping[str, Any] | None, suspended: Mapping[str, Any] | None) -> dict[str, Any]:
     """The next rank and what still stands before it. Toward ``merge``: :func:`autonomy.promotion_needs` on the
     state's run, candidates and verdict, then the ceiling. Toward ``pr`` from ``report``: the override or the
-    suspension that holds it there, which only a person lifts."""
+    suspension that holds it there: a person lifts it, and an automatic one also lifts itself once its gates pass."""
     from auditor import autonomy
 
     n = int(u.get("n") or cfg.earn[tier])
@@ -141,7 +141,11 @@ def _next(rank: str, u: Mapping[str, Any], eff: Mapping[str, Any], cfg: Any, age
     if rank == "report":
         held = (f"suspension {suspended.get('id')}: {suspended.get('reason')}" if suspended
                 else f"the override pinning it: {pinned.get('reason')}" if pinned else "its rank")
-        return {"rank": "pr", "needs": [{"code": "lifted", "text": f"a person lifts {held}"}],
+        auto = bool(suspended) and str(suspended.get("by", "")).startswith("auto:")
+        gates = list((suspended or {}).get("gates") or [])
+        lift = (f"{held}. It lifts by itself the night {', '.join(gates)} {'passes' if len(gates) == 1 else 'pass'} "
+                "on a fresh run, or a person lifts it" if auto else f"a person lifts {held}")
+        return {"rank": "pr", "needs": [{"code": "lifted", "text": lift}],
                 "progress": {"run": run, "n": n, "fraction": min(1.0, run / n) if n else 1.0}}
     needs: list[dict[str, Any]]
     if agent == autonomy.UNKNOWN_AGENT:

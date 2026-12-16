@@ -528,15 +528,39 @@ def evaluate(output_dir: str | Path | None = None, *, record: bool = True,
     return report
 
 
+WEEKLY = timedelta(days=7)
+WHILE_HELD = timedelta(hours=20)  # once a night, whatever time the night's run reaches the gates
+
+
+def _held_reports(out: Path) -> set[str]:
+    """The seeded reports behind the gates an automatic suspension waits on. Those evals re-run every night while it
+    holds, not weekly: a fix merged today lifts it tomorrow night, well inside its three days (suspension.DEADLINE).
+    The week's seed is kept, so the re-run judges the very sample that failed."""
+    try:
+        from auditor.harness_changes import POINT
+        from auditor.suspension import held_gates
+
+        return {POINT[g] for g in held_gates(out) if POINT.get(g)}
+    except Exception as exc:  # noqa: BLE001 — at worst the weekly schedule stands
+        logger.warning("suspension gates unreadable, seeded evals keep their weekly schedule: %s", exc)
+        return set()
+
+
+def _rerun_after(name: str, held: set[str]) -> timedelta:
+    return WHILE_HELD if name in held else WEEKLY
+
+
 def evaluate_quietly(output_dir: str | Path | None = None, *, seeded_runner: Callable[..., Any] | None = None,
                      guard_runner: Callable[..., Any] | None = None) -> dict[str, Any]:
-    """Pipeline tail: refresh each seeded eval when it's a week old, then evaluate. Never raises."""
+    """Pipeline tail: refresh each seeded eval when it's a week old (a night old while an automatic suspension waits on
+    its gates), then evaluate. Never raises."""
     if os.getenv("AI_AUDIT_TRUST_EVAL", "1").strip().lower() in {"0", "false", "no", "off"}:
         return {"skipped": "AI_AUDIT_TRUST_EVAL=0"}
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
+    held = _held_reports(out)
     try:
         s = _read_json(out / SEEDED_NAME)
-        if s is None or _age(s.get("at")) > timedelta(days=7):
+        if s is None or _age(s.get("at")) > _rerun_after(SEEDED_NAME, held):
             from auditor import eval_seeded
 
             (seeded_runner or eval_seeded.run)(out)
@@ -544,7 +568,7 @@ def evaluate_quietly(output_dir: str | Path | None = None, *, seeded_runner: Cal
         logger.warning("seeded eval failed: %s", exc)
     try:
         gs = _read_json(out / GUARD_SEEDED_NAME)
-        if gs is None or _age(gs.get("at")) > timedelta(days=7):
+        if gs is None or _age(gs.get("at")) > _rerun_after(GUARD_SEEDED_NAME, held):
             from auditor import guard_seeded
 
             (guard_runner or guard_seeded.run)(out)

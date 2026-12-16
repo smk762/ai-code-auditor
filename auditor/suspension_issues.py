@@ -1,0 +1,160 @@
+"""One P0 issue per automatic suspension (#273): what failed, how it lifts, and by when.
+
+An automatic suspension stops every agent's PRs, so what caused it is P0: the work it holds waits on it. After the
+nightly gates (``suspension.auto_suspend_quietly``) this step makes sure each active automatic suspension has an open
+issue in this repo labelled P0, and closes the issue of each one that was lifted, saying how. The issue is found by its
+suspension id in the title, so the step can run any number of times; one closed by hand while its suspension still
+holds is reopened, since closing the issue doesn't lift anything.
+
+The issue names gates, values and the way out, never a finding's detail: this repo is public. A suspension a person
+made (``ai-audit autonomy suspend``) gets no issue: that person already knows why.
+"""
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from auditor import suspension
+
+logger = logging.getLogger(__name__)
+
+LABEL = "P0"
+REPO = "ai-code-auditor"
+TITLE_MARK = "Autonomy suspended"
+
+Call = Callable[..., Any]  # (method, path, body=None) -> the decoded JSON reply
+
+
+def _title(sus: dict[str, Any]) -> str:
+    gates = ", ".join(sus.get("gates") or []) or "a zero-tolerance gate"
+    return f"{TITLE_MARK} ({sus['id']}): {gates} failed"
+
+
+def _pct(v: Any) -> str:
+    return f"{v:.1%}" if isinstance(v, (int, float)) else "—"
+
+
+def body(sus: dict[str, Any], gates_report: dict[str, Any] | None) -> str:
+    """The issue text: each gate that suspended it, the deadline and the way out."""
+    gates = {g.get("id"): g for g in (gates_report or {}).get("gates") or [] if isinstance(g, dict)}
+    rows = []
+    for gid in sus.get("gates") or []:
+        g = gates.get(gid) or {}
+        rows.append(f"| `{gid}` | {g.get('description', '')} | {_pct(g.get('value'))} (n={g.get('n', '—')}) | "
+                    f"{g.get('op', '')} {_pct(g.get('threshold'))} | {g.get('status', 'unknown')} |")
+    due = suspension.due(sus)
+    return "\n".join([
+        (f"Every agent's PRs are held at `report` since {sus.get('at')}: suspension `{sus['id']}`, scope "
+         f"`{sus.get('repo')}/{sus.get('finding_class')}/{sus.get('agent')}`."),
+        "",
+        "| Gate | Measures | Value | Bar | Status |",
+        "| --- | --- | --- | --- | --- |",
+        *rows,
+        "",
+        (f"**Due {due.date().isoformat() if due else 'unknown'}** ({suspension.DEADLINE.days} days). Past that, the "
+         "watchdog fails `suspension:overdue`."),
+        "",
+        ("**How it lifts.** A zero-tolerance gate failing means a checker is broken or the eval measuring it is. Find "
+         "which, and fix that: never the seed, so the miss can't simply be tuned away. The evals behind these gates "
+         "re-run every night while the suspension holds. The first night every gate it names passes on a run measured "
+         "after the suspension, it lifts by itself and this issue closes. By hand, after a fresh gate run: "
+         f"`ai-audit autonomy resume --id {sus['id']} --reason \"...\"`."),
+        "",
+        "Gates page: `/ui/trust/gates`. Code: `auditor/suspension.py`.",
+    ])
+
+
+def _github() -> tuple[str, Call] | None:
+    from auditor.awaiting_evidence import GitHubHub
+    from auditor.github_auth import github_token
+    from auditor.merge_trust import github_slug
+
+    token, slug = github_token(), github_slug(REPO)
+    if not token or not slug:
+        return None
+    return slug, GitHubHub(token)._call
+
+
+def _ours(call: Call, slug: str) -> list[dict[str, Any]]:
+    """Every issue (open or closed) labelled P0 that this step made, newest first."""
+    out: list[dict[str, Any]] = []
+    for page in range(1, 11):
+        got = call("GET", f"/repos/{slug}/issues?state=all&labels={LABEL}&per_page=100&page={page}") or []
+        out += [i for i in got if not i.get("pull_request") and str(i.get("title", "")).startswith(TITLE_MARK)]
+        if len(got) < 100:
+            break
+    return out
+
+
+def sync(output_dir: str | Path, *, gates_report: dict[str, Any] | None = None,
+         github: tuple[str, Call] | None = None) -> dict[str, list[str]]:
+    """Open (or reopen) the P0 issue of each active automatic suspension; close the issue of each lifted one."""
+    from auditor.profile import refuse
+
+    refuse("suspension P0 issues on GitHub")  # public or suite-only (auditor/profile.py)
+    gh = github or _github()
+    done: dict[str, list[str]] = {"opened": [], "reopened": [], "closed": [], "errors": []}
+    if gh is None:
+        done["errors"].append("no GitHub token or no GitHub mirror for this repo")
+        return done
+    slug, call = gh
+    issues = _ours(call, slug)
+
+    def find(sus_id: str) -> dict[str, Any] | None:
+        return next((i for i in issues if f"({sus_id})" in str(i.get("title", ""))), None)
+
+    live = [s for s in suspension.active(output_dir)
+            if s["id"] != suspension.UNREADABLE and str(s.get("by", "")).startswith("auto:")]
+    for sus in live:
+        try:
+            issue = find(sus["id"])
+            if issue is None:
+                made = call("POST", f"/repos/{slug}/issues",
+                            {"title": _title(sus), "body": body(sus, gates_report), "labels": [LABEL]})
+                done["opened"].append(f"#{made.get('number')}")
+            elif issue.get("state") == "closed":
+                n = issue["number"]
+                call("PATCH", f"/repos/{slug}/issues/{n}", {"state": "open"})
+                call("POST", f"/repos/{slug}/issues/{n}/comments",
+                     {"body": f"Reopened: suspension `{sus['id']}` still holds. Closing the issue lifts nothing."})
+                done["reopened"].append(f"#{n}")
+        except Exception as exc:  # noqa: BLE001 — one issue failing never stops the others
+            done["errors"].append(f"{sus['id']}: {type(exc).__name__}: {str(exc)[:200]}")
+    held = {s["id"] for s in suspension.active(output_dir)}
+    lifted = suspension.resumed(output_dir)
+    for issue in issues:
+        sus_id = str(issue.get("title", "")).split("(", 1)[-1].split(")", 1)[0]
+        if issue.get("state") != "open" or sus_id in held or sus_id not in lifted:
+            continue
+        r, n = lifted[sus_id], issue["number"]
+        try:
+            call("POST", f"/repos/{slug}/issues/{n}/comments",
+                 {"body": f"Lifted {r.get('at')} by `{r.get('by')}`: {r.get('reason')} (gates evaluated "
+                          f"{r.get('gates_at')})."})
+            call("PATCH", f"/repos/{slug}/issues/{n}", {"state": "closed", "state_reason": "completed"})
+            done["closed"].append(f"#{n}")
+        except Exception as exc:  # noqa: BLE001 — one issue failing never stops the others; it is reported
+            done["errors"].append(f"#{n}: {type(exc).__name__}: {str(exc)[:200]}")
+    return done
+
+
+def sync_quietly(output_dir: str | Path) -> str:
+    """The nightly step after the kill switch. Never raises."""
+    import json
+
+    from auditor.profile import ProfileRefused
+
+    try:
+        try:
+            rep = json.loads((Path(output_dir) / "trust_eval.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            rep = None
+        done = sync(output_dir, gates_report=rep)
+    except ProfileRefused as exc:
+        return f"skipped: {exc}"
+    except Exception as exc:  # reported with its traceback, never fatal to the nightly run
+        logger.exception("suspension issues failed")
+        return f"failed: {exc}"
+    return ", ".join(f"{k} {' '.join(v)}" for k, v in done.items() if v) or "nothing to do"

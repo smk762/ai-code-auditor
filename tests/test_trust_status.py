@@ -164,6 +164,15 @@ def test_a_suspended_unit_answers_report_and_says_a_person_lifts_it(tmp_path: Pa
     assert not got["unlocks"]["may_open_pr"]
 
 
+def test_an_automatic_suspension_says_it_lifts_itself_when_its_gate_passes(tmp_path: Path) -> None:
+    c = cfg()
+    _refresh(tmp_path, _units([_pr(1)]), c)
+    sus = suspension.suspend(reason="zero-tolerance gate(s) failed: evidence.seeded_recall", by="auto:evidence.seeded_recall",
+                             gates=["evidence.seeded_recall"], output_dir=tmp_path)
+    [need] = _cell(trust_status.build(tmp_path, cfg=c, now=NOW), CC, "LOW")["next"]["needs"]
+    assert sus["id"] in need["text"] and "lifts by itself the night evidence.seeded_recall passes" in need["text"]
+
+
 def test_a_pinned_unit_shows_the_pin(tmp_path: Path) -> None:
     c = cfg(overrides=[{"agent": CC, "tier": "LOW", "rank": "report", "reason": "findings only while we look"},
                        {"agent": CC, "repo": "a", "rank": "report", "reason": "release freeze on a"}])

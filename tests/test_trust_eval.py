@@ -510,3 +510,19 @@ def test_regressed_counts_the_same_defect_only_from_a_fresh_measured_share(tmp_p
     assert (got["share"], got["n"], got["at"]) == (0.5, 40, "2026-12-12")
     stale = trust_eval.regressed_share_eval(tmp_path, now=now + timedelta(days=61))
     assert "older than 60 days" in stale["why"]
+
+
+def test_a_seeded_eval_a_suspension_waits_on_reruns_every_night(tmp_path: Path) -> None:
+    """A weekly eval would hold a suspension it caused for up to a week; it should lift within three days."""
+    from auditor import suspension
+
+    calls, guard_calls = [], []
+    (tmp_path / trust_eval.SEEDED_NAME).write_text(json.dumps(seeded(age_days=1)))
+    (tmp_path / trust_eval.GUARD_SEEDED_NAME).write_text(json.dumps(guard_seeded(age_days=1)))
+    quietly = lambda: trust_eval.evaluate_quietly(tmp_path, seeded_runner=calls.append, guard_runner=guard_calls.append)
+    suspension.suspend(reason="a person's own suspension, which names no gate", by="cli", output_dir=tmp_path)
+    quietly()
+    assert calls == [] and guard_calls == []
+    suspension.suspend(reason="", by="auto:evidence.seeded_recall", gates=["evidence.seeded_recall"], output_dir=tmp_path)
+    quietly()
+    assert len(calls) == 1 and guard_calls == []  # only the eval behind the held gate
