@@ -54,16 +54,19 @@ export function rowProps(panel: ListPanel, id: string) {
 }
 
 /** The panel itself. `children` draws the open item; keys: J next, K previous, Esc close. `full` names the link to
- *  the item's own address, for an item whose page is on another site. */
+ *  the item's own address, for an item whose page is on another site; null for one with no page of its own. */
 export function SidePanel({ panel, label, full = "Full page", children }: {
-  panel: ListPanel; label: string; full?: string; children: (id: string) => ReactNode;
+  panel: ListPanel; label: string; full?: string | null; children: (id: string) => ReactNode;
 }) {
   const { openId, ids } = panel;
   const { at, prev, next } = around(ids, openId);
   const box = useRef<HTMLElement>(null);
   const was = useRef<string | null>(null);
-  const step = (to: string | null) => (to ? () => panel.show(to) : undefined);
-  useKeys({ Escape: openId ? panel.close : undefined, j: step(next), k: step(prev) });
+  // The address changes at once and the page a moment later, so a quick second key goes by the address.
+  const here = () => new URLSearchParams(window.location.search).get("open") || openId;
+  const step = (by: "prev" | "next") => () => { const to = around(ids, here())[by]; if (to) panel.show(to); };
+  const close = () => { was.current = here(); panel.close(); };
+  useKeys(openId ? { Escape: close, j: step("next"), k: step("prev") } : {});
 
   useEffect(() => {
     const rowLink = (id: string) => document.querySelector<HTMLElement>(`[data-row="${CSS.escape(id)}"]`);
@@ -83,8 +86,8 @@ export function SidePanel({ panel, label, full = "Full page", children }: {
       <div className="side-panel-bar">
         {at >= 0 && <Stepper at={at} of={ids.length} prev={prev} next={next}
           link={(to, l, body) => <button type="button" className="btn" title={l} aria-label={l} onClick={() => panel.show(to)}>{body}</button>} />}
-        <a className="btn" href={panel.urlOf(openId)}><Maximize2 size={13} aria-hidden="true" /> {full}</a>
-        <button type="button" className="btn" title="Close (Esc)" aria-label="Close" onClick={panel.close}><X size={14} aria-hidden="true" /></button>
+        {full && <a className="btn" href={panel.urlOf(openId)}><Maximize2 size={13} aria-hidden="true" /> {full}</a>}
+        <button type="button" className="btn" title="Close (Esc)" aria-label="Close" onClick={close}><X size={14} aria-hidden="true" /></button>
       </div>
       <div className="side-panel-body" key={openId}>{children(openId)}</div>
     </aside>
