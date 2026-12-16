@@ -186,41 +186,50 @@ def raw_hits(repo_name: str, repo_root: str | Path, *, cdir: Path | None = None)
             and isinstance(h.get("path"), str) and _in_repo(root, h["path"])]
 
 
-_WAIVER = re.compile(r"#(\s*)(nosemgrep|noqa)\b", re.IGNORECASE)
+# Every way a line or file is waived: semgrep's word (short or long form) anywhere in a comment, ruff's and flake8's
+# on a line or for the whole file, and ruff's own directives (disable, ignore, file-ignore).
+_WAIVER = re.compile(r"(?<=#)[ \t]*ruff[ \t]*:|\bnosem(?:grep)?\b|\bnoqa\b", re.IGNORECASE)
+# check.py exits 0 when semgrep timed out on a file or could only read part of it, and says so on stderr.
+_UNCHECKED = ("did not check this file", "could not fully read")
+SOURCE_TIMEOUT_S = 120
 
 
 def source_hits(source: str, path: str, rules: list[str], *, cdir: Path | None = None) -> list[tuple[str, int]] | None:
     """``(rule id, line)`` for each hit of *rules* in *source*, read as the repo file *path*, waived lines included: a
     waived line is still the pattern. The code is scanned alone, so a rule that reads other files sees none.
 
-    None when the scan couldn't run, *source* is Python that doesn't parse, or the catalogue lacks one of *rules*:
-    that is never "no hits" (#771)."""
-    cdir = cdir or catalogue_dir()
-    if cdir is None:
-        return None
+    None when the scan couldn't run or didn't read all of *source*, *source* is Python that doesn't parse, or the
+    catalogue lacks one of *rules*: that is never "no hits" (#771)."""
+    source = source.removeprefix("\ufeff")  # ast.parse refuses a BOM in a str; a file may start with one
     if path.endswith(".py"):
         try:
             ast.parse(source)
         except (SyntaxError, ValueError):
             return None  # the rules skip what they can't parse, so the file would read as clean
-    with tempfile.TemporaryDirectory(prefix="suite-source-") as tmp:
-        root = Path(tmp).resolve()
-        try:
+    try:
+        cdir = cdir or catalogue_dir()
+        if cdir is None:
+            return None
+        with tempfile.TemporaryDirectory(prefix="suite-source-") as tmp:
+            root = Path(tmp).resolve()
             target = fs.safe_join(root, path, label="path")
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(_WAIVER.sub(r"#\1waived", source), encoding="utf-8")
-            r = _run(cdir, ["scan", "--root", str(root), "--json"])
+            target.write_text(_WAIVER.sub("waived", source), encoding="utf-8")
+            r = _run(cdir, ["scan", "--root", str(root), "--json"], timeout=SOURCE_TIMEOUT_S)
             data = json.loads(r.stdout or "null") if r.returncode == 0 else None
-        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-            logger.warning("suite rules: could not scan %s: %s", path, exc)
-            return None
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        logger.warning("suite rules: could not scan %s: %s", path, exc)
+        return None
+    if any(s in r.stderr for s in _UNCHECKED):
+        logger.warning("suite rules: %s was not fully checked: %s", path, r.stderr.strip()[-300:])
+        return None
     known, hits = (data.get("rules"), data.get("hits")) if isinstance(data, dict) else (None, None)
     if not isinstance(known, dict) or not isinstance(hits, list) or not set(rules) <= set(known):
         logger.warning("suite rules: no usable answer for %s on %s", ", ".join(rules), path)
         return None
     out = []
     for h in hits:
-        if not isinstance(h, dict) or not isinstance(h.get("line"), int):
+        if not isinstance(h, dict) or not isinstance(h.get("line"), int) or h["line"] < 1:
             return None  # a hit that can't be placed may be one of ours
         if h.get("rule") in rules:
             out.append((h["rule"], h["line"]))
