@@ -155,6 +155,10 @@ class StateUnreadable(RuntimeError):
     """``_batches.json`` exists but can't be read or parsed: fix or move it by hand; it is never overwritten."""
 
 
+class RunInProgress(RuntimeError):
+    """Another exclusive runner on this root is mid-run: run again once it has finished."""
+
+
 @dataclass
 class StageStats:
     requested: int = 0
@@ -169,10 +173,13 @@ class StageStats:
 class Runner:
     def __init__(self, output_dir: str | Path, *, mode: str = "batch", client: Any = None,
                  poll_s: int = 30, max_wait_s: int = 6 * 3600, concurrency: int = 4,
-                 lane: str = LANE, subdir: str = "wiki"):
+                 lane: str = LANE, subdir: str = "wiki", exclusive: bool = False):
         """*lane* is the spend-ledger lane checked and charged; *subdir* (under *output_dir*)
         holds this runner's stored results and batch state. Other users (the finding-class
-        classifier) pass their own, so they never share a budget or a result cache with the wiki."""
+        classifier) pass their own, so they never share a budget or a result cache with the wiki.
+        *exclusive* refuses (:class:`RunInProgress`) to run while another exclusive runner on the same root does, in
+        this process or another. Two that overlap on the same requests would each submit and pay for them, under one
+        reservation (#625). A wiki build doesn't need it: ``wiki.refresh`` already holds its own lock."""
         if mode not in ("batch", "sync"):
             raise ValueError(f"mode must be batch or sync, not {mode!r}")
         self.lane = lane
@@ -180,6 +187,7 @@ class Runner:
         self.results_dir = self.root / "_results"
         self.state_path = self.root / "_batches.json"
         self.lock_path = self.root / "_batches.lock"
+        self.exclusive, self.run_lock_path = exclusive, self.root / "_run.lock"
         self.mode, self.poll_s, self.max_wait_s, self.concurrency = mode, poll_s, max_wait_s, concurrency
         self._client = client
         self._unrecorded: set[str] = set()  # custom_ids in a batch that was submitted but never made _batches.json
@@ -227,6 +235,22 @@ class Runner:
                 yield
             finally:
                 fcntl.flock(fh, fcntl.LOCK_UN)
+
+    @contextlib.contextmanager
+    def _only_run(self) -> Iterator[None]:
+        """Hold ``_run.lock`` for a whole run when this runner is exclusive. The lock goes with the process, so a
+        killed run never leaves it held."""
+        if not self.exclusive:
+            yield
+            return
+        self.root.mkdir(parents=True, exist_ok=True)
+        with open(self.run_lock_path, "a") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise RunInProgress(f"another run is using {self.root}: its answers are reused once it finishes, "
+                                    "so run this again then") from exc
+            yield
 
     def _update_state(self, change: Any) -> None:
         with self._locked():
@@ -355,6 +379,7 @@ class Runner:
                 else:
                     err = getattr(getattr(res, "error", None), "type", None) or res.type
                     self._store(Result(cid, error=f"batch result {res.type}: {err}"))
+                    self._release([cid])  # an errored, canceled or expired request is never charged
         self._update_state(lambda batches: batches.pop(batch_id, None))
         return True
 
@@ -420,6 +445,10 @@ class Runner:
 
     # ── the one entry point ──────────────────────────────────────────────────
     def run(self, stage: str, requests: list[Request]) -> tuple[dict[str, Result], StageStats]:
+        with self._only_run():
+            return self._run(stage, requests)
+
+    def _run(self, stage: str, requests: list[Request]) -> tuple[dict[str, Result], StageStats]:
         stats = StageStats(requested=len(requests))
         if self.mode == "batch":
             self.harvest_pending()

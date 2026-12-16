@@ -181,7 +181,7 @@ def classify_rows(rows: list[dict[str, Any]], model: str, output_dir: str | Path
     est = sum(r.est_usd for r, _ in reqs) * (1 if mode == "batch" else 2)
     if dry_run:
         return {"model": model, "requests": len(reqs), "est_usd": round(est, 4), "preds": None}
-    runner = runner or Runner(output_dir, mode=mode, lane=LANE, subdir="_classes")
+    runner = runner or Runner(output_dir, mode=mode, lane=LANE, subdir="_classes", exclusive=True)
     results, stats = runner.run(f"classify-{model}", [r for r, _ in reqs])
     preds = [UNCLASSIFIED] * len(rows)
     valid = set(tax.ids) | EXTRA_LABELS
