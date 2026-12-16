@@ -120,6 +120,23 @@ test("a finding leads to its pack, PR, runs, repo, wiki and neighbours", async (
   await expect(main.getByText("this finding has no pack")).toBeVisible();
 });
 
+test("a run that didn't review the file can't say a finding is new or gone", async ({ page, api }) => {
+  const seen = (run_id: string, unreviewed: boolean) => ({ run_id, started_at: "2026-01-09T03:00:00+00:00", finding: null, unreviewed });
+  const show = async (unreviewed: boolean) => {
+    api.answer("/audit/findings/101/detail.json", { json: {
+      ...fixture<object>("findings/detail-101.json"), previous: seen("repo-audit-0002", unreviewed), newest: seen("repo-audit-0000", unreviewed),
+    } });
+    await page.goto("/ui/findings/101");
+  };
+  const main = page.getByRole("main");
+  await show(false);
+  await expect(main.getByText("New here: not reported in")).toBeVisible();
+  await expect(main.getByText("Gone: not reported in")).toBeVisible();
+  await show(true);
+  await expect(main.getByText("which didn't review all of this file")).toHaveCount(2);
+  await expect(main.getByText(/New here|Gone/)).toHaveCount(0);
+});
+
 test("trends and dropped are pages, not ids, and a word is not a finding", async ({ page, api }) => {
   await page.goto("/ui/findings/trends");
   await expect(page.getByRole("heading", { name: "Findings over time" })).toBeVisible();

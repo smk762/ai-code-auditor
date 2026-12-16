@@ -7758,6 +7758,7 @@
       },
       "Sighting": {
         "additionalProperties": false,
+        "description": "``unreviewed``: the run didn't review all of the file, so a missing finding there isn't known to be gone.",
         "properties": {
           "finding": {
             "anyOf": [
@@ -7783,12 +7784,17 @@
               }
             ],
             "title": "Started At"
+          },
+          "unreviewed": {
+            "title": "Unreviewed",
+            "type": "boolean"
           }
         },
         "required": [
           "run_id",
           "started_at",
-          "finding"
+          "finding",
+          "unreviewed"
         ],
         "title": "Sighting",
         "type": "object"
@@ -11664,6 +11670,8 @@
             "name": "finding_id",
             "required": true,
             "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
               "title": "Finding Id",
               "type": "integer"
             }

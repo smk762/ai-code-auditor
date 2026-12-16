@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from auditor import ui_wiki
 from auditor.agent_pack import AgentCodingPack, rebuild_index, write_pack
@@ -119,6 +120,18 @@ def test_a_finding_knows_its_wording_in_the_run_before_and_that_it_is_gone(clien
     assert _get(client, "/audit/findings/7/detail.json")["previous"] is None  # run-2 didn't scan harbour
 
 
+def test_a_run_that_didnt_review_the_file_says_so(client: TestClient, runs: Path, memdb) -> None:
+    assert _get(client, "/audit/findings/3/detail.json")["newest"]["unreviewed"] is False
+    with memdb() as s:
+        for run_id in ("run-1", "run-3"):
+            run = s.execute(select(AuditRun).where(AuditRun.run_id == run_id)).scalar_one()
+            run.metadata_json = {**run.metadata_json, "extra": {"unreviewed_files": {"forge": ["src/queue.py"]}}}
+    d = _get(client, "/audit/findings/3/detail.json")
+    assert d["newest"]["finding"] is None and d["newest"]["unreviewed"] is True  # missing, not known to be gone
+    d = _get(client, "/audit/findings/4/detail.json")
+    assert d["previous"]["finding"] is None and d["previous"]["unreviewed"] is True  # not known to be new
+
+
 def test_a_finding_shows_its_packs_text_as_safe_html_and_its_prs(client: TestClient, runs: Path) -> None:
     (runs / "trust_prs.json").write_text(json.dumps({"prs": [
         {"repo": "forge", "number": 8, "title": "Close it", "url": "https://example.test/forge/pull/8",
@@ -135,6 +148,7 @@ def test_a_finding_shows_its_packs_text_as_safe_html_and_its_prs(client: TestCli
 def test_an_unknown_finding_is_404_and_a_word_is_never_an_id(client: TestClient, runs: Path) -> None:
     assert client.get("/audit/findings/999/detail.json").status_code == 404
     assert client.get("/audit/findings/trends/detail.json").status_code == 422
+    assert client.get(f"/audit/findings/{2**80}/detail.json").status_code == 422  # more than the id column holds
 
 
 def test_wiki_pages_about_a_file_are_those_that_cite_it_else_the_first(tmp_path: Path) -> None:

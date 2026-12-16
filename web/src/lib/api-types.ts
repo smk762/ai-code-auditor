@@ -3414,13 +3414,18 @@ export interface components {
              */
             side: "left" | "right" | "top";
         };
-        /** Sighting */
+        /**
+         * Sighting
+         * @description ``unreviewed``: the run didn't review all of the file, so a missing finding there isn't known to be gone.
+         */
         Sighting: {
             finding: components["schemas"]["SeenFinding"] | null;
             /** Run Id */
             run_id: string;
             /** Started At */
             started_at: string | null;
+            /** Unreviewed */
+            unreviewed: boolean;
         };
         /** SimilarMatch */
         SimilarMatch: {
