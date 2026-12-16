@@ -37,10 +37,22 @@
       "spend_cap_usd": 2.0,
       "runs": [
         {
+          "at": "2026-11-18T06:00:00+00:00",
+          "outcome": "failed",
+          "note": "report missing",
+          "cost_usd": 0.1
+        },
+        {
+          "at": "2026-11-18T18:00:00+00:00",
+          "outcome": "failed",
+          "note": "report missing",
+          "cost_usd": 0.1
+        },
+        {
           "at": "2026-11-19T06:00:00+00:00",
           "outcome": "failed",
           "note": "report missing",
-          "cost_usd": 0.0
+          "cost_usd": 0.2
         }
       ]
     },

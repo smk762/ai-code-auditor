@@ -9,7 +9,7 @@ import { copyLater } from "@/lib/clipboard";
 import { ago } from "@/lib/format";
 
 type Agent = Json<"/audit/standing-agents.json">["agents"][number];
-type Handed = { id: string; text: string; copied: boolean; error: string };
+type Handed = { id: string; busy: boolean; text: string; copied: boolean; error: string };
 
 const TONE: Record<Agent["status"], string> = { ok: "ok", waiting: "", ended: "", overdue: "warn", expired: "warn", stopped: "critical" };
 
@@ -34,30 +34,31 @@ export function StandingAgents() {
     const mine = ++turn.current;
     const job = get("/audit/standing-agents/{agent_id}/handoff", { path: { agent_id: id } });
     const copying = copyLater(job.then((h) => h.instruction));
-    setHanded(null);
+    setHanded({ id, busy: true, text: "", copied: false, error: "" });
     let next: Handed;
     try {
-      next = { id, text: (await job).instruction, copied: await copying, error: "" };
+      next = { id, busy: false, text: (await job).instruction, copied: await copying, error: "" };
     } catch (e) {
-      next = { id, text: "", copied: false, error: e instanceof Error ? e.message : String(e) };
+      next = { id, busy: false, text: "", copied: false, error: e instanceof Error ? e.message : String(e) };
     }
     if (turn.current === mine) setHanded(next);
   };
-  if (data ? !data.agents.length : !error) return null;
+  if (!error && !data?.agents.length) return null;
   return (
     <Grid>
       <Card title="Standing agents" hint="Recurring jobs an agent session works, from config/standing_agents.yaml. Copy a job's instruction into its schedule: each run fetches the current text. Every run is recorded, quiet ones too.">
-        {!data ? <Waiting error={error} /> : (
+        {!data?.agents.length ? <Waiting error={error} /> : (
           <>
             <StaleNote error={error} />
             <div className="table-wrap"><table>
               <thead><tr><th>Status</th><th>Job</th><th>Schedule</th><th>Last run</th><th aria-label="Hand over" /></tr></thead>
               <tbody>{data.agents.map((a) => <Row key={a.id} a={a} onCopy={() => void copy(a.id)} />)}</tbody>
             </table></div>
+            {handed?.busy && <p className="hint" role="status">Fetching the instructions…</p>}
             {handed?.error && <p className="err" role="alert">Could not fetch the hand-off: {handed.error}</p>}
             {handed?.text && (
               <>
-                <p className="hint" role="status">{handed.copied ? `Copied the line for ${handed.id}.` : `The line for ${handed.id} is not copied yet: press Copy.`}</p>
+                <p className="hint" role="status">{handed.copied ? `Copied the line for ${handed.id}.` : `The line for ${handed.id}: press Copy.`}</p>
                 <CopyLine key={handed.id} text={handed.text} label="Agent instruction" />
               </>
             )}
