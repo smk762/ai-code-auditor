@@ -89,10 +89,32 @@ def test_failed_runs_in_a_row_stop_the_job_until_a_person_restarts_it(tmp_path: 
     now = DAY2 + timedelta(days=4)
     res = standing_agents.handoff("job", tmp_path, "http://x", now=now, path=cfg)
     assert "don't run" in res["prompt"] and "no docker" in res["prompt"] and "Read the log." not in res["prompt"]
+    [notice] = watchdog.check_standing(output_dir=tmp_path, now=now, path=cfg)
+    for said in (res["prompt"], notice.next_step):  # the API serves its image's copy of the config
+        assert "after its last run" in said and "rebuild the API" in said
     with pytest.raises(ValueError, match="stopped"):
         _record(cfg, tmp_path, "quiet", now)
     again = _cfg(tmp_path, {**JOB, "started": "2026-01-06"})
     assert _state(again, tmp_path, datetime(2026, 1, 6, 1, tzinfo=UTC)).status == "ok"
+
+
+def test_a_job_that_has_not_started_is_not_told_to_run_or_record(tmp_path: Path) -> None:
+    cfg, early = _cfg(tmp_path), datetime(2025, 12, 31, 9, tzinfo=UTC)
+    text = standing_agents.handoff("job", tmp_path, "http://x", now=early, path=cfg)["prompt"]
+    assert "don't run yet" in text and "starts 2026-01-01" in text
+    assert "standing-agent record" not in text and "remove this scheduled job" not in text
+    with pytest.raises(ValueError, match="hasn't started"):
+        _record(cfg, tmp_path, "quiet", early)
+
+
+def test_a_profiles_prompt_records_in_that_profile(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    agent = standing_agents.get("job", _cfg(tmp_path))
+    st = standing_agents.state(agent, tmp_path, now=DAY2)
+    assert "--profile" not in standing_agents.prompt(agent, st, now=DAY2)
+    monkeypatch.setattr(profile, "active", lambda: SimpleNamespace(dir=Path("/p/my repos")))
+    assert "ai-audit --profile '/p/my repos' standing-agent record job" in standing_agents.prompt(agent, st, now=DAY2)
 
 
 def test_spend_over_the_cap_stops_the_job(tmp_path: Path) -> None:

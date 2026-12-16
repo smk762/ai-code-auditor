@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
@@ -36,6 +37,10 @@ RUNS_DIR = "standing_agents"
 GRACE_HOURS = 6.0  # past its cadence before a run counts as missed, unless the job sets grace_hours
 OUTCOMES = ("quiet", "messaged", "failed", "done")
 NOTE_MAX = 500
+# A date is its midnight (UTC), so one that covers the runs that stopped a job leaves it stopped; and the API serves
+# the config baked into its image.
+RESTART = ("move `started` in config/standing_agents.yaml to a time after its last run, then rebuild the API "
+           "(it serves its image's copy)")
 _ID = re.compile(r"[a-z0-9][a-z0-9-]{0,59}")
 _PARTS: dict[str, tuple[str, ...]] = {  # part → its required keys (none: the part is text)
     "responsibility": (), "operations": ("look_at", "ask_first"), "cadence": ("every_hours", "when"),
@@ -242,14 +247,19 @@ def record(aid: str, output_dir: str | Path, *, outcome: str, note: str = "", co
 def prompt(agent: Agent, st: State, *, now: datetime | None = None) -> str:
     """The run's instructions, or, for a job that is over, the instruction not to run."""
     now = now or datetime.now(UTC)
+    if st.status == "waiting":
+        return (f"Standing agent {agent.id}: don't run yet. It {st.why} (UTC). Leave the scheduled job in place, do "
+                "nothing else and record nothing.\n")
     if not st.runnable:
         return (f"Standing agent {agent.id}: don't run. It {'has ' if st.status == 'ended' else 'is '}{st.status}: "
                 f"{st.why}.\nTell the user in one line and offer to remove this scheduled job. Only a person restarts "
-                "it, by moving `started` in config/standing_agents.yaml.\n")
+                f"it: {RESTART}.\n")
     final = now + timedelta(hours=agent.every_hours) >= agent.ends
     cap = (f"at most ${agent.spend_cap_usd:.2f} of model spend over the term, ${st.spent_usd:.2f} recorded so far"
            if agent.spend_cap_usd else "no calls to a paid model")
-    rec = f"cd ~/ai-code-auditor && .venv/bin/ai-audit standing-agent record {agent.id}"
+    prof = profile.active()  # its jobs and run logs are its own: without the flag the suite's are looked up
+    flag = f" --profile {shlex.quote(str(prof.dir))}" if prof else ""
+    rec = f"cd ~/ai-code-auditor && .venv/bin/ai-audit{flag} standing-agent record {agent.id}"
     if st.status == "overdue":
         history = f"Runs were missed ({st.why}): cover the time since, and say so.\n"
     else:

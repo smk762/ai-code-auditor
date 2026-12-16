@@ -2,7 +2,7 @@
 # stated in the same six parts. auditor/standing_agents.py refuses a job with a part missing, renders the prompt
 # (`ai-audit standing-agent prompt <id>`, GET /audit/standing-agents/<id>/handoff) and reads the runs it records; the
 # hourly watchdog says when one goes missing. The scheduled prompt is only the line that fetches these instructions,
-# so a change here reaches the next run.
+# so a change here reaches the next run once the API is rebuilt (its image holds a copy of this file).
 #
 #   responsibility  the one outcome the job owns
 #   operations      look_at: what to read and how; ask_first: what it must not do without the user's yes
@@ -12,7 +12,8 @@
 #   term            until: the last day (UTC), by when it must end with a verdict; stop_after_failures: failed runs in
 #                   a row that stop it; spend_cap_usd: model spend over the whole term (0: none)
 #
-# `started` is when counting begins (a date or time, UTC). To restart a stopped job, fix the cause and move it.
+# `started` is when counting begins (a date or time, UTC; a date is its midnight). To restart a stopped job, fix the
+# cause, move it to a time after the last run, and rebuild the API.
 agents:
   agent-box-trial:
     started: 2026-12-17
