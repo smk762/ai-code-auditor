@@ -364,3 +364,19 @@ def test_the_watchdog_notices_expiring_and_unused_tokens_once(tmp_path: Path, se
     quiet = watchdog.check_tokens(rows=rows[2:], actions=acts, now=now.timestamp())
     assert [c.status for c in quiet] == ["ok"]
     assert "tokens" in watchdog.CHECKS
+
+
+def test_the_watchdog_reports_an_agent_working_on_the_shared_token() -> None:
+    """#762: a launcher that forgets its work token leaves only an attribution warning in a response nobody reads."""
+    now = datetime(2026, 12, 10, 12, tzinfo=UTC)
+
+    def act(at: str = "2026-12-10T08:00:00+00:00", **kw: str) -> dict:
+        return {"caller": "token", "at": at, "method": "POST", "route": "/audit/validate_patch", **kw}
+
+    agents = [act(ua="claude-code"), act(ua="python-httpx", origin="mcp"), act(ua="Python-urllib", origin="cursor:grok-4.7")]
+    fine = [act(ua="Python-urllib", origin="revalidate"), act(ua="Python-urllib", origin="cli"), act(ua="Mozilla"), act(ua="curl"),
+            {**act(ua="claude-code"), "caller": f"agent:{OPUS}"}, act("2026-12-08T08:00:00+00:00", ua="claude-code")]
+    [c] = watchdog.check_tokens(rows=[], actions=agents + fine, now=now.timestamp())
+    assert (c.name, c.status, c.alert_key) == ("tokens:shared", "warn", "shared:2026-12-10")
+    assert "3 write request(s)" in c.detail and "claude-code, cursor:grok-4.7, mcp" in c.detail
+    assert [x.status for x in watchdog.check_tokens(rows=[], actions=fine, now=now.timestamp())] == ["ok"]
