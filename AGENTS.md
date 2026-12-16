@@ -128,7 +128,7 @@ ai-audit search "where are uploads validated" --repo argus-mint --kind wiki
 curl -s "$AI_AUDIT_PUBLIC_BASE_URL/audit/search?q=where+are+uploads+validated&repo=argus-mint&kind=wiki&top_k=5"
 ```
 
-Each hit has `title`, `url` (the wiki section), `tags` and `text`. Wiki text cites `[path:Lx-Ly]`, so open the cited lines to confirm. `kind=agent_coding_pack` searches the packs instead. Read-only, no auth.
+Each hit has `title`, `url` (the wiki section, a web page that needs a browser), `tags` and `text`; a wiki hit also has `markdown_url`, the whole page as markdown. Wiki text cites `[path:Lx-Ly]`, so open the cited lines to confirm. `kind=agent_coding_pack` searches the packs instead. Read-only, no auth.
 
 ### Status lifecycle (claim → fix → close)
 

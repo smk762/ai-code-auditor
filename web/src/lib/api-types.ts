@@ -1226,7 +1226,8 @@ export interface paths {
          *
          *     Read-only, so no auth, like the wiki pages it returns passages of. Filters are tags:
          *     ``repo`` → ``repo:<name>``, ``kind`` → ``kind:<kind>`` (``wiki``, ``agent_coding_pack``).
-         *     Each hit's link is rebuilt on the current public base (see ``_rebased``), and its title, text and path are
+         *     Each hit's link is rebuilt on the current public base (see ``_rebased``); a wiki hit also carries
+         *     ``markdown_url``, the same page without a browser. Its title, text and path are
          *     scanned-repo text, so each comes in an untrusted-data block (``rag_client.untrusted_hits``, #311).
          */
         get: operations["get_audit_search_audit_search_get"];
@@ -2577,6 +2578,8 @@ export interface components {
             days_left: number;
             /** One Off */
             one_off: number;
+            /** Other Profiles */
+            other_profiles: number;
             /** Projected */
             projected: number;
             /** Resets */
@@ -3935,6 +3938,8 @@ export interface components {
             new: number;
             /** New Findings */
             new_findings: components["schemas"]["FindingRef"][];
+            /** Not Reviewed */
+            not_reviewed: number;
             /** Reworded */
             reworded: number;
         };
@@ -4889,6 +4894,8 @@ export interface components {
             fixed: number;
             /** New */
             new: number;
+            /** Not Reviewed */
+            not_reviewed: number;
             /** Reworded */
             reworded: number;
         };
@@ -7675,6 +7682,8 @@ export interface components {
          *     untrusted-data block.
          */
         SearchHit: {
+            /** Markdown Url */
+            markdown_url?: string | null;
             /**
              * Tags
              * @default []

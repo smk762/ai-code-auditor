@@ -69,11 +69,10 @@ def _sighting(session: Any, run: AuditRun | None, f: dict[str, Any], mine: list[
     if run is None:
         return None
     hit = ui_runs.counterpart(f, mine, _in_file(session, run.run_id, f))
-    missed = (((run.metadata_json or {}).get("extra") or {}).get("unreviewed_files") or {}).get(f["repo"]) or []
     return {
         "run_id": run.run_id, "started_at": run.started_at.isoformat() if run.started_at else None,
         "finding": {k: hit[0][k] for k in ("id", "title", "severity", "line")} | {"reworded": hit[1]} if hit else None,
-        "unreviewed": f["path"] in missed or f["file_path"] in missed,
+        "unreviewed": ui_runs.unreviewed(run.metadata_json or {}, f),
     }
 
 

@@ -1,6 +1,7 @@
 """Aggregations for the model API usage dashboard (``/ui/usage``, GET /audit/usage.json): every provider's spend per
 model this budget month and last (``spend_by_provider``), budget and credit left (``accounts``), and the lane, process
-and hour charts of the active profile's spend.
+and hour charts of the active profile's spend. Every figure set against the total or a provider's cap counts every
+profile's spend, as the cap does.
 
 Everything is computed from the spend ledger in local time, so "hungry periods" line up with
 the timers (00:30 conductor, 01:30 batch review, hourly merge poll).
@@ -116,12 +117,21 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
             days = 14
         r_start = today - timedelta(days=days - 1)
     since = min(r_start, m_start)
-    all_rows = ledger.rows_since(datetime(since.year, since.month, since.day).timestamp())
-    # The month figures, burn and projection are measured against the total cap, which counts
-    # Anthropic spend only; outside providers have their own caps (their panels).
-    rows = [r for r in all_rows if provider_of(r[2]) not in OUTSIDE_PROVIDERS]
+    since_ts = datetime(since.year, since.month, since.day).timestamp()
+    all_rows = ledger.rows_since(since_ts)  # the active profile's: the range, lane and process charts
+    # The month figures, burn and projection are measured against the total cap, which counts every profile's
+    # spend (#986), Anthropic only; outside providers have their own caps (their panels).
+    shared_rows = ledger.rows_since(since_ts, every_profile=True)
 
-    month_spent = sum(r[7] for r in rows if datetime.fromtimestamp(r[0]).date() >= m_start)
+    def toward_cap(some: list[tuple]) -> list[tuple]:
+        return [r for r in some if provider_of(r[2]) not in OUTSIDE_PROVIDERS]
+
+    def this_month(some: list[tuple]) -> float:
+        return sum(r[7] for r in some if datetime.fromtimestamp(r[0]).date() >= m_start)
+
+    rows = toward_cap(shared_rows)
+    month_spent = this_month(rows)
+    other_profiles = max(month_spent - this_month(toward_cap(all_rows)), 0.0)
     in_range = [r for r in all_rows if datetime.fromtimestamp(r[0]).date() >= r_start]
 
     # Burn rate from the last 7 days (or since month start if shorter), counting only recurring
@@ -206,7 +216,7 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
         "accounts": accounts(ledger, now=now),
         # per provider and model, this budget month and last, every profile (auditor/provider_spend.py)
         "spend_by_provider": provider_spend(ledger, today=today),
-        "providers": providers(all_rows, m_start, r_start, today, ledger.provider_caps(), caps.get("total")),
+        "providers": providers(shared_rows, m_start, r_start, today, ledger.provider_caps(), caps.get("total")),
         "generated_at": now.isoformat(timespec="seconds"),
         "range": range_key,
         "range_start": r_start.isoformat(),
@@ -215,6 +225,8 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
             "resets": m_reset.isoformat(),
             "days_left": days_left,
             "spent": round(month_spent, 4),
+            # the part of ``spent`` other audit profiles made: in no lane or process below, but in the same cap
+            "other_profiles": round(other_profiles, 4),
             "cap": caps.get("total"),
             "burn_per_day": round(burn, 4),
             "one_off": round(one_off, 4),

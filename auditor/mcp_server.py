@@ -278,7 +278,8 @@ async def pr_summary(ctx: Context, packs: list[str], evidence: str = "", waiver:
 @_tool("read")
 async def search(ctx: Context, q: str, repo: str = "", kind: str = "", top_k: int = 5) -> dict[str, Any]:
     """Semantic search over the repos' wiki sections (kind "wiki") and agent packs (kind
-    "agent_coding_pack"). Wiki text cites [path:Lx-Ly]: open the cited lines to confirm."""
+    "agent_coding_pack"). Wiki text cites [path:Lx-Ly]: open the cited lines to confirm.
+    For the whole page of a wiki hit fetch its markdown_url; its url is a web page that needs a browser."""
     return (await _call(ctx, "GET", "/audit/search", params={"q": q, "repo": repo, "kind": kind,
                                                             "top_k": top_k})).json()
 

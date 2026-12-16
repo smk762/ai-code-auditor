@@ -148,6 +148,7 @@
  "delta": {
   "new": 21,
   "fixed": 4,
+  "not_reviewed": 0,
   "reworded": 2,
   "first_scan_repos": [
    "quarry"

@@ -146,15 +146,26 @@ def _changed(current: list[dict[str, Any]], previous: list[dict[str, Any]]) -> t
     return new, fixed, pairs
 
 
-def _delta(current: list[dict[str, Any]], previous: list[dict[str, Any]], repos: set[str]) -> dict[str, Any]:
-    """New/fixed findings. Only repos this run scanned count, so a repo it skipped isn't 'fixed'."""
+def unreviewed(run: dict[str, Any], f: dict[str, Any]) -> bool:
+    """Whether *run* couldn't review all of the finding's file (over budget, cache-only miss): what it doesn't report
+    there is missing, not fixed."""
+    missed = ((run.get("extra") or {}).get("unreviewed_files") or {}).get(f["repo"]) or []
+    return f["path"] in missed or f["file_path"] in missed
+
+
+def _delta(current: list[dict[str, Any]], previous: list[dict[str, Any]], repos: set[str],
+           run: dict[str, Any] | None = None) -> dict[str, Any]:
+    """New/fixed findings. Only repos this run scanned count, so a repo it skipped isn't 'fixed', and nor is a
+    finding in a file *run* (``run_to_dict``'s) didn't review all of: those are ``not_reviewed`` (#985)."""
     if repos:
         previous = [f for f in previous if f["repo"] in repos]
     new, fixed, pairs = _changed(current, previous)
     paired_new, paired_fixed = {ni for ni, _ in pairs}, {fi for _, fi in pairs}
+    gone = [f for i, f in enumerate(fixed) if i not in paired_fixed]
     return {
         "new": [f for i, f in enumerate(new) if i not in paired_new],
-        "fixed": [f for i, f in enumerate(fixed) if i not in paired_fixed],
+        "fixed": [f for f in gone if not unreviewed(run or {}, f)],
+        "not_reviewed": [f for f in gone if unreviewed(run or {}, f)],
         "reworded": len(pairs),
     }
 
@@ -302,11 +313,12 @@ def run_summary(run_id: str, output_dir: str | Path) -> dict[str, Any] | None:
         by_repo[f["repo"]][f["severity"]] += 1
     findings["by_repo"] = {r: dict(c) for r, c in sorted(by_repo.items())}
     if base:
-        d = _delta(current, prev_findings, set(run["scanned_repos"]))
+        d = _delta(current, prev_findings, set(run["scanned_repos"]), run)
         prev_counts = _sev_counts(f for f in prev_findings if not run["scanned_repos"] or f["repo"] in run["scanned_repos"])
         findings["delta"] = {
             "new": len(d["new"]),
             "fixed": len(d["fixed"]),
+            "not_reviewed": len(d["not_reviewed"]),
             "reworded": d["reworded"],
             "by_severity": {sev: findings["by_severity"].get(sev, 0) - prev_counts.get(sev, 0) for sev in SEVERITIES},
             "new_findings": sorted(d["new"], key=_sev_rank)[:DELTA_LIST_LIMIT],
@@ -405,7 +417,7 @@ def findings_data(
     # Repos the baseline didn't scan: their findings are all "new" only because nothing was there to compare.
     first_scan = sorted(set(run["scanned_repos"]) - base_repos) if base_repos else []
 
-    d = _delta(current, prev_findings, set(run["scanned_repos"])) if base else None
+    d = _delta(current, prev_findings, set(run["scanned_repos"]), run) if base else None
     # Baseline counts per repo and severity, over the repos this run scanned, for the matrix's +/-.
     matrix_prev: dict[str, dict[str, int]] | None = None
     if base:
@@ -488,7 +500,8 @@ def findings_data(
         "pack_matrix": pack_matrix,
         "history": history,
         "facets": facets,
-        "delta": {"new": len(d["new"]), "fixed": len(d["fixed"]), "reworded": d["reworded"],
+        "delta": {"new": len(d["new"]), "fixed": len(d["fixed"]),
+                  "not_reviewed": len(d["not_reviewed"]), "reworded": d["reworded"],
                   "first_scan_repos": first_scan,
                   "first_scan_new": sum(f["repo"] in first_scan for f in d["new"])} if d else None,
         "total": len(current),

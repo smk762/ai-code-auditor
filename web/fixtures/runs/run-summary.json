@@ -93,6 +93,7 @@
   "delta": {
    "new": 2,
    "fixed": 1,
+   "not_reviewed": 0,
    "reworded": 1,
    "by_severity": {
     "CRITICAL": 1,

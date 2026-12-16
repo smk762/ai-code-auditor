@@ -1260,6 +1260,19 @@ def _rebased(url: Any, base: str) -> Any:
     return f"{base}{tail}"
 
 
+def _markdown_url(url: Any, base: str) -> str:
+    """The address that answers a wiki hit's page as markdown (``GET /audit/wiki/<repo>/<page>``), or "" for any other
+    hit. ``url`` is a page of the web app, which an agent without a browser gets no text from (#988)."""
+    parts = urlsplit(url).path.split("/") if isinstance(url, str) else []
+    if len(parts) != 5 or parts[:3] != ["", "ui", "wiki"] or not all(parts[3:]):
+        return ""
+    return f"{base}/audit/wiki/{parts[3]}/{parts[4]}"
+
+
+def _hit_links(hit: dict[str, Any], base: str) -> dict[str, Any]:
+    md = _markdown_url(hit["url"], base)
+    return {**hit, "url": _rebased(hit["url"], base), **({"markdown_url": md} if md else {})}
+
 
 @app.get("/audit/search", tags=[UI_TAG], responses=answers(SearchAnswer))
 def get_audit_search(request: Request, q: str = Query(..., min_length=1, max_length=2000), repo: str | None = None,
@@ -1268,7 +1281,8 @@ def get_audit_search(request: Request, q: str = Query(..., min_length=1, max_len
 
     Read-only, so no auth, like the wiki pages it returns passages of. Filters are tags:
     ``repo`` → ``repo:<name>``, ``kind`` → ``kind:<kind>`` (``wiki``, ``agent_coding_pack``).
-    Each hit's link is rebuilt on the current public base (see ``_rebased``), and its title, text and path are
+    Each hit's link is rebuilt on the current public base (see ``_rebased``); a wiki hit also carries
+    ``markdown_url``, the same page without a browser. Its title, text and path are
     scanned-repo text, so each comes in an untrusted-data block (``rag_client.untrusted_hits``, #311).
     """
     from conductor.publish import public_base_url
@@ -1278,7 +1292,7 @@ def get_audit_search(request: Request, q: str = Query(..., min_length=1, max_len
     base = public_base_url() or str(request.base_url).rstrip("/")
     try:
         res = rag_client.untrusted_hits(rag_client.search(q, repo=repo, kind=kind, top_k=top_k))
-        hits = [{**hit, "url": _rebased(hit["url"], base)} if isinstance(hit, dict) and "url" in hit else hit
+        hits = [_hit_links(hit, base) if isinstance(hit, dict) and "url" in hit else hit
                 for hit in res.get("hits") or []]
         return JSONResponse({**res, "hits": hits})
     except ValueError as exc:

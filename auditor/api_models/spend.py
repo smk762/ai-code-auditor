@@ -50,6 +50,7 @@ class BudgetMonth(Shape):
     resets: str
     days_left: int
     spent: float
+    other_profiles: float  # the part of ``spent`` other audit profiles made: in no lane, but in the same cap
     cap: float | None
     burn_per_day: float
     one_off: float

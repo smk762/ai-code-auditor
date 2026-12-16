@@ -111,8 +111,25 @@ def test_findings_default_run_is_newest_finished_run_with_findings(history) -> N
     assert d["total"] == 3 and d["filtered_total"] == 3
     assert d["matrix"] == {"x": {"CRITICAL": 0, "HIGH": 2, "MEDIUM": 0, "LOW": 1, "INFO": 0}}
     assert d["facets"] == {"repos": ["x"], "sources": ["bandit", "llm"], "types": ["bug"]}
-    assert d["delta"] == {"new": 2, "fixed": 1, "reworded": 0, "first_scan_repos": [], "first_scan_new": 0}
+    assert d["delta"] == {"new": 2, "fixed": 1, "not_reviewed": 0, "reworded": 0, "first_scan_repos": [], "first_scan_new": 0}
     assert {f["title"]: f["is_new"] for f in d["findings"]} == {"kept": False, "fresh": True, "fresh too": True}
+
+
+def test_a_finding_in_a_file_the_run_did_not_review_is_not_fixed(memdb, tmp_path) -> None:
+    """#985: over budget or cache-only, the run says nothing about that file, so its findings aren't known to be gone."""
+    with memdb() as s:
+        _run(s, "r-1", hours_ago=10)
+        _finding(s, "r-1", "gone", file="/m/x/a.py")
+        _finding(s, "r-1", "unknown", file="/m/x/b.py")
+        _run(s, "r-2", hours_ago=1, extra={"unreviewed_files": {"x": ["b.py"]}})
+        _finding(s, "r-2", "fresh", file="/m/x/c.py")
+        s.commit()
+    delta = ui_runs.run_summary("r-2", tmp_path)["findings"]["delta"]
+    assert (delta["fixed"], delta["not_reviewed"]) == (1, 1)
+    assert [f["title"] for f in delta["fixed_findings"]] == ["gone"]
+    d = ui_runs.findings_data("r-2", change="fixed")
+    assert [f["title"] for f in d["findings"]] == ["gone"]
+    assert (d["delta"]["fixed"], d["delta"]["not_reviewed"]) == (1, 1)
 
 
 def test_findings_filters_and_change(history) -> None:

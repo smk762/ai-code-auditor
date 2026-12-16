@@ -547,13 +547,14 @@ class SpendLedger:
                 f"caps {self.caps()}, providers {self.provider_caps()})"
             )
 
-    def rows_since(self, ts: float) -> list[tuple]:
-        """(ts, lane, model, note, input_tokens, output_tokens, batch, cost_usd) rows since ts, this profile's."""
+    def rows_since(self, ts: float, *, every_profile: bool = False) -> list[tuple]:
+        """(ts, lane, model, note, input_tokens, output_tokens, batch, cost_usd) rows since ts: this profile's, or
+        *every_profile*'s, which is what the total and provider caps count."""
         with self._lock:
             return self._conn.execute(
                 "SELECT ts, lane, model, COALESCE(note,''), input_tokens, output_tokens, batch, cost_usd "
-                "FROM spend WHERE ts >= ? AND profile = ? ORDER BY ts",
-                (ts, self.scope()),
+                "FROM spend WHERE ts >= ? AND (? OR profile = ?) ORDER BY ts",
+                (ts, every_profile, self.scope()),
             ).fetchall()
 
     def summary(self) -> dict[str, Any]:

@@ -80,6 +80,7 @@ export function RunDetail({ id, compact = false }: { id: string; compact?: boole
           note={delta ? (
             <>
               <AppLink href={of({ change: "new" })}>{int(delta.new)} new</AppLink> · <AppLink href={of({ change: "fixed" })}>{int(delta.fixed)} fixed</AppLink>
+              {!!delta.not_reviewed && <> · <span title="gone, but in files this run didn't review all of (over budget, or not in the cache): not known to be fixed">{int(delta.not_reviewed)} not reviewed</span></>}
               {!!delta.reworded && <> · <span title="same repo, file and type, title reworded by the model">{int(delta.reworded)} reworded</span></>}
             </>
           ) : findings.stored ? "no baseline run" : run.findings ? `${int(run.findings)} counted, none stored` : "none stored"} />
@@ -128,7 +129,7 @@ export function RunDetail({ id, compact = false }: { id: string; compact?: boole
             <Card span={6} title="Fixed since previous run"
               hint={delta && delta.fixed > delta.fixed_findings.length
                 ? <>Showing {int(delta.fixed_findings.length)} of {int(delta.fixed)} · <AppLink href={of({ change: "fixed" })}>all</AppLink></>
-                : "In the previous run, gone in this one."}>
+                : "In the previous run, gone in this one, which reviewed all of the file."}>
               <Findings list={delta?.fixed_findings} none="None." />
             </Card>
             <Card span={6} title="Stages" hint="Pipeline stages in order, with timings.">

@@ -124,8 +124,11 @@ def test_search_links_follow_the_current_public_base(monkeypatch) -> None:
     monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "https://audit.example.org/")
     hits = TestClient(app).get("/audit/search", params={"q": "x"}).json()["hits"]
     assert hits[0]["url"] == "https://audit.example.org/ui/wiki/argus-mint/architecture#x"
+    # the page as markdown, for an agent with no browser (#988); only a wiki hit has one
+    assert hits[0]["markdown_url"] == "https://audit.example.org/audit/wiki/argus-mint/architecture"
     assert hits[1]["url"] == other["url"]
     assert hits[2]["url"] is None
+    assert all("markdown_url" not in h for h in hits[1:])
 
 
 def test_plaintext_remote_base_is_flagged() -> None:

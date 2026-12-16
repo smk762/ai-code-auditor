@@ -32,7 +32,8 @@ class SearchHit(Shape):
 
     model_config = ConfigDict(extra="allow")
     title: str = ""
-    url: str | None = None
+    url: str | None = None  # a page of the web app, for a person
+    markdown_url: str | None = None  # a wiki hit's page as markdown in JSON, for an agent
     tags: list[str] = []
     text: str = ""
 
