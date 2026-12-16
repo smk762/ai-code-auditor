@@ -274,6 +274,10 @@ def run() -> None:
     from auditor.suspension import auto_suspend_quietly
 
     logger.info("autonomy suspension: %s", auto_suspend_quietly(cfg.output_dir))
+    # Each automatic suspension is a P0 issue until it lifts (auditor/suspension_issues.py).
+    from auditor.suspension_issues import sync_quietly as sync_suspension_issues
+
+    logger.info("suspension issues: %s", sync_suspension_issues(cfg.output_dir))
     # Then the harness change log (#223): observe each change whose judge date has passed, on those gates.
     from auditor.harness_changes import observe_quietly as observe_harness_changes
 

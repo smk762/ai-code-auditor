@@ -56,6 +56,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from auditor.gate_reports import GATE_REPORTS
+
 logger = logging.getLogger(__name__)
 
 HISTORY_NAME = "harness_changes.jsonl"
@@ -70,12 +72,7 @@ CEILING = timedelta(days=30)  # a counted or point change still short of its sam
 # Gates counted from timestamped resolutions: (the count, out of all resolutions under the bar).
 COUNTED = {"evidence.lint_only": "lint_only", "evidence.waiver_rate": "waived"}
 # Gates measured afresh by each run, and the report whose ``at`` says when (None: trust_eval.json itself).
-POINT = {
-    "evidence.seeded_recall": "eval_seeded.json", "evidence.seeded_false_proof": "eval_seeded.json",
-    "guards.seeded_recall": "guard_seeded.json", "guards.dodge_recall": "guard_seeded.json",
-    "guards.fix_silence": "guard_seeded.json",
-    "classes.precision": None, "classes.coverage": None, "rules.fixtures": None, "arch.contracts": None,
-}
+POINT = GATE_REPORTS
 
 
 class HarnessChangeError(ValueError):

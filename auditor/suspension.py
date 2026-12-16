@@ -10,6 +10,13 @@ a scope rose again. A suspension covers a scope (repo, finding class, agent; ``*
   and a person on the shared token, keep working;
 - after the nightly gates, a failed zero-tolerance gate (``<= 0%`` or ``>= 100%``, not informational) suspends
   every scope (``auto:<gate>``) and sends the status webhooks;
+- an automatic suspension is a P0: a P0 issue says what failed, how it lifts and by when (``DEADLINE``, three days
+  from the suspension; ``auditor/suspension_issues.py``), the evals behind its gates re-run every night while it
+  holds (``trust_eval.evaluate_quietly``), the watchdog fails once it is overdue, and the Overview page shows it;
+- the night after its gates pass, an automatic suspension lifts by itself (``auto_resume``): through ``resume``, on
+  that night's fresh gates, and only once each gate it names was measured after the suspension, so the data that
+  suspended it can't lift it. Its P0 issue is closed with the run that proved it. A suspension a person made is
+  lifted only by a person;
 - ``resume`` needs a reason (20+ characters) and a fresh gate evaluation (it lists gates, and ran within
   ``MAX_GATES_AGE`` and after the suspension) in which no zero-tolerance gate fails, and every gate an
   automatic suspension names passes. A threshold gate failing (a rate past its bar, such as ``gc.reopen_rate``)
@@ -41,6 +48,8 @@ ANY = "*"
 UNREADABLE = "sus-unreadable-log"  # the suspension a damaged log stands for; no resume lifts it, repairing the log does
 _ABOUT = {"suspend": "id", "resume": "suspension"}  # each action and the field naming its suspension
 MIN_REASON = 20
+DEADLINE = timedelta(days=3)  # an automatic suspension should be lifted by then; past it the watchdog fails
+AUTO_RESUME_BY = "auto:gates-passed"
 MAX_GATES_AGE = timedelta(hours=1)  # `autonomy resume` evaluates the gates just before it asks
 GATE_STATUSES = frozenset({"pass", "fail", "insufficient", "pending"})  # trust_eval.Gate.status
 
@@ -189,6 +198,65 @@ def zero_tolerance_breaches(gates_report: dict[str, Any]) -> list[str]:
     return out
 
 
+def resumed(output_dir: str | Path | None = None) -> dict[str, dict[str, Any]]:
+    """Each lifted suspension's resume row, by suspension id."""
+    log = authority_log.read(_out(output_dir) / LOG_NAME, _ABOUT)
+    return {str(r.get("suspension")): r for r in log.rows if r.get("action") == "resume"}
+
+
+def due(sus: dict[str, Any]) -> datetime | None:
+    """When *sus* should be lifted by (``DEADLINE`` after it), or None when its time can't be read."""
+    at = _parse_at(sus.get("at"))
+    return at + DEADLINE if at else None
+
+
+def held_gates(output_dir: str | Path | None = None) -> set[str]:
+    """The gates the active automatic suspensions name: what has to pass before they lift."""
+    return {str(g) for s in active(output_dir) if str(s.get("by", "")).startswith("auto:") for g in s.get("gates") or []}
+
+
+def _measured_before(gate_id: str, sus: dict[str, Any], output_dir: str | Path | None) -> str:
+    """Why *gate_id* in tonight's gates still shows the data from before *sus* ("" when it doesn't). A seeded eval
+    runs weekly and its gate is judged from its last report: a report from before the suspension is the one that
+    failed, not proof of a fix. A gate with no report of its own is measured afresh by each evaluation."""
+    from auditor.gate_reports import GATE_REPORTS
+
+    name = GATE_REPORTS.get(gate_id)
+    if not name:
+        return ""
+    try:
+        at = _parse_at(json.loads((_out(output_dir) / name).read_text(encoding="utf-8")).get("at"))
+    except (OSError, ValueError, AttributeError):
+        return f"{name} can't be read"
+    since = _parse_at(sus.get("at"))
+    if at is None or since is None or at <= since:
+        return f"{name} ({at.isoformat() if at else 'no time'}) is from before the suspension"
+    return ""
+
+
+def auto_resume(gates_report: dict[str, Any], *, output_dir: str | Path | None = None,
+                now: datetime | None = None) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Lift each automatic suspension whose gates pass on *gates_report* (a fresh evaluation), each measured after
+    it. Returns the resume rows, and for each one still held, why. A person's suspension is never lifted here."""
+    lifted: list[dict[str, Any]] = []
+    held: dict[str, str] = {}
+    for sus in active(output_dir):
+        if sus["id"] == UNREADABLE or not str(sus.get("by", "")).startswith("auto:"):
+            continue
+        stale = [w for g in sus.get("gates") or [] if (w := _measured_before(str(g), sus, output_dir))]
+        if stale:
+            held[sus["id"]] = "; ".join(stale)
+            continue
+        names = ", ".join(sus.get("gates") or []) or "its gates"
+        try:
+            lifted.append(resume(sus["id"], reason=f"{names} passed on a fresh run ({gates_report.get('at')}), "
+                                 "measured after the suspension", gates_report=gates_report, by=AUTO_RESUME_BY,
+                                 output_dir=output_dir, now=now))
+        except ResumeRefused as exc:
+            held[sus["id"]] = str(exc)
+    return lifted, held
+
+
 def auto_suspend(gates_report: dict[str, Any], *, output_dir: str | Path | None = None,
                  notify: Callable[[dict[str, Any]], Any] | None = None) -> dict[str, Any] | None:
     """Suspend everything when a zero-tolerance gate fails, once per breach, and notify. Returns the suspension
@@ -213,10 +281,19 @@ def _notify(row: dict[str, Any]) -> list[dict[str, Any]]:
     from conductor.webhook import notify_extra_targets
 
     way_out = ("No resume lifts it, repairing the log does (auditor/authority_log.py)" if row["id"] == UNREADABLE
-               else f"Resume: ai-audit autonomy resume {row['id']}")
+               else f"It lifts by itself the first night its gates pass on a fresh run (due "
+               f"{(due(row) or datetime.now(UTC)).date().isoformat()}); by hand: ai-audit autonomy resume --id {row['id']}")
     summary = f"Autonomy suspended ({row['id']}): {row['reason']}. {way_out}"
     return notify_extra_targets(status={"type": "autonomy_suspended", "source": "ai-code-auditor",
                                         "summary": summary, "summary_one_liner": summary, "suspension": row})
+
+
+def _notify_resumed(row: dict[str, Any]) -> list[dict[str, Any]]:
+    from conductor.webhook import notify_extra_targets
+
+    summary = f"Autonomy resumed ({row['suspension']}): {row['reason']}"
+    return notify_extra_targets(status={"type": "autonomy_resumed", "source": "ai-code-auditor",
+                                        "summary": summary, "summary_one_liner": summary, "resume": row})
 
 
 def auto_suspend_quietly(output_dir: str | Path) -> str:
@@ -232,7 +309,15 @@ def auto_suspend_quietly(output_dir: str | Path) -> str:
     try:
         rep = json.loads((_out(output_dir) / "trust_eval.json").read_text(encoding="utf-8"))
         row = auto_suspend(rep, output_dir=output_dir)
-        return also + (f"suspended {row['id']}: {row['reason']}" if row else "no zero-tolerance breach")
+        msg = also + (f"suspended {row['id']}: {row['reason']}" if row else "no zero-tolerance breach")
+        lifted, _held = auto_resume(rep, output_dir=output_dir)
+        for r in lifted:
+            logger.warning("autonomy resumed %s automatically: %s", r["suspension"], r["reason"])
+            try:
+                _notify_resumed(r)
+            except Exception:  # the resume stands whether or not the notice went out
+                logger.exception("autonomy resume %s: notifying failed", r["suspension"])
+        return msg + "".join(f"; resumed {r['suspension']}: {r['reason']}" for r in lifted)
     except Exception as exc:  # reported, never fatal to the nightly run
         logger.exception("autonomy auto-suspend failed")
         return f"{also}failed: {exc}"

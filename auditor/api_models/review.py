@@ -48,7 +48,8 @@ class NightHeadline(Shape):
 
 
 class Attention(Shape):
-    kind: Literal["run", "spend", "jobs", "prs_p0", "prs_blocked", "decisions", "packs_high", "packs_unverified"]
+    kind: Literal["suspended", "run", "spend", "jobs", "prs_p0", "prs_blocked", "decisions", "packs_high",
+                  "packs_unverified"]
     level: Literal["critical", "warn"]
     text: str
 

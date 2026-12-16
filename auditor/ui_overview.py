@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -68,12 +69,39 @@ def _n(count: int, one: str, many: str) -> str:
     return f"{count:,} {one if count == 1 else many}"
 
 
-def _attention(d: dict[str, Any], jobs: list[str], high: Counter) -> list[dict[str, str]]:
+def _suspensions(out: Path) -> list[dict[str, Any]]:
+    from auditor import suspension
+
+    return [{**s, "due": (d.isoformat() if (d := suspension.due(s)) else None)} for s in suspension.active(out)]
+
+
+def _suspended_text(s: dict[str, Any]) -> str:
+    """One active suspension, as the Overview says it: what stopped, why, and how it lifts."""
+    from auditor.suspension import UNREADABLE
+
+    if s["id"] == UNREADABLE:
+        return f"All autonomy is suspended: the suspension log can't be read ({s['reason']})"
+    scope = "/".join(str(s.get(k) or "*") for k in ("repo", "finding_class", "agent"))
+    what = "every agent's PRs are held" if scope == "*/*/*" else f"{scope} is held"
+    since, due = str(s.get("at") or "")[:10], str(s.get("due") or "")[:10]
+    late = bool(due) and due < datetime.now(UTC).date().isoformat()
+    gates = list(s.get("gates") or [])
+    how = (f"lifts by itself the night {', '.join(gates)} {'passes' if len(gates) == 1 else 'pass'}"
+           if str(s.get("by", "")).startswith("auto:") else "waits for a person to lift it")
+    return (f"Autonomy suspended since {since} ({s['id']}): {what}. {s.get('reason')}. It {how}, "
+            + (f"overdue since {due}" if late else f"due {due}"))
+
+
+def _attention(d: dict[str, Any], jobs: list[str], high: Counter,
+               held: list[dict[str, Any]] | None = None) -> list[dict[str, str]]:
     """What to look at, worst first. Each ``kind`` is a page to go to."""
     out: list[dict[str, str]] = []
 
     def add(kind: str, level: str, text: str) -> None:
         out.append({"kind": kind, "level": level, "text": text})
+
+    for s in held or []:  # first: while one holds, no agent PR opens, whatever else the page says
+        add("suspended", "critical", _suspended_text(s))
 
     run, spend, prs, night, packs = (d[k] for k in ("last_run", "spend", "prs", "night", "packs"))
     if run and run["status"] in BAD_RUN:
@@ -98,7 +126,7 @@ def _attention(d: dict[str, Any], jobs: list[str], high: Counter) -> list[dict[s
         add("prs_blocked", "warn", f"{_n(prs['blocked'], 'pull request is', 'pull requests are')} blocked")
     if packs and (n := packs["status_counts"].get("unverified", 0)):
         add("packs_unverified", "warn", f"{_n(n, 'pack is', 'packs are')} fixed but unverified")
-    return sorted(out, key=lambda a: a["level"] != "critical")
+    return sorted(out, key=lambda a: a["level"] != "critical")  # stable: the suspension stays first
 
 
 def overview_data(output_dir: str | Path) -> dict[str, Any]:
@@ -109,5 +137,6 @@ def overview_data(output_dir: str | Path) -> dict[str, Any]:
     d["night"] = section("night", lambda: _night(out), None, errors, page="summary")
     jobs: list[str] = section("jobs", lambda: _failed_jobs(out), [], errors, page="summary")
     high: Counter = section("open packs", lambda: _open_high(out), Counter(), errors, page="summary")
-    d["attention"] = _attention(d, jobs, high)
+    held: list[dict[str, Any]] = section("suspensions", lambda: _suspensions(out), [], errors, page="summary")
+    d["attention"] = _attention(d, jobs, high, held)
     return d

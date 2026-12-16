@@ -3,6 +3,7 @@ breach suspends and notifies; resume waits for the zero-tolerance gates and the 
 from __future__ import annotations
 
 import inspect
+import json
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -193,3 +194,69 @@ def test_a_suspension_covers_the_agent_however_its_model_id_is_spelled(tmp_path:
     assert suspension.covering("r", "", "claude-code:claude-opus-5-5", output_dir=tmp_path)
     assert suspension.covering("r", "", "claude-code:claude-sonnet-5.5", output_dir=tmp_path) is None
     assert suspension.covering("r", "", "", output_dir=tmp_path) is None  # unknown: only * covers it
+
+
+# ── an automatic suspension lifts itself once its gates pass on data from after it ─────────────────────────────────
+
+
+def _seeded_at(out: Path, at: datetime) -> None:
+    (out / "eval_seeded.json").write_text(f'{{"at": "{at.isoformat()}"}}', encoding="utf-8")
+
+
+def _auto(out: Path, gate: str = "evidence.seeded_recall", at: datetime | None = None) -> dict:
+    return suspension.suspend(reason="", by=f"auto:{gate}", gates=[gate], output_dir=out,
+                              now=at or datetime.now(UTC) - timedelta(days=1))
+
+
+def _passing(gate: str = "evidence.seeded_recall") -> dict:
+    return _report(_gate(gate, "pass", ">=", 1.0))
+
+
+def test_an_automatic_suspension_lifts_the_night_its_gate_passes_on_a_fresh_eval(tmp_path: Path) -> None:
+    sus = _auto(tmp_path)
+    _seeded_at(tmp_path, datetime.now(UTC) - timedelta(hours=2))  # re-run after the suspension
+    lifted, held = suspension.auto_resume(_passing(), output_dir=tmp_path)
+    assert [r["suspension"] for r in lifted] == [sus["id"]] and held == {}
+    assert lifted[0]["by"] == suspension.AUTO_RESUME_BY and suspension.active(tmp_path) == []
+    assert suspension.resumed(tmp_path)[sus["id"]]["gates_at"]
+
+
+def test_the_eval_that_suspended_it_never_lifts_it(tmp_path: Path) -> None:
+    """sus-d0d739270a: the seeded eval runs weekly, so the next nights' gates are judged on the same report that
+    failed. A gate reading "pass" from a report older than the suspension proves no fix."""
+    sus = _auto(tmp_path)
+    _seeded_at(tmp_path, datetime.now(UTC) - timedelta(days=2))
+    lifted, held = suspension.auto_resume(_passing(), output_dir=tmp_path)
+    assert lifted == [] and "from before the suspension" in held[sus["id"]]
+    (tmp_path / "eval_seeded.json").unlink()
+    assert "can't be read" in suspension.auto_resume(_passing(), output_dir=tmp_path)[1][sus["id"]]
+    assert suspension.active(tmp_path)
+
+
+def test_a_failing_or_unproven_gate_keeps_it_and_a_persons_suspension_is_never_lifted(tmp_path: Path) -> None:
+    sus = _auto(tmp_path, gate="rules.fixtures")  # a gate measured afresh by every evaluation
+    mine = suspension.suspend(reason=REASON, by="cli", output_dir=tmp_path)
+    for gates in (_report(_gate("rules.fixtures", "fail", ">=", 1.0)),
+                  _report(_gate("rules.fixtures", "insufficient", ">=", 1.0), _gate("evidence.lint_only", "pass", "<=", 0.05))):
+        assert suspension.auto_resume(gates, output_dir=tmp_path)[0] == []
+    lifted, _ = suspension.auto_resume(_passing("rules.fixtures"), output_dir=tmp_path)
+    assert [r["suspension"] for r in lifted] == [sus["id"]]
+    assert [s["id"] for s in suspension.active(tmp_path)] == [mine["id"]]
+
+
+def test_the_nightly_step_lifts_and_says_so(tmp_path: Path, monkeypatch) -> None:
+    sent: list[dict] = []
+    monkeypatch.setattr("conductor.webhook.notify_extra_targets", lambda *, status: sent.append(status) or [])
+    sus = _auto(tmp_path, gate="rules.fixtures")
+    (tmp_path / "trust_eval.json").write_text(json.dumps(_passing("rules.fixtures")), encoding="utf-8")
+    msg = suspension.auto_suspend_quietly(tmp_path)
+    assert msg.startswith("no zero-tolerance breach; resumed " + sus["id"])
+    assert [s["type"] for s in sent] == ["autonomy_resumed"] and suspension.active(tmp_path) == []
+
+
+def test_a_suspension_is_due_three_days_after_it_and_its_gates_are_held(tmp_path: Path) -> None:
+    at = datetime(2026, 12, 16, 19, 39, tzinfo=UTC)
+    sus = _auto(tmp_path, at=at)
+    assert suspension.due(sus) == at + timedelta(days=3)
+    suspension.suspend(reason=REASON, by="cli", output_dir=tmp_path)
+    assert suspension.held_gates(tmp_path) == {"evidence.seeded_recall"}

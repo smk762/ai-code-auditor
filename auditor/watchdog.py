@@ -71,7 +71,7 @@ REPORT_NAME = "watchdog.json"
 ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
 CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "circuits", "forecast",
-          "merges", "night", "keys", "standing")
+          "merges", "night", "keys", "standing", "suspensions")
 CONTAINER_CHECKS = ("model", "canary")
 DAY = 86400.0
 CLOCK_SKEW_S = 300.0  # a stamp further ahead of now than this is a bad one, not a fast clock
@@ -941,6 +941,33 @@ def check_standing(*, output_dir: str | Path | None = None, now: datetime | None
     return out or [Check("standing", "ok", f"{len(rows)} standing agent job(s), none missed or stopped")]
 
 
+def check_suspensions(*, output_dir: str | Path | None = None, now: datetime | None = None) -> list[Check]:
+    """Each active autonomy suspension (#273): a warning while it holds, a failure once it is past its deadline
+    (``suspension.DEADLINE``) or the log can't be read. Every agent's PRs wait on it."""
+    from auditor import suspension
+
+    out_dir = output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+    when = now or datetime.now(timezone.utc)
+    out: list[Check] = []
+    for s in suspension.active(out_dir):
+        scope = f"{s.get('repo')}/{s.get('finding_class')}/{s.get('agent')}"
+        if s["id"] == suspension.UNREADABLE:
+            out.append(Check("suspension:unreadable", "fail", f"everything is suspended: {s['reason']}",
+                             "Repair the suspension log by hand (auditor/authority_log.py)"))
+            continue
+        due = suspension.due(s)
+        late = due is None or when > due
+        auto = str(s.get("by", "")).startswith("auto:")
+        step = ("Fix the checker or eval behind the gate (its P0 issue says which); it lifts the night its gates "
+                "pass on a fresh run" if auto else f"Resume it once it's safe: ai-audit autonomy resume --id {s['id']}")
+        out.append(Check(f"suspension:{'overdue' if late else 'held'}:{s['id']}", "fail" if late else "warn",
+                         f"{s['id']} ({scope}) since {s.get('at')}, due {due.date() if due else 'unknown'}"
+                         f"{', overdue' if late else ''}: {s.get('reason')}", step,
+                         alert_key=f"{'overdue' if late else 'held'}:{s['id']}"))
+    # named for the family of the checks above, so a lifted suspension's alert reads as cleared
+    return out or [Check("suspension", "ok", "no autonomy suspension holds")]
+
+
 RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "model": check_models,
     "lanes": check_lanes,
@@ -956,6 +983,7 @@ RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "night": check_night,
     "keys": check_keys,
     "standing": check_standing,
+    "suspensions": check_suspensions,
 }
 
 
