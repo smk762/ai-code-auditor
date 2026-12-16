@@ -54,6 +54,7 @@ from auditor.providers import free_tier, model_name_of, provider_of
 PRICES: dict[str, tuple[float, float]] = {
     "claude-haiku-5-5": (0.10, 0.50),
     "claude-sonnet-5-5": (2.00, 10.00),
+    "claude-sonnet-5": (2.00, 10.00),  # the previous Sonnet; reads at the default 0.1x
     "claude-opus-5-5": (4.00, 20.00),
     "claude-opus-5": (5.00, 25.00),
     "claude-opus-4-5": (5.00, 25.00),
