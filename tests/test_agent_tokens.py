@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -123,13 +125,28 @@ def test_the_audit_log_tells_the_shared_token_from_an_agents(api: TestClient) ->
     assert [r["caller"] for r in action_log.read()[-2:]] == ["token", "agent:cursor"]
 
 
-def test_the_shared_token_can_be_refused_on_work_routes_but_is_not_by_default(api: TestClient, monkeypatch) -> None:
+def test_the_shared_token_can_be_refused_on_work_routes_but_is_not_by_default(api: TestClient, request: pytest.FixtureRequest) -> None:
     tok = agent_tokens.add("cursor", "work")
     assert api.post("/audit/packs/pack-a/status", headers=_h(SHARED), json={"status": "claimed"}).status_code == 200
-    monkeypatch.setenv(audit_api.REFUSE_SHARED_ON_WORK_ROUTES, "1")
+    flags = audit_api.app.state
+    # put back by hand: monkeypatch's undo deletes an attribute of a Starlette State rather than restoring it
+    request.addfinalizer(lambda was=flags.refuse_shared_on_work_routes: setattr(flags, "refuse_shared_on_work_routes", was))
+    flags.refuse_shared_on_work_routes = True
     r = api.post("/audit/packs/pack-a/status", headers=_h(SHARED), json={"status": "open"})
     assert r.status_code == 403 and "AI_AUDIT_AGENT_TOKEN" in r.json()["detail"]
     assert api.post("/audit/packs/pack-a/status", headers=_h(tok), json={"status": "open"}).status_code == 200
+
+
+@pytest.mark.parametrize(("value", "out"), [("", "False"), ("0", "False"), ("1", "True"), ("Yes", "True"), ("enabled", None)])
+def test_the_flag_that_refuses_it_is_read_at_startup_and_a_typo_stops_the_api(value: str, out: str | None) -> None:
+    """#952: a mistyped value read as off, so the protection someone had set was silently missing."""
+    code = "from auditor.audit_api import app; print(app.state.refuse_shared_on_work_routes)"
+    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, check=False,
+                       cwd=Path(__file__).parents[1], env={**os.environ, audit_api.REFUSE_SHARED_ON_WORK_ROUTES: value})
+    if out is None:
+        assert p.returncode != 0 and audit_api.REFUSE_SHARED_ON_WORK_ROUTES in p.stderr and "enabled" in p.stderr
+    else:
+        assert p.returncode == 0 and p.stdout.strip().splitlines()[-1] == out, p.stderr
 
 
 def test_a_session_token_is_work_scoped_kept_0600_reused_and_replaced_once_dead() -> None:
