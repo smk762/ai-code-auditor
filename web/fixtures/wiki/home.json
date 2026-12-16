@@ -1,0 +1,117 @@
+{
+ "repos": [
+  {
+   "repo": "forge",
+   "built_at": "2026-01-20T05:00:00+00:00",
+   "source_sha": "1a2b3c4d5e6f7081",
+   "branch": "dev",
+   "pages": [
+    {
+     "slug": "overview",
+     "title": "Overview",
+     "stale": false
+    },
+    {
+     "slug": "architecture",
+     "title": "Architecture",
+     "stale": false
+    },
+    {
+     "slug": "interfaces",
+     "title": "Interfaces",
+     "stale": true
+    },
+    {
+     "slug": "findings",
+     "title": "Notable findings",
+     "stale": false
+    }
+   ],
+   "citations": 210,
+   "dropped_claims": 3,
+   "github_url": "https://github.com/example/forge",
+   "behind": true,
+   "commits": 12,
+   "tip_sha": "9f8e7d6c5b4a3921"
+  },
+  {
+   "repo": "harbour",
+   "built_at": "2026-01-20T05:00:00+00:00",
+   "source_sha": "1a2b3c4d5e6f7081",
+   "branch": "dev",
+   "pages": [
+    {
+     "slug": "overview",
+     "title": "Overview",
+     "stale": false
+    },
+    {
+     "slug": "architecture",
+     "title": "Architecture",
+     "stale": false
+    },
+    {
+     "slug": "interfaces",
+     "title": "Interfaces",
+     "stale": true
+    },
+    {
+     "slug": "findings",
+     "title": "Notable findings",
+     "stale": false
+    }
+   ],
+   "citations": 210,
+   "dropped_claims": 3,
+   "github_url": "https://github.com/example/harbour",
+   "behind": false,
+   "commits": 0,
+   "tip_sha": "9f8e7d6c5b4a3921"
+  },
+  {
+   "repo": "lantern",
+   "built_at": "2026-01-20T05:00:00+00:00",
+   "source_sha": "1a2b3c4d5e6f7081",
+   "branch": "dev",
+   "pages": [
+    {
+     "slug": "overview",
+     "title": "Overview",
+     "stale": false
+    },
+    {
+     "slug": "architecture",
+     "title": "Architecture",
+     "stale": false
+    },
+    {
+     "slug": "interfaces",
+     "title": "Interfaces",
+     "stale": true
+    },
+    {
+     "slug": "findings",
+     "title": "Notable findings",
+     "stale": false
+    }
+   ],
+   "citations": 88,
+   "dropped_claims": 0,
+   "github_url": "https://github.com/example/lantern",
+   "behind": true,
+   "commits": null,
+   "tip_sha": "9f8e7d6c5b4a3921"
+  }
+ ],
+ "missing": [
+  {
+   "repo": "orchard",
+   "reason": "no Python, JS or TS source to document (the generator reads only those)"
+  },
+  {
+   "repo": "quill",
+   "reason": "not built yet"
+  }
+ ],
+ "updated_at": "2026-01-20T05:10:00+00:00"
+}

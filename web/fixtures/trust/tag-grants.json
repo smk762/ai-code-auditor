@@ -1,0 +1,40 @@
+{
+ "grants": [
+  {
+   "action": "grant",
+   "id": "tg-20260105-b1",
+   "repo": "forge",
+   "level": "rc",
+   "by": "Robin",
+   "reason": "nightlies and candidates for the winter release",
+   "at": "2026-01-05T09:00:00+00:00",
+   "expires": "2026-01-25T09:00:00+00:00",
+   "recorded_by": "shared_token",
+   "decide": {
+    "would_tag": false,
+    "repo": "forge",
+    "level": "rc",
+    "tag": null,
+    "sha": null,
+    "grant": "tg-20260105-b1",
+    "codes": [
+     "aged"
+    ],
+    "reasons": [
+     "the oldest untagged nightly is 1 night old"
+    ],
+    "facts": {},
+    "not_checked": {},
+    "text": "Would not tag rc: the oldest untagged nightly is 1 night old",
+    "how": "POST /audit/autonomy/tag"
+   }
+  }
+ ],
+ "levels": [
+  "nightly",
+  "rc",
+  "release"
+ ],
+ "max_days": 30,
+ "min_reason": 20
+}

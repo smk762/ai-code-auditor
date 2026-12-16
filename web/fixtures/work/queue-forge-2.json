@@ -1,0 +1,105 @@
+{
+ "repos": [
+  {
+   "repo": "forge",
+   "todo": 77,
+   "in_flight": 15,
+   "unverified": 10
+  },
+  {
+   "repo": "harbour",
+   "todo": 5,
+   "in_flight": 2,
+   "unverified": 1
+  },
+  {
+   "repo": "lantern",
+   "todo": 3,
+   "in_flight": 1,
+   "unverified": 1
+  }
+ ],
+ "repo": "forge",
+ "rows": [
+  {
+   "id": "pack-forge-0033",
+   "title": "Cache key leaves out the tenant",
+   "kind": "nightly",
+   "kind_label": "Finding",
+   "severity": "INFO",
+   "score": 0.17,
+   "status": "open",
+   "group": "todo",
+   "status_updated_at": null,
+   "path": "core/cache.py",
+   "line": 111,
+   "draft_pr_url": "",
+   "finding_class": "cache_key",
+   "class_parent": ""
+  },
+  {
+   "id": "pack-forge-0076",
+   "title": "Date compared without its zone",
+   "kind": "nightly",
+   "kind_label": "Finding",
+   "severity": "INFO",
+   "score": 0.05,
+   "status": "open",
+   "group": "todo",
+   "status_updated_at": null,
+   "path": "app/api/upload.py",
+   "line": 240,
+   "draft_pr_url": "",
+   "finding_class": "timezone",
+   "class_parent": ""
+  }
+ ],
+ "total": 102,
+ "limit": 100,
+ "offset": 100,
+ "counts": {
+  "todo": 77,
+  "duplicate": 18,
+  "wontfix": 12,
+  "obsolete": 11,
+  "in_flight": 15,
+  "resolved": 37,
+  "unverified": 10
+ },
+ "kinds": {
+  "Architecture": 13,
+  "Class guard": 10,
+  "Diff review": 29,
+  "Finding": 40,
+  "Module cycle": 10
+ },
+ "open": 87,
+ "next_up": [
+  "pack-forge-0000",
+  "pack-forge-0153",
+  "pack-forge-0143",
+  "pack-forge-0007",
+  "pack-forge-0072",
+  "pack-forge-0085",
+  "pack-forge-0016",
+  "pack-forge-0146",
+  "pack-forge-0002",
+  "pack-forge-0083",
+  "pack-forge-0141",
+  "pack-forge-0061",
+  "pack-forge-0022",
+  "pack-forge-0147",
+  "pack-forge-0003",
+  "pack-forge-0101",
+  "pack-forge-0095",
+  "pack-forge-0133",
+  "pack-forge-0006",
+  "pack-forge-0015",
+  "pack-forge-0024",
+  "pack-forge-0150",
+  "pack-forge-0087",
+  "pack-forge-0041",
+  "pack-forge-0070"
+ ],
+ "handoff_max": 25
+}

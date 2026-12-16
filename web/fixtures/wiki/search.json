@@ -1,0 +1,19 @@
+{
+ "query": "queue",
+ "hits": [
+  {
+   "title": "forge — Overview — Storage",
+   "text": "Each build is one row; claim_next takes the oldest.",
+   "url": "/ui/wiki/forge/overview#storage",
+   "repo": "forge",
+   "score": 0.61
+  },
+  {
+   "title": "harbour — Architecture — Clients",
+   "text": "The queue client reads one build at a time.",
+   "url": "/ui/wiki/harbour/architecture#clients",
+   "repo": "harbour",
+   "score": 0.44
+  }
+ ]
+}

@@ -1,0 +1,940 @@
+{
+ "generated_at": "2026-01-10T02:35:00+00:00",
+ "recurrences": [
+  {
+   "pack_id": "pack-forge-c000000000",
+   "repo": "forge",
+   "path": "src/net/worker.py",
+   "title": "Socket left open after a failed handshake",
+   "kind": "regressed",
+   "resolved_at": "2026-01-09T12:00:00+00:00",
+   "resolve_note": "closed as already fixed",
+   "evidence": "scan scan-demo-7 reports it at line 40"
+  },
+  {
+   "pack_id": "pack-forge-c000000001",
+   "repo": "harbour",
+   "path": "src/store/worker.py",
+   "title": "Timeout missing on the upload call",
+   "kind": "disputed",
+   "resolved_at": "2026-01-09T12:00:00+00:00",
+   "resolve_note": "",
+   "evidence": "pack pack-forge-d000000001: Timeout missing on the upload call again"
+  },
+  {
+   "pack_id": "pack-forge-c000000002",
+   "repo": "forge",
+   "path": "src/queue/worker.py",
+   "title": "Counter read without its lock",
+   "kind": "disputed",
+   "resolved_at": "2026-01-09T12:00:00+00:00",
+   "resolve_note": "closed as already fixed",
+   "evidence": "pack pack-forge-d000000002: Counter read without its lock again"
+  },
+  {
+   "pack_id": "pack-forge-c000000003",
+   "repo": "harbour",
+   "path": "src/net/worker.py",
+   "title": "Cache never drops an old entry",
+   "kind": "regressed",
+   "resolved_at": "2026-01-09T12:00:00+00:00",
+   "resolve_note": "",
+   "evidence": "pack pack-forge-d000000003: Cache never drops an old entry again"
+  },
+  {
+   "pack_id": "pack-forge-c000000004",
+   "repo": "forge",
+   "path": "src/store/worker.py",
+   "title": "Socket left open after a failed handshake",
+   "kind": "disputed",
+   "resolved_at": "2026-01-08T12:00:00+00:00",
+   "resolve_note": "closed as already fixed",
+   "evidence": "scan scan-demo-7 reports it at line 40"
+  },
+  {
+   "pack_id": "pack-forge-c000000005",
+   "repo": "harbour",
+   "path": "src/queue/worker.py",
+   "title": "Timeout missing on the upload call",
+   "kind": "disputed",
+   "resolved_at": "2026-01-08T12:00:00+00:00",
+   "resolve_note": "",
+   "evidence": "pack pack-forge-d000000005: Timeout missing on the upload call again"
+  },
+  {
+   "pack_id": "pack-forge-c000000006",
+   "repo": "forge",
+   "path": "src/net/worker.py",
+   "title": "Counter read without its lock",
+   "kind": "regressed",
+   "resolved_at": "2026-01-08T12:00:00+00:00",
+   "resolve_note": "closed as already fixed",
+   "evidence": "pack pack-forge-d000000006: Counter read without its lock again"
+  },
+  {
+   "pack_id": "pack-forge-c000000007",
+   "repo": "harbour",
+   "path": "src/store/worker.py",
+   "title": "Cache never drops an old entry",
+   "kind": "disputed",
+   "resolved_at": "2026-01-08T12:00:00+00:00",
+   "resolve_note": "",
+   "evidence": "pack pack-forge-d000000007: Cache never drops an old entry again"
+  },
+  {
+   "pack_id": "pack-forge-c000000008",
+   "repo": "forge",
+   "path": "src/queue/worker.py",
+   "title": "Socket left open after a failed handshake",
+   "kind": "disputed",
+   "resolved_at": "2026-01-07T12:00:00+00:00",
+   "resolve_note": "closed as already fixed",
+   "evidence": "scan scan-demo-7 reports it at line 40"
+  },
+  {
+   "pack_id": "pack-forge-c000000009",
+   "repo": "harbour",
+   "path": "src/net/worker.py",
+   "title": "Timeout missing on the upload call",
+   "kind": "regressed",
+   "resolved_at": "2026-01-07T12:00:00+00:00",
+   "resolve_note": "",
+   "evidence": "pack pack-forge-d000000009: Timeout missing on the upload call again"
+  },
+  {
+   "pack_id": "pack-forge-c000000010",
+   "repo": "forge",
+   "path": "src/store/worker.py",
+   "title": "Counter read without its lock",
+   "kind": "disputed",
+   "resolved_at": "2026-01-07T12:00:00+00:00",
+   "resolve_note": "closed as already fixed",
+   "evidence": "pack pack-forge-d000000010: Counter read without its lock again"
+  },
+  {
+   "pack_id": "pack-forge-c000000011",
+   "repo": "harbour",
+   "path": "src/queue/worker.py",
+   "title": "Cache never drops an old entry",
+   "kind": "disputed",
+   "resolved_at": "2026-01-07T12:00:00+00:00",
+   "resolve_note": "",
+   "evidence": "pack pack-forge-d000000011: Cache never drops an old entry again"
+  },
+  {
+   "pack_id": "pack-forge-c000000012",
+   "repo": "forge",
+   "path": "src/net/worker.py",
+   "title": "Socket left open after a failed handshake",
+   "kind": "regressed",
+   "resolved_at": "2026-01-06T12:00:00+00:00",
+   "resolve_note": "closed as already fixed",
+   "evidence": "scan scan-demo-7 reports it at line 40"
+  },
+  {
+   "pack_id": "pack-forge-c000000013",
+   "repo": "harbour",
+   "path": "src/store/worker.py",
+   "title": "Timeout missing on the upload call",
+   "kind": "disputed",
+   "resolved_at": "2026-01-06T12:00:00+00:00",
+   "resolve_note": "",
+   "evidence": "pack pack-forge-d000000013: Timeout missing on the upload call again"
+  },
+  {
+   "pack_id": "pack-forge-c000000014",
+   "repo": "forge",
+   "path": "src/queue/worker.py",
+   "title": "Counter read without its lock",
+   "kind": "disputed",
+   "resolved_at": "2026-01-06T12:00:00+00:00",
+   "resolve_note": "closed as already fixed",
+   "evidence": "pack pack-forge-d000000014: Counter read without its lock again"
+  },
+  {
+   "pack_id": "pack-forge-c000000015",
+   "repo": "harbour",
+   "path": "src/net/worker.py",
+   "title": "Cache never drops an old entry",
+   "kind": "regressed",
+   "resolved_at": "2026-01-06T12:00:00+00:00",
+   "resolve_note": "",
+   "evidence": "pack pack-forge-d000000015: Cache never drops an old entry again"
+  },
+  {
+   "pack_id": "pack-forge-c000000016",
+   "repo": "forge",
+   "path": "src/store/worker.py",
+   "title": "Socket left open after a failed handshake",
+   "kind": "disputed",
+   "resolved_at": "2026-01-05T12:00:00+00:00",
+   "resolve_note": "closed as already fixed",
+   "evidence": "scan scan-demo-7 reports it at line 40"
+  },
+  {
+   "pack_id": "pack-forge-c000000017",
+   "repo": "harbour",
+   "path": "src/queue/worker.py",
+   "title": "Timeout missing on the upload call",
+   "kind": "disputed",
+   "resolved_at": "2026-01-05T12:00:00+00:00",
+   "resolve_note": "",
+   "evidence": "pack pack-forge-d000000017: Timeout missing on the upload call again"
+  },
+  {
+   "pack_id": "pack-forge-c000000018",
+   "repo": "forge",
+   "path": "src/net/worker.py",
+   "title": "Counter read without its lock",
+   "kind": "regressed",
+   "resolved_at": "2026-01-05T12:00:00+00:00",
+   "resolve_note": "closed as already fixed",
+   "evidence": "pack pack-forge-d000000018: Counter read without its lock again"
+  },
+  {
+   "pack_id": "pack-forge-c000000019",
+   "repo": "harbour",
+   "path": "src/store/worker.py",
+   "title": "Cache never drops an old entry",
+   "kind": "disputed",
+   "resolved_at": "2026-01-05T12:00:00+00:00",
+   "resolve_note": "",
+   "evidence": "pack pack-forge-d000000019: Cache never drops an old entry again"
+  },
+  {
+   "pack_id": "pack-forge-c000000020",
+   "repo": "forge",
+   "path": "src/queue/worker.py",
+   "title": "Socket left open after a failed handshake",
+   "kind": "disputed",
+   "resolved_at": "2026-01-04T12:00:00+00:00",
+   "resolve_note": "closed as already fixed",
+   "evidence": "scan scan-demo-7 reports it at line 40"
+  },
+  {
+   "pack_id": "pack-forge-c000000021",
+   "repo": "harbour",
+   "path": "src/net/worker.py",
+   "title": "Timeout missing on the upload call",
+   "kind": "regressed",
+   "resolved_at": "2026-01-04T12:00:00+00:00",
+   "resolve_note": "",
+   "evidence": "pack pack-forge-d000000021: Timeout missing on the upload call again"
+  },
+  {
+   "pack_id": "pack-forge-c000000022",
+   "repo": "forge",
+   "path": "src/store/worker.py",
+   "title": "Counter read without its lock",
+   "kind": "disputed",
+   "resolved_at": "2026-01-04T12:00:00+00:00",
+   "resolve_note": "closed as already fixed",
+   "evidence": "pack pack-forge-d000000022: Counter read without its lock again"
+  },
+  {
+   "pack_id": "pack-forge-c000000023",
+   "repo": "harbour",
+   "path": "src/queue/worker.py",
+   "title": "Cache never drops an old entry",
+   "kind": "disputed",
+   "resolved_at": "2026-01-04T12:00:00+00:00",
+   "resolve_note": "",
+   "evidence": "pack pack-forge-d000000023: Cache never drops an old entry again"
+  },
+  {
+   "pack_id": "pack-forge-c000000024",
+   "repo": "forge",
+   "path": "src/net/worker.py",
+   "title": "Socket left open after a failed handshake",
+   "kind": "regressed",
+   "resolved_at": "2026-01-03T12:00:00+00:00",
+   "resolve_note": "closed as already fixed",
+   "evidence": "scan scan-demo-7 reports it at line 40"
+  },
+  {
+   "pack_id": "pack-forge-c000000025",
+   "repo": "harbour",
+   "path": "src/store/worker.py",
+   "title": "Timeout missing on the upload call",
+   "kind": "disputed",
+   "resolved_at": "2026-01-03T12:00:00+00:00",
+   "resolve_note": "",
+   "evidence": "pack pack-forge-d000000025: Timeout missing on the upload call again"
+  },
+  {
+   "pack_id": "pack-forge-c000000026",
+   "repo": "forge",
+   "path": "src/queue/worker.py",
+   "title": "Counter read without its lock",
+   "kind": "disputed",
+   "resolved_at": "2026-01-03T12:00:00+00:00",
+   "resolve_note": "closed as already fixed",
+   "evidence": "pack pack-forge-d000000026: Counter read without its lock again"
+  },
+  {
+   "pack_id": "pack-forge-c000000027",
+   "repo": "harbour",
+   "path": "src/net/worker.py",
+   "title": "Cache never drops an old entry",
+   "kind": "regressed",
+   "resolved_at": "2026-01-03T12:00:00+00:00",
+   "resolve_note": "",
+   "evidence": "pack pack-forge-d000000027: Cache never drops an old entry again"
+  },
+  {
+   "pack_id": "pack-forge-c000000028",
+   "repo": "forge",
+   "path": "src/store/worker.py",
+   "title": "Socket left open after a failed handshake",
+   "kind": "disputed",
+   "resolved_at": "2026-01-02T12:00:00+00:00",
+   "resolve_note": "closed as already fixed",
+   "evidence": "scan scan-demo-7 reports it at line 40"
+  },
+  {
+   "pack_id": "pack-forge-c000000029",
+   "repo": "harbour",
+   "path": "src/queue/worker.py",
+   "title": "Timeout missing on the upload call",
+   "kind": "disputed",
+   "resolved_at": "2026-01-02T12:00:00+00:00",
+   "resolve_note": "",
+   "evidence": "pack pack-forge-d000000029: Timeout missing on the upload call again"
+  },
+  {
+   "pack_id": "pack-forge-c000000030",
+   "repo": "forge",
+   "path": "src/net/worker.py",
+   "title": "Counter read without its lock",
+   "kind": "regressed",
+   "resolved_at": "2026-01-02T12:00:00+00:00",
+   "resolve_note": "closed as already fixed",
+   "evidence": "pack pack-forge-d000000030: Counter read without its lock again"
+  },
+  {
+   "pack_id": "pack-forge-c000000031",
+   "repo": "harbour",
+   "path": "src/store/worker.py",
+   "title": "Cache never drops an old entry",
+   "kind": "disputed",
+   "resolved_at": "2026-01-02T12:00:00+00:00",
+   "resolve_note": "",
+   "evidence": "pack pack-forge-d000000031: Cache never drops an old entry again"
+  },
+  {
+   "pack_id": "pack-forge-c000000032",
+   "repo": "forge",
+   "path": "src/queue/worker.py",
+   "title": "Socket left open after a failed handshake",
+   "kind": "disputed",
+   "resolved_at": "2026-01-01T12:00:00+00:00",
+   "resolve_note": "closed as already fixed",
+   "evidence": "scan scan-demo-7 reports it at line 40"
+  },
+  {
+   "pack_id": "pack-forge-c000000033",
+   "repo": "harbour",
+   "path": "src/net/worker.py",
+   "title": "Timeout missing on the upload call",
+   "kind": "regressed",
+   "resolved_at": "2026-01-01T12:00:00+00:00",
+   "resolve_note": "",
+   "evidence": "pack pack-forge-d000000033: Timeout missing on the upload call again"
+  }
+ ],
+ "recurrences_total": 41,
+ "agent_prs": {
+  "merged": 30,
+  "mature_days": 7,
+  "attribution": {
+   "verified": 22,
+   "unverified": 4,
+   "before_record": 4,
+   "pending": 0
+  },
+  "prs": [
+   {
+    "repo": "forge",
+    "number": 200,
+    "title": "fix(timeout): 1 packs",
+    "url": "https://github.com/acme/forge/pull/200",
+    "merged_at": "2026-01-09T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000000"
+    ],
+    "agent": null,
+    "attribution": "unverified",
+    "attribution_problem": "no validated diff matches what was merged",
+    "claimed_agents": [
+     "claude-code:sonnet-demo"
+    ],
+    "mature": false,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "harbour",
+    "number": 199,
+    "title": "fix(timeout): 2 packs",
+    "url": "javascript:alert(1)",
+    "merged_at": "2026-01-09T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000001"
+    ],
+    "agent": "claude-code:sonnet-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": false,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "lantern",
+    "number": 198,
+    "title": "fix(timeout): 3 packs",
+    "url": "https://github.com/acme/lantern/pull/198",
+    "merged_at": "2026-01-09T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000002"
+    ],
+    "agent": "claude-code:opus-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": false,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "forge",
+    "number": 197,
+    "title": "fix(timeout): 4 packs",
+    "url": "https://github.com/acme/forge/pull/197",
+    "merged_at": "2026-01-09T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000003"
+    ],
+    "agent": "claude-code:sonnet-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": false,
+    "observed": true,
+    "reverts": [
+     "deadbeef0123456789"
+    ],
+    "fixes": [
+     "cafe12340123456789"
+    ]
+   },
+   {
+    "repo": "harbour",
+    "number": 196,
+    "title": "fix(timeout): 1 packs",
+    "url": "https://github.com/acme/harbour/pull/196",
+    "merged_at": "2026-01-09T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000004"
+    ],
+    "agent": null,
+    "attribution": "before_record",
+    "attribution_problem": "no validated diff matches what was merged",
+    "claimed_agents": [
+     "claude-code:sonnet-demo"
+    ],
+    "mature": false,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "lantern",
+    "number": 195,
+    "title": "fix(timeout): 2 packs",
+    "url": "https://github.com/acme/lantern/pull/195",
+    "merged_at": "2026-01-08T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000005"
+    ],
+    "agent": "claude-code:sonnet-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": false,
+    "observed": false,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "forge",
+    "number": 194,
+    "title": "fix(timeout): 3 packs",
+    "url": "https://github.com/acme/forge/pull/194",
+    "merged_at": "2026-01-08T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000006"
+    ],
+    "agent": "claude-code:opus-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": false,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "harbour",
+    "number": 193,
+    "title": "fix(timeout): 4 packs",
+    "url": "https://github.com/acme/harbour/pull/193",
+    "merged_at": "2026-01-08T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000007"
+    ],
+    "agent": "claude-code:sonnet-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": false,
+    "observed": true,
+    "reverts": [],
+    "fixes": [
+     "cafe12340123456789"
+    ]
+   },
+   {
+    "repo": "lantern",
+    "number": 192,
+    "title": "fix(timeout): 1 packs",
+    "url": "https://github.com/acme/lantern/pull/192",
+    "merged_at": "2026-01-08T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000008"
+    ],
+    "agent": null,
+    "attribution": "unverified",
+    "attribution_problem": "no validated diff matches what was merged",
+    "claimed_agents": [
+     "claude-code:sonnet-demo"
+    ],
+    "mature": false,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "forge",
+    "number": 191,
+    "title": "fix(timeout): 2 packs",
+    "url": "https://github.com/acme/forge/pull/191",
+    "merged_at": "2026-01-08T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000009"
+    ],
+    "agent": "claude-code:sonnet-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": false,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "harbour",
+    "number": 190,
+    "title": "fix(timeout): 3 packs",
+    "url": "https://github.com/acme/harbour/pull/190",
+    "merged_at": "2026-01-07T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000010"
+    ],
+    "agent": "claude-code:opus-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": false,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "lantern",
+    "number": 189,
+    "title": "fix(timeout): 4 packs",
+    "url": "https://github.com/acme/lantern/pull/189",
+    "merged_at": "2026-01-07T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000011"
+    ],
+    "agent": "claude-code:sonnet-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": true,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "forge",
+    "number": 188,
+    "title": "fix(timeout): 1 packs",
+    "url": "https://github.com/acme/forge/pull/188",
+    "merged_at": "2026-01-07T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000012"
+    ],
+    "agent": null,
+    "attribution": "before_record",
+    "attribution_problem": "no validated diff matches what was merged",
+    "claimed_agents": [
+     "claude-code:sonnet-demo"
+    ],
+    "mature": true,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "harbour",
+    "number": 187,
+    "title": "fix(timeout): 2 packs",
+    "url": "https://github.com/acme/harbour/pull/187",
+    "merged_at": "2026-01-07T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000013"
+    ],
+    "agent": "claude-code:sonnet-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": true,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "lantern",
+    "number": 186,
+    "title": "fix(timeout): 3 packs",
+    "url": "https://github.com/acme/lantern/pull/186",
+    "merged_at": "2026-01-07T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000014"
+    ],
+    "agent": "claude-code:opus-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": true,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "forge",
+    "number": 185,
+    "title": "fix(timeout): 4 packs",
+    "url": "https://github.com/acme/forge/pull/185",
+    "merged_at": "2026-01-06T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000015"
+    ],
+    "agent": "claude-code:sonnet-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": true,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "harbour",
+    "number": 184,
+    "title": "fix(timeout): 1 packs",
+    "url": "https://github.com/acme/harbour/pull/184",
+    "merged_at": "2026-01-06T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000016"
+    ],
+    "agent": null,
+    "attribution": "unverified",
+    "attribution_problem": "no validated diff matches what was merged",
+    "claimed_agents": [
+     "claude-code:sonnet-demo"
+    ],
+    "mature": true,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "lantern",
+    "number": 183,
+    "title": "fix(timeout): 2 packs",
+    "url": "https://github.com/acme/lantern/pull/183",
+    "merged_at": "2026-01-06T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000017"
+    ],
+    "agent": "claude-code:sonnet-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": true,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "forge",
+    "number": 182,
+    "title": "fix(timeout): 3 packs",
+    "url": "https://github.com/acme/forge/pull/182",
+    "merged_at": "2026-01-06T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000018"
+    ],
+    "agent": "claude-code:opus-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": true,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "harbour",
+    "number": 181,
+    "title": "fix(timeout): 4 packs",
+    "url": "https://github.com/acme/harbour/pull/181",
+    "merged_at": "2026-01-06T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000019"
+    ],
+    "agent": "claude-code:sonnet-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": true,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "lantern",
+    "number": 180,
+    "title": "fix(timeout): 1 packs",
+    "url": "https://github.com/acme/lantern/pull/180",
+    "merged_at": "2026-01-05T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000020"
+    ],
+    "agent": null,
+    "attribution": "before_record",
+    "attribution_problem": "no validated diff matches what was merged",
+    "claimed_agents": [
+     "claude-code:sonnet-demo"
+    ],
+    "mature": true,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "forge",
+    "number": 179,
+    "title": "fix(timeout): 2 packs",
+    "url": "https://github.com/acme/forge/pull/179",
+    "merged_at": "2026-01-05T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000021"
+    ],
+    "agent": "claude-code:sonnet-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": true,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "harbour",
+    "number": 178,
+    "title": "fix(timeout): 3 packs",
+    "url": "https://github.com/acme/harbour/pull/178",
+    "merged_at": "2026-01-05T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000022"
+    ],
+    "agent": "claude-code:opus-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": true,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "lantern",
+    "number": 177,
+    "title": "fix(timeout): 4 packs",
+    "url": "https://github.com/acme/lantern/pull/177",
+    "merged_at": "2026-01-05T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000023"
+    ],
+    "agent": "claude-code:sonnet-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": true,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "forge",
+    "number": 176,
+    "title": "fix(timeout): 1 packs",
+    "url": "https://github.com/acme/forge/pull/176",
+    "merged_at": "2026-01-05T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000024"
+    ],
+    "agent": null,
+    "attribution": "unverified",
+    "attribution_problem": "no validated diff matches what was merged",
+    "claimed_agents": [
+     "claude-code:sonnet-demo"
+    ],
+    "mature": true,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "harbour",
+    "number": 175,
+    "title": "fix(timeout): 2 packs",
+    "url": "https://github.com/acme/harbour/pull/175",
+    "merged_at": "2026-01-04T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000025"
+    ],
+    "agent": "claude-code:sonnet-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": true,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "lantern",
+    "number": 174,
+    "title": "fix(timeout): 3 packs",
+    "url": "https://github.com/acme/lantern/pull/174",
+    "merged_at": "2026-01-04T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000026"
+    ],
+    "agent": "claude-code:opus-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": true,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "forge",
+    "number": 173,
+    "title": "fix(timeout): 4 packs",
+    "url": "https://github.com/acme/forge/pull/173",
+    "merged_at": "2026-01-04T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000027"
+    ],
+    "agent": "claude-code:sonnet-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": true,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "harbour",
+    "number": 172,
+    "title": "fix(timeout): 1 packs",
+    "url": "https://github.com/acme/harbour/pull/172",
+    "merged_at": "2026-01-04T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000028"
+    ],
+    "agent": null,
+    "attribution": "before_record",
+    "attribution_problem": "no validated diff matches what was merged",
+    "claimed_agents": [
+     "claude-code:sonnet-demo"
+    ],
+    "mature": true,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   },
+   {
+    "repo": "lantern",
+    "number": 171,
+    "title": "fix(timeout): 2 packs",
+    "url": "https://github.com/acme/lantern/pull/171",
+    "merged_at": "2026-01-04T12:00:00+00:00",
+    "pack_ids": [
+     "pack-forge-e000000029"
+    ],
+    "agent": "claude-code:sonnet-demo",
+    "attribution": "verified",
+    "attribution_problem": null,
+    "claimed_agents": [],
+    "mature": true,
+    "observed": true,
+    "reverts": [],
+    "fixes": []
+   }
+  ]
+ },
+ "flow": {
+  "2026-W01": {
+   "new": {
+    "bug": 14,
+    "security": 2
+   },
+   "gone": {
+    "bug": 9
+   }
+  },
+  "2026-W02": {
+   "new": {
+    "bug": 6
+   },
+   "gone": {
+    "bug": 11,
+    "security": 1
+   }
+  }
+ }
+}

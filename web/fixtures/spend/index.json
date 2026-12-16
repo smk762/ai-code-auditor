@@ -1,0 +1,12 @@
+{
+  "budget.json": "/audit/usage/budget.json",
+  "burn.json": "/audit/usage/burn.json",
+  "lanes.json": "/audit/usage/lanes.json",
+  "lanes-7d.json": "/audit/usage/lanes.json?range=7d",
+  "models.json": "/audit/usage/models.json",
+  "models-7d.json": "/audit/usage/models.json?range=7d",
+  "forecast.json": "/audit/usage/forecast.json",
+  "cost.json": "/audit/cost/efficiency.json",
+  "pack-savings.json": "/audit/pack-savings.json",
+  "pack-savings-history.json": "/audit/pack-savings.json?history=true"
+}

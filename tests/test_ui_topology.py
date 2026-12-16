@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from auditor import ui_topology
 from auditor.config import RepoConfig
+from scripts import build_service_icons
 
 DOC = """# Eco
 
@@ -245,12 +247,22 @@ def test_facets_from_code(tmp_path: Path) -> None:
     assert ui_topology._facets(str(tmp_path / "missing")) == []
 
 
-def test_every_drawn_service_has_a_safe_icon() -> None:
-    icons = json.loads((Path(ui_topology.__file__).parent / "static" / "service-icons.json").read_text())["icons"]
+def test_every_drawn_service_has_an_icon_of_plain_paths() -> None:
+    icons = json.loads(build_service_icons.APP.read_text(encoding="utf-8"))["icons"]
     drawn = {sid for sid, (_l, _c, _s, _rx, provider) in ui_topology.SERVICES.items() if provider is None}
     assert drawn <= set(icons)
-    for body in (i["body"] for i in icons.values()):
-        assert "<script" not in body.lower() and " on" not in body.lower() and body.startswith("<path")
+    for i in icons.values():
+        assert i["style"] in ("fill", "line") and i["paths"]
+        assert all(re.fullmatch(r"[A-Za-z0-9 ,.\-]+", d) for d in i["paths"])
+
+
+def test_the_served_icons_are_the_apps_icons() -> None:
+    """Both files come from one run of scripts/build_service_icons.py; the served one goes with auditor/static/."""
+    if not build_service_icons.STATIC.is_file():
+        return
+    app, served = (json.loads(p.read_text(encoding="utf-8"))["icons"]
+                   for p in (build_service_icons.APP, build_service_icons.STATIC))
+    assert {k: v["body"] for k, v in served.items()} == {k: build_service_icons.svg_body(v) for k, v in app.items()}
 
 
 def test_flow_connects_only_the_names_touching_each_arrow() -> None:

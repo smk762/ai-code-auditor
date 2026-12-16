@@ -26,6 +26,22 @@ test("a row opens beside the list, steps with the keys, and Back closes it", asy
   await expect(page).toHaveURL(/\?status=failed$/);
 });
 
+test("keys pressed faster than the page draws each count", async ({ page }) => {
+  await page.goto("/ui/runs?status=failed");
+  await rows(page).first().getByRole("link").click();
+  const panel = page.getByRole("region", { name: "Run" });
+  await expect(panel).toContainText("1 of 8");
+  await page.evaluate(() => {
+    for (const key of ["j", "j", "j", "k"]) document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  });
+  await expect(panel).toContainText("3 of 8");
+  await page.evaluate(() => {
+    for (const key of ["j", "Escape"]) document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  });
+  await expect(panel).toBeHidden();
+  await expect(rows(page).nth(3).getByRole("link")).toBeFocused();
+});
+
 test("Escape closes the panel and returns the keyboard to its row", async ({ page }) => {
   await page.goto("/ui/runs");
   const link = rows(page).nth(2).getByRole("link");
@@ -49,6 +65,19 @@ test("a run's own page steps through the list and leads back to it as it was", a
   await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Runs" }).click();
   await expect(rows(page)).toHaveCount(60);
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(900);
+});
+
+test("the way back keeps the filters last chosen, when two of them show the same rows", async ({ page }) => {
+  await page.goto("/ui/runs");
+  await expect(rows(page)).toHaveCount(60);
+  await page.getByLabel("Show").selectOption("200");
+  await expect(page).toHaveURL(/limit=200$/);
+  await expect(rows(page)).toHaveCount(60);
+  await page.getByLabel("Show").selectOption("100");
+  await expect(page).toHaveURL(/\/ui\/runs$/);
+  await page.goto("/ui/runs/repo-audit-0001");
+  const back = page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Runs" });
+  await expect(back).toHaveAttribute("href", "/ui/runs");
 });
 
 test("a click anywhere in a row opens it", async ({ page }) => {

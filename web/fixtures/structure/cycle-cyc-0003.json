@@ -1,0 +1,76 @@
+{
+ "id": "cyc-0003",
+ "repo": "lantern",
+ "members": [
+  "lantern/wick.py",
+  "lantern/glass.py"
+ ],
+ "reported": true,
+ "edges": [
+  {
+   "from": "lantern/wick.py",
+   "to": "lantern/glass.py",
+   "names": [
+    "load_glass"
+   ],
+   "lazy": false,
+   "implicit": false,
+   "sites": [
+    "lantern/wick.py:8"
+   ]
+  },
+  {
+   "from": "lantern/glass.py",
+   "to": "lantern/wick.py",
+   "names": [
+    "load_wick",
+    "LIMIT"
+   ],
+   "lazy": true,
+   "implicit": false,
+   "sites": [
+    "lantern/glass.py:9"
+   ]
+  }
+ ],
+ "cuts": [
+  {
+   "from": "lantern/glass.py",
+   "to": "lantern/wick.py",
+   "names": [
+    "load_wick",
+    "LIMIT"
+   ]
+  }
+ ],
+ "edges_key": "k3",
+ "decision": null,
+ "was": null,
+ "pack": null,
+ "proposal_state": "stale",
+ "proposal": {
+  "verdict": "fix",
+  "confidence": "high",
+  "note": "Move load_wick into lantern/shared.py and import it from both sides.",
+  "why": "Only one name crosses back, and nothing else in the module needs it.",
+  "author": "example-model",
+  "edges_key": "old",
+  "remove": [
+   {
+    "from": "lantern/glass.py",
+    "to": "lantern/wick.py"
+   }
+  ],
+  "add": [
+   {
+    "from": "lantern/glass.py",
+    "to": "lantern/shared.py"
+   }
+  ],
+  "repo": "lantern",
+  "at": "2026-01-08T09:00:00+00:00",
+  "stale": true,
+  "offered": false
+ },
+ "note_min": 20
+}

@@ -1,0 +1,81 @@
+{
+ "generated_at": "2026-11-20T02:40:00+00:00",
+ "method": "chars/4",
+ "token_budget": 10000,
+ "packs_updated_at": "2026-11-20T02:39:00+00:00",
+ "pack_count": 148,
+ "summary": {
+  "repos": 4,
+  "bundle_tokens": 24900,
+  "targeted_tokens": 94800,
+  "source_tokens": 1920000,
+  "orientation_tokens": 12600,
+  "median_saving_vs_targeted": 0.6,
+  "session_saving": 0.6583,
+  "saving_vs_source": 0.987,
+  "repos_with_broken_imports": [
+   "harbour"
+  ]
+ },
+ "per_pack": {
+  "packs": 131,
+  "median_brief_tokens": 640,
+  "median_compact_tokens": 210,
+  "median_cited_file_tokens": 4100,
+  "median_file_to_brief": 6.4,
+  "p25_file_to_brief": 2.9,
+  "p75_file_to_brief": 12.75
+ },
+ "repos": [
+  {
+   "repo": "forge",
+   "bundle_tokens": 8200,
+   "targeted_tokens": 61000,
+   "source_tokens": 1480000,
+   "orientation_tokens": 5200,
+   "broken_imports": [],
+   "specialists_in_bundle": 2,
+   "specialist_candidates": 5,
+   "saving_vs_targeted": 0.8656,
+   "saving_vs_source": 0.9945
+  },
+  {
+   "repo": "harbour",
+   "bundle_tokens": 9600,
+   "targeted_tokens": 24000,
+   "source_tokens": 310000,
+   "orientation_tokens": 3100,
+   "broken_imports": [
+    "../atlas/GUIDE.md"
+   ],
+   "specialists_in_bundle": 2,
+   "specialist_candidates": 5,
+   "saving_vs_targeted": 0.6,
+   "saving_vs_source": 0.969
+  },
+  {
+   "repo": "lantern",
+   "bundle_tokens": 7100,
+   "targeted_tokens": 9800,
+   "source_tokens": 88000,
+   "orientation_tokens": 2400,
+   "broken_imports": [],
+   "specialists_in_bundle": 1,
+   "specialist_candidates": 5,
+   "saving_vs_targeted": 0.2755,
+   "saving_vs_source": 0.9193
+  },
+  {
+   "repo": "orchard",
+   "bundle_tokens": 0,
+   "targeted_tokens": 0,
+   "source_tokens": 42000,
+   "orientation_tokens": 1900,
+   "broken_imports": [],
+   "specialists_in_bundle": 0,
+   "specialist_candidates": 0,
+   "saving_vs_targeted": null,
+   "saving_vs_source": 1.0
+  }
+ ]
+}

@@ -1,0 +1,71 @@
+{
+ "candidate": {
+  "id": "ext-0003",
+  "title": "Extract tide_window into a shared helper",
+  "domain": "helpers",
+  "priority": "high",
+  "score": 0.92,
+  "copy_risk": {
+   "score": 0.84,
+   "copies": 2,
+   "churn": 0.4,
+   "agent_prs": 3
+  },
+  "repos": [
+   "keystone",
+   "mill"
+  ],
+  "copies": 3,
+  "left": null,
+  "reported": true,
+  "decision": null,
+  "pack": null,
+  "units": [
+   {
+    "repo": "keystone",
+    "path": "keystone/util.py",
+    "symbol": "tide_window",
+    "key": "keystone:keystone/util.py:tide_window",
+    "suggested": true,
+    "chosen": false,
+    "state": null
+   },
+   {
+    "repo": "mill",
+    "path": "app/helpers.py",
+    "symbol": "tide_window",
+    "key": "mill:app/helpers.py:tide_window",
+    "suggested": true,
+    "chosen": false,
+    "state": null
+   },
+   {
+    "repo": "mill",
+    "path": "tests/helpers.py",
+    "symbol": "tide_window",
+    "key": "mill:tests/helpers.py:tide_window",
+    "suggested": false,
+    "chosen": false,
+    "state": null
+   }
+  ],
+  "rationale": [
+   "3 copies in 2 repos",
+   "Average similarity 0.94"
+  ],
+  "risks": [
+   "One copy also trims the trailing slash"
+  ]
+ },
+ "repos": [
+  "beacon",
+  "forge",
+  "harbour",
+  "keystone",
+  "kiln",
+  "lantern",
+  "mill",
+  "signal"
+ ],
+ "default_target": "keystone"
+}

@@ -1,0 +1,60 @@
+{
+ "generated_at": "2026-01-10T02:35:00+00:00",
+ "inputs": {
+  "finding_packs": 1840,
+  "open_finding_packs": 212,
+  "runs": 96,
+  "first_scan": "2025-10-01T02:00:00+00:00"
+ },
+ "unverified_packs": 14,
+ "false_resolve": {
+  "validator": 960,
+  "lint_only": 211,
+  "manual": 73,
+  "rate": 0.2198,
+  "since_bar": 540,
+  "lint_only_since_bar": 30,
+  "rate_since_bar": 0.0556,
+  "waiver_rate": 0.11,
+  "window": {
+   "days": 30,
+   "since": "2025-12-11T00:00:00+00:00",
+   "resolutions": 118,
+   "lint_only": 4,
+   "waived": 9,
+   "rate": 0.0339,
+   "waiver_rate": 0.0763
+  }
+ },
+ "recurrence": {
+  "observed": 240,
+  "regressed": 13,
+  "disputed": 21,
+  "disputed_rereports": 6,
+  "pending": 44,
+  "unlanded": 3,
+  "rate": 0.0542
+ },
+ "agent_prs": {
+  "observed": 96,
+  "mature": 71,
+  "reverted": 3,
+  "fixed_forward": 8,
+  "rate": 0.0313,
+  "mature_days": 7
+ },
+ "scan_persistence": {
+  "findings": 3100,
+  "refound": 2046,
+  "rate": 0.66
+ },
+ "reopen_rate": 0.042,
+ "gc": {
+  "closed": 130,
+  "rate": 0.0231,
+  "not_gc": {
+   "closed": 18,
+   "reopened": 2
+  }
+ }
+}

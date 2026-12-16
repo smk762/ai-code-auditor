@@ -1,0 +1,104 @@
+{
+ "history": [
+  {
+   "at": "2026-01-01T02:35:00+00:00",
+   "false_resolve_rate": 0.3,
+   "recurrence_rate": 0.0414,
+   "dispute_rate": 0.0988,
+   "reopen_rate": 0.042,
+   "revert_rate": null,
+   "scan_persistence": 0.66,
+   "open_finding_packs": 228
+  },
+  {
+   "at": "2026-01-02T02:35:00+00:00",
+   "false_resolve_rate": 0.29,
+   "recurrence_rate": 0.0428,
+   "dispute_rate": 0.0976,
+   "reopen_rate": 0.042,
+   "revert_rate": null,
+   "scan_persistence": 0.66,
+   "open_finding_packs": 226
+  },
+  {
+   "at": "2026-01-03T02:35:00+00:00",
+   "false_resolve_rate": 0.28,
+   "recurrence_rate": 0.0442,
+   "dispute_rate": 0.0964,
+   "reopen_rate": 0.042,
+   "revert_rate": 0.0177,
+   "scan_persistence": 0.66,
+   "open_finding_packs": 224
+  },
+  {
+   "at": "2026-01-04T02:35:00+00:00",
+   "false_resolve_rate": 0.27,
+   "recurrence_rate": 0.0456,
+   "dispute_rate": 0.0952,
+   "reopen_rate": 0.042,
+   "revert_rate": 0.0196,
+   "scan_persistence": 0.66,
+   "open_finding_packs": 222
+  },
+  {
+   "at": "2026-01-05T02:35:00+00:00",
+   "false_resolve_rate": 0.26,
+   "recurrence_rate": 0.047,
+   "dispute_rate": 0.094,
+   "reopen_rate": 0.042,
+   "revert_rate": 0.0215,
+   "scan_persistence": 0.66,
+   "open_finding_packs": 220
+  },
+  {
+   "at": "2026-01-06T02:35:00+00:00",
+   "false_resolve_rate": 0.25,
+   "recurrence_rate": 0.0484,
+   "dispute_rate": 0.0928,
+   "reopen_rate": 0.042,
+   "revert_rate": 0.0234,
+   "scan_persistence": 0.66,
+   "open_finding_packs": 218
+  },
+  {
+   "at": "2026-01-07T02:35:00+00:00",
+   "false_resolve_rate": 0.24,
+   "recurrence_rate": 0.0498,
+   "dispute_rate": 0.0916,
+   "reopen_rate": 0.042,
+   "revert_rate": 0.0253,
+   "scan_persistence": 0.66,
+   "open_finding_packs": 216
+  },
+  {
+   "at": "2026-01-08T02:35:00+00:00",
+   "false_resolve_rate": 0.23,
+   "recurrence_rate": 0.0512,
+   "dispute_rate": 0.0904,
+   "reopen_rate": 0.042,
+   "revert_rate": 0.0272,
+   "scan_persistence": 0.66,
+   "open_finding_packs": 214
+  },
+  {
+   "at": "2026-01-09T02:35:00+00:00",
+   "false_resolve_rate": 0.22,
+   "recurrence_rate": 0.0526,
+   "dispute_rate": 0.0892,
+   "reopen_rate": 0.042,
+   "revert_rate": 0.0291,
+   "scan_persistence": 0.66,
+   "open_finding_packs": 212
+  },
+  {
+   "at": "2026-01-10T02:35:00+00:00",
+   "false_resolve_rate": 0.21,
+   "recurrence_rate": 0.054,
+   "dispute_rate": 0.088,
+   "reopen_rate": 0.042,
+   "revert_rate": 0.031,
+   "scan_persistence": 0.66,
+   "open_finding_packs": 210
+  }
+ ]
+}

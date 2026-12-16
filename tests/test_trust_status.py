@@ -350,8 +350,9 @@ def test_the_route_serves_build_and_filters(client, tmp_path: Path, monkeypatch)
     assert client.get("/audit/trust/ranks.json", params={"tier": "HUGE"}).status_code == 422
     assert client.post("/audit/trust/ranks.json").status_code == 405
     seen = {}
-    monkeypatch.setattr(ts, "build", lambda out, **kw: seen.setdefault("args", (out, kw)) and {"ok": True})
-    assert client.get("/audit/trust/ranks.json?agent=x").json() == {"ok": True}
+    doc = ts.build(tmp_path)
+    monkeypatch.setattr(ts, "build", lambda out, **kw: seen.setdefault("args", (out, kw)) and doc)
+    assert client.get("/audit/trust/ranks.json?agent=x").json() == doc
     assert seen["args"] == (str(tmp_path), {"agent": "x", "tier": ""})
 
 
@@ -497,7 +498,8 @@ def test_the_forecast_is_decide_per_granted_repo_and_level_and_the_route_caches_
         ok = level == "nightly"
         return {"would_tag": ok, "tag": "nightly-x" if ok else "", "sha": "d" * 40, "codes": [] if ok else ["no_grant"],
                 "reasons": [] if ok else ["no grant"], "text": "Would tag" if ok else "Would not tag",
-                "facts": {"harm": {"came_back": 2, "unlabelled": 0, "note": "Not blocking: 2 pack(s) that came back"}}}
+                "facts": {"harm": {"blocking_kinds": ["revert"], "window": "in the last 2 nights", "came_back": 2,
+                                   "unlabelled": 0, "where": {}, "note": "Not blocking: 2 pack(s) that came back"}}}
 
     monkeypatch.setattr(server_tag, "decide", decide)
     assert client.get("/audit/trust/tagging.json").json()["repos"] == [] and asked == []
@@ -505,8 +507,9 @@ def test_the_forecast_is_decide_per_granted_repo_and_level_and_the_route_caches_
     tag_grants.add(repo="demo", level="nightly", reason="tagging levels for demo, said the owner", by="owner",
                    expires=now + timedelta(days=3), output_dir=tmp_path, now=now)
     doc = client.get("/audit/trust/tagging.json").json()
-    assert asked == [("demo", lv) for lv in tag_grants.LEVELS] and doc["cached"] is False
+    assert sorted(asked) == [("demo", lv) for lv in sorted(tag_grants.LEVELS)] and doc["cached"] is False
     [repo] = doc["repos"]
+    assert [x["level"] for x in repo["levels"]] == list(tag_grants.LEVELS)
     assert repo["granted"] == ["nightly"] and [x["would_tag"] for x in repo["levels"]] == [True, False, False]
     assert repo["levels"][1]["codes"] == [{"code": "no_grant", "text": server_tag.CONDITIONS["no_grant"]}]
     assert repo["levels"][0]["harm"]["came_back"] == 2, "the harm that doesn't block is shown beside the answer"
@@ -514,6 +517,29 @@ def test_the_forecast_is_decide_per_granted_repo_and_level_and_the_route_caches_
     tag_grants.add(repo="other", level="nightly", reason="tagging levels for other, said the owner", by="owner",
                    expires=now + timedelta(days=3), output_dir=tmp_path, now=now)
     assert client.get("/audit/trust/tagging.json").json()["cached"] is False, "a new grant is read at once"
+
+
+def test_the_forecast_asks_every_level_at_once_and_keeps_their_order(tmp_path: Path, monkeypatch) -> None:
+    """Each answer is seconds of GitHub reads: asked one after another, three levels took over ten seconds."""
+    import threading
+    from datetime import UTC, datetime
+
+    from auditor import server_tag, tag_grants
+
+    now = datetime.now(UTC)
+    for repo in ("forge", "harbour"):
+        tag_grants.add(repo=repo, level="rc", reason="tagging levels here, said the owner", by="owner",
+                       expires=now + timedelta(days=3), output_dir=tmp_path, now=now)
+    together = threading.Barrier(len(tag_grants.LEVELS), timeout=10)
+
+    def decide(repo, level, **kw):
+        together.wait()  # never passes unless the levels are asked at the same time
+        return {"would_tag": False, "codes": [], "reasons": [f"{repo} {level}"], "text": ""}
+
+    monkeypatch.setattr(server_tag, "decide", decide)
+    doc = trust_status.tag_forecast(tmp_path, now=now)
+    assert [(r["repo"], x["level"], x["reasons"]) for r in doc["repos"] for x in r["levels"]] == [
+        (repo, lv, [f"{repo} {lv}"]) for repo in ("forge", "harbour") for lv in tag_grants.LEVELS]
 
 
 def _tagging_script() -> str:

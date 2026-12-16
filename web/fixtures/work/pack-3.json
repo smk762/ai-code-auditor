@@ -1,0 +1,20 @@
+{
+ "pack": {
+  "id": "pack-forge-0003",
+  "title": "Cache key leaves out the tenant",
+  "kind": "nightly",
+  "kind_label": "Finding",
+  "severity": "HIGH",
+  "score": 0.15,
+  "status": "open",
+  "group": "todo",
+  "status_updated_at": null,
+  "path": "core/cache.py",
+  "line": 21,
+  "draft_pr_url": "",
+  "finding_class": "cache_key",
+  "class_parent": "",
+  "repo": "forge"
+ },
+ "brief_html": "<p><strong>Where:</strong> <code>app/store.py:12</code></p>\n<h2 id=\"brief-what-is-wrong\">What is wrong</h2>\n<p><code>read_manifest</code> opens the file and returns early when the header is empty, so the handle stays open until the process ends.</p>\n<h2 id=\"brief-what-to-change\">What to change</h2>\n<p>Open the file in a <code>with</code> block and return inside it.</p>\n<pre><code class=\"language-python\">with open(path) as fh:\n    return parse(fh)\n</code></pre>\n<h2 id=\"brief-what-proves-it\">What proves it</h2>\n<ul>\n<li>a test that reads an empty manifest and checks the handle is closed</li>\n</ul>\n"
+}

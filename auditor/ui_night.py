@@ -27,6 +27,7 @@ MISSION_STATUSES = ["COMPLETED", "PARTIAL", "FAILED", "ESCALATED"]
 # Spend is attributed to a session from its start until the next session (at most this long).
 MAX_SESSION_SPAN = timedelta(hours=12)
 HISTORY_LIMIT = 30
+_SHOWN = ("title", "severity", "recommendation")
 
 
 def _session_start(run_id: str) -> datetime | None:
@@ -73,8 +74,9 @@ def _mission(path: Path) -> dict[str, Any] | None:
         "status": str(result.get("status") or "UNKNOWN").upper(),
         "summary": str(result.get("summary") or ""),
         "escalate_reason": str(result.get("escalate_reason") or ""),
+        # title, severity and recommendation are shown: text, whatever JSON the worker put there
         "findings": [
-            {k: f.get(k) for k in ("id", "title", "severity", "category", "confidence", "evidence", "recommendation")}
+            {k: str(f[k]) if k in _SHOWN and f.get(k) is not None else f.get(k) for k in ("id", "title", "severity", "category", "confidence", "evidence", "recommendation")}
             for f in findings
         ],
     }
@@ -98,10 +100,14 @@ def _scanner_repeated(rec: dict[str, Any] | None) -> list[str]:
 def _problems(missions: list[dict[str, Any]], rec: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Things a human should look at, grouped so 12 identical failures read as one line."""
     reasons: dict[str, list[str]] = {}
+    decisions = (rec or {}).get("decisions_needed") or []
+    asked = {str(d.get("id")) for d in decisions}
     for m in missions:
+        if m["status"] == "ESCALATE" and m["id"] in asked:
+            continue  # listed below, as the decision it asks for
         # stripped first, so a whitespace-only reason falls through instead of leaving no first line
         summary = str(m.get("summary") or "").strip()
-        if m["status"] in ("FAILED", "ESCALATED"):
+        if m["status"] in ("FAILED", "ESCALATED", "ESCALATE"):  # a worker's own word is ESCALATE
             reason = str(m.get("escalate_reason") or "").strip() or summary or "no reason recorded"
             reasons.setdefault(f"{m['status'].lower()}: {reason.splitlines()[0][:300]}", []).append(m["id"])
         elif re.search(r"\bnot (available|found)\b", summary, re.IGNORECASE):
@@ -113,7 +119,7 @@ def _problems(missions: list[dict[str, Any]], rec: dict[str, Any] | None) -> lis
         again = sorted(repeated & scanner_keys(err))
         out.append({"kind": "scanner", "text": f"scanner failed: {err[:400]}",
                     "repeated": [label(k) for k in again]})
-    for d in (rec or {}).get("decisions_needed") or []:
+    for d in decisions:
         out.append({"kind": "decision", "text": str(d.get("summary") or "").strip()[:400],
                     "repo": d.get("repo"), "id": d.get("id")})
     return out
@@ -199,26 +205,29 @@ def _mirror_sync_problems(loop: dict[str, Any] | None) -> list[dict[str, Any]]:
             for r in (loop or {}).get("rows") or []]
 
 
-def _spend(start: datetime, end: datetime) -> dict[str, Any]:
+def _conductor_rows(starts: list[datetime]) -> list[tuple]:
+    """The conductor lane's ledger rows since the earliest of *starts*: one read of the ledger for every session
+    shown, since a read takes about 50 ms with the API's lock held."""
     from auditor.spend_ledger import get_ledger
 
-    rows = get_ledger().rows_since(start.timestamp())
-    lane = [r for r in rows if r[1] == "conductor" and r[0] < end.timestamp()]
+    return [r for r in get_ledger().rows_since(min(starts).timestamp()) if r[1] == "conductor"] if starts else []
+
+
+def _spend(rows: list[tuple], start: datetime, end: datetime) -> dict[str, Any]:
+    lane = [r for r in rows if start.timestamp() <= r[0] < end.timestamp()]
     return {"usd": round(sum(r[7] for r in lane), 4), "calls": len(lane),
             "input_tokens": sum(r[4] for r in lane), "output_tokens": sum(r[5] for r in lane)}
 
 
 def _session(output_dir: Path, run_dir: Path, rec: dict[str, Any] | None, end: datetime | None,
-             *, detail: bool, pack_loop: dict[str, Any] | None = None) -> dict[str, Any]:
+             *, ledger: list[tuple] | None, detail: bool, pack_loop: dict[str, Any] | None = None) -> dict[str, Any]:
     missions = [m for p in sorted(run_dir.glob("*.json")) if (m := _mission(p))]
     counts = Counter(m["status"] for m in missions)
     start = _session_start(run_dir.name)
     findings = (rec or {}).get("findings") or {}
     spend = None
-    if start:
-        # ledger trouble must not hide the night
-        spend = section("spend", lambda: _spend(start, min(end or start + MAX_SESSION_SPAN, start + MAX_SESSION_SPAN)),
-                        None, page="night")
+    if start and ledger is not None:
+        spend = _spend(ledger, start, min(end or start + MAX_SESSION_SPAN, start + MAX_SESSION_SPAN))
     out: dict[str, Any] = {
         "run_id": run_dir.name,
         "started_at": start.isoformat() if start else None,
@@ -290,10 +299,13 @@ def night_data(output_dir: str | Path, run_id: str = "") -> dict[str, Any] | Non
     selected = next((p for p in runs if p.name == run_id), runs[0] if runs else None)
     # each session's spend window ends where the next (newer) one starts
     ends = {runs[i].name: _session_start(runs[i - 1].name) for i in range(1, len(runs))}
-    history = [_session(out_dir, p, records.get(p.name), ends.get(p.name), detail=False)
+    starts = [at for p in {*runs[:HISTORY_LIMIT], *([selected] if selected else [])} if (at := _session_start(p.name))]
+    # ledger trouble must not hide the night
+    ledger: list[tuple] | None = section("spend", lambda: _conductor_rows(starts), None, page="night")
+    history = [_session(out_dir, p, records.get(p.name), ends.get(p.name), ledger=ledger, detail=False)
                for p in runs[:HISTORY_LIMIT]]
     return {
-        "session": _session(out_dir, selected, records.get(selected.name), ends.get(selected.name), detail=True,
+        "session": _session(out_dir, selected, records.get(selected.name), ends.get(selected.name), ledger=ledger, detail=True,
                             pack_loop=_loop_of(out_dir, selected, ends.get(selected.name)))
         if selected else None,
         "history": history,

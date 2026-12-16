@@ -15,7 +15,7 @@ import json
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
@@ -81,16 +81,27 @@ def report_names(output_dir: str | Path) -> list[str]:
     return sorted(p.name for p in Path(output_dir).glob("*.md") if p.is_file())
 
 
-def render_report_page(name: str, output_dir: str | Path) -> str | None:
-    """A report from output_dir rendered to HTML inside the shell; None if it isn't one."""
+def report_view(name: str, output_dir: str | Path) -> dict[str, Any] | None:
+    """A report from output_dir, rendered; None if it isn't one."""
     if name not in report_names(output_dir):  # whitelist, so no path tricks
         return None
     path = Path(output_dir) / name
-    modified = datetime.fromtimestamp(path.stat().st_mtime).isoformat(sep=" ", timespec="minutes")
+    stat = path.stat()
+    return {"name": name, "bytes": stat.st_size,
+            "modified_at": datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(timespec="seconds"),
+            "html": render_markdown(path.read_text(encoding="utf-8", errors="replace"))}
+
+
+def render_report_page(name: str, output_dir: str | Path) -> str | None:
+    """A report from output_dir rendered to HTML inside the shell; None if it isn't one."""
+    d = report_view(name, output_dir)
+    if d is None:
+        return None
+    written = d["modified_at"][:16].replace("T", " ")
     return render_page("report.html", "/ui/runs", {
         "title": html.escape(name),
-        "meta": html.escape(f"{path.stat().st_size:,} bytes · written {modified} · overwritten by each run"),
-        "content": render_markdown(path.read_text(encoding="utf-8", errors="replace")),
+        "meta": html.escape(f"{d['bytes']:,} bytes · written {written} · overwritten by each run"),
+        "content": d["html"],
     })
 
 
@@ -105,13 +116,14 @@ def _slug(text: str) -> str:
     return re.sub(r"[\s_]+", "-", s) or "section"
 
 
-def render_markdown(text: str, *, id_prefix: str = "") -> str:
+def render_markdown(text: str, *, id_prefix: str = "", link: Callable[[str], str] | None = None) -> str:
     """Render markdown to HTML that is safe to embed and CSP-neutral.
 
     Raw HTML in the source is escaped, unsafe link schemes are refused (markdown-it's
     ``validateLink``), table alignment becomes ``align-*`` classes instead of inline
     ``style`` attributes, and headings get stable, de-duplicated ``id`` anchors, under *id_prefix* on a page
-    whose own ids a heading could match.
+    whose own ids a heading could match. *link* maps each link's address, for text whose relative links mean
+    something other than this site's pages.
     """
     tokens: list[Token] = _md.parse(text or "")
     used: set[str] = set()  # ids emitted so far, so "Foo", "Foo", "Foo 1" can't collide
@@ -131,6 +143,10 @@ def render_markdown(text: str, *, id_prefix: str = "") -> str:
                 cand = f"{base}-{n}"
             used.add(cand)
             tok.attrSet("id", cand)
+        if link is not None:
+            for child in tok.children or []:
+                if child.type == "link_open":
+                    child.attrSet("href", link(str(child.attrGet("href") or "")))
     return _md.renderer.render(tokens, _md.options, {})
 
 

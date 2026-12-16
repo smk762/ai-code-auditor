@@ -38,7 +38,7 @@ export const test = base.extend<{ api: Mock }>({
     const problems: string[] = [];
     page.on("pageerror", (e) => problems.push(String(e)));
     page.on("console", (m) => { if (/Content Security Policy|Hydration|hydrat/i.test(m.text())) problems.push(m.text()); });
-    await page.route(/\/(audit|mcp|docs|reports)(\/|$|\?)/, async (route) => {
+    await page.route(/^https?:\/\/[^/]+\/(audit|mcp|docs|reports)(\/|$|\?)/, async (route) => {
       const url = new URL(route.request().url());
       calls.push(`${route.request().method()} ${url.pathname}${url.search}`);
       if (route.request().method() !== "GET") sent.push(route.request().postDataJSON());

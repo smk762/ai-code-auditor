@@ -1,0 +1,525 @@
+{
+ "generated_at": "2026-11-20T14:05:00",
+ "range": "7d",
+ "range_start": "2026-11-14",
+ "range_totals": {
+  "cost": 21.8622,
+  "calls": 103,
+  "input_tokens": 12118000,
+  "output_tokens": 589000
+ },
+ "lanes": [
+  {
+   "lane": "audit_batch",
+   "cost": 8.798,
+   "month_spent": 23.09,
+   "cap": 40.0
+  },
+  {
+   "lane": "pack_loop",
+   "cost": 7.627,
+   "month_spent": 22.187,
+   "cap": 26.0
+  },
+  {
+   "lane": "conductor",
+   "cost": 2.5,
+   "month_spent": 7.144,
+   "cap": 12.0
+  },
+  {
+   "lane": "wiki",
+   "cost": 2.4,
+   "month_spent": 7.2,
+   "cap": 20.0
+  },
+  {
+   "lane": "audit",
+   "cost": 0.5372,
+   "month_spent": 1.6117,
+   "cap": 6.0
+  },
+  {
+   "lane": "classes",
+   "cost": 0.0,
+   "month_spent": 0.0,
+   "cap": 3.0
+  },
+  {
+   "lane": "hunter_weekly",
+   "cost": 0.0,
+   "month_spent": 0.0,
+   "cap": 15.0
+  },
+  {
+   "lane": "hunter_loop",
+   "cost": 0.0,
+   "month_spent": 0.0,
+   "cap": 15.0
+  },
+  {
+   "lane": "recurrence",
+   "cost": 0.0,
+   "month_spent": 0.0,
+   "cap": 0.0
+  },
+  {
+   "lane": "prose_rules",
+   "cost": 0.0,
+   "month_spent": 0.0,
+   "cap": 2.0
+  },
+  {
+   "lane": "fixer_eval",
+   "cost": 0.0,
+   "month_spent": 0.0,
+   "cap": 50.0
+  }
+ ],
+ "days": [
+  "2026-11-14",
+  "2026-11-15",
+  "2026-11-16",
+  "2026-11-17",
+  "2026-11-18",
+  "2026-11-19",
+  "2026-11-20"
+ ],
+ "daily": {
+  "2026-11-14": {
+   "conductor": 0.296,
+   "audit_batch": 1.352,
+   "pack_loop": 0.858,
+   "audit": 0.0678
+  },
+  "2026-11-15": {
+   "conductor": 0.412,
+   "audit_batch": 1.672,
+   "pack_loop": 1.257,
+   "wiki": 2.4,
+   "audit": 0.082
+  },
+  "2026-11-16": {
+   "conductor": 0.336,
+   "audit_batch": 0.632,
+   "pack_loop": 1.174,
+   "audit": 0.0929
+  },
+  "2026-11-17": {
+   "conductor": 0.412,
+   "audit_batch": 1.47,
+   "pack_loop": 1.253,
+   "audit": 0.0999
+  },
+  "2026-11-18": {
+   "conductor": 0.412,
+   "audit_batch": 1.694,
+   "pack_loop": 1.156,
+   "audit": 0.0741
+  },
+  "2026-11-19": {
+   "conductor": 0.284,
+   "audit_batch": 1.006,
+   "pack_loop": 0.932,
+   "audit": 0.0873
+  },
+  "2026-11-20": {
+   "conductor": 0.348,
+   "audit_batch": 0.972,
+   "pack_loop": 0.997,
+   "audit": 0.0332
+  }
+ },
+ "heatmap": {
+  "2026-11-14": [
+   0.296,
+   1.352,
+   0.0,
+   0.858,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0094,
+   0.0282,
+   0.0,
+   0.0108,
+   0.0194,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "2026-11-15": [
+   0.412,
+   1.672,
+   0.0,
+   1.257,
+   2.4,
+   0.0,
+   0.0,
+   0.0,
+   0.0308,
+   0.0,
+   0.0,
+   0.0115,
+   0.0,
+   0.0151,
+   0.0246,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "2026-11-16": [
+   0.336,
+   0.632,
+   0.0,
+   1.174,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0205,
+   0.0262,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.023,
+   0.0232,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "2026-11-17": [
+   0.412,
+   1.47,
+   0.0,
+   1.253,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0313,
+   0.0173,
+   0.0,
+   0.0,
+   0.0266,
+   0.0,
+   0.0247,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "2026-11-18": [
+   0.412,
+   1.694,
+   0.0,
+   1.156,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0231,
+   0.0,
+   0.0239,
+   0.0,
+   0.0055,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0216,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "2026-11-19": [
+   0.284,
+   1.006,
+   0.0,
+   0.932,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0129,
+   0.0,
+   0.0,
+   0.0,
+   0.0271,
+   0.0,
+   0.0213,
+   0.0,
+   0.0,
+   0.026,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ],
+  "2026-11-20": [
+   0.348,
+   0.972,
+   0.0,
+   0.997,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0136,
+   0.0,
+   0.0,
+   0.0196,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ "processes": [
+  {
+   "name": "pack_loop · pack:lantern",
+   "lane": "pack_loop",
+   "cost": 4.224,
+   "calls": 15,
+   "input_tokens": 1529000,
+   "output_tokens": 72000
+  },
+  {
+   "name": "pack_loop · pack:forge",
+   "lane": "pack_loop",
+   "cost": 3.403,
+   "calls": 13,
+   "input_tokens": 1238000,
+   "output_tokens": 68000
+  },
+  {
+   "name": "audit_batch · batch:lantern",
+   "lane": "audit_batch",
+   "cost": 3.358,
+   "calls": 10,
+   "input_tokens": 1289000,
+   "output_tokens": 78000
+  },
+  {
+   "name": "audit_batch · batch:harbour",
+   "lane": "audit_batch",
+   "cost": 2.936,
+   "calls": 9,
+   "input_tokens": 1163000,
+   "output_tokens": 61000
+  },
+  {
+   "name": "audit_batch · batch:forge",
+   "lane": "audit_batch",
+   "cost": 2.504,
+   "calls": 8,
+   "input_tokens": 947000,
+   "output_tokens": 61000
+  },
+  {
+   "name": "wiki · wiki:harbour",
+   "lane": "wiki",
+   "cost": 2.4,
+   "calls": 1,
+   "input_tokens": 900000,
+   "output_tokens": 60000
+  },
+  {
+   "name": "conductor · security:harbour",
+   "lane": "conductor",
+   "cost": 0.58,
+   "calls": 5,
+   "input_tokens": 85000,
+   "output_tokens": 12000
+  },
+  {
+   "name": "conductor · bughunt:forge",
+   "lane": "conductor",
+   "cost": 0.576,
+   "calls": 5,
+   "input_tokens": 94000,
+   "output_tokens": 10000
+  },
+  {
+   "name": "conductor · security:forge",
+   "lane": "conductor",
+   "cost": 0.468,
+   "calls": 4,
+   "input_tokens": 72000,
+   "output_tokens": 9000
+  },
+  {
+   "name": "conductor · bughunt:harbour",
+   "lane": "conductor",
+   "cost": 0.424,
+   "calls": 3,
+   "input_tokens": 61000,
+   "output_tokens": 9000
+  },
+  {
+   "name": "conductor · invariants:harbour",
+   "lane": "conductor",
+   "cost": 0.228,
+   "calls": 2,
+   "input_tokens": 37000,
+   "output_tokens": 4000
+  },
+  {
+   "name": "conductor · invariants:forge",
+   "lane": "conductor",
+   "cost": 0.224,
+   "calls": 2,
+   "input_tokens": 36000,
+   "output_tokens": 4000
+  },
+  {
+   "name": "Other (4)",
+   "lane": "other",
+   "cost": 0.5372,
+   "calls": 26,
+   "input_tokens": 4667000,
+   "output_tokens": 141000
+  }
+ ],
+ "top_hours": [
+  {
+   "date": "2026-11-15",
+   "hour": 4,
+   "cost": 2.4,
+   "calls": 1,
+   "lanes": {
+    "wiki": 2.4
+   },
+   "top_lane": "wiki"
+  },
+  {
+   "date": "2026-11-18",
+   "hour": 1,
+   "cost": 1.694,
+   "calls": 5,
+   "lanes": {
+    "audit_batch": 1.6939999999999997
+   },
+   "top_lane": "audit_batch"
+  },
+  {
+   "date": "2026-11-15",
+   "hour": 1,
+   "cost": 1.672,
+   "calls": 5,
+   "lanes": {
+    "audit_batch": 1.6720000000000002
+   },
+   "top_lane": "audit_batch"
+  },
+  {
+   "date": "2026-11-17",
+   "hour": 1,
+   "cost": 1.47,
+   "calls": 5,
+   "lanes": {
+    "audit_batch": 1.4700000000000002
+   },
+   "top_lane": "audit_batch"
+  },
+  {
+   "date": "2026-11-14",
+   "hour": 1,
+   "cost": 1.352,
+   "calls": 4,
+   "lanes": {
+    "audit_batch": 1.3519999999999999
+   },
+   "top_lane": "audit_batch"
+  },
+  {
+   "date": "2026-11-15",
+   "hour": 3,
+   "cost": 1.257,
+   "calls": 4,
+   "lanes": {
+    "pack_loop": 1.257
+   },
+   "top_lane": "pack_loop"
+  },
+  {
+   "date": "2026-11-17",
+   "hour": 3,
+   "cost": 1.253,
+   "calls": 4,
+   "lanes": {
+    "pack_loop": 1.2530000000000001
+   },
+   "top_lane": "pack_loop"
+  },
+  {
+   "date": "2026-11-16",
+   "hour": 3,
+   "cost": 1.174,
+   "calls": 4,
+   "lanes": {
+    "pack_loop": 1.174
+   },
+   "top_lane": "pack_loop"
+  },
+  {
+   "date": "2026-11-18",
+   "hour": 3,
+   "cost": 1.156,
+   "calls": 4,
+   "lanes": {
+    "pack_loop": 1.1560000000000001
+   },
+   "top_lane": "pack_loop"
+  },
+  {
+   "date": "2026-11-19",
+   "hour": 1,
+   "cost": 1.006,
+   "calls": 3,
+   "lanes": {
+    "audit_batch": 1.0059999999999998
+   },
+   "top_lane": "audit_batch"
+  }
+ ]
+}

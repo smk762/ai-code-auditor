@@ -1,0 +1,53 @@
+import { money } from "@/lib/format";
+
+/** What is left of a budget or a balance: below zero it reads "$1.07 over", with the same rounding as any amount. */
+export function left(x: number | null | undefined, word = "over"): string {
+  return x != null && x < 0 ? `${money(-x)} ${word}` : money(x);
+}
+
+/** A whole-number share of a total, "0%" of nothing. */
+export const share = (part: number, total: number) => `${total ? ((part / total) * 100).toFixed(0) : 0}%`;
+
+/** "Fri 20 Nov" for "2026-11-20": a calendar day, so never moved by the reader's time zone. */
+export function day(iso: string, weekday = false): string {
+  return new Date(`${iso.slice(0, 10)}T00:00`).toLocaleDateString(undefined, { ...(weekday ? { weekday: "short" } : {}), day: "numeric", month: "short" });
+}
+
+/** An hour of a day as a span: "01:00–01:59". */
+export function hourSpan(h: number): string {
+  const hh = String(h).padStart(2, "0");
+  return `${hh}:00–${hh}:59`;
+}
+
+/** The time the server built an answer, as it wrote it (its own local time, with no offset). */
+export const builtAt = (iso: string) => iso.slice(11, 16);
+
+// A lane's or a model's colour is its own, never its rank, so a filter doesn't repaint what stays.
+const LANES: Record<string, { slot: number; label?: string }> = {
+  audit: { slot: 1, label: "Merge audits (Haiku)" },
+  audit_batch: { slot: 2, label: "Nightly batch review" },
+  conductor: { slot: 3, label: "Conductor" },
+  eval: { slot: 4, label: "Evals / manual" },
+  pack_loop: { slot: 5, label: "Pack loop" },
+  wiki: { slot: 6, label: "Wiki" },
+  classes: { slot: 7, label: "Pack classification" },
+  hunter_loop: { slot: 8, label: "Tool-loop hunters" },
+};
+export const laneLabel = (lane: string) => LANES[lane]?.label ?? lane.replace(/_/g, " ");
+/** The colour token of a lane; a lane with none of its own is grey, and charts fold those into one series. */
+export const laneToken = (lane: string) => (LANES[lane] ? `--series-${LANES[lane].slot}` : "--neutral");
+export const NAMED_LANES = Object.keys(LANES);
+
+const MODELS: [prefix: string, slot: number][] = [
+  ["claude-opus-5", 1], ["grok-", 2], ["claude-haiku-", 3], ["claude-opus-4", 4], ["gemini-", 5], ["claude-sonnet-", 7], ["gpt-", 8],
+];
+export const modelLabel = (model: string) => (model === "manual" ? "manual entries" : model.replace(/^claude-/, ""));
+export const modelToken = (model: string) => {
+  const hit = MODELS.find(([prefix]) => (model.split("/").at(-1) ?? "").startsWith(prefix));
+  return hit ? `--series-${hit[1]}` : "--neutral";
+};
+
+/** "Show" for `?range=`, and what the API calls it; an unknown value reads as the budget month. */
+export const RANGES = { "7d": "7 days", "14d": "14 days", "30d": "30 days", month: "Budget month" } as const;
+export type Range = keyof typeof RANGES;
+export const asRange = (v: string): Range => (v in RANGES ? v as Range : "month");

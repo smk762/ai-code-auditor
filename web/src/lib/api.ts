@@ -42,6 +42,8 @@ function reason(body: string): string {
   try {
     const { detail } = JSON.parse(body) as { detail?: unknown };
     if (typeof detail === "string") return detail;
+    const said = (detail as { error?: unknown } | null | undefined)?.error; // a refusal with its facts beside it
+    if (typeof said === "string") return said;
     if (detail) return JSON.stringify(detail).slice(0, 300);
   } catch { /* not JSON */ }
   return body.slice(0, 300);

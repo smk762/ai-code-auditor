@@ -1,0 +1,41 @@
+{
+ "merge_route": {
+  "route": "POST /audit/autonomy/merge",
+  "rule": "The server merges an agent's PR itself only when every condition holds at call time.",
+  "source": "auditor/server_merge.py",
+  "conditions": [
+   {
+    "code": "rank",
+    "rule": "the agent's rank in the PR's tier is merge, or a live grant covers it",
+    "source": "auditor/server_merge.py"
+   },
+   {
+    "code": "ci_green",
+    "rule": "every check on the head commit is green",
+    "source": "auditor/server_merge.py"
+   }
+  ],
+  "credential": {
+   "kind": "app",
+   "set": true,
+   "text": "a GitHub App: one token per merge, for that one repo",
+   "problem": null,
+   "setting": "AI_AUDIT_MERGE_APP",
+   "permissions": {
+    "contents": "write"
+   },
+   "identity": "demo-merge[bot]",
+   "rule": "Agents never see it.",
+   "source": "auditor/server_merge.py"
+  },
+  "method": "squash",
+  "base": "dev",
+  "not_previewed": [
+   "ci_green"
+  ]
+ },
+ "merge_grants": {
+  "rule": "A person's standing permission, with an expiry of at most 30 days: while live, the merge route may merge a PR of the named agent in the named repos, up to its tier ceiling.",
+  "source": "auditor/merge_grants.py"
+ }
+}

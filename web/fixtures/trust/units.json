@@ -1,0 +1,320 @@
+{
+ "generated_at": "2026-01-10T06:00:00+00:00",
+ "refreshed_at": "2026-01-10T02:30:00+00:00",
+ "state_has_ranks": true,
+ "policy": {
+  "default": "pr",
+  "floor": "report",
+  "ceiling": "merge",
+  "mature_days": 7,
+  "earn": {
+   "LOW": 30,
+   "MEDIUM": 45,
+   "HIGH": 60
+  },
+  "effectiveness": {
+   "signal": "linked_undisputed",
+   "window": 300,
+   "min_sample": 150,
+   "tolerance": {
+    "LOW": 0.06,
+    "MEDIUM": 0.06,
+    "HIGH": 0.05
+   }
+  },
+  "page": "/ui/trust/policy"
+ },
+ "grants_live": 1,
+ "suspensions_active": 1,
+ "harm_label_page": "/ui/harm-labels",
+ "pending_harm_candidates": 5,
+ "pending_harm_candidates_verified": 2,
+ "units": [
+  {
+   "unit": "claude-code:opus-demo/LOW",
+   "agent": "claude-code:opus-demo",
+   "tier": "LOW",
+   "in_state": true,
+   "rank": "merge",
+   "badges": {
+    "provisional": false,
+    "inherited_from": null,
+    "eligible_for": null,
+    "earned": "merge",
+    "pinned": null,
+    "repo_pins": [],
+    "suspended": [],
+    "suspended_everywhere": false,
+    "grants": []
+   },
+   "may_merge": true,
+   "merge_by_grant": false,
+   "next_rank": null,
+   "blocker": null,
+   "blockers": 0,
+   "run": 41,
+   "n": 30,
+   "fraction": 1,
+   "harms": 0,
+   "maturing": 3,
+   "waiting_labels": 0,
+   "verdict": "below",
+   "came_back": 5,
+   "packs": 212,
+   "min_sample": 150,
+   "lower": 0.0093,
+   "upper": 0.0488,
+   "tolerance": 0.06
+  },
+  {
+   "unit": "claude-code:opus-demo/MEDIUM",
+   "agent": "claude-code:opus-demo",
+   "tier": "MEDIUM",
+   "in_state": true,
+   "rank": "pr",
+   "badges": {
+    "provisional": false,
+    "inherited_from": null,
+    "eligible_for": null,
+    "earned": "pr",
+    "pinned": null,
+    "repo_pins": [],
+    "suspended": [],
+    "suspended_everywhere": false,
+    "grants": []
+   },
+   "may_merge": false,
+   "merge_by_grant": false,
+   "next_rank": "merge",
+   "blocker": "2 fix-forward(s) on verified PRs wait for a person's harm label",
+   "blockers": 3,
+   "run": 18,
+   "n": 45,
+   "fraction": 0.4,
+   "harms": 1,
+   "maturing": 11,
+   "waiting_labels": 2,
+   "verdict": "short",
+   "came_back": 4,
+   "packs": 96,
+   "min_sample": 150,
+   "lower": 0.0143,
+   "upper": 0.0921,
+   "tolerance": 0.06
+  },
+  {
+   "unit": "claude-code:opus-demo/HIGH",
+   "agent": "claude-code:opus-demo",
+   "tier": "HIGH",
+   "in_state": true,
+   "rank": "pr",
+   "badges": {
+    "provisional": false,
+    "inherited_from": null,
+    "eligible_for": null,
+    "earned": "pr",
+    "pinned": null,
+    "repo_pins": [
+     {
+      "agent": "claude-code:opus-demo",
+      "tier": "HIGH",
+      "repo": "lantern",
+      "rank": "report",
+      "reason": "lantern is being handed over"
+     }
+    ],
+    "suspended": [],
+    "suspended_everywhere": false,
+    "grants": []
+   },
+   "may_merge": false,
+   "merge_by_grant": false,
+   "next_rank": "merge",
+   "blocker": "needs 54 more mature verified PR(s) with no harm (6 of 60)",
+   "blockers": 2,
+   "run": 6,
+   "n": 60,
+   "fraction": 0.1,
+   "harms": 0,
+   "maturing": 2,
+   "waiting_labels": 0,
+   "verdict": "short",
+   "came_back": 1,
+   "packs": 21,
+   "min_sample": 150,
+   "lower": 0.0025,
+   "upper": 0.2073,
+   "tolerance": 0.05
+  },
+  {
+   "unit": "claude-code:sonnet-demo/LOW",
+   "agent": "claude-code:sonnet-demo",
+   "tier": "LOW",
+   "in_state": true,
+   "rank": "pr",
+   "badges": {
+    "provisional": true,
+    "inherited_from": "claude-code:sonnet-old",
+    "eligible_for": null,
+    "earned": "pr",
+    "pinned": null,
+    "repo_pins": [],
+    "suspended": [],
+    "suspended_everywhere": false,
+    "grants": [
+     {
+      "id": "gr-20260108-aa01",
+      "agent": "claude-code:sonnet-demo",
+      "repos": [
+       "forge",
+       "harbour"
+      ],
+      "tier_ceiling": "LOW",
+      "reason": "a good year of small fixes before records began",
+      "by": "Robin",
+      "at": "2026-01-08T09:00:00+00:00",
+      "expires": "2026-01-15T09:00:00+00:00"
+     }
+    ]
+   },
+   "may_merge": false,
+   "merge_by_grant": true,
+   "next_rank": "merge",
+   "blocker": "needs 8 more mature verified PR(s) with no harm (22 of 30)",
+   "blockers": 2,
+   "run": 22,
+   "n": 30,
+   "fraction": 0.7333333333333333,
+   "harms": 0,
+   "maturing": 4,
+   "waiting_labels": 0,
+   "verdict": "short",
+   "came_back": 3,
+   "packs": 130,
+   "min_sample": 150,
+   "lower": 0.0064,
+   "upper": 0.0586,
+   "tolerance": 0.06
+  },
+  {
+   "unit": "claude-code:sonnet-demo/MEDIUM",
+   "agent": "claude-code:sonnet-demo",
+   "tier": "MEDIUM",
+   "in_state": true,
+   "rank": "pr",
+   "badges": {
+    "provisional": false,
+    "inherited_from": null,
+    "eligible_for": null,
+    "earned": "pr",
+    "pinned": null,
+    "repo_pins": [],
+    "suspended": [],
+    "suspended_everywhere": false,
+    "grants": []
+   },
+   "may_merge": false,
+   "merge_by_grant": false,
+   "next_rank": "merge",
+   "blocker": "19 of 180 packs came back: the lower bound 7% is above the tolerance 6%",
+   "blockers": 1,
+   "run": 45,
+   "n": 45,
+   "fraction": 1,
+   "harms": 0,
+   "maturing": 0,
+   "waiting_labels": 0,
+   "verdict": "above",
+   "came_back": 19,
+   "packs": 180,
+   "min_sample": 150,
+   "lower": 0.0702,
+   "upper": 0.1513,
+   "tolerance": 0.06
+  },
+  {
+   "unit": "fix-loop:grok-demo/LOW",
+   "agent": "fix-loop:grok-demo",
+   "tier": "LOW",
+   "in_state": true,
+   "rank": "pr",
+   "badges": {
+    "provisional": false,
+    "inherited_from": null,
+    "eligible_for": null,
+    "earned": "pr",
+    "pinned": {
+     "agent": "fix-loop:grok-demo",
+     "tier": "LOW",
+     "repo": "*",
+     "rank": "pr",
+     "reason": "new provider: a person merges for now"
+    },
+    "repo_pins": [],
+    "suspended": [
+     {
+      "id": "sus-20260109-07",
+      "repo": "lantern",
+      "finding_class": "race",
+      "agent": "fix-loop:grok-demo",
+      "reason": "two reverts in one week",
+      "by": "nightly gates",
+      "at": "2026-01-09T02:00:00+00:00"
+     }
+    ],
+    "suspended_everywhere": false,
+    "grants": []
+   },
+   "may_merge": false,
+   "merge_by_grant": false,
+   "next_rank": "merge",
+   "blocker": "needs 30 more mature verified PR(s) with no harm (0 of 30)",
+   "blockers": 1,
+   "run": 0,
+   "n": 30,
+   "fraction": 0.0,
+   "harms": 2,
+   "maturing": 0,
+   "waiting_labels": 0,
+   "verdict": "short",
+   "came_back": 6,
+   "packs": 64,
+   "min_sample": 150,
+   "lower": 0.0414,
+   "upper": 0.1779,
+   "tolerance": 0.06
+  }
+ ],
+ "no_history": [
+  {
+   "agent": "claude-code:sonnet-demo",
+   "tier": "HIGH",
+   "rank": "pr"
+  },
+  {
+   "agent": "fix-loop:grok-demo",
+   "tier": "HIGH",
+   "rank": "pr"
+  },
+  {
+   "agent": "fix-loop:grok-demo",
+   "tier": "MEDIUM",
+   "rank": "pr"
+  },
+  {
+   "agent": "fix-loop:gemini-demo",
+   "tier": "LOW",
+   "rank": "pr"
+  },
+  {
+   "agent": "fix-loop:gemini-demo",
+   "tier": "MEDIUM",
+   "rank": "pr"
+  },
+  {
+   "agent": "fix-loop:gemini-demo",
+   "tier": "HIGH",
+   "rank": "pr"
+  }
+ ]
+}
