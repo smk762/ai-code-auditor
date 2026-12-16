@@ -157,6 +157,23 @@ def test_node_test_refuses_a_path_that_leaves_the_repo(tmp_path: Path) -> None:
             _run_node_test(root, [bad], 5)
 
 
+@needs_node
+def test_a_test_path_that_leaves_the_project_on_dev_does_not_abort_the_repro(tmp_path: Path, monkeypatch) -> None:
+    """The patch replaces a symlink with a real test: that file gives no dev result, the others still prove the fix."""
+    base, patched = tmp_path / "base", tmp_path / "patched"
+    _write(base, {"web/package.json": PKG, "web/scripts/slug.mjs": BROKEN, "shared/old.test.mjs": "// old\n"})
+    (base / "web/tests").mkdir()
+    (base / "web/tests/old.test.mjs").symlink_to("../../shared/old.test.mjs")
+    _write(patched, {"web/package.json": PKG, "web/scripts/slug.mjs": FIXED, "web/tests/slug.test.mjs": TEST,
+                     "web/tests/old.test.mjs": "import test from 'node:test';\ntest('old', () => {});\n"})
+    _no_install(monkeypatch, tmp_path)
+    res = evidence.node_repro(patched, _fresh(base, tmp_path), ["web/tests/old.test.mjs", "web/tests/slug.test.mjs"],
+                              cache_dir=tmp_path / "nc")
+    assert "web/tests/slug.test.mjs::joins words with a dash" in res.repro
+    assert res.patched["web/tests/old.test.mjs::old"] == "passed" and "web/tests/old.test.mjs::old" not in res.base
+    assert any("tests/old.test.mjs resolves outside its project on dev" in n for n in res.notes), res.notes
+
+
 def test_the_node_test_flags_kept_from_the_projects_script() -> None:
     flags = evidence.node_test_flags
     assert flags("node --test tests/*.test.mjs") == []

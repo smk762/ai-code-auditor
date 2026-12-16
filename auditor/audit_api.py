@@ -3250,7 +3250,8 @@ def _judge_evidence(
     ch = evidence.classify_changes(changed)
     repro = None
     # With a waiver too: it is the last resort (evidence.decide), so the tests get their chance to show the bug.
-    if evidence.needs_repro(pack) and ch["code"] and ch["tests"]:
+    # Docs or config with a test counts too: the dev tree keeps the old config, so a test can fail there.
+    if evidence.needs_repro(pack) and ch["tests"] and (ch["code"] or ch["non_code"]):
         cache = repro_cache if repro_cache is not None else {}
         if "repro" not in cache:
             cache["repro"] = evidence.run_repro(tree, fresh_base, ch["tests"], venv_cache=venv_cache,

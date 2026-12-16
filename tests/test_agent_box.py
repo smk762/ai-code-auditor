@@ -587,6 +587,43 @@ def test_a_ci_box_session_that_raises_keeps_its_clone(tmp_path, monkeypatch):
     assert fate == ["keep"] and "TimeoutExpired" in r.error and "kept" in r.error
 
 
+def test_an_interrupted_ci_box_session_keeps_its_clone(tmp_path, monkeypatch):
+    """An exception fix_pr doesn't handle (Ctrl-C) leaves no error on the result: the clone is kept all the same."""
+    _no_host(monkeypatch)
+    monkeypatch.setenv(agent_box.ENV_VAR, "1")
+    monkeypatch.setenv(pack_loop.BILLING_VAR, "api")
+    box = agent_box.Box(name="n", dir=tmp_path / "box", branch="fix/pack-loop-r-x", slug="o/r")
+    monkeypatch.setattr(pack_loop, "make_pr_box", lambda *_a: box)
+    monkeypatch.setattr(pack_loop, "failure_detail", lambda *_a: "")
+
+    def stopped(*_a, **_k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(pack_loop, "run_session", stopped)
+    fate: list = []
+    monkeypatch.setattr(agent_box, "keep", lambda b, why: fate.append("keep"))
+    monkeypatch.setattr(agent_box, "discard", lambda b: fate.append("discard"))
+    r, p = _red(tmp_path)
+    with pytest.raises(KeyboardInterrupt):
+        pack_loop.fix_pr(r, p, {}, binary="claude", budget_usd=1.0, model=pack_loop.SONNET, max_fixes=3)
+    assert fate == ["keep"] and "interrupted" in r.error
+
+
+def test_a_box_session_that_fails_before_it_starts_is_refused(tmp_path, monkeypatch):
+    """No container ran, so there is nothing to keep: the caller reads box_refused and discards the clone."""
+    box = agent_box.Box(name="n", dir=tmp_path, branch="b", slug="o/r")
+    monkeypatch.setattr(pack_loop, "session_settings", lambda _agent: ("aat_x", tmp_path / "s.json"))
+
+    def no(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(pack_loop, "box_command", no)
+    res = pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, box=box)
+    assert res["box_refused"] and res["is_error"] and "disk full" in res["result"]
+    monkeypatch.setattr(pack_loop, "session_settings", no)
+    assert pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, box=box)["box_refused"]
+
+
 def test_the_ci_pass_knows_which_prs_a_box_opened(tmp_path):
     out = tmp_path / "out"
     (out / "pack_loop").mkdir(parents=True)

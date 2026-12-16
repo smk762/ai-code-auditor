@@ -594,6 +594,21 @@ def test_endpoint_resolves_with_a_reproducing_test(mono) -> None:
         "svc/tests/test_calc.py::test_add": "failed"}
 
 
+def test_endpoint_runs_the_repro_of_a_config_fix(mono) -> None:
+    """A bug in config is fixed by a config change alone: its test must be run on dev, or only a waiver resolves it."""
+    from auditor.agent_pack import emit_packs_from_findings
+    from auditor.contracts import Finding
+
+    f = Finding(id="llm:limits:1", type="bug", severity="HIGH", repo="mono", file_path="svc/limits.yaml", line=1,
+                title="no cap", description="d", evidence="e", recommendation="r", source="llm")
+    [pack] = emit_packs_from_findings([f], output_dir=mono["out"], kind="nightly", run_id="run-2")
+    config = "--- /dev/null\n+++ b/svc/limits.yaml\n@@ -0,0 +1 @@\n+cap: 5\n"
+    test = ("--- /dev/null\n+++ b/svc/tests/test_limits.py\n@@ -0,0 +1,5 @@\n+from pathlib import Path\n+\n+\n"
+            "+def test_cap():\n+    assert 'cap: 5' in (Path(__file__).parents[1] / 'limits.yaml').read_text()\n")
+    body = _post(patch=config + test, pack_id=pack.work_item_id)
+    assert body["pack"]["status"] == "resolved" and body["pack"]["evidence"] == "repro", body["pack"]
+
+
 def test_endpoint_marks_unverified_without_a_test_and_resolves_with_a_waiver(mono) -> None:
     from auditor.agent_pack import list_packs, load_pack
 
@@ -1159,4 +1174,3 @@ CONTRACT_CONFIG = {**CONTRACT, "location": {"file_path": "deploy/compose.yaml"}}
 def test_docs_only_patch_resolves_only_a_pack_that_needs_no_repro(pack, status, kind) -> None:
     d = decide(pack, tool="pytest", changed=["README.md", "deploy/compose.yaml"], repro=None)
     assert (d.status, d.kind) == (status, kind), d.reason
-

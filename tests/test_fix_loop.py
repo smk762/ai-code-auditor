@@ -689,3 +689,14 @@ def test_worst_case_counts_the_tools_and_what_was_added_since_the_last_bill() ->
     before = chat.worst_case()
     chat.messages.append({"role": "user", "content": "y" * 3000})
     assert chat.worst_case() > before
+
+
+def test_a_turn_is_priced_with_the_tools_it_sends(keys) -> None:
+    """``turn`` itself prices the schema: a cap that covers the messages but not the tools sends nothing."""
+    provider = Provider()
+    chat = fix_loop.Chat(model=GROK, agent=AGENT, session="s", budget_usd=0, lane="pack_loop", note="n",
+                         messages=[{"role": "user", "content": "x"}], post=provider)
+    chat.budget_usd = chat.worst_case() * 1.01
+    with pytest.raises(fix_loop.OverBudget):
+        chat.turn([{"type": "function", "function": {"name": "read_file", "description": "d" * 60_000}}])
+    assert provider.bodies == []

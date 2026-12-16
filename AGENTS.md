@@ -145,7 +145,7 @@ ai-audit packs --status open --layer specialist --json       # filter
 Closure is automatic where possible: `POST /audit/validate_patch` with `"pack_id": "<id>"` marks
 the pack `resolved` when `passed=true` *and* the evidence fits the pack, else `unverified`
 (`auditor/evidence.py`: a failing-then-passing test for bug/security packs, tests for other code
-changes, nothing extra for docs/config-only patches, or an `evidence_waiver`); a conductor draft PR marks its pack `in_progress` and stores
+changes, nothing extra for docs/config-only patches on other packs, or an `evidence_waiver`); a conductor draft PR marks its pack `in_progress` and stores
 `repair.draft_pr_url`. Status survives re-emits. Pack docs are slim-ingested to RAG by default
 (`AI_AUDIT_PACK_RAG_INGEST=0` / `--no-rag` to disable).
 

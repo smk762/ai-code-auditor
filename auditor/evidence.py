@@ -1002,10 +1002,16 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
             res.notes.append(f"{label}: npm ci failed on the dev tree")
             continue
         _link_modules(base_root, base_modules)
-        base_out, out_b, msgs_b = run_tests(base_root, runnable)
+        # A path that is a symlink on dev can leave the project there though the patched file doesn't: it gives no
+        # dev result, and is neither run nor allowed to abort the other tests' repro. No files left means no run:
+        # a runner given none runs the whole project.
+        on_dev = [f for f in runnable if _inside(base_root / f, base_root) is not None]
+        if escaping := sorted(set(runnable) - set(on_dev)):
+            res.notes.append(f"{label}: {', '.join(escaping)} resolves outside its project on dev, not run there")
+        base_out, out_b, msgs_b = run_tests(base_root, on_dev) if on_dev else ({}, "", {})
         prefix = "" if label == "." else f"{label}/"
         loaded = {k.split("::")[0] for k in base_out}
-        if unloaded := sorted(f for f in runnable if f not in loaded and any(k.startswith(f + "::") for k in patched)):
+        if unloaded := sorted(f for f in on_dev if f not in loaded and any(k.startswith(f + "::") for k in patched)):
             res.notes.append(f"{label}: {', '.join(unloaded)} gave no results on dev (it likely imports something the "
                              "patch adds), so it proves nothing there")
         res.patched.update({prefix + k: v for k, v in patched.items()})
