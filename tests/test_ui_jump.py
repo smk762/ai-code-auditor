@@ -6,8 +6,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from starlette.routing import Match
 
 from auditor import rag_client, ui_jump
+from auditor.audit_api import app
 from auditor.db import AuditRun, utcnow
 
 
@@ -35,6 +37,11 @@ def out(tmp_path: Path, memdb, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+def _served(url: str) -> bool:
+    path = url.partition("?")[0]
+    return any(r.matches({"type": "http", "method": "GET", "path": path})[0] is Match.FULL for r in app.routes)
+
+
 def _ids(res: dict, kind: str = "pack") -> list[str]:
     return [i["id"] for i in res["items"] if i["kind"] == kind]
 
@@ -43,6 +50,18 @@ def test_a_pack_is_found_by_the_end_of_its_id_or_its_title_words(out: Path) -> N
     assert _ids(ui_jump.jump(out, "cc33")) == ["pack-forge-cc33"]
     assert _ids(ui_jump.jump(out, "socket pool")) == ["pack-forge-bb22", "pack-forge-aa11"]  # open before resolved
     assert _ids(ui_jump.jump(out, "connection pool"))[0] == "pack-forge-cc33"  # then most severe
+
+
+def test_a_word_inside_an_ids_hash_comes_after_the_titles_that_have_it(out: Path) -> None:
+    (out / "agent_packs" / "INDEX.json").write_text(json.dumps({"packs": [
+        _pack("pack-forge-e9addb0", "Timer never stopped", severity="CRITICAL"), _pack("pack-forge-1234", "Add a timeout", severity="LOW")]}))
+    assert _ids(ui_jump.jump(out, "add")) == ["pack-forge-1234", "pack-forge-e9addb0"]
+
+
+def test_every_row_opens_a_page_that_is_served(out: Path) -> None:
+    for q in ("harb", "cc33", "0042", "setting timer"):
+        items = ui_jump.jump(out, q)["items"]
+        assert items and all(_served(i["url"]) for i in items), q
 
 
 def test_repos_runs_and_wiki_pages_are_found_too(out: Path) -> None:

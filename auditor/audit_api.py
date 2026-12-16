@@ -102,6 +102,7 @@ GET  /ui/class-gold?settle=1          Re-picking a scored set's misses, mixed wi
 GET  /reports/mithrandir/LATEST.json  Atomic rest-session status for mithrandir (Jarrah)
 GET  /reports/mithrandir/LATEST.md    TTS-safe companion briefing for Holly
 POST /audit/ingest                    Trigger RAG briefing ingest to the audit_docs collection
+GET  /audit/jump.json                 Packs, repos, runs and wiki pages by name, for the web app's search box (q; no model)
 GET  /audit/search                    Search audit_docs (wiki sections, packs) via rag-chat (q, repo, kind, top_k)
 POST /audit/merge                     Schedule lightweight merge-to-dev pack/RAG refresh (debounced)
 GET  /audit/merge                     Pending/running merge-hook status
