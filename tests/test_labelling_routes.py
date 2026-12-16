@@ -116,6 +116,7 @@ def test_the_overview_counts_every_queue_and_names_what_is_missing(queues) -> No
 
 def test_one_unreadable_queue_leaves_the_others_on_the_overview(queues, tmp_path: Path) -> None:
     class_gold.queue_path().write_text(json.dumps({"set": "test9", "generated_at": "", "items": []}))
-    class_gold.labels_path().write_text("{half written")
-    got = {q["id"]: q for q in queues.get("/audit/labelling.json").json()["queues"]}
-    assert got["class-gold"]["missing"].startswith("Could not read") and got["outcome"]["total"] == 2
+    for broken in ("{half written", "[]"):  # not JSON, and JSON of another shape
+        class_gold.labels_path().write_text(broken)
+        got = {q["id"]: q for q in queues.get("/audit/labelling.json").json()["queues"]}
+        assert got["class-gold"]["missing"].startswith("Could not read") and got["outcome"]["total"] == 2

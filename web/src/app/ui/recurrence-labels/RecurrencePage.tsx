@@ -92,12 +92,13 @@ function Pairs({ round }: { round: Round }) {
 }
 
 function Finding({ name, s, blind, status = false }: { name: string; s: Side; blind: boolean; status?: boolean }) {
+  const resolved = blind && status ? "" : s.resolved_at; // the later finding has one only when its status is resolved
   return (
     <section aria-label={`${name} finding`}>
       <Meta><Badge>{name.toLowerCase()}</Badge>{!blind && status && <span className="muted">{words(s.status)}</span>}{!blind && <PackLink id={s.pack_id} />}</Meta>
       <h2>{s.title || "(no title)"}</h2>
       <p className="where muted mono">{s.path || "(no file)"}{s.line ? `:${s.line}` : ""}{[s.finding_type, s.finding_class].filter(Boolean).map((x) => ` · ${x}`)}</p>
-      <p className="where muted">found {s.detected_at.slice(0, 10)}{s.resolved_at ? ` · resolved ${s.resolved_at.slice(0, 10)}` : ""}</p>
+      <p className="where muted">found {s.detected_at.slice(0, 10)}{resolved ? ` · resolved ${resolved.slice(0, 10)}` : ""}</p>
       <Said>{s.description || "(no description recorded)"}</Said>
     </section>
   );
