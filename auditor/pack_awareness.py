@@ -326,6 +326,48 @@ def installed_drift(repo: str, relpath: str, text: str | None) -> str | None:
             f"auditor/pack_awareness.py generates. Re-run {INSTALLER}.")
 
 
+def _removal_anchors(raw_hunk: str, new_start: int) -> list[int]:
+    """For each removed line of a hunk, the new-file line it sat before: where the removal happened."""
+    anchors: list[int] = []
+    line = new_start
+    for row in raw_hunk.split("\n")[1:]:  # past the @@ header
+        if row.startswith("-"):
+            anchors.append(line)
+        elif not row.startswith("\\"):  # "\ No newline at end of file" is not a line
+            line += 1
+    return anchors
+
+
+def generated_stub_change(repo: str, relpath: str, text: str, file_diff: object) -> bool:
+    """Whether a diff of *relpath* only installs or refreshes the generated awareness stub for *repo* (#1029).
+
+    The diff audit kept flagging the synced stub (an always-applied rule that fetches the flow): each pack was
+    closed wontfix as by design, and an edit downstream is overwritten on the next sync. Only an exact match is
+    exempt, so a hand-edited or tampered block is still audited: the Cursor rule must be what ``render_rule``
+    makes, whole; in ``AGENTS.md`` the marked section must be ``render_agents_section`` and every added or
+    removed line must fall inside it (a blank separator line may be added outside), so the repo's own prose
+    around it is still reviewed.
+    """
+    rel = relpath.replace("\\", "/").removeprefix("./")
+    if rel not in AWARENESS_FILES or installed_drift(repo, rel, text) is not None:
+        return False
+    if rel == RULE_RELPATH.as_posix():
+        return True
+    body = _newlines(text)
+    end = body.find(MARKER_END, body.find(MARKER_START) + len(MARKER_START))
+    start = body.rfind(MARKER_START, 0, end)  # the span managed_block returns
+    first = body.count("\n", 0, start) + 1  # the start marker's line
+    last = body.count("\n", 0, end) + 1  # the end marker's line
+    lines = body.split("\n")
+    blank = {n for n in range(1, len(lines) + 1) if not lines[n - 1].strip()}  # the installer's separators
+    for h in getattr(file_diff, "hunks", None) or []:
+        if any(not first <= n <= last and n not in blank for n in h.added_lines):
+            return False
+        if any(not first < n <= last for n in _removal_anchors(h.raw_hunk, h.new_start)):
+            return False
+    return True
+
+
 @dataclass
 class InstallResult:
     repo: str
