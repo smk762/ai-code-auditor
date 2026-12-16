@@ -23,6 +23,8 @@ import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from auditor.textio import LENIENT_TEXT
+
 logger = logging.getLogger(__name__)
 
 ZERO_SHA = "0" * 40
@@ -33,8 +35,8 @@ TIMEOUT_S = 60
 
 
 def _git(git_dir: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(git_dir), *args], capture_output=True, text=True, timeout=TIMEOUT_S,
-                          check=True).stdout
+    return subprocess.run(["git", "-C", str(git_dir), *args], capture_output=True, timeout=TIMEOUT_S, check=True,
+                          **LENIENT_TEXT).stdout
 
 
 def _range(before: str, after: str) -> list[str]:

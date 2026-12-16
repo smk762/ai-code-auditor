@@ -1428,6 +1428,7 @@ def load_validated(output_dir: str | Path) -> tuple[dict[tuple[str, str], list[d
     out: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     began: datetime | None = None
     try:
+        # strict-decode: judged as merge_trust.matching judges it, so a damaged record verifies nothing
         lines = (Path(output_dir) / RECORD_NAME).read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError):  # no record: nothing is verified, everything is before it
         return {}, None
@@ -1877,7 +1878,7 @@ def headline(report: dict[str, Any]) -> dict[str, Any]:
 def prs_cache_fetched_at(output_dir: str | Path) -> str | None:
     """When the cached agent PR list was fetched from GitHub (``fetched_at``), or None when it doesn't say."""
     try:
-        data = json.loads((Path(output_dir) / PRS_CACHE_NAME).read_text())
+        data = json.loads((Path(output_dir) / PRS_CACHE_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     at = data.get("fetched_at") if isinstance(data, dict) else None
@@ -1886,7 +1887,7 @@ def prs_cache_fetched_at(output_dir: str | Path) -> str | None:
 
 def load_prs_cache(output_dir: str | Path) -> list[dict[str, Any]] | None:
     try:
-        data = json.loads((Path(output_dir) / PRS_CACHE_NAME).read_text())
+        data = json.loads((Path(output_dir) / PRS_CACHE_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return data.get("prs") if isinstance(data, dict) else None
@@ -2083,7 +2084,7 @@ def refresh_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[str
 
 def load_report(output_dir: str | Path) -> dict[str, Any] | None:
     try:
-        return json.loads((Path(output_dir) / REPORT_NAME).read_text())
+        return json.loads((Path(output_dir) / REPORT_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
 

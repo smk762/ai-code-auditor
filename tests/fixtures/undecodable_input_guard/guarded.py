@@ -1,4 +1,4 @@
-"""Negative fixture for UDI001: lenient decodes, or a try that catches the decode error."""
+"""Negative fixture for UDI001 to UDI004: lenient decodes, a try that catches the decode error, or a stated reason."""
 
 import json
 import subprocess
@@ -71,7 +71,7 @@ def writes(path: Path) -> None:
 def outer_covers(path: Path) -> str:
     try:
         try:
-            return path.read_text()
+            return path.read_text(encoding="utf-8")
         except KeyError:
             return ""
     except ValueError:
@@ -85,7 +85,55 @@ def not_in_a_try(path: Path) -> str:
 def in_a_nested_def(path: Path):
     try:
         def later() -> str:
-            return path.read_text()
+            return path.read_text("utf-8")
     except OSError:
         return None
     return later
+
+
+def rows(path: Path) -> list:
+    out = []
+    for line in read_text_lenient(path, default="").splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
+
+
+def rows_all_or_nothing(path: Path) -> list:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]  # no line is optional
+
+
+def grants(path: Path) -> list:
+    try:
+        # strict-decode: a dropped line could be a revocation, so a damaged
+        # record grants nothing
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+    out = []
+    for line in text.splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
+
+
+def tip(repo: str) -> str:
+    return subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], capture_output=True, text=True).stdout  # ASCII only
+
+
+def git(repo: str, *args: str) -> str:
+    return subprocess.run(["git", "-C", repo, *args], capture_output=True, **LENIENT_TEXT).stdout
+
+
+def version() -> str:
+    cmd = ["node", "--version"]
+    return subprocess.run(cmd, capture_output=True, text=True).stdout
+
+
+def positional(path: str) -> str:
+    with open(path, "r", -1, "utf-8") as fh:
+        return fh.read()

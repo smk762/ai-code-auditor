@@ -53,6 +53,7 @@ def _read(output_dir: str | Path | None) -> list[dict[str, Any]]:
     if not p.exists():
         return []
     rows = []
+    # strict-decode: a dropped line could be a suspension, so a damaged log raises
     for line in p.read_text(encoding="utf-8").splitlines():
         try:
             row = json.loads(line)
@@ -219,7 +220,7 @@ def _notify(row: dict[str, Any]) -> list[dict[str, Any]]:
 def auto_suspend_quietly(output_dir: str | Path) -> str:
     """The nightly step after the gates. Never raises."""
     try:
-        rep = json.loads((_out(output_dir) / "trust_eval.json").read_text())
+        rep = json.loads((_out(output_dir) / "trust_eval.json").read_text(encoding="utf-8"))
         row = auto_suspend(rep, output_dir=output_dir)
         return f"suspended {row['id']}: {row['reason']}" if row else "no zero-tolerance breach"
     except Exception as exc:  # reported, never fatal to the nightly run

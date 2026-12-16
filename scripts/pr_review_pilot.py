@@ -255,11 +255,11 @@ def cmd_select(a: argparse.Namespace) -> int:
 
 def cmd_run(a: argparse.Namespace) -> int:
     out = Path(a.out)
-    plan = json.loads((out / "plan.json").read_text())["prs"]
+    plan = json.loads((out / "plan.json").read_text(encoding="utf-8"))["prs"]
     results_path = out / f"results-{a.level}.jsonl"
     done = {
         row["number"]
-        for x in (results_path.read_text().splitlines() if results_path.exists() else ())
+        for x in (results_path.read_text(encoding="utf-8").splitlines() if results_path.exists() else ())
         if x.strip() and not (row := json.loads(x)).get("is_error")
     }
     todo = [p for p in plan if p["number"] not in done][: a.limit or None]
@@ -305,11 +305,11 @@ def cmd_run(a: argparse.Namespace) -> int:
 
 def cmd_score(a: argparse.Namespace) -> int:
     out = Path(a.out)
-    plan = {p["number"]: p for p in json.loads((out / "plan.json").read_text())["prs"]}
+    plan = {p["number"]: p for p in json.loads((out / "plan.json").read_text(encoding="utf-8"))["prs"]}
     # Keep the latest row per PR so a successful retry supersedes an earlier error row.
     rows = list({
         (row := json.loads(x))["number"]: row
-        for x in (out / f"results-{a.level}.jsonl").read_text().splitlines()
+        for x in (out / f"results-{a.level}.jsonl").read_text(encoding="utf-8").splitlines()
         if x.strip()
     }.values())
     skipped = [r for r in rows if r.get("skipped")]

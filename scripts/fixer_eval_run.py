@@ -57,7 +57,7 @@ CHECKER = "python /src/scripts/fixer_eval_validate.py"
 
 def load_tasks(path: Path) -> list[Task]:
     files = sorted(path.glob("*.json")) if path.is_dir() else [path]
-    return [Task(**t) for f in files for t in json.loads(f.read_text())["tasks"]]
+    return [Task(**t) for f in files for t in json.loads(f.read_text(encoding="utf-8"))["tasks"]]
 
 
 # ── price ────────────────────────────────────────────────────────────────────
@@ -110,7 +110,7 @@ def proxy_key(path: Path | None = None) -> str:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(secrets.token_urlsafe(32))
-    return path.read_text().strip()
+    return path.read_text(encoding="utf-8").strip()
 
 
 def up(args: argparse.Namespace, models: str) -> None:

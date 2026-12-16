@@ -220,7 +220,7 @@ def build_report(
             logger.warning("pack savings: skip %s: %s", name, exc, exc_info=True)
     index = Path(output_dir) / "agent_packs" / "INDEX.json"
     try:
-        idx = json.loads(index.read_text())
+        idx = json.loads(index.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         idx = {}
     return {
@@ -305,7 +305,7 @@ def refresh_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
 
 def load_report(output_dir: str | Path | None = None) -> dict[str, Any] | None:
     try:
-        return json.loads(report_path(output_dir).read_text())
+        return json.loads(report_path(output_dir).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
 

@@ -2024,7 +2024,7 @@ def get_trust_eval_json() -> JSONResponse:
     path = Path(_output_dir()) / REPORT_NAME
     if not path.exists():
         raise HTTPException(status_code=404, detail="No trust eval yet: run `ai-audit eval trust`.")
-    return JSONResponse(json.loads(path.read_text()))
+    return JSONResponse(json.loads(path.read_text(encoding="utf-8")))
 
 
 @app.get("/audit/trust/policy.json")

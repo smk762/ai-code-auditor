@@ -15,6 +15,19 @@ A strict decode is
 * ``subprocess.run`` / ``check_output`` / ``Popen`` decoding its output (``text=True``,
   ``universal_newlines=True`` or ``encoding=``) with no ``errors=``.
 
+Three more rules cover what that one can't see. They run on product code only, not on ``tests/`` (#771):
+
+* ``UDI002``: a file decoded whole, then parsed line by line with ``json.loads`` in a ``try`` inside the loop. The
+  loop means to lose one bad line, but one bad byte loses every line (caught outside) or crashes the caller.
+* ``UDI003``: a ``git`` process decoded strictly while it may print repo content (a subcommand in
+  ``_GIT_CONTENT``, or one only known at run time), or a runner that decodes whatever command its caller passes.
+  ``git rev-parse`` and the like print ASCII and aren't flagged.
+* ``UDI004``: ``read_text`` or a text-mode ``open`` with no ``encoding=``: the host's locale picks the decoder.
+
+A call is reported once, under the first rule it breaks. Some reads must stay strict: in a record that grants or
+withholds authority, a skipped line could be a revocation. Say so on the line or just above it, with
+``# strict-decode: <why>``.
+
 Fix it with the shared helper ``auditor.textio`` (``read_text_lenient``, ``decode_lenient``,
 ``LENIENT_TEXT`` for subprocess), which replaces bad bytes so one damaged line spoils only itself, or
 catch ``UnicodeDecodeError`` (or ``ValueError``) where the failure should be reported.
@@ -28,7 +41,9 @@ that no longer fires (delete it when you fix one). It fires on ``unguarded.py``,
 from __future__ import annotations
 
 import ast
+import re
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 
 from tests.test_silent_failure_guard import REPO, repo_files
@@ -36,6 +51,7 @@ from tests.test_silent_failure_guard import REPO, repo_files
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "undecodable_input_guard"
 BASELINE = FIXTURES / "baseline.txt"
 CODE = "UDI001"
+MIN_REASON = 10
 _COVERS = {"UnicodeDecodeError", "UnicodeError", "ValueError", "Exception", "BaseException"}
 _SUBPROCESS = {"run", "check_output", "Popen"}
 _NOT_TEXT_OPEN = {"os", "tarfile", "zipfile", "gzip", "bz2", "lzma", "webbrowser", "Image"}  # <module>.open
@@ -110,28 +126,158 @@ def _walk(node: ast.AST, in_try: bool, covered: bool, out: list[ast.Call]) -> No
         _walk(child, in_try, covered, out)
 
 
-def hits(path: Path) -> list[tuple[int, str]]:
-    """``(line, stripped source line)`` for each UDI001 hit in *path*."""
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+_GIT_CONTENT = {"blame", "branch", "cat-file", "diff", "diff-tree", "for-each-ref", "grep", "log", "ls-files",
+                "ls-tree", "shortlog", "show", "status", "tag"}
+_GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree"}
+
+
+def _own(scope: ast.AST) -> Iterator[ast.AST]:
+    """The nodes of *scope* itself, not those of a function or class defined in it."""
+    for child in ast.iter_child_nodes(scope):
+        yield child
+        if not isinstance(child, _SCOPES):
+            yield from _own(child)
+
+
+def _strict_in(node: ast.AST) -> list[ast.Call]:
+    return [c for c in ast.walk(node) if isinstance(c, ast.Call) and strict_decode(c)]
+
+
+def _parses_lines_in_a_try(loop: ast.For | ast.AsyncFor) -> bool:
+    tries = [t for stmt in loop.body for t in ast.walk(stmt) if isinstance(t, ast.Try)]
+    return any(isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "loads"
+               for t in tries for stmt in t.body for c in ast.walk(stmt))
+
+
+def _whole_file_jsonl(scope: ast.AST) -> list[ast.Call]:
+    """UDI002 in one scope: the decodes a tolerant per-line loop iterates, directly or through a name."""
+    named: dict[str, list[ast.Call]] = {}
+    nodes = list(_own(scope))
+    for n in nodes:
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+            named.setdefault(n.targets[0].id, []).extend(_strict_in(n.value))
+        elif isinstance(n, (ast.With, ast.AsyncWith)):
+            for item in n.items:
+                if isinstance(item.optional_vars, ast.Name):
+                    named.setdefault(item.optional_vars.id, []).extend(_strict_in(item.context_expr))
+    out: list[ast.Call] = []
+    for n in nodes:
+        if isinstance(n, (ast.For, ast.AsyncFor)) and _parses_lines_in_a_try(n):
+            out += _strict_in(n.iter)
+            out += [c for x in ast.walk(n.iter) if isinstance(x, ast.Name) for c in named.get(x.id, [])]
+    return out
+
+
+def _git_subcommand(args: list[ast.expr]) -> str | None:
+    """The subcommand of a ``["git", …]`` command, or None when only the run knows it."""
+    i = 1
+    while i < len(args):
+        a = args[i]
+        if not (isinstance(a, ast.Constant) and isinstance(a.value, str)):
+            # an f-string option ("--git-dir={x}") isn't the subcommand; anything else computed may be
+            if isinstance(a, ast.JoinedStr) and isinstance(a.values[0], ast.Constant) \
+                    and str(a.values[0].value).startswith("-"):
+                i += 1
+                continue
+            return None
+        if a.value in _GIT_VALUE_OPTIONS:
+            i += 2
+        elif a.value.startswith("-"):
+            i += 1
+        else:
+            return a.value
+    return None
+
+
+def _strict_process_output(scope: ast.AST) -> list[ast.Call]:
+    """UDI003 in one scope."""
+    params: set[str] = set()
+    if isinstance(scope, _FUNCTIONS):
+        params = {a.arg for a in (*scope.args.posonlyargs, *scope.args.args, *scope.args.kwonlyargs)}
+    out = []
+    for c in _own(scope):
+        if not (isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr in _SUBPROCESS
+                and strict_decode(c) and c.args):
+            continue
+        cmd = c.args[0]
+        if isinstance(cmd, ast.Name) and cmd.id in params:
+            out.append(c)
+        elif isinstance(cmd, ast.List) and cmd.elts and isinstance(cmd.elts[0], ast.Constant) \
+                and cmd.elts[0].value == "git":
+            sub = _git_subcommand(cmd.elts)
+            if sub is None or sub in _GIT_CONTENT:
+                out.append(c)
+    return out
+
+
+def _locale_decode(c: ast.Call) -> bool:
+    """UDI004: ``read_text()`` or a text-mode ``open`` that names no encoding."""
+    name = c.func.attr if isinstance(c.func, ast.Attribute) else getattr(c.func, "id", "")
+    if name not in {"read_text", "open"} or _kw(c, "encoding") is not None or not strict_decode(c):
+        return False
+    # where encoding sits positionally: read_text(encoding), Path.open(mode, buffering, encoding), open(f, m, b, enc)
+    builtin = isinstance(c.func, ast.Name) or (isinstance(c.func.value, ast.Name) and c.func.value.id == "io")
+    return len(c.args) <= (0 if name == "read_text" else 3 if builtin else 2)
+
+
+def _waived(lines: list[str], lineno: int) -> bool:
+    """``# strict-decode: <why>`` on the line, or in the comment block right above it."""
+    texts = [lines[lineno - 1]]
+    i = lineno - 2
+    while i >= 0 and lines[i].lstrip().startswith("#"):
+        texts.append(lines[i])
+        i -= 1
+    return any((m := re.search(r"# strict-decode:(.*)", t)) and len(m.group(1).strip()) >= MIN_REASON for t in texts)
+
+
+def hits(path: Path, *, product: bool = True) -> list[tuple[int, str, str]]:
+    """``(line, code, stripped source line)`` for each hit in *path*, one per call. Only UDI001 runs on a file that
+    isn't *product* code."""
     source = path.read_text(encoding="utf-8")
     lines = source.splitlines()
-    out: list[ast.Call] = []
-    _walk(ast.parse(source, filename=str(path)), False, False, out)
-    return sorted((c.lineno, lines[c.lineno - 1].strip()) for c in out)
+    tree = ast.parse(source, filename=str(path))
+    escaping: list[ast.Call] = []
+    _walk(tree, False, False, escaping)
+    found = [(CODE, c) for c in escaping]
+    if product:
+        scopes = [tree, *(n for n in ast.walk(tree) if isinstance(n, _SCOPES))]
+        found += [("UDI002", c) for s in scopes for c in _whole_file_jsonl(s)]
+        found += [("UDI003", c) for s in scopes for c in _strict_process_output(s)]
+        found += [("UDI004", c) for c in ast.walk(tree) if isinstance(c, ast.Call) and _locale_decode(c)]
+    first: dict[int, tuple[str, ast.Call]] = {}
+    for code, c in found:
+        first.setdefault(id(c), (code, c))
+    return sorted((c.lineno, code, lines[c.lineno - 1].strip()) for code, c in first.values()
+                  if not _waived(lines, c.lineno))
 
 
-def _expected(path: Path) -> list[int]:
+def _expected(path: Path) -> list[tuple[int, str]]:
     lines = path.read_text(encoding="utf-8").splitlines()
-    return [i for i, line in enumerate(lines, 1) if f"# expect: {CODE}" in line]
+    return [(i, m.group(1)) for i, line in enumerate(lines, 1) if (m := re.search(r"# expect: (UDI\d+)", line))]
 
 
 def test_fires_on_the_unguarded_fixture() -> None:
     path = FIXTURES / "unguarded.py"
-    got = [line for line, _ in hits(path)]
-    assert got == _expected(path) and len(got) >= 8, got
+    got = [(line, code) for line, code, _ in hits(path)]
+    assert got == _expected(path), got
+    assert Counter(code for _, code in got) == {"UDI001": 8, "UDI002": 4, "UDI003": 5, "UDI004": 3}
 
 
 def test_silent_on_the_guarded_fixture() -> None:
     assert hits(FIXTURES / "guarded.py") == []
+
+
+def test_only_the_first_rule_runs_on_test_code() -> None:
+    assert {code for _, code, _ in hits(FIXTURES / "unguarded.py", product=False)} == {CODE}
+
+
+def test_a_waiver_needs_a_reason() -> None:
+    call = "x = p.read_text()"
+    assert _waived([f"{call}  # strict-decode: a dropped line could be a revocation"], 1)
+    assert _waived(["# strict-decode: a dropped line", "# could be a revocation", call], 3)
+    assert not _waived([f"{call}  # strict-decode: ok"], 1)
+    assert not _waived(["# strict-decode: a dropped line could be a revocation", "y = 1", call], 3)
 
 
 def test_the_helper_replaces_instead_of_raising(tmp_path: Path) -> None:
@@ -156,16 +302,22 @@ def _baseline() -> Counter[str]:
 def repo_hits() -> Counter[str]:
     files = repo_files()
     assert len(files) > 100, "the scan found too few files: REPO moved?"
-    return Counter(f"{f.relative_to(REPO)}: {text}" for f in files for _, text in hits(f))
+    out: Counter[str] = Counter()
+    for f in files:
+        rel = f.relative_to(REPO)
+        for _, code, text in hits(f, product=rel.parts[0] != "tests"):
+            out[f"{rel}: {text}" if code == CODE else f"{code} {rel}: {text}"] += 1
+    return out
 
 
 def test_no_new_strict_decode_in_a_try_that_misses_it() -> None:
     """The ratchet: every hit is baselined, and every baseline entry still fires (the list only shrinks)."""
     now, base = repo_hits(), _baseline()
     new, gone = now - base, base - now
-    assert not new, ("a strict decode inside a try that doesn't catch UnicodeDecodeError: use "
-                     "auditor.textio (read_text_lenient / decode_lenient / **LENIENT_TEXT) or catch "
-                     f"UnicodeDecodeError/ValueError where the failure should be reported:\n{sorted(new)}")
+    assert not new, ("a strict decode one bad byte can break (rules in this file's docstring): use "
+                     "auditor.textio (read_text_lenient / decode_lenient / **LENIENT_TEXT), catch "
+                     "UnicodeDecodeError/ValueError where the failure should be reported, name the encoding, or "
+                     f"say why it must stay strict with '# strict-decode: <why>':\n{sorted(new)}")
     assert not gone, f"fixed hits: delete them from {BASELINE.relative_to(REPO)}:\n{sorted(gone)}"
 
 
@@ -245,3 +397,61 @@ def test_settings_file_with_a_bad_byte_is_skipped_not_rewritten(tmp_path: Path) 
     out = pack_awareness._install_guard_hook(tmp_path, python=None, dry_run=False)
     assert any("skipped" in line for line in out), out
     assert settings.read_bytes() == raw
+
+
+def test_record_readers_skip_only_the_damaged_line(tmp_path: Path) -> None:
+    from auditor import action_record, agent_usage, judge_eval, pack_feedback, server_merge
+
+    loop = tmp_path / "pack_loop"
+    loop.mkdir()
+    for name in ("2026-12-01.jsonl", "ci-2026-12-01.jsonl"):
+        (loop / name).write_bytes(_TORN)
+    (tmp_path / server_merge.LOG_NAME).write_bytes(_TORN)
+    for rows in (agent_usage.load_loop_runs(tmp_path), action_record.load_ci_runs(tmp_path),
+                 server_merge.read_log(tmp_path)):
+        assert [r.get("ok") for r in rows] == [1, None, 2]
+
+    pack_feedback.record(tmp_path, "pack-x", category="false_positive",
+                         message="every caller already checks this path before it calls, so the input can never get here")
+    (log,) = (tmp_path / pack_feedback.DIR_NAME).glob("*.jsonl")
+    log.write_bytes(log.read_bytes() + b"\xe2\x82")  # the next append, cut mid-character
+    assert [r["category"] for r in pack_feedback.for_pack(tmp_path, "pack-x")] == ["false_positive"]
+    assert judge_eval.known_false(tmp_path, {})[1] == {"pack missing": 1}  # the row was read
+
+
+def test_a_damaged_authority_record_is_never_read_in_part(tmp_path: Path) -> None:
+    """The reads waived with ``# strict-decode:``. The bad byte sits in the row that takes authority away: skipping
+    it would leave the grant, or lift the suspension."""
+    from datetime import UTC, datetime, timedelta
+
+    import pytest
+
+    from auditor import merge_grants, merge_trust, suspension
+
+    merge_grants.add(agent="*", repos=["r"], reason="a grant this test then revokes", by="a person",
+                     expires=datetime.now(UTC) + timedelta(days=1), output_dir=tmp_path)
+    assert len(merge_grants.live(tmp_path)) == 1
+    with (tmp_path / merge_grants.LOG_NAME).open("ab") as fh:
+        fh.write(b'{"action": "revoke\xff"}\n')
+    assert merge_grants.live(tmp_path) == []
+    (tmp_path / merge_trust.RECORD_NAME).write_bytes(b'{"repo": "r", "fingerprint": "f"}\n\xff\n')
+    assert merge_trust.matching(tmp_path, "r", "f") == []
+    (tmp_path / suspension.LOG_NAME).write_bytes(b'{"action": "suspend\xff", "id": "s"}\n')
+    with pytest.raises(UnicodeDecodeError):
+        suspension.active(tmp_path)
+
+
+def test_merge_credit_reads_a_commit_subject_that_is_not_utf8(tmp_path: Path) -> None:
+    import subprocess
+
+    from auditor.merge_credit import prs_in_range
+
+    def git(*args: str, **kw) -> bytes:
+        return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               *args], check=True, capture_output=True, **kw).stdout
+
+    git("init", "-q")
+    # an encoding git can't convert from, so `git log` prints the raw byte
+    git("-c", "i18n.commitEncoding=x-unknown", "commit", "-q", "--allow-empty", "-F", "-", input=b"caf\xe9 (#7)\n")
+    sha = git("rev-parse", "HEAD").decode().strip()
+    assert prs_in_range(tmp_path, "", sha) == ([7], {sha: 7})
