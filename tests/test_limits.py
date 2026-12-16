@@ -36,7 +36,7 @@ def _write(tmp_path: Path, text: str, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def test_the_checked_in_file_loads_with_this_hosts_hand_tuned_values(real_file) -> None:
     v = limits.load()
-    assert v["spend.total_usd"] == 400 and v["spend.reset_day"] == 1
+    assert v["spend.total_usd"] == 600 and v["spend.reset_day"] == 1
     assert v["spend.lanes.audit_batch_usd"] == 200 and v["spend.lanes.wiki_usd"] == 150
     assert v["spend.lanes.prose_rules_usd"] == 15
     assert v["spend.lanes.pack_loop_usd"] == 150
