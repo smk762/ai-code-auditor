@@ -210,6 +210,81 @@ def gs_hit(line: int, code: str, text: str):
     return RuleHit(line, code, text)
 
 
+def _rule_skipping(*skipped: str, blind: bool = False):
+    """A rule that sees every one-statement broad except, but leaves out paths under *skipped*; *blind* sees none."""
+    def rule_runner(source, path, rule):
+        if blind or path.startswith(skipped):
+            return []
+        return [gs_hit(n.lineno, "S110", "") for n in ast.walk(ast.parse(source))
+                if isinstance(n, ast.ExceptHandler) and len(n.body) == 1]
+    return rule_runner
+
+
+def _rule_only_guard(tmp_path: Path, monkeypatch) -> tuple[Path, Path, Path]:
+    """A guard whose proof test reads its fixture alone, in a repo with most of its files in scripts/ and none at the
+    root, so a rule given a path with no folder is being asked about the neutral path."""
+    out, mirrors, seeds = _setup(tmp_path, monkeypatch, rule={"tool": "suite", "select": ["demo"]})
+    repo = tmp_path / "mirror" / "demo"
+    (repo / "tests/test_guard.py").write_text(PROOF.format(kinds="(ast.Pass,)").split("def test_repo_is_clean")[0])
+    (repo / "scripts").mkdir()
+    for n in range(6):
+        (repo / f"scripts/s{n}.py").write_text(CORE)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "scripts")
+    return out, mirrors, seeds
+
+
+def test_a_seed_in_a_folder_the_rule_skips_moves_and_says_so(tmp_path: Path, monkeypatch) -> None:
+    out, mirrors, seeds = _rule_only_guard(tmp_path, monkeypatch)
+    monkeypatch.setattr(gs, "SITE_DRAWS", 99)
+    moved = []
+    for week in range(4):  # other weeks draw other files
+        g = gs.run(out, mirrors_path=mirrors, seeds_path=seeds, seed=f"w{week}",
+                   rule_runner=_rule_skipping("scripts/"))["guards"][0]
+        assert all(s["status"] == "caught" and s["file"].startswith("pkg/") for s in g["seeds"]), g["seeds"]
+        assert json.loads((out / gs.RESULT_NAME).read_text())["guards"][0]["seeds"] == g["seeds"]
+        moved += [p for s in g["seeds"] for p in s["skipped_sites"]]
+    assert moved and all(p.startswith("scripts/") for p in moved)
+
+
+def test_a_rule_that_never_sees_the_seed_is_a_miss_where_it_was_planted(tmp_path: Path, monkeypatch) -> None:
+    out, mirrors, seeds = _rule_only_guard(tmp_path, monkeypatch)
+    r = _run(out, mirrors, seeds, rule_runner=_rule_skipping(blind=True))
+    assert all(s["status"] == "missed" and s["skipped_sites"] == [] for s in r["guards"][0]["seeds"])
+    assert _gate(r).status == "fail"
+
+
+def test_a_rule_that_skips_every_file_tried_is_still_a_miss(tmp_path: Path, monkeypatch) -> None:
+    out, mirrors, seeds = _rule_only_guard(tmp_path, monkeypatch)
+    r = _run(out, mirrors, seeds, rule_runner=_rule_skipping("scripts/", "pkg/"))
+    assert all(s["status"] == "missed" and len(s["skipped_sites"]) == gs.SITE_DRAWS for s in r["guards"][0]["seeds"])
+    assert _gate(r).status == "fail"
+
+
+def test_a_miss_stands_when_the_rule_cannot_run_under_the_neutral_path(tmp_path: Path, monkeypatch) -> None:
+    """Invalid would drop a blind guard's miss from the gate, which passes on the guard's other seeds."""
+    out, mirrors, seeds = _rule_only_guard(tmp_path, monkeypatch)
+    r = _run(out, mirrors, seeds, rule_runner=lambda src, path, rule: [] if "/" in path else None)
+    assert all(s["status"] == "missed" and s["skipped_sites"] == [] and "neutral path" in s["note"]
+               for s in r["guards"][0]["seeds"])
+    assert _gate(r).status == "fail"
+
+
+def test_a_hit_on_the_host_files_own_code_never_moves_a_seed(tmp_path: Path, monkeypatch) -> None:
+    out, mirrors, seeds = _rule_only_guard(tmp_path, monkeypatch)
+    r = _run(out, mirrors, seeds,
+             rule_runner=lambda src, path, rule: [] if "/" in path else [gs_hit(1, "S110", "")])
+    assert all(s["status"] == "missed" and s["skipped_sites"] == [] for s in r["guards"][0]["seeds"])
+
+
+def test_a_fix_left_in_a_file_the_rule_skips_is_not_counted_as_silence(tmp_path: Path, monkeypatch) -> None:
+    out, mirrors, seeds = _rule_only_guard(tmp_path, monkeypatch)
+    seeds.write_text(VARIANT_SEEDS)
+    g = _run(out, mirrors, seeds, rule_runner=_rule_skipping("scripts/", "pkg/"))["guards"][0]
+    assert g["seeds"][0]["status"] == "missed"
+    assert g["fixes"][0]["status"] == "invalid" and "says nothing" in g["fixes"][0]["note"]
+
+
 def test_a_rule_that_cannot_run_makes_the_seed_invalid(tmp_path: Path, monkeypatch) -> None:
     out, mirrors, seeds = _setup(tmp_path, monkeypatch, rule={"tool": "ruff", "select": ["S110"]})
     r = _run(out, mirrors, seeds, rule_runner=lambda *a: None)
