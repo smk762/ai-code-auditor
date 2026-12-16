@@ -1,0 +1,10 @@
+.savings .bar { display: flex; align-items: center; gap: 8px; min-width: 140px; }
+.savings .bar .track { flex: 1; margin: 0; height: 6px; }
+.savings .bar .fill { background: var(--seq-5); border-radius: 0 3px 3px 0; }
+.savings .bar span { width: 38px; text-align: right; }
+.savings th button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; white-space: nowrap; }
+.savings th[aria-sort="ascending"] button::after { content: " ▲"; font-size: 9px; }
+.savings th[aria-sort="descending"] button::after { content: " ▼"; font-size: 9px; }
+.savings .legend i { width: 18px; height: 0; border-radius: 0; border-top: 2px solid; }
+.savings details { margin-top: 10px; }
+.savings details summary { cursor: pointer; font-size: 12px; color: var(--text-secondary); width: fit-content; }

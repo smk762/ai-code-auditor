@@ -1,0 +1,673 @@
+{
+ "generated_at": "2026-01-28T06:05:00+00:00",
+ "repos_checked": 6,
+ "counts": {
+  "open": 8,
+  "blocked": 2,
+  "waiting": 1,
+  "pending": 1,
+  "ready": 3,
+  "draft": 1,
+  "p0": 3,
+  "cycles": 1
+ },
+ "stale_days": 14,
+ "stale": 2,
+ "prs": [
+  {
+   "repo": "forge",
+   "slug": "example/forge",
+   "number": 12,
+   "title": "Queue keeps its place after a restart",
+   "url": "https://github.com/example/forge/pull/12",
+   "author": "sam",
+   "base": "dev",
+   "head": "fix/12",
+   "default_branch": "dev",
+   "draft": false,
+   "created_at": "2026-01-28T01:00:00+00:00",
+   "updated_at": "2026-01-28T05:00:00+00:00",
+   "mergeable": "MERGEABLE",
+   "merge_state": "CLEAN",
+   "review_decision": "",
+   "failed_checks": [
+    {
+     "name": "unit tests",
+     "url": "https://github.com/example/forge/actions/runs/1"
+    }
+   ],
+   "pending_checks": 0,
+   "labels": [
+    "P0"
+   ],
+   "release": false,
+   "deps": [],
+   "dependants": [],
+   "closes": [
+    {
+     "slug": "example/forge",
+     "number": 8
+    }
+   ],
+   "blockers": [
+    {
+     "kind": "conflict",
+     "detail": "conflicts with dev",
+     "ref": "",
+     "url": ""
+    },
+    {
+     "kind": "ci_failing",
+     "detail": "1 failing: unit tests",
+     "ref": "",
+     "url": "https://github.com/example/forge/actions/runs/1"
+    }
+   ],
+   "blocks": [
+    "harbour#31"
+   ],
+   "state": "blocked",
+   "next_action": "Resolve the merge conflict with dev",
+   "score": 90.0,
+   "p0": true,
+   "linchpin": [
+    "cross_repo"
+   ],
+   "cross_repo": false,
+   "ref": "forge#12",
+   "idle_days": 6.2,
+   "open_days": 9.0
+  },
+  {
+   "repo": "lantern",
+   "slug": "example/lantern",
+   "number": 7,
+   "title": "Close file handles on early return",
+   "url": "javascript:alert(1)",
+   "author": "sam",
+   "base": "dev",
+   "head": "fix/7",
+   "default_branch": "dev",
+   "draft": false,
+   "created_at": "2026-01-28T01:00:00+00:00",
+   "updated_at": "2026-01-28T05:00:00+00:00",
+   "mergeable": "MERGEABLE",
+   "merge_state": "CLEAN",
+   "review_decision": "",
+   "failed_checks": [],
+   "pending_checks": 0,
+   "labels": [],
+   "release": false,
+   "deps": [],
+   "dependants": [],
+   "closes": [],
+   "blockers": [
+    {
+     "kind": "ci_failing",
+     "detail": "2 failing: lint, unit tests",
+     "ref": "",
+     "url": "javascript:alert(1)"
+    }
+   ],
+   "blocks": [],
+   "state": "blocked",
+   "next_action": "Fix failing CI",
+   "score": 60.0,
+   "p0": false,
+   "linchpin": [],
+   "cross_repo": false,
+   "ref": "lantern#7",
+   "idle_days": 3.1,
+   "open_days": 2.0
+  },
+  {
+   "repo": "harbour",
+   "slug": "example/harbour",
+   "number": 31,
+   "title": "Read the queue through the new client",
+   "url": "https://github.com/example/harbour/pull/31",
+   "author": "sam",
+   "base": "dev",
+   "head": "fix/31",
+   "default_branch": "dev",
+   "draft": false,
+   "created_at": "2026-01-28T01:00:00+00:00",
+   "updated_at": "2026-01-28T05:00:00+00:00",
+   "mergeable": "MERGEABLE",
+   "merge_state": "CLEAN",
+   "review_decision": "",
+   "failed_checks": [],
+   "pending_checks": 0,
+   "labels": [],
+   "release": false,
+   "deps": [
+    {
+     "slug": "example/forge",
+     "number": 12,
+     "verb": "depends"
+    }
+   ],
+   "dependants": [],
+   "closes": [],
+   "blockers": [
+    {
+     "kind": "depends_on",
+     "detail": "waits on forge#12",
+     "ref": "forge#12",
+     "url": "https://github.com/example/forge/pull/12"
+    }
+   ],
+   "blocks": [],
+   "state": "waiting",
+   "next_action": "Wait for forge#12; then merge",
+   "score": 40.0,
+   "p0": false,
+   "linchpin": [],
+   "cross_repo": false,
+   "ref": "harbour#31",
+   "idle_days": 5.0,
+   "open_days": 2.0
+  },
+  {
+   "repo": "meadow",
+   "slug": "example/meadow",
+   "number": 4,
+   "title": "Release 2.1",
+   "url": "https://github.com/example/meadow/pull/4",
+   "author": "sam",
+   "base": "dev",
+   "head": "fix/4",
+   "default_branch": "dev",
+   "draft": false,
+   "created_at": "2026-01-28T01:00:00+00:00",
+   "updated_at": "2026-01-28T05:00:00+00:00",
+   "mergeable": "MERGEABLE",
+   "merge_state": "CLEAN",
+   "review_decision": "",
+   "failed_checks": [],
+   "pending_checks": 3,
+   "labels": [],
+   "release": true,
+   "deps": [],
+   "dependants": [],
+   "closes": [],
+   "blockers": [
+    {
+     "kind": "checks_pending",
+     "detail": "3 checks running",
+     "ref": "",
+     "url": ""
+    },
+    {
+     "kind": "review_required",
+     "detail": "needs a review",
+     "ref": "",
+     "url": ""
+    }
+   ],
+   "blocks": [],
+   "state": "pending",
+   "next_action": "Wait for 3 checks",
+   "score": 30.0,
+   "p0": false,
+   "linchpin": [],
+   "cross_repo": false,
+   "ref": "meadow#4",
+   "idle_days": 0.4,
+   "open_days": 2.0
+  },
+  {
+   "repo": "forge",
+   "slug": "example/forge",
+   "number": 14,
+   "title": "Shorter retry log line",
+   "url": "https://github.com/example/forge/pull/14",
+   "author": "sam",
+   "base": "dev",
+   "head": "fix/14",
+   "default_branch": "dev",
+   "draft": false,
+   "created_at": "2026-01-28T01:00:00+00:00",
+   "updated_at": "2026-01-28T05:00:00+00:00",
+   "mergeable": "MERGEABLE",
+   "merge_state": "CLEAN",
+   "review_decision": "",
+   "failed_checks": [],
+   "pending_checks": 0,
+   "labels": [],
+   "release": false,
+   "deps": [],
+   "dependants": [],
+   "closes": [],
+   "blockers": [],
+   "blocks": [],
+   "state": "ready",
+   "next_action": "Merge",
+   "score": 10.0,
+   "p0": false,
+   "linchpin": [],
+   "cross_repo": false,
+   "ref": "forge#14",
+   "idle_days": 0.4,
+   "open_days": 2.0
+  },
+  {
+   "repo": "harbour",
+   "slug": "example/harbour",
+   "number": 33,
+   "title": "Drop an unused flag",
+   "url": "https://github.com/example/harbour/pull/33",
+   "author": "sam",
+   "base": "dev",
+   "head": "fix/33",
+   "default_branch": "dev",
+   "draft": false,
+   "created_at": "2026-01-28T01:00:00+00:00",
+   "updated_at": "2026-01-28T05:00:00+00:00",
+   "mergeable": "MERGEABLE",
+   "merge_state": "CLEAN",
+   "review_decision": "",
+   "failed_checks": [],
+   "pending_checks": 0,
+   "labels": [],
+   "release": false,
+   "deps": [],
+   "dependants": [],
+   "closes": [],
+   "blockers": [
+    {
+     "kind": "review_required",
+     "detail": "needs a review",
+     "ref": "",
+     "url": ""
+    }
+   ],
+   "blocks": [],
+   "state": "ready",
+   "next_action": "Merge",
+   "score": 10.0,
+   "p0": false,
+   "linchpin": [],
+   "cross_repo": false,
+   "ref": "harbour#33",
+   "idle_days": 0.4,
+   "open_days": 2.0
+  },
+  {
+   "repo": "quill",
+   "slug": "example/quill",
+   "number": 2,
+   "title": "Typed config loader",
+   "url": "https://github.com/example/quill/pull/2",
+   "author": "sam",
+   "base": "dev",
+   "head": "fix/2",
+   "default_branch": "dev",
+   "draft": false,
+   "created_at": "2026-01-28T01:00:00+00:00",
+   "updated_at": "2026-01-28T05:00:00+00:00",
+   "mergeable": "MERGEABLE",
+   "merge_state": "CLEAN",
+   "review_decision": "",
+   "failed_checks": [],
+   "pending_checks": 0,
+   "labels": [],
+   "release": false,
+   "deps": [],
+   "dependants": [],
+   "closes": [],
+   "blockers": [],
+   "blocks": [],
+   "state": "ready",
+   "next_action": "Merge",
+   "score": 10.0,
+   "p0": false,
+   "linchpin": [],
+   "cross_repo": false,
+   "ref": "quill#2",
+   "idle_days": 16.0,
+   "open_days": 20.0
+  },
+  {
+   "repo": "orchard",
+   "slug": "example/orchard",
+   "number": 9,
+   "title": "Try a new cache key",
+   "url": "https://github.com/example/orchard/pull/9",
+   "author": "sam",
+   "base": "dev",
+   "head": "fix/9",
+   "default_branch": "dev",
+   "draft": true,
+   "created_at": "2026-01-28T01:00:00+00:00",
+   "updated_at": "2026-01-28T05:00:00+00:00",
+   "mergeable": "MERGEABLE",
+   "merge_state": "CLEAN",
+   "review_decision": "",
+   "failed_checks": [],
+   "pending_checks": 0,
+   "labels": [],
+   "release": false,
+   "deps": [],
+   "dependants": [],
+   "closes": [],
+   "blockers": [
+    {
+     "kind": "draft",
+     "detail": "draft",
+     "ref": "",
+     "url": ""
+    },
+    {
+     "kind": "behind",
+     "detail": "4 commits behind dev",
+     "ref": "",
+     "url": ""
+    }
+   ],
+   "blocks": [],
+   "state": "draft",
+   "next_action": "Finish the draft",
+   "score": 10.0,
+   "p0": false,
+   "linchpin": [],
+   "cross_repo": false,
+   "ref": "orchard#9",
+   "idle_days": 21.0,
+   "open_days": 30.0
+  }
+ ],
+ "plan": [
+  {
+   "step": 1,
+   "ref": "forge#12",
+   "url": "https://github.com/example/forge/pull/12",
+   "title": "Queue keeps its place after a restart",
+   "state": "blocked",
+   "action": "Resolve the merge conflict with dev",
+   "after": [],
+   "unblocks": [
+    "harbour#31"
+   ],
+   "release": false,
+   "p0": true,
+   "score": 90.0
+  },
+  {
+   "step": 2,
+   "ref": "harbour#31",
+   "url": "https://github.com/example/harbour/pull/31",
+   "title": "Read the queue through the new client",
+   "state": "waiting",
+   "action": "Merge",
+   "after": [
+    "forge#12"
+   ],
+   "unblocks": [],
+   "release": false,
+   "p0": false,
+   "score": 40.0
+  },
+  {
+   "step": 3,
+   "ref": "lantern#7",
+   "url": "javascript:alert(1)",
+   "title": "Close file handles on early return",
+   "state": "blocked",
+   "action": "Fix failing CI",
+   "after": [],
+   "unblocks": [],
+   "release": false,
+   "p0": false,
+   "score": 60.0
+  },
+  {
+   "step": 4,
+   "ref": "forge#14",
+   "url": "https://github.com/example/forge/pull/14",
+   "title": "Shorter retry log line",
+   "state": "ready",
+   "action": "Merge",
+   "after": [],
+   "unblocks": [],
+   "release": false,
+   "p0": false,
+   "score": 10.0
+  },
+  {
+   "step": 5,
+   "ref": "harbour#33",
+   "url": "https://github.com/example/harbour/pull/33",
+   "title": "Drop an unused flag",
+   "state": "ready",
+   "action": "Merge",
+   "after": [],
+   "unblocks": [],
+   "release": false,
+   "p0": false,
+   "score": 10.0
+  },
+  {
+   "step": 6,
+   "ref": "quill#2",
+   "url": "https://github.com/example/quill/pull/2",
+   "title": "Typed config loader",
+   "state": "ready",
+   "action": "Merge",
+   "after": [],
+   "unblocks": [],
+   "release": false,
+   "p0": false,
+   "score": 10.0
+  },
+  {
+   "step": 7,
+   "ref": "meadow#4",
+   "url": "https://github.com/example/meadow/pull/4",
+   "title": "Release 2.1",
+   "state": "pending",
+   "action": "Wait for 3 checks",
+   "after": [],
+   "unblocks": [],
+   "release": true,
+   "p0": false,
+   "score": 30.0
+  }
+ ],
+ "linchpins": [
+  {
+   "ref": "forge#12",
+   "slug": "example/forge",
+   "number": 12,
+   "kind": "pr",
+   "repo": "forge",
+   "title": "Queue keeps its place after a restart",
+   "url": "https://github.com/example/forge/pull/12",
+   "external": false,
+   "labels": [
+    "P0"
+   ],
+   "reasons": [
+    "cross_repo"
+   ],
+   "cycle": "",
+   "holds": [
+    "harbour#31"
+   ],
+   "repos_held": [
+    "harbour"
+   ],
+   "chains": [
+    [
+     "forge#12",
+     "harbour#31"
+    ]
+   ],
+   "waits_on": [],
+   "state": "blocked",
+   "draft": false,
+   "next_action": "Resolve the merge conflict with dev"
+  },
+  {
+   "ref": "meadow#3",
+   "slug": "example/meadow",
+   "number": 3,
+   "kind": "issue",
+   "repo": "meadow",
+   "title": "Agree the export format",
+   "url": "https://github.com/example/meadow/issues/3",
+   "external": false,
+   "labels": [],
+   "reasons": [
+    "cycle"
+   ],
+   "cycle": "cycle-1",
+   "holds": [
+    "orchard#5"
+   ],
+   "repos_held": [
+    "orchard"
+   ],
+   "chains": [
+    [
+     "meadow#3",
+     "orchard#5"
+    ]
+   ],
+   "waits_on": [
+    "orchard#5"
+   ],
+   "state": "open",
+   "draft": false,
+   "next_action": "Cut the cycle"
+  },
+  {
+   "ref": "orchard#5",
+   "slug": "example/orchard",
+   "number": 5,
+   "kind": "issue",
+   "repo": "orchard",
+   "title": "Import reads the export format",
+   "url": "https://github.com/example/orchard/issues/5",
+   "external": false,
+   "labels": [],
+   "reasons": [
+    "cycle"
+   ],
+   "cycle": "cycle-1",
+   "holds": [
+    "meadow#3"
+   ],
+   "repos_held": [
+    "meadow"
+   ],
+   "chains": [
+    [
+     "orchard#5",
+     "meadow#3"
+    ]
+   ],
+   "waits_on": [
+    "meadow#3"
+   ],
+   "state": "open",
+   "draft": false,
+   "next_action": "Cut the cycle"
+  }
+ ],
+ "cycles": [
+  {
+   "id": "cycle-1",
+   "members": [
+    "meadow#3",
+    "orchard#5"
+   ],
+   "repos": [
+    "meadow",
+    "orchard"
+   ],
+   "cross_repo": true,
+   "loop": [
+    "meadow#3",
+    "orchard#5",
+    "meadow#3"
+   ],
+   "edges": [
+    {
+     "from": "meadow#3",
+     "to": "orchard#5",
+     "source": "body"
+    },
+    {
+     "from": "orchard#5",
+     "to": "meadow#3",
+     "source": "native"
+    }
+   ],
+   "cut": {
+    "from": "meadow#3",
+    "to": "orchard#5",
+    "source": "body",
+    "suggestion": "meadow#3 waits on orchard#5 because its description says so. If that is no longer true, remove it; otherwise land them together."
+   }
+  }
+ ],
+ "issues": [
+  {
+   "ref": "meadow#3",
+   "repo": "meadow",
+   "number": 3,
+   "title": "Agree the export format",
+   "url": "https://github.com/example/meadow/issues/3",
+   "labels": [],
+   "waits_on": [
+    "orchard#5"
+   ],
+   "holds": [
+    "orchard#5"
+   ],
+   "p0": true
+  },
+  {
+   "ref": "orchard#5",
+   "repo": "orchard",
+   "number": 5,
+   "title": "Import reads the export format",
+   "url": "https://github.com/example/orchard/issues/5",
+   "labels": [],
+   "waits_on": [
+    "meadow#3"
+   ],
+   "holds": [
+    "meadow#3"
+   ],
+   "p0": true
+  }
+ ],
+ "edges": [
+  {
+   "from": "meadow#3",
+   "to": "orchard#5",
+   "source": "body"
+  },
+  {
+   "from": "orchard#5",
+   "to": "meadow#3",
+   "source": "native"
+  },
+  {
+   "from": "harbour#31",
+   "to": "forge#12",
+   "source": "body"
+  }
+ ],
+ "errors": [],
+ "spoken": "Pull requests: 8 open, 2 blocked, 1 waiting on another, 3 ready to merge. Start with forge#12: resolve merge conflicts, it holds up 1 other.",
+ "labels": {
+  "label": "P0",
+  "dry_run": false,
+  "added": [],
+  "removed": [],
+  "errors": []
+ }
+}

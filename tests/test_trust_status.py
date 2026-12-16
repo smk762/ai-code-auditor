@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import random
-import re
 import time
 from datetime import timedelta
 from pathlib import Path
@@ -17,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from auditor import autonomy as au
-from auditor import cost_efficiency, harm_labels, merge_grants, risk, server_merge, suspension, trust_status, ui
+from auditor import cost_efficiency, harm_labels, merge_grants, risk, server_merge, suspension, trust_status
 from tests.test_autonomy import CC, NEXT, NOW, _cand, _pr, _units, cfg
 from tests.test_cost_efficiency import _imports
 
@@ -350,8 +349,9 @@ def test_the_route_serves_build_and_filters(client, tmp_path: Path, monkeypatch)
     assert client.get("/audit/trust/ranks.json", params={"tier": "HUGE"}).status_code == 422
     assert client.post("/audit/trust/ranks.json").status_code == 405
     seen = {}
-    monkeypatch.setattr(ts, "build", lambda out, **kw: seen.setdefault("args", (out, kw)) and {"ok": True})
-    assert client.get("/audit/trust/ranks.json?agent=x").json() == {"ok": True}
+    doc = ts.build(tmp_path)
+    monkeypatch.setattr(ts, "build", lambda out, **kw: seen.setdefault("args", (out, kw)) and doc)
+    assert client.get("/audit/trust/ranks.json?agent=x").json() == doc
     assert seen["args"] == (str(tmp_path), {"agent": "x", "tier": ""})
 
 
@@ -377,50 +377,6 @@ def test_the_api_docstring_lists_the_route() -> None:
     from auditor import audit_api
 
     assert "GET  /audit/trust/ranks.json " in (audit_api.__doc__ or "")
-
-
-def _ranks_script() -> str:
-    page = (ui.STATIC_DIR / "trust.html").read_text(encoding="utf-8")
-    start = page.index("// ── where each agent stands")
-    return page[start:page.index("async function load()", start)]
-
-
-def test_the_page_shows_the_ranks_first_from_the_route(client) -> None:
-    text = client.get("/ui/trust").text
-    assert text.index('id="ranks-card"') < text.index('id="kpis"')
-    assert "<h2>Where each agent stands</h2>" in text and "<h2>Comparisons</h2>" in text
-    assert 'UI.getJSON("/audit/trust/ranks.json")' in text
-    assert "ai-audit trust status" in text
-
-
-def test_the_page_computes_no_rank_threshold_or_rule() -> None:
-    """JS only formats: no tier's N, tolerance, minimum sample, maturity or rank rule appears in the ranks script;
-    every fraction it draws is the server's."""
-    js = _ranks_script()
-    c = au.load_config()
-    numbers = set(re.findall(r"(?<![\w.])\d+(?:\.\d+)?(?![\w.])", js))
-    for v in (*c.earn.values(), c.effectiveness_min_sample, c.effectiveness_window, c.mature_days,
-              *c.effectiveness_tolerance.values()):
-        assert str(v) not in numbers, f"{v} is a policy number: the page must read it from the route"
-    for word in ("promotion_needs", "run >=", "run <", "upper <", "lower >", "earn[", "min_sample -", "/ e.min_sample"):
-        assert word not in js
-    assert "next.progress.fraction" in js and "e.sample_fraction" in js
-
-
-def test_the_page_escapes_what_it_shows_and_links_only_https() -> None:
-    js = _ranks_script()
-    for field in ("c.reason", "x.text", "l)", "lh.why", "c.prior.text", "x.who", "k.text", "g.reason"):
-        assert f"esc({field}" in js, field
-    assert "safeUrl(u)" in js and "innerHTML = c" not in js
-
-
-def test_comparisons_are_loaded_if_the_route_exists_and_a_404_is_none_configured() -> None:
-    js = _ranks_script()
-    assert "doc.comparisons.json" in js and "No comparison configured" in js and "r.ok" in js
-    # the report's shape (auditor/comparison_report.py): arms with resolved/attempted, pairs with their text
-    assert "j.comparisons" in js and "a.resolved" in js and "a.attempted" in js and "esc(pr.text)" in js
-    assert trust_status.COMPARISONS_JSON == "/audit/trust/comparisons.json"
-    assert trust_status.COMPARISONS_PAGE == "/ui/trust/comparisons"
 
 
 def test_the_trust_status_module_reads_no_rank_rule_of_its_own() -> None:
@@ -497,7 +453,8 @@ def test_the_forecast_is_decide_per_granted_repo_and_level_and_the_route_caches_
         ok = level == "nightly"
         return {"would_tag": ok, "tag": "nightly-x" if ok else "", "sha": "d" * 40, "codes": [] if ok else ["no_grant"],
                 "reasons": [] if ok else ["no grant"], "text": "Would tag" if ok else "Would not tag",
-                "facts": {"harm": {"came_back": 2, "unlabelled": 0, "note": "Not blocking: 2 pack(s) that came back"}}}
+                "facts": {"harm": {"blocking_kinds": ["revert"], "window": "in the last 2 nights", "came_back": 2,
+                                   "unlabelled": 0, "where": {}, "note": "Not blocking: 2 pack(s) that came back"}}}
 
     monkeypatch.setattr(server_tag, "decide", decide)
     assert client.get("/audit/trust/tagging.json").json()["repos"] == [] and asked == []
@@ -505,8 +462,9 @@ def test_the_forecast_is_decide_per_granted_repo_and_level_and_the_route_caches_
     tag_grants.add(repo="demo", level="nightly", reason="tagging levels for demo, said the owner", by="owner",
                    expires=now + timedelta(days=3), output_dir=tmp_path, now=now)
     doc = client.get("/audit/trust/tagging.json").json()
-    assert asked == [("demo", lv) for lv in tag_grants.LEVELS] and doc["cached"] is False
+    assert sorted(asked) == [("demo", lv) for lv in sorted(tag_grants.LEVELS)] and doc["cached"] is False
     [repo] = doc["repos"]
+    assert [x["level"] for x in repo["levels"]] == list(tag_grants.LEVELS)
     assert repo["granted"] == ["nightly"] and [x["would_tag"] for x in repo["levels"]] == [True, False, False]
     assert repo["levels"][1]["codes"] == [{"code": "no_grant", "text": server_tag.CONDITIONS["no_grant"]}]
     assert repo["levels"][0]["harm"]["came_back"] == 2, "the harm that doesn't block is shown beside the answer"
@@ -516,22 +474,24 @@ def test_the_forecast_is_decide_per_granted_repo_and_level_and_the_route_caches_
     assert client.get("/audit/trust/tagging.json").json()["cached"] is False, "a new grant is read at once"
 
 
-def _tagging_script() -> str:
-    page = (ui.STATIC_DIR / "trust.html").read_text(encoding="utf-8")
-    start = page.index("// ── tagging (#608)")
-    return page[start:page.index("// The comparison report", start)]
+def test_the_forecast_asks_every_level_at_once_and_keeps_their_order(tmp_path: Path, monkeypatch) -> None:
+    """Each answer is seconds of GitHub reads: asked one after another, three levels took over ten seconds."""
+    import threading
+    from datetime import UTC, datetime
 
+    from auditor import server_tag, tag_grants
 
-def test_the_page_shows_tagging_and_loads_the_forecast_apart(client) -> None:
-    text = client.get("/ui/trust").text
-    assert 'id="tagging"' in text and "<h2>Tagging</h2>" in text
-    assert "renderTagging(doc.tagging)" in text
-    js = _tagging_script()
-    assert "UI.getJSON(t.forecast)" in js, "the GitHub-reading forecast loads on its own, never blocking the page"
-    assert "UI.until(g.expires)" in js
-    # a would-tag row shows what its answer left to the act (a stale trust report, #825), not a bare dash
-    assert "Object.entries(x.not_checked || {})" in js and "Object.keys(x.not_checked || {}).length" in js
-    for field in ("lv.tags", "k.text", "g.reason", "g.by", "g.repo", "r.repo", "m)", "n.note", "e.message", "why"):
-        assert f"esc({field}" in js, field
-    for code in ("ci_not_green", "dev_not_restricted", "tags_not_restricted", "rc_age", "harm_record_stale"):
-        assert code not in js, "the page prints the server's conditions, never its own copy"
+    now = datetime.now(UTC)
+    for repo in ("forge", "harbour"):
+        tag_grants.add(repo=repo, level="rc", reason="tagging levels here, said the owner", by="owner",
+                       expires=now + timedelta(days=3), output_dir=tmp_path, now=now)
+    together = threading.Barrier(len(tag_grants.LEVELS), timeout=10)
+
+    def decide(repo, level, **kw):
+        together.wait()  # never passes unless the levels are asked at the same time
+        return {"would_tag": False, "codes": [], "reasons": [f"{repo} {level}"], "text": ""}
+
+    monkeypatch.setattr(server_tag, "decide", decide)
+    doc = trust_status.tag_forecast(tmp_path, now=now)
+    assert [(r["repo"], x["level"], x["reasons"]) for r in doc["repos"] for x in r["levels"]] == [
+        (repo, lv, [f"{repo} {lv}"]) for repo in ("forge", "harbour") for lv in tag_grants.LEVELS]

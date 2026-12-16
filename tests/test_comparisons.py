@@ -472,7 +472,6 @@ def test_a_sample_is_priced_from_the_run_logs_and_spends_nothing(tmp_path, set_c
 
 def test_the_api_serves_the_stored_report_and_never_builds_one_in_its_process(client, tmp_path, set_comparisons,
                                                                                  monkeypatch):
-    from auditor import ui
 
     set_comparisons(TRIAL_ONLY)
     _index(tmp_path, [_e("pack-r-1")])
@@ -485,12 +484,6 @@ def test_the_api_serves_the_stored_report_and_never_builds_one_in_its_process(cl
     calls = []
     monkeypatch.setattr(comparison_report, "refresh_isolated", lambda out: calls.append(out) or {"generated_at": "x"})
     assert client.post("/audit/trust/comparisons/refresh").status_code == 200 and calls == [str(tmp_path)]
-    page = client.get("/ui/trust/comparisons").text
-    assert '<a href="/ui/trust/comparisons" aria-current="page">Comparisons</a>' in page
-    assert "/audit/trust/comparisons.json" in page and "/audit/trust/comparisons/assign" in page
-    assert "no rank moves" in page.lower() or "moves no rank" in page
-    assert "forced on this arm's packs, not counted" in page and "c.no_sessions_why" in page
-    assert "/ui/trust/comparisons" in [p for p, _ in ui.NAV_ITEMS]
     monkeypatch.setattr(comparison_report, "build", build)
     (tmp_path / "empty").mkdir()
     assert comparison_report.refresh_quietly(tmp_path / "empty")["comparisons"] == {TRIAL: {

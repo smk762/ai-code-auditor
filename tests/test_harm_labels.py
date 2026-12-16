@@ -57,9 +57,6 @@ def test_a_person_labels_and_the_label_is_what_the_ranks_read(api: TestClient, t
 def test_the_commit_text_is_untrusted_data_on_the_page_and_in_the_json(api: TestClient) -> None:
     (c,) = api.get("/audit/trust/harm-candidates.json").json()["items"]
     assert c["diff"].startswith(f"```{untrusted.LABEL}\n") and "\n\\```\n" in c["diff"]  # the planted fence can't close it
-    page = api.get("/ui/harm-labels").text
-    assert ".textContent = c.subject" in page and ".textContent = c.diff" in page
-    assert "innerHTML = c." not in page
 
 
 def test_an_undecodable_label_file_keeps_every_candidate_pending(tmp_path: Path) -> None:
@@ -69,7 +66,7 @@ def test_an_undecodable_label_file_keeps_every_candidate_pending(tmp_path: Path)
 
 def test_the_routes_are_in_the_api_docstring() -> None:
     doc = audit_api.__doc__ or ""
-    assert "GET  /ui/harm-labels " in doc and "GET  /audit/trust/harm-candidates.json " in doc
+    assert "GET  /audit/trust/harm-candidates.json " in doc
     assert "POST /audit/trust/harm-labels" in doc
 
 

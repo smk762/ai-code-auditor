@@ -1,0 +1,8 @@
+{
+  "night.json": "/audit/night.json",
+  "night-clear.json": "/audit/night.json?run=rest-20261119-0030",
+  "provider-errors.json": "/audit/night/provider-errors.json",
+  "timers.json": "/audit/timers.json",
+  "standing-agents.json": "/audit/standing-agents.json",
+  "standing-handoff.json": "/audit/standing-agents/release-check/handoff"
+}

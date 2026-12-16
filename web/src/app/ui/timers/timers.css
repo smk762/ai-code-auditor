@@ -1,0 +1,13 @@
+.timers td { vertical-align: top; }
+.timers .runs { display: flex; flex-wrap: wrap; gap: 2px; max-width: 260px; min-width: 120px; }
+.timers .run { display: inline-block; width: 8px; height: 14px; border-radius: 2px; background: var(--text-muted); opacity: .45; }
+.timers .run.success { background: var(--ok); opacity: 1; }
+.timers .run.failed { background: var(--critical); opacity: 1; }
+.timers .run.running { background: var(--warn); opacity: 1; }
+.timers .run.skipped { background: none; border: 1px solid var(--text-muted); opacity: 1; }
+.timers .job-name { min-width: 180px; max-width: 320px; }
+.timers .facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0 0 14px; font-size: 13px; }
+.timers .facts dt { color: var(--text-secondary); }
+.timers .facts dd { margin: 0; overflow-wrap: anywhere; }
+.timers table.rows td:nth-child(3), .timers table.rows td:nth-child(7) { min-width: 120px; }
+.timers aside + .grid { margin-top: 12px; }

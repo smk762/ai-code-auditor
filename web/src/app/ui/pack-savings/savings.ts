@@ -1,0 +1,27 @@
+import type { Json } from "@/lib/api";
+import { int } from "@/lib/format";
+
+type Repo = Exclude<Json<"/audit/pack-savings.json">, { history: unknown }>["repos"][number];
+
+export const pct = (x: number | null | undefined) => (x == null ? "—" : `${Math.round(x * 100)}%`);
+/** Tokens, short once they are many: 9,800 · 42k · 1.25M. */
+export const tok = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : int(n));
+
+export const SORTS = {
+  repo: { label: "Repo", num: false },
+  bundle_tokens: { label: "Bundle", num: true },
+  targeted_tokens: { label: "Targeted", num: true },
+  source_tokens: { label: "Source", num: true },
+  orientation_tokens: { label: "Orientation", num: true },
+  saving_vs_targeted: { label: "Saving vs targeted", num: false },
+  saving_vs_source: { label: "vs source", num: true },
+  specialists_in_bundle: { label: "Specialists", num: true },
+} as const;
+export type SortKey = keyof typeof SORTS;
+
+/** Compare two repos on a column; one with no figure sorts below every other. */
+export const by = (key: SortKey, up: boolean) => (a: Repo, b: Repo) => {
+  const x = a[key], y = b[key];
+  const order = typeof x === "string" || typeof y === "string" ? String(x).localeCompare(String(y)) : (x ?? -1) - (y ?? -1);
+  return up ? order : -order;
+};

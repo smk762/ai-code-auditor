@@ -211,6 +211,27 @@ def test_pr_summary_quotes_a_planted_title_as_code_its_cell_can_not_leave(tmp_pa
     assert trailers.pack_pr_title(tmp_path, ["pack-evil-1", "pack-evil-2"]) == title
 
 
+def test_a_fix_of_packs_of_several_classes_is_titled_mixed_not_the_first_packs_class(tmp_path: Path) -> None:
+    """argus-mask#298: 14 packs, 2 of them path_traversal, went out as ``fix(path_traversal): 14 packs``."""
+    from auditor import trailers
+
+    for pid, cls, path in (("pack-r-1", "path_traversal", "src/a.py"), ("pack-r-2", "silent_failure", "src/b.py"),
+                           ("pack-r-3", "", "src/a.py"), ("pack-r-4", "path_traversal", "src/b.py")):
+        pack = _hostile_pack(pid)
+        pack.governance["finding_class"] = {"id": cls}
+        pack.location["file_path"] = path
+        write_pack(pack, tmp_path)
+    rebuild_index(tmp_path)
+
+    def title(*ids: str) -> str:
+        return trailers.pack_pr_title(tmp_path, list(ids))
+
+    assert title("pack-r-1", "pack-r-2") == "fix(mixed): 2 packs [1+1]"
+    assert title("pack-r-1", "pack-r-3") == "fix(mixed): src/a.py [1+1]"  # an unclassified pack isn't path_traversal
+    assert title("pack-r-1", "pack-r-4") == "fix(path_traversal): 2 packs [1+1]"
+    assert trailers.is_pr_title(title("pack-r-1", "pack-r-2"))
+
+
 def _hostile_hit() -> dict:
     return {"score": 0.5, "doc_id": "wiki::r::x", "url": "http://audit/ui/wiki/r/x", "tags": ["kind:wiki"],
             "title": HOSTILE, "text": HOSTILE, "path": f"app/{HOSTILE}.py"}

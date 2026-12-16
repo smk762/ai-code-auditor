@@ -1,0 +1,70 @@
+{
+ "generated_at": "2026-01-10T02:00:00+00:00",
+ "items": [],
+ "choices": [
+  {
+   "id": "fix_is_the_test",
+   "label": "The fix is the test (no test can fail on dev)"
+  },
+  {
+   "id": "patch_or_base",
+   "label": "Patch or base (didn't apply, already merged)"
+  },
+  {
+   "id": "credentials",
+   "label": "Permission or credentials"
+  },
+  {
+   "id": "validator",
+   "label": "Validator gap or fault (timeout, crash, can't read results)"
+  },
+  {
+   "id": "environment",
+   "label": "Validator environment (deps, import, interpreter)"
+  },
+  {
+   "id": "not_testable",
+   "label": "Not testable by design (DOM, hardware, live service, no behaviour)"
+  },
+  {
+   "id": "no_test_ran",
+   "label": "No test could run (lint only, all skipped)"
+  },
+  {
+   "id": "no_repro",
+   "label": "Tests ran but don't show the bug"
+  },
+  {
+   "id": "unknown",
+   "label": "None of these"
+  },
+  {
+   "id": "unclear",
+   "label": "Can't tell (skip)"
+  }
+ ],
+ "labelled": 1,
+ "min_sample": 50,
+ "index": [
+  {
+   "id": "pack-forge-0000000001",
+   "label": ""
+  },
+  {
+   "id": "pack-harbour-0000000002",
+   "label": ""
+  },
+  {
+   "id": "pack-lantern-0000000003",
+   "label": ""
+  },
+  {
+   "id": "pack-forge-0000000004",
+   "label": "fix_is_the_test"
+  },
+  {
+   "id": "pack-quarry-0000000005",
+   "label": ""
+  }
+ ]
+}

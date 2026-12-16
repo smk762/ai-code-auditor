@@ -270,6 +270,7 @@ def summary_markdown(output_dir: str | Path, ids: list[str]) -> str:
 # A pack fix's PR title and commit subject (#311): built only from facts the server holds, never from the finding's
 # title (scanned-repo text, which goes in the PR body as a code span instead, :func:`code_span`).
 PR_TITLE_CHARS = 72
+MIXED = "mixed"  # in the class's place when the packs of one fix aren't all of one class
 _IDENT_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")  # a taxonomy class id or a pack kind
 _PATH_UNSAFE = re.compile(r"[^A-Za-z0-9._/+-]+")  # no "@": a path part never reads as a mention
 # the shape pr_title gives, so a caller can trust a title the server sent: ``<verb>(<class>): ...``, one line
@@ -338,12 +339,13 @@ def pack_found(output_dir: str | Path, pack_id: str) -> bool:
 
 
 def pack_pr_title(output_dir: str | Path, ids: list[str]) -> str:
-    """:func:`pr_title` for a fix of *ids*, from the pack store: one class and one file when all the packs share
-    them, else the first pack's class and the pack count."""
+    """:func:`pr_title` for a fix of *ids*, from the pack store: the class and the file when all the packs share
+    them, else :data:`MIXED` for the class and the pack count for the file. A pack without a class counts as its
+    kind, so one classified pack never names a fix of unclassified ones."""
     facts = [f for f in (_pack_facts(output_dir, i) for i in dict.fromkeys(ids)) if f["found"]]
     classes = list(dict.fromkeys(f["class"] or f["kind"] for f in facts))
     paths = list(dict.fromkeys(f["file_path"] for f in facts))
-    return pr_title(pack_ids=list(ids), finding_class=classes[0] if classes else "",
+    return pr_title(pack_ids=list(ids), finding_class=MIXED if len(classes) > 1 else "".join(classes),
                     file_path=paths[0] if len(paths) == 1 else "",
                     repo=facts[0]["repo"] if facts else "")
 

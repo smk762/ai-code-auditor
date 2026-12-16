@@ -1,0 +1,179 @@
+{
+ "evaluated_at": "2026-01-10T02:40:00+00:00",
+ "gates": [
+  {
+   "id": "lint_only_window",
+   "component": "evidence",
+   "issue": 58,
+   "description": "Resolutions with no test run stay rare",
+   "op": "<=",
+   "threshold": 0.05,
+   "min_n": 20,
+   "informational": false,
+   "suspends_on_fail": false,
+   "status": "pass",
+   "value": 0.034,
+   "n": 118,
+   "note": "",
+   "source": "auditor/trust_eval.py",
+   "interval": [
+    0.0117,
+    0.0757
+   ],
+   "bound_note": ""
+  },
+  {
+   "id": "recurrence",
+   "component": "recurrence",
+   "issue": 61,
+   "description": "Fixed packs whose issue comes back stay rare",
+   "op": "<=",
+   "threshold": 0.05,
+   "min_n": 20,
+   "informational": false,
+   "suspends_on_fail": false,
+   "status": "fail",
+   "value": 0.054,
+   "n": 240,
+   "note": "",
+   "source": "auditor/trust_eval.py",
+   "interval": [
+    0.0327,
+    0.0839
+   ],
+   "bound_note": "the true rate may still be under the threshold"
+  },
+  {
+   "id": "reverted_prs",
+   "component": "merges",
+   "issue": 62,
+   "description": "Merged agent PRs that are reverted stay rare",
+   "op": "<=",
+   "threshold": 0.02,
+   "min_n": 20,
+   "informational": false,
+   "suspends_on_fail": true,
+   "status": "fail",
+   "value": 0.031,
+   "n": 96,
+   "note": "",
+   "source": "auditor/trust_eval.py",
+   "interval": [
+    0.0086,
+    0.0787
+   ],
+   "bound_note": ""
+  },
+  {
+   "id": "wrong_attribution",
+   "component": "identity",
+   "issue": 63,
+   "description": "No PR is credited to an agent that didn't write it",
+   "op": "<=",
+   "threshold": 0,
+   "min_n": 20,
+   "informational": false,
+   "suspends_on_fail": true,
+   "status": "pass",
+   "value": 0,
+   "n": 64,
+   "note": "",
+   "source": "auditor/trust_eval.py",
+   "interval": null,
+   "bound_note": ""
+  },
+  {
+   "id": "repro_fidelity",
+   "component": "evidence",
+   "issue": 70,
+   "description": "Repro tests exercise the bug they were written for",
+   "op": ">=",
+   "threshold": 0.9,
+   "min_n": 50,
+   "informational": false,
+   "suspends_on_fail": false,
+   "status": "insufficient",
+   "value": 0.8,
+   "n": 15,
+   "note": "15 of 50 hand labels",
+   "source": "auditor/trust_eval.py",
+   "interval": [
+    0.5602,
+    0.9432
+   ],
+   "bound_note": ""
+  },
+  {
+   "id": "open_backlog",
+   "component": "work",
+   "issue": 71,
+   "description": "Verified packs waiting more than a week",
+   "op": "<=",
+   "threshold": 40,
+   "min_n": 20,
+   "informational": true,
+   "suspends_on_fail": false,
+   "status": "insufficient",
+   "value": 12,
+   "n": 12,
+   "note": "",
+   "source": "auditor/trust_eval.py",
+   "interval": null,
+   "bound_note": ""
+  },
+  {
+   "id": "live_checks",
+   "component": "runtime",
+   "issue": 72,
+   "description": "Runtime waivers checked on a live system",
+   "op": ">=",
+   "threshold": 0.9,
+   "min_n": 20,
+   "informational": false,
+   "suspends_on_fail": false,
+   "status": "pending",
+   "value": null,
+   "n": 0,
+   "note": "not built yet",
+   "source": "auditor/trust_eval.py",
+   "interval": null,
+   "bound_note": ""
+  }
+ ],
+ "rule": "A failing gate marked as suspending drops every agent to pr until it passes.",
+ "source": "auditor/trust_eval.py",
+ "summary": {
+  "pass": 2,
+  "fail": 2,
+  "insufficient": 1,
+  "pending": 1,
+  "informational": 1
+ },
+ "exit": {
+  "gates_two_weeks": {
+   "met": false,
+   "weeks": [
+    {
+     "week": "2026-W01",
+     "green": false
+    },
+    {
+     "week": "2026-W02",
+     "green": false
+    }
+   ]
+  },
+  "metrics_four_weeks": {
+   "met": false,
+   "weeks": 4,
+   "worse": [
+    {
+     "metric": "revert_rate",
+     "from": 0.012,
+     "to": 0.031
+    }
+   ]
+  },
+  "met": false
+ }
+}

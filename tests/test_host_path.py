@@ -45,7 +45,8 @@ def test_every_loader_expands_the_checked_in_config(monkeypatch: pytest.MonkeyPa
 
 def test_compose_passes_the_hosts_home_to_every_service() -> None:
     services = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
-    assert all("AI_AUDIT_HOST_HOME=${HOME}" in s["environment"] for s in services.values())
+    services.pop("audit-web")  # nginx over static files: it runs none of this code and reads no config
+    assert services and all("AI_AUDIT_HOST_HOME=${HOME}" in s["environment"] for s in services.values())
 
 
 SHIPPED_TEXT = {".py", ".yaml", ".yml", ".sh", ".md", ".service", ".timer", ".json", ".toml", ".ini", ".cfg", ".env"}

@@ -3,7 +3,6 @@ webhook payload and night page all say the static scan was incomplete."""
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 from auditor import ui_night
@@ -14,7 +13,6 @@ from conductor.webhook import build_payload
 from conductor.wrapup import build_status
 
 ERRORS = ["argus-ci: semgrep not installed", "argus-cull: <img src=x onerror=alert(1)> gitleaks exited 2"]
-STATIC = Path(__file__).resolve().parents[1] / "auditor" / "static" / "night.html"
 
 
 def _status(errors: list[str]):
@@ -82,13 +80,3 @@ def test_night_page_reads_pre_648_records_from_worker_stats(tmp_path: Path) -> N
 def test_night_page_without_scanner_errors_has_no_scanner_problem(tmp_path: Path) -> None:
     s = _night(tmp_path, _status([]).to_dict())
     assert s["scanner_errors"] == [] and s["problems"] == []
-
-
-def test_night_html_escapes_scanner_error_text() -> None:
-    """Scanner error text can hold repo-derived strings: every place the page shows it goes through esc()."""
-    html = STATIC.read_text(encoding="utf-8")
-    branch = re.search(r'x\.kind === "scanner"\s*\?\s*`([^`]*)`', html)
-    assert branch, "night page has no branch for scanner problems"
-    assert "${esc(x.text)}" in branch.group(1) and "${x.text}" not in branch.group(1)
-    assert "esc(s.scanner_errors.join(" in html
-    assert re.search(r"\$\{s\.scanner_errors(?!\.length)", html) is None

@@ -1,0 +1,62 @@
+{
+ "finding": {
+  "id": 103,
+  "repo": "forge",
+  "file_path": "/srv/mirrors/forge/src/report/totals.py",
+  "path": "src/report/totals.py",
+  "line": 26,
+  "type": "bug",
+  "severity": "HIGH",
+  "title": "Retry loop never gives up when the queue is empty",
+  "source": "llm"
+ },
+ "run": {
+  "run_id": "repo-audit-0001",
+  "pipeline": "repo-audit",
+  "started_at": "2026-01-10T03:00:00+00:00"
+ },
+ "previous": {
+  "run_id": "repo-audit-0002",
+  "started_at": "2026-01-09T03:00:00+00:00",
+  "finding": {
+   "id": 3,
+   "title": "Retry loop never gives up when the queue is empty",
+   "severity": "HIGH",
+   "line": 22,
+   "reworded": false
+  },
+  "unreviewed": false
+ },
+ "newest": null,
+ "pack": {
+  "id": "pack-forge-0003",
+  "status": "open",
+  "kind": "nightly",
+  "title": "Retry loop never gives up when the queue is empty",
+  "description_html": "<p><code>drain()</code> returns before <code>close()</code> when the queue is empty, so each empty poll keeps one file open.</p>\n",
+  "recommendation_html": "<p>Open the file in a <code>with</code> block, so every return closes it.</p>\n",
+  "draft_pr_url": "",
+  "merged_prs": []
+ },
+ "same_file": [
+  {
+   "id": 109,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/report/totals.py",
+   "path": "src/report/totals.py",
+   "line": 68,
+   "type": "bug",
+   "severity": "HIGH",
+   "title": "Report total counts cancelled orders",
+   "source": "bandit"
+  }
+ ],
+ "same_file_total": 1,
+ "wiki": [
+  {
+   "slug": "architecture",
+   "title": "Architecture",
+   "cites": true
+  }
+ ]
+}

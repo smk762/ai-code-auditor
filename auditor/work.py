@@ -7,8 +7,9 @@ repo, with the progress over time above them.
 
 Two parts, split by cost:
 
-* :func:`work_data` serves the page from the pack index, like the packs board: one JSON read, no
-  pack files, so it costs the same however many packs a repo has accumulated.
+* :func:`work_data`, and :func:`queue` and :func:`history` (the parts a page of the web app needs), serve from the
+  pack index, like the packs board: one JSON read, no pack files, so they cost the same however many packs a repo
+  has accumulated.
 * :func:`refresh` runs inside the nightly trust refresh, which has already loaded every pack with its
   ``status_history``. It writes ``work_trend.json`` (closures per week by outcome, from the status
   history, so it goes back to the start) and appends one backlog snapshot per repo per day to
@@ -28,6 +29,7 @@ import json
 import logging
 from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
+from itertools import islice
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -56,6 +58,9 @@ GROUP = {"open": "todo", "claimed": "in_flight", "in_progress": "in_flight", "un
          "resolved": "resolved", "wontfix": "wontfix", "obsolete": "obsolete"}
 SNAPSHOT_GROUPS = ("todo", "in_flight", "unverified")
 OUTCOMES = ("resolved", "wontfix", "obsolete")
+HANDED_OVER = ("open", "unverified")  # the statuses a hand-off takes
+CLOSED_GROUPS = ("resolved", "wontfix", "duplicate", "obsolete")
+GROUPS = (*SNAPSHOT_GROUPS, *CLOSED_GROUPS)  # every group a pack can be in, as the page's filter names them
 _SEV_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
 
 
@@ -306,7 +311,7 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
             skipped.append({"id": pid, "why": f"belongs to {e.get('repo')}, not {repo}"})
         elif not is_work(str(e.get("kind") or "")):
             skipped.append({"id": pid, "why": "context for agents, not work"})
-        elif str(e.get("status") or "open") not in ("open", "unverified"):
+        elif str(e.get("status") or "open") not in HANDED_OVER:
             skipped.append({"id": pid, "why": f"status is {e.get('status')}: only open or unverified packs are handed over"})
         elif output_dir is not None and (blocked := pack_feedback.blocked_on_repo(output_dir, pid)):
             # an agent already said the fix lives elsewhere (#346): don't make the next one re-check it
@@ -387,37 +392,52 @@ def handoff_many(output_dir: str | Path, ids: list[str], *, base_url: str) -> di
             "url": live[0]["url"] if len(live) == 1 else "", "instruction": instruction, "parts": parts}
 
 
+def _work_entries(out: Path) -> list[dict[str, Any]]:
+    return [e for e in _index_entries(out) if e.get("repo") and is_work(str(e.get("kind") or ""))]
+
+
+def _repos(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each repo with packs and its open-work counts, for the picker."""
+    per_repo: dict[str, Counter] = defaultdict(Counter)
+    for e in entries:
+        per_repo[e["repo"]][GROUP.get(str(e.get("status") or "open"), "todo")] += 1
+    return [{"repo": r, "todo": c["todo"], "in_flight": c["in_flight"], "unverified": c["unverified"]}
+            for r, c in sorted(per_repo.items())]
+
+
+def _item(e: dict[str, Any]) -> dict[str, Any]:
+    """One index entry as a row of the work page."""
+    kind, status = str(e.get("kind") or ""), str(e.get("status") or "open")
+    # A wontfix the dedupe made (``duplicate_of``) is bookkeeping, not a decision: its own group.
+    group = "duplicate" if status == "wontfix" and e.get("duplicate_of") else GROUP.get(status, "todo")
+    return {
+        "id": e.get("id"), "title": e.get("title") or e.get("id"), "kind": kind, "kind_label": kind_label(kind),
+        "severity": str(e.get("severity") or "").upper(), "score": e.get("score"), "status": status,
+        "group": group, "status_updated_at": e.get("status_updated_at"),
+        "path": _rel(e["repo"], str(e.get("file_path") or "")) if e.get("file_path") else "",
+        "line": e.get("line") or 0, "draft_pr_url": e.get("draft_pr_url") or "",
+        "finding_class": e.get("finding_class") or "", "class_parent": e.get("class_parent") or "",
+    }
+
+
+def _items(entries: list[dict[str, Any]], repo: str) -> list[dict[str, Any]]:
+    """*repo*'s packs as rows, most severe first."""
+    items = [_item(e) for e in entries if e["repo"] == repo]
+    items.sort(key=lambda i: (_SEV_RANK.get(i["severity"], 5), -float(i["score"] or 0), i["id"] or ""))
+    return items
+
+
 def work_data(output_dir: str | Path, repo: str = "") -> dict[str, Any]:
     """Every work pack in *repo* (all statuses: the page filters), its counts, and its trend.
 
     Without *repo*, only the repo list with each repo's open-work counts, for the picker."""
     out = Path(output_dir)
-    entries = [e for e in _index_entries(out) if e.get("repo") and is_work(str(e.get("kind") or ""))]
-    per_repo: dict[str, Counter] = defaultdict(Counter)
-    for e in entries:
-        per_repo[e["repo"]][GROUP.get(str(e.get("status") or "open"), "todo")] += 1
-    repos = [{"repo": r, "todo": c["todo"], "in_flight": c["in_flight"], "unverified": c["unverified"]}
-             for r, c in sorted(per_repo.items())]
+    entries = _work_entries(out)
     trend = _load_trend(out)
-    res: dict[str, Any] = {"repos": repos, "repo": repo, "trend_at": trend.get("generated_at")}
+    res: dict[str, Any] = {"repos": _repos(entries), "repo": repo, "trend_at": trend.get("generated_at")}
     if not repo:
         return res
-    items = []
-    for e in entries:
-        if e["repo"] != repo:
-            continue
-        kind, status = str(e.get("kind") or ""), str(e.get("status") or "open")
-        # A wontfix the dedupe made (``duplicate_of``) is bookkeeping, not a decision: its own group.
-        group = "duplicate" if status == "wontfix" and e.get("duplicate_of") else GROUP.get(status, "todo")
-        items.append({
-            "id": e.get("id"), "title": e.get("title") or e.get("id"), "kind": kind, "kind_label": kind_label(kind),
-            "severity": str(e.get("severity") or "").upper(), "score": e.get("score"), "status": status,
-            "group": group, "status_updated_at": e.get("status_updated_at"),
-            "path": _rel(repo, str(e.get("file_path") or "")) if e.get("file_path") else "",
-            "line": e.get("line") or 0, "draft_pr_url": e.get("draft_pr_url") or "",
-            "finding_class": e.get("finding_class") or "", "class_parent": e.get("class_parent") or "",
-        })
-    items.sort(key=lambda i: (_SEV_RANK.get(i["severity"], 5), -float(i["score"] or 0), i["id"] or ""))
+    items = _items(entries, repo)
     by_kind: dict[str, Counter] = defaultdict(Counter)
     for i in items:
         by_kind[i["kind_label"]][i["group"]] += 1
@@ -430,3 +450,50 @@ def work_data(output_dir: str | Path, repo: str = "") -> dict[str, Any]:
         "backlog": t.get("backlog") or [],
     })
     return res
+
+
+def queue(output_dir: str | Path, repo: str = "", *, show: str = "", kind: str = "", severity: str = "", q: str = "",
+          sort: str = "severity", limit: int = 100, offset: int = 0) -> dict[str, Any]:
+    """One page of *repo*'s packs that match the filters; :func:`work_data` answers all of them at once, which for a
+    big repo is megabytes. Without *repo*, the repo list and no rows.
+
+    *show* and *severity* are comma-separated (groups of :data:`GROUPS`; severities), and a name that is neither
+    matches nothing; *q* matches title, id or path.
+    ``counts`` (per group) covers the whole repo and ``kinds`` the groups shown, so a filter's own choices don't
+    vanish as it is used. ``next_up`` is the matching packs a hand-off would take: the most severe that are open or
+    unverified and not blocked on another repo, at most :data:`MAX_HANDOFF`, of the ``open`` there are."""
+    entries = _work_entries(Path(output_dir))
+    items = _items(entries, repo) if repo else []
+    groups = {g.strip() for g in show.split(",") if g.strip()} or set(GROUPS)
+    sevs = {s.strip().upper() for s in severity.split(",") if s.strip()}
+    text = q.strip().lower()
+    in_groups = [i for i in items if i["group"] in groups]
+    rows = [i for i in in_groups if (not kind or i["kind_label"] == kind) and (not sevs or i["severity"] in sevs)
+            and (not text or any(text in str(i[k] or "").lower() for k in ("id", "title", "path")))]
+    ready = [i["id"] for i in rows if i["status"] in HANDED_OVER]
+    # blocked ones are dropped before the cap, or they would fill the same places every time
+    next_up = list(islice((i for i in ready if not pack_feedback.blocked_on_repo(output_dir, i)), MAX_HANDOFF))
+    if sort == "updated":
+        never = datetime.min.replace(tzinfo=UTC)
+        rows.sort(key=lambda i: _ts(i["status_updated_at"]) or never, reverse=True)
+    return {"repos": _repos(entries), "repo": repo, "rows": rows[offset:offset + limit], "total": len(rows),
+            "limit": limit, "offset": offset, "counts": dict(Counter(i["group"] for i in items)),
+            "kinds": dict(sorted(Counter(i["kind_label"] for i in in_groups).items())),
+            "open": len(ready), "next_up": next_up, "handoff_max": MAX_HANDOFF}
+
+
+def history(output_dir: str | Path, repo: str = "") -> dict[str, Any]:
+    """*repo*'s trend alone: packs closed per week by outcome, and the open backlog counted each night."""
+    out = Path(output_dir)
+    trend = _load_trend(out)
+    t = (trend.get("repos") or {}).get(repo) or {}
+    return {"repos": _repos(_work_entries(out)), "repo": repo, "trend_at": trend.get("generated_at"),
+            "closed": t.get("closed") or [], "backlog": t.get("backlog") or []}
+
+
+def pack_row(output_dir: str | Path, pack_id: str) -> dict[str, Any] | None:
+    """One pack's row and its repo, whatever page of the list it is on; None when no work pack has that id."""
+    for e in _work_entries(Path(output_dir)):
+        if e.get("id") == pack_id:
+            return {**_item(e), "repo": e["repo"]}
+    return None

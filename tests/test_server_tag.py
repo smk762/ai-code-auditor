@@ -812,10 +812,6 @@ def test_the_policy_page_lists_the_tag_route_and_grants(world) -> None:
     p = trust_policy.build(world["out"])
     assert [x["id"] for x in p["overrides"]["tag_grants"]["live"]] == [g["id"]]
     assert {c["code"] for c in p["unlocks"]["tag_route"]["conditions"]} == set(server_tag.CONDITIONS)
-    page = world["client"].get("/ui/trust/policy").text
-    for needle in ('id="tag-grant-form"', 'id="tag-form"', 'id="tag-grants"', "/audit/autonomy/tag-grants",
-                   "/audit/autonomy/tag"):
-        assert needle in page
 
 
 def test_the_work_scope_gains_the_tag_route_and_no_grant_route() -> None:

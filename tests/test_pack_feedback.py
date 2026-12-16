@@ -94,14 +94,6 @@ def test_the_brief_shows_the_latest_few_newest_first() -> None:
     assert section.index("note 7") < section.index("note 3") and "note 2" not in section
 
 
-def test_the_pack_page_lists_feedback(tmp_path: Path, monkeypatch) -> None:
-    _seed(tmp_path)
-    client = _client(tmp_path, monkeypatch)
-    client.post("/audit/packs/pack-one/feedback", json={"category": "blocked_by_env", "message": MSG})
-    page = client.get("/ui/packs/pack-one").text
-    assert '"feedback": [{"pack_id": "pack-one", "category": "blocked_by_env"' in page
-
-
 def test_patterns_name_the_rules_agents_keep_calling_wrong_and_what_stops_them(tmp_path: Path) -> None:
     import json
     from datetime import datetime, timezone
@@ -236,3 +228,11 @@ def test_root_example_lines_sort_as_numbers_and_unknown_packs_are_left_out(tmp_p
         pack_feedback.record(tmp_path, pid, category="root_example", message=MSG, copied_from="b.py:1")
     got = pack_feedback.patterns(tmp_path)["root_examples"]
     assert [(r["path"], r["lines"]) for r in got] == [("a.py", ["5", "9", "22-30", "100"])]
+
+
+def test_the_packs_page_lists_feedback(tmp_path: Path, monkeypatch) -> None:
+    _seed(tmp_path)
+    client = _client(tmp_path, monkeypatch)
+    client.post("/audit/packs/pack-one/feedback", json={"category": "blocked_by_env", "message": MSG})
+    (got,) = client.get("/audit/packs/pack-one/detail.json").json()["feedback"]
+    assert got["category"] == "blocked_by_env"

@@ -129,7 +129,6 @@ def test_the_routes(client, monkeypatch, tmp_path: Path) -> None:
     _out, ed = _world(tmp_path)
     monkeypatch.setenv("AI_AUDIT_EVAL_DIR", str(ed))
     assert client.get("/audit/class-gold.json").status_code == 404
-    assert client.get("/ui/class-gold").status_code == 200
     q = cg.build_queue(tmp_path / "out", n=2)
     pid = q["items"][0]["id"]
     body = client.get("/audit/class-gold.json").json()
@@ -176,7 +175,6 @@ def test_settling_mixes_misses_with_as_many_agreed_and_is_blind(client, monkeypa
     client.post("/audit/class-gold/settle", json={"id": agreed, "label": "info_leak"})  # counts against it, too
     gold = {r["id"]: r["label"] for r in review.load_gold(ed)}
     assert (gold[ids[0]], gold[agreed]) == ("injection", "info_leak")
-    assert client.get("/ui/class-gold?settle=1").status_code == 200
 
 
 def test_a_stray_label_cannot_stand_in_for_an_unlabelled_queued_item(tmp_path: Path) -> None:

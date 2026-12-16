@@ -570,7 +570,7 @@ def _build_parser() -> argparse.ArgumentParser:
     hcl.add_argument("--json", action="store_true", help="Print the report as JSON")
 
     at = sub.add_parser("agent-token", help="Per-agent API tokens (#270, #512): add, revoke, rotate, list (the file "
-                        "keeps hashes only; same as /audit/agents/tokens)")
+                        "keeps hashes only; same as /ui/agents/tokens)")
     at_sub = at.add_subparsers(dest="at_command", required=True)
     ata = at_sub.add_parser("add", help="Make a token for one agent; it is printed once and never stored")
     ata.add_argument("--agent", required=True, help="<tool>[:<model>], e.g. claude-code:claude-opus-5.5")

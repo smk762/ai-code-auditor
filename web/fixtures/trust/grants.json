@@ -1,0 +1,21 @@
+{
+ "grants": [
+  {
+   "action": "grant",
+   "id": "gr-20260108-aa01",
+   "agent": "claude-code:sonnet-demo",
+   "repos": [
+    "forge",
+    "harbour"
+   ],
+   "tier_ceiling": "LOW",
+   "reason": "a good year of small fixes before records began",
+   "by": "Robin",
+   "at": "2026-01-08T09:00:00+00:00",
+   "expires": "2026-01-15T09:00:00+00:00",
+   "recorded_by": "shared_token"
+  }
+ ],
+ "max_days": 30,
+ "min_reason": 20
+}

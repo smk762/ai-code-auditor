@@ -1,0 +1,58 @@
+{
+ "days": 30,
+ "latest": "2026-11-20",
+ "providers": [
+  {
+   "id": "anthropic",
+   "label": "Anthropic",
+   "sessions": 52,
+   "errors": 0,
+   "at_limit": 3
+  },
+  {
+   "id": "gemini",
+   "label": "Gemini",
+   "sessions": 14,
+   "errors": 4,
+   "at_limit": 0
+  },
+  {
+   "id": "xai",
+   "label": "xAI",
+   "sessions": 21,
+   "errors": 2,
+   "at_limit": 1
+  }
+ ],
+ "signatures": [
+  {
+   "provider": "xai",
+   "label": "xAI",
+   "models": [
+    "grok-4.7"
+   ],
+   "text": "429 too many requests: retry after <n> s",
+   "started": true,
+   "sessions": 2,
+   "nights": 1,
+   "first_seen": "2026-11-20",
+   "last_seen": "2026-11-20",
+   "new": true
+  },
+  {
+   "provider": "gemini",
+   "label": "Gemini",
+   "models": [
+    "gemini-4-neon"
+   ],
+   "text": "400 function call <quoted> is missing its signature",
+   "started": false,
+   "sessions": 4,
+   "nights": 3,
+   "first_seen": "2026-11-09",
+   "last_seen": "2026-11-18",
+   "new": false
+  }
+ ],
+ "total": 2
+}

@@ -1,0 +1,75 @@
+{
+ "candidate": {
+  "id": "ext-0021",
+  "title": "Extract load_palette into a shared helper",
+  "domain": "helpers",
+  "priority": "high",
+  "score": 0.74,
+  "copy_risk": null,
+  "repos": [
+   "lantern",
+   "beacon"
+  ],
+  "copies": 3,
+  "left": 2,
+  "reported": false,
+  "decision": {
+   "status": "approved",
+   "target_repo": "keystone",
+   "target_module": "",
+   "note": "",
+   "decided_at": "2026-01-07T10:00:00+00:00"
+  },
+  "pack": {
+   "id": "pack-ext-0021",
+   "status": "in_progress"
+  },
+  "units": [
+   {
+    "repo": "lantern",
+    "path": "lantern/util.py",
+    "symbol": "load_palette",
+    "key": "lantern:lantern/util.py:load_palette",
+    "suggested": true,
+    "chosen": true,
+    "state": "gone"
+   },
+   {
+    "repo": "beacon",
+    "path": "app/helpers.py",
+    "symbol": "load_palette",
+    "key": "beacon:app/helpers.py:load_palette",
+    "suggested": true,
+    "chosen": true,
+    "state": "left"
+   },
+   {
+    "repo": "beacon",
+    "path": "tests/helpers.py",
+    "symbol": "load_palette",
+    "key": "beacon:tests/helpers.py:load_palette",
+    "suggested": false,
+    "chosen": true,
+    "state": "unknown"
+   }
+  ],
+  "rationale": [
+   "3 copies in 2 repos",
+   "Average similarity 0.94"
+  ],
+  "risks": [
+   "One copy also trims the trailing slash"
+  ]
+ },
+ "repos": [
+  "beacon",
+  "forge",
+  "harbour",
+  "keystone",
+  "kiln",
+  "lantern",
+  "mill",
+  "signal"
+ ],
+ "default_target": "keystone"
+}

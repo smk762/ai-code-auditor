@@ -104,7 +104,7 @@ def test_a_job_s_stats_come_from_its_report_and_a_broken_one_is_left_blank(tmp_p
     assert timers._stats("ai-audit-unknown", tmp_path) == {}
 
 
-def test_the_route_serves_the_snapshot_and_the_page_is_in_the_nav(tmp_path: Path, monkeypatch) -> None:
+def test_the_route_serves_the_snapshot(tmp_path: Path, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
     from auditor import audit_api
@@ -114,8 +114,6 @@ def test_the_route_serves_the_snapshot_and_the_page_is_in_the_nav(tmp_path: Path
     assert client.get("/audit/timers.json").status_code == 404
     (tmp_path / timers.REPORT_NAME).write_text(json.dumps({"generated_at": "t", "run_days": 14, "units": []}))
     assert client.get("/audit/timers.json").json()["units"] == []
-    page = client.get("/ui/timers")
-    assert page.status_code == 200 and 'href="/ui/timers"' in page.text and "/audit/timers.json" in page.text
 
 
 def test_a_run_whose_end_the_journal_lost_is_not_still_running() -> None:
@@ -143,8 +141,6 @@ def test_a_job_paused_on_purpose_reads_paused_not_a_broken_timer(tmp_path: Path,
     u, = timers.collect(tmp_path, runner=lambda c: "" if c[:3] == ["systemctl", "--user", "list-units"] else run(c),
                         unit_dir=d)["units"]
     assert u["health"] == "paused" and "wiki.refresh_paused" in u["paused"]
-    page = (Path(timers.__file__).parent / "static" / "timers.html").read_text()
-    assert 'paused: ["paused"' in page and "u.paused" in page
 
 
 def test_an_opt_in_job_left_off_reads_paused_and_once_enabled_is_checked_like_any(tmp_path: Path) -> None:

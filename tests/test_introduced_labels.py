@@ -99,9 +99,6 @@ def test_the_item_shows_the_pr_the_code_and_escapes_the_finding(world) -> None:
     assert "<img" not in c["description_html"] and "&lt;img" in c["description_html"]
     assert "<strong>bold</strong>" in c["description_html"]  # markdown through render_markdown
     assert c["title"] == HOSTILE  # raw in JSON, put in as text by the page
-    page = api.get("/ui/introduced-labels").text
-    assert ".textContent = c.title" in page and ".textContent = c.code" in page
-    assert "innerHTML = c." not in page and "esc(safeUrl(c.pr_url)" in page
     assert got["summary"]["population"] == 1 and got["summary"]["sample"] == 1
 
 
@@ -150,7 +147,7 @@ def test_the_routes_are_in_the_api_docstring_and_the_write_is_person_only() -> N
     from auditor import action_record
 
     doc = audit_api.__doc__ or ""
-    assert "GET  /ui/introduced-labels " in doc and "GET  /audit/introduced-labels.json " in doc
+    assert "GET  /audit/introduced-labels.json " in doc
     assert "POST /audit/introduced-labels" in doc
     assert ("POST", "/audit/introduced-labels") in audit_api.PERSON_ROUTES
     assert action_record.ROUTE_TYPES["POST /audit/introduced-labels"] == "label"
@@ -180,7 +177,7 @@ def test_nothing_but_the_page_and_its_route_reads_the_labels() -> None:
     readers = sorted(p.name for p in root.rglob("*.py")
                      if p.name != "introduced_labels.py" and ("introduced_labels" in (t := p.read_text(encoding="utf-8"))
                                                               or il.LOG_NAME in t))
-    assert readers == ["audit_api.py"]
+    assert readers == ["audit_api.py", "labelling.py"]  # the save route, and the queue's read route
 
 
 def test_a_line_outside_the_file_marks_no_stand_in() -> None:

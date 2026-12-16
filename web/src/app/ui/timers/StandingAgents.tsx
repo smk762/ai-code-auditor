@@ -1,0 +1,70 @@
+"use client";
+// Recurring jobs an agent session works (config/standing_agents.yaml). A job's schedule holds only the line copied
+// here, which fetches that run's instructions from GET /audit/standing-agents/{id}/handoff.
+import { useRef, useState } from "react";
+import { CopyLine } from "@/components/Handoff";
+import { Card, Grid, StaleNote, Waiting } from "@/components/ui";
+import { get, type Json, useApi } from "@/lib/api";
+import { copyLater } from "@/lib/clipboard";
+import { ago } from "@/lib/format";
+
+type Agent = Json<"/audit/standing-agents.json">["agents"][number];
+type Handed = { id: string; busy: boolean; text: string; copied: boolean; error: string };
+
+const TONE: Record<Agent["status"], string> = { ok: "ok", waiting: "", ended: "", overdue: "warn", expired: "warn", stopped: "critical" };
+
+function Row({ a, onCopy }: { a: Agent; onCopy: () => void }) {
+  const last = a.runs.at(-1);
+  return (
+    <tr>
+      <td><span className={`status ${TONE[a.status]}`}>{a.status}</span>{a.why && <div className="muted">{a.why}</div>}</td>
+      <td className="job-name"><b>{a.id}</b><div className="muted">{a.responsibility}</div></td>
+      <td>{a.when}<div className="muted">until {a.until}</div></td>
+      <td>{last ? <>{last.outcome} {ago(last.at)}<div className="muted">{last.note}</div></> : <span className="muted">none yet</span>}</td>
+      <td><button type="button" className="secondary" aria-label={`Copy agent instruction for ${a.id}`} onClick={onCopy}>Copy agent instruction</button></td>
+    </tr>
+  );
+}
+
+export function StandingAgents() {
+  const { data, error } = useApi("/audit/standing-agents.json", undefined, { poll: 300_000 });
+  const [handed, setHanded] = useState<Handed | null>(null);
+  const turn = useRef(0); // only the last job asked for is shown
+  const copy = async (id: string) => {
+    const mine = ++turn.current;
+    const job = get("/audit/standing-agents/{agent_id}/handoff", { path: { agent_id: id } });
+    const copying = copyLater(job.then((h) => h.instruction));
+    setHanded({ id, busy: true, text: "", copied: false, error: "" });
+    let next: Handed;
+    try {
+      next = { id, busy: false, text: (await job).instruction, copied: await copying, error: "" };
+    } catch (e) {
+      next = { id, busy: false, text: "", copied: false, error: e instanceof Error ? e.message : String(e) };
+    }
+    if (turn.current === mine) setHanded(next);
+  };
+  if (!error && !data?.agents.length) return null;
+  return (
+    <Grid>
+      <Card title="Standing agents" hint="Recurring jobs an agent session works, from config/standing_agents.yaml. Copy a job's instruction into its schedule: each run fetches the current text. Every run is recorded, quiet ones too.">
+        {!data?.agents.length ? <Waiting error={error} /> : (
+          <>
+            <StaleNote error={error} />
+            <div className="table-wrap"><table>
+              <thead><tr><th>Status</th><th>Job</th><th>Schedule</th><th>Last run</th><th aria-label="Hand over" /></tr></thead>
+              <tbody>{data.agents.map((a) => <Row key={a.id} a={a} onCopy={() => void copy(a.id)} />)}</tbody>
+            </table></div>
+            {handed?.busy && <p className="hint" role="status">Fetching the instructions…</p>}
+            {handed?.error && <p className="err" role="alert">Could not fetch the hand-off: {handed.error}</p>}
+            {handed?.text && (
+              <>
+                <p className="hint" role="status">{handed.copied ? `Copied the line for ${handed.id}.` : `The line for ${handed.id}: press Copy.`}</p>
+                <CopyLine key={handed.id} text={handed.text} label="Agent instruction" />
+              </>
+            )}
+          </>
+        )}
+      </Card>
+    </Grid>
+  );
+}

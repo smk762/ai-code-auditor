@@ -6,7 +6,7 @@ import re
 import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from sqlalchemy import select
 
@@ -234,8 +234,8 @@ def _autonomy_by_repo(out_dir: Path) -> dict[str, Any]:
             "pinned": pins}
 
 
-def repos_data(output_dir: str | Path) -> dict[str, Any]:
-    """One card per enabled repo. Each source degrades on its own (listed in ``errors``)."""
+def repos_data(output_dir: str | Path, only: str = "") -> dict[str, Any]:
+    """One card per enabled repo, or *only* that one's. Each source degrades on its own (listed in ``errors``)."""
     from auditor.config import load_ecosystem_config
     from auditor.merge_poll import load_state, merge_poll_state_path
 
@@ -271,6 +271,8 @@ def repos_data(output_dir: str | Path) -> dict[str, Any]:
 
     cards = []
     for repo in repos:
+        if only and repo.name != only:
+            continue
         tip = tips.get(repo.name) or {}
         sha = str(tip.get("sha") or "")
         local = Path(repo.path) if repo.path and "://" not in repo.path else None
@@ -320,31 +322,86 @@ def repos_data(output_dir: str | Path) -> dict[str, Any]:
     }
 
 
+REPO_PAGE_ROWS = 8  # findings, packs and runs listed on a repo's page; its lists have the rest
+
+
+def _repo_audits(repo: str) -> list[dict[str, Any]]:
+    with ui._db_session() as s:
+        rows = s.execute(
+            select(RepoRun.run_id, AuditRun.pipeline, RepoRun.status, RepoRun.updated_at)
+            .join(AuditRun, AuditRun.run_id == RepoRun.run_id)
+            .where(RepoRun.repo_name == repo).order_by(RepoRun.updated_at.desc()).limit(REPO_PAGE_ROWS)
+        ).all()
+    return [{"run_id": run_id, "pipeline": pipeline, "status": status, "at": at.isoformat() if at else None}
+            for run_id, pipeline, status, at in rows]
+
+
+def _top_findings(repo: str, run_id: str) -> list[dict[str, Any]]:
+    from auditor.ui_runs import _findings
+
+    with ui._db_session() as s:
+        rows = [f for f in _findings(s, run_id) if f["repo"] == repo]
+    return sorted(rows, key=lambda f: (_sev_rank(f["severity"]), f["path"], f["line"]))[:REPO_PAGE_ROWS]
+
+
+def _top_packs(output_dir: Path, repo: str) -> list[dict[str, Any]]:
+    """The repo's packs still to do, most severe then highest score first."""
+    from auditor.ui_runs import _display_path
+
+    rows = [e for e in _pack_entries(output_dir) if e.get("repo") == repo and e.get("layer") != "world_model"
+            and str(e.get("status") or "open") in ("open", "claimed", "in_progress", "unverified")]
+    rows.sort(key=lambda e: (_sev_rank(e.get("severity", "")), -float(e.get("score") or 0), e.get("id", "")))
+    return [{"id": str(e.get("id") or ""), "title": str(e.get("title") or ""), "severity": str(e.get("severity") or ""),
+             "status": str(e.get("status") or "open"),
+             "path": _display_path(repo, e["file_path"]) if e.get("file_path") else ""} for e in rows[:REPO_PAGE_ROWS]]
+
+
+def _repo_prs(output_dir: Path, repo: str) -> list[dict[str, Any]]:
+    from auditor.pr_intel import load_report
+
+    keep = ("ref", "number", "title", "url", "state", "next_action", "idle_days")
+    return [{k: p[k] for k in keep} for p in (load_report(output_dir) or {}).get("prs") or [] if p.get("repo") == repo]
+
+
+def repo_page(output_dir: str | Path, repo: str) -> dict[str, Any] | None:
+    """One repo's own page: its card, recent audits, worst findings, packs to do and open PRs. None if it isn't an
+    enabled repo."""
+    from auditor.page_section import section
+
+    out_dir = Path(output_dir)
+    d = repos_data(out_dir, only=repo)
+    if not d["repos"]:
+        return None
+    errors, run = d["errors"], d["findings_run"]
+
+    def rows(name: str, fn: Callable[[], list[dict[str, Any]]]) -> list[dict[str, Any]]:
+        none: list[dict[str, Any]] = []
+        return section(name, fn, none, errors, page="repo")
+
+    return {
+        "repo": d["repos"][0],
+        **{k: d[k] for k in ("findings_run", "findings_has_baseline", "poll_updated_at", "pr_intel_at")},
+        "audits": rows("recent audits", lambda: _repo_audits(repo)),
+        "top_findings": rows("top findings", lambda: _top_findings(repo, run["run_id"]) if run else []),
+        "top_packs": rows("top packs", lambda: _top_packs(out_dir, repo)),
+        "prs": rows("pull requests", lambda: _repo_prs(out_dir, repo)),
+        "errors": errors,
+    }
+
+
 # ── packs board ──────────────────────────────────────────────────────────────
 
-def packs_board(
-    output_dir: str | Path,
-    *,
-    repo: str = "",
-    layer: str = "",
-    kind: str = "",
-    severity: str = "",
-    q: str = "",
-    cls: str = "",
-    per_column: int = BOARD_PER_COLUMN,
-) -> dict[str, Any]:
-    """Packs grouped by lifecycle status, most severe then highest score first.
+def pack_facets(entries: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """The values each filter can take, over every pack."""
+    return {name: sorted({str(e.get(key) or "") for e in entries} - {""}) for name, key in
+            (("repos", "repo"), ("kinds", "kind"), ("layers", "layer"), ("classes", "finding_class"))}
 
-    Totals are after filtering; each column lists at most ``per_column`` cards. Facets
-    cover every pack, so the filters can be read off them.
-    """
+
+def filter_packs(output_dir: str | Path, *, repo: str = "", layer: str = "", kind: str = "", severity: str = "",
+                 q: str = "", cls: str = "") -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Every pack's index entry, and those the filters match: most severe, then highest score first. A class's filter
+    matches its packs and its class pack."""
     entries = _pack_entries(output_dir)
-    facets = {
-        "repos": sorted({e.get("repo", "") for e in entries if e.get("repo")}),
-        "kinds": sorted({e.get("kind", "") for e in entries if e.get("kind")}),
-        "layers": sorted({e.get("layer", "") for e in entries if e.get("layer")}),
-        "classes": sorted({e.get("finding_class", "") for e in entries if e.get("finding_class")}),
-    }
     sev_set = {x.strip().upper() for x in severity.split(",") if x.strip()}
     ql = q.strip().lower()
     rows = [
@@ -357,26 +414,41 @@ def packs_board(
         and (not ql or any(ql in str(e.get(k, "")).lower() for k in ("id", "title", "file_path", "repo")))
     ]
     rows.sort(key=lambda e: (_sev_rank(e.get("severity", "")), -float(e.get("score") or 0), e.get("id", "")))
+    return entries, rows
+
+
+def pack_card(e: dict[str, Any]) -> dict[str, Any]:
+    from auditor.ui_runs import _display_path
+
+    return {k: e.get(k) for k in ("id", "title", "repo", "kind", "layer", "severity", "score",
+                                  "status_updated_at", "draft_pr_url", "detected_at",
+                                  "finding_class", "class_parent", "class_exception")} | {
+        "path": _display_path(e.get("repo", ""), e.get("file_path", "")) if e.get("file_path") else ""}
+
+
+def packs_board(
+    output_dir: str | Path,
+    *,
+    per_column: int = BOARD_PER_COLUMN,
+    **filters: str,
+) -> dict[str, Any]:
+    """Packs grouped by lifecycle status, most severe then highest score first.
+
+    Totals are after filtering; each column lists at most ``per_column`` cards. Facets
+    cover every pack, so the filters can be read off them.
+    """
+    entries, rows = filter_packs(output_dir, **filters)
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for e in rows:
         grouped[str(e.get("status") or "open")].append(e)
-
-    def _card(e: dict[str, Any]) -> dict[str, Any]:
-        from auditor.ui_runs import _display_path
-
-        return {k: e.get(k) for k in ("id", "title", "repo", "kind", "layer", "severity", "score",
-                                      "status_updated_at", "draft_pr_url", "detected_at",
-                                      "finding_class", "class_parent", "class_exception")} | {
-            "path": _display_path(e.get("repo", ""), e.get("file_path", "")) if e.get("file_path") else ""}
-
     statuses = PACK_STATUSES + sorted(set(grouped) - set(PACK_STATUSES))
     return {
         "columns": [{"status": st, "total": len(grouped.get(st, [])),
-                     "packs": [_card(e) for e in grouped.get(st, [])[:per_column]]} for st in statuses],
+                     "packs": [pack_card(e) for e in grouped.get(st, [])[:per_column]]} for st in statuses],
         "total": len(rows),
-        "facets": facets,
-        "filters": {"repo": repo, "layer": layer, "kind": kind, "severity": severity, "q": q, "cls": cls,
-                    "per_column": per_column},
+        "facets": pack_facets(entries),
+        "filters": {k: filters.get(k, "") for k in ("repo", "layer", "kind", "severity", "q", "cls")}
+        | {"per_column": per_column},
     }
 
 
@@ -402,34 +474,3 @@ def _class_meta(output_dir: str | Path, pack: Any) -> dict[str, Any]:
                "proof": g.get("proof") or {}} for r, g in sorted((gov.get("class_guard") or {}).items())]
     return {**out, "class_id": gov.get("class_id", ""), "guard_type": gov.get("guard_type", ""),
             "children": kids, "guards": guards}
-
-
-def render_pack_page(output_dir: str | Path, pack_id: str) -> str | None:
-    """Server-rendered pack page: header, brief (markdown → HTML), status history."""
-    import html as _html
-
-    from auditor import pack_feedback
-    from auditor.agent_pack import AgentCodingPack, load_pack
-
-    data = load_pack(output_dir, pack_id)
-    if data is None:
-        return None
-    pack = AgentCodingPack.from_dict(data)
-    meta = {
-        "id": pack.work_item_id,
-        "status": pack.status or "open",
-        "status_note": pack.status_note,
-        "draft_pr_url": (pack.repair or {}).get("draft_pr_url") or "",
-        "history": pack.status_history,
-        "evidence": (pack.verification or {}).get("evidence") or None,
-        "feedback": pack_feedback.for_pack(output_dir, pack.work_item_id),
-        **_class_meta(output_dir, pack),
-    }
-    title = (pack.narrative or {}).get("title") or pack.work_item_id
-    return ui.render_page("pack.html", "/ui/packs", {
-        "title": _html.escape(title),
-        # the page header already shows the title, so drop the brief's own "# …" heading
-        "brief": ui.render_markdown(re.sub(r"\A# [^\n]*\n", "", pack.to_brief_md()), id_prefix="brief-"),
-        # JSON for the page script; every "<" is escaped so the data can't end the <script> block.
-        "data": json.dumps(meta).replace("<", "\\u003c"),
-    })

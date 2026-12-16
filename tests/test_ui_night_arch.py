@@ -85,6 +85,41 @@ def test_night_groups_identical_failures(nights: Path) -> None:
     assert s["headline"] == "Rest completed: 0 confirmed"  # from the archive
 
 
+def test_the_ledger_is_read_once_however_many_nights_are_shown(nights: Path, monkeypatch) -> None:
+    """A read per night makes the route slow once there are thirty."""
+    from auditor.spend_ledger import SpendLedger
+
+    reads: list[float] = []
+    monkeypatch.setattr(SpendLedger, "rows_since", lambda self, ts: reads.append(ts) or [])
+    assert len(ui_night.night_data(nights)["history"]) == 2
+    assert reads == [datetime(2026, 11, 12, 16, 30, 16, tzinfo=timezone.utc).timestamp()]
+
+
+def test_an_unreadable_ledger_hides_only_the_spend(nights: Path, monkeypatch) -> None:
+    from auditor.spend_ledger import SpendLedger
+
+    def broken(self, ts):
+        raise OSError("disk")
+
+    monkeypatch.setattr(SpendLedger, "rows_since", broken)
+    d = ui_night.night_data(nights)
+    assert d["session"]["spend"] is None and d["session"]["missions_total"] == 3
+
+
+def test_an_escalated_mission_is_a_problem_once(nights: Path) -> None:
+    """Workers write ESCALATE (conductor/missions.py): listed by itself, or as the decision it asks for."""
+    run = nights / "conductor" / "rest-20261113T163007-ab44e6"
+    _mission(run, "argus-ci-security-001", "security", "ESCALATE", reason="needs a person")
+    texts = [p["text"] for p in ui_night.night_data(nights)["session"]["problems"]]
+    assert texts.count("escalate: needs a person") == 1
+    latest = nights / "mithrandir" / "LATEST.json"
+    rec = json.loads(latest.read_text())
+    rec["decisions_needed"] = [{"id": "argus-ci-security-001", "repo": "argus-ci", "summary": "needs a person"}]
+    latest.write_text(json.dumps(rec))
+    found = [p for p in ui_night.night_data(nights)["session"]["problems"] if "needs a person" in p["text"]]
+    assert [p["kind"] for p in found] == ["decision"]
+
+
 def test_night_unknown_and_empty(nights: Path, tmp_path_factory) -> None:
     assert ui_night.night_data(nights, "rest-nope") is None
     empty = ui_night.night_data(tmp_path_factory.mktemp("empty"))
@@ -159,12 +194,109 @@ def test_missing_reports_are_none(tmp_path: Path) -> None:
     assert d["violations"] is None and d["proposals"] is None and d["extraction"] is None
 
 
+# ── one part per page ────────────────────────────────────────────────────────
+
+def test_violations_page_filters_counts_everything_and_links_the_pack(client: TestClient, arch: Path) -> None:
+    from auditor.agent_pack import architecture_pack_id, write_pack
+    from tests.test_agent_pack import _mk_pack
+
+    assert client.get("/audit/architecture/violations.json").json()["source"] is None  # no report yet
+    (arch / "architecture_violations.json").write_text(json.dumps({"generated_at": "t", "violations": [
+        {"rule_name": "ui_in_worker", "repo": repo, "violating_path": f"{repo}: a.py:4", "severity": "medium"}
+        for repo in ("argus-forge", "argus-proof")]}))
+    pid = architecture_pack_id("argus-forge", "ui_in_worker", "argus-forge: a.py:4")
+    write_pack(_mk_pack(pid), arch)
+    d = client.get("/audit/architecture/violations.json").json()
+    assert [(v["repo"], v["pack"]) for v in d["violations"]] == [
+        ("argus-forge", {"id": pid, "status": "open"}), ("argus-proof", None)]
+    d = client.get("/audit/architecture/violations.json?repo=argus-proof").json()
+    assert d["total"] == 1 and d["by_repo"] == {"argus-forge": 1, "argus-proof": 1}  # the choices stay
+    d = client.get("/audit/architecture/violations.json?limit=1&offset=1").json()
+    assert d["total"] == 2 and [v["repo"] for v in d["violations"]] == ["argus-proof"]
+    assert client.get("/audit/architecture/violations.json?rule=other").json()["violations"] == []
+
+
+def test_patterns_part_fills_missing_fields(client: TestClient, arch: Path) -> None:
+    (arch / "pattern_proposals.md").write_text("# P\n\n## requests\n- Status: pending\n")
+    assert client.get("/audit/architecture/patterns.json").json() == {
+        "patterns": [{"name": "requests", "status": "pending", "domain": "", "recommendation": "", "risk": ""}],
+        "by_status": {"pending": 1}}
+    (arch / "pattern_proposals.md").unlink()
+    assert client.get("/audit/architecture/patterns.json").json()["patterns"] is None
+
+
+def test_extraction_list_is_ordered_by_copy_risk_and_pages_within_a_view(client: TestClient, arch: Path, monkeypatch) -> None:
+    from auditor import extraction
+
+    monkeypatch.setenv("AI_AUDIT_EXTRACTION_DECISIONS_PATH", str(arch / "rules" / "extraction_decisions.json"))
+    risk = {"copies": 2, "churn": 0.5, "agent_prs": 1}
+    (arch / "extraction_candidates.yaml").write_text(yaml.safe_dump({"generated_at": "t", "candidates": [
+        {**CANDIDATE, "id": "no-risk"}, {**CANDIDATE, "id": "low", "copy_risk": {"score": 0.1, **risk}},
+        {**CANDIDATE, "id": "high", "copy_risk": {"score": 0.9, **risk}},
+        {**CANDIDATE, "id": "gone", "repos_involved": ["argus-forge"]}]}))
+    extraction.decide(arch, "gone", "dismissed", note="on purpose")
+
+    def get(q: str = "") -> dict:
+        return client.get(f"/audit/extraction.json{q}").json()
+
+    d = get("?view=open")
+    assert [c["id"] for c in d["candidates"]] == ["high", "low", "no-risk"]
+    assert d["views"] == {"open": 3, "approved": 0, "dismissed": 1} and "units" not in d["candidates"][0]
+    assert d["by_repo"] == {"argus-cortex": 3, "argus-studio": 3}
+    assert [c["id"] for c in get("?view=open&limit=1&offset=1")["candidates"]] == ["low"]
+    assert get("?view=dismissed")["candidates"][0]["decision"]["note"] == "on purpose"
+    assert get("?repo=argus-forge")["total"] == 1
+    assert client.get("/audit/extraction.json?view=maybe").status_code == 422
+
+
+def test_an_unreadable_report_is_an_error_not_an_empty_list(client: TestClient, arch: Path) -> None:
+    (arch / "extraction_candidates.yaml").write_text("a: [")
+    d = client.get("/audit/extraction.json").json()
+    assert d["found"] and "unreadable" in d["candidates_error"]
+    (arch / "extraction_candidates.yaml").unlink()
+    assert client.get("/audit/extraction.json").json()["found"] is False
+
+
+def test_one_candidate_has_its_copies_and_how_far_each_is(client: TestClient, arch: Path, monkeypatch) -> None:
+    from auditor import extraction
+
+    monkeypatch.setenv("AI_AUDIT_EXTRACTION_DECISIONS_PATH", str(arch / "rules" / "extraction_decisions.json"))
+    d = client.get("/audit/extraction/ext-retr-001").json()
+    c = d["candidate"]
+    assert c["rationale"] == ["same backoff in two repos"] and c["risks"] == ["signature drift"]
+    assert [(u["key"], u["suggested"], u["state"]) for u in c["units"]] == [
+        ("argus-cortex:a.py:retry", True, None), ("argus-studio:src/s.py:retry", True, None)]
+    assert d["default_target"] == "argus-cortex" and c["left"] is None and c["copies"] == 2
+    (arch / "m").mkdir()  # the copy's file is gone from this checkout
+    extraction.decide(arch, "ext-retr-001", "approved", units=["argus-studio:src/s.py:retry"],
+                      repo_paths={"argus-studio": arch / "m"})
+    c = client.get("/audit/extraction/ext-retr-001").json()["candidate"]
+    assert [(u["chosen"], u["state"]) for u in c["units"]] == [(False, None), (True, "gone")]
+    assert (c["left"], c["copies"]) == (0, 1) and c["pack"]["id"] == "pack-ext-retr-001"
+    assert client.get("/audit/extraction/ext-nope").status_code == 404
+
+
+def test_a_tracked_copy_the_report_dropped_is_still_listed_until_the_candidate_is_dismissed(
+        client: TestClient, arch: Path, monkeypatch) -> None:
+    from auditor import extraction
+
+    monkeypatch.setenv("AI_AUDIT_EXTRACTION_DECISIONS_PATH", str(arch / "rules" / "extraction_decisions.json"))
+    both = ["argus-cortex:a.py:retry", "argus-studio:src/s.py:retry"]
+    extraction.decide(arch, "ext-retr-001", "approved", target_repo="argus-mint", units=both)
+    (arch / "extraction_candidates.yaml").write_text(yaml.safe_dump({"candidates": [
+        {**CANDIDATE, "source_units": CANDIDATE["source_units"][:1]}]}))
+    c = client.get("/audit/extraction/ext-retr-001").json()["candidate"]
+    assert (c["left"], c["copies"]) == (2, 2)
+    # it can't be chosen again: an approval takes only the report's copies
+    assert [(u["key"], u["chosen"], u["state"]) for u in c["units"]] == [(both[0], True, "unknown"), (both[1], False, "unknown")]
+    extraction.decide(arch, "ext-retr-001", "dismissed")
+    row = client.get("/audit/extraction.json?view=dismissed").json()["candidates"][0]
+    assert row["pack"]["status"] == "wontfix" and row["left"] is None and row["copies"] == 1
+
+
 # ── routes ───────────────────────────────────────────────────────────────────
 
-def test_pages_and_json(client: TestClient, nights: Path) -> None:
-    for path, active in (("/ui/night", "Night"), ("/ui/architecture", "Architecture")):
-        r = client.get(path)
-        assert r.status_code == 200 and f'aria-current="page">{active}</a>' in r.text
+def test_json_routes(client: TestClient, nights: Path) -> None:
     assert client.get("/audit/night.json").json()["session"]["run_id"] == "rest-20261113T163007-ab44e6"
     assert client.get("/audit/night.json?run=rest-nope").status_code == 404
     assert client.get("/audit/architecture.json").status_code == 200

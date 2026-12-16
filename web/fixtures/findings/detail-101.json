@@ -1,0 +1,67 @@
+{
+ "finding": {
+  "id": 101,
+  "repo": "forge",
+  "file_path": "/srv/mirrors/forge/src/store/queue.py",
+  "path": "src/store/queue.py",
+  "line": 12,
+  "type": "bug",
+  "severity": "CRITICAL",
+  "title": "File handle kept open after an early return",
+  "source": "bandit"
+ },
+ "run": {
+  "run_id": "repo-audit-0001",
+  "pipeline": "repo-audit",
+  "started_at": "2026-01-10T03:00:00+00:00"
+ },
+ "previous": {
+  "run_id": "repo-audit-0002",
+  "started_at": "2026-01-09T03:00:00+00:00",
+  "finding": null,
+  "unreviewed": false
+ },
+ "newest": null,
+ "pack": {
+  "id": "pack-forge-0001",
+  "status": "open",
+  "kind": "nightly",
+  "title": "File handle kept open after an early return",
+  "description_html": "<p><code>drain()</code> returns before <code>close()</code> when the queue is empty, so each empty poll keeps one file open.</p>\n",
+  "recommendation_html": "<p>Open the file in a <code>with</code> block, so every return closes it.</p>\n",
+  "draft_pr_url": "https://github.com/example/forge/pull/7",
+  "merged_prs": []
+ },
+ "same_file": [
+  {
+   "id": 107,
+   "repo": "lantern",
+   "file_path": "/srv/mirrors/lantern/src/store/queue.py",
+   "path": "src/store/queue.py",
+   "line": 54,
+   "type": "bug",
+   "severity": "HIGH",
+   "title": "Cache key leaves out the locale",
+   "source": "llm"
+  },
+  {
+   "id": 113,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/store/queue.py",
+   "path": "src/store/queue.py",
+   "line": 96,
+   "type": "bug",
+   "severity": "HIGH",
+   "title": "Retry loop never gives up when the queue is empty (queue.py)",
+   "source": "bandit"
+  }
+ ],
+ "same_file_total": 2,
+ "wiki": [
+  {
+   "slug": "overview",
+   "title": "Overview",
+   "cites": false
+  }
+ ]
+}

@@ -1,0 +1,40 @@
+{
+ "generated_at": "2026-01-10T02:00:00+00:00",
+ "items": [],
+ "round": "recheck",
+ "choices": [
+  {
+   "id": "same_issue",
+   "label": "Same issue: fixing one would have fixed the other"
+  },
+  {
+   "id": "same_area_other_issue",
+   "label": "Same area or pattern, a distinct defect (each needs its own fix)"
+  },
+  {
+   "id": "unrelated",
+   "label": "Unrelated"
+  },
+  {
+   "id": "unclear",
+   "label": "Can't tell (skip)"
+  }
+ ],
+ "labelled": 0,
+ "min_sample": 3,
+ "sampled": 200,
+ "index": [
+  {
+   "id": "pack-lantern-0000000025>pack-lantern-0000000026",
+   "label": ""
+  },
+  {
+   "id": "pack-forge-0000000023>pack-forge-0000000024",
+   "label": ""
+  },
+  {
+   "id": "pack-harbour-0000000021>pack-harbour-0000000022",
+   "label": ""
+  }
+ ]
+}

@@ -1,0 +1,53 @@
+{
+ "finding": {
+  "id": 2,
+  "repo": "forge",
+  "file_path": "/srv/mirrors/forge/src/api/upload.py",
+  "path": "src/api/upload.py",
+  "line": 15,
+  "type": "bug",
+  "severity": "CRITICAL",
+  "title": "Seconds passed where milliseconds are expected",
+  "source": "llm"
+ },
+ "run": {
+  "run_id": "repo-audit-0002",
+  "pipeline": "repo-audit",
+  "started_at": "2026-01-09T03:00:00+00:00"
+ },
+ "previous": null,
+ "newest": {
+  "run_id": "repo-audit-0001",
+  "started_at": "2026-01-10T03:00:00+00:00",
+  "finding": {
+   "id": 102,
+   "title": "Timeout is in seconds but the caller passes milliseconds",
+   "severity": "CRITICAL",
+   "line": 19,
+   "reworded": true
+  },
+  "unreviewed": false
+ },
+ "pack": null,
+ "same_file": [
+  {
+   "id": 108,
+   "repo": "harbour",
+   "file_path": "/srv/mirrors/harbour/src/api/upload.py",
+   "path": "src/api/upload.py",
+   "line": 61,
+   "type": "maintainability",
+   "severity": "HIGH",
+   "title": "Unused branch for the old format",
+   "source": "llm"
+  }
+ ],
+ "same_file_total": 1,
+ "wiki": [
+  {
+   "slug": "architecture",
+   "title": "Architecture",
+   "cites": true
+  }
+ ]
+}

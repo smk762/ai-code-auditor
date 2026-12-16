@@ -1,0 +1,404 @@
+import type { Page } from "@playwright/test";
+import { expect, fixture, rows, test } from "./mock";
+
+const NOW = new Date("2026-01-10T12:00:00Z");
+test.beforeEach(async ({ page }) => { await page.clock.setFixedTime(NOW); });
+
+const PAGES = ["", "/gates", "/tagging", "/harness-changes", "/evidence", "/activity", "/comparisons", "/policy", "/policy/merge-grants", "/policy/tag-grants"]
+  .map((p) => `/ui/trust${p}`);
+const card = (page: Page, title: string) => page.locator("section.card").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+const FILE: Record<string, string> = {
+  "/audit/trust/gates.json": "gates", "/audit/trust/units.json": "units", "/audit/trust/history.json": "history", "/audit/actions.json": "actions",
+  "/audit/trust/tagging/state.json": "tagging-state", "/audit/trust/policy/rules.json": "policy-rules", "/audit/trust/policy/merge.json": "policy-merge",
+};
+const cells = (page: Page, table: string, row: number) => page.locator(`${table} tbody tr`).nth(row).locator("td");
+
+test("no page scrolls sideways on a phone, and each has its data", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  for (const path of PAGES) {
+    await page.goto(path);
+    await expect(page.locator(".trust table").first(), path).toBeVisible();
+    await expect(page.locator(".trust .err"), path).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), path).toBeLessThanOrEqual(390);
+  }
+});
+
+test("each page reads only its own data", async ({ page, api }) => {
+  const reads: Record<string, string[]> = {
+    "/ui/trust": ["/audit/trust/units.json", "/audit/trust/gates.json"],
+    "/ui/trust/evidence": ["/audit/trust/evidence.json"],
+    "/ui/trust/activity": ["/audit/trust/activity.json", "/audit/actions.json"],
+    "/ui/trust/policy": ["/audit/trust/policy/rules.json"],
+    "/ui/trust/policy/merge-grants": ["/audit/autonomy/grants.json", "/audit/trust/policy/merge.json"],
+  };
+  for (const [path, want] of Object.entries(reads)) {
+    api.calls.length = 0;
+    await page.goto(path);
+    await expect(page.locator(".trust table").first()).toBeVisible();
+    expect([...new Set(api.calls.map((c) => c.replace("GET ", "")))].sort(), path).toEqual(want.sort());
+  }
+});
+
+test("numbers kept from an earlier visit say so when they can't be read again", async ({ page, api }) => {
+  // Each page is left and come back to without a reload, so what it read the first time is still there.
+  for (const [path, reads] of [
+    ["/ui/trust", ["/audit/trust/gates.json", "/audit/trust/units.json"]],
+    ["/ui/trust/gates", ["/audit/trust/gates.json", "/audit/trust/history.json"]],
+    ["/ui/trust/tagging", ["/audit/trust/tagging/state.json"]],
+    ["/ui/trust/activity", ["/audit/actions.json"]],
+    ["/ui/trust/policy", ["/audit/trust/policy/rules.json"]],
+    ["/ui/trust/policy/merge-grants", ["/audit/trust/policy/merge.json"]],
+  ] as const) {
+    await page.goto(path);
+    await expect(page.locator(".trust table").first(), path).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await page.getByRole("navigation", { name: "Main" }).locator('a[href="/ui/runs"]').first().click();
+    await expect(page).toHaveURL(/\/ui\/runs$/);
+    await expect(page.locator(".trust")).toHaveCount(0);
+    for (const r of reads) api.answer(r, { status: 500, json: { detail: "bad file" } });
+    await page.goBack();
+    await expect(page.locator(".trust").getByText("Could not refresh: 500 bad file"), path).toHaveCount(reads.length);
+    await expect(page.locator(".trust table").first(), path).toBeVisible();
+    for (const r of reads) api.answer(r, { json: fixture(`trust/${FILE[r]}.json`) });
+  }
+});
+
+test.describe("ranks", () => {
+  test("an address that names no unit says so and asks the server nothing", async ({ page, api }) => {
+    await page.goto("/ui/trust?open=foo");
+    await expect(page.getByText("No such unit.")).toBeVisible();
+    expect(api.calls.filter((c) => c.includes("ranks.json"))).toEqual([]);
+  });
+
+  test("the page opens on what passes, who may merge and what holds the rest back", async ({ page }) => {
+    await page.goto("/ui/trust");
+    const top = page.getByRole("region", { name: "Where things stand" });
+    await expect(top).toContainText("2 pass · 2 fail · 1 need data · 1 not built");
+    await expect(top).toContainText("Merged agent PRs that are reverted stay rare suspends all merging");
+    await expect(top).toContainText("claude-code:opus-demo/LOW, claude-code:sonnet-demo/LOW (by grant)");
+    await expect(top).toContainText("5 fix-forwards waiting for a harm label (2 on verified PRs");
+    await expect(rows(page)).toHaveCount(6);
+    await expect(rows(page).nth(1)).toContainText("18 / 45 · 11 maturing");
+    await expect(rows(page).nth(1)).toContainText("1.4%–9.2% vs 6%");
+    await expect(page.getByText("No history in any tier: fix-loop:gemini-demo")).toBeVisible();
+  });
+
+  test("a row opens the unit: why, what is left, what broke the run", async ({ page }) => {
+    await page.goto("/ui/trust");
+    await rows(page).nth(1).getByRole("link").click();
+    const panel = page.getByRole("region", { name: "Agent in a tier" });
+    await expect(panel.locator("ol.needs li")).toHaveCount(3);
+    await expect(panel).toContainText("harm run: 18 of 45 mature verified PRs with no harm");
+    await expect(panel).toContainText("fix-forward labelled harmful. The retry kept a lock across the wait. Labelled by Robin");
+    await expect(panel).toContainText("~$0.75");
+    await expect(panel.getByRole("link", { name: "harbour#61" })).toHaveAttribute("href", "https://github.com/acme/harbour/pull/61");
+    await expect(panel.getByText("http://code.example/harbour/77")).toBeVisible();
+    await expect(panel.locator('a[href^="http://code"]')).toHaveCount(0); // https only
+    await expect(panel.getByRole("link", { name: "Full page" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(rows(page).nth(1).getByRole("link")).toBeFocused();
+  });
+
+  test("a failed read of the gates leaves the ranks on the page", async ({ page, api }) => {
+    api.answer("/audit/trust/gates.json", { status: 500, json: { detail: "bad file" } });
+    await page.goto("/ui/trust");
+    await expect(page.getByText("Could not load the gates: 500 bad file")).toBeVisible();
+    await expect(rows(page)).toHaveCount(6);
+  });
+});
+
+test("an old section link leads to the part's own page", async ({ page }) => {
+  const moved: [string, RegExp][] = [
+    ["/ui/trust#tagging", /\/ui\/trust\/tagging#tagging$/], ["/ui/trust#gates", /\/ui\/trust\/gates#gates$/],
+    ["/ui/trust#spendgain", /\/ui\/trust\/harness-changes#spendgain$/], ["/ui/trust#runtime-card", /\/ui\/trust\/evidence#runtime$/],
+    ["/ui/trust#prs", /\/ui\/trust\/activity#prs$/], ["/ui/trust#comparisons", /\/ui\/trust\/comparisons#comparisons$/],
+    ["/ui/trust/policy#tag-grants", /\/ui\/trust\/policy\/tag-grants#tag-grants$/], ["/ui/trust/policy#merge-form", /\/merge-grants#merge-line$/],
+    ["/ui/trust/policy#units", /\/ui\/trust$/], ["/ui/trust#unit-claude-code_opus-demo_LOW", /\/ui\/trust\?open=claude-code/],
+  ];
+  for (const [from, to] of moved) {
+    await page.goto("about:blank");
+    await page.goto(from);
+    await expect(page, from).toHaveURL(to);
+  }
+  // the section is drawn after its data, then scrolled to
+  for (const at of ["/evidence#repos", "/gates#history", "/policy/merge-grants#merge-line"]) {
+    await page.goto(`/ui/trust${at}`);
+    await expect(page.locator(at.slice(at.indexOf("#"))), at).toBeInViewport();
+  }
+});
+
+test.describe("gates", () => {
+  test("the numbers are the report's", async ({ page }) => {
+    await page.goto("/ui/trust/gates");
+    const kpi = page.locator("#kpis .kpi");
+    await expect(kpi.locator(".value")).toHaveText(["3%", "5%", "3%", "66%"]);
+    await expect(kpi.nth(0)).toContainText("4 of 118 resolutions in the last 30 days ran no tests · waived 8% · since the bar 6% · all-time 22% (211 of 960) · 14 unverified now");
+    await expect(kpi.nth(2)).toContainText("3 of 96 merged fix PRs · 8 fixed forward · 71 past 7 days");
+    await expect(page.locator("#exit")).toContainText("Epic done: not yet");
+    await expect(page.locator("#exit")).toContainText("revert rate got worse: 1.2% to 3.1%");
+    await expect(cells(page, "#gates", 1)).toHaveText([/recurrence/, "fail", "5.4%3.3%–8.4%", "≤ 5%", "240min 20", "reported", "recurrence #61"]);
+    await expect(cells(page, "#gates", 2).nth(5)).toHaveText("suspends all");
+    await expect(cells(page, "#gates", 5)).toHaveText([/open_backlog/, "needs data info only", "12", "≤ 40", "12min 20", "reported", "work #71"]);
+    await page.getByText("Show as table").click();
+    await expect(page.locator("#history tbody tr")).toHaveCount(10);
+    await expect(cells(page, "#history", 0).first()).toContainText("10 Jan 2026");
+  });
+
+  test("a failed history read leaves the report on the page", async ({ page, api }) => {
+    api.answer("/audit/trust/history.json", { status: 500, json: { detail: "disk" } });
+    await page.goto("/ui/trust/gates");
+    await expect(card(page, "Over time")).toContainText("Could not load this: 500 disk");
+    await expect(page.locator("#kpis .kpi")).toHaveCount(4);
+    await expect(page.locator("#gates tbody tr")).toHaveCount(7);
+  });
+
+  test("with nothing measured yet the page says what to run", async ({ page, api }) => {
+    api.answer("/audit/trust/headline.json", { status: 404, json: { detail: "No trust metrics yet: run `ai-audit trust`." } });
+    const gates = fixture<{ gates: object[] }>("trust/gates.json");
+    api.answer("/audit/trust/gates.json", { json: { ...gates, evaluated_at: null, summary: null, exit: null, gates: gates.gates.map((g) => ({ ...g, status: null, value: null, n: null, interval: null })) } });
+    await page.goto("/ui/trust/gates");
+    await expect(page.locator("#kpis")).toHaveText("No trust metrics yet: run `ai-audit trust`.");
+    await expect(page.locator("#exit")).toContainText("Not evaluated yet");
+    await expect(page.locator("#gates tbody tr").first()).toContainText("not evaluated");
+  });
+});
+
+test.describe("tagging", () => {
+  test("shows each level's answer, and why not", async ({ page }) => {
+    await page.goto("/ui/trust/tagging");
+    const next = page.locator("#tag-next");
+    await expect(next).toContainText("nightly-2026-01-10 on 89abcdef0123");
+    await expect(next).toContainText("aged: the nightly is at least 2 nights old");
+    await expect(next).toContainText("Not checked, tag_protection: the read token can't see the repo's rules");
+    await expect(next).toContainText("release not granted");
+    await expect(page.locator("#tag-nightly")).toContainText("forge rc refused (aged, no_harm)");
+  });
+
+  test("the rest is there when the slow answer fails, and without a grant it isn't asked", async ({ page, api }) => {
+    api.answer("/audit/trust/tagging.json", { status: 502, json: { detail: "GitHub timed out" } });
+    await page.goto("/ui/trust/tagging");
+    await expect(page.locator("#tag-next")).toContainText("Could not load this: 502 GitHub timed out");
+    await expect(page.locator("#tag-levels tbody tr")).toHaveCount(3);
+    api.answer("/audit/trust/tagging/state.json", { json: { ...fixture<object>("trust/tagging-state.json"), grants: [], recent: [], nightly: null } });
+    api.calls.length = 0;
+    await page.reload();
+    await expect(page.getByText("Nothing to ask: no repo has a live tag grant.")).toBeVisible();
+    await expect(page.getByText("The server hasn't made a tag yet.")).toBeVisible();
+    expect(api.calls.filter((c) => c.endsWith("/tagging.json"))).toEqual([]);
+  });
+});
+
+test.describe("harness changes", () => {
+  test("pages, filters and opens a change; the address holds all three", async ({ page, api }) => {
+    await page.goto("/ui/trust/harness-changes");
+    await expect(rows(page)).toHaveCount(25);
+    await expect(page.locator("#spendgain")).toContainText("11 waiting");
+    await expect(page.locator("#spendgain")).toContainText("8 with spend unknown");
+    await page.getByRole("button", { name: "Next page" }).click();
+    await expect(page).toHaveURL(/offset=25/);
+    await expect(rows(page)).toHaveCount(7);
+    const second = await rows(page).first().getByRole("link").getAttribute("href"); // Ctrl-click opens it in a tab of its own
+    expect(second).toMatch(/\?offset=25&open=/);
+    await page.getByLabel("Verdict").selectOption("contrary");
+    await expect(page).toHaveURL(/\?state=contrary$/);
+    await expect(rows(page)).toHaveCount(5);
+    expect(api.calls.at(-1)).toContain("state=contrary&limit=25");
+    await rows(page).first().getByRole("link").click();
+    const panel = page.getByRole("region", { name: "Harness change" });
+    await expect(panel).toContainText("expected falls (lower is better)");
+    await expect(panel).toContainText("+0.03");
+  });
+
+  test("an unknown spend is never $0, and too small a sample is never a gain", async ({ page }) => {
+    await page.goto("/ui/trust/harness-changes");
+    await expect(rows(page).nth(3).locator("td").nth(8)).toHaveText("unknown");
+    await expect(rows(page).nth(2)).toContainText("-0.06 (insufficient, not a gain)");
+    await expect(rows(page).nth(1).locator("td").nth(9)).toHaveText("$31.25");
+    await expect(rows(page).nth(0)).toContainText("40 resolutions since it, after 2026-01-20, by 2026-03-01");
+  });
+});
+
+test("evidence counts each cause, and links the packs behind it", async ({ page, api }) => {
+  await page.goto("/ui/trust/evidence");
+  await expect(cells(page, "#causes", 0)).toHaveText([/^validator environment 88% of 8 labelled$/, "8", "3", /\+3$/]);
+  await expect(page.locator("#causes a").first()).toHaveAttribute("href", /^\/ui\/packs\/pack-forge-/);
+  await expect(page.getByText("Precision: insufficient (12 of 50 hand labels)")).toBeVisible();
+  await expect(card(page, "Runtime-unchecked resolutions")).toContainText("Showing the newest 7.");
+  await expect(cells(page, "#repos", 0)).toHaveText(["forge", "410", "18%", "120", "5", "9", "71%"]);
+  // the report leaves the per-cause precision out until there are labels
+  const ev = fixture<{ causes: object }>("trust/evidence.json");
+  api.answer("/audit/trust/evidence.json", { json: { ...ev, causes: { ...ev.causes, precision: { n: 0, min_sample: 50, status: "insufficient" } } } });
+  await page.reload();
+  await expect(cells(page, "#causes", 0).first()).toHaveText("validator environment");
+});
+
+test("activity credits an agent only where the server does, and links a PR only over https", async ({ page }) => {
+  await page.goto("/ui/trust/activity");
+  const prs = page.locator("#prs tbody tr");
+  await expect(prs.nth(0)).toContainText("claimed by claude-code:sonnet-demo, not verified");
+  await expect(prs.nth(1)).toContainText("harbour#199");
+  await expect(prs.nth(1).getByRole("link")).toHaveCount(0); // its stored URL is a javascript: one
+  await expect(prs.nth(2).getByRole("link")).toHaveAttribute("href", "https://github.com/acme/lantern/pull/198");
+  await expect(prs.nth(3)).toContainText("revert deadbeef fix cafe1234");
+  await expect(prs.nth(5)).toContainText("no mirror");
+  await expect(page.locator("#recur tbody tr")).toHaveCount(10);
+  await card(page, "Packs that came back").getByRole("button", { name: "Next page" }).click();
+  await expect(page).toHaveURL(/\?back=10$/);
+  await expect(card(page, "Packs that came back")).toContainText("11–20 of 34");
+  await expect(cells(page, "#flow", 0)).toHaveText(["2026-W02", "6", "11", "0", "1"]);
+});
+
+test("comparisons name no winner, and look a pack up", async ({ page, api }) => {
+  await page.goto("/ui/trust/comparisons");
+  await expect(page.getByText("A comparison informs a person: no rank moves on it, and no row names a winner.")).toBeVisible();
+  await expect(page.getByText("12% [-5%..28%]")).toBeVisible();
+  await page.getByLabel("Pack id").fill("pack-forge-0123456789");
+  await page.getByRole("button", { name: "Look it up" }).click();
+  await expect(page).toHaveURL(/\?pack=pack-forge-0123456789$/);
+  await expect(page.getByText("The pack loop now: claude-code:opus-demo")).toBeVisible();
+  api.answer("/audit/trust/comparisons/assign", { status: 404, json: { detail: "no pack 'x' in the pack index" } });
+  await page.getByLabel("Pack id").fill("x");
+  await page.getByRole("button", { name: "Look it up" }).click();
+  await expect(page.getByText("no pack 'x' in the pack index")).toBeVisible();
+});
+
+test("the policy names every rule's source and sends grants to their pages", async ({ page }) => {
+  await page.goto("/ui/trust/policy");
+  for (const id of ["defines", "earned", "unlocks", "models", "overrides"]) await expect(page.locator(`#${id}`)).toBeVisible();
+  await expect(page.locator("#suspensions")).toContainText("lantern/race/fix-loop:grok-demo");
+  await page.getByText("Every autonomy setting (4)").click();
+  await expect(cells(page, "#settings", 1)).toHaveText(["earn", "LOW: 30, MEDIUM: 45, HIGH: 60", "the harm run merge needs", "config/autonomy.yaml"]);
+  await page.locator("#overrides").getByRole("link", { name: "Merge grants" }).click();
+  await expect(page).toHaveURL(/\/ui\/trust\/policy\/merge-grants$/);
+});
+
+const REASON = "a steady record of small fixes";
+const GRANT = fixture<{ grants: Record<string, unknown>[] }>("trust/grants.json").grants[0];
+
+test.describe("merge grants", () => {
+  const fill = async (page: Page) => {
+    const form = page.getByRole("form", { name: "Grant merge" });
+    await form.getByLabel("Agent").fill("claude-code:opus-demo");
+    await form.getByLabel("Repos").fill("forge, harbour,");
+    await form.getByLabel("Tier up to").selectOption("LOW");
+    await form.getByLabel("Given by").fill("Robin");
+    await form.getByLabel(/^Reason/).fill(REASON);
+    return form;
+  };
+
+  test("says who merges what", async ({ page }) => {
+    await page.goto("/ui/trust/policy/merge-grants");
+    for (const said of ["Nothing on this page merges a PR.", "A grant merges nothing by itself", "To merge now, merge the PR on GitHub yourself.",
+      "After a grant, nothing merges until the agent asks.", "A person's credential only (the shared token or an admin JWT): every agent token is refused, admin included."]) {
+      await expect(page.getByText(said)).toBeVisible();
+    }
+    await expect(page.getByText("in 4 d")).toHaveAttribute("title", "2026-01-15T09:00:00+00:00");
+    await expect(page.getByRole("button", { name: /^merge/i })).toHaveCount(0);
+  });
+
+  test("a grant sends what the form says, once, and reads the list again", async ({ page, api }) => {
+    await page.goto("/ui/trust/policy/merge-grants");
+    const form = await fill(page);
+    api.answer("/audit/autonomy/grants", { json: { ...GRANT, id: "gr-new", expires: "2026-01-17T12:00:00.000Z" } });
+    api.calls.length = 0;
+    await form.getByRole("button", { name: "Grant" }).evaluate((b: HTMLButtonElement) => { b.click(); b.click(); });
+    await expect(form.getByRole("status").first()).toHaveText("Granted gr-new until 2026-01-17T12:00:00.000Z");
+    expect(api.sent).toEqual([{ agent: "claude-code:opus-demo", repos: ["forge", "harbour"], tier_ceiling: "LOW", reason: REASON, by: "Robin", expires: "2026-01-17T12:00:00.000Z" }]);
+    await expect.poll(() => api.calls).toEqual(["POST /audit/autonomy/grants", "GET /audit/autonomy/grants.json"]);
+  });
+
+  test("without a credential it asks for one, and a refusal is shown", async ({ page, api }) => {
+    await page.goto("/ui/trust/policy/merge-grants");
+    const form = await fill(page);
+    api.answer("/audit/autonomy/grants", { status: 401, json: { detail: "no" } });
+    await form.getByRole("button", { name: "Grant" }).click();
+    await page.getByRole("dialog", { name: "Sign in for actions" }).getByRole("button", { name: "Cancel" }).click();
+    await expect(form.getByRole("status").first()).toHaveText("Not granted: cancelled: no token given");
+    api.answer("/audit/autonomy/grants", { status: 403, json: { detail: "an agent token may not grant" } });
+    await form.getByRole("button", { name: "Grant" }).click();
+    await expect(form.getByRole("status").first()).toHaveText("Not granted: 403 an agent token may not grant");
+  });
+
+  test("a revocation needs a reason and a name", async ({ page, api }) => {
+    await page.goto("/ui/trust/policy/merge-grants");
+    await page.getByRole("button", { name: "Revoke gr-20260108-aa01" }).click();
+    const ask = page.getByRole("dialog", { name: "Revoke gr-20260108-aa01?" });
+    await ask.getByLabel(/^Why/).fill("too short");
+    await ask.getByLabel("Your name").fill("Robin");
+    await ask.getByRole("button", { name: "Revoke" }).click();
+    expect(api.sent).toEqual([]); // the browser holds it back: 20 characters
+    await ask.getByLabel(/^Why/).fill("its last two fixes were reverted");
+    api.answer("/audit/autonomy/grants/gr-20260108-aa01/revoke", { status: 409, json: { detail: "already revoked" } });
+    await ask.getByRole("button", { name: "Revoke" }).click();
+    await expect(ask.getByRole("alert")).toHaveText("Not revoked: 409 already revoked");
+    api.answer("/audit/autonomy/grants/gr-20260108-aa01/revoke", { json: { action: "revoke", id: "rv-1" } });
+    await ask.getByRole("button", { name: "Revoke" }).click();
+    await expect(ask).toBeHidden();
+    expect(api.sent.at(-1)).toEqual({ reason: "its last two fixes were reverted", by: "Robin" });
+    await expect(page.getByText("Revoked gr-20260108-aa01")).toBeVisible();
+  });
+
+  test("a revoke box the browser closed can be opened again", async ({ page }) => {
+    await page.goto("/ui/trust/policy/merge-grants");
+    const ask = page.getByRole("dialog", { name: "Revoke gr-20260108-aa01?" });
+    await page.getByRole("button", { name: "Revoke gr-20260108-aa01" }).click();
+    await ask.evaluate((d: HTMLDialogElement) => d.close()); // what a second Esc does, whatever the page holds back
+    await expect(ask).toBeHidden();
+    await page.getByRole("button", { name: "Revoke gr-20260108-aa01" }).click();
+    await expect(ask).toBeVisible();
+  });
+
+  test("the copied lines carry the form's values and a token's name", async ({ page }) => {
+    await page.goto("/ui/trust/policy/merge-grants");
+    const line = page.getByLabel("The agent's merge line");
+    await expect(line).toHaveValue(/-d '\{"repo":"<repo>","pr":0\}'$/);
+    const form = page.locator("#merge-line");
+    await form.getByLabel("Repo").fill("forge");
+    await form.getByLabel("PR").fill("12");
+    await expect(line).toHaveValue(`curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/merge" -H 'Content-Type: application/json' -H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" -d '{"repo":"forge","pr":12}'`);
+    await page.getByRole("button", { name: "Copy the agent's line" }).click();
+    await expect(form.getByRole("status")).toHaveText("Copied");
+    await fill(page);
+    await page.getByLabel("Expires in (days)").fill("99999999999"); // past any date: the page must survive it
+    await page.getByLabel("Expires in (days)").fill("7");
+    await page.getByText("Same request, as a line for a shell").click();
+    await expect(page.getByLabel("The same grant as a request")).toHaveValue(/"repos":\["forge","harbour"\],"tier_ceiling":"LOW".*"expires":"2026-01-17T12:00:00.000Z"\}' "http:\/\/127\.0\.0\.1:\d+\/audit\/autonomy\/grants"$/);
+  });
+});
+
+test.describe("tag grants", () => {
+  test("the grants show while the route's answer is awaited, and if it fails", async ({ page, api }) => {
+    api.answer("/audit/autonomy/tag-grants.json", { status: 502, json: { detail: "GitHub timed out" } });
+    await page.goto("/ui/trust/policy/tag-grants");
+    await expect(page.getByText("Nothing on this page tags a repo.")).toBeVisible();
+    await expect(page.locator("#tag-grants")).toContainText("Could not ask: 502 GitHub timed out");
+    await expect(page.getByRole("button", { name: "Revoke tg-20260105-b1" })).toBeEnabled();
+    await expect(page.locator("#tag-conditions tbody tr")).toHaveCount(2);
+  });
+
+  test("grants a level, revokes it, and builds the line that asks", async ({ page, api }) => {
+    await page.goto("/ui/trust/policy/tag-grants");
+    await expect(page.locator("#tag-grants")).toContainText("Would not tag rc: the oldest untagged nightly is 1 night old");
+    const form = page.getByRole("form", { name: "Grant a tag level" });
+    await form.getByLabel("Repo").fill("harbour");
+    await form.getByLabel("Up to").selectOption("rc");
+    await form.getByLabel("Expires in (days)").fill("3");
+    await form.getByLabel("Given by").fill("Robin");
+    await form.getByLabel(/^Reason/).fill(REASON);
+    api.answer("/audit/autonomy/tag-grants", { json: { id: "tg-new", expires: "2026-01-13T12:00:00.000Z" } });
+    await form.getByRole("button", { name: "Grant" }).click();
+    await expect(form.getByRole("status").first()).toHaveText("Granted tg-new until 2026-01-13T12:00:00.000Z");
+    api.answer("/audit/autonomy/tag-grants/tg-20260105-b1/revoke", { json: { action: "revoke", id: "rv-2" } });
+    await page.getByRole("button", { name: "Revoke tg-20260105-b1" }).click();
+    const ask = page.getByRole("dialog", { name: "Revoke tg-20260105-b1?" });
+    await ask.getByLabel(/^Why/).fill("the release is out already");
+    await ask.getByLabel("Your name").fill("Robin");
+    await ask.getByRole("button", { name: "Revoke" }).click();
+    await expect(ask).toBeHidden();
+    expect(api.sent).toEqual([{ repo: "harbour", level: "rc", reason: REASON, by: "Robin", expires: "2026-01-13T12:00:00.000Z" },
+      { reason: "the release is out already", by: "Robin" }]);
+    await page.locator("#tag-line").getByLabel("Repo").fill("forge");
+    await page.locator("#tag-line").getByLabel("Level").selectOption("release");
+    await expect(page.getByLabel("The tag line")).toHaveValue(/\/audit\/autonomy\/tag" .*-d '\{"repo":"forge","level":"release"\}'$/);
+  });
+});

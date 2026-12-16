@@ -74,6 +74,8 @@ def test_missing_approved_file_changes_nothing(tmp_path: Path) -> None:
 
 def test_compose_mounts_rules_for_every_service() -> None:
     compose = yaml.safe_load(Path("docker-compose.yml").read_text())
+    compose["services"].pop("audit-web")  # nginx over static files: it reads no rules
+    assert compose["services"]
     for name, svc in compose["services"].items():
         assert "./rules:/app/rules" in (svc.get("volumes") or []), name
     assert Path("rules/.gitkeep").exists()  # so the mount isn't created by Docker as root

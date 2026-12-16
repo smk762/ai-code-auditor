@@ -167,7 +167,6 @@ def test_the_relabel_routes(client, monkeypatch, tmp_path: Path) -> None:
     ed.mkdir()
     monkeypatch.setenv("AI_AUDIT_EVAL_DIR", str(ed))
     assert client.get("/audit/class-relabel.json").status_code == 404  # no gold set
-    assert client.get("/ui/class-relabel").status_code == 200
     _relabel_gold(ed)
     body = client.get("/audit/class-relabel.json").json()
     assert body["version"] == llm.PROMPT_VERSION and body["new_classes"] == ["undecodable_input", "debug_print"]

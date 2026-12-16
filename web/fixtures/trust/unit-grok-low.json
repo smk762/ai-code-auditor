@@ -1,0 +1,318 @@
+{
+ "generated_at": "2026-01-10T06:00:00+00:00",
+ "refreshed_at": "2026-01-10T02:30:00+00:00",
+ "state_has_ranks": true,
+ "profile": null,
+ "policy": {
+  "default": "pr",
+  "floor": "report",
+  "ceiling": "merge",
+  "mature_days": 7,
+  "earn": {
+   "LOW": 30,
+   "MEDIUM": 45,
+   "HIGH": 60
+  },
+  "effectiveness": {
+   "signal": "linked_undisputed",
+   "window": 300,
+   "min_sample": 150,
+   "tolerance": {
+    "LOW": 0.06,
+    "MEDIUM": 0.06,
+    "HIGH": 0.05
+   }
+  },
+  "page": "/ui/trust/policy"
+ },
+ "ranks": [
+  "report",
+  "pr",
+  "merge"
+ ],
+ "tiers": [
+  "LOW",
+  "MEDIUM",
+  "HIGH"
+ ],
+ "agents": [
+  "fix-loop:grok-demo"
+ ],
+ "units": [
+  {
+   "unit": "fix-loop:grok-demo/LOW",
+   "agent": "fix-loop:grok-demo",
+   "tier": "LOW",
+   "history": true,
+   "in_state": true,
+   "rank": "pr",
+   "reason": "harm run 0 of 30; effectiveness short (6/64 came back, 95% bounds 4.1%–17.8% vs tolerance 6%)",
+   "since": "2025-12-20T02:00:00+00:00",
+   "decide": {
+    "rank": "pr",
+    "level": "ready_pr",
+    "may_open_pr": true,
+    "may_merge": false,
+    "reason": "harm run 0 of 30; effectiveness short (6/64 came back, 95% bounds 4.1%–17.8% vs tolerance 6%)",
+    "unit": "fix-loop:grok-demo/LOW",
+    "scope": "fix-loop:grok-demo/LOW",
+    "sensitive": false,
+    "irreversible": false,
+    "eligible_for": null,
+    "provisional": false,
+    "tiers": {
+     "LOW": "pr"
+    }
+   },
+   "badges": {
+    "provisional": false,
+    "inherited_from": null,
+    "eligible_for": null,
+    "earned": "pr",
+    "pinned": {
+     "agent": "fix-loop:grok-demo",
+     "tier": "LOW",
+     "repo": "*",
+     "rank": "pr",
+     "reason": "new provider: a person merges for now"
+    },
+    "repo_pins": [],
+    "suspended": [
+     {
+      "id": "sus-20260109-07",
+      "repo": "lantern",
+      "finding_class": "race",
+      "agent": "fix-loop:grok-demo",
+      "reason": "two reverts in one week",
+      "by": "nightly gates",
+      "at": "2026-01-09T02:00:00+00:00"
+     }
+    ],
+    "suspended_everywhere": false,
+    "grants": []
+   },
+   "next": {
+    "rank": "merge",
+    "needs": [
+     {
+      "code": "harm_run",
+      "text": "needs 30 more mature verified PR(s) with no harm (0 of 30)",
+      "more": 30,
+      "have": 0,
+      "need": 30
+     }
+    ],
+    "progress": {
+     "run": 0,
+     "n": 30,
+     "fraction": 0.0
+    }
+   },
+   "run": {
+    "run": 0,
+    "n": 30,
+    "to_go": 30,
+    "prs": 16,
+    "harms": 2,
+    "unproven": 1,
+    "not_counted": 2,
+    "fixed_forward": 0,
+    "bounds_harm_below": 1.0,
+    "maturing": {
+     "count": 0,
+     "prs": [],
+     "oldest_matures_at": null,
+     "listed": true,
+     "mature_days": 7
+    },
+    "candidates": {
+     "count": 0,
+     "ids": [],
+     "page": "/ui/harm-labels"
+    }
+   },
+   "effectiveness": {
+    "verdict": "short",
+    "came_back": 6,
+    "packs": 64,
+    "rate": 0.09375,
+    "lower": 0.0414,
+    "upper": 0.1779,
+    "tolerance": 0.06,
+    "window": 300,
+    "min_sample": 150,
+    "signal": "linked_undisputed",
+    "sample_fraction": 0.4266666666666667
+   },
+   "last_harm": {
+    "pr": "https://github.com/acme/lantern/pull/40",
+    "at": "2026-01-06T11:00:00+00:00",
+    "why": "Reverted two days after the merge.",
+    "kind": "revert",
+    "reverts": [
+     "ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12"
+    ]
+   },
+   "unlocks": {
+    "may_open_pr": true,
+    "may_merge": false,
+    "route_may_merge_by_grant": false,
+    "lines": [
+     "pr: Opens PRs; a person reviews and merges them.",
+     "A sensitive change is opened for a person to merge at every rank."
+    ]
+   },
+   "prior": null,
+   "cost": {
+    "rows": [],
+    "note": "efficiency, never moves a rank"
+   },
+   "recent": [],
+   "by_repo": {},
+   "by_class": {}
+  }
+ ],
+ "grants_live": 1,
+ "suspensions_active": 1,
+ "cost": {
+  "generated_at": "2026-01-10T06:00:00+00:00",
+  "window_days": 30,
+  "by_agent": true,
+  "note": "efficiency, never moves a rank",
+  "page": "/ui/cost",
+  "missing": null
+ },
+ "comparisons": {
+  "json": "/audit/trust/comparisons.json",
+  "page": "/ui/trust/comparisons"
+ },
+ "tagging": {
+  "levels": [
+   {
+    "level": "nightly",
+    "tags": "dev's tip as nightly-YYYY-MM-DD",
+    "requires": [
+     {
+      "code": "ci_green",
+      "text": "every check on the commit is green"
+     },
+     {
+      "code": "fresh_trust",
+      "text": "the trust numbers are from the last day"
+     }
+    ],
+    "includes": []
+   },
+   {
+    "level": "rc",
+    "tags": "a nightly that has aged, as vX.Y.Z-rc.N",
+    "requires": [
+     {
+      "code": "aged",
+      "text": "the nightly is at least 2 nights old"
+     },
+     {
+      "code": "no_harm",
+      "text": "no revert since it was tagged"
+     }
+    ],
+    "includes": [
+     "nightly"
+    ]
+   },
+   {
+    "level": "release",
+    "tags": "main's merge commit as vX.Y.Z",
+    "requires": [
+     {
+      "code": "merged_by_person",
+      "text": "a person merged the release PR"
+     }
+    ],
+    "includes": [
+     "nightly",
+     "rc"
+    ]
+   }
+  ],
+  "every_level": [
+   {
+    "code": "grant",
+    "text": "a person's live grant covers the repo at this level"
+   },
+   {
+    "code": "no_suspension",
+    "text": "no suspension covers the repo"
+   }
+  ],
+  "grants": [
+   {
+    "id": "tg-20260105-b1",
+    "repo": "forge",
+    "level": "rc",
+    "by": "Robin",
+    "reason": "nightlies and candidates for the winter release",
+    "at": "2026-01-05T09:00:00+00:00",
+    "expires": "2026-01-25T09:00:00+00:00"
+   }
+  ],
+  "recent": [
+   {
+    "at": "2026-01-09T03:00:00+00:00",
+    "repo": "forge",
+    "level": "nightly",
+    "tag": "nightly-2026-01-09",
+    "sha": "0123456789abcdef0123456789abcdef01234567",
+    "caller": "nightly step",
+    "grant": "tg-20260105-b1"
+   }
+  ],
+  "nightly": {
+   "at": "2026-01-10T03:00:00+00:00",
+   "date": "2026-01-10",
+   "dry_run": false,
+   "grants": 1,
+   "repos": [
+    "forge"
+   ],
+   "calls": [
+    {
+     "repo": "forge",
+     "level": "nightly",
+     "outcome": "refused",
+     "tag": null,
+     "sha": null,
+     "codes": [
+      "ci_green"
+     ],
+     "reasons": [
+      "one check is still running"
+     ],
+     "text": "Would not tag"
+    },
+    {
+     "repo": "forge",
+     "level": "rc",
+     "outcome": "refused",
+     "tag": null,
+     "sha": null,
+     "codes": [
+      "aged",
+      "no_harm"
+     ],
+     "reasons": [],
+     "text": "Would not tag"
+    }
+   ],
+   "failed": false,
+   "counts": {
+    "refused": 2
+   },
+   "note": null
+  },
+  "forecast": "/audit/trust/tagging.json",
+  "source": "auditor/server_tag.py"
+ },
+ "harm_label_page": "/ui/harm-labels",
+ "source": "auditor/trust_status.py"
+}

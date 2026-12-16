@@ -1,0 +1,60 @@
+{
+ "tag_route": {
+  "route": "POST /audit/autonomy/tag",
+  "decide": "GET /audit/autonomy/tag/decide",
+  "rule": "Three levels above merge, per repo.",
+  "source": "auditor/server_tag.py",
+  "levels": [
+   "nightly",
+   "rc",
+   "release"
+  ],
+  "conditions": [
+   {
+    "code": "ci_green",
+    "levels": [
+     "nightly",
+     "rc",
+     "release"
+    ],
+    "rule": "every check on the commit is green",
+    "source": "auditor/server_tag.py"
+   },
+   {
+    "code": "aged",
+    "levels": [
+     "rc"
+    ],
+    "rule": "the nightly is at least 2 nights old",
+    "source": "auditor/server_tag.py"
+   }
+  ],
+  "rc_age_nights": 2,
+  "next_version": {
+   "forge": "1.4.0"
+  },
+  "trust_max_age_hours": 30.0
+ },
+ "tag_grants": {
+  "rule": "A person's standing permission for the tag route in one repo, up to one level, with an expiry of at most 30 days. It tags nothing by itself.",
+  "source": "auditor/tag_grants.py",
+  "live": [
+   {
+    "action": "grant",
+    "id": "tg-20260105-b1",
+    "repo": "forge",
+    "level": "rc",
+    "by": "Robin",
+    "reason": "nightlies and candidates for the winter release",
+    "at": "2026-01-05T09:00:00+00:00",
+    "expires": "2026-01-25T09:00:00+00:00",
+    "recorded_by": "shared_token"
+   }
+  ],
+  "levels": [
+   "nightly",
+   "rc",
+   "release"
+  ]
+ }
+}

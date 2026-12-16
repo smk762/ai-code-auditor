@@ -354,7 +354,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit harness-change spend` | Add a cost paid for a change outside the spend ledger (a new line; the change's own line is never rewritten) |
 | `ai-audit harness-change observe` | Record the metric's value now (a gate metric is read from the gate) |
 | `ai-audit harness-change list` | Every change with its latest verdict |
-| `ai-audit agent-token` | Per-agent API tokens (#270, #512): add, revoke, rotate, list (the file keeps hashes only; same as /audit/agents/tokens) |
+| `ai-audit agent-token` | Per-agent API tokens (#270, #512): add, revoke, rotate, list (the file keeps hashes only; same as /ui/agents/tokens) |
 | `ai-audit agent-token add` | Make a token for one agent; it is printed once and never stored |
 | `ai-audit agent-token revoke` | Refuse tokens from the next request on (every filter given must match) |
 | `ai-audit agent-token rotate` | Issue a replacement (same agent, scope, label, expiry length) and revoke the old one after tokens.rotate_grace_hours |

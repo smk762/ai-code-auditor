@@ -1,0 +1,40 @@
+{
+ "generated_at": "2026-01-10T02:00:00+00:00",
+ "items": [],
+ "round": "",
+ "choices": [
+  {
+   "id": "same_issue",
+   "label": "Same issue came back (moved, split or reworded)"
+  },
+  {
+   "id": "same_area_other_issue",
+   "label": "Same area or pattern, different defect"
+  },
+  {
+   "id": "unrelated",
+   "label": "Unrelated"
+  },
+  {
+   "id": "unclear",
+   "label": "Can't tell (skip)"
+  }
+ ],
+ "labelled": 0,
+ "min_sample": 50,
+ "sampled": 200,
+ "index": [
+  {
+   "id": "pack-harbour-0000000021>pack-harbour-0000000022",
+   "label": ""
+  },
+  {
+   "id": "pack-forge-0000000023>pack-forge-0000000024",
+   "label": ""
+  },
+  {
+   "id": "pack-lantern-0000000025>pack-lantern-0000000026",
+   "label": ""
+  }
+ ]
+}

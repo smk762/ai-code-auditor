@@ -1,0 +1,22 @@
+{
+  "outcome.json": "/audit/outcome-labels.json",
+  "outcome-index.json": "/audit/outcome-labels.json?index=true",
+  "repro.json": "/audit/repro-labels.json",
+  "repro-index.json": "/audit/repro-labels.json?index=true",
+  "recurrence.json": "/audit/recurrence-labels.json",
+  "recurrence-index.json": "/audit/recurrence-labels.json?index=true",
+  "recurrence-recheck.json": "/audit/recurrence-labels.json?round=recheck",
+  "recurrence-recheck-index.json": "/audit/recurrence-labels.json?index=true&round=recheck",
+  "recurrence-matched.json": "/audit/recurrence-labels.json?round=matched",
+  "recurrence-matched-index.json": "/audit/recurrence-labels.json?index=true&round=matched",
+  "harm.json": "/audit/trust/harm-candidates.json",
+  "harm-index.json": "/audit/trust/harm-candidates.json?index=true",
+  "introduced.json": "/audit/introduced-labels.json",
+  "introduced-index.json": "/audit/introduced-labels.json?index=true",
+  "class-gold.json": "/audit/class-gold.json",
+  "class-gold-recheck.json": "/audit/class-gold.json?recheck=true",
+  "class-gold-settle.json": "/audit/class-gold.json?settle=true",
+  "class-relabel.json": "/audit/class-relabel.json",
+  "class-review.json": "/audit/class-review.json",
+  "queues.json": "/audit/labelling.json"
+}

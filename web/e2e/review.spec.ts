@@ -1,0 +1,277 @@
+import { expect, fixture, rows, test } from "./mock";
+
+const noSideScroll = (page: import("@playwright/test").Page) =>
+  page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+
+test.describe("Overview", () => {
+  test("leads with what needs attention, and each line goes to its page", async ({ page }) => {
+    await page.goto("/");
+    const links = page.locator(".attention a");
+    await expect(links).toHaveCount(6);
+    await expect(links.first()).toContainText("3 pull requests or issues are P0: other work waits on them");
+    await expect(page.getByRole("link", { name: "2 pull requests are blocked" })).toHaveAttribute("href", "/ui/prs?state=blocked");
+    await expect(page.getByRole("link", { name: /critical or high/ })).toHaveAttribute("href", "/ui/packs?severity=CRITICAL%2CHIGH&status=open&layer=specialist");
+    await expect(page.getByRole("group", { name: "Headline numbers" })).toContainText("83% of $50.00 cap");
+    await expect(page.getByRole("img", { name: /^Critical 1, High 2/ })).toBeVisible();
+  });
+
+  test("a section that failed is named, and never reads as all clear", async ({ page, api }) => {
+    api.answer("/audit/summary.json", { json: { ...fixture<object>("review/summary.json"), last_run: null, findings: null, packs: null, spend: null, prs: null, night: null, attention: [], errors: ["runs: RuntimeError: database is down"] } });
+    await page.goto("/");
+    await expect(page.getByRole("alert").filter({ hasText: "database is down" })).toBeVisible();
+    await expect(page.getByText("some of it did not")).toBeVisible();
+    await expect(page.getByText("Nothing needs you right now")).toBeHidden();
+    await expect(page.getByText("ledger unavailable")).toBeVisible();
+  });
+});
+
+test.describe("Repos", () => {
+  test("filter and sort live in the address", async ({ page }) => {
+    await page.goto("/ui/repos?sort=open_high");
+    await expect(rows(page).nth(1)).toContainText("lantern");
+    await page.getByLabel("Filter repos").fill("harb");
+    await expect(rows(page)).toHaveCount(1);
+    await expect(page).toHaveURL(/sort=open_high&q=harb$/);
+  });
+
+  test("unknown is not zero", async ({ page }) => {
+    await page.goto("/ui/repos?q=quill");
+    await expect(rows(page)).toContainText("not read from GitHub yet");
+    await expect(rows(page)).toContainText("not polled");
+  });
+
+  test("a repo with no findings stored is not said to have none", async ({ page, api }) => {
+    const d = fixture<{ repo: object }>("review/repo-forge.json");
+    api.answer("/audit/repos/forge/page.json", { json: { ...d, repo: { ...d.repo, findings: null }, findings_run: null, top_findings: [] } });
+    await page.goto("/ui/repos/forge");
+    await expect(page.getByText("No run has findings stored.")).toBeVisible();
+    await expect(page.getByText("No findings.")).toHaveCount(0);
+  });
+
+  test("a row opens with the reasons behind its state", async ({ page }) => {
+    await page.goto("/ui/repos");
+    await page.getByRole("link", { name: "lantern", exact: true }).click();
+    const panel = page.getByRole("region", { name: "Repo" });
+    await expect(panel).toContainText("web: missing tools (node)");
+    await expect(panel).toContainText("Dependencies pinned: fail (2 unpinned)");
+    await expect(panel.getByRole("link", { name: "Full page" })).toHaveAttribute("href", "/ui/repos/lantern");
+    await page.keyboard.press("j");
+    await expect(panel).toContainText("holds customer data");
+  });
+
+  test("readiness is set against how fixes ended", async ({ page }) => {
+    await page.goto("/ui/repos");
+    await expect(page.getByText("Readiness against fix outcomes")).toBeVisible();
+  });
+
+  test("a repo's page links its work with the repo as the filter", async ({ page }) => {
+    await page.goto("/ui/repos/forge");
+    await expect(page.getByRole("heading", { name: "forge" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "all packs" })).toHaveAttribute("href", "/ui/packs?repo=forge");
+    await expect(page.getByRole("link", { name: "all findings" })).toHaveAttribute("href", "/ui/findings?repo=forge");
+    await expect(page.getByRole("link", { name: "Back off between retries" })).toHaveAttribute("href", "/ui/packs/pack-forge-0001");
+    await expect(page.getByRole("link", { name: "Wiki", exact: true }).last()).toHaveAttribute("href", "/ui/wiki/forge");
+    await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Repos" }).click();
+    await expect(page).toHaveURL(/\/ui\/repos$/);
+  });
+
+  test("an unknown repo says so", async ({ page, api }) => {
+    api.answer("/audit/repos/nope/page.json", { status: 404, json: { detail: "No enabled repo named 'nope'." } });
+    await page.goto("/ui/repos/nope");
+    await expect(page.getByRole("alert").filter({ hasText: "No enabled repo named" })).toBeVisible();
+  });
+});
+
+test.describe("Pull requests", () => {
+  test("the state buttons count and filter, within the chosen repo", async ({ page }) => {
+    await page.goto("/ui/prs");
+    await expect(rows(page)).toHaveCount(8);
+    await page.getByRole("button", { name: "Blocked 2" }).click();
+    await expect(rows(page)).toHaveCount(2);
+    await page.getByLabel("Repo").selectOption("forge");
+    await expect(page).toHaveURL(/state=blocked&repo=forge$/);
+    await expect(rows(page)).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "Ready 1" })).toBeVisible();
+    await page.reload();
+    await expect(rows(page)).toHaveCount(1);
+  });
+
+  test("a link that isn't https is plain text", async ({ page }) => {
+    await page.goto("/ui/prs?open=lantern%237");
+    const panel = page.getByRole("region", { name: "Pull request" });
+    await expect(panel).toContainText("2 failing: lint, unit tests");
+    await expect(panel.getByRole("link", { name: "2 failing" })).toHaveCount(0);
+    expect(await page.locator('a[href^="javascript"]').count()).toBe(0);
+    await expect(panel.getByRole("link", { name: "On GitHub" })).toHaveAttribute("href", "/ui/prs?open=lantern%237");
+  });
+
+  test("what it holds up leads to that pull request", async ({ page }) => {
+    await page.goto("/ui/prs?open=forge%2312");
+    const panel = page.getByRole("region", { name: "Pull request" });
+    await panel.getByRole("link", { name: "harbour#31" }).click();
+    await expect(panel.getByRole("heading", { name: "Read the queue through the new client" })).toBeVisible();
+    await page.goto("/ui/prs?state=p0&open=forge%2312");
+    await panel.getByRole("link", { name: "harbour#31" }).click();
+    await expect(page).toHaveURL(/state=p0&open=harbour%2331$/); // the list keeps its filter
+  });
+
+  test("refresh asks for the token once, then reads the list again; a failure keeps the page", async ({ page, api }) => {
+    api.answer("/audit/prs/refresh", { status: 401, json: { detail: "token needed" } });
+    await page.goto("/ui/prs");
+    await page.getByRole("button", { name: "Refresh now" }).click();
+    await page.getByLabel("API token or auth code").fill("example");
+    api.answer("/audit/prs/refresh", { status: 503, json: { detail: "GitHub is not reachable" } });
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(page.getByText("GitHub is not reachable")).toBeVisible();
+    await expect(rows(page)).toHaveCount(8);
+    const reads = () => api.calls.filter((c) => c === "GET /audit/prs.json").length;
+    const before = reads();
+    api.answer("/audit/prs/refresh", { json: fixture("review/prs.json") });
+    await page.getByRole("button", { name: "Refresh now" }).click();
+    await expect.poll(reads).toBe(before + 1);
+  });
+
+  test("before the first read it says how to get one", async ({ page, api }) => {
+    api.answer("/audit/prs.json", { status: 404, json: { detail: "No PR intel yet: run `ai-audit pr-intel`" } });
+    await page.goto("/ui/prs");
+    await expect(page.getByRole("alert").filter({ hasText: "No PR intel yet" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Refresh now" })).toBeEnabled();
+  });
+});
+
+test.describe("Wiki", () => {
+  test("a repo's address leads to its first page; one without a wiki says why", async ({ page }) => {
+    await page.goto("/ui/wiki/forge");
+    await expect(page).toHaveURL(/\/ui\/wiki\/forge\/overview$/);
+    await expect(page.getByRole("heading", { name: "forge", level: 1 })).toBeVisible();
+    await page.goto("/ui/wiki/orchard");
+    await expect(page.getByText("no Python, JS or TS source")).toBeVisible();
+  });
+
+  test("a page has its neighbours, its citations and its sections' links", async ({ page }) => {
+    await page.goto("/ui/wiki/forge/overview");
+    await expect(page.getByRole("navigation", { name: "Breadcrumb" })).toContainText("Wikiforge" + "Overview");
+    await expect(page.getByRole("complementary", { name: "Pages" }).getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
+    await expect(page.getByRole("link", { name: "forge/queue.py:L12-L40" })).toHaveAttribute("href", /^https:\/\/github\.com\/example\/forge\/blob\//);
+    await page.getByRole("link", { name: "how it stores them" }).click();
+    await expect(page.getByRole("heading", { name: "Storage" })).toBeInViewport();
+    await page.getByText("1 claim dropped").click();
+    await expect(page.getByText("The worker retries five times.")).toBeVisible();
+  });
+
+  test("a link to a section opens at that section", async ({ page }) => {
+    await page.goto("/ui/wiki/forge/overview#storage");
+    await expect(page.getByRole("heading", { name: "Storage" })).toBeInViewport();
+  });
+
+  test("search is in the address, and its failure leaves the list alone", async ({ page, api }) => {
+    await page.goto("/ui/wiki");
+    await page.getByLabel("Search the wiki").fill("queue");
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\?q=queue$/);
+    await expect(page.getByRole("link", { name: /Storage/ })).toHaveAttribute("href", "/ui/wiki/forge/overview#storage");
+    api.answer("/audit/wiki/search.json", { status: 502, json: { detail: "the search service is down" } });
+    await page.reload();
+    await expect(page.getByText("the search service is down")).toBeVisible();
+    await expect(page.getByRole("cell", { name: "harbour" })).toBeVisible();
+  });
+
+  test("asking keeps the answer, and a bug in it is filed with the exchange", async ({ page, api }) => {
+    api.answer("/audit/wiki/forge/ask", { json: {
+      repo: "forge", question: "q", answer_md: "It **queues**.", dropped_claims: [{ claim: "x" }], citations: {}, model: "a-model",
+      cost_usd: 0.004, truncated: false, source_sha: "1a2b", answer_html: '<p>It <strong>queues</strong>.</p><ul><li>First <a href="https://example.org/a">a.py:L1</a> then</li></ul>',
+    } });
+    api.answer("/audit/wiki/forge/report", { json: { id: "pack-forge-9", status: "open", created: true, url: "/ui/packs/pack-forge-9" } });
+    await page.goto("/ui/wiki/forge/overview");
+    await page.getByRole("button", { name: "Ask this repo…" }).click();
+    const dialog = page.getByRole("dialog", { name: "Ask forge" });
+    await dialog.getByLabel("Question").fill("How are builds ordered?");
+    await page.keyboard.press("Control+Enter");
+    await expect(dialog).toContainText("It queues.");
+    await expect(dialog).toContainText("a-model · $0.004 · 1 claim removed by the citation check");
+    await expect(dialog.getByRole("link", { name: "a.py:L1" })).toHaveCSS("display", "inline"); // not the page list's style
+    await expect(dialog.getByRole("list")).toHaveCSS("list-style-type", "disc");
+    const box = (await dialog.boundingBox())!;
+    await page.mouse.click(box.x + 5, box.y + 5); // its own padding is not the backdrop
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await page.getByRole("button", { name: "Ask this repo…" }).click();
+    await expect(dialog).toContainText("It queues.");
+    await dialog.getByRole("button", { name: /Report a bug/ }).click();
+    await dialog.getByLabel(/What is the bug/).fill("Order is wrong");
+    await dialog.getByRole("button", { name: "File it" }).click();
+    await expect(dialog.getByRole("link", { name: "pack-forge-9" })).toHaveAttribute("href", "/ui/packs/pack-forge-9");
+    expect(api.sent).toEqual([
+      { question: "How are builds ordered?" },
+      { question: "How are builds ordered?", answer_md: "It **queues**.", source_sha: "1a2b", note: "Order is wrong" },
+    ]);
+  });
+
+  test("a question the model declined shows why", async ({ page, api }) => {
+    api.answer("/audit/wiki/forge/ask", { json: { repo: "forge", question: "q", answer_md: "", model: "a-model", cost_usd: 0, error: "try rephrasing the question", source_sha: null, answer_html: "" } });
+    await page.goto("/ui/wiki/forge/overview");
+    await page.getByRole("button", { name: "Ask this repo…" }).click();
+    await page.getByLabel("Question").fill("?");
+    await page.getByRole("button", { name: "Ask", exact: true }).click();
+    await expect(page.getByText("try rephrasing the question")).toBeVisible();
+    await expect(page.getByRole("button", { name: /Report a bug/ })).toHaveCount(0);
+  });
+
+  test("regenerate runs one at a time, says why it was refused, and is off while paused", async ({ page, api }) => {
+    const button = page.getByRole("button", { name: "Regenerate" });
+    api.answer("/audit/wiki/forge/regenerate", { status: 409, json: { detail: "A wiki refresh is already running." } });
+    await page.goto("/ui/wiki/forge/overview");
+    await expect(page.getByText("rebuilt overview, $0.42")).toBeVisible();
+    await button.click();
+    await expect(page.getByText("A wiki refresh is already running.")).toBeVisible();
+    api.answer("/audit/wiki/forge/regenerate", { status: 202, json: { repo: "forge", force: false, status: "started" } });
+    api.answer("/audit/wiki/forge/refresh.json", { json: { running: true, paused: null, last: null } });
+    await button.click();
+    await expect(button).toBeDisabled();
+    await expect(page.getByText("A wiki refresh is running")).toBeVisible();
+    api.answer("/audit/wiki/forge/refresh.json", { json: { running: false, paused: "paused on purpose", last: null } });
+    await page.reload();
+    await expect(page.getByText("Refreshes are paused")).toBeVisible();
+    await expect(button).toBeDisabled();
+  });
+
+  test("a regenerate that rebuilt nothing says why", async ({ page, api }) => {
+    api.answer("/audit/wiki/forge/refresh.json", { json: { running: false, paused: null, last: { finished_at: "2026-01-20T05:10:00+00:00", pages_written: [], not_rebuilt: ["failed: interfaces"], cost_usd: 0.1 } } });
+    await page.goto("/ui/wiki/forge/overview");
+    await expect(page.getByText("nothing rebuilt; failed: interfaces, $0.10")).toBeVisible();
+  });
+
+  test("the page stands when the refresh status can't be read", async ({ page, api }) => {
+    api.answer("/audit/wiki/forge/refresh.json", { status: 500, json: { detail: "no" } });
+    await page.goto("/ui/wiki/forge/overview");
+    await expect(page.getByText("forge keeps a queue of builds")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Regenerate" })).toBeEnabled();
+  });
+});
+
+test("a report is rendered under Runs", async ({ page }) => {
+  await page.goto("/ui/reports/nightly_repo_report.md#what-changed");
+  await expect(page.getByRole("cell", { name: "harbour" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "What changed" })).toBeInViewport();
+  await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Runs" }).click();
+  await expect(page).toHaveURL(/\/ui\/runs$/);
+});
+
+test("the MCP page names the address and which tools change state", async ({ page }) => {
+  await page.goto("/ui/mcp");
+  await expect(page.getByLabel("Server address")).toHaveValue("https://audit.example.org/mcp");
+  await expect(page.locator("#pack-set-status")).toContainText("changes state");
+  await expect(page.locator("#packs-list")).toContainText("read-only");
+  await expect(page.locator("#packs-list")).toContainText("limit");
+});
+
+for (const path of ["/", "/ui/repos", "/ui/repos/forge", "/ui/prs", "/ui/prs?open=forge%2312", "/ui/wiki?q=queue", "/ui/wiki/forge/overview", "/ui/reports/nightly_repo_report.md", "/ui/mcp"]) {
+  test(`${path} fits a phone`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.goto(path);
+    await expect(page.locator("main .card").first()).toBeVisible();
+    await expect(page.getByText("Loading…")).toHaveCount(0);
+    expect(await noSideScroll(page)).toBeLessThanOrEqual(0);
+  });
+}

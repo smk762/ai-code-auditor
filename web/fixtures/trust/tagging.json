@@ -1,0 +1,79 @@
+{
+ "generated_at": "2026-01-10T06:00:00+00:00",
+ "repos": [
+  {
+   "repo": "forge",
+   "granted": [
+    "nightly",
+    "rc"
+   ],
+   "levels": [
+    {
+     "level": "nightly",
+     "would_tag": true,
+     "tag": "nightly-2026-01-10",
+     "sha": "89abcdef0123456789abcdef0123456789abcdef",
+     "text": "Would tag nightly-2026-01-10",
+     "harm": {
+      "blocking_kinds": [
+       "revert"
+      ],
+      "window": "in the last 2 nights",
+      "came_back": 2,
+      "unlabelled": 1,
+      "where": {
+       "came_back": "/ui/trust/activity"
+      },
+      "note": "Not blocking: 2 pack(s) that came back, 1 fix-forward without a label"
+     },
+     "not_checked": {},
+     "codes": [],
+     "reasons": []
+    },
+    {
+     "level": "rc",
+     "would_tag": false,
+     "tag": null,
+     "sha": null,
+     "text": "Would not tag",
+     "harm": null,
+     "not_checked": {
+      "tag_protection": "the read token can't see the repo's rules"
+     },
+     "codes": [
+      {
+       "code": "aged",
+       "text": "the nightly is at least 2 nights old"
+      }
+     ],
+     "reasons": [
+      "the oldest untagged nightly is 1 night old"
+     ]
+    },
+    {
+     "level": "release",
+     "would_tag": false,
+     "tag": null,
+     "sha": null,
+     "text": "Would not tag",
+     "harm": null,
+     "not_checked": {},
+     "codes": [
+      {
+       "code": "grant",
+       "text": "a person's live grant covers the repo at this level"
+      }
+     ],
+     "reasons": [
+      "the grant is up to rc"
+     ]
+    }
+   ]
+  }
+ ],
+ "not_checked": {
+  "tag_created": "whether GitHub accepts the tag"
+ },
+ "source": "auditor/server_tag.py",
+ "cached": false
+}

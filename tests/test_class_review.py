@@ -143,9 +143,8 @@ def test_run_end_to_end_with_a_temporary_pgvector_table(pg_env) -> None:
 
 def test_the_routes(client, tmp_path: Path) -> None:
     assert client.get("/audit/class-review.json").status_code == 404
-    assert client.get("/ui/class-review").status_code == 200
     (tmp_path / cr.SUBDIR).mkdir()
-    (tmp_path / cr.SUBDIR / cr.REPORT_NAME).write_text(json.dumps(cr.build(*_world())))
+    (tmp_path / cr.SUBDIR / cr.REPORT_NAME).write_text(json.dumps(cr.build(*_world()) | {"repo": None}))  # as run() writes it
     body = client.get("/audit/class-review.json").json()
     assert body["evidence_only"] and len(body["split"]) == 1
 

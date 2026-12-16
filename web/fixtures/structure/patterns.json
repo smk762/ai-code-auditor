@@ -1,0 +1,29 @@
+{
+ "patterns": [
+  {
+   "name": "retry_with_backoff",
+   "status": "pending",
+   "domain": "Error handling",
+   "recommendation": "Standardise on one retry helper with jitter",
+   "risk": "Low: callers keep their own limits"
+  },
+  {
+   "name": "structured_logging",
+   "status": "pending",
+   "domain": "Logging",
+   "recommendation": "Use the JSON formatter everywhere",
+   "risk": "Low"
+  },
+  {
+   "name": "settings_from_env",
+   "status": "approved",
+   "domain": "Configuration",
+   "recommendation": "Read settings through one typed class",
+   "risk": "Medium: defaults differ between services"
+  }
+ ],
+ "by_status": {
+  "pending": 2,
+  "approved": 1
+ }
+}

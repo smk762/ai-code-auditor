@@ -29,12 +29,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 RECENT = 5  # merge-route answers per unit
 RECENT_TAGS = 10  # tags the server made, newest first
+FORECAST_THREADS = 6  # tag levels asked about at once (GitHub reads)
 TAGGING_JSON = "/audit/trust/tagging.json"
 COST_NOTE = "efficiency, never moves a rank"
 COMPARISONS_JSON = "/audit/trust/comparisons.json"
@@ -326,19 +328,24 @@ def tag_forecast(output_dir: str | Path, *, now: datetime | None = None, **kw: A
     out = Path(output_dir)
     now = now or datetime.now(UTC)
     grants = tag_grants.live(out, now=now)
-    repos = []
-    for repo in sorted({str(g["repo"]) for g in grants}):
-        rows = []
-        for lv in tag_grants.LEVELS:
-            d = server_tag.decide(repo, lv, output_dir=out, now=now, **kw)
-            rows.append({"level": lv, "would_tag": d["would_tag"], "tag": d.get("tag"), "sha": d.get("sha"),
-                         "text": d["text"], "harm": (d.get("facts") or {}).get("harm"),
-                         # what this answer left to the act, besides NOT_PREVIEWED: a stale trust report (#825)
-                         "not_checked": {k: v for k, v in (d.get("not_checked") or {}).items()
-                                         if k not in server_tag.NOT_PREVIEWED},
-                         "codes": [{"code": c, "text": server_tag.CONDITIONS.get(c, c)} for c in d["codes"]],
-                         "reasons": list(d["reasons"])})
-        repos.append({"repo": repo, "granted": server_tag.levels_for(grants, repo), "levels": rows})
+    names = sorted({str(g["repo"]) for g in grants})
+    asks = [(repo, lv) for repo in names for lv in tag_grants.LEVELS]
+
+    def ask(a: tuple[str, str]) -> dict[str, Any]:
+        d = server_tag.decide(a[0], a[1], output_dir=out, now=now, **kw)
+        return {"level": a[1], "would_tag": d["would_tag"], "tag": d.get("tag"), "sha": d.get("sha"),
+                "text": d["text"], "harm": (d.get("facts") or {}).get("harm"),
+                # what this answer left to the act, besides NOT_PREVIEWED: a stale trust report (#825)
+                "not_checked": {k: v for k, v in (d.get("not_checked") or {}).items()
+                                if k not in server_tag.NOT_PREVIEWED},
+                "codes": [{"code": c, "text": server_tag.CONDITIONS.get(c, c)} for c in d["codes"]],
+                "reasons": list(d["reasons"])}
+
+    # Each answer is seconds of waiting on GitHub, one call after another, and no answer needs another's: asked at once.
+    with ThreadPoolExecutor(max_workers=FORECAST_THREADS) as pool:
+        rows = dict(zip(asks, pool.map(ask, asks), strict=True))
+    repos = [{"repo": repo, "granted": server_tag.levels_for(grants, repo),
+              "levels": [rows[repo, lv] for lv in tag_grants.LEVELS]} for repo in names]
     return {"generated_at": now.isoformat(timespec="seconds"), "repos": repos,
             "not_checked": dict(server_tag.NOT_PREVIEWED),
             "source": "auditor/server_tag.py: decide, per live tag grant's repo and level"}

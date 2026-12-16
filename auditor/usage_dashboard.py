@@ -1,4 +1,4 @@
-"""Aggregations for the model API usage dashboard (GET /audit/usage, /audit/usage.json): every provider's spend per
+"""Aggregations for the model API usage dashboard (``/ui/usage``, GET /audit/usage.json): every provider's spend per
 model this budget month and last (``spend_by_provider``), budget and credit left (``accounts``), and the lane, process
 and hour charts of the active profile's spend.
 
@@ -22,6 +22,7 @@ key). So it is never older than the last write to the ledger, and never more tha
 """
 from __future__ import annotations
 
+import json
 import threading
 import time
 from collections import defaultdict
@@ -34,7 +35,6 @@ from auditor.provider_spend import provider_spend
 from auditor.providers import PROVIDERS, free_tier, key_set, key_source, key_var, provider_of
 from auditor.spend_ledger import OUTSIDE_PROVIDERS, budget_month_start, get_ledger
 
-HTML_PATH = Path(__file__).parent / "static" / "usage_dashboard.html"
 TOP_PROCESSES = 12
 ONE_OFF_PREFIX = "baseline:"
 NEAR_CAP = 0.85  # same threshold as the dashboard's "Close to cap"
@@ -83,6 +83,21 @@ def usage_json(range_key: str = "month") -> bytes:
         body = bytes(JSONResponse(usage_data(range_key)).body)
         _memo[key] = (version, started, body)
         return body
+
+
+# What each page of the web app reads of usage_data, besides generated_at, range and range_start.
+SECTIONS: dict[str, tuple[str, ...]] = {
+    "budget": ("month", "accounts", "lanes"),
+    "burn": ("month", "cumulative"),
+    "lanes": ("range_totals", "lanes", "days", "daily", "heatmap", "processes", "top_hours"),
+    "models": ("range_totals", "spend_by_provider", "providers", "models"),
+}
+
+
+def usage_section(name: str, range_key: str = "month") -> dict[str, Any]:
+    """One page's part of :func:`usage_json`, so every page and poller shares the one kept answer."""
+    data = json.loads(usage_json(range_key))
+    return {k: data[k] for k in ("generated_at", "range", "range_start", *SECTIONS[name])}
 
 
 def usage_data(range_key: str = "month") -> dict[str, Any]:

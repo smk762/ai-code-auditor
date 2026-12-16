@@ -1,0 +1,285 @@
+{
+ "generated_at": "2026-01-10T02:35:00+00:00",
+ "repos": [
+  {
+   "repo": "forge",
+   "validator": 410,
+   "lint_rate": 0.181,
+   "observed": 120,
+   "regressed": 5,
+   "disputed": 9,
+   "persistence": 0.71
+  },
+  {
+   "repo": "harbour",
+   "validator": 330,
+   "lint_rate": 0.244,
+   "observed": 80,
+   "regressed": 8,
+   "disputed": 12,
+   "persistence": 0.64
+  },
+  {
+   "repo": "lantern",
+   "validator": 220,
+   "lint_rate": 0.255,
+   "observed": 40,
+   "regressed": 0,
+   "disputed": 0,
+   "persistence": 0.58
+  },
+  {
+   "repo": "quarry",
+   "validator": 0,
+   "lint_rate": null,
+   "observed": 0,
+   "regressed": 0,
+   "disputed": 0,
+   "persistence": null
+  }
+ ],
+ "causes": {
+  "causes": [
+   "fix_is_the_test",
+   "patch_or_base",
+   "credentials",
+   "validator",
+   "environment",
+   "not_testable",
+   "no_test_ran",
+   "no_repro",
+   "unknown"
+  ],
+  "total": 22,
+  "by_cause": {
+   "environment": 11,
+   "not_testable": 7,
+   "no_repro": 3,
+   "unknown": 1
+  },
+  "by_outcome": {
+   "unverified": {
+    "environment": 8,
+    "no_repro": 3,
+    "unknown": 1
+   },
+   "waived": {
+    "environment": 3,
+    "not_testable": 7
+   }
+  },
+  "by_repo": {
+   "forge": {
+    "environment": 6,
+    "not_testable": 4
+   },
+   "harbour": {
+    "environment": 5,
+    "no_repro": 3
+   },
+   "lantern": {
+    "not_testable": 3,
+    "unknown": 1
+   }
+  },
+  "precision": {
+   "n": 12,
+   "min_sample": 50,
+   "status": "insufficient",
+   "overall": 0.75,
+   "by_cause": {
+    "environment": {
+     "n": 8,
+     "precision": 0.875
+    }
+   }
+  },
+  "examples": {
+   "environment": [
+    {
+     "pack_id": "pack-forge-4000000000",
+     "repo": "forge",
+     "title": "Socket left open after a failed handshake"
+    },
+    {
+     "pack_id": "pack-harbour-4000000001",
+     "repo": "harbour",
+     "title": "Timeout missing on the upload call"
+    },
+    {
+     "pack_id": "pack-lantern-4000000002",
+     "repo": "lantern",
+     "title": "Counter read without its lock"
+    },
+    {
+     "pack_id": "pack-forge-4000000003",
+     "repo": "forge",
+     "title": "Cache never drops an old entry"
+    },
+    {
+     "pack_id": "pack-harbour-4000000004",
+     "repo": "harbour",
+     "title": "Socket left open after a failed handshake"
+    },
+    {
+     "pack_id": "pack-lantern-4000000005",
+     "repo": "lantern",
+     "title": "Timeout missing on the upload call"
+    },
+    {
+     "pack_id": "pack-forge-4000000006",
+     "repo": "forge",
+     "title": "Counter read without its lock"
+    },
+    {
+     "pack_id": "pack-harbour-4000000007",
+     "repo": "harbour",
+     "title": "Cache never drops an old entry"
+    }
+   ],
+   "not_testable": [
+    {
+     "pack_id": "pack-forge-5000000000",
+     "repo": "forge",
+     "title": "Socket left open after a failed handshake"
+    },
+    {
+     "pack_id": "pack-harbour-5000000001",
+     "repo": "harbour",
+     "title": "Timeout missing on the upload call"
+    },
+    {
+     "pack_id": "pack-lantern-5000000002",
+     "repo": "lantern",
+     "title": "Counter read without its lock"
+    },
+    {
+     "pack_id": "pack-forge-5000000003",
+     "repo": "forge",
+     "title": "Cache never drops an old entry"
+    },
+    {
+     "pack_id": "pack-harbour-5000000004",
+     "repo": "harbour",
+     "title": "Socket left open after a failed handshake"
+    },
+    {
+     "pack_id": "pack-lantern-5000000005",
+     "repo": "lantern",
+     "title": "Timeout missing on the upload call"
+    },
+    {
+     "pack_id": "pack-forge-5000000006",
+     "repo": "forge",
+     "title": "Counter read without its lock"
+    }
+   ],
+   "no_repro": [
+    {
+     "pack_id": "pack-forge-7000000000",
+     "repo": "forge",
+     "title": "Socket left open after a failed handshake"
+    },
+    {
+     "pack_id": "pack-harbour-7000000001",
+     "repo": "harbour",
+     "title": "Timeout missing on the upload call"
+    },
+    {
+     "pack_id": "pack-lantern-7000000002",
+     "repo": "lantern",
+     "title": "Counter read without its lock"
+    }
+   ],
+   "unknown": [
+    {
+     "pack_id": "pack-forge-8000000000",
+     "repo": "forge",
+     "title": "Socket left open after a failed handshake"
+    }
+   ]
+  }
+ },
+ "fidelity": {
+  "repro_resolved": 310,
+  "labels": {
+   "exercises_the_bug": 12,
+   "adjacent": 2,
+   "unrelated": 1,
+   "unclear": 3
+  },
+  "n": 15,
+  "min_sample": 50,
+  "status": "insufficient",
+  "exercises_rate": 0.8
+ },
+ "runtime": {
+  "total": 9,
+  "by_repo": {
+   "lantern": 6,
+   "forge": 3
+  },
+  "not_runtime": {
+   "harness_gap": 4,
+   "nothing_to_test": 2
+  },
+  "items": [
+   {
+    "pack_id": "pack-lantern-r000000000",
+    "repo": "forge",
+    "title": "Socket left open after a failed handshake",
+    "needs": "a live service",
+    "waiver": "The failure needs two running copies of the service, which the check has no way to start.",
+    "resolved_at": "2026-01-09T12:00:00+00:00"
+   },
+   {
+    "pack_id": "pack-lantern-r000000001",
+    "repo": "lantern",
+    "title": "Timeout missing on the upload call",
+    "needs": "a GPU",
+    "waiver": "The failure needs two running copies of the service, which the check has no way to start.",
+    "resolved_at": "2026-01-08T12:00:00+00:00"
+   },
+   {
+    "pack_id": "pack-lantern-r000000002",
+    "repo": "lantern",
+    "title": "Counter read without its lock",
+    "needs": "a database",
+    "waiver": "The failure needs two running copies of the service, which the check has no way to start.",
+    "resolved_at": "2026-01-07T12:00:00+00:00"
+   },
+   {
+    "pack_id": "pack-lantern-r000000003",
+    "repo": "forge",
+    "title": "Cache never drops an old entry",
+    "needs": "a live service",
+    "waiver": "The failure needs two running copies of the service, which the check has no way to start.",
+    "resolved_at": "2026-01-06T12:00:00+00:00"
+   },
+   {
+    "pack_id": "pack-lantern-r000000004",
+    "repo": "lantern",
+    "title": "Socket left open after a failed handshake",
+    "needs": "a GPU",
+    "waiver": "The failure needs two running copies of the service, which the check has no way to start.",
+    "resolved_at": "2026-01-05T12:00:00+00:00"
+   },
+   {
+    "pack_id": "pack-lantern-r000000005",
+    "repo": "lantern",
+    "title": "Timeout missing on the upload call",
+    "needs": "a database",
+    "waiver": "The failure needs two running copies of the service, which the check has no way to start.",
+    "resolved_at": "2026-01-04T12:00:00+00:00"
+   },
+   {
+    "pack_id": "pack-lantern-r000000006",
+    "repo": "forge",
+    "title": "Counter read without its lock",
+    "needs": "a live service",
+    "waiver": "The failure needs two running copies of the service, which the check has no way to start.",
+    "resolved_at": "2026-01-03T12:00:00+00:00"
+   }
+  ]
+ }
+}

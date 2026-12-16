@@ -14,9 +14,12 @@ from auditor import recurrence_labels as rl
 
 def _item(pid: str, *, d: float, same_file: bool = False, repo: str = "r1") -> dict[str, Any]:
     old, new = pid.split(">")
+    side = {"line": 1, "finding_type": "bug", "finding_class": "", "detected_at": "2026-12-01", "resolved_at": "",
+            "description": ""}
     return {"pair_id": pid, "repo": repo, "distance": d, "same_file": same_file,
-            "resolved": {"pack_id": old, "title": f"t {old}", "status": "resolved", "path": "a.py"},
-            "later": {"pack_id": new, "title": f"t {new}", "status": "open", "path": "a.py" if same_file else "b.py"}}
+            "resolved": {**side, "pack_id": old, "title": f"t {old}", "status": "resolved", "path": "a.py"},
+            "later": {**side, "pack_id": new, "title": f"t {new}", "status": "open",
+                      "path": "a.py" if same_file else "b.py"}}
 
 
 def _queue(out: Path, items: list[dict[str, Any]], sampled: int | None = None) -> None:
@@ -185,7 +188,6 @@ def test_no_status_metric_or_autonomy_path_reads_the_labels() -> None:
 
 def test_label_endpoints(client, tmp_path: Path) -> None:
     assert client.get("/audit/recurrence-labels.json").status_code == 404
-    assert client.get("/ui/recurrence-labels").status_code == 200
     _queue(tmp_path, [_item("a>b", d=0.1)])
     q = client.get("/audit/recurrence-labels.json").json()
     assert q["labelled"] == 0 and "distance" not in q["items"][0]
