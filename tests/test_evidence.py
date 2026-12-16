@@ -336,15 +336,47 @@ def test_a_dev_run_that_never_collected_says_why_not_that_the_patch_adds_somethi
     assert "no settings file" in note and "likely imports" not in note
 
 
-@pytest.mark.parametrize(("output", "tail", "want"), [
-    ("ERROR tests/test_a.py - ImportError: cannot import name 'x' from 'm'\n", "", "ImportError: cannot import name 'x' from 'm'"),
-    ("ERROR tests/test_b.py - SyntaxError: bad\nE   SyntaxError: bad\n", "", "SyntaxError: bad"),  # only another file named
-    ("ERROR: file or directory not found: tests/test_a.py\n", "", "ERROR: file or directory not found: tests/test_a.py"),
-    ("", "timed out after 120s", "timed out after 120s"),
-    ("no tests ran in 0.01s\n", "no tests ran in 0.01s\n", ""),
+def test_each_file_that_gave_no_result_on_dev_gets_its_own_error(tmp_path: Path, host_python) -> None:
+    """pytest lists a failed import as a bare ``ERROR <file>``, and one such file stops the whole run: no note may pass
+    another file's error off as its own."""
+    base, patched = _trees(tmp_path, {
+        "svc/app/calc.py": "def add(a, b):\n    return a + b\n\ndef add3():\n    pass\n\ndef add4():\n    pass\n",
+        "svc/tests/test_add3.py": "from app.calc import add3\n\ndef test_add3():\n    add3()\n",
+        "svc/tests/test_add4.py": "from app.calc import add4\n\ndef test_add4():\n    add4()\n",
+        "svc/tests/test_plain.py": "def test_plain():\n    pass\n",
+    })
+    files = [f"svc/tests/test_{n}.py" for n in ("add3", "add4", "plain")]
+    res = evidence.python_repro(patched, _fresh(base, tmp_path), files, cache_dir=tmp_path / "c")
+    assert res.repro == []
+    add3, add4, plain = (n for n in res.notes if "couldn't be collected on dev" in n)
+    assert "pytest said: ImportError: cannot import name 'add3'" in add3 and "likely imports" in add3
+    assert "pytest said: ImportError: cannot import name 'add4'" in add4 and "likely imports" in add4
+    assert "pytest said: tests/test_add3.py: ImportError" in plain and "likely imports" not in plain
+
+
+@pytest.mark.parametrize(("output", "want"), [
+    ("ERROR tests/test_a.py - ImportError: cannot import name 'x' from 'm'\n", "ImportError: cannot import name 'x' from 'm'"),
+    ("ERROR tests/test_b.py - SyntaxError: bad\nE   SyntaxError: bad\n", "tests/test_b.py: SyntaxError: bad"),  # only another file named
+    ("ERROR: file or directory not found: tests/test_a.py\n", "ERROR: file or directory not found: tests/test_a.py"),
+    (None, "timed out after 120s"),
+    ("no tests ran in 0.01s\n", ""),
 ])
-def test_why_a_file_gave_no_result_is_in_pytests_own_words(output: str, tail: str, want: str) -> None:
-    assert evidence._collection_error("tests/test_a.py", output, tail) == want
+def test_why_a_file_gave_no_result_is_in_pytests_own_words(tmp_path: Path, host_python, monkeypatch, output: str | None,
+                                                           want: str) -> None:
+    base, patched = _trees(tmp_path, {"svc/tests/test_a.py": "def test_a():\n    pass\n"})
+
+    def run(cmd: list[str], *, cwd: Path, timeout: int, **_: object) -> subprocess.CompletedProcess[str]:
+        if Path(cwd).is_relative_to(patched.resolve()):
+            return subprocess.CompletedProcess(cmd, 0, "PASSED tests/test_a.py::test_a\n", "")
+        if output is None:
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return subprocess.CompletedProcess(cmd, 2, output, "")
+
+    monkeypatch.setattr(evidence, "proc_run", run)
+    res = evidence.python_repro(patched, _fresh(base, tmp_path), ["svc/tests/test_a.py"], cache_dir=tmp_path / "c")
+    assert res.patched == {"svc/tests/test_a.py::test_a": "passed"} and res.repro == []
+    (note,) = [n for n in res.notes if "couldn't be collected on dev" in n]
+    assert note.partition(". pytest said: ")[2] == want
 
 
 ADD3 = "def add(a, b):\n    return a + b\n\ndef add3(a, b, c):\n    return a + b + c\n"

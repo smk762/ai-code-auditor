@@ -285,13 +285,26 @@ _PYTEST_COLLECT_ERR_RE = re.compile(r"^ERROR\s+(\S+\.py)(?:\s+-\s+(.+))?$", re.M
 _REASON_CHARS = 300
 
 
+def _own_collection_error(file: str, output: str) -> str:
+    """The exception line of *file*'s own ``ERROR collecting <file>`` section: a module whose import fails gets a bare
+    ``ERROR <file>`` in the summary, with no reason."""
+    m = re.search(rf"^_+ ERROR collecting {re.escape(file)} _+$(.*?)(?=^(?:_{{3,}} |={{3,}})|\Z)", output, re.M | re.S)
+    lines = re.findall(r"^E {3}(\S.*)$", m.group(1), re.M) if m else []
+    return next((x for x in lines if re.match(r"[\w.]+(?:: |$)", x)), lines[-1] if lines else "").strip()
+
+
 def _collection_error(file: str, output: str, tail: str) -> str:
-    """Why pytest gave no result for *file*, in its own words (#990): the summary's ``ERROR <file> - <why>`` line,
-    else the last error line of a run that stopped before collecting (a conftest that doesn't import, a usage error),
-    else what ended the run (*tail*: a timeout). "" when it says nothing."""
-    for f, why in _PYTEST_COLLECT_ERR_RE.findall(output):
-        if f == file and why:
-            return why.strip()[:_REASON_CHARS]
+    """Why pytest gave no result for *file*, in its own words (#990): the file's own collection error, else the one
+    that stopped the run, under the name of the file it is in, else the last error line of a run that stopped before
+    collecting (a conftest that doesn't import, a usage error), else what ended the run (*tail*: a timeout). "" when it
+    says nothing."""
+    failed = {f: why.strip() or _own_collection_error(f, output) for f, why in _PYTEST_COLLECT_ERR_RE.findall(output)}
+    if failed.get(file):
+        return failed[file][:_REASON_CHARS]
+    if file not in failed:
+        for f, why in failed.items():
+            if why:
+                return f"{f}: {why}"[:_REASON_CHARS]
     errors = [x.strip() for x in output.splitlines() if re.match(r"(?:E\s+|ERROR: |INTERNALERROR> |\w*Error: )\S", x)]
     if errors:
         return re.sub(r"^E\s+", "", errors[-1])[:_REASON_CHARS]
