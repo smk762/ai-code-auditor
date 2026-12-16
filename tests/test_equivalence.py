@@ -85,7 +85,8 @@ def test_semantic_check_off_by_default_and_unproven_still_resolves(tmp_path: Pat
     out = _validate_setup(tmp_path, monkeypatch, passed=True)
     monkeypatch.delenv("AI_AUDIT_VALIDATE_SEMANTIC", raising=False)
     fixme = _mk_pack("pack-fixme")
-    fixme.location["file_path"] = "a.txt"  # PATCH edits a.txt: the docs/config rule resolves only a pack citing docs
+    fixme.location["file_path"] = "a.txt"  # PATCH edits a.txt: docs/config resolves a pack that needs no repro
+    fixme.narrative["finding_type"] = "contract"  # a bug or security pack stays unverified on a docs-only diff
     write_pack(fixme, out)
     rebuild_index(out)
     calls: list[str] = []

@@ -362,15 +362,21 @@ class Chat:
     tokens_cached: int = 0  # prompt tokens the provider read from its cache, billed at the cache rate
     tokens_out: int = 0
     last_prompt_tokens: int = 0
+    chars_at_bill: int = 0  # message characters when the provider last billed a prompt
     trace: list[dict[str, Any]] = field(default_factory=list)
 
     def _size(self) -> int:
         return sum(len(json.dumps(m, ensure_ascii=False)) for m in self.messages)
 
-    def worst_case(self) -> float:
-        """The dearest the next turn can be: the larger of the prompt as counted by size and as the provider last
-        billed it plus what was added since, and a full reply."""
-        prompt = max(int(self._size() / CHARS_PER_TOKEN), self.last_prompt_tokens)
+    def worst_case(self, tools: list[dict[str, Any]] | None = None) -> float:
+        """The dearest the next turn can be: the larger of the prompt as counted by size (the messages and the
+        tools schema, which every request sends) and as the provider last billed it plus the messages added
+        since, and a full reply."""
+        message_chars = self._size()
+        tools_chars = len(json.dumps(tools or [], ensure_ascii=False))
+        size_estimate = int((message_chars + tools_chars) / CHARS_PER_TOKEN)
+        added = int(max(0, message_chars - self.chars_at_bill) / CHARS_PER_TOKEN)
+        prompt = max(size_estimate, self.last_prompt_tokens + added)
         return cost_usd(self.model, prompt, MAX_OUTPUT_TOKENS)
 
     def turn(self, tools: list[dict[str, Any]]) -> dict[str, Any]:
@@ -378,7 +384,7 @@ class Chat:
         sent when the session's cap or the ledger's (lane, provider) wouldn't cover the turn's worst case."""
         import requests
 
-        worst = self.worst_case()
+        worst = self.worst_case(tools)
         if self.spent + worst > self.budget_usd:
             raise OverBudget(f"${self.spent:.2f} spent; the next turn could cost ${worst:.2f}, past the "
                              f"${self.budget_usd:.2f} cap")
@@ -419,6 +425,7 @@ class Chat:
         self.tokens_in, self.tokens_cached, self.tokens_out = self.tokens_in + tin, self.tokens_cached + cached, \
             self.tokens_out + tout
         self.last_prompt_tokens = prompt
+        self.chars_at_bill = self._size()
         msg = ((data.get("choices") or [{}])[0].get("message") or {})
         calls = [c for c in (msg.get("tool_calls") or []) if isinstance(c, dict)]
         # only what the next request needs: the text and the calls, verbatim (a provider may keep state on a call)

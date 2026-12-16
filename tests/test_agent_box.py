@@ -381,7 +381,7 @@ def test_a_boxed_session_never_makes_a_worktree_or_runs_git_in_the_clone(tmp_pat
     assert discarded == [box]
 
 
-def _boxed_pick(tmp_path, monkeypatch, *, pr_url="", billing="api"):
+def _boxed_pick(tmp_path, monkeypatch, *, pr_url="", billing="api", session=None):
     box = agent_box.Box(name="n", dir=tmp_path / "box", branch="fix/pack-loop-x", slug="o/r")
     box.dir.mkdir()
     calls: dict = {"discard": [], "keep": [], "worktree": []}
@@ -395,7 +395,7 @@ def _boxed_pick(tmp_path, monkeypatch, *, pr_url="", billing="api"):
         def release(self, *_a, **_k):
             return {}
 
-    def session(_bin, _prompt, _cwd, *, budget_usd, model, note="", billing="api", box=None):
+    def default_session(_bin, _prompt, _cwd, *, budget_usd, model, note="", billing="api", box=None):
         return {"total_cost_usd": 0.1, "num_turns": 2, "result": "RESULT: blocked", "session_id": "abcdef12"}
 
     def worktree(checkout, pid):
@@ -408,7 +408,7 @@ def _boxed_pick(tmp_path, monkeypatch, *, pr_url="", billing="api"):
     monkeypatch.setattr(pack_loop, "make_worktree", worktree)
     monkeypatch.setattr(pack_loop, "pr_for", lambda *_a: "")
     monkeypatch.setattr(pack_loop, "remove_if_empty", lambda *_a, **_k: None)
-    monkeypatch.setattr(pack_loop, "run_session", session)
+    monkeypatch.setattr(pack_loop, "run_session", session or default_session)
     monkeypatch.setattr(agent_box, "pr_for", lambda slug, branch, **_k: pr_url)
     monkeypatch.setattr(agent_box, "discard", lambda b: calls["discard"].append(b))
     monkeypatch.setattr(agent_box, "stop", lambda b, **_k: None)
@@ -424,6 +424,16 @@ def test_a_boxed_session_that_opened_no_pr_keeps_its_clone(tmp_path, monkeypatch
     o, box, calls = _boxed_pick(tmp_path, monkeypatch)
     assert calls["discard"] == [] and box.dir.is_dir() and (box.dir / agent_box.KEPT).is_file()
     assert "kept" in o.error and str(box.dir) in o.error
+
+
+def test_a_boxed_session_that_raises_keeps_its_clone(tmp_path, monkeypatch):
+    """A raise after the session starts (the client dies once it has committed) must not discard the clone."""
+    def boom(*_a, **_k):
+        raise OSError("docker died")
+
+    o, box, calls = _boxed_pick(tmp_path, monkeypatch, session=boom)
+    assert calls["discard"] == [] and (box.dir / agent_box.KEPT).is_file()
+    assert "OSError" in o.error and "kept" in o.error
 
 
 def _no_docker(*_a, **_k):
@@ -588,6 +598,65 @@ def test_a_failed_box_session_keeps_its_box_and_a_refused_one_does_not(tmp_path,
         r, p = _red(tmp_path)
         pack_loop.fix_pr(r, p, {}, binary="claude", budget_usd=1.0, model=pack_loop.SONNET, max_fixes=3)
         assert fate.pop() == want
+
+
+def test_a_ci_box_session_that_raises_keeps_its_clone(tmp_path, monkeypatch):
+    """fix_pr used to set ran only after run_session returned, so a raise discarded unpushed commits."""
+    _no_host(monkeypatch)
+    monkeypatch.setenv(agent_box.ENV_VAR, "1")
+    monkeypatch.setenv(pack_loop.BILLING_VAR, "api")
+    box = agent_box.Box(name="n", dir=tmp_path / "box", branch="fix/pack-loop-r-x", slug="o/r")
+    box.dir.mkdir()
+    monkeypatch.setattr(pack_loop, "make_pr_box", lambda *_a: box)
+    monkeypatch.setattr(pack_loop, "failure_detail", lambda *_a: "")
+
+    def boom(*_a, **_k):
+        raise subprocess.TimeoutExpired(cmd="claude", timeout=1)
+
+    monkeypatch.setattr(pack_loop, "run_session", boom)
+    fate: list = []
+    monkeypatch.setattr(agent_box, "keep", lambda b, why: fate.append("keep"))
+    monkeypatch.setattr(agent_box, "discard", lambda b: fate.append("discard"))
+    r, p = _red(tmp_path)
+    r = pack_loop.fix_pr(r, p, {}, binary="claude", budget_usd=1.0, model=pack_loop.SONNET, max_fixes=3)
+    assert fate == ["keep"] and "TimeoutExpired" in r.error and "kept" in r.error
+
+
+def test_an_interrupted_ci_box_session_keeps_its_clone(tmp_path, monkeypatch):
+    """An exception fix_pr doesn't handle (Ctrl-C) leaves no error on the result: the clone is kept all the same."""
+    _no_host(monkeypatch)
+    monkeypatch.setenv(agent_box.ENV_VAR, "1")
+    monkeypatch.setenv(pack_loop.BILLING_VAR, "api")
+    box = agent_box.Box(name="n", dir=tmp_path / "box", branch="fix/pack-loop-r-x", slug="o/r")
+    monkeypatch.setattr(pack_loop, "make_pr_box", lambda *_a: box)
+    monkeypatch.setattr(pack_loop, "failure_detail", lambda *_a: "")
+
+    def stopped(*_a, **_k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(pack_loop, "run_session", stopped)
+    fate: list = []
+    monkeypatch.setattr(agent_box, "keep", lambda b, why: fate.append("keep"))
+    monkeypatch.setattr(agent_box, "discard", lambda b: fate.append("discard"))
+    r, p = _red(tmp_path)
+    with pytest.raises(KeyboardInterrupt):
+        pack_loop.fix_pr(r, p, {}, binary="claude", budget_usd=1.0, model=pack_loop.SONNET, max_fixes=3)
+    assert fate == ["keep"] and "interrupted" in r.error
+
+
+def test_a_box_session_that_fails_before_it_starts_is_refused(tmp_path, monkeypatch):
+    """No container ran, so there is nothing to keep: the caller reads box_refused and discards the clone."""
+    box = agent_box.Box(name="n", dir=tmp_path, branch="b", slug="o/r")
+    monkeypatch.setattr(pack_loop, "session_settings", lambda _agent: ("aat_x", tmp_path / "s.json"))
+
+    def no(*_a, **_k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(pack_loop, "box_command", no)
+    res = pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, box=box)
+    assert res["box_refused"] and res["is_error"] and "disk full" in res["result"]
+    monkeypatch.setattr(pack_loop, "session_settings", no)
+    assert pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, box=box)["box_refused"]
 
 
 def test_the_ci_pass_knows_which_prs_a_box_opened(tmp_path):

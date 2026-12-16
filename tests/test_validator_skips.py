@@ -159,13 +159,14 @@ def _post(**body):
     return resp.json()
 
 
-def test_a_root_docs_patch_in_a_subproject_repo_resolves_as_non_code(web):
+def test_a_root_docs_patch_in_a_subproject_repo_runs_nothing(web):
+    """No project file changed, so the suite is not run. The pack cites a doc and is a bug: that edit does not resolve it."""
     from auditor.agent_pack import load_pack
 
     body = _post(patch=DOCS, pack_id=web["pack"])
     assert body["passed"] and not body["skipped"] and body["tool"] == validator.NOTHING_TO_RUN, body
-    assert body["pack"]["status"] == "resolved" and body["pack"]["evidence"] == "non_code", body["pack"]
-    assert load_pack(web["out"], web["pack"])["status"] == "resolved"
+    assert body["pack"]["status"] == "unverified" and body["pack"]["evidence"] == "none", body["pack"]
+    assert load_pack(web["out"], web["pack"])["status"] == "unverified"
 
 
 def test_a_skip_is_reported_as_not_run_never_as_a_failed_check(web, monkeypatch):

@@ -669,3 +669,34 @@ def test_lines_already_read_of_an_unchanged_file_are_not_sent_again(tree: Path) 
     assert "x70 = 70" in wt.read_once("pkg/long.py", 40, 90)  # only part of it was shown before
     assert "unchanged" in wt.read_once("pkg/long.py", 10, 20)
     assert len(wt.read_once("pkg/long.py", 400, 800).encode()) < fix_loop.MAX_READ_BYTES + 300  # a read is capped
+
+
+def test_worst_case_counts_the_tools_and_what_was_added_since_the_last_bill() -> None:
+    """The reservation is the tools schema plus the messages, and growth past the last billed prompt.
+
+    Growth is checked through the no-argument call, which the previous code already had: a billed prompt
+    larger than the character estimate used to hide messages added afterwards."""
+    import inspect
+
+    chat = fix_loop.Chat(model=GROK, agent=AGENT, session="s", budget_usd=5, lane="pack_loop", note="n",
+                         messages=[{"role": "user", "content": "x" * 300}])
+    if "tools" in inspect.signature(chat.worst_case).parameters:
+        tools = [{"type": "function", "function": {"name": "read_file", "description": "d" * 300,
+                                                    "parameters": {"type": "object", "properties": {}}}}]
+        assert chat.worst_case(tools) > chat.worst_case()
+    chat.last_prompt_tokens = 10_000
+    chat.chars_at_bill = sum(len(json.dumps(m, ensure_ascii=False)) for m in chat.messages)
+    before = chat.worst_case()
+    chat.messages.append({"role": "user", "content": "y" * 3000})
+    assert chat.worst_case() > before
+
+
+def test_a_turn_is_priced_with_the_tools_it_sends(keys) -> None:
+    """``turn`` itself prices the schema: a cap that covers the messages but not the tools sends nothing."""
+    provider = Provider()
+    chat = fix_loop.Chat(model=GROK, agent=AGENT, session="s", budget_usd=0, lane="pack_loop", note="n",
+                         messages=[{"role": "user", "content": "x"}], post=provider)
+    chat.budget_usd = chat.worst_case() * 1.01
+    with pytest.raises(fix_loop.OverBudget):
+        chat.turn([{"type": "function", "function": {"name": "read_file", "description": "d" * 60_000}}])
+    assert provider.bodies == []

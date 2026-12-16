@@ -28,7 +28,9 @@ Evidence kind      Resolves when
                    test was skipped (the same goes for ``test_only`` and ``structure``).
 ``test_only``      The patch changes only tests (the fix *is* the test): those tests ran. Not for a bug or
                    security pack that cites code: a test alone doesn't fix it (that stays unverified).
-``non_code``       The patch changes only docs or config (no code, no tests).
+``non_code``       The patch changes only docs or config (no code, no tests), and the pack is not one
+                   that needs a repro. A bug or security pack stays unverified: a docs or config edit
+                   alone doesn't show the bug, even when the pack cites no file.
 ``structure``      Structural packs (``module_cycle``, ``private_import``, #154): the scan finds the
                    violation on the dev tree and not on the patched one (``structure.judge``), **and**
                    the tests ran. A waiver stands in for the tests, never for the structure.
@@ -878,6 +880,24 @@ def parse_node_test_events(text: str, root: Path) -> tuple[dict[str, str], dict[
     return out, {k: m for k, m in msgs.items() if out.get(k) == "failed"}
 
 
+def _node_targets(root: Path, files: list[str]) -> list[str]:
+    """Absolute paths of *files* under *root*, for ``node --test``.
+
+    The names come from the patch. An absolute path, a ``..`` segment, or a symlink that resolves
+    outside *root* is refused: ``root / abs`` is ``abs``, and node would run that file on the host."""
+    root_r = root.resolve()
+    out: list[str] = []
+    for f in files:
+        raw = str(f)
+        if not raw or Path(raw).is_absolute() or ".." in Path(raw).parts or "\x00" in raw:
+            raise ValueError(f"test path escapes the repo: {raw[:200]}")
+        target = (root / raw).resolve()
+        if not is_within(root_r, target) or target == root_r:
+            raise ValueError(f"test path escapes the repo: {raw[:200]}")
+        out.append(str(target))
+    return out
+
+
 def _node_test(root: Path, files: list[str], timeout_s: int, flags: list[str] | None = None,
                ) -> tuple[dict[str, str], str, dict[str, str]]:
     """:func:`_vitest` for a project whose tests run with ``node --test``: the patch's test files, run with the
@@ -893,8 +913,9 @@ def _node_test(root: Path, files: list[str], timeout_s: int, flags: list[str] | 
         fh.write(_NODE_REPORTER)
         reporter = Path(fh.name)
     try:
-        # Absolute paths: a file name from the repo is never read as an option.
-        targets = [str((root / f).resolve()) for f in files]
+        # Absolute paths: a file name from the repo is never read as an option. Each one is
+        # confined to root first: the names come from the patch, and ``root / abs`` is ``abs``.
+        targets = _node_targets(root, files)
         res = _run(["node", *(flags or []), "--test", f"--test-reporter={reporter.resolve().as_uri()}",
                     f"--test-reporter-destination={report}", *targets], root, timeout_s, tool="node:test")
         outcomes, msgs = parse_node_test_events(_read_report(report, made), root)
@@ -981,10 +1002,16 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
             res.notes.append(f"{label}: npm ci failed on the dev tree")
             continue
         _link_modules(base_root, base_modules)
-        base_out, out_b, msgs_b = run_tests(base_root, runnable)
+        # A path that is a symlink on dev can leave the project there though the patched file doesn't: it gives no
+        # dev result, and is neither run nor allowed to abort the other tests' repro. No files left means no run:
+        # a runner given none runs the whole project.
+        on_dev = [f for f in runnable if _inside(base_root / f, base_root) is not None]
+        if escaping := sorted(set(runnable) - set(on_dev)):
+            res.notes.append(f"{label}: {', '.join(escaping)} resolves outside its project on dev, not run there")
+        base_out, out_b, msgs_b = run_tests(base_root, on_dev) if on_dev else ({}, "", {})
         prefix = "" if label == "." else f"{label}/"
         loaded = {k.split("::")[0] for k in base_out}
-        if unloaded := sorted(f for f in runnable if f not in loaded and any(k.startswith(f + "::") for k in patched)):
+        if unloaded := sorted(f for f in on_dev if f not in loaded and any(k.startswith(f + "::") for k in patched)):
             res.notes.append(f"{label}: {', '.join(unloaded)} gave no results on dev (it likely imports something the "
                              "patch adds), so it proves nothing there")
         res.patched.update({prefix + k: v for k, v in patched.items()})
@@ -1208,6 +1235,11 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
         cited = cited_path(pack)
         what = next((k for k, v in classify_changes([cited]).items() if v), "non_code") if cited else "non_code"
         if what == "non_code":
+            if ev["needs_repro"]:
+                # Citing nothing (or only docs or config) used to resolve here and skip the repro bar.
+                return done("unverified", "none", "a bug or security pack isn't fixed by a docs or config "
+                            "change alone, even when it cites no code: add a test that fails on dev and passes "
+                            "with the fix, or pass evidence_waiver")
             return done("resolved", "non_code", "docs/config-only change")
         return done("unverified", "none", f"the pack cites {cited.rsplit('/', 1)[-1]}, "
                     f"{'a test' if what == 'tests' else 'code'}, but the patch changes only docs or config: change "

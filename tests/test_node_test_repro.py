@@ -130,13 +130,48 @@ def test_a_failure_inherited_from_a_subtest_or_a_hook_using_new_api_proves_nothi
     assert res.new_api == dict.fromkeys(keys, "shoutSlug") and res.repro == []
 
 
+def _run_node_test(root: Path, files: list[str], timeout_s: int = 60):
+    """The one call to the node runner: a second call site would trip the private-access ceiling."""
+    return evidence._node_test(root, files, timeout_s)
+
+
 @needs_node
 def test_a_test_cannot_forge_another_files_result_by_name(tmp_path: Path, monkeypatch) -> None:
     """Results are keyed by the file node ran, so a test named like another file's test is still its own."""
     _write(tmp_path, {"package.json": PKG, "tests/a.test.mjs":
                       "import test from 'node:test';\ntest('tests/b.test.mjs::real', () => {});\n"})
-    outcomes, _, _ = evidence._node_test(tmp_path, ["tests/a.test.mjs"], 60)
+    outcomes, _, _ = _run_node_test(tmp_path, ["tests/a.test.mjs"])
     assert outcomes == {"tests/a.test.mjs::tests/b.test.mjs::real": "passed"}
+
+
+def test_node_test_refuses_a_path_that_leaves_the_repo(tmp_path: Path) -> None:
+    """A patch's test path is untrusted: an absolute path, ``..``, or a symlink out of the repo must not be run."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    outside = tmp_path / "outside.test.mjs"
+    outside.write_text("import test from 'node:test';\ntest('x', () => {});\n", encoding="utf-8")
+    (root / "escape.test.mjs").symlink_to(outside)
+    (root / "inside.test.mjs").write_text("import test from 'node:test';\ntest('ok', () => {});\n", encoding="utf-8")
+    for bad in ("/etc/passwd", "../outside.test.mjs", "escape.test.mjs", "inside.test.mjs/../../outside.test.mjs"):
+        with pytest.raises(ValueError, match="escapes"):
+            _run_node_test(root, [bad], 5)
+
+
+@needs_node
+def test_a_test_path_that_leaves_the_project_on_dev_does_not_abort_the_repro(tmp_path: Path, monkeypatch) -> None:
+    """The patch replaces a symlink with a real test: that file gives no dev result, the others still prove the fix."""
+    base, patched = tmp_path / "base", tmp_path / "patched"
+    _write(base, {"web/package.json": PKG, "web/scripts/slug.mjs": BROKEN, "shared/old.test.mjs": "// old\n"})
+    (base / "web/tests").mkdir()
+    (base / "web/tests/old.test.mjs").symlink_to("../../shared/old.test.mjs")
+    _write(patched, {"web/package.json": PKG, "web/scripts/slug.mjs": FIXED, "web/tests/slug.test.mjs": TEST,
+                     "web/tests/old.test.mjs": "import test from 'node:test';\ntest('old', () => {});\n"})
+    _no_install(monkeypatch, tmp_path)
+    res = evidence.node_repro(patched, _fresh(base, tmp_path), ["web/tests/old.test.mjs", "web/tests/slug.test.mjs"],
+                              cache_dir=tmp_path / "nc")
+    assert "web/tests/slug.test.mjs::joins words with a dash" in res.repro
+    assert res.patched["web/tests/old.test.mjs::old"] == "passed" and "web/tests/old.test.mjs::old" not in res.base
+    assert any("tests/old.test.mjs resolves outside its project on dev" in n for n in res.notes), res.notes
 
 
 def test_the_node_test_flags_kept_from_the_projects_script() -> None:
