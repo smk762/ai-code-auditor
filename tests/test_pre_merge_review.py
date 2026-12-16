@@ -106,8 +106,12 @@ def test_the_status_description_fits_githubs_limit():
 def test_the_workflow_runs_devs_checker_and_the_house_rules_say_how_to_pass():
     wf = (ROOT / ".github/workflows/pre-merge-review.yml").read_text()
     assert "ref: dev" in wf and "python -m auditor.pre_merge_review" in wf and "statuses: write" in wf
-    rules = (ROOT / "auditor/house_rules.md").read_text()
+    rules = " ".join((ROOT / "auditor/house_rules.md").read_text().split())  # a reflow is not a lost rule
     assert "/code-review high --fix" in rules and "pre-merge-review head=" in rules
+    # a fix PR based on the PR's branch makes a GitHub stack, which the ordinary merge calls refuse (#1013)
+    assert "git push origin HEAD:<branch>" in rules and "Never open a second PR for them" in rules
+    # on a new local branch, auditor.stranded finds no PR and its stop hook asks for one; a detached worktree is clean
+    assert "git worktree add --detach" in rules
     assert pmr.MARKER_RE.search(pmr.MARKER.format(sha=HEAD, level="high"))
 
 
