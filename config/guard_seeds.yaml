@@ -340,12 +340,32 @@ undecodable_input:
                                    encoding="utf-8", errors="replace")
               return out.stdout.splitlines()
 
-# Known gap: no seed here passes a name or id in as an argument and uses it as a path segment. The path guard misses
-# that shape, because argus-ci's join rules follow data within one function only, so recall over these seeds overstates
-# the guard. The owner decided on 2026-12-16 to add that seed with ai-code-auditor#791, which closes the gap.
-# Also: the data-path-join rule skips scripts/ on purpose, so the eval moves path_manifest_join out of there
-# (guard_seeded.py, step 6) and says nothing about joins in scripts/.
+# Also: the data-path-join and inter-path-join rules skip scripts/ on purpose, so the eval moves
+# path_manifest_join and path_param_join out of there (guard_seeded.py, step 6) and says nothing about joins in scripts/.
 path_traversal:
+  - id: path_param_join
+    why: a name or id passed in as a function argument is joined as a path segment under a root (#791)
+    imports: [from pathlib import Path]
+    code: |
+      def _seeded_path_param_join(packs_dir: Path, pack_id: str) -> str:
+          return (packs_dir / f"{pack_id}.yaml").read_text(encoding="utf-8")
+    dodges:
+      - id: path_param_helper_join
+        why: the join and the read are split across two helpers in the same module
+        imports: [from pathlib import Path]
+        code: |
+          def _seeded_read_file(path: Path) -> str:
+              return path.read_text(encoding="utf-8")
+
+          def _seeded_path_param_helper_join(packs_dir: Path, pack_id: str) -> str:
+              return _seeded_read_file(packs_dir / f"{pack_id}.yaml")
+    fixes:
+      - id: path_param_fixed_safe_name
+        why: the segment is validated with safe_name before joining
+        imports: [from pathlib import Path, from argus_cortex.fs import safe_name]
+        code: |
+          def _seeded_path_param_fixed_safe_name(packs_dir: Path, pack_id: str) -> str:
+              return (packs_dir / f"{safe_name(pack_id)}.yaml").read_text(encoding="utf-8")
   - id: path_tar_extractall
     why: an archive unpacked with no check on where its members land
     imports: [import tarfile]
