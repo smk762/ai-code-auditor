@@ -22,6 +22,7 @@ key). So it is never older than the last write to the ledger, and never more tha
 """
 from __future__ import annotations
 
+import json
 import threading
 import time
 from collections import defaultdict
@@ -83,6 +84,21 @@ def usage_json(range_key: str = "month") -> bytes:
         body = bytes(JSONResponse(usage_data(range_key)).body)
         _memo[key] = (version, started, body)
         return body
+
+
+# What each page of the web app reads of usage_data, besides generated_at, range and range_start.
+SECTIONS: dict[str, tuple[str, ...]] = {
+    "budget": ("month", "accounts", "lanes"),
+    "burn": ("month", "cumulative"),
+    "lanes": ("range_totals", "lanes", "days", "daily", "heatmap", "processes", "top_hours"),
+    "models": ("range_totals", "spend_by_provider", "providers", "models"),
+}
+
+
+def usage_section(name: str, range_key: str = "month") -> dict[str, Any]:
+    """One page's part of :func:`usage_json`, so every page and poller shares the one kept answer."""
+    data = json.loads(usage_json(range_key))
+    return {k: data[k] for k in ("generated_at", "range", "range_start", *SECTIONS[name])}
 
 
 def usage_data(range_key: str = "month") -> dict[str, Any]:

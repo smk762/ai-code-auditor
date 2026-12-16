@@ -1,0 +1,167 @@
+{
+ "generated_at": "2026-11-20T14:05:00",
+ "range": "month",
+ "range_start": "2026-11-01",
+ "month": {
+  "start": "2026-11-01",
+  "resets": "2026-12-01",
+  "days_left": 11,
+  "spent": 50.3957,
+  "cap": 90.0,
+  "burn_per_day": 2.349,
+  "one_off": 4.5,
+  "projected": 73.886
+ },
+ "cumulative": [
+  {
+   "date": "2026-11-01",
+   "actual": 4.8205,
+   "projected": null
+  },
+  {
+   "date": "2026-11-02",
+   "actual": 6.8892,
+   "projected": null
+  },
+  {
+   "date": "2026-11-03",
+   "actual": 9.1842,
+   "projected": null
+  },
+  {
+   "date": "2026-11-04",
+   "actual": 10.6343,
+   "projected": null
+  },
+  {
+   "date": "2026-11-05",
+   "actual": 12.2094,
+   "projected": null
+  },
+  {
+   "date": "2026-11-06",
+   "actual": 13.9681,
+   "projected": null
+  },
+  {
+   "date": "2026-11-07",
+   "actual": 15.4244,
+   "projected": null
+  },
+  {
+   "date": "2026-11-08",
+   "actual": 19.4951,
+   "projected": null
+  },
+  {
+   "date": "2026-11-09",
+   "actual": 25.2068,
+   "projected": null
+  },
+  {
+   "date": "2026-11-10",
+   "actual": 27.665,
+   "projected": null
+  },
+  {
+   "date": "2026-11-11",
+   "actual": 30.1031,
+   "projected": null
+  },
+  {
+   "date": "2026-11-12",
+   "actual": 32.3237,
+   "projected": null
+  },
+  {
+   "date": "2026-11-13",
+   "actual": 33.9525,
+   "projected": null
+  },
+  {
+   "date": "2026-11-14",
+   "actual": 36.2623,
+   "projected": null
+  },
+  {
+   "date": "2026-11-15",
+   "actual": 41.1983,
+   "projected": null
+  },
+  {
+   "date": "2026-11-16",
+   "actual": 42.7112,
+   "projected": null
+  },
+  {
+   "date": "2026-11-17",
+   "actual": 44.6931,
+   "projected": null
+  },
+  {
+   "date": "2026-11-18",
+   "actual": 47.3692,
+   "projected": null
+  },
+  {
+   "date": "2026-11-19",
+   "actual": 48.9205,
+   "projected": null
+  },
+  {
+   "date": "2026-11-20",
+   "actual": 50.3957,
+   "projected": 50.3957
+  },
+  {
+   "date": "2026-11-21",
+   "actual": null,
+   "projected": 52.7447
+  },
+  {
+   "date": "2026-11-22",
+   "actual": null,
+   "projected": 55.0938
+  },
+  {
+   "date": "2026-11-23",
+   "actual": null,
+   "projected": 57.4428
+  },
+  {
+   "date": "2026-11-24",
+   "actual": null,
+   "projected": 59.7918
+  },
+  {
+   "date": "2026-11-25",
+   "actual": null,
+   "projected": 62.1408
+  },
+  {
+   "date": "2026-11-26",
+   "actual": null,
+   "projected": 64.4899
+  },
+  {
+   "date": "2026-11-27",
+   "actual": null,
+   "projected": 66.8389
+  },
+  {
+   "date": "2026-11-28",
+   "actual": null,
+   "projected": 69.1879
+  },
+  {
+   "date": "2026-11-29",
+   "actual": null,
+   "projected": 71.537
+  },
+  {
+   "date": "2026-11-30",
+   "actual": null,
+   "projected": 73.886
+  }
+ ]
+}

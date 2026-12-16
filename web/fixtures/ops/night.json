@@ -1,0 +1,340 @@
+{
+ "session": {
+  "run_id": "rest-20261120-0031",
+  "started_at": "2026-11-20T00:31:00+00:00",
+  "missions_total": 6,
+  "mission_counts": {
+   "COMPLETED": 2,
+   "FAILED": 2,
+   "ESCALATE": 1,
+   "PARTIAL": 1
+  },
+  "findings_reported": 4,
+  "confirmed": 2,
+  "dismissed": 1,
+  "manual_review": 1,
+  "draft_prs": [
+   {
+    "url": "https://github.com/example/forge/pull/7",
+    "title": "Close the upload handle on every path",
+    "severity": "HIGH",
+    "repo": "forge",
+    "action": "opened",
+    "autonomy": "draft PR allowed for this kind of fix",
+    "code_review": {
+     "intensity": "high",
+     "status": "clean",
+     "findings_count": 0,
+     "fix_rounds": 1
+    }
+   }
+  ],
+  "autonomy_held": [
+   {
+    "repo": "lantern",
+    "title": "Read stored dates as UTC",
+    "scope": "lantern, bug",
+    "reason": "the agent's rank allows a report only"
+   }
+  ],
+  "unverified_held": [
+   {
+    "repo": "forge",
+    "title": "Set the retry count first",
+    "reason": "no test could be run in the worker"
+   }
+  ],
+  "decisions_needed": 1,
+  "scanner_errors": [
+   "semgrep on harbour: timed out after 300 s",
+   "pip-audit on lantern: no lock file"
+  ],
+  "scanner_repeated": [
+   "semgrep on harbour"
+  ],
+  "ended_reason": "all_missions_done",
+  "headline": "Two fixes ready, one question about time zones",
+  "spend": {
+   "usd": 1.8342,
+   "calls": 18,
+   "input_tokens": 412000,
+   "output_tokens": 31000
+  },
+  "missions": [
+   {
+    "id": "m-01-forge-bughunt",
+    "repo": "forge",
+    "mission": "bughunt",
+    "title": "bughunt on forge",
+    "status": "COMPLETED",
+    "summary": "Read the upload path end to end; two findings.",
+    "escalate_reason": "",
+    "findings": [
+     {
+      "id": null,
+      "title": "Upload handle is never closed when the size check fails",
+      "severity": "HIGH",
+      "category": "bug",
+      "confidence": 0.9,
+      "evidence": null,
+      "recommendation": "Close the handle in a finally block."
+     },
+     {
+      "id": null,
+      "title": "Retry count is read before it is set",
+      "severity": "LOW",
+      "category": "bug",
+      "confidence": 0.9,
+      "evidence": null,
+      "recommendation": "Set the default in the constructor."
+     }
+    ]
+   },
+   {
+    "id": "m-02-forge-security",
+    "repo": "forge",
+    "mission": "security",
+    "title": "security on forge",
+    "status": "COMPLETED",
+    "summary": "Checked the token routes; nothing found.",
+    "escalate_reason": "",
+    "findings": []
+   },
+   {
+    "id": "m-03-harbour-bughunt",
+    "repo": "harbour",
+    "mission": "bughunt",
+    "title": "bughunt on harbour",
+    "status": "FAILED",
+    "summary": "",
+    "escalate_reason": "The worker stopped at its turn limit before it could report.",
+    "findings": []
+   },
+   {
+    "id": "m-04-harbour-invariants",
+    "repo": "harbour",
+    "mission": "invariants",
+    "title": "invariants on harbour",
+    "status": "FAILED",
+    "summary": "",
+    "escalate_reason": "The worker stopped at its turn limit before it could report.",
+    "findings": []
+   },
+   {
+    "id": "m-05-lantern-bughunt",
+    "repo": "lantern",
+    "mission": "bughunt",
+    "title": "bughunt on lantern",
+    "status": "ESCALATE",
+    "summary": "Two callers disagree on the time zone of a stored date.",
+    "escalate_reason": "A person has to say which time zone the stored dates are in.",
+    "findings": [
+     {
+      "id": null,
+      "title": "Stored dates are read as local time in one place and UTC in another",
+      "severity": "MEDIUM",
+      "category": "bug",
+      "confidence": 0.9,
+      "evidence": null,
+      "recommendation": "Choose one and convert at the edge."
+     }
+    ]
+   },
+   {
+    "id": "m-06-lantern-security",
+    "repo": "lantern",
+    "mission": "security",
+    "title": "security on lantern",
+    "status": "PARTIAL",
+    "summary": "Covered the API; the worker scripts were not read.",
+    "escalate_reason": "",
+    "findings": []
+   }
+  ],
+  "problems": [
+   {
+    "kind": "mission",
+    "text": "The worker stopped at its turn limit before it could report.",
+    "missions": [
+     "m-03-harbour-bughunt",
+     "m-04-harbour-invariants"
+    ]
+   },
+   {
+    "kind": "scanner",
+    "text": "semgrep on harbour: timed out after 300 s; pip-audit on lantern: no lock file",
+    "repeated": [
+     "semgrep on harbour"
+    ]
+   },
+   {
+    "kind": "decision",
+    "id": "m-05-lantern-bughunt",
+    "repo": "lantern",
+    "text": "Which time zone are the stored dates in?"
+   },
+   {
+    "kind": "mirror_sync",
+    "severity": "warn",
+    "text": "its mirror could not be fetched, so 3 packs were not worked",
+    "repo": "orchard",
+    "cause": "its mirror could not be fetched",
+    "packs_skipped": 3,
+    "action": "Run the mirror sync for orchard."
+   }
+  ],
+  "pack_loop": {
+   "started_at": "2026-11-20T02:00:00+00:00",
+   "runs": 2,
+   "rows": [
+    {
+     "repo": "orchard",
+     "cause": "its mirror could not be fetched",
+     "packs_skipped": 3,
+     "action": "Run the mirror sync for orchard."
+    }
+   ]
+  },
+  "top_findings": [
+   {
+    "severity": "HIGH",
+    "title": "Upload handle is never closed when the size check fails",
+    "repo": "forge",
+    "pr_url": "https://github.com/example/forge/pull/7"
+   },
+   {
+    "severity": "MEDIUM",
+    "title": "Stored dates are read as local time in one place and UTC in another",
+    "repo": "lantern"
+   }
+  ],
+  "window": {
+   "start": "00:30",
+   "end": "06:30",
+   "timezone": "UTC"
+  },
+  "repos": [
+   "forge",
+   "harbour",
+   "lantern"
+  ],
+  "scanner_counts": {
+   "semgrep": 3
+  },
+  "briefing_md": "",
+  "mithrandir_generated_at": null
+ },
+ "history": [
+  {
+   "run_id": "rest-20261120-0031",
+   "started_at": "2026-11-20T00:31:00+00:00",
+   "missions_total": 6,
+   "mission_counts": {
+    "COMPLETED": 2,
+    "FAILED": 2,
+    "ESCALATE": 1,
+    "PARTIAL": 1
+   },
+   "findings_reported": 4,
+   "confirmed": 2,
+   "dismissed": 1,
+   "manual_review": 1,
+   "draft_prs": [
+    {
+     "url": "https://github.com/example/forge/pull/7",
+     "title": "Close the upload handle on every path",
+     "severity": "HIGH",
+     "repo": "forge",
+     "action": "opened",
+     "autonomy": "draft PR allowed for this kind of fix",
+     "code_review": {
+      "intensity": "high",
+      "status": "clean",
+      "findings_count": 0,
+      "fix_rounds": 1
+     }
+    }
+   ],
+   "autonomy_held": [
+    {
+     "repo": "lantern",
+     "title": "Read stored dates as UTC",
+     "scope": "lantern, bug",
+     "reason": "the agent's rank allows a report only"
+    }
+   ],
+   "unverified_held": [
+    {
+     "repo": "forge",
+     "title": "Set the retry count first",
+     "reason": "no test could be run in the worker"
+    }
+   ],
+   "decisions_needed": 1,
+   "scanner_errors": [
+    "semgrep on harbour: timed out after 300 s",
+    "pip-audit on lantern: no lock file"
+   ],
+   "scanner_repeated": [
+    "semgrep on harbour"
+   ],
+   "ended_reason": "all_missions_done",
+   "headline": "Two fixes ready, one question about time zones",
+   "spend": {
+    "usd": 1.8342,
+    "calls": 18,
+    "input_tokens": 412000,
+    "output_tokens": 31000
+   }
+  },
+  {
+   "run_id": "rest-20261119-0030",
+   "started_at": "2026-11-19T00:30:00+00:00",
+   "missions_total": 6,
+   "mission_counts": {
+    "COMPLETED": 6
+   },
+   "findings_reported": 1,
+   "confirmed": 1,
+   "dismissed": 0,
+   "manual_review": 0,
+   "draft_prs": [],
+   "autonomy_held": [],
+   "unverified_held": [],
+   "decisions_needed": 0,
+   "scanner_errors": [
+    "semgrep on harbour: timed out after 300 s"
+   ],
+   "scanner_repeated": [],
+   "ended_reason": "window_closed",
+   "headline": null,
+   "spend": {
+    "usd": 1.5,
+    "calls": 15,
+    "input_tokens": 350000,
+    "output_tokens": 24000
+   }
+  },
+  {
+   "run_id": "rest-20261118-0030",
+   "started_at": "2026-11-18T00:30:00+00:00",
+   "missions_total": 1,
+   "mission_counts": {
+    "COMPLETED": 1
+   },
+   "findings_reported": 0,
+   "confirmed": null,
+   "dismissed": null,
+   "manual_review": null,
+   "draft_prs": [],
+   "autonomy_held": [],
+   "unverified_held": [],
+   "decisions_needed": 0,
+   "scanner_errors": [],
+   "scanner_repeated": [],
+   "ended_reason": null,
+   "headline": null,
+   "spend": null
+  }
+ ]
+}

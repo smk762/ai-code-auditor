@@ -17,6 +17,7 @@ GET  /audit/topology.json             Return the latest service topology JSON si
 GET  /                               Web UI landing page (also /ui); shared nav + /audit/static assets
 GET  /audit/summary.json             Landing-page headline numbers (last run, findings, packs, spend)
 GET  /audit/usage                    Model API usage dashboard, every provider (+ /audit/usage.json)
+GET  /audit/usage/<section>.json     One page's part of it: budget, burn, lanes or models (the last two: ?range=)
 GET  /audit/usage/forecast.json      Scheduled paid runs in the next 7 days against the caps they draw on
 POST /audit/usage/credit             Record a provider account's prepaid-credit reading (a person only: no agent token)
 GET  /audit/agents/tokens            Agent token page (#512; data: /audit/agents/tokens.json, admin only)
@@ -41,6 +42,7 @@ GET  /ui/wiki, /ui/wiki/{repo}/{page}  Generated wiki (data: /audit/wiki[/{repo}
 POST /audit/wiki/{repo}/regenerate   Rebuild stale (or all, force=1) pages + publish (auth); GET /audit/wiki/refresh
 POST /audit/wiki/{repo}/ask           Answer a question from the repo's wiki + notes, cited (auth; ask lane)
 GET  /ui/night                        Night summary (data: /audit/night.json?run=)
+GET  /audit/night/provider-errors.json  Errors the pack loop's sessions ended in, per provider, with first-seen dates
 GET  /ui/timers                       Host timers and jobs: health, schedule, recent runs (data: /audit/timers.json)
 GET  /ui/architecture                 Architecture & patterns (data: /audit/architecture.json)
 POST /audit/extraction/{id}/decision  Approve or dismiss an extraction candidate (writes its pack; a person only)
@@ -181,12 +183,15 @@ from auditor import action_log, mcp_server
 from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.api_models import answers
 from auditor.api_models.handoff import HandoffMany, HandoffPart
+from auditor.api_models.spend import Account
 from auditor.agent_pack import BUNDLE_STATUSES, CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY
 from auditor.config import load_ecosystem_config
 from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_session, utcnow
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
 from auditor.routes import UI_TAG
+from auditor.routes import ops as ops_routes
 from auditor.routes import runs as runs_routes
+from auditor.routes import spend as spend_routes
 from auditor.run_views import run_to_dict as _row_to_dict
 from auditor.ui import STATIC_DIR, STATIC_URL, render_page
 from auditor.textio import LENIENT_TEXT
@@ -198,7 +203,7 @@ try:
 except PackageNotFoundError:  # a source tree that was never installed
     _VERSION = "0+unknown"
 
-UI_ROUTERS = (runs_routes.router,)
+UI_ROUTERS = (runs_routes.router, spend_routes.router, ops_routes.router)
 
 app = FastAPI(title="ai-code-auditor API", version=_VERSION)
 app.mount(STATIC_URL, StaticFiles(directory=STATIC_DIR), name="static")
@@ -1488,17 +1493,6 @@ def get_mcp_page(request: Request) -> HTMLResponse:
         "endpoint": html.escape(base + mcp_server.PATH), "content": render_markdown(page_markdown(base))}))
 
 
-@app.get("/audit/night.json")
-def get_night_json(run: str = Query(default="", description="rest session id; default: newest")) -> JSONResponse:
-    """One rest session in detail (missions, problems, decisions, spend) plus recent sessions."""
-    from auditor.ui_night import night_data
-
-    out = night_data(_output_dir(), run)
-    if out is None:
-        raise HTTPException(status_code=404, detail=f"Rest session {run!r} not found.")
-    return JSONResponse(out)
-
-
 @app.get("/audit/architecture.json")
 def get_architecture_json() -> JSONResponse:
     """Architecture violations, pattern proposals and extraction candidates (with approval state)."""
@@ -1932,16 +1926,6 @@ def get_usage_json(range: str = "month") -> Response:
     return Response(usage_json(range), media_type="application/json")
 
 
-@app.get("/audit/usage/forecast.json")
-def get_usage_forecast() -> JSONResponse:
-    """Each scheduled paid run in the next 7 days, its expected cost per stage and basis, and the caps it would
-    breach (``auditor/spend_forecast.py``); the watchdog warns of those within ``spend.warn_hours_before``.
-    Read-only, like usage.json."""
-    from auditor.spend_forecast import forecast
-
-    return JSONResponse(forecast(_output_dir()))
-
-
 @app.get("/audit/agents/usage", response_class=HTMLResponse)
 def get_agent_usage_page() -> HTMLResponse:
     """Usage per agent (#501): calls, claims, validate_patch runs, pack outcomes, PRs and pack-loop spend."""
@@ -2103,7 +2087,8 @@ class _CreditReading(BaseModel):
     note: str = Field(default="", max_length=200)
 
 
-@app.post("/audit/usage/credit", dependencies=[Depends(_require_person_auth)])
+@app.post("/audit/usage/credit", dependencies=[Depends(_require_person_auth)], tags=[UI_TAG],
+          responses=answers(Account))
 def post_usage_credit(body: _CreditReading) -> JSONResponse:
     """Record a person's reading of a provider account's prepaid balance (no provider has a balance API we trust).
     Money, and a person's reading: no agent token, admin included. Same as ``ai-audit credit set``. Returns the
@@ -2217,22 +2202,6 @@ def get_verification_targets_json(repo: str = "") -> JSONResponse:
             raise HTTPException(status_code=404, detail=f"repo {repo!r} is not in the report")
         rep = {**rep, "repos": {repo: repos[repo]}}
     return JSONResponse(rep)
-
-
-@app.get("/audit/pack-savings.json")
-def get_pack_savings_json(history: bool = False) -> JSONResponse:
-    """Estimated token savings from agent packs (latest report, or the trend with ?history=1)."""
-    from auditor.pack_savings import load_history, load_report
-
-    if history:
-        return JSONResponse({"history": load_history(_output_dir())})
-    report = load_report(_output_dir())
-    if report is None:
-        raise HTTPException(
-            status_code=404,
-            detail="No pack savings yet: run `ai-audit pack-savings` or POST /audit/pack-savings/refresh.",
-        )
-    return JSONResponse(report)
 
 
 @app.post("/audit/pack-savings/refresh", dependencies=[Depends(_require_mutating_auth)])
@@ -2360,27 +2329,6 @@ def post_actions_refresh() -> JSONResponse:
 
 
 _cost_refresh_lock = threading.Lock()
-
-
-@app.get("/audit/cost/efficiency.json")
-def get_cost_efficiency_json(since: str | None = None, until: str | None = None) -> JSONResponse:
-    """Cost efficiency (#546 task 7): cost per successful outcome by action type, model and tier, the spend that
-    achieved nothing by cause, cheaper-model cells with their verdicts, lanes that spend with no outcome measure, and
-    estimates for unpriced work (``auditor/cost_efficiency.py``). Serves the report the nightly tail and
-    ``POST /audit/cost/refresh`` write (the last 30 days, with ``generated_at``): building one is seconds of CPU, which
-    never runs in this process. Another window is the CLI's: ``ai-audit cost-efficiency --since … --until …``.
-    Read-only and display only: cost never moves a rank."""
-    from auditor import cost_efficiency
-
-    if since or until:
-        raise HTTPException(status_code=400, detail=(
-            "The API serves the stored report for the last 30 days only: building another window is seconds of CPU "
-            "the API doesn't run. Use `ai-audit cost-efficiency --since <date> --until <date>` on the host."))
-    rep = cost_efficiency.load_report(_output_dir())
-    if rep is None:
-        raise HTTPException(status_code=404, detail=(
-            "No cost efficiency report yet: it is written after each nightly audit, or POST /audit/cost/refresh."))
-    return JSONResponse(rep)
 
 
 @app.post("/audit/cost/refresh", dependencies=[Depends(_require_mutating_auth)])
@@ -4346,17 +4294,6 @@ def post_validate_circuit_clear(body: _CircuitClear) -> JSONResponse:
     cleared = validate_circuit.clear(_output_dir(), body.repo.strip(), by=who)
     action_log.note(repo=body.repo.strip(), circuit="cleared", cleared=len(cleared))
     return JSONResponse({"repo": body.repo.strip(), "cleared": cleared, "reason": body.reason.strip()})
-
-
-@app.get("/audit/timers.json")
-def get_timers() -> JSONResponse:
-    """The host's timers and jobs as ``ai-audit timers`` last wrote them (``auditor/timers.py``). Read-only, no auth."""
-    from auditor.timers import REPORT_NAME
-
-    try:
-        return JSONResponse(json.loads((Path(_output_dir()) / REPORT_NAME).read_text(encoding="utf-8")))
-    except (OSError, ValueError):
-        raise HTTPException(status_code=404, detail="no timers snapshot yet (ai-audit timers writes it)") from None
 
 
 @app.get("/ui/timers", response_class=HTMLResponse)

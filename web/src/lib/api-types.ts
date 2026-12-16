@@ -4,6 +4,92 @@
  */
 
 export interface paths {
+    "/audit/cost/efficiency.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Cost Efficiency Json
+         * @description Cost efficiency (#546 task 7): cost per successful outcome by action type, model and tier, the spend that
+         *     achieved nothing by cause, cheaper-model cells with their verdicts, lanes that spend with no outcome measure, and
+         *     estimates for unpriced work (``auditor/cost_efficiency.py``). Serves the report the nightly tail and
+         *     ``POST /audit/cost/refresh`` write (the last 30 days, with ``generated_at``): building one is seconds of CPU, which
+         *     never runs in this process. Another window is the CLI's: ``ai-audit cost-efficiency --since … --until …``.
+         *     Read-only and display only: cost never moves a rank.
+         */
+        get: operations["get_cost_efficiency_json_audit_cost_efficiency_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/night.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Night Json
+         * @description One rest session in detail (missions, problems, decisions, spend) plus recent sessions.
+         */
+        get: operations["get_night_json_audit_night_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/night/provider-errors.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Night Provider Errors
+         * @description The errors the pack loop's sessions ended in over the last 30 days, grouped per provider by their masked text,
+         *     with first and last seen (``auditor/provider_errors.py``). Reads the loop's own log; writes nothing.
+         */
+        get: operations["get_night_provider_errors_audit_night_provider_errors_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/pack-savings.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Pack Savings Json
+         * @description Estimated token savings from agent packs (latest report, or the trend with ?history=1).
+         */
+        get: operations["get_pack_savings_json_audit_pack_savings_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/runs.json": {
         parameters: {
             query?: never;
@@ -44,6 +130,151 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/timers.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Timers
+         * @description The host's timers and jobs as ``ai-audit timers`` last wrote them (``auditor/timers.py``). Read-only, no auth.
+         */
+        get: operations["get_timers_audit_timers_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/usage/budget.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Usage Budget
+         * @description This budget month against its cap, budget and credit left per provider account, and each lane against its cap:
+         *     those fields of ``/audit/usage.json``, as it serves them.
+         */
+        get: operations["get_usage_budget_audit_usage_budget_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/usage/burn.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Usage Burn
+         * @description Cumulative spend per day of the budget month and its projection to the reset, from ``/audit/usage.json``.
+         */
+        get: operations["get_usage_burn_audit_usage_burn_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/usage/credit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Usage Credit
+         * @description Record a person's reading of a provider account's prepaid balance (no provider has a balance API we trust).
+         *     Money, and a person's reading: no agent token, admin included. Same as ``ai-audit credit set``. Returns the
+         *     provider's account entry: budget left, credit left (the reading minus spend recorded after it), run-out.
+         */
+        post: operations["post_usage_credit_audit_usage_credit_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/usage/forecast.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Usage Forecast
+         * @description Each scheduled paid run in the next 7 days, its expected cost per stage and basis, and the caps it would
+         *     breach (``auditor/spend_forecast.py``); the watchdog warns of those within ``spend.warn_hours_before``.
+         *     Read-only, like usage.json.
+         */
+        get: operations["get_usage_forecast_audit_usage_forecast_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/usage/lanes.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Usage Lanes
+         * @description Spend per day and lane, per hour, and the processes and hours that spent most, from ``/audit/usage.json``.
+         */
+        get: operations["get_usage_lanes_audit_usage_lanes_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/usage/models.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Usage Models
+         * @description Spend per provider and model, this budget month, last and in the range, from ``/audit/usage.json``.
+         */
+        get: operations["get_usage_models_audit_usage_models_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/work/handoff": {
         parameters: {
             query?: never;
@@ -72,6 +303,410 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Account */
+        Account: {
+            budget: components["schemas"]["AccountBudget"];
+            /** Burn Per Day */
+            burn_per_day: number;
+            credit: components["schemas"]["CreditReading"] | null;
+            /** Credit Left */
+            credit_left: number | null;
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Resets */
+            resets: string;
+            run_out: components["schemas"]["RunOut"] | null;
+        };
+        /** AccountBudget */
+        AccountBudget: {
+            /** Cap */
+            cap: number | null;
+            /** Left */
+            left: number | null;
+            /** Spent */
+            spent: number;
+        };
+        /** AgentEfficiency */
+        AgentEfficiency: {
+            /** Action Type */
+            action_type: string;
+            /** Agent */
+            agent: string | null;
+            /** Correct Verdict */
+            correct_verdict: number;
+            /** Estimate Per Success */
+            estimate_per_success: number | null;
+            /** Estimated */
+            estimated: number;
+            /** Mean Usd */
+            mean_usd: number | null;
+            /** Model */
+            model: string | null;
+            /** N */
+            n: number;
+            /** Nothing */
+            nothing: number;
+            /** Priced */
+            priced: number;
+            /** Priced Share */
+            priced_share: number | null;
+            /** Resolved */
+            resolved: number;
+            /** Resolved Share */
+            resolved_share: number | null;
+            /** Success Interval */
+            success_interval: (number | null)[] | null;
+            /** Success Share */
+            success_share: number | null;
+            /** Tier */
+            tier: string | null;
+            /** Tokens In */
+            tokens_in: number | null;
+            /** Tokens Out */
+            tokens_out: number | null;
+            /** Tokens Per Success */
+            tokens_per_success: number | null;
+            /** Usd */
+            usd: number | null;
+            /** Usd Estimate */
+            usd_estimate: number | null;
+            /** Usd Per Success */
+            usd_per_success: number | null;
+            /** Usd Per Success Interval */
+            usd_per_success_interval: (number | null)[] | null;
+        };
+        /** AgentWeek */
+        AgentWeek: {
+            /** Agent */
+            agent: string;
+            /** Interactive Estimate Usd */
+            interactive_estimate_usd: number;
+            /** Interactive High */
+            interactive_high: number;
+            /** Interactive Interval Partial */
+            interactive_interval_partial: boolean;
+            /** Interactive Low */
+            interactive_low: number;
+            /** Plan Estimate Usd */
+            plan_estimate_usd: number;
+            /** Plan Sessions */
+            plan_sessions: number;
+            /** Units */
+            units: number;
+            /** Units Estimated */
+            units_estimated: number;
+            /** Usd */
+            usd: number;
+            /** Week */
+            week: string;
+        };
+        /** AutonomyHeld */
+        AutonomyHeld: {
+            /** Reason */
+            reason: string;
+            /** Repo */
+            repo: string;
+            /** Scope */
+            scope: string;
+            /** Title */
+            title: string;
+        };
+        /** BudgetMonth */
+        BudgetMonth: {
+            /** Burn Per Day */
+            burn_per_day: number;
+            /** Cap */
+            cap: number | null;
+            /** Days Left */
+            days_left: number;
+            /** One Off */
+            one_off: number;
+            /** Projected */
+            projected: number;
+            /** Resets */
+            resets: string;
+            /** Spent */
+            spent: number;
+            /** Start */
+            start: string;
+        };
+        /** CellSide */
+        CellSide: {
+            /** N */
+            n: number;
+            /** Priced */
+            priced: number;
+            /** Resolved */
+            resolved: number;
+            /** Resolved Share */
+            resolved_share: number | null;
+            /** Success Share */
+            success_share: number | null;
+            /** Successes */
+            successes: number;
+            /** Usd Per Success */
+            usd_per_success: number | null;
+            /** Usd Per Success Interval */
+            usd_per_success_interval: (number | null)[] | null;
+        };
+        /** CheaperModel */
+        CheaperModel: {
+            /** Action Type */
+            action_type: string;
+            /** Cheaper */
+            cheaper: string;
+            cheaper_side: components["schemas"]["CellSide"];
+            /** Dearer */
+            dearer: string;
+            dearer_side: components["schemas"]["CellSide"];
+            /** Design */
+            design: string;
+            /** N Needed */
+            n_needed: number;
+            /** Price Ratio */
+            price_ratio: number;
+            /** Resolved Diff Interval */
+            resolved_diff_interval: (number | null)[] | null;
+            /** Success Diff Interval */
+            success_diff_interval: (number | null)[] | null;
+            /** Tier */
+            tier: string;
+            /** Verdict */
+            verdict: string;
+            /** Verdict Resolved */
+            verdict_resolved: string;
+            /** Verdict Success */
+            verdict_success: string;
+        };
+        /** CodeReview */
+        CodeReview: {
+            /** Findings Count */
+            findings_count: number;
+            /** Fix Rounds */
+            fix_rounds?: number | null;
+            /** Intensity */
+            intensity: string;
+            /** Status */
+            status: string;
+        };
+        /** Comparable */
+        Comparable: {
+            /** Bucket */
+            bucket: string | null;
+            /** Interval */
+            interval: (number | null)[] | null;
+            /** Mean Usd */
+            mean_usd: number;
+            /** Model */
+            model: string | null;
+            /** N */
+            n: number;
+            /** Tier */
+            tier: string | null;
+            /** Usable */
+            usable: boolean;
+        };
+        /** CorrectedSession */
+        CorrectedSession: {
+            /** At */
+            at: string;
+            /** Ledger Usd */
+            ledger_usd: number;
+            /** Pack Id */
+            pack_id: string | null;
+            /** Run Log Usd */
+            run_log_usd: number;
+            /** Session Id */
+            session_id: string | null;
+        };
+        /** CostBasis */
+        CostBasis: {
+            /** Corrected Sessions */
+            corrected_sessions: number;
+            /** Ledger Low By */
+            ledger_low_by: number | null;
+            /** Ledger Usd */
+            ledger_usd: number;
+            /** Rule */
+            rule: string;
+            /** Run Log Usd */
+            run_log_usd: number;
+            /** Sessions */
+            sessions: components["schemas"]["CorrectedSession"][];
+        };
+        /** CostMethod */
+        CostMethod: {
+            /** Estimate */
+            estimate: string;
+            /** Estimate Weakness */
+            estimate_weakness: string;
+            /** Intervals */
+            intervals: string;
+            /** Verdict */
+            verdict: string;
+        };
+        /** CostReport */
+        CostReport: {
+            /** Buckets */
+            buckets: string[];
+            /** Cheaper Model */
+            cheaper_model: components["schemas"]["CheaperModel"][];
+            cost_basis: components["schemas"]["CostBasis"];
+            /** Definitions */
+            definitions: {
+                [key: string]: string;
+            };
+            /** Efficiency */
+            efficiency: components["schemas"]["Efficiency"][];
+            /** Efficiency By Agent */
+            efficiency_by_agent: components["schemas"]["AgentEfficiency"][];
+            estimates: components["schemas"]["Estimates"];
+            /** Generated At */
+            generated_at: string;
+            /** Lanes Without Outcome */
+            lanes_without_outcome: components["schemas"]["LaneWithoutOutcome"][];
+            /** Ledger Readable */
+            ledger_readable: boolean;
+            method: components["schemas"]["CostMethod"];
+            /** Since */
+            since: string;
+            /** Unmapped */
+            unmapped: {
+                [key: string]: number;
+            };
+            /** Unpriced Models */
+            unpriced_models: components["schemas"]["UnpricedModel"][];
+            /** Until */
+            until: string;
+            waste: components["schemas"]["Waste"];
+            /** Window Days */
+            window_days: number;
+        };
+        /** Counts */
+        Counts: {
+            /** Calls */
+            calls: number;
+            /** Cost */
+            cost: number;
+            /** Input Tokens */
+            input_tokens: number;
+            /** Output Tokens */
+            output_tokens: number;
+        };
+        /** CreditReading */
+        CreditReading: {
+            /** Age Days */
+            age_days: number;
+            /** Note */
+            note: string;
+            /** Read At */
+            read_at: string;
+            /** Reading */
+            reading: number;
+            /** Spent Since */
+            spent_since: number;
+        };
+        /** DraftPr */
+        DraftPr: {
+            /** Action */
+            action: string;
+            /** Autonomy */
+            autonomy?: string | null;
+            code_review?: components["schemas"]["CodeReview"] | null;
+            /** Repo */
+            repo: string;
+            /** Severity */
+            severity: string;
+            /** Title */
+            title: string;
+            /** Url */
+            url: string;
+        };
+        /** Efficiency */
+        Efficiency: {
+            /** Action Type */
+            action_type: string;
+            /** Correct Verdict */
+            correct_verdict: number;
+            /** Estimate Per Success */
+            estimate_per_success: number | null;
+            /** Estimated */
+            estimated: number;
+            /** Mean Usd */
+            mean_usd: number | null;
+            /** Model */
+            model: string | null;
+            /** N */
+            n: number;
+            /** Nothing */
+            nothing: number;
+            /** Priced */
+            priced: number;
+            /** Priced Share */
+            priced_share: number | null;
+            /** Resolved */
+            resolved: number;
+            /** Resolved Share */
+            resolved_share: number | null;
+            /** Success Interval */
+            success_interval: (number | null)[] | null;
+            /** Success Share */
+            success_share: number | null;
+            /** Tier */
+            tier: string | null;
+            /** Tokens In */
+            tokens_in: number | null;
+            /** Tokens Out */
+            tokens_out: number | null;
+            /** Tokens Per Success */
+            tokens_per_success: number | null;
+            /** Usd */
+            usd: number | null;
+            /** Usd Estimate */
+            usd_estimate: number | null;
+            /** Usd Per Success */
+            usd_per_success: number | null;
+            /** Usd Per Success Interval */
+            usd_per_success_interval: (number | null)[] | null;
+        };
+        /** ErrorSignature */
+        ErrorSignature: {
+            /** First Seen */
+            first_seen: string;
+            /** Label */
+            label: string;
+            /** Last Seen */
+            last_seen: string;
+            /** Models */
+            models: string[];
+            /** New */
+            new: boolean;
+            /** Nights */
+            nights: number;
+            /** Provider */
+            provider: string;
+            /** Sessions */
+            sessions: number;
+            /** Started */
+            started: boolean;
+            /** Text */
+            text: string;
+        };
+        /** Estimates */
+        Estimates: {
+            /** By Agent Week */
+            by_agent_week: components["schemas"]["AgentWeek"][];
+            /** Comparables */
+            comparables: components["schemas"]["Comparable"][];
+            /** Min N */
+            min_n: number;
+            /** Units */
+            units: number;
+            /** Units Estimated */
+            units_estimated: number;
+        };
         /** FindingRef */
         FindingRef: {
             /** File Path */
@@ -107,6 +742,101 @@ export interface components {
             new_findings: components["schemas"]["FindingRef"][];
             /** Reworded */
             reworded: number;
+        };
+        /** Forecast */
+        Forecast: {
+            /** Caps */
+            caps?: {
+                [key: string]: components["schemas"]["ForecastCap"];
+            } | null;
+            /** Generated At */
+            generated_at: string;
+            /** Margin Pct */
+            margin_pct: number;
+            /** Month By Lane */
+            month_by_lane?: {
+                [key: string]: number;
+            } | null;
+            /** Problems */
+            problems: string[];
+            /** Runs */
+            runs: components["schemas"]["ForecastRun"][];
+            /** Unmapped Lanes */
+            unmapped_lanes: string[];
+            /** Unscheduled Lanes */
+            unscheduled_lanes: {
+                [key: string]: string;
+            };
+            /** Warn Hours Before */
+            warn_hours_before: number;
+        };
+        /** ForecastCap */
+        ForecastCap: {
+            /** Cap */
+            cap: number | null;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Left */
+            left: number;
+            /** Reset */
+            reset: string | null;
+            /** Spent */
+            spent: number;
+        };
+        /** ForecastHit */
+        ForecastHit: {
+            /** Before */
+            before: number;
+            /** Cap */
+            cap: string;
+            /** Cap Usd */
+            cap_usd: number | null;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Left */
+            left: number;
+            /** Need */
+            need: number;
+            /** Spent */
+            spent: number;
+        };
+        /** ForecastRun */
+        ForecastRun: {
+            /** At */
+            at: string;
+            /** Hits */
+            hits: components["schemas"]["ForecastHit"][];
+            /** Job */
+            job: string;
+            /** No History */
+            no_history: string[];
+            /** Stages */
+            stages: components["schemas"]["ForecastStage"][];
+            /** Timer At */
+            timer_at: string;
+            /** Unit */
+            unit: string;
+            /** Warn */
+            warn: boolean;
+            /** When */
+            when: string;
+        };
+        /** ForecastStage */
+        ForecastStage: {
+            /** Basis */
+            basis: string;
+            /** Expected Usd */
+            expected_usd: number | null;
+            /** Lane */
+            lane: string;
+            /** Runs */
+            runs: number;
+            /** Stage */
+            stage: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -147,6 +877,421 @@ export interface components {
             /** Url */
             url: string;
         };
+        /** HourSpend */
+        HourSpend: {
+            /** Calls */
+            calls: number;
+            /** Cost */
+            cost: number;
+            /** Date */
+            date: string;
+            /** Hour */
+            hour: number;
+            /** Lanes */
+            lanes: {
+                [key: string]: number;
+            };
+            /** Top Lane */
+            top_lane: string;
+        };
+        /** LaneSpend */
+        LaneSpend: {
+            /** Cap */
+            cap: number | null;
+            /** Cost */
+            cost: number;
+            /** Lane */
+            lane: string;
+            /** Month Spent */
+            month_spent: number;
+        };
+        /** LaneWithoutOutcome */
+        LaneWithoutOutcome: {
+            /** Action Type */
+            action_type: string;
+            /** By Model */
+            by_model: {
+                [key: string]: number;
+            };
+            /** Calls */
+            calls: number;
+            /** Could Serve */
+            could_serve: string;
+            /** Lanes */
+            lanes: string[];
+            /** Measure */
+            measure: string;
+            /** Usd */
+            usd: number;
+        };
+        /** MirrorSkip */
+        MirrorSkip: {
+            /** Action */
+            action: string;
+            /** Cause */
+            cause: string;
+            /** Packs Skipped */
+            packs_skipped: number;
+            /** Repo */
+            repo: string;
+        };
+        /** Mission */
+        Mission: {
+            /** Escalate Reason */
+            escalate_reason: string;
+            /** Findings */
+            findings: components["schemas"]["MissionFinding"][];
+            /** Id */
+            id: string;
+            /** Mission */
+            mission: string;
+            /** Repo */
+            repo: string;
+            /** Status */
+            status: string;
+            /** Summary */
+            summary: string;
+            /** Title */
+            title: string;
+        };
+        /**
+         * MissionFinding
+         * @description What the worker wrote. The fields the page doesn't show keep whatever JSON the model gave them.
+         */
+        MissionFinding: {
+            /** Category */
+            category: unknown;
+            /** Confidence */
+            confidence: unknown;
+            /** Evidence */
+            evidence: unknown;
+            /** Id */
+            id: unknown;
+            /** Recommendation */
+            recommendation: string | null;
+            /** Severity */
+            severity: string | null;
+            /** Title */
+            title: string | null;
+        };
+        /** ModelCounts */
+        ModelCounts: {
+            /** Calls */
+            calls: number;
+            /** Cost */
+            cost: number;
+            /** Input Tokens */
+            input_tokens: number;
+            /** Model */
+            model: string;
+            /** Output Tokens */
+            output_tokens: number;
+        };
+        /** ModelSpend */
+        ModelSpend: {
+            /** Cost */
+            cost: number;
+            /** Model */
+            model: string;
+        };
+        /** MonthDay */
+        MonthDay: {
+            /** Actual */
+            actual: number | null;
+            /** Date */
+            date: string;
+            /** Projected */
+            projected: number | null;
+        };
+        /** MonthSpan */
+        MonthSpan: {
+            /** Start */
+            start: string;
+            /** Until */
+            until: string;
+        };
+        /** Night */
+        Night: {
+            /** History */
+            history: components["schemas"]["NightRow"][];
+            session: components["schemas"]["NightSession"] | null;
+        };
+        /** NightPackLoop */
+        NightPackLoop: {
+            /** Rows */
+            rows: components["schemas"]["MirrorSkip"][];
+            /** Runs */
+            runs: number;
+            /** Started At */
+            started_at: string;
+        };
+        /** NightRow */
+        NightRow: {
+            /** Autonomy Held */
+            autonomy_held: components["schemas"]["AutonomyHeld"][];
+            /** Confirmed */
+            confirmed: number | null;
+            /** Decisions Needed */
+            decisions_needed: number;
+            /** Dismissed */
+            dismissed: number | null;
+            /** Draft Prs */
+            draft_prs: components["schemas"]["DraftPr"][];
+            /** Ended Reason */
+            ended_reason: string | null;
+            /** Findings Reported */
+            findings_reported: number;
+            /** Headline */
+            headline: string | null;
+            /** Manual Review */
+            manual_review: number | null;
+            /** Mission Counts */
+            mission_counts: {
+                [key: string]: number;
+            };
+            /** Missions Total */
+            missions_total: number;
+            /** Run Id */
+            run_id: string;
+            /** Scanner Errors */
+            scanner_errors: string[];
+            /** Scanner Repeated */
+            scanner_repeated: string[];
+            spend: components["schemas"]["SessionSpend"] | null;
+            /** Started At */
+            started_at: string | null;
+            /** Unverified Held */
+            unverified_held: components["schemas"]["UnverifiedHeld"][];
+        };
+        /** NightSession */
+        NightSession: {
+            /** Autonomy Held */
+            autonomy_held: components["schemas"]["AutonomyHeld"][];
+            /** Briefing Md */
+            briefing_md: string;
+            /** Confirmed */
+            confirmed: number | null;
+            /** Decisions Needed */
+            decisions_needed: number;
+            /** Dismissed */
+            dismissed: number | null;
+            /** Draft Prs */
+            draft_prs: components["schemas"]["DraftPr"][];
+            /** Ended Reason */
+            ended_reason: string | null;
+            /** Findings Reported */
+            findings_reported: number;
+            /** Headline */
+            headline: string | null;
+            /** Manual Review */
+            manual_review: number | null;
+            /** Mission Counts */
+            mission_counts: {
+                [key: string]: number;
+            };
+            /** Missions */
+            missions: components["schemas"]["Mission"][];
+            /** Missions Total */
+            missions_total: number;
+            /** Mithrandir Generated At */
+            mithrandir_generated_at: string | null;
+            pack_loop: components["schemas"]["NightPackLoop"] | null;
+            /** Problems */
+            problems: components["schemas"]["Problem"][];
+            /** Repos */
+            repos: string[];
+            /** Run Id */
+            run_id: string;
+            /** Scanner Counts */
+            scanner_counts: {
+                [key: string]: number;
+            };
+            /** Scanner Errors */
+            scanner_errors: string[];
+            /** Scanner Repeated */
+            scanner_repeated: string[];
+            spend: components["schemas"]["SessionSpend"] | null;
+            /** Started At */
+            started_at: string | null;
+            /** Top Findings */
+            top_findings: components["schemas"]["TopFinding"][];
+            /** Unverified Held */
+            unverified_held: components["schemas"]["UnverifiedHeld"][];
+            window: components["schemas"]["RestWindow"] | null;
+        };
+        /**
+         * PackStats
+         * @description With no pack that cites a readable file, only ``packs`` (0) is there.
+         */
+        PackStats: {
+            /** Median Brief Tokens */
+            median_brief_tokens?: number | null;
+            /** Median Cited File Tokens */
+            median_cited_file_tokens?: number | null;
+            /** Median Compact Tokens */
+            median_compact_tokens?: number | null;
+            /** Median File To Brief */
+            median_file_to_brief?: number | null;
+            /** P25 File To Brief */
+            p25_file_to_brief?: number | null;
+            /** P75 File To Brief */
+            p75_file_to_brief?: number | null;
+            /** Packs */
+            packs: number;
+        };
+        /** PreflightSkip */
+        PreflightSkip: {
+            /** Reason */
+            reason: string;
+            /** Skipped */
+            skipped: number;
+        };
+        /**
+         * Problem
+         * @description One thing to look at. Which of the optional fields are there depends on ``kind``.
+         */
+        Problem: {
+            /** Action */
+            action?: string | null;
+            /** Cause */
+            cause?: string | null;
+            /** Id */
+            id?: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "mission" | "scanner" | "decision" | "mirror_sync";
+            /** Missions */
+            missions?: string[] | null;
+            /** Packs Skipped */
+            packs_skipped?: number | null;
+            /** Repeated */
+            repeated?: string[] | null;
+            /** Repo */
+            repo?: string | null;
+            /** Severity */
+            severity?: string | null;
+            /** Text */
+            text: string;
+        };
+        /** Process */
+        Process: {
+            /** Calls */
+            calls: number;
+            /** Cost */
+            cost: number;
+            /** Input Tokens */
+            input_tokens: number;
+            /** Lane */
+            lane: string;
+            /** Name */
+            name: string;
+            /** Output Tokens */
+            output_tokens: number;
+        };
+        /** ProviderErrors */
+        ProviderErrors: {
+            /** Days */
+            days: number;
+            /** Latest */
+            latest: string | null;
+            /** Providers */
+            providers: components["schemas"]["ProviderSessions"][];
+            /** Signatures */
+            signatures: components["schemas"]["ErrorSignature"][];
+            /** Total */
+            total: number;
+        };
+        /** ProviderModelMonths */
+        ProviderModelMonths: {
+            last: components["schemas"]["Counts"];
+            /** Model */
+            model: string;
+            this: components["schemas"]["Counts"];
+        };
+        /** ProviderMonths */
+        ProviderMonths: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            last: components["schemas"]["Counts"];
+            /** Models */
+            models: components["schemas"]["ProviderModelMonths"][];
+            this: components["schemas"]["Counts"];
+        };
+        /** ProviderPanel */
+        ProviderPanel: {
+            /** Cap */
+            cap: number | null;
+            /** Free Tier */
+            free_tier: boolean;
+            /** Id */
+            id: string;
+            /** Key Env */
+            key_env: string;
+            /** Key Set */
+            key_set: boolean;
+            /** Key Source */
+            key_source: string;
+            /** Label */
+            label: string;
+            /** Lanes */
+            lanes: {
+                [key: string]: number;
+            };
+            /** Last Used */
+            last_used: string | null;
+            /** Models */
+            models: components["schemas"]["ModelCounts"][];
+            month: components["schemas"]["Counts"];
+            /** Own Key Env */
+            own_key_env: string | null;
+            range: components["schemas"]["Counts"];
+            /** Today Calls */
+            today_calls: number;
+        };
+        /** ProviderSessions */
+        ProviderSessions: {
+            /** At Limit */
+            at_limit: number;
+            /** Errors */
+            errors: number;
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Sessions */
+            sessions: number;
+        };
+        /** RepeatOffender */
+        RepeatOffender: {
+            /** Excluded Now */
+            excluded_now: boolean;
+            /** Nothing */
+            nothing: number;
+            /** Packs */
+            packs: number;
+            /** Packs Wontfix */
+            packs_wontfix: number;
+            /** Repo */
+            repo: string | null;
+            /** Resolved */
+            resolved: number;
+            /** Rule */
+            rule: string;
+            /** Sessions */
+            sessions: number;
+            /** Units */
+            units: number;
+            /** Usd */
+            usd: number | null;
+            /** Usd Estimate */
+            usd_estimate: number | null;
+            /** Wontfix */
+            wontfix: number;
+        };
         /** RepoRunRow */
         RepoRunRow: {
             /** Attempts */
@@ -160,6 +1305,29 @@ export interface components {
             /** Updated At */
             updated_at: string | null;
         };
+        /** RepoSavings */
+        RepoSavings: {
+            /** Broken Imports */
+            broken_imports: string[];
+            /** Bundle Tokens */
+            bundle_tokens: number;
+            /** Orientation Tokens */
+            orientation_tokens: number;
+            /** Repo */
+            repo: string;
+            /** Saving Vs Source */
+            saving_vs_source: number | null;
+            /** Saving Vs Targeted */
+            saving_vs_targeted: number | null;
+            /** Source Tokens */
+            source_tokens: number;
+            /** Specialist Candidates */
+            specialist_candidates: number;
+            /** Specialists In Bundle */
+            specialists_in_bundle: number;
+            /** Targeted Tokens */
+            targeted_tokens: number;
+        };
         /** ReportFile */
         ReportFile: {
             /** From This Run */
@@ -170,6 +1338,32 @@ export interface components {
             name: string;
             /** Url */
             url: string;
+        };
+        /** RestWindow */
+        RestWindow: {
+            /** End */
+            end: string;
+            /** Start */
+            start: string;
+            /** Timezone */
+            timezone: string;
+        };
+        /** RuleOutcome */
+        RuleOutcome: {
+            /** Closed */
+            closed: number;
+            /** Open */
+            open: number;
+            /** Resolved */
+            resolved: number;
+            /** Rule */
+            rule: string;
+            /** Wontfix */
+            wontfix: number;
+            /** Wontfix Interval */
+            wontfix_interval: (number | null)[] | null;
+            /** Wontfix Share */
+            wontfix_share: number;
         };
         /** Run */
         Run: {
@@ -242,6 +1436,15 @@ export interface components {
             delta: components["schemas"]["FindingsDelta"] | null;
             /** Stored */
             stored: number;
+        };
+        /** RunOut */
+        RunOut: {
+            /** Date */
+            date: string;
+            /** Days */
+            days: number;
+            /** Warn */
+            warn: boolean;
         };
         /** RunRow */
         RunRow: {
@@ -318,12 +1521,287 @@ export interface components {
             /** Total */
             total: number;
         };
+        /** SavingsHistory */
+        SavingsHistory: {
+            /** History */
+            history: components["schemas"]["SavingsPoint"][];
+        };
+        /** SavingsPoint */
+        SavingsPoint: {
+            /** Bundle Tokens */
+            bundle_tokens: number;
+            /** Generated At */
+            generated_at: string;
+            /** Median File To Brief */
+            median_file_to_brief: number | null;
+            /** Median Saving Vs Targeted */
+            median_saving_vs_targeted: number | null;
+            /** Orientation Tokens */
+            orientation_tokens: number;
+            /** Pack Count */
+            pack_count: number | null;
+            /** Packs Updated At */
+            packs_updated_at: string | null;
+            /** Repos */
+            repos: number;
+            /** Saving Vs Source */
+            saving_vs_source: number | null;
+            /** Session Saving */
+            session_saving: number | null;
+            /** Source Tokens */
+            source_tokens: number;
+            /** Targeted Tokens */
+            targeted_tokens: number;
+        };
+        /** SavingsReport */
+        SavingsReport: {
+            /** Generated At */
+            generated_at: string;
+            /** Method */
+            method: string;
+            /** Pack Count */
+            pack_count: number | null;
+            /** Packs Updated At */
+            packs_updated_at: string | null;
+            per_pack: components["schemas"]["PackStats"];
+            /** Repos */
+            repos: components["schemas"]["RepoSavings"][];
+            summary: components["schemas"]["SavingsSummary"];
+            /** Token Budget */
+            token_budget: number;
+        };
+        /** SavingsSummary */
+        SavingsSummary: {
+            /** Bundle Tokens */
+            bundle_tokens: number;
+            /** Median Saving Vs Targeted */
+            median_saving_vs_targeted: number | null;
+            /** Orientation Tokens */
+            orientation_tokens: number;
+            /** Repos */
+            repos: number;
+            /** Repos With Broken Imports */
+            repos_with_broken_imports: string[];
+            /** Saving Vs Source */
+            saving_vs_source: number | null;
+            /** Session Saving */
+            session_saving: number | null;
+            /** Source Tokens */
+            source_tokens: number;
+            /** Targeted Tokens */
+            targeted_tokens: number;
+        };
+        /** SessionSpend */
+        SessionSpend: {
+            /** Calls */
+            calls: number;
+            /** Input Tokens */
+            input_tokens: number;
+            /** Output Tokens */
+            output_tokens: number;
+            /** Usd */
+            usd: number;
+        };
         /** Skipped */
         Skipped: {
             /** Id */
             id: string;
             /** Why */
             why: string;
+        };
+        /** SpendByProvider */
+        SpendByProvider: {
+            /** Months */
+            months: {
+                [key: string]: components["schemas"]["MonthSpan"];
+            };
+            /** Providers */
+            providers: components["schemas"]["ProviderMonths"][];
+            /** Totals */
+            totals: {
+                [key: string]: components["schemas"]["Counts"];
+            };
+        };
+        /** TimerRun */
+        TimerRun: {
+            /** Cpu */
+            cpu: string;
+            /** Detail */
+            detail?: string | null;
+            /** Duration S */
+            duration_s?: number | null;
+            /** Ended At */
+            ended_at: string;
+            /** Result */
+            result: string;
+            /** Started At */
+            started_at: string;
+        };
+        /**
+         * TimerStats
+         * @description A job's own line of results; empty for a job that writes none.
+         */
+        TimerStats: {
+            /** At */
+            at?: string | null;
+            /** Link */
+            link?: string | null;
+            /** Summary */
+            summary?: string | null;
+        };
+        /** TimerUnit */
+        TimerUnit: {
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+            /** Description */
+            description: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Exit Status */
+            exit_status: string;
+            /**
+             * Health
+             * @enum {string}
+             */
+            health: "ok" | "running" | "warn" | "fail" | "paused";
+            /** Last Exit */
+            last_exit: string;
+            /** Last Start */
+            last_start: string;
+            /** Last Trigger */
+            last_trigger: string;
+            /** Median S */
+            median_s: number | null;
+            /** Next Run */
+            next_run: string;
+            /** Paused */
+            paused: string;
+            /** Result */
+            result: string;
+            /** Runs */
+            runs: components["schemas"]["TimerRun"][];
+            /** Schedule */
+            schedule: string;
+            /** Started By */
+            started_by: string;
+            /** Started When */
+            started_when: string;
+            /** State */
+            state: string;
+            stats: components["schemas"]["TimerStats"];
+            /** Unit */
+            unit: string;
+        };
+        /** Timers */
+        Timers: {
+            /** Generated At */
+            generated_at: string;
+            /** Run Days */
+            run_days: number;
+            /** Units */
+            units: components["schemas"]["TimerUnit"][];
+        };
+        /** TopFinding */
+        TopFinding: {
+            /** Pr Url */
+            pr_url?: string | null;
+            /** Repo */
+            repo: string;
+            /** Severity */
+            severity: string;
+            /** Title */
+            title: string;
+        };
+        /** UnpricedModel */
+        UnpricedModel: {
+            /** Agents */
+            agents: string[];
+            /** Items */
+            items: number;
+            /** Kinds */
+            kinds: string[];
+            /** Model */
+            model: string;
+        };
+        /** UnverifiedHeld */
+        UnverifiedHeld: {
+            /** Reason */
+            reason: string;
+            /** Repo */
+            repo: string;
+            /** Title */
+            title: string;
+        };
+        /** UsageBudget */
+        UsageBudget: {
+            /** Accounts */
+            accounts: components["schemas"]["Account"][];
+            /** Generated At */
+            generated_at: string;
+            /** Lanes */
+            lanes: components["schemas"]["LaneSpend"][];
+            month: components["schemas"]["BudgetMonth"];
+            /** Range */
+            range: string;
+            /** Range Start */
+            range_start: string;
+        };
+        /** UsageBurn */
+        UsageBurn: {
+            /** Cumulative */
+            cumulative: components["schemas"]["MonthDay"][];
+            /** Generated At */
+            generated_at: string;
+            month: components["schemas"]["BudgetMonth"];
+            /** Range */
+            range: string;
+            /** Range Start */
+            range_start: string;
+        };
+        /** UsageLanes */
+        UsageLanes: {
+            /** Daily */
+            daily: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            };
+            /** Days */
+            days: string[];
+            /** Generated At */
+            generated_at: string;
+            /** Heatmap */
+            heatmap: {
+                [key: string]: number[];
+            };
+            /** Lanes */
+            lanes: components["schemas"]["LaneSpend"][];
+            /** Processes */
+            processes: components["schemas"]["Process"][];
+            /** Range */
+            range: string;
+            /** Range Start */
+            range_start: string;
+            range_totals: components["schemas"]["Counts"];
+            /** Top Hours */
+            top_hours: components["schemas"]["HourSpend"][];
+        };
+        /** UsageModels */
+        UsageModels: {
+            /** Generated At */
+            generated_at: string;
+            /** Models */
+            models: components["schemas"]["ModelSpend"][];
+            /** Providers */
+            providers: components["schemas"]["ProviderPanel"][];
+            /** Range */
+            range: string;
+            /** Range Start */
+            range_start: string;
+            range_totals: components["schemas"]["Counts"];
+            spend_by_provider: components["schemas"]["SpendByProvider"];
         };
         /** ValidationError */
         ValidationError: {
@@ -338,6 +1816,56 @@ export interface components {
             /** Error Type */
             type: string;
         };
+        /** Waste */
+        Waste: {
+            /** By Cause */
+            by_cause: components["schemas"]["WasteCause"][];
+            /** Preflight Skips */
+            preflight_skips: components["schemas"]["PreflightSkip"][];
+            /** Repeat Offenders */
+            repeat_offenders: components["schemas"]["RepeatOffender"][];
+            /** Rule Outcomes */
+            rule_outcomes: components["schemas"]["RuleOutcome"][];
+            /** Session Usd */
+            session_usd: number;
+            /** Sessions */
+            sessions: number;
+            /** Wasted Sessions */
+            wasted_sessions: number;
+            /** Wasted Share */
+            wasted_share: number | null;
+            /** Wasted Usd */
+            wasted_usd: number;
+        };
+        /** WasteCause */
+        WasteCause: {
+            /** Cause */
+            cause: string;
+            /** Estimated */
+            estimated: number;
+            /** Priced */
+            priced: number;
+            /** Sessions */
+            sessions: number;
+            /** Units */
+            units: number;
+            /** Usd */
+            usd: number | null;
+            /** Usd Estimate */
+            usd_estimate: number | null;
+        };
+        /** _CreditReading */
+        _CreditReading: {
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /** Provider */
+            provider: string;
+            /** Usd */
+            usd: number;
+        };
     };
     responses: never;
     parameters: never;
@@ -347,6 +1875,121 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    get_cost_efficiency_json_audit_cost_efficiency_json_get: {
+        parameters: {
+            query?: {
+                since?: string | null;
+                until?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CostReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_night_json_audit_night_json_get: {
+        parameters: {
+            query?: {
+                /** @description rest session id; default: newest */
+                run?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Night"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_night_provider_errors_audit_night_provider_errors_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderErrors"];
+                };
+            };
+        };
+    };
+    get_pack_savings_json_audit_pack_savings_json_get: {
+        parameters: {
+            query?: {
+                history?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SavingsReport"] | components["schemas"]["SavingsHistory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_runs_json_audit_runs_json_get: {
         parameters: {
             query?: {
@@ -401,6 +2044,185 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_timers_audit_timers_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Timers"];
+                };
+            };
+        };
+    };
+    get_usage_budget_audit_usage_budget_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageBudget"];
+                };
+            };
+        };
+    };
+    get_usage_burn_audit_usage_burn_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageBurn"];
+                };
+            };
+        };
+    };
+    post_usage_credit_audit_usage_credit_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_CreditReading"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Account"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_usage_forecast_audit_usage_forecast_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Forecast"];
+                };
+            };
+        };
+    };
+    get_usage_lanes_audit_usage_lanes_json_get: {
+        parameters: {
+            query?: {
+                range?: "month" | "7d" | "14d" | "30d" | "90d";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageLanes"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_usage_models_audit_usage_models_json_get: {
+        parameters: {
+            query?: {
+                range?: "month" | "7d" | "14d" | "30d" | "90d";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageModels"];
                 };
             };
             /** @description Validation Error */

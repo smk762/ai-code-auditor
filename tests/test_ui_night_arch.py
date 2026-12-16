@@ -85,6 +85,41 @@ def test_night_groups_identical_failures(nights: Path) -> None:
     assert s["headline"] == "Rest completed: 0 confirmed"  # from the archive
 
 
+def test_the_ledger_is_read_once_however_many_nights_are_shown(nights: Path, monkeypatch) -> None:
+    """A read per night makes the route slow once there are thirty."""
+    from auditor.spend_ledger import SpendLedger
+
+    reads: list[float] = []
+    monkeypatch.setattr(SpendLedger, "rows_since", lambda self, ts: reads.append(ts) or [])
+    assert len(ui_night.night_data(nights)["history"]) == 2
+    assert reads == [datetime(2026, 11, 12, 16, 30, 16, tzinfo=timezone.utc).timestamp()]
+
+
+def test_an_unreadable_ledger_hides_only_the_spend(nights: Path, monkeypatch) -> None:
+    from auditor.spend_ledger import SpendLedger
+
+    def broken(self, ts):
+        raise OSError("disk")
+
+    monkeypatch.setattr(SpendLedger, "rows_since", broken)
+    d = ui_night.night_data(nights)
+    assert d["session"]["spend"] is None and d["session"]["missions_total"] == 3
+
+
+def test_an_escalated_mission_is_a_problem_once(nights: Path) -> None:
+    """Workers write ESCALATE (conductor/missions.py): listed by itself, or as the decision it asks for."""
+    run = nights / "conductor" / "rest-20261113T163007-ab44e6"
+    _mission(run, "argus-ci-security-001", "security", "ESCALATE", reason="needs a person")
+    texts = [p["text"] for p in ui_night.night_data(nights)["session"]["problems"]]
+    assert texts.count("escalate: needs a person") == 1
+    latest = nights / "mithrandir" / "LATEST.json"
+    rec = json.loads(latest.read_text())
+    rec["decisions_needed"] = [{"id": "argus-ci-security-001", "repo": "argus-ci", "summary": "needs a person"}]
+    latest.write_text(json.dumps(rec))
+    found = [p for p in ui_night.night_data(nights)["session"]["problems"] if "needs a person" in p["text"]]
+    assert [p["kind"] for p in found] == ["decision"]
+
+
 def test_night_unknown_and_empty(nights: Path, tmp_path_factory) -> None:
     assert ui_night.night_data(nights, "rest-nope") is None
     empty = ui_night.night_data(tmp_path_factory.mktemp("empty"))

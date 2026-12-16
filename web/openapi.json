@@ -1,6 +1,1535 @@
 {
   "components": {
     "schemas": {
+      "Account": {
+        "additionalProperties": false,
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/AccountBudget"
+          },
+          "burn_per_day": {
+            "title": "Burn Per Day",
+            "type": "number"
+          },
+          "credit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CreditReading"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "credit_left": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credit Left"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "resets": {
+            "title": "Resets",
+            "type": "string"
+          },
+          "run_out": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "budget",
+          "burn_per_day",
+          "resets",
+          "credit",
+          "credit_left",
+          "run_out"
+        ],
+        "title": "Account",
+        "type": "object"
+      },
+      "AccountBudget": {
+        "additionalProperties": false,
+        "properties": {
+          "cap": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cap"
+          },
+          "left": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Left"
+          },
+          "spent": {
+            "title": "Spent",
+            "type": "number"
+          }
+        },
+        "required": [
+          "cap",
+          "spent",
+          "left"
+        ],
+        "title": "AccountBudget",
+        "type": "object"
+      },
+      "AgentEfficiency": {
+        "additionalProperties": false,
+        "properties": {
+          "action_type": {
+            "title": "Action Type",
+            "type": "string"
+          },
+          "agent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent"
+          },
+          "correct_verdict": {
+            "title": "Correct Verdict",
+            "type": "integer"
+          },
+          "estimate_per_success": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate Per Success"
+          },
+          "estimated": {
+            "title": "Estimated",
+            "type": "integer"
+          },
+          "mean_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Usd"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "nothing": {
+            "title": "Nothing",
+            "type": "integer"
+          },
+          "priced": {
+            "title": "Priced",
+            "type": "integer"
+          },
+          "priced_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Priced Share"
+          },
+          "resolved": {
+            "title": "Resolved",
+            "type": "integer"
+          },
+          "resolved_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Share"
+          },
+          "success_interval": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Interval"
+          },
+          "success_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Share"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "tokens_in": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens In"
+          },
+          "tokens_out": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens Out"
+          },
+          "tokens_per_success": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens Per Success"
+          },
+          "usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd"
+          },
+          "usd_estimate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd Estimate"
+          },
+          "usd_per_success": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd Per Success"
+          },
+          "usd_per_success_interval": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd Per Success Interval"
+          }
+        },
+        "required": [
+          "action_type",
+          "model",
+          "tier",
+          "n",
+          "resolved",
+          "correct_verdict",
+          "nothing",
+          "success_share",
+          "success_interval",
+          "resolved_share",
+          "priced",
+          "priced_share",
+          "usd",
+          "mean_usd",
+          "usd_per_success",
+          "usd_per_success_interval",
+          "tokens_in",
+          "tokens_out",
+          "tokens_per_success",
+          "usd_estimate",
+          "estimated",
+          "estimate_per_success",
+          "agent"
+        ],
+        "title": "AgentEfficiency",
+        "type": "object"
+      },
+      "AgentWeek": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "interactive_estimate_usd": {
+            "title": "Interactive Estimate Usd",
+            "type": "number"
+          },
+          "interactive_high": {
+            "title": "Interactive High",
+            "type": "number"
+          },
+          "interactive_interval_partial": {
+            "title": "Interactive Interval Partial",
+            "type": "boolean"
+          },
+          "interactive_low": {
+            "title": "Interactive Low",
+            "type": "number"
+          },
+          "plan_estimate_usd": {
+            "title": "Plan Estimate Usd",
+            "type": "number"
+          },
+          "plan_sessions": {
+            "title": "Plan Sessions",
+            "type": "integer"
+          },
+          "units": {
+            "title": "Units",
+            "type": "integer"
+          },
+          "units_estimated": {
+            "title": "Units Estimated",
+            "type": "integer"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          },
+          "week": {
+            "title": "Week",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent",
+          "week",
+          "usd",
+          "plan_sessions",
+          "plan_estimate_usd",
+          "units",
+          "units_estimated",
+          "interactive_estimate_usd",
+          "interactive_low",
+          "interactive_high",
+          "interactive_interval_partial"
+        ],
+        "title": "AgentWeek",
+        "type": "object"
+      },
+      "AutonomyHeld": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "title",
+          "scope",
+          "reason"
+        ],
+        "title": "AutonomyHeld",
+        "type": "object"
+      },
+      "BudgetMonth": {
+        "additionalProperties": false,
+        "properties": {
+          "burn_per_day": {
+            "title": "Burn Per Day",
+            "type": "number"
+          },
+          "cap": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cap"
+          },
+          "days_left": {
+            "title": "Days Left",
+            "type": "integer"
+          },
+          "one_off": {
+            "title": "One Off",
+            "type": "number"
+          },
+          "projected": {
+            "title": "Projected",
+            "type": "number"
+          },
+          "resets": {
+            "title": "Resets",
+            "type": "string"
+          },
+          "spent": {
+            "title": "Spent",
+            "type": "number"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "resets",
+          "days_left",
+          "spent",
+          "cap",
+          "burn_per_day",
+          "one_off",
+          "projected"
+        ],
+        "title": "BudgetMonth",
+        "type": "object"
+      },
+      "CellSide": {
+        "additionalProperties": false,
+        "properties": {
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "priced": {
+            "title": "Priced",
+            "type": "integer"
+          },
+          "resolved": {
+            "title": "Resolved",
+            "type": "integer"
+          },
+          "resolved_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Share"
+          },
+          "success_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Share"
+          },
+          "successes": {
+            "title": "Successes",
+            "type": "integer"
+          },
+          "usd_per_success": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd Per Success"
+          },
+          "usd_per_success_interval": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd Per Success Interval"
+          }
+        },
+        "required": [
+          "n",
+          "successes",
+          "success_share",
+          "resolved",
+          "resolved_share",
+          "priced",
+          "usd_per_success",
+          "usd_per_success_interval"
+        ],
+        "title": "CellSide",
+        "type": "object"
+      },
+      "CheaperModel": {
+        "additionalProperties": false,
+        "properties": {
+          "action_type": {
+            "title": "Action Type",
+            "type": "string"
+          },
+          "cheaper": {
+            "title": "Cheaper",
+            "type": "string"
+          },
+          "cheaper_side": {
+            "$ref": "#/components/schemas/CellSide"
+          },
+          "dearer": {
+            "title": "Dearer",
+            "type": "string"
+          },
+          "dearer_side": {
+            "$ref": "#/components/schemas/CellSide"
+          },
+          "design": {
+            "title": "Design",
+            "type": "string"
+          },
+          "n_needed": {
+            "title": "N Needed",
+            "type": "integer"
+          },
+          "price_ratio": {
+            "title": "Price Ratio",
+            "type": "number"
+          },
+          "resolved_diff_interval": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Diff Interval"
+          },
+          "success_diff_interval": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Diff Interval"
+          },
+          "tier": {
+            "title": "Tier",
+            "type": "string"
+          },
+          "verdict": {
+            "title": "Verdict",
+            "type": "string"
+          },
+          "verdict_resolved": {
+            "title": "Verdict Resolved",
+            "type": "string"
+          },
+          "verdict_success": {
+            "title": "Verdict Success",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action_type",
+          "tier",
+          "cheaper",
+          "dearer",
+          "design",
+          "cheaper_side",
+          "dearer_side",
+          "n_needed",
+          "success_diff_interval",
+          "resolved_diff_interval",
+          "verdict_success",
+          "verdict_resolved",
+          "verdict",
+          "price_ratio"
+        ],
+        "title": "CheaperModel",
+        "type": "object"
+      },
+      "CodeReview": {
+        "additionalProperties": false,
+        "properties": {
+          "findings_count": {
+            "title": "Findings Count",
+            "type": "integer"
+          },
+          "fix_rounds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fix Rounds"
+          },
+          "intensity": {
+            "title": "Intensity",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "intensity",
+          "status",
+          "findings_count"
+        ],
+        "title": "CodeReview",
+        "type": "object"
+      },
+      "Comparable": {
+        "additionalProperties": false,
+        "properties": {
+          "bucket": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bucket"
+          },
+          "interval": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval"
+          },
+          "mean_usd": {
+            "title": "Mean Usd",
+            "type": "number"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "usable": {
+            "title": "Usable",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "model",
+          "tier",
+          "bucket",
+          "n",
+          "mean_usd",
+          "interval",
+          "usable"
+        ],
+        "title": "Comparable",
+        "type": "object"
+      },
+      "CorrectedSession": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "ledger_usd": {
+            "title": "Ledger Usd",
+            "type": "number"
+          },
+          "pack_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pack Id"
+          },
+          "run_log_usd": {
+            "title": "Run Log Usd",
+            "type": "number"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          }
+        },
+        "required": [
+          "session_id",
+          "pack_id",
+          "at",
+          "ledger_usd",
+          "run_log_usd"
+        ],
+        "title": "CorrectedSession",
+        "type": "object"
+      },
+      "CostBasis": {
+        "additionalProperties": false,
+        "properties": {
+          "corrected_sessions": {
+            "title": "Corrected Sessions",
+            "type": "integer"
+          },
+          "ledger_low_by": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ledger Low By"
+          },
+          "ledger_usd": {
+            "title": "Ledger Usd",
+            "type": "number"
+          },
+          "rule": {
+            "title": "Rule",
+            "type": "string"
+          },
+          "run_log_usd": {
+            "title": "Run Log Usd",
+            "type": "number"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/CorrectedSession"
+            },
+            "title": "Sessions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "corrected_sessions",
+          "ledger_usd",
+          "run_log_usd",
+          "ledger_low_by",
+          "sessions",
+          "rule"
+        ],
+        "title": "CostBasis",
+        "type": "object"
+      },
+      "CostMethod": {
+        "additionalProperties": false,
+        "properties": {
+          "estimate": {
+            "title": "Estimate",
+            "type": "string"
+          },
+          "estimate_weakness": {
+            "title": "Estimate Weakness",
+            "type": "string"
+          },
+          "intervals": {
+            "title": "Intervals",
+            "type": "string"
+          },
+          "verdict": {
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "intervals",
+          "verdict",
+          "estimate",
+          "estimate_weakness"
+        ],
+        "title": "CostMethod",
+        "type": "object"
+      },
+      "CostReport": {
+        "additionalProperties": false,
+        "properties": {
+          "buckets": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Buckets",
+            "type": "array"
+          },
+          "cheaper_model": {
+            "items": {
+              "$ref": "#/components/schemas/CheaperModel"
+            },
+            "title": "Cheaper Model",
+            "type": "array"
+          },
+          "cost_basis": {
+            "$ref": "#/components/schemas/CostBasis"
+          },
+          "definitions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Definitions",
+            "type": "object"
+          },
+          "efficiency": {
+            "items": {
+              "$ref": "#/components/schemas/Efficiency"
+            },
+            "title": "Efficiency",
+            "type": "array"
+          },
+          "efficiency_by_agent": {
+            "items": {
+              "$ref": "#/components/schemas/AgentEfficiency"
+            },
+            "title": "Efficiency By Agent",
+            "type": "array"
+          },
+          "estimates": {
+            "$ref": "#/components/schemas/Estimates"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "lanes_without_outcome": {
+            "items": {
+              "$ref": "#/components/schemas/LaneWithoutOutcome"
+            },
+            "title": "Lanes Without Outcome",
+            "type": "array"
+          },
+          "ledger_readable": {
+            "title": "Ledger Readable",
+            "type": "boolean"
+          },
+          "method": {
+            "$ref": "#/components/schemas/CostMethod"
+          },
+          "since": {
+            "title": "Since",
+            "type": "string"
+          },
+          "unmapped": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Unmapped",
+            "type": "object"
+          },
+          "unpriced_models": {
+            "items": {
+              "$ref": "#/components/schemas/UnpricedModel"
+            },
+            "title": "Unpriced Models",
+            "type": "array"
+          },
+          "until": {
+            "title": "Until",
+            "type": "string"
+          },
+          "waste": {
+            "$ref": "#/components/schemas/Waste"
+          },
+          "window_days": {
+            "title": "Window Days",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generated_at",
+          "window_days",
+          "since",
+          "until",
+          "definitions",
+          "buckets",
+          "efficiency",
+          "efficiency_by_agent",
+          "waste",
+          "cheaper_model",
+          "lanes_without_outcome",
+          "unpriced_models",
+          "estimates",
+          "cost_basis",
+          "method",
+          "ledger_readable",
+          "unmapped"
+        ],
+        "title": "CostReport",
+        "type": "object"
+      },
+      "Counts": {
+        "additionalProperties": false,
+        "properties": {
+          "calls": {
+            "title": "Calls",
+            "type": "integer"
+          },
+          "cost": {
+            "title": "Cost",
+            "type": "number"
+          },
+          "input_tokens": {
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "title": "Output Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "input_tokens",
+          "output_tokens",
+          "cost"
+        ],
+        "title": "Counts",
+        "type": "object"
+      },
+      "CreditReading": {
+        "additionalProperties": false,
+        "properties": {
+          "age_days": {
+            "title": "Age Days",
+            "type": "number"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "read_at": {
+            "title": "Read At",
+            "type": "string"
+          },
+          "reading": {
+            "title": "Reading",
+            "type": "number"
+          },
+          "spent_since": {
+            "title": "Spent Since",
+            "type": "number"
+          }
+        },
+        "required": [
+          "reading",
+          "note",
+          "spent_since",
+          "read_at",
+          "age_days"
+        ],
+        "title": "CreditReading",
+        "type": "object"
+      },
+      "DraftPr": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "autonomy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Autonomy"
+          },
+          "code_review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CodeReview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "title",
+          "severity",
+          "repo",
+          "action"
+        ],
+        "title": "DraftPr",
+        "type": "object"
+      },
+      "Efficiency": {
+        "additionalProperties": false,
+        "properties": {
+          "action_type": {
+            "title": "Action Type",
+            "type": "string"
+          },
+          "correct_verdict": {
+            "title": "Correct Verdict",
+            "type": "integer"
+          },
+          "estimate_per_success": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate Per Success"
+          },
+          "estimated": {
+            "title": "Estimated",
+            "type": "integer"
+          },
+          "mean_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Usd"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "nothing": {
+            "title": "Nothing",
+            "type": "integer"
+          },
+          "priced": {
+            "title": "Priced",
+            "type": "integer"
+          },
+          "priced_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Priced Share"
+          },
+          "resolved": {
+            "title": "Resolved",
+            "type": "integer"
+          },
+          "resolved_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Share"
+          },
+          "success_interval": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Interval"
+          },
+          "success_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Share"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "tokens_in": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens In"
+          },
+          "tokens_out": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens Out"
+          },
+          "tokens_per_success": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens Per Success"
+          },
+          "usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd"
+          },
+          "usd_estimate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd Estimate"
+          },
+          "usd_per_success": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd Per Success"
+          },
+          "usd_per_success_interval": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd Per Success Interval"
+          }
+        },
+        "required": [
+          "action_type",
+          "model",
+          "tier",
+          "n",
+          "resolved",
+          "correct_verdict",
+          "nothing",
+          "success_share",
+          "success_interval",
+          "resolved_share",
+          "priced",
+          "priced_share",
+          "usd",
+          "mean_usd",
+          "usd_per_success",
+          "usd_per_success_interval",
+          "tokens_in",
+          "tokens_out",
+          "tokens_per_success",
+          "usd_estimate",
+          "estimated",
+          "estimate_per_success"
+        ],
+        "title": "Efficiency",
+        "type": "object"
+      },
+      "ErrorSignature": {
+        "additionalProperties": false,
+        "properties": {
+          "first_seen": {
+            "title": "First Seen",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "last_seen": {
+            "title": "Last Seen",
+            "type": "string"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "new": {
+            "title": "New",
+            "type": "boolean"
+          },
+          "nights": {
+            "title": "Nights",
+            "type": "integer"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "started": {
+            "title": "Started",
+            "type": "boolean"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "label",
+          "models",
+          "text",
+          "started",
+          "sessions",
+          "nights",
+          "first_seen",
+          "last_seen",
+          "new"
+        ],
+        "title": "ErrorSignature",
+        "type": "object"
+      },
+      "Estimates": {
+        "additionalProperties": false,
+        "properties": {
+          "by_agent_week": {
+            "items": {
+              "$ref": "#/components/schemas/AgentWeek"
+            },
+            "title": "By Agent Week",
+            "type": "array"
+          },
+          "comparables": {
+            "items": {
+              "$ref": "#/components/schemas/Comparable"
+            },
+            "title": "Comparables",
+            "type": "array"
+          },
+          "min_n": {
+            "title": "Min N",
+            "type": "integer"
+          },
+          "units": {
+            "title": "Units",
+            "type": "integer"
+          },
+          "units_estimated": {
+            "title": "Units Estimated",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "by_agent_week",
+          "comparables",
+          "min_n",
+          "units",
+          "units_estimated"
+        ],
+        "title": "Estimates",
+        "type": "object"
+      },
       "FindingRef": {
         "additionalProperties": false,
         "properties": {
@@ -96,6 +1625,303 @@
           "fixed_findings"
         ],
         "title": "FindingsDelta",
+        "type": "object"
+      },
+      "Forecast": {
+        "additionalProperties": false,
+        "properties": {
+          "caps": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/ForecastCap"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caps"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "margin_pct": {
+            "title": "Margin Pct",
+            "type": "number"
+          },
+          "month_by_lane": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Month By Lane"
+          },
+          "problems": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/ForecastRun"
+            },
+            "title": "Runs",
+            "type": "array"
+          },
+          "unmapped_lanes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unmapped Lanes",
+            "type": "array"
+          },
+          "unscheduled_lanes": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Unscheduled Lanes",
+            "type": "object"
+          },
+          "warn_hours_before": {
+            "title": "Warn Hours Before",
+            "type": "number"
+          }
+        },
+        "required": [
+          "generated_at",
+          "warn_hours_before",
+          "margin_pct",
+          "runs",
+          "problems",
+          "unmapped_lanes",
+          "unscheduled_lanes"
+        ],
+        "title": "Forecast",
+        "type": "object"
+      },
+      "ForecastCap": {
+        "additionalProperties": false,
+        "properties": {
+          "cap": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cap"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "left": {
+            "title": "Left",
+            "type": "number"
+          },
+          "reset": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reset"
+          },
+          "spent": {
+            "title": "Spent",
+            "type": "number"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "cap",
+          "spent",
+          "left",
+          "reset"
+        ],
+        "title": "ForecastCap",
+        "type": "object"
+      },
+      "ForecastHit": {
+        "additionalProperties": false,
+        "properties": {
+          "before": {
+            "title": "Before",
+            "type": "number"
+          },
+          "cap": {
+            "title": "Cap",
+            "type": "string"
+          },
+          "cap_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cap Usd"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "left": {
+            "title": "Left",
+            "type": "number"
+          },
+          "need": {
+            "title": "Need",
+            "type": "number"
+          },
+          "spent": {
+            "title": "Spent",
+            "type": "number"
+          }
+        },
+        "required": [
+          "cap",
+          "key",
+          "label",
+          "left",
+          "need",
+          "before",
+          "spent",
+          "cap_usd"
+        ],
+        "title": "ForecastHit",
+        "type": "object"
+      },
+      "ForecastRun": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "hits": {
+            "items": {
+              "$ref": "#/components/schemas/ForecastHit"
+            },
+            "title": "Hits",
+            "type": "array"
+          },
+          "job": {
+            "title": "Job",
+            "type": "string"
+          },
+          "no_history": {
+            "items": {
+              "type": "string"
+            },
+            "title": "No History",
+            "type": "array"
+          },
+          "stages": {
+            "items": {
+              "$ref": "#/components/schemas/ForecastStage"
+            },
+            "title": "Stages",
+            "type": "array"
+          },
+          "timer_at": {
+            "title": "Timer At",
+            "type": "string"
+          },
+          "unit": {
+            "title": "Unit",
+            "type": "string"
+          },
+          "warn": {
+            "title": "Warn",
+            "type": "boolean"
+          },
+          "when": {
+            "title": "When",
+            "type": "string"
+          }
+        },
+        "required": [
+          "unit",
+          "job",
+          "at",
+          "when",
+          "timer_at",
+          "warn",
+          "stages",
+          "no_history",
+          "hits"
+        ],
+        "title": "ForecastRun",
+        "type": "object"
+      },
+      "ForecastStage": {
+        "additionalProperties": false,
+        "properties": {
+          "basis": {
+            "title": "Basis",
+            "type": "string"
+          },
+          "expected_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Usd"
+          },
+          "lane": {
+            "title": "Lane",
+            "type": "string"
+          },
+          "runs": {
+            "title": "Runs",
+            "type": "integer"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lane",
+          "stage",
+          "expected_usd",
+          "basis",
+          "runs"
+        ],
+        "title": "ForecastStage",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -217,6 +2043,1432 @@
         "title": "HandoffPart",
         "type": "object"
       },
+      "HourSpend": {
+        "additionalProperties": false,
+        "properties": {
+          "calls": {
+            "title": "Calls",
+            "type": "integer"
+          },
+          "cost": {
+            "title": "Cost",
+            "type": "number"
+          },
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "hour": {
+            "title": "Hour",
+            "type": "integer"
+          },
+          "lanes": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Lanes",
+            "type": "object"
+          },
+          "top_lane": {
+            "title": "Top Lane",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "hour",
+          "cost",
+          "calls",
+          "lanes",
+          "top_lane"
+        ],
+        "title": "HourSpend",
+        "type": "object"
+      },
+      "LaneSpend": {
+        "additionalProperties": false,
+        "properties": {
+          "cap": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cap"
+          },
+          "cost": {
+            "title": "Cost",
+            "type": "number"
+          },
+          "lane": {
+            "title": "Lane",
+            "type": "string"
+          },
+          "month_spent": {
+            "title": "Month Spent",
+            "type": "number"
+          }
+        },
+        "required": [
+          "lane",
+          "cost",
+          "month_spent",
+          "cap"
+        ],
+        "title": "LaneSpend",
+        "type": "object"
+      },
+      "LaneWithoutOutcome": {
+        "additionalProperties": false,
+        "properties": {
+          "action_type": {
+            "title": "Action Type",
+            "type": "string"
+          },
+          "by_model": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "By Model",
+            "type": "object"
+          },
+          "calls": {
+            "title": "Calls",
+            "type": "integer"
+          },
+          "could_serve": {
+            "title": "Could Serve",
+            "type": "string"
+          },
+          "lanes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Lanes",
+            "type": "array"
+          },
+          "measure": {
+            "title": "Measure",
+            "type": "string"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "action_type",
+          "lanes",
+          "calls",
+          "usd",
+          "by_model",
+          "measure",
+          "could_serve"
+        ],
+        "title": "LaneWithoutOutcome",
+        "type": "object"
+      },
+      "MirrorSkip": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "cause": {
+            "title": "Cause",
+            "type": "string"
+          },
+          "packs_skipped": {
+            "title": "Packs Skipped",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "cause",
+          "packs_skipped",
+          "action"
+        ],
+        "title": "MirrorSkip",
+        "type": "object"
+      },
+      "Mission": {
+        "additionalProperties": false,
+        "properties": {
+          "escalate_reason": {
+            "title": "Escalate Reason",
+            "type": "string"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/MissionFinding"
+            },
+            "title": "Findings",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "mission": {
+            "title": "Mission",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "mission",
+          "title",
+          "status",
+          "summary",
+          "escalate_reason",
+          "findings"
+        ],
+        "title": "Mission",
+        "type": "object"
+      },
+      "MissionFinding": {
+        "additionalProperties": false,
+        "description": "What the worker wrote. The fields the page doesn't show keep whatever JSON the model gave them.",
+        "properties": {
+          "category": {
+            "title": "Category"
+          },
+          "confidence": {
+            "title": "Confidence"
+          },
+          "evidence": {
+            "title": "Evidence"
+          },
+          "id": {
+            "title": "Id"
+          },
+          "recommendation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recommendation"
+          },
+          "severity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Severity"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "severity",
+          "category",
+          "confidence",
+          "evidence",
+          "recommendation"
+        ],
+        "title": "MissionFinding",
+        "type": "object"
+      },
+      "ModelCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "calls": {
+            "title": "Calls",
+            "type": "integer"
+          },
+          "cost": {
+            "title": "Cost",
+            "type": "number"
+          },
+          "input_tokens": {
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "output_tokens": {
+            "title": "Output Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "input_tokens",
+          "output_tokens",
+          "cost",
+          "model"
+        ],
+        "title": "ModelCounts",
+        "type": "object"
+      },
+      "ModelSpend": {
+        "additionalProperties": false,
+        "properties": {
+          "cost": {
+            "title": "Cost",
+            "type": "number"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "cost"
+        ],
+        "title": "ModelSpend",
+        "type": "object"
+      },
+      "MonthDay": {
+        "additionalProperties": false,
+        "properties": {
+          "actual": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actual"
+          },
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "projected": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Projected"
+          }
+        },
+        "required": [
+          "date",
+          "actual",
+          "projected"
+        ],
+        "title": "MonthDay",
+        "type": "object"
+      },
+      "MonthSpan": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "title": "Start",
+            "type": "string"
+          },
+          "until": {
+            "title": "Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "until"
+        ],
+        "title": "MonthSpan",
+        "type": "object"
+      },
+      "Night": {
+        "additionalProperties": false,
+        "properties": {
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/NightRow"
+            },
+            "title": "History",
+            "type": "array"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NightSession"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "session",
+          "history"
+        ],
+        "title": "Night",
+        "type": "object"
+      },
+      "NightPackLoop": {
+        "additionalProperties": false,
+        "properties": {
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/MirrorSkip"
+            },
+            "title": "Rows",
+            "type": "array"
+          },
+          "runs": {
+            "title": "Runs",
+            "type": "integer"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "started_at",
+          "runs",
+          "rows"
+        ],
+        "title": "NightPackLoop",
+        "type": "object"
+      },
+      "NightRow": {
+        "additionalProperties": false,
+        "properties": {
+          "autonomy_held": {
+            "items": {
+              "$ref": "#/components/schemas/AutonomyHeld"
+            },
+            "title": "Autonomy Held",
+            "type": "array"
+          },
+          "confirmed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed"
+          },
+          "decisions_needed": {
+            "title": "Decisions Needed",
+            "type": "integer"
+          },
+          "dismissed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dismissed"
+          },
+          "draft_prs": {
+            "items": {
+              "$ref": "#/components/schemas/DraftPr"
+            },
+            "title": "Draft Prs",
+            "type": "array"
+          },
+          "ended_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended Reason"
+          },
+          "findings_reported": {
+            "title": "Findings Reported",
+            "type": "integer"
+          },
+          "headline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Headline"
+          },
+          "manual_review": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Review"
+          },
+          "mission_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Mission Counts",
+            "type": "object"
+          },
+          "missions_total": {
+            "title": "Missions Total",
+            "type": "integer"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "scanner_errors": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scanner Errors",
+            "type": "array"
+          },
+          "scanner_repeated": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scanner Repeated",
+            "type": "array"
+          },
+          "spend": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionSpend"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "unverified_held": {
+            "items": {
+              "$ref": "#/components/schemas/UnverifiedHeld"
+            },
+            "title": "Unverified Held",
+            "type": "array"
+          }
+        },
+        "required": [
+          "run_id",
+          "started_at",
+          "missions_total",
+          "mission_counts",
+          "findings_reported",
+          "confirmed",
+          "dismissed",
+          "manual_review",
+          "draft_prs",
+          "autonomy_held",
+          "unverified_held",
+          "decisions_needed",
+          "scanner_errors",
+          "scanner_repeated",
+          "ended_reason",
+          "headline",
+          "spend"
+        ],
+        "title": "NightRow",
+        "type": "object"
+      },
+      "NightSession": {
+        "additionalProperties": false,
+        "properties": {
+          "autonomy_held": {
+            "items": {
+              "$ref": "#/components/schemas/AutonomyHeld"
+            },
+            "title": "Autonomy Held",
+            "type": "array"
+          },
+          "briefing_md": {
+            "title": "Briefing Md",
+            "type": "string"
+          },
+          "confirmed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed"
+          },
+          "decisions_needed": {
+            "title": "Decisions Needed",
+            "type": "integer"
+          },
+          "dismissed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dismissed"
+          },
+          "draft_prs": {
+            "items": {
+              "$ref": "#/components/schemas/DraftPr"
+            },
+            "title": "Draft Prs",
+            "type": "array"
+          },
+          "ended_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended Reason"
+          },
+          "findings_reported": {
+            "title": "Findings Reported",
+            "type": "integer"
+          },
+          "headline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Headline"
+          },
+          "manual_review": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manual Review"
+          },
+          "mission_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Mission Counts",
+            "type": "object"
+          },
+          "missions": {
+            "items": {
+              "$ref": "#/components/schemas/Mission"
+            },
+            "title": "Missions",
+            "type": "array"
+          },
+          "missions_total": {
+            "title": "Missions Total",
+            "type": "integer"
+          },
+          "mithrandir_generated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mithrandir Generated At"
+          },
+          "pack_loop": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NightPackLoop"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "problems": {
+            "items": {
+              "$ref": "#/components/schemas/Problem"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
+          "repos": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Repos",
+            "type": "array"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "scanner_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Scanner Counts",
+            "type": "object"
+          },
+          "scanner_errors": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scanner Errors",
+            "type": "array"
+          },
+          "scanner_repeated": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Scanner Repeated",
+            "type": "array"
+          },
+          "spend": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SessionSpend"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "top_findings": {
+            "items": {
+              "$ref": "#/components/schemas/TopFinding"
+            },
+            "title": "Top Findings",
+            "type": "array"
+          },
+          "unverified_held": {
+            "items": {
+              "$ref": "#/components/schemas/UnverifiedHeld"
+            },
+            "title": "Unverified Held",
+            "type": "array"
+          },
+          "window": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RestWindow"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "run_id",
+          "started_at",
+          "missions_total",
+          "mission_counts",
+          "findings_reported",
+          "confirmed",
+          "dismissed",
+          "manual_review",
+          "draft_prs",
+          "autonomy_held",
+          "unverified_held",
+          "decisions_needed",
+          "scanner_errors",
+          "scanner_repeated",
+          "ended_reason",
+          "headline",
+          "spend",
+          "missions",
+          "problems",
+          "pack_loop",
+          "window",
+          "repos",
+          "scanner_counts",
+          "top_findings",
+          "briefing_md",
+          "mithrandir_generated_at"
+        ],
+        "title": "NightSession",
+        "type": "object"
+      },
+      "PackStats": {
+        "additionalProperties": false,
+        "description": "With no pack that cites a readable file, only ``packs`` (0) is there.",
+        "properties": {
+          "median_brief_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Brief Tokens"
+          },
+          "median_cited_file_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Cited File Tokens"
+          },
+          "median_compact_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Compact Tokens"
+          },
+          "median_file_to_brief": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median File To Brief"
+          },
+          "p25_file_to_brief": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P25 File To Brief"
+          },
+          "p75_file_to_brief": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P75 File To Brief"
+          },
+          "packs": {
+            "title": "Packs",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "packs"
+        ],
+        "title": "PackStats",
+        "type": "object"
+      },
+      "PreflightSkip": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "skipped": {
+            "title": "Skipped",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "reason",
+          "skipped"
+        ],
+        "title": "PreflightSkip",
+        "type": "object"
+      },
+      "Problem": {
+        "additionalProperties": false,
+        "description": "One thing to look at. Which of the optional fields are there depends on ``kind``.",
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          },
+          "cause": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cause"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "kind": {
+            "enum": [
+              "mission",
+              "scanner",
+              "decision",
+              "mirror_sync"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "missions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missions"
+          },
+          "packs_skipped": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Packs Skipped"
+          },
+          "repeated": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repeated"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repo"
+          },
+          "severity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Severity"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "title": "Problem",
+        "type": "object"
+      },
+      "Process": {
+        "additionalProperties": false,
+        "properties": {
+          "calls": {
+            "title": "Calls",
+            "type": "integer"
+          },
+          "cost": {
+            "title": "Cost",
+            "type": "number"
+          },
+          "input_tokens": {
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "lane": {
+            "title": "Lane",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "output_tokens": {
+            "title": "Output Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "input_tokens",
+          "output_tokens",
+          "cost",
+          "name",
+          "lane"
+        ],
+        "title": "Process",
+        "type": "object"
+      },
+      "ProviderErrors": {
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest"
+          },
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderSessions"
+            },
+            "title": "Providers",
+            "type": "array"
+          },
+          "signatures": {
+            "items": {
+              "$ref": "#/components/schemas/ErrorSignature"
+            },
+            "title": "Signatures",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "days",
+          "latest",
+          "providers",
+          "signatures",
+          "total"
+        ],
+        "title": "ProviderErrors",
+        "type": "object"
+      },
+      "ProviderModelMonths": {
+        "additionalProperties": false,
+        "properties": {
+          "last": {
+            "$ref": "#/components/schemas/Counts"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "this": {
+            "$ref": "#/components/schemas/Counts"
+          }
+        },
+        "required": [
+          "model",
+          "this",
+          "last"
+        ],
+        "title": "ProviderModelMonths",
+        "type": "object"
+      },
+      "ProviderMonths": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "last": {
+            "$ref": "#/components/schemas/Counts"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderModelMonths"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "this": {
+            "$ref": "#/components/schemas/Counts"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "this",
+          "last",
+          "models"
+        ],
+        "title": "ProviderMonths",
+        "type": "object"
+      },
+      "ProviderPanel": {
+        "additionalProperties": false,
+        "properties": {
+          "cap": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cap"
+          },
+          "free_tier": {
+            "title": "Free Tier",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "key_env": {
+            "title": "Key Env",
+            "type": "string"
+          },
+          "key_set": {
+            "title": "Key Set",
+            "type": "boolean"
+          },
+          "key_source": {
+            "title": "Key Source",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "lanes": {
+            "additionalProperties": {
+              "type": "number"
+            },
+            "title": "Lanes",
+            "type": "object"
+          },
+          "last_used": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/ModelCounts"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "month": {
+            "$ref": "#/components/schemas/Counts"
+          },
+          "own_key_env": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Own Key Env"
+          },
+          "range": {
+            "$ref": "#/components/schemas/Counts"
+          },
+          "today_calls": {
+            "title": "Today Calls",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "key_env",
+          "key_set",
+          "key_source",
+          "own_key_env",
+          "cap",
+          "free_tier",
+          "month",
+          "range",
+          "today_calls",
+          "last_used",
+          "models",
+          "lanes"
+        ],
+        "title": "ProviderPanel",
+        "type": "object"
+      },
+      "ProviderSessions": {
+        "additionalProperties": false,
+        "properties": {
+          "at_limit": {
+            "title": "At Limit",
+            "type": "integer"
+          },
+          "errors": {
+            "title": "Errors",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "sessions",
+          "errors",
+          "at_limit"
+        ],
+        "title": "ProviderSessions",
+        "type": "object"
+      },
+      "RepeatOffender": {
+        "additionalProperties": false,
+        "properties": {
+          "excluded_now": {
+            "title": "Excluded Now",
+            "type": "boolean"
+          },
+          "nothing": {
+            "title": "Nothing",
+            "type": "integer"
+          },
+          "packs": {
+            "title": "Packs",
+            "type": "integer"
+          },
+          "packs_wontfix": {
+            "title": "Packs Wontfix",
+            "type": "integer"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repo"
+          },
+          "resolved": {
+            "title": "Resolved",
+            "type": "integer"
+          },
+          "rule": {
+            "title": "Rule",
+            "type": "string"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "units": {
+            "title": "Units",
+            "type": "integer"
+          },
+          "usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd"
+          },
+          "usd_estimate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd Estimate"
+          },
+          "wontfix": {
+            "title": "Wontfix",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rule",
+          "repo",
+          "sessions",
+          "units",
+          "wontfix",
+          "resolved",
+          "nothing",
+          "usd",
+          "usd_estimate",
+          "packs",
+          "packs_wontfix",
+          "excluded_now"
+        ],
+        "title": "RepeatOffender",
+        "type": "object"
+      },
       "RepoRunRow": {
         "additionalProperties": false,
         "properties": {
@@ -258,6 +3510,82 @@
         "title": "RepoRunRow",
         "type": "object"
       },
+      "RepoSavings": {
+        "additionalProperties": false,
+        "properties": {
+          "broken_imports": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Broken Imports",
+            "type": "array"
+          },
+          "bundle_tokens": {
+            "title": "Bundle Tokens",
+            "type": "integer"
+          },
+          "orientation_tokens": {
+            "title": "Orientation Tokens",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "saving_vs_source": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saving Vs Source"
+          },
+          "saving_vs_targeted": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saving Vs Targeted"
+          },
+          "source_tokens": {
+            "title": "Source Tokens",
+            "type": "integer"
+          },
+          "specialist_candidates": {
+            "title": "Specialist Candidates",
+            "type": "integer"
+          },
+          "specialists_in_bundle": {
+            "title": "Specialists In Bundle",
+            "type": "integer"
+          },
+          "targeted_tokens": {
+            "title": "Targeted Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repo",
+          "bundle_tokens",
+          "targeted_tokens",
+          "source_tokens",
+          "orientation_tokens",
+          "broken_imports",
+          "specialists_in_bundle",
+          "specialist_candidates",
+          "saving_vs_targeted",
+          "saving_vs_source"
+        ],
+        "title": "RepoSavings",
+        "type": "object"
+      },
       "ReportFile": {
         "additionalProperties": false,
         "properties": {
@@ -285,6 +3613,91 @@
           "from_this_run"
         ],
         "title": "ReportFile",
+        "type": "object"
+      },
+      "RestWindow": {
+        "additionalProperties": false,
+        "properties": {
+          "end": {
+            "title": "End",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start",
+            "type": "string"
+          },
+          "timezone": {
+            "title": "Timezone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "timezone"
+        ],
+        "title": "RestWindow",
+        "type": "object"
+      },
+      "RuleOutcome": {
+        "additionalProperties": false,
+        "properties": {
+          "closed": {
+            "title": "Closed",
+            "type": "integer"
+          },
+          "open": {
+            "title": "Open",
+            "type": "integer"
+          },
+          "resolved": {
+            "title": "Resolved",
+            "type": "integer"
+          },
+          "rule": {
+            "title": "Rule",
+            "type": "string"
+          },
+          "wontfix": {
+            "title": "Wontfix",
+            "type": "integer"
+          },
+          "wontfix_interval": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wontfix Interval"
+          },
+          "wontfix_share": {
+            "title": "Wontfix Share",
+            "type": "number"
+          }
+        },
+        "required": [
+          "rule",
+          "closed",
+          "wontfix",
+          "resolved",
+          "open",
+          "wontfix_share",
+          "wontfix_interval"
+        ],
+        "title": "RuleOutcome",
         "type": "object"
       },
       "Run": {
@@ -496,6 +3909,30 @@
           "delta"
         ],
         "title": "RunFindings",
+        "type": "object"
+      },
+      "RunOut": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "warn": {
+            "title": "Warn",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "date",
+          "days",
+          "warn"
+        ],
+        "title": "RunOut",
         "type": "object"
       },
       "RunRow": {
@@ -739,6 +4176,305 @@
         "title": "RunsList",
         "type": "object"
       },
+      "SavingsHistory": {
+        "additionalProperties": false,
+        "properties": {
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/SavingsPoint"
+            },
+            "title": "History",
+            "type": "array"
+          }
+        },
+        "required": [
+          "history"
+        ],
+        "title": "SavingsHistory",
+        "type": "object"
+      },
+      "SavingsPoint": {
+        "additionalProperties": false,
+        "properties": {
+          "bundle_tokens": {
+            "title": "Bundle Tokens",
+            "type": "integer"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "median_file_to_brief": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median File To Brief"
+          },
+          "median_saving_vs_targeted": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Saving Vs Targeted"
+          },
+          "orientation_tokens": {
+            "title": "Orientation Tokens",
+            "type": "integer"
+          },
+          "pack_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pack Count"
+          },
+          "packs_updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Packs Updated At"
+          },
+          "repos": {
+            "title": "Repos",
+            "type": "integer"
+          },
+          "saving_vs_source": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saving Vs Source"
+          },
+          "session_saving": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Saving"
+          },
+          "source_tokens": {
+            "title": "Source Tokens",
+            "type": "integer"
+          },
+          "targeted_tokens": {
+            "title": "Targeted Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repos",
+          "bundle_tokens",
+          "targeted_tokens",
+          "source_tokens",
+          "orientation_tokens",
+          "median_saving_vs_targeted",
+          "session_saving",
+          "saving_vs_source",
+          "generated_at",
+          "packs_updated_at",
+          "pack_count",
+          "median_file_to_brief"
+        ],
+        "title": "SavingsPoint",
+        "type": "object"
+      },
+      "SavingsReport": {
+        "additionalProperties": false,
+        "properties": {
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "method": {
+            "title": "Method",
+            "type": "string"
+          },
+          "pack_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pack Count"
+          },
+          "packs_updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Packs Updated At"
+          },
+          "per_pack": {
+            "$ref": "#/components/schemas/PackStats"
+          },
+          "repos": {
+            "items": {
+              "$ref": "#/components/schemas/RepoSavings"
+            },
+            "title": "Repos",
+            "type": "array"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/SavingsSummary"
+          },
+          "token_budget": {
+            "title": "Token Budget",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generated_at",
+          "method",
+          "token_budget",
+          "packs_updated_at",
+          "pack_count",
+          "summary",
+          "per_pack",
+          "repos"
+        ],
+        "title": "SavingsReport",
+        "type": "object"
+      },
+      "SavingsSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "bundle_tokens": {
+            "title": "Bundle Tokens",
+            "type": "integer"
+          },
+          "median_saving_vs_targeted": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Saving Vs Targeted"
+          },
+          "orientation_tokens": {
+            "title": "Orientation Tokens",
+            "type": "integer"
+          },
+          "repos": {
+            "title": "Repos",
+            "type": "integer"
+          },
+          "repos_with_broken_imports": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Repos With Broken Imports",
+            "type": "array"
+          },
+          "saving_vs_source": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saving Vs Source"
+          },
+          "session_saving": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Saving"
+          },
+          "source_tokens": {
+            "title": "Source Tokens",
+            "type": "integer"
+          },
+          "targeted_tokens": {
+            "title": "Targeted Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repos",
+          "bundle_tokens",
+          "targeted_tokens",
+          "source_tokens",
+          "orientation_tokens",
+          "median_saving_vs_targeted",
+          "session_saving",
+          "saving_vs_source",
+          "repos_with_broken_imports"
+        ],
+        "title": "SavingsSummary",
+        "type": "object"
+      },
+      "SessionSpend": {
+        "additionalProperties": false,
+        "properties": {
+          "calls": {
+            "title": "Calls",
+            "type": "integer"
+          },
+          "input_tokens": {
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "usd",
+          "calls",
+          "input_tokens",
+          "output_tokens"
+        ],
+        "title": "SessionSpend",
+        "type": "object"
+      },
       "Skipped": {
         "additionalProperties": false,
         "properties": {
@@ -756,6 +4492,585 @@
           "why"
         ],
         "title": "Skipped",
+        "type": "object"
+      },
+      "SpendByProvider": {
+        "additionalProperties": false,
+        "properties": {
+          "months": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/MonthSpan"
+            },
+            "title": "Months",
+            "type": "object"
+          },
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderMonths"
+            },
+            "title": "Providers",
+            "type": "array"
+          },
+          "totals": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Counts"
+            },
+            "title": "Totals",
+            "type": "object"
+          }
+        },
+        "required": [
+          "months",
+          "providers",
+          "totals"
+        ],
+        "title": "SpendByProvider",
+        "type": "object"
+      },
+      "TimerRun": {
+        "additionalProperties": false,
+        "properties": {
+          "cpu": {
+            "title": "Cpu",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "duration_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration S"
+          },
+          "ended_at": {
+            "title": "Ended At",
+            "type": "string"
+          },
+          "result": {
+            "title": "Result",
+            "type": "string"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "started_at",
+          "ended_at",
+          "result",
+          "cpu"
+        ],
+        "title": "TimerRun",
+        "type": "object"
+      },
+      "TimerStats": {
+        "additionalProperties": false,
+        "description": "A job's own line of results; empty for a job that writes none.",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Link"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          }
+        },
+        "title": "TimerStats",
+        "type": "object"
+      },
+      "TimerUnit": {
+        "additionalProperties": false,
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "exit_status": {
+            "title": "Exit Status",
+            "type": "string"
+          },
+          "health": {
+            "enum": [
+              "ok",
+              "running",
+              "warn",
+              "fail",
+              "paused"
+            ],
+            "title": "Health",
+            "type": "string"
+          },
+          "last_exit": {
+            "title": "Last Exit",
+            "type": "string"
+          },
+          "last_start": {
+            "title": "Last Start",
+            "type": "string"
+          },
+          "last_trigger": {
+            "title": "Last Trigger",
+            "type": "string"
+          },
+          "median_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median S"
+          },
+          "next_run": {
+            "title": "Next Run",
+            "type": "string"
+          },
+          "paused": {
+            "title": "Paused",
+            "type": "string"
+          },
+          "result": {
+            "title": "Result",
+            "type": "string"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/TimerRun"
+            },
+            "title": "Runs",
+            "type": "array"
+          },
+          "schedule": {
+            "title": "Schedule",
+            "type": "string"
+          },
+          "started_by": {
+            "title": "Started By",
+            "type": "string"
+          },
+          "started_when": {
+            "title": "Started When",
+            "type": "string"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/TimerStats"
+          },
+          "unit": {
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "unit",
+          "description",
+          "health",
+          "paused",
+          "state",
+          "result",
+          "exit_status",
+          "last_start",
+          "last_exit",
+          "schedule",
+          "started_by",
+          "started_when",
+          "enabled",
+          "last_trigger",
+          "next_run",
+          "runs",
+          "counts",
+          "median_s",
+          "stats"
+        ],
+        "title": "TimerUnit",
+        "type": "object"
+      },
+      "Timers": {
+        "additionalProperties": false,
+        "properties": {
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "run_days": {
+            "title": "Run Days",
+            "type": "integer"
+          },
+          "units": {
+            "items": {
+              "$ref": "#/components/schemas/TimerUnit"
+            },
+            "title": "Units",
+            "type": "array"
+          }
+        },
+        "required": [
+          "generated_at",
+          "run_days",
+          "units"
+        ],
+        "title": "Timers",
+        "type": "object"
+      },
+      "TopFinding": {
+        "additionalProperties": false,
+        "properties": {
+          "pr_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pr Url"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "severity",
+          "title",
+          "repo"
+        ],
+        "title": "TopFinding",
+        "type": "object"
+      },
+      "UnpricedModel": {
+        "additionalProperties": false,
+        "properties": {
+          "agents": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Agents",
+            "type": "array"
+          },
+          "items": {
+            "title": "Items",
+            "type": "integer"
+          },
+          "kinds": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Kinds",
+            "type": "array"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "agents",
+          "items",
+          "kinds"
+        ],
+        "title": "UnpricedModel",
+        "type": "object"
+      },
+      "UnverifiedHeld": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "title",
+          "reason"
+        ],
+        "title": "UnverifiedHeld",
+        "type": "object"
+      },
+      "UsageBudget": {
+        "additionalProperties": false,
+        "properties": {
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/Account"
+            },
+            "title": "Accounts",
+            "type": "array"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "lanes": {
+            "items": {
+              "$ref": "#/components/schemas/LaneSpend"
+            },
+            "title": "Lanes",
+            "type": "array"
+          },
+          "month": {
+            "$ref": "#/components/schemas/BudgetMonth"
+          },
+          "range": {
+            "title": "Range",
+            "type": "string"
+          },
+          "range_start": {
+            "title": "Range Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generated_at",
+          "range",
+          "range_start",
+          "month",
+          "accounts",
+          "lanes"
+        ],
+        "title": "UsageBudget",
+        "type": "object"
+      },
+      "UsageBurn": {
+        "additionalProperties": false,
+        "properties": {
+          "cumulative": {
+            "items": {
+              "$ref": "#/components/schemas/MonthDay"
+            },
+            "title": "Cumulative",
+            "type": "array"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "month": {
+            "$ref": "#/components/schemas/BudgetMonth"
+          },
+          "range": {
+            "title": "Range",
+            "type": "string"
+          },
+          "range_start": {
+            "title": "Range Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generated_at",
+          "range",
+          "range_start",
+          "month",
+          "cumulative"
+        ],
+        "title": "UsageBurn",
+        "type": "object"
+      },
+      "UsageLanes": {
+        "additionalProperties": false,
+        "properties": {
+          "daily": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "number"
+              },
+              "type": "object"
+            },
+            "title": "Daily",
+            "type": "object"
+          },
+          "days": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "heatmap": {
+            "additionalProperties": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "title": "Heatmap",
+            "type": "object"
+          },
+          "lanes": {
+            "items": {
+              "$ref": "#/components/schemas/LaneSpend"
+            },
+            "title": "Lanes",
+            "type": "array"
+          },
+          "processes": {
+            "items": {
+              "$ref": "#/components/schemas/Process"
+            },
+            "title": "Processes",
+            "type": "array"
+          },
+          "range": {
+            "title": "Range",
+            "type": "string"
+          },
+          "range_start": {
+            "title": "Range Start",
+            "type": "string"
+          },
+          "range_totals": {
+            "$ref": "#/components/schemas/Counts"
+          },
+          "top_hours": {
+            "items": {
+              "$ref": "#/components/schemas/HourSpend"
+            },
+            "title": "Top Hours",
+            "type": "array"
+          }
+        },
+        "required": [
+          "generated_at",
+          "range",
+          "range_start",
+          "range_totals",
+          "lanes",
+          "days",
+          "daily",
+          "heatmap",
+          "processes",
+          "top_hours"
+        ],
+        "title": "UsageLanes",
+        "type": "object"
+      },
+      "UsageModels": {
+        "additionalProperties": false,
+        "properties": {
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/ModelSpend"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderPanel"
+            },
+            "title": "Providers",
+            "type": "array"
+          },
+          "range": {
+            "title": "Range",
+            "type": "string"
+          },
+          "range_start": {
+            "title": "Range Start",
+            "type": "string"
+          },
+          "range_totals": {
+            "$ref": "#/components/schemas/Counts"
+          },
+          "spend_by_provider": {
+            "$ref": "#/components/schemas/SpendByProvider"
+          }
+        },
+        "required": [
+          "generated_at",
+          "range",
+          "range_start",
+          "range_totals",
+          "spend_by_provider",
+          "providers",
+          "models"
+        ],
+        "title": "UsageModels",
         "type": "object"
       },
       "ValidationError": {
@@ -797,6 +5112,164 @@
         ],
         "title": "ValidationError",
         "type": "object"
+      },
+      "Waste": {
+        "additionalProperties": false,
+        "properties": {
+          "by_cause": {
+            "items": {
+              "$ref": "#/components/schemas/WasteCause"
+            },
+            "title": "By Cause",
+            "type": "array"
+          },
+          "preflight_skips": {
+            "items": {
+              "$ref": "#/components/schemas/PreflightSkip"
+            },
+            "title": "Preflight Skips",
+            "type": "array"
+          },
+          "repeat_offenders": {
+            "items": {
+              "$ref": "#/components/schemas/RepeatOffender"
+            },
+            "title": "Repeat Offenders",
+            "type": "array"
+          },
+          "rule_outcomes": {
+            "items": {
+              "$ref": "#/components/schemas/RuleOutcome"
+            },
+            "title": "Rule Outcomes",
+            "type": "array"
+          },
+          "session_usd": {
+            "title": "Session Usd",
+            "type": "number"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "wasted_sessions": {
+            "title": "Wasted Sessions",
+            "type": "integer"
+          },
+          "wasted_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wasted Share"
+          },
+          "wasted_usd": {
+            "title": "Wasted Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "by_cause",
+          "session_usd",
+          "wasted_usd",
+          "wasted_share",
+          "sessions",
+          "wasted_sessions",
+          "repeat_offenders",
+          "rule_outcomes",
+          "preflight_skips"
+        ],
+        "title": "Waste",
+        "type": "object"
+      },
+      "WasteCause": {
+        "additionalProperties": false,
+        "properties": {
+          "cause": {
+            "title": "Cause",
+            "type": "string"
+          },
+          "estimated": {
+            "title": "Estimated",
+            "type": "integer"
+          },
+          "priced": {
+            "title": "Priced",
+            "type": "integer"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "units": {
+            "title": "Units",
+            "type": "integer"
+          },
+          "usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd"
+          },
+          "usd_estimate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd Estimate"
+          }
+        },
+        "required": [
+          "cause",
+          "sessions",
+          "units",
+          "usd",
+          "priced",
+          "usd_estimate",
+          "estimated"
+        ],
+        "title": "WasteCause",
+        "type": "object"
+      },
+      "_CreditReading": {
+        "properties": {
+          "note": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Note",
+            "type": "string"
+          },
+          "provider": {
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Provider",
+            "type": "string"
+          },
+          "usd": {
+            "minimum": 0.0,
+            "title": "Usd",
+            "type": "number"
+          }
+        },
+        "required": [
+          "provider",
+          "usd"
+        ],
+        "title": "_CreditReading",
+        "type": "object"
       }
     }
   },
@@ -806,6 +5279,192 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/audit/cost/efficiency.json": {
+      "get": {
+        "description": "Cost efficiency (#546 task 7): cost per successful outcome by action type, model and tier, the spend that\nachieved nothing by cause, cheaper-model cells with their verdicts, lanes that spend with no outcome measure, and\nestimates for unpriced work (``auditor/cost_efficiency.py``). Serves the report the nightly tail and\n``POST /audit/cost/refresh`` write (the last 30 days, with ``generated_at``): building one is seconds of CPU, which\nnever runs in this process. Another window is the CLI's: ``ai-audit cost-efficiency --since … --until …``.\nRead-only and display only: cost never moves a rank.",
+        "operationId": "get_cost_efficiency_json_audit_cost_efficiency_json_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Since"
+            }
+          },
+          {
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Until"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Cost Efficiency Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/night.json": {
+      "get": {
+        "description": "One rest session in detail (missions, problems, decisions, spend) plus recent sessions.",
+        "operationId": "get_night_json_audit_night_json_get",
+        "parameters": [
+          {
+            "description": "rest session id; default: newest",
+            "in": "query",
+            "name": "run",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "rest session id; default: newest",
+              "title": "Run",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Night"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Night Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/night/provider-errors.json": {
+      "get": {
+        "description": "The errors the pack loop's sessions ended in over the last 30 days, grouped per provider by their masked text,\nwith first and last seen (``auditor/provider_errors.py``). Reads the loop's own log; writes nothing.",
+        "operationId": "get_night_provider_errors_audit_night_provider_errors_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderErrors"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Night Provider Errors",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/pack-savings.json": {
+      "get": {
+        "description": "Estimated token savings from agent packs (latest report, or the trend with ?history=1).",
+        "operationId": "get_pack_savings_json_audit_pack_savings_json_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "history",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "History",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SavingsReport"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SavingsHistory"
+                    }
+                  ],
+                  "title": "Response 200 Get Pack Savings Json Audit Pack Savings Json Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Pack Savings Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
     "/audit/runs.json": {
       "get": {
         "description": "Runs of every pipeline (``GET /audit/runs`` lists ecosystem runs only), plus facet counts.",
@@ -925,6 +5584,288 @@
           }
         },
         "summary": "Get Run Summary Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/timers.json": {
+      "get": {
+        "description": "The host's timers and jobs as ``ai-audit timers`` last wrote them (``auditor/timers.py``). Read-only, no auth.",
+        "operationId": "get_timers_audit_timers_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Timers"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Timers",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/usage/budget.json": {
+      "get": {
+        "description": "This budget month against its cap, budget and credit left per provider account, and each lane against its cap:\nthose fields of ``/audit/usage.json``, as it serves them.",
+        "operationId": "get_usage_budget_audit_usage_budget_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageBudget"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Usage Budget",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/usage/burn.json": {
+      "get": {
+        "description": "Cumulative spend per day of the budget month and its projection to the reset, from ``/audit/usage.json``.",
+        "operationId": "get_usage_burn_audit_usage_burn_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageBurn"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Usage Burn",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/usage/credit": {
+      "post": {
+        "description": "Record a person's reading of a provider account's prepaid balance (no provider has a balance API we trust).\nMoney, and a person's reading: no agent token, admin included. Same as ``ai-audit credit set``. Returns the\nprovider's account entry: budget left, credit left (the reading minus spend recorded after it), run-out.",
+        "operationId": "post_usage_credit_audit_usage_credit_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_CreditReading"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Account"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Usage Credit",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/usage/forecast.json": {
+      "get": {
+        "description": "Each scheduled paid run in the next 7 days, its expected cost per stage and basis, and the caps it would\nbreach (``auditor/spend_forecast.py``); the watchdog warns of those within ``spend.warn_hours_before``.\nRead-only, like usage.json.",
+        "operationId": "get_usage_forecast_audit_usage_forecast_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Forecast"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Usage Forecast",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/usage/lanes.json": {
+      "get": {
+        "description": "Spend per day and lane, per hour, and the processes and hours that spent most, from ``/audit/usage.json``.",
+        "operationId": "get_usage_lanes_audit_usage_lanes_json_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "range",
+            "required": false,
+            "schema": {
+              "default": "month",
+              "enum": [
+                "month",
+                "7d",
+                "14d",
+                "30d",
+                "90d"
+              ],
+              "title": "Range",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageLanes"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Usage Lanes",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/usage/models.json": {
+      "get": {
+        "description": "Spend per provider and model, this budget month, last and in the range, from ``/audit/usage.json``.",
+        "operationId": "get_usage_models_audit_usage_models_json_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "range",
+            "required": false,
+            "schema": {
+              "default": "month",
+              "enum": [
+                "month",
+                "7d",
+                "14d",
+                "30d",
+                "90d"
+              ],
+              "title": "Range",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageModels"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Usage Models",
         "tags": [
           "ui"
         ]

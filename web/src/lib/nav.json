@@ -21,7 +21,12 @@
       { "href": "/ui/mcp", "label": "MCP", "icon": "plug" }
     ] },
     { "label": "Spend", "items": [
-      { "href": "/audit/usage", "label": "Usage", "icon": "circle-dollar-sign" },
+      { "href": "/ui/usage", "label": "Usage", "icon": "circle-dollar-sign", "children": [
+        { "href": "/ui/usage", "label": "Budget" },
+        { "href": "/ui/usage/forecast", "label": "Forecast" },
+        { "href": "/ui/usage/lanes", "label": "By lane" },
+        { "href": "/ui/usage/models", "label": "By model" }
+      ] },
       { "href": "/ui/cost", "label": "Cost efficiency", "icon": "gauge" },
       { "href": "/ui/pack-savings", "label": "Pack savings", "icon": "piggy-bank" }
     ] },

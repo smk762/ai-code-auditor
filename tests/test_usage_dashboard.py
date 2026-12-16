@@ -55,6 +55,23 @@ def test_usage_endpoints() -> None:
     assert client.get("/audit/usage.json?range=bogus").status_code == 400
 
 
+def test_each_section_is_that_part_of_the_full_answer() -> None:
+    from fastapi.testclient import TestClient
+
+    from auditor.audit_api import app
+    from auditor.usage_dashboard import SECTIONS
+
+    get_ledger().record("audit", "claude-haiku-5-5", 1_000_000, 0, note="forge")
+    client = TestClient(app)
+    full = client.get("/audit/usage.json?range=7d").json()
+    for name in ("lanes", "models"):
+        part = client.get(f"/audit/usage/{name}.json?range=7d").json()
+        assert part == {k: full[k] for k in ("generated_at", "range", "range_start", *SECTIONS[name])}
+        assert client.get(f"/audit/usage/{name}.json?range=bogus").status_code == 422
+    assert client.get("/audit/usage/budget.json").json()["month"] == full["month"]  # the month, whatever the range
+    assert client.get("/audit/usage/burn.json").json()["cumulative"] == full["cumulative"]
+
+
 def test_next_reset_clamps_to_month_end():
     from datetime import date
 

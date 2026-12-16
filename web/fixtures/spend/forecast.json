@@ -1,0 +1,898 @@
+{
+ "generated_at": "2026-11-20T14:05:00+00:00",
+ "warn_hours_before": 36.0,
+ "margin_pct": 25.0,
+ "runs": [
+  {
+   "unit": "ai-audit-rest",
+   "job": "night conductor",
+   "at": "2026-11-21T00:30:00+00:00",
+   "when": "Sat 2026-11-21 00:30 UTC (Sat 00:30 UTC, in 10h)",
+   "timer_at": "2026-11-21T00:30:00+00:00",
+   "warn": true,
+   "stages": [
+    {
+     "lane": "conductor",
+     "stage": "conductor tasks",
+     "expected_usd": 0.41200000000000003,
+     "basis": "the most of its last 5 run(s): $0.41 on 2026-11-18",
+     "runs": 5
+    },
+    {
+     "lane": "hunter_loop",
+     "stage": "tool-loop hunters",
+     "expected_usd": 0,
+     "basis": "the most of its last 5 run(s): $0.00 on 2026-11-20",
+     "runs": 5
+    }
+   ],
+   "no_history": [],
+   "hits": []
+  },
+  {
+   "unit": "ai-audit-batch-review",
+   "job": "nightly batch review",
+   "at": "2026-11-21T01:30:00+00:00",
+   "when": "Sat 2026-11-21 01:30 UTC (Sat 01:30 UTC, in 11h)",
+   "timer_at": "2026-11-21T01:30:00+00:00",
+   "warn": true,
+   "stages": [
+    {
+     "lane": "audit_batch",
+     "stage": "the Opus review",
+     "expected_usd": 1.6939999999999997,
+     "basis": "the most of its last 5 run(s): $1.69 on 2026-11-18",
+     "runs": 5
+    },
+    {
+     "lane": "classes",
+     "stage": "pack classification",
+     "expected_usd": 0,
+     "basis": "the most of its last 5 run(s): $0.00 on 2026-11-20",
+     "runs": 5
+    }
+   ],
+   "no_history": [],
+   "hits": []
+  },
+  {
+   "unit": "ai-audit-pack-loop",
+   "job": "nightly pack loop",
+   "at": "2026-11-21T03:00:00+00:00",
+   "when": "Sat 2026-11-21 03:00 UTC (Sat 03:00 UTC, in 13h)",
+   "timer_at": "2026-11-21T03:00:00+00:00",
+   "warn": true,
+   "stages": [
+    {
+     "lane": "pack_loop",
+     "stage": "pack-loop sessions",
+     "expected_usd": 1.2530000000000001,
+     "basis": "the most of its last 5 run(s): $1.25 on 2026-11-17",
+     "runs": 5
+    }
+   ],
+   "no_history": [],
+   "hits": [
+    {
+     "cap": "account:gemini",
+     "key": "spend.providers.gemini_usd",
+     "label": "Google Gemini's monthly total",
+     "left": -1.0690000000000008,
+     "need": 0.47625,
+     "before": 0.0,
+     "spent": 9.069,
+     "cap_usd": 8.0
+    },
+    {
+     "cap": "credit:xai",
+     "key": "credit:xai",
+     "label": "xAI (Grok)'s credit ($3.20 read 2026-11-10)",
+     "left": -0.36599999999999966,
+     "need": 1.09,
+     "before": 0.0,
+     "spent": 3.566,
+     "cap_usd": null
+    }
+   ]
+  },
+  {
+   "unit": "ai-audit-rest",
+   "job": "night conductor",
+   "at": "2026-11-22T00:30:00+00:00",
+   "when": "Sun 2026-11-22 00:30 UTC (Sun 00:30 UTC, in 34h)",
+   "timer_at": "2026-11-22T00:30:00+00:00",
+   "warn": true,
+   "stages": [
+    {
+     "lane": "conductor",
+     "stage": "conductor tasks",
+     "expected_usd": 0.41200000000000003,
+     "basis": "the most of its last 5 run(s): $0.41 on 2026-11-18",
+     "runs": 5
+    },
+    {
+     "lane": "hunter_loop",
+     "stage": "tool-loop hunters",
+     "expected_usd": 0,
+     "basis": "the most of its last 5 run(s): $0.00 on 2026-11-20",
+     "runs": 5
+    }
+   ],
+   "no_history": [],
+   "hits": []
+  },
+  {
+   "unit": "ai-audit-batch-review",
+   "job": "nightly batch review",
+   "at": "2026-11-22T01:30:00+00:00",
+   "when": "Sun 2026-11-22 01:30 UTC (Sun 01:30 UTC, in 35h)",
+   "timer_at": "2026-11-22T01:30:00+00:00",
+   "warn": true,
+   "stages": [
+    {
+     "lane": "audit_batch",
+     "stage": "the Opus review",
+     "expected_usd": 1.6939999999999997,
+     "basis": "the most of its last 5 run(s): $1.69 on 2026-11-18",
+     "runs": 5
+    },
+    {
+     "lane": "classes",
+     "stage": "pack classification",
+     "expected_usd": 0,
+     "basis": "the most of its last 5 run(s): $0.00 on 2026-11-20",
+     "runs": 5
+    }
+   ],
+   "no_history": [],
+   "hits": []
+  },
+  {
+   "unit": "ai-audit-pack-loop",
+   "job": "nightly pack loop",
+   "at": "2026-11-22T03:00:00+00:00",
+   "when": "Sun 2026-11-22 03:00 UTC (Sun 03:00 UTC, in 37h)",
+   "timer_at": "2026-11-22T03:00:00+00:00",
+   "warn": false,
+   "stages": [
+    {
+     "lane": "pack_loop",
+     "stage": "pack-loop sessions",
+     "expected_usd": 1.2530000000000001,
+     "basis": "the most of its last 5 run(s): $1.25 on 2026-11-17",
+     "runs": 5
+    }
+   ],
+   "no_history": [],
+   "hits": [
+    {
+     "cap": "account:gemini",
+     "key": "spend.providers.gemini_usd",
+     "label": "Google Gemini's monthly total",
+     "left": -1.0690000000000008,
+     "need": 0.47625,
+     "before": 0.47625,
+     "spent": 9.069,
+     "cap_usd": 8.0
+    },
+    {
+     "cap": "credit:xai",
+     "key": "credit:xai",
+     "label": "xAI (Grok)'s credit ($3.20 read 2026-11-10)",
+     "left": -0.36599999999999966,
+     "need": 1.09,
+     "before": 1.09,
+     "spent": 3.566,
+     "cap_usd": null
+    }
+   ]
+  },
+  {
+   "unit": "ai-audit-wiki-refresh",
+   "job": "weekly wiki refresh",
+   "at": "2026-11-22T04:30:00+00:00",
+   "when": "Sun 2026-11-22 04:30 UTC (Sun 04:30 UTC, in 38h)",
+   "timer_at": "2026-11-22T04:30:00+00:00",
+   "warn": false,
+   "stages": [
+    {
+     "lane": "wiki",
+     "stage": "wiki pages",
+     "expected_usd": null,
+     "basis": "no history: no finished run in the journal window",
+     "runs": 0
+    }
+   ],
+   "no_history": [
+    "wiki"
+   ],
+   "hits": []
+  },
+  {
+   "unit": "ai-audit-rest",
+   "job": "night conductor",
+   "at": "2026-11-23T00:30:00+00:00",
+   "when": "Mon 2026-11-23 00:30 UTC (Mon 00:30 UTC, in 58h)",
+   "timer_at": "2026-11-23T00:30:00+00:00",
+   "warn": false,
+   "stages": [
+    {
+     "lane": "conductor",
+     "stage": "conductor tasks",
+     "expected_usd": 0.41200000000000003,
+     "basis": "the most of its last 5 run(s): $0.41 on 2026-11-18",
+     "runs": 5
+    },
+    {
+     "lane": "hunter_loop",
+     "stage": "tool-loop hunters",
+     "expected_usd": 0,
+     "basis": "the most of its last 5 run(s): $0.00 on 2026-11-20",
+     "runs": 5
+    }
+   ],
+   "no_history": [],
+   "hits": []
+  },
+  {
+   "unit": "ai-audit-batch-review",
+   "job": "nightly batch review",
+   "at": "2026-11-23T01:30:00+00:00",
+   "when": "Mon 2026-11-23 01:30 UTC (Mon 01:30 UTC, in 59h)",
+   "timer_at": "2026-11-23T01:30:00+00:00",
+   "warn": false,
+   "stages": [
+    {
+     "lane": "audit_batch",
+     "stage": "the Opus review",
+     "expected_usd": 1.6939999999999997,
+     "basis": "the most of its last 5 run(s): $1.69 on 2026-11-18",
+     "runs": 5
+    },
+    {
+     "lane": "classes",
+     "stage": "pack classification",
+     "expected_usd": 0,
+     "basis": "the most of its last 5 run(s): $0.00 on 2026-11-20",
+     "runs": 5
+    }
+   ],
+   "no_history": [],
+   "hits": []
+  },
+  {
+   "unit": "ai-audit-pack-loop",
+   "job": "nightly pack loop",
+   "at": "2026-11-23T03:00:00+00:00",
+   "when": "Mon 2026-11-23 03:00 UTC (Mon 03:00 UTC, in 61h)",
+   "timer_at": "2026-11-23T03:00:00+00:00",
+   "warn": false,
+   "stages": [
+    {
+     "lane": "pack_loop",
+     "stage": "pack-loop sessions",
+     "expected_usd": 1.2530000000000001,
+     "basis": "the most of its last 5 run(s): $1.25 on 2026-11-17",
+     "runs": 5
+    }
+   ],
+   "no_history": [],
+   "hits": [
+    {
+     "cap": "lane:pack_loop",
+     "key": "spend.lanes.pack_loop_usd",
+     "label": "the pack_loop lane",
+     "left": 3.812999999999999,
+     "need": 1.5662500000000001,
+     "before": 3.1325000000000003,
+     "spent": 22.187,
+     "cap_usd": 26.0
+    },
+    {
+     "cap": "account:gemini",
+     "key": "spend.providers.gemini_usd",
+     "label": "Google Gemini's monthly total",
+     "left": -1.0690000000000008,
+     "need": 0.47625,
+     "before": 0.9525,
+     "spent": 9.069,
+     "cap_usd": 8.0
+    },
+    {
+     "cap": "credit:xai",
+     "key": "credit:xai",
+     "label": "xAI (Grok)'s credit ($3.20 read 2026-11-10)",
+     "left": -0.36599999999999966,
+     "need": 1.09,
+     "before": 2.18,
+     "spent": 3.566,
+     "cap_usd": null
+    }
+   ]
+  },
+  {
+   "unit": "ai-audit-rest",
+   "job": "night conductor",
+   "at": "2026-11-24T00:30:00+00:00",
+   "when": "Tue 2026-11-24 00:30 UTC (Tue 00:30 UTC, in 82h)",
+   "timer_at": "2026-11-24T00:30:00+00:00",
+   "warn": false,
+   "stages": [
+    {
+     "lane": "conductor",
+     "stage": "conductor tasks",
+     "expected_usd": 0.41200000000000003,
+     "basis": "the most of its last 5 run(s): $0.41 on 2026-11-18",
+     "runs": 5
+    },
+    {
+     "lane": "hunter_loop",
+     "stage": "tool-loop hunters",
+     "expected_usd": 0,
+     "basis": "the most of its last 5 run(s): $0.00 on 2026-11-20",
+     "runs": 5
+    }
+   ],
+   "no_history": [],
+   "hits": []
+  },
+  {
+   "unit": "ai-audit-batch-review",
+   "job": "nightly batch review",
+   "at": "2026-11-24T01:30:00+00:00",
+   "when": "Tue 2026-11-24 01:30 UTC (Tue 01:30 UTC, in 83h)",
+   "timer_at": "2026-11-24T01:30:00+00:00",
+   "warn": false,
+   "stages": [
+    {
+     "lane": "audit_batch",
+     "stage": "the Opus review",
+     "expected_usd": 1.6939999999999997,
+     "basis": "the most of its last 5 run(s): $1.69 on 2026-11-18",
+     "runs": 5
+    },
+    {
+     "lane": "classes",
+     "stage": "pack classification",
+     "expected_usd": 0,
+     "basis": "the most of its last 5 run(s): $0.00 on 2026-11-20",
+     "runs": 5
+    }
+   ],
+   "no_history": [],
+   "hits": []
+  },
+  {
+   "unit": "ai-audit-pack-loop",
+   "job": "nightly pack loop",
+   "at": "2026-11-24T03:00:00+00:00",
+   "when": "Tue 2026-11-24 03:00 UTC (Tue 03:00 UTC, in 85h)",
+   "timer_at": "2026-11-24T03:00:00+00:00",
+   "warn": false,
+   "stages": [
+    {
+     "lane": "pack_loop",
+     "stage": "pack-loop sessions",
+     "expected_usd": 1.2530000000000001,
+     "basis": "the most of its last 5 run(s): $1.25 on 2026-11-17",
+     "runs": 5
+    }
+   ],
+   "no_history": [],
+   "hits": [
+    {
+     "cap": "lane:pack_loop",
+     "key": "spend.lanes.pack_loop_usd",
+     "label": "the pack_loop lane",
+     "left": 3.812999999999999,
+     "need": 1.5662500000000001,
+     "before": 4.69875,
+     "spent": 22.187,
+     "cap_usd": 26.0
+    },
+    {
+     "cap": "account:gemini",
+     "key": "spend.providers.gemini_usd",
+     "label": "Google Gemini's monthly total",
+     "left": -1.0690000000000008,
+     "need": 0.47625,
+     "before": 1.42875,
+     "spent": 9.069,
+     "cap_usd": 8.0
+    },
+    {
+     "cap": "credit:xai",
+     "key": "credit:xai",
+     "label": "xAI (Grok)'s credit ($3.20 read 2026-11-10)",
+     "left": -0.36599999999999966,
+     "need": 1.09,
+     "before": 3.2700000000000005,
+     "spent": 3.566,
+     "cap_usd": null
+    }
+   ]
+  },
+  {
+   "unit": "ai-audit-rest",
+   "job": "night conductor",
+   "at": "2026-11-25T00:30:00+00:00",
+   "when": "Wed 2026-11-25 00:30 UTC (Wed 00:30 UTC, in 106h)",
+   "timer_at": "2026-11-25T00:30:00+00:00",
+   "warn": false,
+   "stages": [
+    {
+     "lane": "conductor",
+     "stage": "conductor tasks",
+     "expected_usd": 0.41200000000000003,
+     "basis": "the most of its last 5 run(s): $0.41 on 2026-11-18",
+     "runs": 5
+    },
+    {
+     "lane": "hunter_loop",
+     "stage": "tool-loop hunters",
+     "expected_usd": 0,
+     "basis": "the most of its last 5 run(s): $0.00 on 2026-11-20",
+     "runs": 5
+    }
+   ],
+   "no_history": [],
+   "hits": []
+  },
+  {
+   "unit": "ai-audit-batch-review",
+   "job": "nightly batch review",
+   "at": "2026-11-25T01:30:00+00:00",
+   "when": "Wed 2026-11-25 01:30 UTC (Wed 01:30 UTC, in 107h)",
+   "timer_at": "2026-11-25T01:30:00+00:00",
+   "warn": false,
+   "stages": [
+    {
+     "lane": "audit_batch",
+     "stage": "the Opus review",
+     "expected_usd": 1.6939999999999997,
+     "basis": "the most of its last 5 run(s): $1.69 on 2026-11-18",
+     "runs": 5
+    },
+    {
+     "lane": "classes",
+     "stage": "pack classification",
+     "expected_usd": 0,
+     "basis": "the most of its last 5 run(s): $0.00 on 2026-11-20",
+     "runs": 5
+    }
+   ],
+   "no_history": [],
+   "hits": []
+  },
+  {
+   "unit": "ai-audit-pack-loop",
+   "job": "nightly pack loop",
+   "at": "2026-11-25T03:00:00+00:00",
+   "when": "Wed 2026-11-25 03:00 UTC (Wed 03:00 UTC, in 109h)",
+   "timer_at": "2026-11-25T03:00:00+00:00",
+   "warn": false,
+   "stages": [
+    {
+     "lane": "pack_loop",
+     "stage": "pack-loop sessions",
+     "expected_usd": 1.2530000000000001,
+     "basis": "the most of its last 5 run(s): $1.25 on 2026-11-17",
+     "runs": 5
+    }
+   ],
+   "no_history": [],
+   "hits": [
+    {
+     "cap": "lane:pack_loop",
+     "key": "spend.lanes.pack_loop_usd",
+     "label": "the pack_loop lane",
+     "left": 3.812999999999999,
+     "need": 1.5662500000000001,
+     "before": 6.265000000000001,
+     "spent": 22.187,
+     "cap_usd": 26.0
+    },
+    {
+     "cap": "account:gemini",
+     "key": "spend.providers.gemini_usd",
+     "label": "Google Gemini's monthly total",
+     "left": -1.0690000000000008,
+     "need": 0.47625,
+     "before": 1.905,
+     "spent": 9.069,
+     "cap_usd": 8.0
+    },
+    {
+     "cap": "credit:xai",
+     "key": "credit:xai",
+     "label": "xAI (Grok)'s credit ($3.20 read 2026-11-10)",
+     "left": -0.36599999999999966,
+     "need": 1.09,
+     "before": 4.36,
+     "spent": 3.566,
+     "cap_usd": null
+    }
+   ]
+  },
+  {
+   "unit": "ai-audit-rest",
+   "job": "night conductor",
+   "at": "2026-11-26T00:30:00+00:00",
+   "when": "Thu 2026-11-26 00:30 UTC (Thu 00:30 UTC, in 130h)",
+   "timer_at": "2026-11-26T00:30:00+00:00",
+   "warn": false,
+   "stages": [
+    {
+     "lane": "conductor",
+     "stage": "conductor tasks",
+     "expected_usd": 0.41200000000000003,
+     "basis": "the most of its last 5 run(s): $0.41 on 2026-11-18",
+     "runs": 5
+    },
+    {
+     "lane": "hunter_loop",
+     "stage": "tool-loop hunters",
+     "expected_usd": 0,
+     "basis": "the most of its last 5 run(s): $0.00 on 2026-11-20",
+     "runs": 5
+    }
+   ],
+   "no_history": [],
+   "hits": []
+  },
+  {
+   "unit": "ai-audit-batch-review",
+   "job": "nightly batch review",
+   "at": "2026-11-26T01:30:00+00:00",
+   "when": "Thu 2026-11-26 01:30 UTC (Thu 01:30 UTC, in 131h)",
+   "timer_at": "2026-11-26T01:30:00+00:00",
+   "warn": false,
+   "stages": [
+    {
+     "lane": "audit_batch",
+     "stage": "the Opus review",
+     "expected_usd": 1.6939999999999997,
+     "basis": "the most of its last 5 run(s): $1.69 on 2026-11-18",
+     "runs": 5
+    },
+    {
+     "lane": "classes",
+     "stage": "pack classification",
+     "expected_usd": 0,
+     "basis": "the most of its last 5 run(s): $0.00 on 2026-11-20",
+     "runs": 5
+    }
+   ],
+   "no_history": [],
+   "hits": []
+  },
+  {
+   "unit": "ai-audit-pack-loop",
+   "job": "nightly pack loop",
+   "at": "2026-11-26T03:00:00+00:00",
+   "when": "Thu 2026-11-26 03:00 UTC (Thu 03:00 UTC, in 133h)",
+   "timer_at": "2026-11-26T03:00:00+00:00",
+   "warn": false,
+   "stages": [
+    {
+     "lane": "pack_loop",
+     "stage": "pack-loop sessions",
+     "expected_usd": 1.2530000000000001,
+     "basis": "the most of its last 5 run(s): $1.25 on 2026-11-17",
+     "runs": 5
+    }
+   ],
+   "no_history": [],
+   "hits": [
+    {
+     "cap": "lane:pack_loop",
+     "key": "spend.lanes.pack_loop_usd",
+     "label": "the pack_loop lane",
+     "left": 3.812999999999999,
+     "need": 1.5662500000000001,
+     "before": 7.831250000000001,
+     "spent": 22.187,
+     "cap_usd": 26.0
+    },
+    {
+     "cap": "account:gemini",
+     "key": "spend.providers.gemini_usd",
+     "label": "Google Gemini's monthly total",
+     "left": -1.0690000000000008,
+     "need": 0.47625,
+     "before": 2.38125,
+     "spent": 9.069,
+     "cap_usd": 8.0
+    },
+    {
+     "cap": "account:xai",
+     "key": "spend.providers.xai_usd",
+     "label": "xAI (Grok)'s monthly total",
+     "left": 5.732,
+     "need": 1.09,
+     "before": 5.45,
+     "spent": 6.268,
+     "cap_usd": 12.0
+    },
+    {
+     "cap": "credit:xai",
+     "key": "credit:xai",
+     "label": "xAI (Grok)'s credit ($3.20 read 2026-11-10)",
+     "left": -0.36599999999999966,
+     "need": 1.09,
+     "before": 5.45,
+     "spent": 3.566,
+     "cap_usd": null
+    }
+   ]
+  },
+  {
+   "unit": "ai-audit-rest",
+   "job": "night conductor",
+   "at": "2026-11-27T00:30:00+00:00",
+   "when": "Fri 2026-11-27 00:30 UTC (Fri 00:30 UTC, in 154h)",
+   "timer_at": "2026-11-27T00:30:00+00:00",
+   "warn": false,
+   "stages": [
+    {
+     "lane": "conductor",
+     "stage": "conductor tasks",
+     "expected_usd": 0.41200000000000003,
+     "basis": "the most of its last 5 run(s): $0.41 on 2026-11-18",
+     "runs": 5
+    },
+    {
+     "lane": "hunter_loop",
+     "stage": "tool-loop hunters",
+     "expected_usd": 0,
+     "basis": "the most of its last 5 run(s): $0.00 on 2026-11-20",
+     "runs": 5
+    }
+   ],
+   "no_history": [],
+   "hits": []
+  },
+  {
+   "unit": "ai-audit-batch-review",
+   "job": "nightly batch review",
+   "at": "2026-11-27T01:30:00+00:00",
+   "when": "Fri 2026-11-27 01:30 UTC (Fri 01:30 UTC, in 155h)",
+   "timer_at": "2026-11-27T01:30:00+00:00",
+   "warn": false,
+   "stages": [
+    {
+     "lane": "audit_batch",
+     "stage": "the Opus review",
+     "expected_usd": 1.6939999999999997,
+     "basis": "the most of its last 5 run(s): $1.69 on 2026-11-18",
+     "runs": 5
+    },
+    {
+     "lane": "classes",
+     "stage": "pack classification",
+     "expected_usd": 0,
+     "basis": "the most of its last 5 run(s): $0.00 on 2026-11-20",
+     "runs": 5
+    }
+   ],
+   "no_history": [],
+   "hits": []
+  },
+  {
+   "unit": "ai-audit-pack-loop",
+   "job": "nightly pack loop",
+   "at": "2026-11-27T03:00:00+00:00",
+   "when": "Fri 2026-11-27 03:00 UTC (Fri 03:00 UTC, in 157h)",
+   "timer_at": "2026-11-27T03:00:00+00:00",
+   "warn": false,
+   "stages": [
+    {
+     "lane": "pack_loop",
+     "stage": "pack-loop sessions",
+     "expected_usd": 1.2530000000000001,
+     "basis": "the most of its last 5 run(s): $1.25 on 2026-11-17",
+     "runs": 5
+    }
+   ],
+   "no_history": [],
+   "hits": [
+    {
+     "cap": "lane:pack_loop",
+     "key": "spend.lanes.pack_loop_usd",
+     "label": "the pack_loop lane",
+     "left": 3.812999999999999,
+     "need": 1.5662500000000001,
+     "before": 9.3975,
+     "spent": 22.187,
+     "cap_usd": 26.0
+    },
+    {
+     "cap": "account:gemini",
+     "key": "spend.providers.gemini_usd",
+     "label": "Google Gemini's monthly total",
+     "left": -1.0690000000000008,
+     "need": 0.47625,
+     "before": 2.8575,
+     "spent": 9.069,
+     "cap_usd": 8.0
+    },
+    {
+     "cap": "account:xai",
+     "key": "spend.providers.xai_usd",
+     "label": "xAI (Grok)'s monthly total",
+     "left": 5.732,
+     "need": 1.09,
+     "before": 6.54,
+     "spent": 6.268,
+     "cap_usd": 12.0
+    },
+    {
+     "cap": "credit:xai",
+     "key": "credit:xai",
+     "label": "xAI (Grok)'s credit ($3.20 read 2026-11-10)",
+     "left": -0.36599999999999966,
+     "need": 1.09,
+     "before": 6.54,
+     "spent": 3.566,
+     "cap_usd": null
+    }
+   ]
+  }
+ ],
+ "problems": [],
+ "unmapped_lanes": [],
+ "unscheduled_lanes": {
+  "audit": "merge and sync audits, per merge (the hourly merge poll and the API), not a run of fixed size",
+  "eval": "model and prompt evals, run by hand",
+  "fixer_eval": "scripts/fixer_eval_run.py, run by hand",
+  "prose_rules": "`ai-audit prose-rules --llm`, run by hand",
+  "recurrence": "the recurrence judge, retired by #415",
+  "ask": "the wiki's ask box, per question"
+ },
+ "month_by_lane": {
+  "audit_batch": 23.09,
+  "pack_loop": 22.187,
+  "wiki": 7.2,
+  "conductor": 7.144,
+  "eval": 4.5,
+  "audit": 1.6117
+ },
+ "caps": {
+  "lane:pack_loop": {
+   "key": "spend.lanes.pack_loop_usd",
+   "label": "the pack_loop lane",
+   "cap": 26.0,
+   "spent": 22.187,
+   "left": 3.812999999999999,
+   "reset": "2026-12-01"
+  },
+  "lane:audit_batch": {
+   "key": "spend.lanes.audit_batch_usd",
+   "label": "the audit_batch lane",
+   "cap": 40.0,
+   "spent": 23.09,
+   "left": 16.91,
+   "reset": "2026-12-01"
+  },
+  "lane:conductor": {
+   "key": "spend.lanes.conductor_usd",
+   "label": "the conductor lane",
+   "cap": 12.0,
+   "spent": 7.144,
+   "left": 4.856,
+   "reset": "2026-12-01"
+  },
+  "lane:wiki": {
+   "key": "spend.lanes.wiki_usd",
+   "label": "the wiki lane",
+   "cap": 20.0,
+   "spent": 7.199999999999999,
+   "left": 12.8,
+   "reset": "2026-12-01"
+  },
+  "lane:classes": {
+   "key": "spend.lanes.classes_usd",
+   "label": "the classes lane",
+   "cap": 3.0,
+   "spent": 0,
+   "left": 3.0,
+   "reset": "2026-12-01"
+  },
+  "lane:hunter_loop": {
+   "key": "spend.lanes.hunter_loop_usd",
+   "label": "the hunter_loop lane",
+   "cap": 15.0,
+   "spent": 0,
+   "left": 15.0,
+   "reset": "2026-12-01"
+  },
+  "lane:hunter_weekly": {
+   "key": "spend.lanes.hunter_weekly_usd",
+   "label": "the hunter_weekly lane",
+   "cap": 15.0,
+   "spent": 0,
+   "left": 15.0,
+   "reset": "2026-12-01"
+  },
+  "account:anthropic": {
+   "key": "spend.total_usd",
+   "label": "Anthropic (Claude)'s monthly total",
+   "cap": 90.0,
+   "spent": 50.3957,
+   "left": 39.6043,
+   "reset": "2026-12-01"
+  },
+  "credit:anthropic": {
+   "key": "credit:anthropic",
+   "label": "Anthropic (Claude)'s credit ($60.00 read 2026-11-17)",
+   "cap": null,
+   "spent": 5.8025,
+   "left": 54.1975,
+   "reset": null
+  },
+  "account:gemini": {
+   "key": "spend.providers.gemini_usd",
+   "label": "Google Gemini's monthly total",
+   "cap": 8.0,
+   "spent": 9.069,
+   "left": -1.0690000000000008,
+   "reset": "2026-12-01"
+  },
+  "account:xai": {
+   "key": "spend.providers.xai_usd",
+   "label": "xAI (Grok)'s monthly total",
+   "cap": 12.0,
+   "spent": 6.268,
+   "left": 5.732,
+   "reset": "2026-12-01"
+  },
+  "credit:xai": {
+   "key": "credit:xai",
+   "label": "xAI (Grok)'s credit ($3.20 read 2026-11-10)",
+   "cap": null,
+   "spent": 3.566,
+   "left": -0.36599999999999966,
+   "reset": null
+  },
+  "account:openai": {
+   "key": "spend.providers.openai_usd",
+   "label": "OpenAI's monthly total",
+   "cap": 10.0,
+   "spent": 0,
+   "left": 10.0,
+   "reset": "2026-12-01"
+  },
+  "account:vertex": {
+   "key": "spend.providers.vertex_usd",
+   "label": "Google Vertex AI's monthly total",
+   "cap": 0.0,
+   "spent": 0,
+   "left": 0.0,
+   "reset": "2026-12-01"
+  },
+  "account:bedrock": {
+   "key": "spend.providers.bedrock_usd",
+   "label": "AWS Bedrock's monthly total",
+   "cap": 0.0,
+   "spent": 0,
+   "left": 0.0,
+   "reset": "2026-12-01"
+  },
+  "account:azure": {
+   "key": "spend.providers.azure_usd",
+   "label": "Microsoft Azure's monthly total",
+   "cap": 0.0,
+   "spent": 0,
+   "left": 0.0,
+   "reset": "2026-12-01"
+  },
+  "account:openrouter": {
+   "key": "spend.providers.openrouter_usd",
+   "label": "OpenRouter's monthly total",
+   "cap": 0.0,
+   "spent": 0,
+   "left": 0.0,
+   "reset": "2026-12-01"
+  }
+ }
+}
