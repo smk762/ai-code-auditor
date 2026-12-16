@@ -94,6 +94,12 @@ def test_the_first_record_stands_and_a_second_call_only_appends(tmp_path: Path) 
     assert listed["total"] == 1 and listed["attempts"] == 1 and listed["records"][0]["agent"] == OPUS
 
 
+def test_a_torn_last_line_does_not_swallow_the_next_record(tmp_path: Path) -> None:
+    (tmp_path / opened_prs.LOG_NAME).write_text('{"kind": "rec', encoding="utf-8")
+    assert opened_prs.register(tmp_path, agent=OPUS, repo="lantern", pr=7, head=HEAD, pack_backed=False)["recorded"]
+    assert [r["agent"] for r in opened_prs.records(tmp_path)] == [OPUS]
+
+
 def test_two_callers_at_once_leave_one_record(tmp_path: Path) -> None:
     barrier = threading.Barrier(2)
     out: list[dict] = []

@@ -177,8 +177,16 @@ def _locked(file: Path) -> Iterator[None]:
 
 
 def _append(file: Path, row: dict[str, Any]) -> None:
-    with file.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(row, sort_keys=True) + "\n")
+    """Append *row* as a line of its own: a torn last line (a crash mid-write) is closed first, so it can't swallow
+    this one."""
+    with file.open("ab") as fh:
+        if fh.tell():
+            with file.open("rb") as rd:
+                rd.seek(-1, os.SEEK_END)
+                torn = rd.read(1) != b"\n"
+            if torn:
+                fh.write(b"\n")
+        fh.write((json.dumps(row, sort_keys=True) + "\n").encode("utf-8"))
         fh.flush()
 
 

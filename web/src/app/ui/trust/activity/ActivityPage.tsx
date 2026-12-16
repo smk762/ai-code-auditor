@@ -133,7 +133,7 @@ function OpenedPrs() {
               <>
                 <textarea ref={box} readOnly rows={2} value={hand.instruction} aria-label="Agent instruction" />
                 <div className="row">
-                  <button type="button" className="secondary" onClick={async () => { if (box.current) setHand({ ...hand, copied: await copyFrom(box.current) }); }}>Copy</button>
+                  <button type="button" className="secondary" onClick={async () => { if (!box.current) return; const mine = turn.current; const copied = await copyFrom(box.current); if (turn.current === mine) setHand((h) => h && { ...h, copied }); }}>Copy</button>
                   <span className="muted" role="status">{hand.copied ? "Copied." : "Not copied yet: press Copy."}</span>
                 </div>
                 <details><summary>What the agent will read</summary><textarea readOnly rows={6} value={hand.prompt} aria-label="Full instructions" /></details>
