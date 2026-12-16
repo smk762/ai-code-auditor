@@ -2,11 +2,11 @@
 import { ChevronRight, Monitor, Moon, PanelLeftClose, PanelLeftOpen, Sun } from "lucide-react";
 import { useId, useState } from "react";
 import { GROUPS, type NavGroup, type NavItem, type Place } from "@/lib/nav";
-import { applyTheme, RAIL_KEY, THEME_KEY, usePref } from "@/lib/prefs";
+import { applyRail, applyTheme, RAIL_KEY, THEME_KEY, usePref } from "@/lib/prefs";
 import { AppLink } from "./AppLink";
 import { Icon } from "./Icon";
 
-function Item({ item, place, onGo }: { item: NavItem; place: Place | null; onGo: () => void }) {
+function Item({ item, place, tucked, onGo }: { item: NavItem; place: Place | null; tucked: boolean; onGo: () => void }) {
   const here = place?.item === item;
   const id = useId();
   // Open by itself on its own pages; a click on the arrow wins until the page changes away from or to this item.
@@ -14,7 +14,7 @@ function Item({ item, place, onGo }: { item: NavItem; place: Place | null; onGo:
   const open = toggled && toggled.here === here ? toggled.open : here;
   const kids = item.children;
   return (
-    <li>
+    <li data-tucked={tucked || undefined}>
       <div className="side-row" data-here={here || undefined}>
         <AppLink href={item.href} title={item.label} onClick={onGo}
           aria-current={here && !place?.child ? "page" : undefined}>
@@ -53,9 +53,10 @@ function Group({ group, place, onGo }: { group: NavGroup; place: Place | null; o
           <span>{group.label}</span><ChevronRight size={12} aria-hidden="true" />
         </button>
       </h2>
-      {/* A folded group still shows the page you are on, so the menu always says where you are. */}
+      {/* A folded group still shows the page you are on, so the menu always says where you are. The rest are hidden
+          by the stylesheet, not left out: the strip of icons has no heading to unfold a group with, so it shows all. */}
       <ul id={id}>
-        {group.items.filter((i) => open || place?.item === i).map((i) => <Item key={i.href} item={i} place={place} onGo={onGo} />)}
+        {group.items.map((i) => <Item key={i.href} item={i} place={place} tucked={!open && place?.item !== i} onGo={onGo} />)}
       </ul>
     </section>
   );
@@ -95,9 +96,9 @@ export function Sidebar({ place, open, onGo }: { place: Place | null; open: bool
         <ThemeButton />
         <button type="button" className="side-tool side-fold" aria-pressed={folded} title={folded ? "Widen the menu" : "Fold the menu"}
           onClick={() => {
-            setRail(folded ? "" : "rail");
-            document.documentElement.toggleAttribute("data-sidebar", false);
-            if (!folded) document.documentElement.setAttribute("data-sidebar", "rail");
+            const next = folded ? "" : "rail";
+            setRail(next);
+            applyRail(next);
           }}>
           {folded ? <PanelLeftOpen size={16} aria-hidden="true" /> : <PanelLeftClose size={16} aria-hidden="true" />}
           <span className="side-text">Fold menu</span>
