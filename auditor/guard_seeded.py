@@ -462,7 +462,7 @@ def run(output_dir: str | Path | None = None, *, packs_from: str | Path | None =
         statuses: tuple[str, ...] = ("proven",), runner: Any = None, tracer: Tracer | None = None,
         rule_runner: Any = None, seed: str | None = None) -> dict[str, Any]:
     """Plant every seed for each guard's class and record what its check caught."""
-    from auditor.class_packs import _default_runner
+    from auditor.class_packs import default_runner
     from auditor.pack_gc import mirror_paths
 
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
@@ -471,7 +471,7 @@ def run(output_dir: str | Path | None = None, *, packs_from: str | Path | None =
     y, w, _ = now.isocalendar()
     seed = seed or f"{y}-W{w:02d}"
     venv = Path(os.getenv("AI_AUDIT_VALIDATE_VENV_DIR") or out / "_validate_venvs")
-    runner = runner or _default_runner(out)
+    runner = runner or default_runner(out)
     tracer = tracer or (lambda tree, test: trace_proof(tree, test, venv_cache=venv))
     seeds = load_seeds(seeds_path)
     mpaths = mirror_paths(mirrors_path)

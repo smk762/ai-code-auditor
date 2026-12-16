@@ -249,13 +249,17 @@ def _ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner, build: bool)
             _docker(["build", "-q", "--label", f"{LABEL}.src={src}", "-t", image, "-f", str(DOCKER_DIR / dockerfile),
                      str(DOCKER_DIR)], run=run, timeout=1800)
     want = egress_digest(hosts, subnet, src)
-    got = _docker(["inspect", "-f", "{{.State.Running}} {{index .Config.Labels \"" + LABEL + ".egress\"}}",
-                   cfg.proxy], run=run, check=False)
-    if got.returncode == 0 and got.stdout.split() == ["true", want]:
+    # A proxy in docker's restart loop reads Running true: only a running one that isn't restarting is kept.
+    got = _docker(["inspect", "-f", "{{.State.Running}} {{.State.Restarting}} {{index .Config.Labels \"" + LABEL
+                   + ".egress\"}}", cfg.proxy], run=run, check=False)
+    if got.returncode == 0 and got.stdout.split() == ["true", "false", want]:
         return
     _docker(["rm", "-f", cfg.proxy], run=run, check=False)
     _docker(["run", "-d", "--name", cfg.proxy, "--restart", "unless-stopped", "--network", "bridge",
-             "--label", f"{LABEL}=1", "--label", f"{LABEL}.egress={want}", "--read-only", "--tmpfs", BOX_TMP,
+             "--label", f"{LABEL}=1", "--label", f"{LABEL}.egress={want}", "--read-only",
+             # the mode said outright: a tmpfs docker remounts on a restart (a reboot) otherwise comes back 755 root,
+             # and the proxy, run as nobody, can't write its config
+             "--tmpfs", f"{BOX_TMP}:mode=1777",
              "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-e", f"TMPDIR={BOX_TMP}",
              "-e", f"BOX_EGRESS={','.join(hosts)}", "-e", f"BOX_ALLOW={subnet}", cfg.proxy_image], run=run)
     _docker(["network", "connect", cfg.network, cfg.proxy], run=run)
@@ -467,13 +471,14 @@ def sweep(cfg: BoxConfig, *, run: Runner = subprocess.run, now: float | None = N
     removed: list[str] = []
     try:
         out = _docker(["ps", "-a", "--filter", f"label={LABEL}.session", "--format", "{{.Names}} {{.State}}"],
-                      run=run, check=False).stdout
-    except (subprocess.SubprocessError, OSError):
+                      run=run).stdout
+    except (subprocess.SubprocessError, OSError) as exc:  # no listing: an unknown running set deletes nothing
+        logger.warning("agent-box: sweep skipped, docker ps failed: %s", type(exc).__name__)
         return removed
     running = set()
     for line in out.splitlines():
         cname, _, state = line.partition(" ")
-        if state.strip() == "running":
+        if state.strip() in ("running", "paused", "restarting"):  # a paused box is still a live session's
             running.add(cname.removeprefix("argus-box-"))
     root = cfg.root_path
     if root.is_dir():

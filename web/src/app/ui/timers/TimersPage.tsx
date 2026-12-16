@@ -6,6 +6,7 @@ import { Card, Empty, Grid, Kpi, PageHead, StaleNote, Waiting } from "@/componen
 import { useApi } from "@/lib/api";
 import { ago, duration, int } from "@/lib/format";
 import { olderThan } from "../night/age";
+import { StandingAgents } from "./StandingAgents";
 import { HEALTH, jobUrl, nextUnit, resultTone, shortName, sitePath, type Snapshot, type Unit, untilRun } from "./timers";
 
 const when = (iso: string) => (iso ? new Date(iso).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "—");
@@ -129,6 +130,7 @@ export function TimersPage() {
           }}</SidePanel>
         </>
       )}
+      <StandingAgents />
     </div>
   );
 }

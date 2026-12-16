@@ -144,7 +144,7 @@ def test_a_prompt_bump_asks_again_only_where_an_earlier_answer_was_carved_up(tmp
 
 def test_the_v2_classes_and_their_title_rules() -> None:
     tax = fc.taxonomy()
-    assert tax.get("undecodable_input").guard == "helper" and tax.get("debug_print").guard == "ruff"
+    assert tax.get("undecodable_input").guard == "check" and tax.get("debug_print").guard == "ruff"
     assert tax.ids.index("undecodable_input") < tax.ids.index("unhandled_error")
     cases = {
         "Non-UTF-8 ignore file crashes the check": "undecodable_input",

@@ -257,6 +257,52 @@ def test_a_guard_test_that_lists_files_with_git_passes_in_the_proof_export(mirro
     assert _files_under(mirror.path) == untouched
 
 
+def test_a_proof_runs_under_a_tripwire_and_a_scope_that_allows_no_network(tmp_path: Path, monkeypatch) -> None:
+    """The policy of the end-to-end proof in test_validate_fs, for hosts without Landlock (#771)."""
+    from auditor import evidence, netns, tripwire
+    from auditor.proc import child_env
+
+    tree, seen = tmp_path / "run" / "dev", {}
+    (tree / "scripts").mkdir(parents=True)
+
+    def fake(t, base, tests, **kw):
+        wire = tripwire.active()
+        assert wire is not None
+        seen.update(home=child_env()["HOME"], wire=str(wire.home), writable=netns.fs_paths(t / "scripts", ["python"])[1])
+        return evidence.ReproResult(patched={"t": "passed"})
+
+    monkeypatch.setattr(evidence, "run_repro", fake)
+    res = cp.default_runner(tmp_path / "out")(tree, lambda: None, ["t.py"])
+    assert res.patched == {"t": "passed"}
+    assert seen["home"] == seen["wire"] and not Path(seen["home"]).exists()  # a decoy, gone with the run
+    whole = str(tree.resolve())
+    assert whole in seen["writable"]  # the whole export, not just the guard's own project
+    assert tripwire.active() is None and whole not in netns.fs_paths(tree / "scripts", ["python"])[1]
+
+
+def test_a_scoped_class_says_what_its_guard_covers(tmp_path: Path) -> None:
+    """#771, the owner's scope: fail_open and unbounded_resource guard what a helper can fix, undecodable_input is
+    check-only, and the brief says what to do with a repo whose findings are all outside the scope."""
+    def desc(cls: str) -> str:
+        kids = [{"work_item_id": f"{cls}{i}", "repo": {"name": f"r{i}"}, "priority": {"severity": "LOW"}}
+                for i in range(2)]
+        return cp.build(cls, kids).narrative["description"]
+
+    for cls, helper in (("fail_open", "argus_cortex.auth"), ("unbounded_resource", "argus_cortex.limits")):
+        assert "**Scope of the guard.**" in desc(cls) and helper in desc(cls) and "--exempt" in desc(cls)
+    assert "**Scope of the guard.**" not in desc("ssrf")
+    assert "**Guard type:** check" in desc("undecodable_input") and "No shared helper" in desc("undecodable_input")
+
+
+def test_a_check_only_class_never_needs_a_helper_import() -> None:
+    from auditor.class_coverage import coverage
+
+    guard = {"r1": {"commit": "a" * 40, "proof_test": "t.py", "proof": {"status": "proven"}}}
+    for kind, done in (("check", True), ("helper", False)):
+        cov = coverage({"guard_type": kind, "class_guard": guard, "reference_helper": "argus_cortex.x"}, {"r1": 1})
+        assert cov["done"] is done, kind
+
+
 # ── closing children: only what the guard's own rule covers ─────────────────
 
 NOW = datetime(2026, 11, 16, tzinfo=UTC)

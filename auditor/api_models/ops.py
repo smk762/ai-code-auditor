@@ -1,5 +1,6 @@
 """Operations: the night summary (``auditor/ui_night.py``), the pack loop's session errors
-(``auditor/provider_errors.py``) and the host's timers (``auditor/timers.py``)."""
+(``auditor/provider_errors.py``), the host's timers (``auditor/timers.py``) and the standing agents
+(``auditor/standing_agents.py``)."""
 from __future__ import annotations
 
 from typing import Any, Literal
@@ -221,3 +222,41 @@ class Timers(Shape):
     generated_at: str
     run_days: int
     units: list[TimerUnit]
+
+
+# ── standing agents ──────────────────────────────────────────────────────────
+
+StandingStatus = Literal["waiting", "ok", "overdue", "expired", "stopped", "ended"]
+
+
+class StandingRun(Shape):
+    at: str
+    outcome: Literal["quiet", "messaged", "failed", "done"]
+    note: str
+    cost_usd: float
+
+
+class StandingAgent(Shape):
+    id: str
+    responsibility: str
+    when: str
+    until: str
+    status: StandingStatus
+    why: str
+    last_run: str
+    spent_usd: float
+    spend_cap_usd: float
+    runs: list[StandingRun]  # oldest first
+
+
+class StandingAgents(Shape):
+    agents: list[StandingAgent]
+
+
+class StandingHandoff(Shape):
+    id: str
+    status: StandingStatus
+    why: str
+    url: str
+    prompt: str
+    instruction: str
