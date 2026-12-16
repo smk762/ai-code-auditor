@@ -48,8 +48,11 @@ def get_work_history_json(repo: str = Query(default="", max_length=200),
 @router.get("/audit/work/pack.json", responses=answers(WorkPack))
 def get_work_pack_json(id: str = Query(..., min_length=1, max_length=200),  # query-parameter name
                        out_dir: str = Depends(output_dir)) -> JSONResponse:
-    """One pack: its row in the queue, and its brief rendered to HTML ("" when its file is gone)."""
-    from auditor import ui
+    """One pack: its row in the queue, and its brief with what agents reported on it, rendered to HTML ("" when its
+    file is gone)."""
+    from conductor.publish import public_base_url
+
+    from auditor import pack_feedback, ui
     from auditor.agent_pack import AgentCodingPack, load_pack
     from auditor.work import pack_row
 
@@ -57,8 +60,12 @@ def get_work_pack_json(id: str = Query(..., min_length=1, max_length=200),  # qu
     if row is None:
         raise HTTPException(status_code=404, detail=f"Pack {id!r} not found.")
     data = load_pack(out_dir, id)
-    # the panel's heading is the title already, so the brief's own "# ..." line goes
-    brief = re.sub(r"\A# [^\n]*\n", "", AgentCodingPack.from_dict(data).to_brief_md()) if data else ""
+    brief = ""
+    if data:
+        # the panel's heading is the title already, so the brief's own "# ..." line goes
+        brief = re.sub(r"\A# [^\n]*\n", "", AgentCodingPack.from_dict(data, fallback_id=id).to_brief_md(
+            link_base=public_base_url()))
+        brief += pack_feedback.brief_section(pack_feedback.for_pack(out_dir, id))
     return JSONResponse({"pack": row, "brief_html": ui.render_markdown(brief, id_prefix="brief-")})
 
 

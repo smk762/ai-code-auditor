@@ -26,6 +26,10 @@ export function usePref(key: string): [string, (v: string) => void] {
   return [value, useCallback((v: string) => write(key, v), [key])];
 }
 
+/** Change a stored value from what is stored now. An effect needs this rather than usePref's value, which is still ""
+ *  in the first effects after a page load (the exported HTML has no stored values). */
+export const updatePref = (key: string, change: (was: string) => string) => write(key, change(read(key)));
+
 export const THEME_KEY = "ai-audit-theme";
 export const RAIL_KEY = "ai-audit-sidebar";
 
