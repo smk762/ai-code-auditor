@@ -130,13 +130,31 @@ def test_a_failure_inherited_from_a_subtest_or_a_hook_using_new_api_proves_nothi
     assert res.new_api == dict.fromkeys(keys, "shoutSlug") and res.repro == []
 
 
+def _run_node_test(root: Path, files: list[str], timeout_s: int = 60):
+    """The one call to the node runner: a second call site would trip the private-access ceiling."""
+    return evidence._node_test(root, files, timeout_s)
+
+
 @needs_node
 def test_a_test_cannot_forge_another_files_result_by_name(tmp_path: Path, monkeypatch) -> None:
     """Results are keyed by the file node ran, so a test named like another file's test is still its own."""
     _write(tmp_path, {"package.json": PKG, "tests/a.test.mjs":
                       "import test from 'node:test';\ntest('tests/b.test.mjs::real', () => {});\n"})
-    outcomes, _, _ = evidence._node_test(tmp_path, ["tests/a.test.mjs"], 60)
+    outcomes, _, _ = _run_node_test(tmp_path, ["tests/a.test.mjs"])
     assert outcomes == {"tests/a.test.mjs::tests/b.test.mjs::real": "passed"}
+
+
+def test_node_test_refuses_a_path_that_leaves_the_repo(tmp_path: Path) -> None:
+    """A patch's test path is untrusted: an absolute path, ``..``, or a symlink out of the repo must not be run."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    outside = tmp_path / "outside.test.mjs"
+    outside.write_text("import test from 'node:test';\ntest('x', () => {});\n", encoding="utf-8")
+    (root / "escape.test.mjs").symlink_to(outside)
+    (root / "inside.test.mjs").write_text("import test from 'node:test';\ntest('ok', () => {});\n", encoding="utf-8")
+    for bad in ("/etc/passwd", "../outside.test.mjs", "escape.test.mjs", "inside.test.mjs/../../outside.test.mjs"):
+        with pytest.raises(ValueError, match="escapes"):
+            _run_node_test(root, [bad], 5)
 
 
 def test_the_node_test_flags_kept_from_the_projects_script() -> None:

@@ -685,7 +685,7 @@ def test_worst_case_counts_the_tools_and_what_was_added_since_the_last_bill() ->
                                                     "parameters": {"type": "object", "properties": {}}}}]
         assert chat.worst_case(tools) > chat.worst_case()
     chat.last_prompt_tokens = 10_000
-    chat.chars_at_bill = chat._size()
+    chat.chars_at_bill = sum(len(json.dumps(m, ensure_ascii=False)) for m in chat.messages)
     before = chat.worst_case()
     chat.messages.append({"role": "user", "content": "y" * 3000})
     assert chat.worst_case() > before

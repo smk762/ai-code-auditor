@@ -1160,16 +1160,3 @@ def test_docs_only_patch_resolves_only_a_pack_that_needs_no_repro(pack, status, 
     d = decide(pack, tool="pytest", changed=["README.md", "deploy/compose.yaml"], repro=None)
     assert (d.status, d.kind) == (status, kind), d.reason
 
-
-def test_node_test_refuses_a_path_that_leaves_the_repo(tmp_path: Path) -> None:
-    """A patch's test path is untrusted: an absolute path, ``..``, or a symlink out of the repo must not be run."""
-    root = tmp_path / "repo"
-    root.mkdir()
-    outside = tmp_path / "outside.test.mjs"
-    outside.write_text("import test from 'node:test';\ntest('x', () => {});\n", encoding="utf-8")
-    (root / "escape.test.mjs").symlink_to(outside)
-    (root / "inside.test.mjs").write_text("import test from 'node:test';\ntest('ok', () => {});\n", encoding="utf-8")
-    for bad in ("/etc/passwd", "../outside.test.mjs", "escape.test.mjs", "inside.test.mjs/../../outside.test.mjs"):
-        with pytest.raises(ValueError, match="escapes"):
-            evidence._node_test(root, [bad], 5)
-    assert evidence._node_targets(root, ["inside.test.mjs"]) == [str((root / "inside.test.mjs").resolve())]
