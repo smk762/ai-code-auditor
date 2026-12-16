@@ -1,6 +1,6 @@
 // Numbers and lines as the trust pages write them. No React here, so the tests can hold them to the figures.
 import type { Json } from "@/lib/api";
-import { int } from "@/lib/format";
+import { int, plural } from "@/lib/format";
 
 /** "34%", for rates read at a glance. */
 export const pct = (x: number | null | undefined) => (x == null ? "—" : `${Math.round(x * 100)}%`);
@@ -14,6 +14,14 @@ export const sha = (s: string | null | undefined, n = 12) => String(s || "").sli
 /** A gate whose threshold is at most 1 is a share; any other is a count. */
 export const gateNumber = (value: number | null | undefined, threshold: number) =>
   value == null ? "—" : threshold <= 1 ? pct1(value) : String(value);
+
+type Exit = NonNullable<Json<"/audit/trust/gates.json">["exit"]>;
+/** What the epic still needs, in words: each part of `trust_eval.evaluate`'s `exit.met` that doesn't hold. */
+export const epicNeeds = (exit: { [K in "gates_two_weeks" | "metrics_four_weeks"]: Pick<Exit[K], "met"> }, pending: number) => [
+  !exit.gates_two_weeks.met && "gates green two weeks running",
+  !exit.metrics_four_weeks.met && "numbers no worse over four weeks",
+  !!pending && `${plural(pending, "gate")} built`,
+].filter(Boolean).join(" and ");
 
 type Change = Json<"/audit/trust/harness-changes.json">["changes"][number];
 
@@ -30,6 +38,12 @@ export function waitingFor(c: Pick<Change, "window" | "judge_after" | "give_up_a
   if (c.window === "point") return `a run after it, after ${day(c.judge_after)}${by}`;
   return `after ${day(c.judge_after)}`;
 }
+
+const DAY = 86_400_000;
+/** The time `days` from `now`, as the server takes it. Whatever is typed gives a real time: toISOString() throws on one
+ *  past the year 275760, and the form draws the line on every key. */
+export const daysAhead = (days: string, now: number) =>
+  new Date(now + Math.min(Math.max(Number(days) || 0, 0), 36_500) * DAY).toISOString();
 
 /** Text as one shell argument. */
 export const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;

@@ -70,7 +70,7 @@ export function TagGrantsPage() {
   const limits = decided.data ?? LIMITS;
   const would = (id: string) => {
     const d = decided.data?.grants.find((g) => g.id === id)?.decide;
-    if (d) return <>{d.would_tag ? "tag" : <span className="muted">not tag</span>}<div className="muted">{d.text}</div></>;
+    if (d) return <>{d.would_tag ? "tag" : <span className="muted">not tag</span>}<div className="muted">{d.text}</div>{decided.error && <div className="err">Could not ask again: {decided.error}</div>}</>;
     return <span className={decided.error ? "err" : "muted"}>{decided.error ? `Could not ask: ${decided.error}` : "asking GitHub…"}</span>;
   };
   return (

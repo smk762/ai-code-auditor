@@ -1,6 +1,6 @@
 "use client";
 import { ExtLink } from "@/components/AppLink";
-import { Waiting } from "@/components/ui";
+import { StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { int, money } from "@/lib/format";
 import { pct1, prName, sha } from "./fmt";
@@ -13,7 +13,7 @@ const KIND: Record<string, string> = { revert: "reverted", harm_label: "fix-forw
 /** "claude-code:opus/LOW" → its agent and tier. The tier is what follows the last slash. */
 export function splitUnit(unit: string) {
   const i = unit.lastIndexOf("/");
-  return { agent: unit.slice(0, i), tier: unit.slice(i + 1) };
+  return { agent: unit.slice(0, Math.max(0, i)), tier: unit.slice(i + 1) };
 }
 
 function Toward({ c, labelPage }: { c: Unit; labelPage: string }) {
@@ -69,6 +69,7 @@ export function UnitDetail({ unit }: { unit: string }) {
   if (!c) return <p className="muted">No unit <Code>{unit}</Code>.</p>;
   return (
     <div className="detail">
+      <StaleNote error={error} />
       <h2><Code>{c.agent}</Code> in {c.tier}</h2>
       <h3>Rank and why</h3>
       <p><Code>{c.rank}</Code><RankBadges of={c.badges} />{c.since && <span className="muted"> since <On iso={c.since} /></span>}: {c.reason}</p>

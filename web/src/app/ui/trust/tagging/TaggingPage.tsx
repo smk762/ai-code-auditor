@@ -64,6 +64,7 @@ export function TaggingPage() {
       <PageHead title="Tagging" sub={<>The server tags a repo only under a person&apos;s <AppLink href="/ui/trust/policy/tag-grants">tag grant</AppLink>, and only when every condition of the level holds at that moment. It never merges.</>} />
       {!t ? <Waiting error={error} /> : (
         <div className="grid">
+          {error && <div className="span-12"><StaleNote error={error} /></div>}
           <Card title="What the next tag would do" className="next-tag"><div id="tag-next"><NextTag asked={!!t.grants.length} /></div></Card>
           <Card title="Live tag grants">
             <Table id="tag-grants" heads={["Repo", "Up to", "By", "Until", "Why"]} rows={t.grants} keyOf={(g) => g.id} empty="No live tag grant: the server tags nothing."

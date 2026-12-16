@@ -6,7 +6,7 @@ import { RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPan
 import { Card, Empty, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { ago, int, plural } from "@/lib/format";
-import { pct1 } from "./fmt";
+import { epicNeeds, pct1 } from "./fmt";
 import { Bar, Code, Issue, RankBadges, Verdict } from "./parts";
 import { TRUST_SECTIONS, unitHash, useMovedSections } from "./sections";
 import { UnitDetail } from "./UnitDetail";
@@ -24,14 +24,15 @@ function Standing({ units, gates, gatesError }: { units: Units | undefined; gate
   const read = gates?.gates.filter((g) => g.status === "fail") ?? [];
   const failing = read.filter((g) => !g.informational);
   const exit = gates?.exit;
-  const left = exit && [!exit.gates_two_weeks.met && "gates green two weeks running", !exit.metrics_four_weeks.met && "numbers no worse over four weeks"].filter(Boolean).join(" and ");
   const s = gates?.summary;
+  const left = exit && epicNeeds(exit, s?.pending ?? 0);
   const merging = units?.units.filter((u) => u.may_merge || u.merge_by_grant) ?? [];
   return (
     <section className="card" aria-label="Where things stand">
       <dl className="standing">
         <dt>Gates</dt>
         <dd>
+          {gates && <StaleNote error={gatesError} />}
           {gatesError && !gates ? <span className="err">Could not load the gates: {gatesError}</span> : !gates ? <span className="muted">Loading…</span>
             : !s ? <>Not evaluated yet: <Code>ai-audit eval trust</Code> takes the first reading.</> : (
               <>

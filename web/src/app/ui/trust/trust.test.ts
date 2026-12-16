@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { STATIC } from "../../../../routes.mjs";
-import { agentLine, cameBackAs, gateNumber, pct, pct1, personLine, prName, reading, signed, usd, waitingFor } from "./fmt";
+import { agentLine, cameBackAs, daysAhead, epicNeeds, gateNumber, pct, pct1, personLine, prName, reading, signed, usd, waitingFor } from "./fmt";
 import { movedTo, POLICY_SECTIONS, TRUST_SECTIONS, unitHash } from "./sections";
 
 describe("numbers", () => {
@@ -30,6 +30,24 @@ describe("what a change waits for", () => {
   });
 });
 
+describe("the epic", () => {
+  it("names every part that doesn't hold, the gates not built included", () => {
+    const exit = (gates: boolean, metrics: boolean) => ({ gates_two_weeks: { met: gates }, metrics_four_weeks: { met: metrics } });
+    expect(epicNeeds(exit(false, false), 0)).toBe("gates green two weeks running and numbers no worse over four weeks");
+    expect(epicNeeds(exit(true, true), 2)).toBe("2 gates built");
+    expect(epicNeeds(exit(true, true), 0)).toBe("");
+  });
+});
+
+describe("a grant's expiry", () => {
+  it("is a real time whatever is typed", () => {
+    const now = Date.parse("2026-01-10T12:00:00Z");
+    expect(daysAhead("7", now)).toBe("2026-01-17T12:00:00.000Z");
+    for (const typed of ["", "-3", "x"]) expect(daysAhead(typed, now)).toBe("2026-01-10T12:00:00.000Z");
+    for (const typed of ["99999999999", "1e400"]) expect(Number.isNaN(Date.parse(daysAhead(typed, now)))).toBe(false);
+  });
+});
+
 describe("the copied lines", () => {
   it("name the token's variable, never a token, and quote the body for a shell", () => {
     expect(agentLine("/audit/autonomy/merge", { repo: "it's", pr: 4 })).toBe(
@@ -50,6 +68,8 @@ describe("links", () => {
     for (const to of [...Object.values(TRUST_SECTIONS), ...Object.values(POLICY_SECTIONS)]) expect(STATIC).toContain(to.split("#")[0]);
     expect(movedTo(TRUST_SECTIONS, "#tagging")).toBe("/ui/trust/tagging#tagging");
     expect(movedTo(POLICY_SECTIONS, "#grants")).toBe("/ui/trust/policy/merge-grants#grants");
+    expect(movedTo(TRUST_SECTIONS, "#gates-card")).toBe("/ui/trust/gates#gates");
+    expect(movedTo(POLICY_SECTIONS, "#tag-form")).toBe("/ui/trust/policy/tag-grants#tag-line");
     for (const stays of ["#ranks-card", "#constructor", "", "#unlocks"]) {
       expect(movedTo(TRUST_SECTIONS, stays)).toBeNull();
       expect(movedTo(POLICY_SECTIONS, stays)).toBeNull();
