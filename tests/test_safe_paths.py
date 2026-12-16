@@ -1,7 +1,9 @@
-"""auditor/safe_paths.py: the cross-filesystem fallback of ``_move``."""
+"""auditor/safe_paths.py: ``extract_tar``'s commit into *dest* when the rename crosses filesystems."""
 from __future__ import annotations
 
 import errno
+import io
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -16,34 +18,47 @@ def _cross_device(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Path, "rename", rename)
 
 
-def test_cross_device_move_onto_an_existing_directory_refuses_instead_of_nesting(
+def _archive(with_link: bool = False) -> tarfile.TarFile:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        dir_info = tarfile.TarInfo("pkg")
+        dir_info.type = tarfile.DIRTYPE
+        dir_info.mode = 0o755
+        tar.addfile(dir_info)
+        data = b"new"
+        info = tarfile.TarInfo("pkg/a.txt")
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+        if with_link:
+            link = tarfile.TarInfo("pkg/link")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "a.txt"
+            tar.addfile(link)
+    buf.seek(0)
+    return tarfile.open(fileobj=buf, mode="r")
+
+
+def test_cross_device_extract_onto_an_existing_member_dir_refuses_instead_of_nesting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    src = tmp_path / "stage" / "pkg"
-    src.mkdir(parents=True)
-    (src / "a.txt").write_text("new")
-    dst = tmp_path / "dest" / "pkg"
-    dst.mkdir(parents=True)
+    dest = tmp_path / "dest"
+    (dest / "pkg").mkdir(parents=True)
     _cross_device(monkeypatch)
 
-    with pytest.raises(FileExistsError):
-        safe_paths._move(src, dst)
-    assert not (dst / "pkg").exists()
-    assert (src / "a.txt").read_text() == "new"
+    with _archive() as tar, pytest.raises(FileExistsError):
+        safe_paths.extract_tar(tar, dest)
+    assert not (dest / "pkg" / "pkg").exists()
+    assert not (dest / "pkg" / "a.txt").exists()
 
 
-def test_cross_device_move_to_a_new_path_lands_exactly_there(
+def test_cross_device_extract_to_a_new_dest_lands_exactly_there(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    src = tmp_path / "stage" / "pkg"
-    src.mkdir(parents=True)
-    (src / "a.txt").write_text("new")
-    (src / "link").symlink_to("a.txt")
-    dst = tmp_path / "dest" / "pkg"
-    dst.parent.mkdir()
+    dest = tmp_path / "dest"
     _cross_device(monkeypatch)
 
-    safe_paths._move(src, dst)
-    assert (dst / "a.txt").read_text() == "new"
-    assert (dst / "link").is_symlink()
-    assert not src.exists()
+    with _archive(with_link=True) as tar:
+        safe_paths.extract_tar(tar, dest)
+    assert (dest / "pkg" / "a.txt").read_text() == "new"
+    assert (dest / "pkg" / "link").is_symlink()
+    assert not (dest / "stage").exists()
