@@ -7,6 +7,7 @@ the GIL and stalled every other request."""
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -68,7 +69,7 @@ def test_agent_hot_paths_cost_the_same_at_any_pack_count(tmp_path: Path, monkeyp
     assert max(large.values()) <= 3, large
 
 
-def test_topology_patterns_run_only_on_files_the_prefilter_admits(monkeypatch, tmp_path: Path) -> None:
+def test_topology_patterns_run_only_on_files_holding_one_of_their_words(monkeypatch, tmp_path: Path) -> None:
     from types import SimpleNamespace
 
     from auditor import repo_resolver
@@ -99,18 +100,34 @@ def test_topology_patterns_run_only_on_files_the_prefilter_admits(monkeypatch, t
                                                                                "qdrant": ["vec.py"]}
 
 
-@pytest.mark.parametrize("pattern", [v[3] for v in ui_topology.SERVICES.values()])
-def test_topology_prefilter_admits_whatever_a_service_pattern_matches(pattern: str) -> None:
-    import re
+def _branches(pattern: str) -> list[str]:
+    """A pattern's top-level alternatives, with every group, set and optional character blanked out."""
+    out, depth = [""], 0
+    for ch in re.sub(r"\[[^\]]*\]|\\[bB]|.[?*]", " ", pattern.removeprefix("(?i)").replace("(ql)?", " ")):
+        depth += (ch == "(") - (ch == ")")
+        if ch == "|" and not depth:
+            out.append("")
+        else:
+            out[-1] += " " if depth or ch == ")" else ch
+    return out
 
-    # Each service pattern must be an alternative of the prefilter, so the prefilter never hides a match.
-    assert ui_topology._scoped(pattern) in ui_topology._ANY_SERVICE_RE.pattern
-    assert re.compile(ui_topology._scoped(pattern)).pattern  # compiles on its own
+
+@pytest.mark.parametrize("sid", sorted(ui_topology.SERVICES))
+def test_every_branch_of_a_service_pattern_needs_one_of_its_words(sid: str) -> None:
+    # A branch without one is a service the map would silently miss.
+    for branch in _branches(ui_topology.SERVICES[sid][3]):
+        assert any(w in branch.lower() for w in ui_topology.SERVICE_WORDS[sid]), f"{sid}: {branch!r}"
+
+
+def test_the_branch_check_sees_a_word_that_is_optional_or_in_a_group() -> None:
+    assert _branches(r"(?i)a(b|c)|de?\b") == ["a     ", "d  "]
 
 
 def test_topology_rebuilds_outside_the_api_process(monkeypatch, tmp_path: Path) -> None:
     calls = {}
-    monkeypatch.setattr("auditor.ui_topology.topology_data", lambda out, **kw: calls.update(kw) or {})
+    empty = {"nodes": [], "edges": [], "mentions": [], "groups": {}, "stage_colours": {}, "counts": {},
+             "topology_generated_at": None, "min_files": 2}
+    monkeypatch.setattr("auditor.ui_topology.topology_data", lambda out, **kw: calls.update(kw) or empty)
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     assert TestClient(audit_api.app).get("/audit/topology/map.json").status_code == 200
     assert calls == {"isolate": True}

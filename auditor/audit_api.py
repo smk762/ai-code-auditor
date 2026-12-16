@@ -42,7 +42,11 @@ POST /audit/wiki/{repo}/regenerate   Rebuild stale (or all, force=1) pages + pub
 POST /audit/wiki/{repo}/ask           Answer a question from the repo's wiki + notes, cited (auth; ask lane)
 GET  /ui/night                        Night summary (data: /audit/night.json?run=)
 GET  /ui/timers                       Host timers and jobs: health, schedule, recent runs (data: /audit/timers.json)
-GET  /ui/architecture                 Architecture & patterns (data: /audit/architecture.json)
+GET  /ui/architecture                 Architecture & patterns (data: /audit/architecture.json, every part at once)
+GET  /audit/architecture/violations.json  Architecture-rule violations and their packs (?rule=&repo=&limit=&offset=)
+GET  /audit/architecture/patterns.json  Usage patterns that could be standardised
+GET  /audit/extraction.json           Extraction candidates without their copies (?view=open|approved|dismissed&repo=&limit=&offset=)
+GET  /audit/extraction/{id}           One candidate: its copies, why it was proposed, its decision and pack
 POST /audit/extraction/{id}/decision  Approve or dismiss an extraction candidate (writes its pack; a person only)
 DELETE /audit/extraction/{id}/decision  Withdraw that decision (a person only)
 POST /audit/cycles/{id}/decision      Approve (with a note on what to move) or dismiss a module cycle (auth)
@@ -181,12 +185,14 @@ from auditor import action_log, mcp_server
 from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.api_models import answers
 from auditor.api_models.handoff import HandoffMany, HandoffPart
+from auditor.api_models.structure import CycleDecided, DecisionWithdrawn, ExtractionDecided
 from auditor.agent_pack import BUNDLE_STATUSES, CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY
 from auditor.config import load_ecosystem_config
 from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_session, utcnow
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
 from auditor.routes import UI_TAG
 from auditor.routes import runs as runs_routes
+from auditor.routes import structure as structure_routes
 from auditor.run_views import run_to_dict as _row_to_dict
 from auditor.ui import STATIC_DIR, STATIC_URL, render_page
 from auditor.textio import LENIENT_TEXT
@@ -198,7 +204,7 @@ try:
 except PackageNotFoundError:  # a source tree that was never installed
     _VERSION = "0+unknown"
 
-UI_ROUTERS = (runs_routes.router,)
+UI_ROUTERS = (runs_routes.router, structure_routes.router)
 
 app = FastAPI(title="ai-code-auditor API", version=_VERSION)
 app.mount(STATIC_URL, StaticFiles(directory=STATIC_DIR), name="static")
@@ -1089,14 +1095,6 @@ def get_brand_mark(package: str, variant: Literal["light", "dark", "mono"] = "li
     })
 
 
-@app.get("/audit/topology/map.json")
-def get_topology_map_json() -> JSONResponse:
-    """Nodes and edges for the ecosystem map (documented flow, code imports, service use, violations)."""
-    from auditor.ui_topology import topology_data
-
-    return JSONResponse(topology_data(_output_dir(), isolate=True))
-
-
 @app.get("/audit/usage", response_class=HTMLResponse)
 def get_usage_dashboard() -> HTMLResponse:
     """Model API usage dashboard: spend per provider and model, budget and credit left, and by lane, process and hour."""
@@ -1574,7 +1572,8 @@ def _repo_paths() -> dict[str, str]:
     return out
 
 
-@app.post("/audit/extraction/{candidate_id}/decision", dependencies=[Depends(_require_person_auth)])
+@app.post("/audit/extraction/{candidate_id}/decision", tags=[UI_TAG], responses=answers(ExtractionDecided),
+          dependencies=[Depends(_require_person_auth)])
 def post_extraction_decision(candidate_id: str, request: _ExtractionDecision) -> JSONResponse:
     """Approve (writes the candidate's pack, reopening it if closed) or dismiss (its pack becomes wontfix)."""
     from auditor.extraction import decide, decisions_path
@@ -1586,7 +1585,8 @@ def post_extraction_decision(candidate_id: str, request: _ExtractionDecision) ->
         repo_paths=_repo_paths(), public_base_url=public_base_url()), candidate_id, "extraction", decisions_path())
 
 
-@app.delete("/audit/extraction/{candidate_id}/decision", dependencies=[Depends(_require_person_auth)])
+@app.delete("/audit/extraction/{candidate_id}/decision", tags=[UI_TAG], responses=answers(DecisionWithdrawn),
+            dependencies=[Depends(_require_person_auth)])
 def delete_extraction_decision(candidate_id: str) -> JSONResponse:
     """Withdraw a decision: the candidate is a proposal again and its idle pack is closed as obsolete."""
     from auditor.extraction import decisions_path, withdraw
@@ -1601,7 +1601,8 @@ class _CycleDecision(BaseModel):
     note: str = ""  # what to move; required to approve
 
 
-@app.post("/audit/cycles/{cycle_id}/decision", dependencies=[Depends(_require_mutating_auth)])
+@app.post("/audit/cycles/{cycle_id}/decision", tags=[UI_TAG], responses=answers(CycleDecided),
+          dependencies=[Depends(_require_mutating_auth)])
 def post_cycle_decision(cycle_id: str, request: _CycleDecision) -> JSONResponse:
     """Approve a module cycle (writes its pack) or dismiss it (its pack becomes wontfix)."""
     from auditor.structure_packs import decide, decisions_path
@@ -1611,7 +1612,8 @@ def post_cycle_decision(cycle_id: str, request: _CycleDecision) -> JSONResponse:
                                          public_base_url=public_base_url()), cycle_id, "cycle", decisions_path())
 
 
-@app.delete("/audit/cycles/{cycle_id}/decision", dependencies=[Depends(_require_mutating_auth)])
+@app.delete("/audit/cycles/{cycle_id}/decision", tags=[UI_TAG], responses=answers(DecisionWithdrawn),
+            dependencies=[Depends(_require_mutating_auth)])
 def delete_cycle_decision(cycle_id: str) -> JSONResponse:
     """Withdraw a decision: the cycle is a proposal again and its idle pack is closed as obsolete."""
     from auditor.structure_packs import decisions_path, withdraw
@@ -1645,34 +1647,6 @@ def post_cycle_proposal(cycle_id: str, request: _CycleProposal) -> JSONResponse:
 
     return _decision_call(lambda: propose(_output_dir(), cycle_id, request.model_dump(by_alias=True)),
                           cycle_id, "cycle proposal", proposals_path())
-
-
-@app.get("/audit/cycles/{cycle_id}/proposal")
-def get_cycle_proposal(cycle_id: str) -> JSONResponse:
-    """One cycle with its imports and ``edges_key`` (what a proposal must be written for), its decision,
-    and the stored proposal with ``stale``/``offered``; ``proposal`` is null when none was written."""
-    from auditor.structure_packs import one
-
-    out = one(_output_dir(), cycle_id)
-    if out is None:
-        raise HTTPException(status_code=404, detail=f"No cycle {cycle_id!r} is reported or decided.")
-    return JSONResponse(out)
-
-
-@app.get("/audit/cycles.json")
-def get_cycles_json(
-    repo: str = Query(default=""),
-    proposal: str = Query(default="", description="none | offered | review | leave | stale"),
-) -> JSONResponse:
-    """Every module cycle with its decision and ``proposal_state``: ``none`` (no agent wrote one),
-    ``offered`` (fills the note box), ``review`` (a fix below high confidence), ``leave`` or ``stale``."""
-    from auditor.structure_packs import listing
-
-    try:
-        out = listing(_output_dir(), repo=repo.strip(), proposal=proposal.strip())
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return JSONResponse(out or {"at": None, "cycles": [], "decisions_error": ""})
 
 
 @app.get("/ui/pack-savings", response_class=HTMLResponse)

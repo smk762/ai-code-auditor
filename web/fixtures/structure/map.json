@@ -1,0 +1,709 @@
+{
+ "nodes": [
+  {
+   "id": "harbour",
+   "label": "harbour",
+   "kind": "repo",
+   "group": "data",
+   "mark": true,
+   "area": "Intake",
+   "role": "Collects what the others work on",
+   "service_role": null,
+   "violations": 0,
+   "files": 61,
+   "facets": [
+    {
+     "facet": "UI",
+     "evidence": "harbour/main.py:9"
+    },
+    {
+     "facet": "API",
+     "evidence": "harbour/main.py:9"
+    },
+    {
+     "facet": "library",
+     "evidence": "pyproject.toml: harbour"
+    }
+   ],
+   "badges": [
+    "UI",
+    "API"
+   ],
+   "wiki": true,
+   "github": "https://github.com/example/harbour",
+   "head": "0123abc"
+  },
+  {
+   "id": "lantern",
+   "label": "lantern",
+   "kind": "repo",
+   "group": "data",
+   "mark": false,
+   "area": "Intake",
+   "role": "Sorts and labels",
+   "service_role": null,
+   "violations": 0,
+   "files": 61,
+   "facets": [
+    {
+     "facet": "API",
+     "evidence": "lantern/main.py:9"
+    },
+    {
+     "facet": "library",
+     "evidence": "pyproject.toml: lantern"
+    }
+   ],
+   "badges": [
+    "API"
+   ],
+   "wiki": true,
+   "github": "https://github.com/example/lantern",
+   "head": "0123abc"
+  },
+  {
+   "id": "forge",
+   "label": "forge",
+   "kind": "repo",
+   "group": "training",
+   "mark": true,
+   "area": "Training",
+   "role": "Builds models",
+   "service_role": "worker",
+   "violations": 1,
+   "files": 55,
+   "facets": [
+    {
+     "facet": "API",
+     "evidence": "forge/main.py:9"
+    },
+    {
+     "facet": "library",
+     "evidence": "pyproject.toml: forge"
+    }
+   ],
+   "badges": [
+    "API"
+   ],
+   "wiki": true,
+   "github": "https://github.com/example/forge",
+   "head": "0123abc"
+  },
+  {
+   "id": "kiln",
+   "label": "kiln",
+   "kind": "repo",
+   "group": "training",
+   "mark": false,
+   "area": "Training",
+   "role": "Runs the long jobs",
+   "service_role": null,
+   "violations": 0,
+   "files": 52,
+   "facets": [
+    {
+     "facet": "CLI",
+     "evidence": "kiln/main.py:9"
+    },
+    {
+     "facet": "library",
+     "evidence": "pyproject.toml: kiln"
+    }
+   ],
+   "badges": [
+    "CLI"
+   ],
+   "wiki": true,
+   "github": "https://github.com/example/kiln",
+   "head": "0123abc"
+  },
+  {
+   "id": "beacon",
+   "label": "beacon",
+   "kind": "repo",
+   "group": "apps",
+   "mark": true,
+   "area": "Apps",
+   "role": "Shows results",
+   "service_role": null,
+   "violations": 0,
+   "files": 58,
+   "facets": [
+    {
+     "facet": "UI",
+     "evidence": "beacon/main.py:9"
+    },
+    {
+     "facet": "library",
+     "evidence": "pyproject.toml: beacon"
+    }
+   ],
+   "badges": [
+    "UI"
+   ],
+   "wiki": true,
+   "github": "https://github.com/example/beacon",
+   "head": "0123abc"
+  },
+  {
+   "id": "mill",
+   "label": "mill",
+   "kind": "repo",
+   "group": "apps",
+   "mark": false,
+   "area": "Apps",
+   "role": "Batch edits",
+   "service_role": null,
+   "violations": 0,
+   "files": 52,
+   "facets": [
+    {
+     "facet": "UI",
+     "evidence": "mill/main.py:9"
+    },
+    {
+     "facet": "API",
+     "evidence": "mill/main.py:9"
+    },
+    {
+     "facet": "library",
+     "evidence": "pyproject.toml: mill"
+    }
+   ],
+   "badges": [
+    "UI",
+    "API"
+   ],
+   "wiki": true,
+   "github": "https://github.com/example/mill",
+   "head": "0123abc"
+  },
+  {
+   "id": "argus-cortex",
+   "label": "cortex",
+   "kind": "repo",
+   "group": "foundation",
+   "mark": true,
+   "area": "Shared",
+   "role": "Code every service builds on",
+   "service_role": null,
+   "violations": 0,
+   "files": 76,
+   "facets": [
+    {
+     "facet": "library",
+     "evidence": "argus-cortex/main.py:9"
+    },
+    {
+     "facet": "library",
+     "evidence": "pyproject.toml: argus-cortex"
+    }
+   ],
+   "badges": [
+    "library"
+   ],
+   "wiki": true,
+   "github": "https://github.com/example/argus-cortex",
+   "head": "0123abc"
+  },
+  {
+   "id": "signal",
+   "label": "signal",
+   "kind": "repo",
+   "group": "foundation",
+   "mark": false,
+   "area": "Shared",
+   "role": "Shared workflows",
+   "service_role": null,
+   "violations": 0,
+   "files": 58,
+   "facets": [
+    {
+     "facet": "CI",
+     "evidence": "signal/main.py:9"
+    },
+    {
+     "facet": "library",
+     "evidence": "pyproject.toml: signal"
+    }
+   ],
+   "badges": [
+    "CI"
+   ],
+   "wiki": true,
+   "github": "https://github.com/example/signal",
+   "head": "0123abc"
+  },
+  {
+   "id": "looms",
+   "label": "looms",
+   "kind": "repo",
+   "group": "external",
+   "mark": false,
+   "area": "Dependency",
+   "role": "A workflow engine",
+   "service_role": null,
+   "violations": 0,
+   "files": 55,
+   "facets": [
+    {
+     "facet": "UI",
+     "evidence": "looms/main.py:9"
+    },
+    {
+     "facet": "library",
+     "evidence": "pyproject.toml: looms"
+    }
+   ],
+   "badges": [
+    "UI"
+   ],
+   "wiki": true,
+   "github": "https://github.com/example/looms",
+   "head": "0123abc"
+  },
+  {
+   "id": "svc:ollama",
+   "label": "Ollama",
+   "kind": "service",
+   "category": "AI inference",
+   "side": "left"
+  },
+  {
+   "id": "svc:openai",
+   "label": "OpenAI-compatible API",
+   "kind": "service",
+   "category": "AI inference",
+   "side": "left"
+  },
+  {
+   "id": "svc:nudenet",
+   "label": "NudeNet",
+   "kind": "service",
+   "category": "Moderation",
+   "side": "left"
+  },
+  {
+   "id": "svc:qdrant",
+   "label": "Qdrant",
+   "kind": "service",
+   "category": "Data stores",
+   "side": "right"
+  },
+  {
+   "id": "svc:redis",
+   "label": "Redis",
+   "kind": "service",
+   "category": "Data stores",
+   "side": "right"
+  },
+  {
+   "id": "svc:postgres",
+   "label": "Postgres",
+   "kind": "service",
+   "category": "Data stores",
+   "side": "right"
+  },
+  {
+   "id": "svc:huggingface",
+   "label": "Hugging Face",
+   "kind": "service",
+   "category": "ML tooling",
+   "side": "top"
+  },
+  {
+   "id": "svc:diffusers",
+   "label": "diffusers",
+   "kind": "service",
+   "category": "ML tooling",
+   "side": "top"
+  }
+ ],
+ "edges": [
+  {
+   "source": "harbour",
+   "target": "lantern",
+   "kind": "flow",
+   "weight": 1,
+   "label": "documented flow"
+  },
+  {
+   "source": "lantern",
+   "target": "forge",
+   "kind": "flow",
+   "weight": 1,
+   "label": "documented flow"
+  },
+  {
+   "source": "forge",
+   "target": "kiln",
+   "kind": "flow",
+   "weight": 1,
+   "label": "documented flow"
+  },
+  {
+   "source": "kiln",
+   "target": "beacon",
+   "kind": "flow",
+   "weight": 1,
+   "label": "documented flow"
+  },
+  {
+   "source": "lantern",
+   "target": "looms",
+   "kind": "flow",
+   "weight": 1,
+   "label": "documented flow"
+  },
+  {
+   "source": "harbour",
+   "target": "argus-cortex",
+   "kind": "imports",
+   "weight": 5,
+   "label": "imports argus_cortex",
+   "evidence": [
+    {
+     "path": "harbour/file1.py",
+     "line": 13
+    },
+    {
+     "path": "harbour/file2.py",
+     "line": 23
+    },
+    {
+     "path": "harbour/file3.py",
+     "line": 33
+    }
+   ]
+  },
+  {
+   "source": "lantern",
+   "target": "argus-cortex",
+   "kind": "imports",
+   "weight": 2,
+   "label": "imports argus_cortex",
+   "evidence": [
+    {
+     "path": "lantern/file1.py",
+     "line": 13
+    },
+    {
+     "path": "lantern/file2.py",
+     "line": 23
+    }
+   ]
+  },
+  {
+   "source": "forge",
+   "target": "argus-cortex",
+   "kind": "imports",
+   "weight": 9,
+   "label": "imports argus_cortex",
+   "evidence": [
+    {
+     "path": "forge/file1.py",
+     "line": 13
+    },
+    {
+     "path": "forge/file2.py",
+     "line": 23
+    },
+    {
+     "path": "forge/file3.py",
+     "line": 33
+    }
+   ]
+  },
+  {
+   "source": "beacon",
+   "target": "argus-cortex",
+   "kind": "imports",
+   "weight": 1,
+   "label": "imports argus_cortex",
+   "evidence": [
+    {
+     "path": "beacon/file1.py",
+     "line": 13
+    }
+   ]
+  },
+  {
+   "source": "mill",
+   "target": "argus-cortex",
+   "kind": "imports",
+   "weight": 3,
+   "label": "imports argus_cortex",
+   "evidence": [
+    {
+     "path": "mill/file1.py",
+     "line": 13
+    },
+    {
+     "path": "mill/file2.py",
+     "line": 23
+    },
+    {
+     "path": "mill/file3.py",
+     "line": 33
+    }
+   ]
+  },
+  {
+   "source": "harbour",
+   "target": "svc:ollama",
+   "kind": "uses",
+   "weight": 4,
+   "service": "ollama",
+   "label": "uses Ollama",
+   "evidence": [
+    {
+     "path": "harbour/file1.py",
+     "line": 13
+    },
+    {
+     "path": "harbour/file2.py",
+     "line": 23
+    },
+    {
+     "path": "harbour/file3.py",
+     "line": 33
+    }
+   ]
+  },
+  {
+   "source": "harbour",
+   "target": "svc:redis",
+   "kind": "uses",
+   "weight": 2,
+   "service": "redis",
+   "label": "uses Redis",
+   "evidence": [
+    {
+     "path": "harbour/file1.py",
+     "line": 13
+    },
+    {
+     "path": "harbour/file2.py",
+     "line": 23
+    }
+   ]
+  },
+  {
+   "source": "lantern",
+   "target": "svc:qdrant",
+   "kind": "uses",
+   "weight": 6,
+   "service": "qdrant",
+   "label": "uses Qdrant",
+   "evidence": [
+    {
+     "path": "lantern/file1.py",
+     "line": 13
+    },
+    {
+     "path": "lantern/file2.py",
+     "line": 23
+    },
+    {
+     "path": "lantern/file3.py",
+     "line": 33
+    }
+   ]
+  },
+  {
+   "source": "lantern",
+   "target": "svc:nudenet",
+   "kind": "uses",
+   "weight": 2,
+   "service": "nudenet",
+   "label": "uses NudeNet",
+   "evidence": [
+    {
+     "path": "lantern/file1.py",
+     "line": 13
+    },
+    {
+     "path": "lantern/file2.py",
+     "line": 23
+    }
+   ]
+  },
+  {
+   "source": "forge",
+   "target": "svc:huggingface",
+   "kind": "uses",
+   "weight": 7,
+   "service": "huggingface",
+   "label": "uses Hugging Face",
+   "evidence": [
+    {
+     "path": "forge/file1.py",
+     "line": 13
+    },
+    {
+     "path": "forge/file2.py",
+     "line": 23
+    },
+    {
+     "path": "forge/file3.py",
+     "line": 33
+    }
+   ]
+  },
+  {
+   "source": "forge",
+   "target": "svc:diffusers",
+   "kind": "uses",
+   "weight": 3,
+   "service": "diffusers",
+   "label": "uses diffusers",
+   "evidence": [
+    {
+     "path": "forge/file1.py",
+     "line": 13
+    },
+    {
+     "path": "forge/file2.py",
+     "line": 23
+    },
+    {
+     "path": "forge/file3.py",
+     "line": 33
+    }
+   ]
+  },
+  {
+   "source": "forge",
+   "target": "svc:openai",
+   "kind": "uses",
+   "weight": 2,
+   "service": "openai",
+   "label": "uses OpenAI-compatible API",
+   "evidence": [
+    {
+     "path": "forge/file1.py",
+     "line": 13
+    },
+    {
+     "path": "forge/file2.py",
+     "line": 23
+    }
+   ]
+  },
+  {
+   "source": "mill",
+   "target": "svc:postgres",
+   "kind": "uses",
+   "weight": 5,
+   "service": "postgres",
+   "label": "uses Postgres",
+   "evidence": [
+    {
+     "path": "mill/file1.py",
+     "line": 13
+    },
+    {
+     "path": "mill/file2.py",
+     "line": 23
+    },
+    {
+     "path": "mill/file3.py",
+     "line": 33
+    }
+   ]
+  },
+  {
+   "source": "beacon",
+   "target": "svc:redis",
+   "kind": "uses",
+   "weight": 2,
+   "service": "redis",
+   "label": "uses Redis",
+   "evidence": [
+    {
+     "path": "beacon/file1.py",
+     "line": 13
+    },
+    {
+     "path": "beacon/file2.py",
+     "line": 23
+    }
+   ]
+  },
+  {
+   "source": "kiln",
+   "target": "svc:postgres",
+   "kind": "uses",
+   "weight": 2,
+   "service": "postgres",
+   "label": "uses Postgres",
+   "evidence": [
+    {
+     "path": "kiln/file1.py",
+     "line": 13
+    },
+    {
+     "path": "kiln/file2.py",
+     "line": 23
+    }
+   ]
+  },
+  {
+   "source": "forge",
+   "target": "beacon",
+   "kind": "violation",
+   "weight": 1,
+   "label": "call graph violation",
+   "pack": "pack-forge-arch-2"
+  }
+ ],
+ "mentions": [
+  {
+   "source": "beacon",
+   "target": "svc:ollama",
+   "kind": "uses",
+   "weight": 1,
+   "service": "ollama",
+   "label": "uses Ollama",
+   "evidence": [
+    {
+     "path": "beacon/file1.py",
+     "line": 13
+    }
+   ]
+  }
+ ],
+ "groups": {
+  "data": "Data",
+  "training": "Training",
+  "apps": "Apps",
+  "foundation": "Foundation",
+  "external": "Ecosystem dependency"
+ },
+ "stage_colours": {
+  "data": {
+   "light": "#1d5f74",
+   "dark": "#6fb7cc"
+  },
+  "training": {
+   "light": "#b33a2a",
+   "dark": "#e57a64"
+  },
+  "apps": {
+   "light": "#8f6210",
+   "dark": "#e8b54e"
+  },
+  "foundation": {
+   "light": "#2a4a7a",
+   "dark": "#8eacdc"
+  }
+ },
+ "counts": {
+  "flow": 5,
+  "imports": 5,
+  "uses": 10,
+  "violation": 1
+ },
+ "topology_generated_at": "2026-01-09T18:00:00+00:00",
+ "min_files": 2
+}

@@ -1,0 +1,10 @@
+{
+ "repo": "keystone",
+ "ids": [
+  "pack-ext-0020"
+ ],
+ "skipped": [],
+ "prompt": "Work this pack from the ai-code-auditor in keystone.\n\nFor each pack:\n1. Read the brief.",
+ "url": "https://audit.example/audit/work/handoff?repo=keystone&ids=pack-ext-0020",
+ "instruction": "Fetch your instructions from the ai-code-auditor and follow them: curl -s 'https://audit.example/audit/work/handoff?repo=keystone&ids=pack-ext-0020&format=text'"
+}

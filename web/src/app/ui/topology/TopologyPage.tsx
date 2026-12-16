@@ -1,0 +1,234 @@
+"use client";
+import { X } from "lucide-react";
+import { type CSSProperties, useEffect, useMemo, useRef } from "react";
+import { AppLink, ExtLink } from "@/components/AppLink";
+import { Badge, Empty, FoldCard, PageHead, StaleNote, Waiting } from "@/components/ui";
+import { useApi } from "@/lib/api";
+import { int, plural } from "@/lib/format";
+import { useKeys } from "@/lib/keys";
+import { packUrl } from "@/lib/links";
+import { useUrlState } from "@/lib/location";
+import { EcosystemMap } from "./EcosystemMap";
+import { degrees, type Edge, type Kind, type MapData, type MapNode, matches } from "./places";
+import "./topology.css";
+
+const FILTERS = { node: "", q: "", hide: "" };
+const KINDS: { kind: Kind; label: string }[] = [
+  { kind: "flow", label: "documented flow" }, { kind: "imports", label: "code imports" },
+  { kind: "uses", label: "service use" }, { kind: "violation", label: "policy violation" },
+];
+type Ref = { path: string; line: number };
+const evidence = (e: Edge): Ref[] => ("evidence" in e ? e.evidence : []);
+
+export function TopologyPage() {
+  const { state: f, set, push } = useUrlState(FILTERS);
+  const { data, error } = useApi("/audit/topology/map.json");
+  const hidden = useMemo(() => new Set(f.hide.split(",")), [f.hide]);
+  const edges = useMemo(() => data?.edges.filter((e) => !hidden.has(e.kind)) ?? [], [data, hidden]);
+  const found = useMemo(() => data?.nodes.filter((n) => matches(n, f.q)) ?? [], [data, f.q]);
+  const lit = useMemo(() => (f.q.trim() ? new Set(found.map((n) => n.id)) : null), [f.q, found]);
+  const node = data?.nodes.find((n) => n.id === f.node) ?? null;
+  const box = useRef<HTMLElement>(null);
+  const jump = useRef(false);
+
+  // The first node opened adds a history entry, so Back closes it; going from node to node replaces that one.
+  const open = (id: string | null) => (node || !id ? set({ node: id }) : push({ node: id }));
+  /** Opened from a list: the reader is taken to the details, which sit above it. */
+  const openAndGo = (id: string) => { jump.current = true; open(id); if (id === f.node) box.current?.focus(); };
+  useEffect(() => { if (jump.current && node) { jump.current = false; box.current?.focus(); } }, [node]);
+  useKeys({ Escape: node ? () => open(null) : undefined });
+
+  const toggle = (kind: Kind) => {
+    const now = new Set(KINDS.map((k) => k.kind).filter((k) => hidden.has(k) !== (k === kind)));
+    set({ hide: [...now].join(",") });
+  };
+  const n = data?.counts ?? {};
+  return (
+    <div className="topo" style={data && stageStyle(data)}>
+      <PageHead title="Ecosystem map" sub={data ? (
+        <>
+          {plural(data.nodes.filter((x) => x.kind === "repo").length, "repo")} · {plural(data.nodes.filter((x) => x.kind === "service").length, "external service")}
+          {" · "}{plural(n.flow ?? 0, "documented flow")} · {plural(n.imports ?? 0, "code import")} · {plural(n.uses ?? 0, "service link")} · {plural(n.violation ?? 0, "violation link")}
+          {" · "}<a href="/audit/topology/map.json">JSON</a> · <AppLink href="/ui/architecture">architecture rules</AppLink> · <a href="/audit/topology/legacy">older generated map</a>
+        </>
+      ) : undefined} />
+      {data && <StaleNote error={error} />}
+      {!data ? (
+        <section className="card" aria-busy={!error}>
+          {error ? <Waiting error={error} /> : <Empty>Scanning the mirrors… This takes a few seconds the first time after a repo has changed.</Empty>}
+        </section>
+      ) : (
+        <>
+          <div className="map-wrap">
+            <section className="card map-card" aria-label="Map">
+              <div className="map-tools">
+                <input type="search" aria-label="Search repos and services" placeholder="Search repos and services" value={f.q}
+                  onChange={(e) => set({ q: e.target.value })}
+                  onKeyDown={(e) => { const only = found[0]; if (e.key === "Enter" && f.q.trim() && only) openAndGo(only.id); }} />
+                {KINDS.map(({ kind, label }) => (
+                  <button key={kind} type="button" className="chip" aria-pressed={!hidden.has(kind)} onClick={() => toggle(kind)}>
+                    <svg viewBox="0 0 22 8" className={kind} aria-hidden="true"><line x1={1} y1={4} x2={21} y2={4} /></svg>{label}
+                  </button>
+                ))}
+                {lit && <span className="muted" role="status">{lit.size === 1 ? "1 match" : `${int(lit.size)} matches`}</span>}
+              </div>
+              <EcosystemMap data={data} edges={edges} lit={lit} selected={node?.id ?? null} onSelect={open} />
+            </section>
+            <aside ref={box} className="card detail" role="region" aria-label="Details" aria-live="polite" tabIndex={-1}>
+              {node ? <Details key={node.id} data={data} node={node} open={open} /> : <Guide min={data.min_files} />}
+            </aside>
+          </div>
+          <FoldCard panel="nodes" title={`Repos and services (${int(found.length)})`} hint="Everything on the map, as a list. A name opens its details.">
+            <Nodes data={data} nodes={found} selected={node?.id} open={openAndGo} />
+          </FoldCard>
+          <FoldCard panel="connections" title="All connections" startClosed hint="The kinds switched on above the map, and the searched names if there is a search.">
+            <Connections data={data} edges={lit ? edges.filter((e) => lit.has(e.source) || lit.has(e.target)) : edges} open={openAndGo} />
+          </FoldCard>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** The stage colours come with the data, one per theme; `light-dark()` follows the page's. */
+const stageStyle = (data: MapData) => Object.fromEntries(
+  Object.entries(data.stage_colours).map(([g, c]) => [`--stage-${g}`, `light-dark(${c.light}, ${c.dark})`])) as CSSProperties;
+
+function Guide({ min }: { min: number }) {
+  return (
+    <>
+      <h2>How to read this</h2>
+      <p>Click a node, or a name in the list below, for its details and the code that links it.</p>
+      <p className="kv">Repos show their Argus package mark, or a ring, with one eye coloured by pipeline stage; size grows with connections, and a dashed red outline means it breaks an architecture rule. Tags under a name say what the repo is, read from its code: UI, API, CLI, library, infra, CI or template. Boxes are external services: AI and moderation on the left, data stores and chain on the right, ML and geo tooling along the top.</p>
+      <p className="kv">Hover to see a node&apos;s neighbours. Drag a node to move it, drag the background to pan, scroll to zoom (two fingers on a touch screen). By keyboard: arrow keys go from node to node, Enter opens one, Esc closes it.</p>
+      <p className="kv">Links come from the code (imports, and service mentions in at least {int(min)} files), the documented flow in <span className="mono">ecosystem.md</span>, and architecture-policy violations.</p>
+    </>
+  );
+}
+
+const nameOf = (data: MapData, id: string) => data.nodes.find((n) => n.id === id)?.label ?? id;
+
+/** `file:line` in the repo at the commit that was read, linked when the repo is on GitHub. */
+function Refs({ data, repo, refs }: { data: MapData; repo: string; refs: Ref[] }) {
+  const n = data.nodes.find((x) => x.id === repo);
+  const at = n?.kind === "repo" && n.github && n.head ? `${n.github}/blob/${n.head}/` : null;
+  return refs.map((r, i) => (
+    <span key={`${r.path}:${r.line}`}>{i > 0 && " · "}
+      <ExtLink href={at && `${at}${r.path.split("/").map(encodeURIComponent).join("/")}#L${r.line}`}>{r.path}:{r.line}</ExtLink>
+    </span>
+  ));
+}
+
+function Links({ data, title, edges, end, open }: { data: MapData; title: string; edges: Edge[]; end: "source" | "target"; open: (id: string) => void }) {
+  if (!edges.length) return null;
+  return (
+    <>
+      <h3>{title}</h3>
+      <ul>
+        {edges.map((e) => (
+          <li key={`${e.kind}:${e[end]}:${e.label}`}>
+            <button type="button" className="link" onClick={() => open(e[end])}>{nameOf(data, e[end])}</button>{" "}
+            <span className="muted">{e.label}{e.weight > 1 && ` · ${int(e.weight)} files`}</span>
+            {e.kind === "violation" && <> · <a href={packUrl(e.pack)}>pack</a></>}
+            {evidence(e).length > 0 && <div className="ev"><Refs data={data} repo={e.source} refs={evidence(e)} /></div>}
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+function Details({ data, node: n, open }: { data: MapData; node: MapNode; open: (id: string | null) => void }) {
+  const out = data.edges.filter((e) => e.source === n.id);
+  const into = data.edges.filter((e) => e.target === n.id);
+  const once = data.mentions.filter((m) => m.source === n.id);
+  const head = (
+    <div className="detail-head">
+      <h2>{n.kind === "repo" ? n.id : n.label}</h2>
+      <button type="button" className="btn" aria-label="Close" title="Close (Esc)" onClick={() => open(null)}><X size={14} aria-hidden="true" /></button>
+    </div>
+  );
+  if (n.kind === "service") {
+    return (
+      <>
+        {head}
+        <p className="kv">{n.category} · external service</p>
+        {into.length ? <Links data={data} title="Used by" edges={into} end="source" open={open} /> : <p className="muted">Nothing drawn.</p>}
+      </>
+    );
+  }
+  return (
+    <>
+      {head}
+      <p className="kv">{[`${data.groups[n.group] ?? ""}${n.group === "external" ? "" : " stage"}`.trim(), n.area, `${int(n.files)} source files scanned`].filter(Boolean).join(" · ")}</p>
+      {n.role && <p>{n.role}</p>}
+      <p className="kv">
+        {n.wiki && <><a href={`/ui/wiki/${encodeURIComponent(n.id)}`}>Wiki</a> · </>}
+        <AppLink href={`/ui/repos?${new URLSearchParams({ q: n.id })}`}>Repo card</AppLink>
+        {n.github && <> · <ExtLink href={n.github}>GitHub</ExtLink></>}
+        {n.violations > 0 && <> · <AppLink className="status critical" href={`/ui/architecture?${new URLSearchParams({ repo: n.id })}`}>{plural(n.violations, "violation")}</AppLink></>}
+      </p>
+      {n.facets.length > 0 && (
+        <>
+          <h3>What it is (from the code)</h3>
+          <ul>
+            {n.facets.map((x) => {
+              const m = /^(.*?):(\d+)$/.exec(x.evidence);
+              return <li key={x.facet}><b>{x.facet}</b><div className="ev">{m?.[1] ? <Refs data={data} repo={n.id} refs={[{ path: m[1], line: Number(m[2]) }]} /> : x.evidence}</div></li>;
+            })}
+          </ul>
+        </>
+      )}
+      {n.service_role && <p className="kv">Declared role in the architecture rules: {n.service_role}</p>}
+      <Links data={data} title="Depends on" edges={out} end="target" open={open} />
+      <Links data={data} title="Used by" edges={into} end="source" open={open} />
+      {once.length > 0 && (
+        <>
+          <h3>Mentioned once (not drawn)</h3>
+          <ul>{once.map((m) => <li key={m.service}>{m.label.replace(/^uses /, "")}<div className="ev"><Refs data={data} repo={n.id} refs={m.evidence} /></div></li>)}</ul>
+        </>
+      )}
+    </>
+  );
+}
+
+function Nodes({ data, nodes, selected, open }: { data: MapData; nodes: MapNode[]; selected?: string | undefined; open: (id: string) => void }) {
+  const links = useMemo(() => degrees(data.edges), [data]);
+  if (!nodes.length) return <Empty>No repo or service matches.</Empty>;
+  return (
+    <div className="table-wrap"><table>
+      <thead><tr><th>Name</th><th>What it is</th><th>Stage or kind</th><th className="num">Links</th><th className="num">Violations</th></tr></thead>
+      <tbody>
+        {nodes.map((n) => (
+          <tr key={n.id} data-open={n.id === selected || undefined}>
+            <td><button type="button" className="link" onClick={() => open(n.id)}>{n.kind === "repo" ? n.id : n.label}</button></td>
+            <td className="what">{n.kind === "repo" ? <>{n.badges.map((b) => <span key={b}><Badge>{b}</Badge> </span>)}{n.role}</> : "External service"}</td>
+            <td>{n.kind === "repo" ? data.groups[n.group] ?? n.group : n.category}</td>
+            <td className="num">{int(links.get(n.id))}</td>
+            <td className="num">{n.kind === "repo" && n.violations ? <span className="status critical">{int(n.violations)}</span> : "—"}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table></div>
+  );
+}
+
+function Connections({ data, edges, open }: { data: MapData; edges: Edge[]; open: (id: string) => void }) {
+  if (!edges.length) return <Empty>No connections to show.</Empty>;
+  const name = (id: string) => <button type="button" className="link" onClick={() => open(id)}>{nameOf(data, id)}</button>;
+  return (
+    <div className="table-wrap"><table>
+      <thead><tr><th>From</th><th>To</th><th>Kind</th><th className="num">Files</th><th>Example</th></tr></thead>
+      <tbody>
+        {edges.map((e) => (
+          <tr key={`${e.kind}:${e.source}:${e.target}:${e.label}`}>
+            <td>{name(e.source)}</td><td>{name(e.target)}</td>
+            <td>{e.label}{e.kind === "violation" && <> · <a href={packUrl(e.pack)}>pack</a></>}</td>
+            <td className="num">{evidence(e).length ? int(e.weight) : "—"}</td>
+            <td className="mono"><Refs data={data} repo={e.source} refs={evidence(e).slice(0, 1)} /></td>
+          </tr>
+        ))}
+      </tbody>
+    </table></div>
+  );
+}

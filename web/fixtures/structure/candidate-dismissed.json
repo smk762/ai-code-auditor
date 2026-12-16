@@ -1,0 +1,77 @@
+{
+ "candidate": {
+  "id": "ext-0030",
+  "title": "Extract clean_tags into a shared helper",
+  "domain": "helpers",
+  "priority": "high",
+  "score": 0.65,
+  "copy_risk": {
+   "score": 0.3,
+   "copies": 2,
+   "churn": 0.4,
+   "agent_prs": 2
+  },
+  "repos": [
+   "mill",
+   "forge"
+  ],
+  "copies": 3,
+  "left": null,
+  "reported": true,
+  "decision": {
+   "status": "dismissed",
+   "target_repo": "",
+   "target_module": "",
+   "note": "They differ on purpose.",
+   "decided_at": "2026-01-06T10:00:00+00:00"
+  },
+  "pack": null,
+  "units": [
+   {
+    "repo": "mill",
+    "path": "mill/util.py",
+    "symbol": "clean_tags",
+    "key": "mill:mill/util.py:clean_tags",
+    "suggested": true,
+    "chosen": false,
+    "state": null
+   },
+   {
+    "repo": "forge",
+    "path": "app/helpers.py",
+    "symbol": "clean_tags",
+    "key": "forge:app/helpers.py:clean_tags",
+    "suggested": true,
+    "chosen": false,
+    "state": null
+   },
+   {
+    "repo": "forge",
+    "path": "tests/helpers.py",
+    "symbol": "clean_tags",
+    "key": "forge:tests/helpers.py:clean_tags",
+    "suggested": false,
+    "chosen": false,
+    "state": null
+   }
+  ],
+  "rationale": [
+   "3 copies in 2 repos",
+   "Average similarity 0.94"
+  ],
+  "risks": [
+   "One copy also trims the trailing slash"
+  ]
+ },
+ "repos": [
+  "beacon",
+  "forge",
+  "harbour",
+  "keystone",
+  "kiln",
+  "lantern",
+  "mill",
+  "signal"
+ ],
+ "default_target": "keystone"
+}

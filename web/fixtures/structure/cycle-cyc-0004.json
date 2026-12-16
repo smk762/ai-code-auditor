@@ -1,0 +1,66 @@
+{
+ "id": "cyc-0004",
+ "repo": "mill",
+ "members": [
+  "mill/stone.py",
+  "mill/wheel.py"
+ ],
+ "reported": true,
+ "edges": [
+  {
+   "from": "mill/stone.py",
+   "to": "mill/wheel.py",
+   "names": [
+    "load_wheel"
+   ],
+   "lazy": false,
+   "implicit": false,
+   "sites": [
+    "mill/stone.py:8"
+   ]
+  },
+  {
+   "from": "mill/wheel.py",
+   "to": "mill/stone.py",
+   "names": [
+    "load_stone",
+    "LIMIT"
+   ],
+   "lazy": true,
+   "implicit": false,
+   "sites": [
+    "mill/wheel.py:9"
+   ]
+  }
+ ],
+ "cuts": [
+  {
+   "from": "mill/wheel.py",
+   "to": "mill/stone.py",
+   "names": [
+    "load_stone",
+    "LIMIT"
+   ]
+  }
+ ],
+ "edges_key": "k4",
+ "decision": null,
+ "was": null,
+ "pack": null,
+ "proposal_state": "leave",
+ "proposal": {
+  "verdict": "leave",
+  "confidence": "low",
+  "note": "The circle only exists for type hints: leave it alone.",
+  "why": "Only one name crosses back, and nothing else in the module needs it.",
+  "author": "example-model",
+  "edges_key": "k4",
+  "remove": [],
+  "add": [],
+  "repo": "mill",
+  "at": "2026-01-08T09:00:00+00:00",
+  "stale": false,
+  "offered": false
+ },
+ "note_min": 20
+}

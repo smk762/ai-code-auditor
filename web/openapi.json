@@ -1,6 +1,1194 @@
 {
   "components": {
     "schemas": {
+      "Candidate": {
+        "additionalProperties": false,
+        "properties": {
+          "copies": {
+            "title": "Copies",
+            "type": "integer"
+          },
+          "copy_risk": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CopyRisk"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExtractionDecision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "domain": {
+            "title": "Domain",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "left": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Left"
+          },
+          "pack": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PackRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "priority": {
+            "title": "Priority",
+            "type": "string"
+          },
+          "rationale": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Rationale",
+            "type": "array"
+          },
+          "reported": {
+            "title": "Reported",
+            "type": "boolean"
+          },
+          "repos": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Repos",
+            "type": "array"
+          },
+          "risks": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Risks",
+            "type": "array"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "units": {
+            "items": {
+              "$ref": "#/components/schemas/CandidateCopy"
+            },
+            "title": "Units",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "domain",
+          "priority",
+          "score",
+          "copy_risk",
+          "repos",
+          "copies",
+          "left",
+          "reported",
+          "decision",
+          "pack",
+          "units",
+          "rationale",
+          "risks"
+        ],
+        "title": "Candidate",
+        "type": "object"
+      },
+      "CandidateCopy": {
+        "additionalProperties": false,
+        "properties": {
+          "chosen": {
+            "title": "Chosen",
+            "type": "boolean"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "left",
+                  "gone",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "suggested": {
+            "title": "Suggested",
+            "type": "boolean"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "path",
+          "symbol",
+          "key",
+          "suggested",
+          "chosen",
+          "state"
+        ],
+        "title": "CandidateCopy",
+        "type": "object"
+      },
+      "CandidateDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "candidate": {
+            "$ref": "#/components/schemas/Candidate"
+          },
+          "default_target": {
+            "title": "Default Target",
+            "type": "string"
+          },
+          "repos": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Repos",
+            "type": "array"
+          }
+        },
+        "required": [
+          "candidate",
+          "repos",
+          "default_target"
+        ],
+        "title": "CandidateDetail",
+        "type": "object"
+      },
+      "CandidateFilters": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "view": {
+            "title": "View",
+            "type": "string"
+          }
+        },
+        "required": [
+          "view",
+          "repo",
+          "limit",
+          "offset"
+        ],
+        "title": "CandidateFilters",
+        "type": "object"
+      },
+      "CandidateList": {
+        "additionalProperties": false,
+        "properties": {
+          "by_repo": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Repo",
+            "type": "object"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/CandidateRow"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "candidates_error": {
+            "title": "Candidates Error",
+            "type": "string"
+          },
+          "decisions_error": {
+            "title": "Decisions Error",
+            "type": "string"
+          },
+          "filters": {
+            "$ref": "#/components/schemas/CandidateFilters"
+          },
+          "found": {
+            "title": "Found",
+            "type": "boolean"
+          },
+          "generated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generated At"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "views": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Views",
+            "type": "object"
+          }
+        },
+        "required": [
+          "found",
+          "generated_at",
+          "candidates",
+          "total",
+          "views",
+          "by_repo",
+          "decisions_error",
+          "candidates_error",
+          "filters"
+        ],
+        "title": "CandidateList",
+        "type": "object"
+      },
+      "CandidateRow": {
+        "additionalProperties": false,
+        "properties": {
+          "copies": {
+            "title": "Copies",
+            "type": "integer"
+          },
+          "copy_risk": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CopyRisk"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExtractionDecision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "domain": {
+            "title": "Domain",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "left": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Left"
+          },
+          "pack": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PackRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "priority": {
+            "title": "Priority",
+            "type": "string"
+          },
+          "reported": {
+            "title": "Reported",
+            "type": "boolean"
+          },
+          "repos": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Repos",
+            "type": "array"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "domain",
+          "priority",
+          "score",
+          "copy_risk",
+          "repos",
+          "copies",
+          "left",
+          "reported",
+          "decision",
+          "pack"
+        ],
+        "title": "CandidateRow",
+        "type": "object"
+      },
+      "CodeRef": {
+        "additionalProperties": false,
+        "properties": {
+          "line": {
+            "title": "Line",
+            "type": "integer"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "line"
+        ],
+        "title": "CodeRef",
+        "type": "object"
+      },
+      "CopyRisk": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_prs": {
+            "title": "Agent Prs",
+            "type": "integer"
+          },
+          "churn": {
+            "title": "Churn",
+            "type": "number"
+          },
+          "copies": {
+            "title": "Copies",
+            "type": "integer"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          }
+        },
+        "required": [
+          "score",
+          "copies",
+          "churn",
+          "agent_prs"
+        ],
+        "title": "CopyRisk",
+        "type": "object"
+      },
+      "Cut": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "title": "From",
+            "type": "string"
+          },
+          "names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Names",
+            "type": "array"
+          },
+          "to": {
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "names"
+        ],
+        "title": "Cut",
+        "type": "object"
+      },
+      "CycleDecided": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "approved",
+              "dismissed"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "pack_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pack Id"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "required": [
+          "id",
+          "decision",
+          "pack_id",
+          "status"
+        ],
+        "title": "CycleDecided",
+        "type": "object"
+      },
+      "CycleDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "cuts": {
+            "items": {
+              "$ref": "#/components/schemas/Cut"
+            },
+            "title": "Cuts",
+            "type": "array"
+          },
+          "decided_at": {
+            "title": "Decided At",
+            "type": "string"
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/CycleImport"
+            },
+            "title": "Edges",
+            "type": "array"
+          },
+          "gone_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gone At"
+          },
+          "members": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Members",
+            "type": "array"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "proposal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsedProposal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "approved",
+              "dismissed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "repo",
+          "note",
+          "decided_at",
+          "members",
+          "edges",
+          "cuts"
+        ],
+        "title": "CycleDecision",
+        "type": "object"
+      },
+      "CycleDetail": {
+        "additionalProperties": false,
+        "properties": {
+          "cuts": {
+            "items": {
+              "$ref": "#/components/schemas/Cut"
+            },
+            "title": "Cuts",
+            "type": "array"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CycleDecision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/CycleImport"
+            },
+            "title": "Edges",
+            "type": "array"
+          },
+          "edges_key": {
+            "title": "Edges Key",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Members",
+            "type": "array"
+          },
+          "note_min": {
+            "title": "Note Min",
+            "type": "integer"
+          },
+          "pack": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PackRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "proposal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CycleProposal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "proposal_state": {
+            "enum": [
+              "none",
+              "offered",
+              "review",
+              "leave",
+              "stale"
+            ],
+            "title": "Proposal State",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "reported": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported"
+          },
+          "was": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Was"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "members",
+          "reported",
+          "edges",
+          "cuts",
+          "edges_key",
+          "decision",
+          "was",
+          "pack",
+          "proposal_state",
+          "proposal",
+          "note_min"
+        ],
+        "title": "CycleDetail",
+        "type": "object"
+      },
+      "CycleImport": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "title": "From",
+            "type": "string"
+          },
+          "implicit": {
+            "default": false,
+            "title": "Implicit",
+            "type": "boolean"
+          },
+          "lazy": {
+            "title": "Lazy",
+            "type": "boolean"
+          },
+          "names": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Names",
+            "type": "array"
+          },
+          "sites": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sites",
+            "type": "array"
+          },
+          "to": {
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "names",
+          "lazy",
+          "sites"
+        ],
+        "title": "CycleImport",
+        "type": "object"
+      },
+      "CycleList": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "cycles": {
+            "items": {
+              "$ref": "#/components/schemas/CycleRow"
+            },
+            "title": "Cycles",
+            "type": "array"
+          },
+          "decisions_error": {
+            "title": "Decisions Error",
+            "type": "string"
+          },
+          "unread": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unread",
+            "type": "array"
+          }
+        },
+        "required": [
+          "at",
+          "cycles",
+          "unread",
+          "decisions_error"
+        ],
+        "title": "CycleList",
+        "type": "object"
+      },
+      "CycleProposal": {
+        "additionalProperties": false,
+        "properties": {
+          "add": {
+            "items": {
+              "$ref": "#/components/schemas/ModulePair"
+            },
+            "title": "Add",
+            "type": "array"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "author": {
+            "title": "Author",
+            "type": "string"
+          },
+          "confidence": {
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "title": "Confidence",
+            "type": "string"
+          },
+          "edges_key": {
+            "title": "Edges Key",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "offered": {
+            "title": "Offered",
+            "type": "boolean"
+          },
+          "remove": {
+            "items": {
+              "$ref": "#/components/schemas/ModulePair"
+            },
+            "title": "Remove",
+            "type": "array"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "stale": {
+            "title": "Stale",
+            "type": "boolean"
+          },
+          "verdict": {
+            "enum": [
+              "fix",
+              "leave"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "author",
+          "verdict",
+          "confidence",
+          "at",
+          "note",
+          "why",
+          "edges_key",
+          "remove",
+          "add",
+          "repo",
+          "stale",
+          "offered"
+        ],
+        "title": "CycleProposal",
+        "type": "object"
+      },
+      "CycleRow": {
+        "additionalProperties": false,
+        "properties": {
+          "cuts": {
+            "items": {
+              "$ref": "#/components/schemas/Cut"
+            },
+            "title": "Cuts",
+            "type": "array"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approved",
+                  "dismissed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision"
+          },
+          "decision_note": {
+            "title": "Decision Note",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Members",
+            "type": "array"
+          },
+          "pack": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PackRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "proposal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProposalBrief"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "proposal_state": {
+            "enum": [
+              "none",
+              "offered",
+              "review",
+              "leave",
+              "stale"
+            ],
+            "title": "Proposal State",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "reported": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported"
+          },
+          "was": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Was"
+          }
+        },
+        "required": [
+          "id",
+          "repo",
+          "members",
+          "cuts",
+          "reported",
+          "decision",
+          "decision_note",
+          "was",
+          "pack",
+          "proposal_state",
+          "proposal"
+        ],
+        "title": "CycleRow",
+        "type": "object"
+      },
+      "DecisionWithdrawn": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "title": "Decision",
+            "type": "null"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "pack_status": {
+            "anyOf": [
+              {
+                "const": "obsolete",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pack Status"
+          }
+        },
+        "required": [
+          "id",
+          "decision",
+          "pack_status"
+        ],
+        "title": "DecisionWithdrawn",
+        "type": "object"
+      },
+      "ExtractionDecided": {
+        "additionalProperties": false,
+        "properties": {
+          "copies": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Copies"
+          },
+          "decision": {
+            "enum": [
+              "approved",
+              "dismissed"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "done": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Done"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "left": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Left"
+          },
+          "pack_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pack Id"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "required": [
+          "id",
+          "decision",
+          "pack_id",
+          "status"
+        ],
+        "title": "ExtractionDecided",
+        "type": "object"
+      },
+      "ExtractionDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "decided_at": {
+            "title": "Decided At",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "approved",
+              "dismissed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target_module": {
+            "title": "Target Module",
+            "type": "string"
+          },
+          "target_repo": {
+            "title": "Target Repo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "target_repo",
+          "target_module",
+          "note",
+          "decided_at"
+        ],
+        "title": "ExtractionDecision",
+        "type": "object"
+      },
+      "Facet": {
+        "additionalProperties": false,
+        "properties": {
+          "evidence": {
+            "title": "Evidence",
+            "type": "string"
+          },
+          "facet": {
+            "title": "Facet",
+            "type": "string"
+          }
+        },
+        "required": [
+          "facet",
+          "evidence"
+        ],
+        "title": "Facet",
+        "type": "object"
+      },
       "FindingRef": {
         "additionalProperties": false,
         "properties": {
@@ -96,6 +1284,41 @@
           "fixed_findings"
         ],
         "title": "FindingsDelta",
+        "type": "object"
+      },
+      "FlowEdge": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "flow",
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          },
+          "weight": {
+            "title": "Weight",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source",
+          "target",
+          "kind",
+          "weight",
+          "label"
+        ],
+        "title": "FlowEdge",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -215,6 +1438,303 @@
           "instruction"
         ],
         "title": "HandoffPart",
+        "type": "object"
+      },
+      "ImportEdge": {
+        "additionalProperties": false,
+        "properties": {
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/CodeRef"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "kind": {
+            "const": "imports",
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          },
+          "weight": {
+            "title": "Weight",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source",
+          "target",
+          "kind",
+          "weight",
+          "label",
+          "evidence"
+        ],
+        "title": "ImportEdge",
+        "type": "object"
+      },
+      "ModulePair": {
+        "additionalProperties": false,
+        "properties": {
+          "from": {
+            "title": "From",
+            "type": "string"
+          },
+          "to": {
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ],
+        "title": "ModulePair",
+        "type": "object"
+      },
+      "PackRef": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "PackRef",
+        "type": "object"
+      },
+      "Pattern": {
+        "additionalProperties": false,
+        "properties": {
+          "domain": {
+            "title": "Domain",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "recommendation": {
+            "title": "Recommendation",
+            "type": "string"
+          },
+          "risk": {
+            "title": "Risk",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "status",
+          "domain",
+          "recommendation",
+          "risk"
+        ],
+        "title": "Pattern",
+        "type": "object"
+      },
+      "Patterns": {
+        "additionalProperties": false,
+        "properties": {
+          "by_status": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Status",
+            "type": "object"
+          },
+          "patterns": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Pattern"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Patterns"
+          }
+        },
+        "required": [
+          "patterns",
+          "by_status"
+        ],
+        "title": "Patterns",
+        "type": "object"
+      },
+      "ProposalBrief": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "author": {
+            "title": "Author",
+            "type": "string"
+          },
+          "confidence": {
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ],
+            "title": "Confidence",
+            "type": "string"
+          },
+          "verdict": {
+            "enum": [
+              "fix",
+              "leave"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "author",
+          "verdict",
+          "confidence",
+          "at"
+        ],
+        "title": "ProposalBrief",
+        "type": "object"
+      },
+      "RepoNode": {
+        "additionalProperties": false,
+        "properties": {
+          "area": {
+            "title": "Area",
+            "type": "string"
+          },
+          "badges": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Badges",
+            "type": "array"
+          },
+          "facets": {
+            "items": {
+              "$ref": "#/components/schemas/Facet"
+            },
+            "title": "Facets",
+            "type": "array"
+          },
+          "files": {
+            "title": "Files",
+            "type": "integer"
+          },
+          "github": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Github"
+          },
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "head": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "repo",
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "mark": {
+            "title": "Mark",
+            "type": "boolean"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "service_role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Role"
+          },
+          "violations": {
+            "title": "Violations",
+            "type": "integer"
+          },
+          "wiki": {
+            "title": "Wiki",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "kind",
+          "group",
+          "mark",
+          "area",
+          "role",
+          "service_role",
+          "violations",
+          "files",
+          "facets",
+          "badges",
+          "wiki",
+          "github",
+          "head"
+        ],
+        "title": "RepoNode",
         "type": "object"
       },
       "RepoRunRow": {
@@ -739,6 +2259,46 @@
         "title": "RunsList",
         "type": "object"
       },
+      "ServiceNode": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "service",
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "side": {
+            "enum": [
+              "left",
+              "right",
+              "top"
+            ],
+            "title": "Side",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "kind",
+          "category",
+          "side"
+        ],
+        "title": "ServiceNode",
+        "type": "object"
+      },
       "Skipped": {
         "additionalProperties": false,
         "properties": {
@@ -756,6 +2316,184 @@
           "why"
         ],
         "title": "Skipped",
+        "type": "object"
+      },
+      "TopologyMap": {
+        "additionalProperties": false,
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "edges": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/FlowEdge"
+                },
+                {
+                  "$ref": "#/components/schemas/ImportEdge"
+                },
+                {
+                  "$ref": "#/components/schemas/UseEdge"
+                },
+                {
+                  "$ref": "#/components/schemas/ViolationEdge"
+                }
+              ]
+            },
+            "title": "Edges",
+            "type": "array"
+          },
+          "groups": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Groups",
+            "type": "object"
+          },
+          "mentions": {
+            "items": {
+              "$ref": "#/components/schemas/UseEdge"
+            },
+            "title": "Mentions",
+            "type": "array"
+          },
+          "min_files": {
+            "title": "Min Files",
+            "type": "integer"
+          },
+          "nodes": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/RepoNode"
+                },
+                {
+                  "$ref": "#/components/schemas/ServiceNode"
+                }
+              ]
+            },
+            "title": "Nodes",
+            "type": "array"
+          },
+          "stage_colours": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Stage Colours",
+            "type": "object"
+          },
+          "topology_generated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Topology Generated At"
+          }
+        },
+        "required": [
+          "nodes",
+          "edges",
+          "mentions",
+          "groups",
+          "stage_colours",
+          "counts",
+          "topology_generated_at",
+          "min_files"
+        ],
+        "title": "TopologyMap",
+        "type": "object"
+      },
+      "UseEdge": {
+        "additionalProperties": false,
+        "properties": {
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/CodeRef"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "kind": {
+            "const": "uses",
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "service": {
+            "title": "Service",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          },
+          "weight": {
+            "title": "Weight",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source",
+          "target",
+          "kind",
+          "weight",
+          "service",
+          "label",
+          "evidence"
+        ],
+        "title": "UseEdge",
+        "type": "object"
+      },
+      "UsedProposal": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "author": {
+            "title": "Author",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "used": {
+            "enum": [
+              "as_written",
+              "edited"
+            ],
+            "title": "Used",
+            "type": "string"
+          }
+        },
+        "required": [
+          "used",
+          "author",
+          "at",
+          "note"
+        ],
+        "title": "UsedProposal",
         "type": "object"
       },
       "ValidationError": {
@@ -797,6 +2535,258 @@
         ],
         "title": "ValidationError",
         "type": "object"
+      },
+      "Violation": {
+        "additionalProperties": false,
+        "properties": {
+          "entities": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Entities",
+            "type": "array"
+          },
+          "evidence": {
+            "title": "Evidence",
+            "type": "string"
+          },
+          "pack": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PackRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "rule": {
+            "title": "Rule",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule",
+          "repo",
+          "path",
+          "severity",
+          "evidence",
+          "entities",
+          "pack"
+        ],
+        "title": "Violation",
+        "type": "object"
+      },
+      "ViolationEdge": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "violation",
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "pack": {
+            "title": "Pack",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          },
+          "weight": {
+            "title": "Weight",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "source",
+          "target",
+          "kind",
+          "weight",
+          "label",
+          "pack"
+        ],
+        "title": "ViolationEdge",
+        "type": "object"
+      },
+      "ViolationFilters": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "rule": {
+            "title": "Rule",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule",
+          "repo",
+          "limit",
+          "offset"
+        ],
+        "title": "ViolationFilters",
+        "type": "object"
+      },
+      "Violations": {
+        "additionalProperties": false,
+        "properties": {
+          "by_repo": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Repo",
+            "type": "object"
+          },
+          "by_rule": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Rule",
+            "type": "object"
+          },
+          "filters": {
+            "$ref": "#/components/schemas/ViolationFilters"
+          },
+          "generated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generated At"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "json",
+                  "markdown"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "violations": {
+            "items": {
+              "$ref": "#/components/schemas/Violation"
+            },
+            "title": "Violations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "source",
+          "generated_at",
+          "violations",
+          "total",
+          "by_rule",
+          "by_repo",
+          "filters"
+        ],
+        "title": "Violations",
+        "type": "object"
+      },
+      "_CycleDecision": {
+        "properties": {
+          "note": {
+            "default": "",
+            "title": "Note",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "_CycleDecision",
+        "type": "object"
+      },
+      "_ExtractionDecision": {
+        "properties": {
+          "note": {
+            "default": "",
+            "title": "Note",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "target_module": {
+            "default": "",
+            "title": "Target Module",
+            "type": "string"
+          },
+          "target_repo": {
+            "default": "argus-cortex",
+            "title": "Target Repo",
+            "type": "string"
+          },
+          "units": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Units"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "_ExtractionDecision",
+        "type": "object"
       }
     }
   },
@@ -806,6 +2796,714 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/audit/architecture/patterns.json": {
+      "get": {
+        "description": "Usage patterns seen across repos that could be standardised.",
+        "operationId": "get_patterns_json_audit_architecture_patterns_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Patterns"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Patterns Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/architecture/violations.json": {
+      "get": {
+        "description": "Architecture-rule violations from the latest ecosystem run, each with the pack filed for it.",
+        "operationId": "get_violations_json_audit_architecture_violations_json_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "rule",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Rule",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Violations"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Violations Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/cycles.json": {
+      "get": {
+        "description": "Every module cycle with its decision and ``proposal_state``: ``none`` (no agent wrote one),\n``offered`` (fills the note box), ``review`` (a fix below high confidence), ``leave`` or ``stale``.",
+        "operationId": "get_cycles_json_audit_cycles_json_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "description": "none | offered | review | leave | stale",
+            "in": "query",
+            "name": "proposal",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "none | offered | review | leave | stale",
+              "title": "Proposal",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CycleList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Cycles Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/cycles/{cycle_id}/decision": {
+      "delete": {
+        "description": "Withdraw a decision: the cycle is a proposal again and its idle pack is closed as obsolete.",
+        "operationId": "delete_cycle_decision_audit_cycles__cycle_id__decision_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cycle_id",
+            "required": true,
+            "schema": {
+              "title": "Cycle Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionWithdrawn"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Cycle Decision",
+        "tags": [
+          "ui"
+        ]
+      },
+      "post": {
+        "description": "Approve a module cycle (writes its pack) or dismiss it (its pack becomes wontfix).",
+        "operationId": "post_cycle_decision_audit_cycles__cycle_id__decision_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cycle_id",
+            "required": true,
+            "schema": {
+              "title": "Cycle Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_CycleDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CycleDecided"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Cycle Decision",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/cycles/{cycle_id}/proposal": {
+      "get": {
+        "description": "One cycle with its imports and ``edges_key`` (what a proposal must be written for), its decision,\nand the stored proposal with ``stale``/``offered``; ``proposal`` is null when none was written.",
+        "operationId": "get_cycle_proposal_audit_cycles__cycle_id__proposal_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cycle_id",
+            "required": true,
+            "schema": {
+              "title": "Cycle Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CycleDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Cycle Proposal",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/extraction.json": {
+      "get": {
+        "description": "Extraction candidates (logic duplicated across repos), the likeliest to be copied again first, without their\ncopies; ``GET /audit/extraction/{id}`` has those.",
+        "operationId": "get_extraction_json_audit_extraction_json_get",
+        "parameters": [
+          {
+            "description": "open = still to decide",
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "open = still to decide",
+              "enum": [
+                "",
+                "open",
+                "approved",
+                "dismissed"
+              ],
+              "title": "View",
+              "type": "string"
+            }
+          },
+          {
+            "description": "only candidates with a copy in this repo",
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "only candidates with a copy in this repo",
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CandidateList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Extraction Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/extraction/{candidate_id}": {
+      "get": {
+        "description": "One extraction candidate: every copy, why it was proposed, its decision and how far its pack is.",
+        "operationId": "get_extraction_candidate_audit_extraction__candidate_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "candidate_id",
+            "required": true,
+            "schema": {
+              "title": "Candidate Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CandidateDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Extraction Candidate",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/extraction/{candidate_id}/decision": {
+      "delete": {
+        "description": "Withdraw a decision: the candidate is a proposal again and its idle pack is closed as obsolete.",
+        "operationId": "delete_extraction_decision_audit_extraction__candidate_id__decision_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "candidate_id",
+            "required": true,
+            "schema": {
+              "title": "Candidate Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionWithdrawn"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Extraction Decision",
+        "tags": [
+          "ui"
+        ]
+      },
+      "post": {
+        "description": "Approve (writes the candidate's pack, reopening it if closed) or dismiss (its pack becomes wontfix).",
+        "operationId": "post_extraction_decision_audit_extraction__candidate_id__decision_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "candidate_id",
+            "required": true,
+            "schema": {
+              "title": "Candidate Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-API-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Auth-Code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Auth-Code"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/_ExtractionDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtractionDecided"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Extraction Decision",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
     "/audit/runs.json": {
       "get": {
         "description": "Runs of every pipeline (``GET /audit/runs`` lists ecosystem runs only), plus facet counts.",
@@ -925,6 +3623,28 @@
           }
         },
         "summary": "Get Run Summary Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/topology/map.json": {
+      "get": {
+        "description": "Nodes and edges for the ecosystem map (documented flow, code imports, service use, violations).",
+        "operationId": "get_topology_map_json_audit_topology_map_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopologyMap"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Topology Map Json",
         "tags": [
           "ui"
         ]

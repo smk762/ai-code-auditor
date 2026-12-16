@@ -29,7 +29,12 @@
       { "href": "/ui/night", "label": "Night", "icon": "moon" },
       { "href": "/ui/timers", "label": "Timers", "icon": "timer" },
       { "href": "/ui/topology", "label": "Topology", "icon": "network" },
-      { "href": "/ui/architecture", "label": "Architecture", "icon": "blocks" },
+      { "href": "/ui/architecture", "label": "Architecture", "icon": "blocks", "children": [
+        { "href": "/ui/architecture", "label": "Violations" },
+        { "href": "/ui/architecture/extraction", "label": "Extraction" },
+        { "href": "/ui/architecture/cycles", "label": "Cycles" },
+        { "href": "/ui/architecture/patterns", "label": "Patterns" }
+      ] },
       { "href": "/docs", "label": "API", "icon": "code" }
     ] },
     { "label": "Labelling", "items": [
@@ -52,6 +57,8 @@
     { "path": "/ui/wiki/{repo}", "why": "opened from Wiki" },
     { "path": "/ui/wiki/{repo}/{page}", "why": "opened from Wiki" },
     { "path": "/ui/reports/{name}", "why": "opened from a run's page" },
+    { "path": "/ui/architecture/extraction/{candidate_id}", "why": "opened from Extraction" },
+    { "path": "/ui/architecture/cycles/{cycle_id}", "why": "opened from Cycles" },
     { "path": "/audit/topology/legacy", "why": "the old generated map, linked from Topology" }
   ]
 }

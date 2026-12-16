@@ -4,6 +4,177 @@
  */
 
 export interface paths {
+    "/audit/architecture/patterns.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Patterns Json
+         * @description Usage patterns seen across repos that could be standardised.
+         */
+        get: operations["get_patterns_json_audit_architecture_patterns_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/architecture/violations.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Violations Json
+         * @description Architecture-rule violations from the latest ecosystem run, each with the pack filed for it.
+         */
+        get: operations["get_violations_json_audit_architecture_violations_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/cycles.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Cycles Json
+         * @description Every module cycle with its decision and ``proposal_state``: ``none`` (no agent wrote one),
+         *     ``offered`` (fills the note box), ``review`` (a fix below high confidence), ``leave`` or ``stale``.
+         */
+        get: operations["get_cycles_json_audit_cycles_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/cycles/{cycle_id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Cycle Decision
+         * @description Approve a module cycle (writes its pack) or dismiss it (its pack becomes wontfix).
+         */
+        post: operations["post_cycle_decision_audit_cycles__cycle_id__decision_post"];
+        /**
+         * Delete Cycle Decision
+         * @description Withdraw a decision: the cycle is a proposal again and its idle pack is closed as obsolete.
+         */
+        delete: operations["delete_cycle_decision_audit_cycles__cycle_id__decision_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/cycles/{cycle_id}/proposal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Cycle Proposal
+         * @description One cycle with its imports and ``edges_key`` (what a proposal must be written for), its decision,
+         *     and the stored proposal with ``stale``/``offered``; ``proposal`` is null when none was written.
+         */
+        get: operations["get_cycle_proposal_audit_cycles__cycle_id__proposal_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/extraction.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Extraction Json
+         * @description Extraction candidates (logic duplicated across repos), the likeliest to be copied again first, without their
+         *     copies; ``GET /audit/extraction/{id}`` has those.
+         */
+        get: operations["get_extraction_json_audit_extraction_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/extraction/{candidate_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Extraction Candidate
+         * @description One extraction candidate: every copy, why it was proposed, its decision and how far its pack is.
+         */
+        get: operations["get_extraction_candidate_audit_extraction__candidate_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit/extraction/{candidate_id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Extraction Decision
+         * @description Approve (writes the candidate's pack, reopening it if closed) or dismiss (its pack becomes wontfix).
+         */
+        post: operations["post_extraction_decision_audit_extraction__candidate_id__decision_post"];
+        /**
+         * Delete Extraction Decision
+         * @description Withdraw a decision: the candidate is a proposal again and its idle pack is closed as obsolete.
+         */
+        delete: operations["delete_extraction_decision_audit_extraction__candidate_id__decision_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/runs.json": {
         parameters: {
             query?: never;
@@ -44,6 +215,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/topology/map.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Topology Map Json
+         * @description Nodes and edges for the ecosystem map (documented flow, code imports, service use, violations).
+         */
+        get: operations["get_topology_map_json_audit_topology_map_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/work/handoff": {
         parameters: {
             query?: never;
@@ -72,6 +263,353 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Candidate */
+        Candidate: {
+            /** Copies */
+            copies: number;
+            copy_risk: components["schemas"]["CopyRisk"] | null;
+            decision: components["schemas"]["ExtractionDecision"] | null;
+            /** Domain */
+            domain: string;
+            /** Id */
+            id: string;
+            /** Left */
+            left: number | null;
+            pack: components["schemas"]["PackRef"] | null;
+            /** Priority */
+            priority: string;
+            /** Rationale */
+            rationale: string[];
+            /** Reported */
+            reported: boolean;
+            /** Repos */
+            repos: string[];
+            /** Risks */
+            risks: string[];
+            /** Score */
+            score: number | null;
+            /** Title */
+            title: string;
+            /** Units */
+            units: components["schemas"]["CandidateCopy"][];
+        };
+        /** CandidateCopy */
+        CandidateCopy: {
+            /** Chosen */
+            chosen: boolean;
+            /** Key */
+            key: string;
+            /** Path */
+            path: string;
+            /** Repo */
+            repo: string;
+            /** State */
+            state: ("left" | "gone" | "unknown") | null;
+            /** Suggested */
+            suggested: boolean;
+            /** Symbol */
+            symbol: string;
+        };
+        /** CandidateDetail */
+        CandidateDetail: {
+            candidate: components["schemas"]["Candidate"];
+            /** Default Target */
+            default_target: string;
+            /** Repos */
+            repos: string[];
+        };
+        /** CandidateFilters */
+        CandidateFilters: {
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /** Repo */
+            repo: string;
+            /** View */
+            view: string;
+        };
+        /** CandidateList */
+        CandidateList: {
+            /** By Repo */
+            by_repo: {
+                [key: string]: number;
+            };
+            /** Candidates */
+            candidates: components["schemas"]["CandidateRow"][];
+            /** Candidates Error */
+            candidates_error: string;
+            /** Decisions Error */
+            decisions_error: string;
+            filters: components["schemas"]["CandidateFilters"];
+            /** Found */
+            found: boolean;
+            /** Generated At */
+            generated_at: string | null;
+            /** Total */
+            total: number;
+            /** Views */
+            views: {
+                [key: string]: number;
+            };
+        };
+        /** CandidateRow */
+        CandidateRow: {
+            /** Copies */
+            copies: number;
+            copy_risk: components["schemas"]["CopyRisk"] | null;
+            decision: components["schemas"]["ExtractionDecision"] | null;
+            /** Domain */
+            domain: string;
+            /** Id */
+            id: string;
+            /** Left */
+            left: number | null;
+            pack: components["schemas"]["PackRef"] | null;
+            /** Priority */
+            priority: string;
+            /** Reported */
+            reported: boolean;
+            /** Repos */
+            repos: string[];
+            /** Score */
+            score: number | null;
+            /** Title */
+            title: string;
+        };
+        /** CodeRef */
+        CodeRef: {
+            /** Line */
+            line: number;
+            /** Path */
+            path: string;
+        };
+        /** CopyRisk */
+        CopyRisk: {
+            /** Agent Prs */
+            agent_prs: number;
+            /** Churn */
+            churn: number;
+            /** Copies */
+            copies: number;
+            /** Score */
+            score: number;
+        };
+        /** Cut */
+        Cut: {
+            /** From */
+            from: string;
+            /** Names */
+            names: string[];
+            /** To */
+            to: string;
+        };
+        /** CycleDecided */
+        CycleDecided: {
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "approved" | "dismissed";
+            /** Id */
+            id: string;
+            /** Pack Id */
+            pack_id: string | null;
+            /** Status */
+            status: string | null;
+        };
+        /** CycleDecision */
+        CycleDecision: {
+            /** Cuts */
+            cuts: components["schemas"]["Cut"][];
+            /** Decided At */
+            decided_at: string;
+            /** Edges */
+            edges: components["schemas"]["CycleImport"][];
+            /** Gone At */
+            gone_at?: string | null;
+            /** Members */
+            members: string[];
+            /** Note */
+            note: string;
+            proposal?: components["schemas"]["UsedProposal"] | null;
+            /** Repo */
+            repo: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "approved" | "dismissed";
+        };
+        /** CycleDetail */
+        CycleDetail: {
+            /** Cuts */
+            cuts: components["schemas"]["Cut"][];
+            decision: components["schemas"]["CycleDecision"] | null;
+            /** Edges */
+            edges: components["schemas"]["CycleImport"][];
+            /** Edges Key */
+            edges_key: string;
+            /** Id */
+            id: string;
+            /** Members */
+            members: string[];
+            /** Note Min */
+            note_min: number;
+            pack: components["schemas"]["PackRef"] | null;
+            proposal: components["schemas"]["CycleProposal"] | null;
+            /**
+             * Proposal State
+             * @enum {string}
+             */
+            proposal_state: "none" | "offered" | "review" | "leave" | "stale";
+            /** Repo */
+            repo: string;
+            /** Reported */
+            reported: boolean | null;
+            /** Was */
+            was: string | null;
+        };
+        /** CycleImport */
+        CycleImport: {
+            /** From */
+            from: string;
+            /**
+             * Implicit
+             * @default false
+             */
+            implicit: boolean;
+            /** Lazy */
+            lazy: boolean;
+            /** Names */
+            names: string[];
+            /** Sites */
+            sites: string[];
+            /** To */
+            to: string;
+        };
+        /** CycleList */
+        CycleList: {
+            /** At */
+            at: string | null;
+            /** Cycles */
+            cycles: components["schemas"]["CycleRow"][];
+            /** Decisions Error */
+            decisions_error: string;
+            /** Unread */
+            unread: string[];
+        };
+        /** CycleProposal */
+        CycleProposal: {
+            /** Add */
+            add: components["schemas"]["ModulePair"][];
+            /** At */
+            at: string;
+            /** Author */
+            author: string;
+            /**
+             * Confidence
+             * @enum {string}
+             */
+            confidence: "high" | "medium" | "low";
+            /** Edges Key */
+            edges_key: string;
+            /** Note */
+            note: string;
+            /** Offered */
+            offered: boolean;
+            /** Remove */
+            remove: components["schemas"]["ModulePair"][];
+            /** Repo */
+            repo: string;
+            /** Stale */
+            stale: boolean;
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "fix" | "leave";
+            /** Why */
+            why: string;
+        };
+        /** CycleRow */
+        CycleRow: {
+            /** Cuts */
+            cuts: components["schemas"]["Cut"][];
+            /** Decision */
+            decision: ("approved" | "dismissed") | null;
+            /** Decision Note */
+            decision_note: string;
+            /** Id */
+            id: string;
+            /** Members */
+            members: string[];
+            pack: components["schemas"]["PackRef"] | null;
+            proposal: components["schemas"]["ProposalBrief"] | null;
+            /**
+             * Proposal State
+             * @enum {string}
+             */
+            proposal_state: "none" | "offered" | "review" | "leave" | "stale";
+            /** Repo */
+            repo: string;
+            /** Reported */
+            reported: boolean | null;
+            /** Was */
+            was: string | null;
+        };
+        /** DecisionWithdrawn */
+        DecisionWithdrawn: {
+            /** Decision */
+            decision: null;
+            /** Id */
+            id: string;
+            /** Pack Status */
+            pack_status: "obsolete" | null;
+        };
+        /** ExtractionDecided */
+        ExtractionDecided: {
+            /** Copies */
+            copies?: number | null;
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "approved" | "dismissed";
+            /** Done */
+            done?: boolean | null;
+            /** Id */
+            id: string;
+            /** Left */
+            left?: number | null;
+            /** Pack Id */
+            pack_id: string | null;
+            /** Status */
+            status: string | null;
+        };
+        /** ExtractionDecision */
+        ExtractionDecision: {
+            /** Decided At */
+            decided_at: string;
+            /** Note */
+            note: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "approved" | "dismissed";
+            /** Target Module */
+            target_module: string;
+            /** Target Repo */
+            target_repo: string;
+        };
+        /** Facet */
+        Facet: {
+            /** Evidence */
+            evidence: string;
+            /** Facet */
+            facet: string;
+        };
         /** FindingRef */
         FindingRef: {
             /** File Path */
@@ -107,6 +645,22 @@ export interface components {
             new_findings: components["schemas"]["FindingRef"][];
             /** Reworded */
             reworded: number;
+        };
+        /** FlowEdge */
+        FlowEdge: {
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "flow";
+            /** Label */
+            label: string;
+            /** Source */
+            source: string;
+            /** Target */
+            target: string;
+            /** Weight */
+            weight: number;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -146,6 +700,113 @@ export interface components {
             skipped: components["schemas"]["Skipped"][];
             /** Url */
             url: string;
+        };
+        /** ImportEdge */
+        ImportEdge: {
+            /** Evidence */
+            evidence: components["schemas"]["CodeRef"][];
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "imports";
+            /** Label */
+            label: string;
+            /** Source */
+            source: string;
+            /** Target */
+            target: string;
+            /** Weight */
+            weight: number;
+        };
+        /** ModulePair */
+        ModulePair: {
+            /** From */
+            from: string;
+            /** To */
+            to: string;
+        };
+        /** PackRef */
+        PackRef: {
+            /** Id */
+            id: string;
+            /** Status */
+            status: string;
+        };
+        /** Pattern */
+        Pattern: {
+            /** Domain */
+            domain: string;
+            /** Name */
+            name: string;
+            /** Recommendation */
+            recommendation: string;
+            /** Risk */
+            risk: string;
+            /** Status */
+            status: string;
+        };
+        /** Patterns */
+        Patterns: {
+            /** By Status */
+            by_status: {
+                [key: string]: number;
+            };
+            /** Patterns */
+            patterns: components["schemas"]["Pattern"][] | null;
+        };
+        /** ProposalBrief */
+        ProposalBrief: {
+            /** At */
+            at: string;
+            /** Author */
+            author: string;
+            /**
+             * Confidence
+             * @enum {string}
+             */
+            confidence: "high" | "medium" | "low";
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "fix" | "leave";
+        };
+        /** RepoNode */
+        RepoNode: {
+            /** Area */
+            area: string;
+            /** Badges */
+            badges: string[];
+            /** Facets */
+            facets: components["schemas"]["Facet"][];
+            /** Files */
+            files: number;
+            /** Github */
+            github: string | null;
+            /** Group */
+            group: string;
+            /** Head */
+            head: string | null;
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "repo";
+            /** Label */
+            label: string;
+            /** Mark */
+            mark: boolean;
+            /** Role */
+            role: string;
+            /** Service Role */
+            service_role: string | null;
+            /** Violations */
+            violations: number;
+            /** Wiki */
+            wiki: boolean;
         };
         /** RepoRunRow */
         RepoRunRow: {
@@ -318,12 +979,92 @@ export interface components {
             /** Total */
             total: number;
         };
+        /** ServiceNode */
+        ServiceNode: {
+            /** Category */
+            category: string;
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "service";
+            /** Label */
+            label: string;
+            /**
+             * Side
+             * @enum {string}
+             */
+            side: "left" | "right" | "top";
+        };
         /** Skipped */
         Skipped: {
             /** Id */
             id: string;
             /** Why */
             why: string;
+        };
+        /** TopologyMap */
+        TopologyMap: {
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+            /** Edges */
+            edges: (components["schemas"]["FlowEdge"] | components["schemas"]["ImportEdge"] | components["schemas"]["UseEdge"] | components["schemas"]["ViolationEdge"])[];
+            /** Groups */
+            groups: {
+                [key: string]: string;
+            };
+            /** Mentions */
+            mentions: components["schemas"]["UseEdge"][];
+            /** Min Files */
+            min_files: number;
+            /** Nodes */
+            nodes: (components["schemas"]["RepoNode"] | components["schemas"]["ServiceNode"])[];
+            /** Stage Colours */
+            stage_colours: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            };
+            /** Topology Generated At */
+            topology_generated_at: string | null;
+        };
+        /** UseEdge */
+        UseEdge: {
+            /** Evidence */
+            evidence: components["schemas"]["CodeRef"][];
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "uses";
+            /** Label */
+            label: string;
+            /** Service */
+            service: string;
+            /** Source */
+            source: string;
+            /** Target */
+            target: string;
+            /** Weight */
+            weight: number;
+        };
+        /** UsedProposal */
+        UsedProposal: {
+            /** At */
+            at: string;
+            /** Author */
+            author: string;
+            /** Note */
+            note: string;
+            /**
+             * Used
+             * @enum {string}
+             */
+            used: "as_written" | "edited";
         };
         /** ValidationError */
         ValidationError: {
@@ -338,6 +1079,103 @@ export interface components {
             /** Error Type */
             type: string;
         };
+        /** Violation */
+        Violation: {
+            /** Entities */
+            entities: string[];
+            /** Evidence */
+            evidence: string;
+            pack: components["schemas"]["PackRef"] | null;
+            /** Path */
+            path: string;
+            /** Repo */
+            repo: string;
+            /** Rule */
+            rule: string;
+            /** Severity */
+            severity: string;
+        };
+        /** ViolationEdge */
+        ViolationEdge: {
+            /**
+             * Kind
+             * @constant
+             */
+            kind: "violation";
+            /** Label */
+            label: string;
+            /** Pack */
+            pack: string;
+            /** Source */
+            source: string;
+            /** Target */
+            target: string;
+            /** Weight */
+            weight: number;
+        };
+        /** ViolationFilters */
+        ViolationFilters: {
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /** Repo */
+            repo: string;
+            /** Rule */
+            rule: string;
+        };
+        /** Violations */
+        Violations: {
+            /** By Repo */
+            by_repo: {
+                [key: string]: number;
+            };
+            /** By Rule */
+            by_rule: {
+                [key: string]: number;
+            };
+            filters: components["schemas"]["ViolationFilters"];
+            /** Generated At */
+            generated_at: string | null;
+            /** Source */
+            source: ("json" | "markdown") | null;
+            /** Total */
+            total: number;
+            /** Violations */
+            violations: components["schemas"]["Violation"][];
+        };
+        /** _CycleDecision */
+        _CycleDecision: {
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /** Status */
+            status: string;
+        };
+        /** _ExtractionDecision */
+        _ExtractionDecision: {
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /** Status */
+            status: string;
+            /**
+             * Target Module
+             * @default
+             */
+            target_module: string;
+            /**
+             * Target Repo
+             * @default argus-cortex
+             */
+            target_repo: string;
+            /** Units */
+            units?: string[] | null;
+        };
     };
     responses: never;
     parameters: never;
@@ -347,6 +1185,339 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    get_patterns_json_audit_architecture_patterns_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Patterns"];
+                };
+            };
+        };
+    };
+    get_violations_json_audit_architecture_violations_json_get: {
+        parameters: {
+            query?: {
+                rule?: string;
+                repo?: string;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Violations"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_cycles_json_audit_cycles_json_get: {
+        parameters: {
+            query?: {
+                repo?: string;
+                /** @description none | offered | review | leave | stale */
+                proposal?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CycleList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_cycle_decision_audit_cycles__cycle_id__decision_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+                "X-API-Token"?: string | null;
+            };
+            path: {
+                cycle_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_CycleDecision"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CycleDecided"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_cycle_decision_audit_cycles__cycle_id__decision_delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+                "X-API-Token"?: string | null;
+            };
+            path: {
+                cycle_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecisionWithdrawn"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_cycle_proposal_audit_cycles__cycle_id__proposal_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cycle_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CycleDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_extraction_json_audit_extraction_json_get: {
+        parameters: {
+            query?: {
+                /** @description open = still to decide */
+                view?: "" | "open" | "approved" | "dismissed";
+                /** @description only candidates with a copy in this repo */
+                repo?: string;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CandidateList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_extraction_candidate_audit_extraction__candidate_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                candidate_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CandidateDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_extraction_decision_audit_extraction__candidate_id__decision_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+            };
+            path: {
+                candidate_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["_ExtractionDecision"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtractionDecided"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_extraction_decision_audit_extraction__candidate_id__decision_delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-API-Token"?: string | null;
+                authorization?: string | null;
+                "X-Auth-Code"?: string | null;
+            };
+            path: {
+                candidate_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecisionWithdrawn"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_runs_json_audit_runs_json_get: {
         parameters: {
             query?: {
@@ -410,6 +1581,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_topology_map_json_audit_topology_map_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TopologyMap"];
                 };
             };
         };

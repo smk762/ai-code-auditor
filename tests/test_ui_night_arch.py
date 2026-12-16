@@ -159,6 +159,88 @@ def test_missing_reports_are_none(tmp_path: Path) -> None:
     assert d["violations"] is None and d["proposals"] is None and d["extraction"] is None
 
 
+# ── one part per page ────────────────────────────────────────────────────────
+
+def test_violations_page_filters_counts_everything_and_links_the_pack(client: TestClient, arch: Path) -> None:
+    from auditor.agent_pack import architecture_pack_id, write_pack
+    from tests.test_agent_pack import _mk_pack
+
+    assert client.get("/audit/architecture/violations.json").json()["source"] is None  # no report yet
+    (arch / "architecture_violations.json").write_text(json.dumps({"generated_at": "t", "violations": [
+        {"rule_name": "ui_in_worker", "repo": repo, "violating_path": f"{repo}: a.py:4", "severity": "medium"}
+        for repo in ("argus-forge", "argus-proof")]}))
+    pid = architecture_pack_id("argus-forge", "ui_in_worker", "argus-forge: a.py:4")
+    write_pack(_mk_pack(pid), arch)
+    d = client.get("/audit/architecture/violations.json").json()
+    assert [(v["repo"], v["pack"]) for v in d["violations"]] == [
+        ("argus-forge", {"id": pid, "status": "open"}), ("argus-proof", None)]
+    d = client.get("/audit/architecture/violations.json?repo=argus-proof").json()
+    assert d["total"] == 1 and d["by_repo"] == {"argus-forge": 1, "argus-proof": 1}  # the choices stay
+    d = client.get("/audit/architecture/violations.json?limit=1&offset=1").json()
+    assert d["total"] == 2 and [v["repo"] for v in d["violations"]] == ["argus-proof"]
+    assert client.get("/audit/architecture/violations.json?rule=other").json()["violations"] == []
+
+
+def test_patterns_part_fills_missing_fields(client: TestClient, arch: Path) -> None:
+    (arch / "pattern_proposals.md").write_text("# P\n\n## requests\n- Status: pending\n")
+    assert client.get("/audit/architecture/patterns.json").json() == {
+        "patterns": [{"name": "requests", "status": "pending", "domain": "", "recommendation": "", "risk": ""}],
+        "by_status": {"pending": 1}}
+    (arch / "pattern_proposals.md").unlink()
+    assert client.get("/audit/architecture/patterns.json").json()["patterns"] is None
+
+
+def test_extraction_list_is_ordered_by_copy_risk_and_pages_within_a_view(client: TestClient, arch: Path, monkeypatch) -> None:
+    from auditor import extraction
+
+    monkeypatch.setenv("AI_AUDIT_EXTRACTION_DECISIONS_PATH", str(arch / "rules" / "extraction_decisions.json"))
+    risk = {"copies": 2, "churn": 0.5, "agent_prs": 1}
+    (arch / "extraction_candidates.yaml").write_text(yaml.safe_dump({"generated_at": "t", "candidates": [
+        {**CANDIDATE, "id": "no-risk"}, {**CANDIDATE, "id": "low", "copy_risk": {"score": 0.1, **risk}},
+        {**CANDIDATE, "id": "high", "copy_risk": {"score": 0.9, **risk}},
+        {**CANDIDATE, "id": "gone", "repos_involved": ["argus-forge"]}]}))
+    extraction.decide(arch, "gone", "dismissed", note="on purpose")
+
+    def get(q: str = "") -> dict:
+        return client.get(f"/audit/extraction.json{q}").json()
+
+    d = get("?view=open")
+    assert [c["id"] for c in d["candidates"]] == ["high", "low", "no-risk"]
+    assert d["views"] == {"open": 3, "approved": 0, "dismissed": 1} and "units" not in d["candidates"][0]
+    assert d["by_repo"] == {"argus-cortex": 3, "argus-studio": 3}
+    assert [c["id"] for c in get("?view=open&limit=1&offset=1")["candidates"]] == ["low"]
+    assert get("?view=dismissed")["candidates"][0]["decision"]["note"] == "on purpose"
+    assert get("?repo=argus-forge")["total"] == 1
+    assert client.get("/audit/extraction.json?view=maybe").status_code == 422
+
+
+def test_an_unreadable_report_is_an_error_not_an_empty_list(client: TestClient, arch: Path) -> None:
+    (arch / "extraction_candidates.yaml").write_text("a: [")
+    d = client.get("/audit/extraction.json").json()
+    assert d["found"] and "unreadable" in d["candidates_error"]
+    (arch / "extraction_candidates.yaml").unlink()
+    assert client.get("/audit/extraction.json").json()["found"] is False
+
+
+def test_one_candidate_has_its_copies_and_how_far_each_is(client: TestClient, arch: Path, monkeypatch) -> None:
+    from auditor import extraction
+
+    monkeypatch.setenv("AI_AUDIT_EXTRACTION_DECISIONS_PATH", str(arch / "rules" / "extraction_decisions.json"))
+    d = client.get("/audit/extraction/ext-retr-001").json()
+    c = d["candidate"]
+    assert c["rationale"] == ["same backoff in two repos"] and c["risks"] == ["signature drift"]
+    assert [(u["key"], u["suggested"], u["state"]) for u in c["units"]] == [
+        ("argus-cortex:a.py:retry", True, None), ("argus-studio:src/s.py:retry", True, None)]
+    assert d["default_target"] == "argus-cortex" and c["left"] is None and c["copies"] == 2
+    (arch / "m").mkdir()  # the copy's file is gone from this checkout
+    extraction.decide(arch, "ext-retr-001", "approved", units=["argus-studio:src/s.py:retry"],
+                      repo_paths={"argus-studio": arch / "m"})
+    c = client.get("/audit/extraction/ext-retr-001").json()["candidate"]
+    assert [(u["chosen"], u["state"]) for u in c["units"]] == [(False, None), (True, "gone")]
+    assert (c["left"], c["copies"]) == (0, 1) and c["pack"]["id"] == "pack-ext-retr-001"
+    assert client.get("/audit/extraction/ext-nope").status_code == 404
+
+
 # ── routes ───────────────────────────────────────────────────────────────────
 
 def test_pages_and_json(client: TestClient, nights: Path) -> None:
