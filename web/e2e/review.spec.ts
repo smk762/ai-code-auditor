@@ -42,10 +42,22 @@ test.describe("Repos", () => {
 
   test("a repo with no findings stored is not said to have none", async ({ page, api }) => {
     const d = fixture<{ repo: object }>("review/repo-forge.json");
-    api.answer("/audit/repos/forge/page.json", { json: { ...d, repo: { ...d.repo, findings: null }, findings_run: null, top_findings: [] } });
+    api.answer("/audit/repos/forge/page.json", { json: { ...d, repo: { ...d.repo, findings: null }, top_findings: [] } });
     await page.goto("/ui/repos/forge");
-    await expect(page.getByText("No run has findings stored.")).toBeVisible();
+    await expect(page.getByText("No scan on record.")).toBeVisible();
     await expect(page.getByText("No findings.")).toHaveCount(0);
+  });
+
+  test("a repo the newest run left out shows its last numbers, their date and that run", async ({ page }) => {
+    await page.goto("/ui/repos?q=harbour");
+    const row = rows(page).first();
+    await expect(row.getByRole("link", { name: /ago$/ })).toHaveAttribute("href", "/ui/runs/repo-audit-0000");
+    await expect(row.locator('a[href="/ui/findings?run_id=repo-audit-0000&repo=harbour"]')).toBeVisible();
+    await page.getByLabel("Filter repos").fill("forge");
+    await expect(rows(page).first().locator('a[href="/ui/findings?repo=forge"]')).toBeVisible();
+    await expect(rows(page).first().getByRole("link", { name: /ago$/ })).toHaveCount(0);
+    await page.getByLabel("Filter repos").fill("quill");
+    await expect(rows(page).first()).toContainText("no scan on record");
   });
 
   test("a row opens with the reasons behind its state", async ({ page }) => {

@@ -84,10 +84,19 @@ class RepoAudit(Shape):
     at: str | None
 
 
+class FindingsRun(Shape):
+    run_id: str
+    pipeline: str
+    started_at: str | None
+
+
 class RepoFindings(Shape):
     by_severity: dict[str, int]
     total: int
     new: int
+    run: FindingsRun  # the newest one that scanned this repo
+    latest: bool  # False: the newest findings run left this repo out, so the numbers are older
+    has_baseline: bool
 
 
 class RepoPacks(Shape):
@@ -199,12 +208,6 @@ class RepoCard(Shape):
     github: RepoGithub | None
 
 
-class FindingsRun(Shape):
-    run_id: str
-    pipeline: str
-    started_at: str | None
-
-
 class AutonomyDefaults(Shape):
     default: str
     ceiling: str
@@ -258,8 +261,6 @@ class RepoPrRef(Shape):
 
 class RepoPage(Shape):
     repo: RepoCard
-    findings_run: FindingsRun | None
-    findings_has_baseline: bool
     poll_updated_at: str | None
     pr_intel_at: str | None
     audits: list[RepoAudit]

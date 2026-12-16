@@ -11,7 +11,7 @@ from typing import Any, Callable
 from sqlalchemy import select
 
 from auditor import ui
-from auditor.db import AuditRun, RepoRun
+from auditor.db import AuditRun, FindingRecord, RepoRun
 
 
 PACK_STATUSES = ui.PACK_STATUSES
@@ -90,30 +90,52 @@ def _violations_by_repo(output_dir: Path, repo_names: list[str]) -> dict[str, in
     return dict(counts)
 
 
-def _findings_by_repo() -> dict[str, Any] | None:
-    """Per-repo severity counts and new-since-baseline counts from the newest run with findings."""
-    from auditor.run_views import resolve_run, run_to_dict
+def _findings_by_repo(repos: list[str]) -> dict[str, Any] | None:
+    """Severity and new-since-baseline counts for each of *repos*, from the newest finished run that scanned it.
+
+    The newest run can leave a repo out (one repo audited by hand, a scan that failed), which says nothing about its
+    findings: its numbers are then an older run's, and ``run`` says which and when (#987). A repo no run has scanned
+    has no entry."""
+    from auditor.run_views import SUCCESS_STATUSES, resolve_run
     from auditor.ui_runs import _baseline, _delta, _findings
 
     with ui._db_session() as s:
-        row = resolve_run(s, None)
-        if row is None:
+        newest = resolve_run(s, None)
+        if newest is None:
             return None
-        run = run_to_dict(row)
-        current = _findings(s, row.run_id)
-        base = _baseline(s, row)
-        prev = _findings(s, base.run_id) if base else []
-    sev: dict[str, Counter] = defaultdict(Counter)
-    for f in current:
-        sev[f["repo"]][f["severity"]] += 1
-    new: Counter = Counter()
-    if base:
-        for f in _delta(current, prev, set(run["scanned_repos"]))["new"]:
-            new[f["repo"]] += 1
-    return {"run": {"run_id": run["run_id"], "pipeline": run["pipeline"], "started_at": run["started_at"]},
-            "has_baseline": base is not None,
-            "by_repo": {r: {"by_severity": dict(c), "total": sum(c.values()), "new": new.get(r, 0)}
-                        for r, c in sev.items()}}
+        stored: dict[str, set[str]] = defaultdict(set)
+        for run_id, repo in s.execute(select(FindingRecord.run_id, FindingRecord.repo).distinct()).all():
+            stored[run_id].add(repo)
+        runs = s.execute(select(AuditRun).where(AuditRun.status.in_(SUCCESS_STATUSES))
+                         .order_by(AuditRun.started_at.desc())).scalars().all()
+        # an ecosystem run lists the repos it scanned but stores no findings, so its silence isn't a clean scan
+        storing = {r.pipeline for r in runs if r.run_id in stored}
+        left, by_repo = set(repos), {}
+        for row in runs:
+            if not left:
+                break
+            if row.pipeline not in storing:
+                continue
+            mine = left & (stored[row.run_id] | set((row.metadata_json or {}).get("scanned_repos") or []))
+            if not mine:
+                continue
+            left -= mine
+            current = [f for f in _findings(s, row.run_id) if f["repo"] in mine]
+            base = _baseline(s, row)
+            sev: dict[str, Counter] = defaultdict(Counter)
+            for f in current:
+                sev[f["repo"]][f["severity"]] += 1
+            new = Counter(f["repo"] for f in _delta(current, _findings(s, base.run_id), mine)["new"]) if base else Counter()
+            for repo in mine:
+                by_repo[repo] = {"by_severity": dict(sev[repo]), "total": sum(sev[repo].values()), "new": new[repo],
+                                 "run": _run_ref(row), "latest": row.run_id == newest.run_id,
+                                 "has_baseline": base is not None}
+        return {"run": _run_ref(newest), "has_baseline": _baseline(s, newest) is not None, "by_repo": by_repo}
+
+
+def _run_ref(row: AuditRun) -> dict[str, Any]:
+    return {"run_id": row.run_id, "pipeline": row.pipeline,
+            "started_at": row.started_at.isoformat() if row.started_at else None}
 
 
 def _last_audits() -> dict[str, dict[str, Any]]:
@@ -250,7 +272,7 @@ def repos_data(output_dir: str | Path, only: str = "") -> dict[str, Any]:
                                    page="repos")
     tips = poll.get("repos") or {}
     audits: dict[str, dict[str, Any]] = section("audits", _last_audits, {}, errors, page="repos")
-    findings = section("findings", _findings_by_repo, None, errors, page="repos")
+    findings = section("findings", lambda: _findings_by_repo([only] if only else names), None, errors, page="repos")
     violations = section("violations", lambda: _violations_by_repo(out_dir, names), None, errors, page="repos")
     entries: list[dict[str, Any]] = section("packs", lambda: _pack_entries(out_dir), [], errors, page="repos")
     work = section("pr intel", lambda: _github_work(out_dir), None, errors, page="repos")
@@ -276,7 +298,6 @@ def repos_data(output_dir: str | Path, only: str = "") -> dict[str, Any]:
         tip = tips.get(repo.name) or {}
         sha = str(tip.get("sha") or "")
         local = Path(repo.path) if repo.path and "://" not in repo.path else None
-        f = (findings or {}).get("by_repo", {}).get(repo.name) if findings else None
         mirror = _mirror_head(local) if local else None
         cards.append({
             "name": repo.name,
@@ -292,7 +313,8 @@ def repos_data(output_dir: str | Path, only: str = "") -> dict[str, Any]:
                 "mirror_behind": bool(mirror and mirror != sha),
             } if sha else None,
             "last_audit": audits.get(repo.name),
-            "findings": (f or {"by_severity": {}, "total": 0, "new": 0}) if findings else None,
+            # None: no run has scanned it (unknown, not zero)
+            "findings": findings["by_repo"].get(repo.name) if findings else None,
             "packs": {st: packs[repo.name].get(st, 0) for st in PACK_STATUSES} | {"open_high": open_high[repo.name]},
             "violations": violations.get(repo.name, 0) if violations is not None else None,
             "wiki": (out_dir / "wiki" / repo.name / "INDEX.json").is_file(),
@@ -372,7 +394,7 @@ def repo_page(output_dir: str | Path, repo: str) -> dict[str, Any] | None:
     d = repos_data(out_dir, only=repo)
     if not d["repos"]:
         return None
-    errors, run = d["errors"], d["findings_run"]
+    errors, findings = d["errors"], d["repos"][0]["findings"]
 
     def rows(name: str, fn: Callable[[], list[dict[str, Any]]]) -> list[dict[str, Any]]:
         none: list[dict[str, Any]] = []
@@ -380,9 +402,9 @@ def repo_page(output_dir: str | Path, repo: str) -> dict[str, Any] | None:
 
     return {
         "repo": d["repos"][0],
-        **{k: d[k] for k in ("findings_run", "findings_has_baseline", "poll_updated_at", "pr_intel_at")},
+        **{k: d[k] for k in ("poll_updated_at", "pr_intel_at")},
         "audits": rows("recent audits", lambda: _repo_audits(repo)),
-        "top_findings": rows("top findings", lambda: _top_findings(repo, run["run_id"]) if run else []),
+        "top_findings": rows("top findings", lambda: _top_findings(repo, findings["run"]["run_id"]) if findings else []),
         "top_packs": rows("top packs", lambda: _top_packs(out_dir, repo)),
         "prs": rows("pull requests", lambda: _repo_prs(out_dir, repo)),
         "errors": errors,
