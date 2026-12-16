@@ -51,6 +51,19 @@ test("a run's own page steps through the list and leads back to it as it was", a
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(900);
 });
 
+test("the way back keeps the filters last chosen, when two of them show the same rows", async ({ page }) => {
+  await page.goto("/ui/runs");
+  await expect(rows(page)).toHaveCount(60);
+  await page.getByLabel("Show").selectOption("200");
+  await expect(page).toHaveURL(/limit=200$/);
+  await expect(rows(page)).toHaveCount(60);
+  await page.getByLabel("Show").selectOption("100");
+  await expect(page).toHaveURL(/\/ui\/runs$/);
+  await page.goto("/ui/runs/repo-audit-0001");
+  const back = page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Runs" });
+  await expect(back).toHaveAttribute("href", "/ui/runs");
+});
+
 test("a click anywhere in a row opens it", async ({ page }) => {
   await page.goto("/ui/runs");
   await rows(page).nth(1).locator("td").first().click();
