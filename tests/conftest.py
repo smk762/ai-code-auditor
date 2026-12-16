@@ -86,6 +86,13 @@ def _not_an_agent_session(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_agent_box(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pack-loop session runs on the host whatever ``config/agent_box.yaml`` says, and whatever the shell's
+    ``AI_AUDIT_AGENT_BOX`` is: a session must never start a container. A test about the box sets it itself."""
+    monkeypatch.setenv("AI_AUDIT_AGENT_BOX", "0")
+
+
+@pytest.fixture(autouse=True)
 def _a_home_of_their_own(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
     """``~`` in config never means the real home, and loads where there is none: in validate_patch's
     container ``HOME`` is ``/`` and ``AI_AUDIT_HOST_HOME`` is stripped, so every test that loads the config failed."""
