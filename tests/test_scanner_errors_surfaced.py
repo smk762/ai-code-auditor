@@ -13,7 +13,6 @@ from conductor.webhook import build_payload
 from conductor.wrapup import build_status
 
 ERRORS = ["argus-ci: semgrep not installed", "argus-cull: <img src=x onerror=alert(1)> gitleaks exited 2"]
-STATIC = Path(__file__).resolve().parents[1] / "auditor" / "static" / "night.html"
 
 
 def _status(errors: list[str]):

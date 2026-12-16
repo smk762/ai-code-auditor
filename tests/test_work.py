@@ -280,8 +280,6 @@ def test_every_agent_surface_says_only_the_listed_models_work_packs() -> None:
     # An MCP session that already holds a token never sees the 401: the server's instructions say it first.
     assert agent_tokens.LISTED_ONLY in mcp_server.INSTRUCTIONS
     assert all(aid in mcp_server.INSTRUCTIONS for _, aid, _ in agent_tokens.LISTED_MODELS)
-    # The page can't import the list: it points at the served flow, quoted (zsh globs an unquoted `?`) and for a
-    # repo the route knows, and keeps every clause of the rule.
 
 
 def test_each_listed_model_names_the_line_its_token_is_issued_under() -> None:

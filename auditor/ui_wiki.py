@@ -279,6 +279,3 @@ def search_view(query: str, repo: str, limit: int) -> dict[str, Any]:
                      "url": parts.path + (f"#{parts.fragment}" if parts.fragment else ""),
                      "repo": next((t[5:] for t in tags if t.startswith("repo:")), ""), "score": h.get("score")})
     return {"query": query, "hits": hits}
-
-
-# ── rendering ────────────────────────────────────────────────────────────────

@@ -93,6 +93,13 @@ test("the current entry is in view in a long menu and a long row of tabs", async
   await expect(page.getByRole("navigation", { name: "Trust" }).getByRole("link", { name: "Comparisons" })).toBeInViewport();
 });
 
+test("in the strip of icons the section's icon is in view on a sub-menu's page", async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 420 });
+  await page.addInitScript(() => localStorage.setItem("ai-audit-sidebar", "rail"));
+  await page.goto("/ui/architecture/patterns");
+  await expect(page.getByRole("navigation", { name: "Main" }).getByTitle("Architecture")).toBeInViewport();
+});
+
 test("an old address leads to its page with its query, and an unknown one to the app's own 404", async ({ page }) => {
   await page.goto("/audit/prs?repo=forge");
   await expect(page).toHaveURL(/\/ui\/prs\?repo=forge$/);

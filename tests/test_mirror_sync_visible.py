@@ -18,7 +18,6 @@ from auditor import pack_loop, ui_night
 TOKEN = "ghp_PLANTEDtoken0123456789abcdefABCDEF"
 STDERR = (f"fatal: unable to access 'https://x-access-token:{TOKEN}@github.com/o/b.git/': "
           "Could not resolve host: github.com\nerror: in /home/someone/mirrors/b/.git")
-STATIC = Path(__file__).resolve().parents[1] / "auditor" / "static" / "night.html"
 
 
 @pytest.mark.parametrize(("output", "cause"), [

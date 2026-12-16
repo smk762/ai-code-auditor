@@ -50,6 +50,17 @@ def test_an_old_address_never_leads_off_the_web_app(client: TestClient, monkeypa
     assert client.get("/ui/a%0d%0aSet-Cookie:x", follow_redirects=False).status_code == 404  # no line break reaches a header
 
 
+@pytest.mark.parametrize("path", ["/ui/reports/a%23b.md?x=1", "/ui/packs/a%3Fb", "/ui/packs/a%25b"])
+def test_an_old_address_keeps_its_ids_encoding(client: TestClient, monkeypatch, path: str) -> None:
+    monkeypatch.setenv(moved_routes.WEB_URL_ENV, "https://audit.example")
+    assert client.get(path, follow_redirects=False).headers["location"] == f"https://audit.example{path}"
+
+
+def test_the_apis_own_address_as_the_apps_is_no_redirect_loop(client: TestClient, monkeypatch) -> None:
+    monkeypatch.setenv(moved_routes.WEB_URL_ENV, "http://testserver")
+    assert client.get("/ui/packs/x", follow_redirects=False).status_code == 404
+
+
 @pytest.mark.parametrize("value", ["", "javascript:alert(1)", "audit.example"])
 def test_without_the_apps_address_an_old_link_says_where_the_pages_are(client: TestClient, monkeypatch, value: str) -> None:
     monkeypatch.setenv(moved_routes.WEB_URL_ENV, value)
@@ -69,11 +80,11 @@ def test_issuing_a_token_still_reaches_its_own_route() -> None:
 
 # ── caching: a file served under one address is asked for again ──────────────
 
-def test_a_served_html_file_is_revalidated_and_unchanged_is_a_304(client: TestClient, tmp_path: Path, monkeypatch) -> None:
+def test_a_served_html_file_is_asked_for_again_every_time(client: TestClient, tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     (tmp_path / "service_topology.html").write_text("<html>map</html>")
     r = client.get("/audit/topology/legacy")
-    assert r.status_code == 200 and r.headers["cache-control"] == "no-cache" and r.headers["etag"]
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
 
 
 def test_a_routes_own_cache_control_is_kept(client: TestClient, monkeypatch) -> None:

@@ -19,7 +19,6 @@ from conductor.wrapup import build_status
 RUN = "rest-20261213T003000-abc123"
 SEMGREP = "argus-ci: semgrep.sarif missing; semgrep not installed or failed (exit 127)"
 GITLEAKS = "argus-cull: gitleaks.sarif missing"
-STATIC = Path(__file__).resolve().parents[1] / "auditor" / "static" / "night.html"
 
 
 def _status(errors: list[str], previous: list[str] | None, run_id: str = RUN):

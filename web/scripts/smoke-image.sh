@@ -38,6 +38,7 @@ want 200 /mcp 'api /mcp'
 want 200 /openapi.json 'api /openapi.json'
 want 404 /ui/not-in-the-app 'No such page'   # the app's own 404, not the API's
 want 302 '/audit/prs?repo=x'
+curl -sI "$base/ui/runs/?status=failed" | grep -qi '^location: /ui/runs?status=failed' || { echo "FAIL a slash at the end must lead to the page"; exit 1; }
 curl -sI "$base/audit/prs?repo=x" | grep -qi '^location: /ui/prs?repo=x' || { echo "FAIL an old address must keep its query"; exit 1; }
 [ "$(curl -s -X POST "$base/audit/agents/tokens" | cut -d' ' -f1,2)" = "api /audit/agents/tokens" ] || { echo "FAIL issuing a token must reach the API"; exit 1; }
 want 200 /audit/usage.json 'api /audit/usage.json'   # only the page moved, not its data

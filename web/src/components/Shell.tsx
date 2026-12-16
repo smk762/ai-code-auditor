@@ -22,9 +22,11 @@ function SubNav({ path }: { path: string }) {
   );
 }
 
-/** Scroll a box just far enough to show its current entry. Not `scrollIntoView`, which would move the page too. */
+/** Scroll a box just far enough to show its current entry: the last one drawn, since a sub-menu's is hidden in the strip
+ *  of icons and its section's row stands for it. Not `scrollIntoView`, which would move the page too. */
 function reveal(box: Element | null) {
-  const at = box?.querySelector("[aria-current='page']")?.getBoundingClientRect();
+  const here = [...(box?.querySelectorAll("[aria-current='page'], .side-row[data-here]") ?? [])];
+  const at = here.filter((e) => e.getClientRects().length).at(-1)?.getBoundingClientRect();
   if (!box || !at) return;
   const b = box.getBoundingClientRect();
   box.scrollLeft += Math.min(0, at.left - b.left) + Math.max(0, at.right - b.right);

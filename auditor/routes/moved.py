@@ -25,11 +25,13 @@ def web_url() -> str:
 
 def get_page(request: Request) -> Response:
     base = web_url()
-    if not base:
+    # This address itself, set by mistake: a redirect there would come straight back.
+    if not base or urlsplit(base).netloc.lower() == request.url.netloc.lower():
         return JSONResponse({"detail": f"This is the API. The web pages are in the web app (the audit-web container): "
                                        f"set {WEB_URL_ENV} to its address and this link leads there."}, status_code=404)
     query = f"?{request.url.query}" if request.url.query else ""
-    return RedirectResponse(base + quote(request.url.path) + query, status_code=302)
+    # the decoded path: ``request.url.path`` keeps an id's %3F and %23, which quoting would encode again
+    return RedirectResponse(base + quote(request.scope["path"]) + query, status_code=302)
 
 
 for _path in PAGES:

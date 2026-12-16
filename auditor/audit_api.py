@@ -260,8 +260,9 @@ async def _time_requests(request: Request, call_next):
 
 # ── revalidate what a person opens ───────────────────────────────────────────
 # The HTML files served here (the generated reports and the old topology map) change under one address. With only an
-# etag and last-modified a browser may keep its copy, so they are sent `no-cache`: it asks each time, and the etag keeps
-# an unchanged file a 304. A route that sets its own Cache-Control keeps it. The web app's pages are its own server's.
+# etag and last-modified a browser may keep its copy, so they are sent `no-cache`: it asks each time, and gets the file
+# again (a FileResponse never answers 304). A route that sets its own Cache-Control keeps it. The web app's pages are
+# its own server's.
 REVALIDATE = "no-cache"
 
 
@@ -1238,11 +1239,11 @@ _OWN_PATHS = ("/ui/", "/audit/", "/reports/")
 
 
 def _rebased(url: Any, base: str) -> Any:
-    """A link into this API, put on ``base``. The rest are returned unchanged.
+    """A link into this API, or to a page it redirects to the web app, put on ``base``. The rest are unchanged.
 
     Search hits carry the URL their section was indexed with, so a hit indexed before the public base
     changed (say from a LAN ``http://`` address to the TLS name) would still send an agent, token and
-    all, to the old address. Only paths this API serves are rebased.
+    all, to the old address. Only paths this API answers are rebased.
     """
     if not isinstance(url, str):
         return url
