@@ -436,6 +436,8 @@ def test_a_suite_rule_runs_from_the_catalogue_and_never_reads_a_failure_as_clean
                  "semgrep could not fully read some files (1 PartialParsing); the parts it read were checked."):
         (cdir / "check.py").write_text(full + f"print({said!r}, file=sys.stderr)\n")
         assert cp.rule_hits(src, "m.py", rule) is None  # exit 0 and a hit list, but not all of it was checked
+    (cdir / "check.py").write_text(full)
+    assert cp.rule_hits(src + "#" * 1_000_000, "m.py", rule) is None  # semgrep skips a file this big and says nothing
     (cdir / "check.py").write_text(full.replace("'line': i}", "'line': 0}"))
     assert cp.rule_hits(src, "m.py", rule) is None  # a hit that can't be placed
     (cdir / "check.py").write_text("raise SystemExit(2)\n")

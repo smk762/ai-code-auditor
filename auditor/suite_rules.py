@@ -189,9 +189,9 @@ def raw_hits(repo_name: str, repo_root: str | Path, *, cdir: Path | None = None)
 # Every way a line or file is waived: semgrep's word (short or long form) anywhere in a comment, ruff's and flake8's
 # on a line or for the whole file, and ruff's own directives (disable, ignore, file-ignore).
 _WAIVER = re.compile(r"(?<=#)[ \t]*ruff[ \t]*:|\bnosem(?:grep)?\b|\bnoqa\b", re.IGNORECASE)
-# check.py exits 0 when semgrep timed out on a file or could only read part of it, and says so on stderr.
-_UNCHECKED = ("did not check this file", "could not fully read")
 SOURCE_TIMEOUT_S = 120
+# semgrep's default --max-target-bytes: it skips a larger file without a word, so that file was never checked.
+SOURCE_MAX_BYTES = 1_000_000
 
 
 def source_hits(source: str, path: str, rules: list[str], *, cdir: Path | None = None) -> list[tuple[str, int]] | None:
@@ -201,6 +201,8 @@ def source_hits(source: str, path: str, rules: list[str], *, cdir: Path | None =
     None when the scan couldn't run or didn't read all of *source*, *source* is Python that doesn't parse, or the
     catalogue lacks one of *rules*: that is never "no hits" (#771)."""
     source = source.removeprefix("\ufeff")  # ast.parse refuses a BOM in a str; a file may start with one
+    if len(source.encode("utf-8", "replace")) > SOURCE_MAX_BYTES:
+        return None
     if path.endswith(".py"):
         try:
             ast.parse(source)
@@ -220,7 +222,9 @@ def source_hits(source: str, path: str, rules: list[str], *, cdir: Path | None =
     except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
         logger.warning("suite rules: could not scan %s: %s", path, exc)
         return None
-    if any(s in r.stderr for s in _UNCHECKED):
+    # check.py exits 0 when semgrep timed out on the file or read only part of it, and says so on stderr. A full
+    # scan prints nothing there, so anything at all counts: argus-ci may reword the message.
+    if r.stderr.strip():
         logger.warning("suite rules: %s was not fully checked: %s", path, r.stderr.strip()[-300:])
         return None
     known, hits = (data.get("rules"), data.get("hits")) if isinstance(data, dict) else (None, None)
