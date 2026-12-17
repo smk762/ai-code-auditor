@@ -38,8 +38,11 @@ text. ``LLMClient`` turns that into a failed review (heuristics only, logged), t
 
 **Never the value.** A :class:`Hit` holds the kind and the line, never the text. Logs say how many of which kind.
 
-Seams for #759's next tasks: :func:`find` gives the hits (kind and line) a ``secret_exposure`` finding needs (task 2),
-and :func:`screen_text` is the screen stored text goes through (task 3).
+**Findings (task 2).** :func:`scan` turns each hit in the files the scan sends into a ``secret_exposure`` finding (source
+``secrets``, run with the static scanners): its kind, file and line, never the value or the line holding it. A pack on
+one quotes its snippet screened (``agent_pack.build_pack_from_finding``). Test files are left out.
+
+Seam for #759 task 3: :func:`screen_text` is the screen stored text goes through.
 """
 from __future__ import annotations
 
@@ -362,3 +365,88 @@ def screen_request(value: Any, *, where: str = "") -> Any:
 def placeholders(text: str) -> int:
     """How many screen placeholders *text* holds (the fix loop refuses a write that would add one to a file)."""
     return len(PLACEHOLDER_RE.findall(text))
+
+
+# ── committed credentials as findings (#759 task 2) ──────────────────────────
+
+SOURCE = "secrets"  # a finding's source; its id is ``secrets:<kind>:<path>:<line>``, its class secret_exposure
+TITLE = "Committed credential: "
+MAX_FILE_BYTES = 512_000
+
+
+def kinds() -> tuple[str, ...]:
+    """Every kind a hit can have (config/finding_classes.yaml maps each to ``secret_exposure``)."""
+    return tuple(sorted({"private-key", *PLUGINS.values(), *(k for k, _ in BUILTIN)}))
+
+
+def _finding(repo_name: str, path: str, rel: str, kind: str, line: int) -> Any:
+    from auditor.contracts import Finding
+
+    return Finding(
+        id=f"{SOURCE}:{kind}:{rel}:{line}",
+        type="security",
+        severity="HIGH",
+        repo=repo_name,
+        file_path=path,
+        line=line,
+        title=f"{TITLE}{kind} in {rel}",
+        description=(f"Line {line} of {rel} holds a value shaped like a {kind}. Anyone who can read the repo or its "
+                     "history can use it. The value is never quoted here, and model requests carry "
+                     f"<secret:{kind}> in its place."),
+        evidence="",  # never the line: it holds the value
+        recommendation=("A person rotates the credential at its issuer first: deleting it from the file leaves it in "
+                        "the git history. Then read it from the environment or a secret store, and keep a test "
+                        "value in a test file only if it is plainly fake."),
+        source=SOURCE,
+    )
+
+
+def scan(repo_name: str, repo_path: str, rel_paths: list[str] | None = None) -> list[Any]:
+    """One finding per committed credential (kind, file and line; never the value) in the files the scan sends to
+    a model: the source files :mod:`auditor.repo_scanner` reads, or just *rel_paths*. Test files are left out, as
+    bandit's are (``static_tools._is_test_path``): their credentials are decoys. ScreenUnavailable when the
+    detector can't run. Reads only."""
+    import os
+    from pathlib import Path
+
+    from argus_cortex import fs
+
+    from auditor.repo_scanner import IGNORE_DIRS, SOURCE_EXTENSIONS
+    from auditor.safe_paths import tree_file
+    from auditor.static_tools import _is_test_path
+
+    root = Path(repo_path)
+    _patterns()  # fail before walking the tree
+
+    def wanted(rel: Path) -> bool:
+        return (rel.suffix in SOURCE_EXTENSIONS and not any(p in IGNORE_DIRS for p in rel.parts[:-1])
+                and not _is_test_path(rel.as_posix()))
+
+    if rel_paths is not None:
+        files = [f for p in rel_paths if wanted(Path(p)) and (f := tree_file(root, p)) is not None]
+    else:
+        files = []
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = sorted(d for d in dirnames if d not in IGNORE_DIRS)
+            for name in sorted(filenames):
+                p = Path(dirpath) / name
+                if wanted(p.relative_to(root)) and fs.is_within(root, p) and p.is_file():
+                    files.append(p)
+    out: list[Any] = []
+    for path in files:
+        try:
+            if path.stat().st_size > MAX_FILE_BYTES:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        rel = path.relative_to(root).as_posix() if path.is_relative_to(root) else path.name
+        seen: set[tuple[str, int]] = set()
+        for h in find(text):
+            if (h.kind, h.line) not in seen:  # two values of one kind on a line are one finding
+                seen.add((h.kind, h.line))
+                out.append(_finding(repo_name, str(path), rel, h.kind, h.line))
+    if out:
+        logger.info("secrets: %d committed credential(s) in %s: %s", len(out), repo_name,
+                    ", ".join(f"{k} x{n}" for k, n in sorted(Counter(f.id.split(":")[1] for f in out).items())))
+    return out

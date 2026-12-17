@@ -24,7 +24,7 @@ from urllib.parse import quote
 import yaml
 from argus_cortex.fs import PathRefused, safe_join
 
-from auditor import action_log, rule_fixes, untrusted, workaround, yamlio
+from auditor import action_log, rule_fixes, secret_screen, untrusted, workaround, yamlio
 from auditor.callers import brief_lines as callers_brief_lines, compact_line as callers_compact_line, pack_callers
 from auditor.contracts import Finding, RuleViolation, utc_now_iso
 from auditor.fsutil import atomic_write_text
@@ -579,6 +579,8 @@ def build_pack_from_finding(
     else:
         snippet = read_code_snippet(root, finding.file_path, finding.line) if root and have_root else ""
         callers = pack_callers(root, finding.file_path, finding.line, symbol) if root and have_root else {}
+    if snippet and finding.source == secret_screen.SOURCE:
+        snippet = secret_screen.screen_text(snippet).text  # the pack quotes the line around the value, never it
     pack_url = f"{public_base_url.rstrip('/')}/audit/packs/{pack_id}" if public_base_url else ""
     return AgentCodingPack(
         work_item_id=pack_id,

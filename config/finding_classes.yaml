@@ -337,6 +337,34 @@ static_rules:
     agpl-import: licence_violation
     blocking-in-async: blocking_io_async
     handler-scans-all: unbounded_resource
+  # auditor/secret_screen.py scan (#759): secrets:<kind>:<path>:<line>, one per secret_screen.kinds()
+  secrets:
+    anthropic-key: secret_exposure
+    aws-key: secret_exposure
+    azure-storage-key: secret_exposure
+    cloudant-key: secret_exposure
+    discord-token: secret_exposure
+    github-pat: secret_exposure
+    github-token: secret_exposure
+    gitlab-token: secret_exposure
+    google-api-key: secret_exposure
+    ibm-cloud-key: secret_exposure
+    ibm-cos-key: secret_exposure
+    jwt: secret_exposure
+    mailchimp-key: secret_exposure
+    npm-token: secret_exposure
+    openai-key: secret_exposure
+    private-key: secret_exposure
+    pypi-token: secret_exposure
+    sendgrid-key: secret_exposure
+    slack-token: secret_exposure
+    softlayer-key: secret_exposure
+    square-key: secret_exposure
+    stripe-key: secret_exposure
+    telegram-token: secret_exposure
+    twilio-key: secret_exposure
+    url-password: secret_exposure
+    xai-key: secret_exposure
   # auditor/workaround.py (#60): workaround:<kind>:<path>:<line>
   workaround:
     marker: workaround
