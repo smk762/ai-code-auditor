@@ -155,8 +155,21 @@ def _author_may_mark(comment: Mapping[str, Any]) -> bool:
 
 
 def marker_bots() -> frozenset[str]:
-    """The App logins in :data:`MARKER_BOTS_ENV`, lower-cased; empty when unset."""
-    return frozenset(x.strip().lower() for x in os.getenv(MARKER_BOTS_ENV, "").split(",") if x.strip())
+    """The App logins in :data:`MARKER_BOTS_ENV`, lower-cased; empty when unset. Commas or whitespace separate them:
+    a repo variable may hold one per line."""
+    return frozenset(x.lower() for x in re.split(r"[,\s]+", os.getenv(MARKER_BOTS_ENV, "")) if x)
+
+
+def ignored_markers(head: str, comments: Iterable[Mapping[str, Any]]) -> list[str]:
+    """The logins whose marker names *head* as its first line but who may not mark: so a red status can say why
+    an App's review didn't count (an unset or incomplete :data:`MARKER_BOTS_ENV`)."""
+    out = []
+    for c in comments:
+        m = MARKER_RE.search(str(c.get("body") or ""))
+        if m and m.group(1) == head and not _author_may_mark(c):
+            user = c.get("user")
+            out.append(str(user.get("login") or "?") if isinstance(user, Mapping) else "?")
+    return out
 
 
 def review_marker(head: str, comments: Iterable[Mapping[str, Any]]) -> str:
@@ -216,6 +229,9 @@ def main(argv: list[str] | None = None) -> int:
     comments = _pages(f"repos/{a.repo}/issues/{a.pr}/comments?per_page=100")
     res = check(pr, paths, comments)
     print(f"{res.state}: {res.description}")
+    if not res.ok and (ignored := ignored_markers(str(pr["head"]["sha"]), comments)):
+        print(f"ignored a marker on this head from {', '.join(sorted(set(ignored)))}: not a trusted author "
+              f"(an App must be listed in the {MARKER_BOTS_ENV} repo variable)")
     if not a.dry_run:
         _gh(f"repos/{a.repo}/statuses/{pr['head']['sha']}", "-f", f"state={res.state}",
             "-f", f"context={STATUS_CONTEXT}", "-f", f"description={res.description}")

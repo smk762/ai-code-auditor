@@ -228,3 +228,21 @@ def test_the_merge_identity_still_counts_beside_the_list(monkeypatch):
 def test_the_workflow_passes_the_marker_bots_variable():
     wf = (ROOT / ".github/workflows/pre-merge-review.yml").read_text()
     assert f"{pmr.MARKER_BOTS_ENV}: ${{{{ vars.{pmr.MARKER_BOTS_ENV} }}}}" in wf
+
+
+def test_the_marker_bots_list_takes_one_login_per_line(monkeypatch):
+    monkeypatch.setenv(pmr.MARKER_BOTS_ENV, "argusauditagent[bot]\naudit-merge[bot]\n")
+    assert pmr.marker_bots() == {"argusauditagent[bot]", "audit-merge[bot]"}
+
+
+def test_an_ignored_app_marker_is_named(monkeypatch):
+    """A red status whose head carries an App's marker says the App isn't listed, not only "needs a review"."""
+    monkeypatch.setattr("auditor.github_auth.merge_identity", lambda: "")
+    monkeypatch.delenv(pmr.MARKER_BOTS_ENV, raising=False)
+    body = pmr.MARKER.format(sha=HEAD, level="high") + "\n"
+    app = {"author_association": "NONE", "user": {"login": "argusauditagent[bot]", "type": "Bot"}, "body": body}
+    other = {"author_association": "NONE", "user": {"login": "argusauditagent[bot]", "type": "Bot"},
+             "body": pmr.MARKER.format(sha="b" * 40, level="high") + "\n"}
+    assert pmr.ignored_markers(HEAD, [app, other, _marker(level="high")]) == ["argusauditagent[bot]"]
+    monkeypatch.setenv(pmr.MARKER_BOTS_ENV, "argusauditagent[bot]")
+    assert pmr.ignored_markers(HEAD, [app]) == []
