@@ -663,6 +663,48 @@ def test_run_keeps_a_proof_off_a_guard_re_recorded_while_it_proves(tmp_path: Pat
         cp.record_guard(out, "pack-class-silent-failure", proof_test="tests/test_other_guard.py", **kw)
         return inner(*a)
 
-    cp.run(out, runner=runner)
+    got = cp.run(out, runner=runner)
     g = gov(out, "pack-class-silent-failure")["class_guard"]["r1"]
     assert g["proof_test"] == "tests/test_other_guard.py" and g["proof"]["status"] == "pending", g
+    assert (load_pack(out, "a") or {})["status"] == "open" and got["closed"] == [], got
+
+
+def test_run_does_not_close_children_if_guard_changes_or_is_removed_before_closure(tmp_path: Path, monkeypatch) -> None:
+    """#1047: under pack_lock, re-check the parent's guard before closing children; a guard replaced or removed
+    between proof and child closure must leave children open."""
+    for action in ("re-record", "remove"):
+        out = tmp_path / action / "reports"
+        z = zip_mirror(tmp_path / action, FIXED)
+        child(out, "a", cls="silent_failure", repo="r1", kind="diff_audit", path="app/clips.py", line=1, title=ZIP_TEXT)
+        child(out, "d", cls="silent_failure", repo="r2")
+        cp.emit(out)
+        kw = {"repo": "r1", "commit": z.guard, "fixtures": ["tests/bad.py"], "rule": "ruff:B905"}
+        cp.record_guard(out, "pack-class-silent-failure", proof_test="tests/test_guard.py", **kw)
+        monkeypatch.setattr("auditor.pack_gc.mirror_paths", lambda *_: {"r1": z.path})
+        _rescanned_after_the_guard(monkeypatch)
+        real_judge = cp.judge_child
+
+        def mutate_then_judge(*args, _act=action, _out=out, _kw=kw, _real=real_judge, **kwargs):
+            res = _real(*args, **kwargs)
+            if _act == "re-record":
+                cp.record_guard(_out, "pack-class-silent-failure", proof_test="tests/test_other_guard.py", **_kw)
+            else:
+                f = packs_dir(_out) / "pack-class-silent-failure.yaml"
+                pdata = load_pack(_out, "pack-class-silent-failure")
+                assert pdata is not None
+                pdata["governance"]["class_guard"].pop("r1", None)
+                f.write_text(json.dumps(pdata))
+            return res
+
+        monkeypatch.setattr(cp, "judge_child", mutate_then_judge)
+        got = cp.run(out, runner=fake_runner({"tests/test_guard.py::test_fires": "passed"}, "failed"))
+        monkeypatch.setattr(cp, "judge_child", real_judge)
+        assert got["closed"] == [] and got["exceptions"] == [], (action, got)
+        a = load_pack(out, "a") or {}
+        assert a.get("status") == "open" and not (a.get("verification") or {}).get("evidence"), (action, a)
+        guards = gov(out, "pack-class-silent-failure").get("class_guard") or {}
+        if action == "re-record":
+            assert guards["r1"]["proof_test"] == "tests/test_other_guard.py"
+            assert guards["r1"]["proof"]["status"] == "pending"
+        else:
+            assert "r1" not in guards
