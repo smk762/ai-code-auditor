@@ -299,7 +299,11 @@ def _notify_resumed(row: dict[str, Any]) -> list[dict[str, Any]]:
 def auto_suspend_quietly(output_dir: str | Path) -> str:
     """The nightly step after the gates. Never raises. A log that doesn't read whole suspends everything without a
     row or a notice of its own, so this step sends one every night until it is repaired."""
-    damaged = next((s for s in active(output_dir) if s["id"] == UNREADABLE), None)
+    try:
+        damaged = next((s for s in active(output_dir) if s["id"] == UNREADABLE), None)
+    except Exception:  # the suspend and resume steps below still run
+        logger.exception("autonomy suspension: reading the active suspensions failed")
+        damaged = None
     if damaged:
         try:
             _notify(damaged)

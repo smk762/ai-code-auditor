@@ -254,6 +254,26 @@ def test_the_nightly_step_lifts_and_says_so(tmp_path: Path, monkeypatch) -> None
     assert [s["type"] for s in sent] == ["autonomy_resumed"] and suspension.active(tmp_path) == []
 
 
+def test_the_nightly_step_still_runs_when_reading_the_suspensions_fails(tmp_path: Path, monkeypatch) -> None:
+    sent: list[dict] = []
+    monkeypatch.setattr("conductor.webhook.notify_extra_targets", lambda *, status: sent.append(status) or [])
+    sus = _auto(tmp_path, gate="rules.fixtures")
+    (tmp_path / "trust_eval.json").write_text(json.dumps(_passing("rules.fixtures")), encoding="utf-8")
+    real = suspension.active
+    calls: list[int] = []
+
+    def flaky(output_dir=None):  # only the first lookup, the nightly step's own, fails
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("log unreadable")
+        return real(output_dir)
+
+    monkeypatch.setattr(suspension, "active", flaky)
+    msg = suspension.auto_suspend_quietly(tmp_path)
+    assert "resumed " + sus["id"] in msg
+    assert [s["type"] for s in sent] == ["autonomy_resumed"]
+
+
 def test_a_suspension_is_due_three_days_after_it_and_its_gates_are_held(tmp_path: Path) -> None:
     at = datetime(2026, 12, 16, 19, 39, tzinfo=UTC)
     sus = _auto(tmp_path, at=at)
