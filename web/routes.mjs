@@ -79,6 +79,7 @@ export const STATIC = [
   "/ui/architecture/cycles",
   "/ui/architecture/patterns",
   "/ui/topology",
+  "/ui/live",
   "/ui/prs",
   "/ui/prs/agents",
   "/ui/wiki",
