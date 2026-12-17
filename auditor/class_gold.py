@@ -19,6 +19,8 @@ import hashlib
 import json
 import os
 import threading
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -124,6 +126,25 @@ def page_queue(directory: Path | None = None) -> dict[str, Any] | None:
             "items": [{**it, "label": (labels.get(it["id"]) or {}).get("label", "")} for it in q["items"]]}
 
 
+@contextmanager
+def _file_lock(p: Path) -> Iterator[None]:
+    """Process-level exclusive lock beside *p*. Callers must already hold ``_SAVE``."""
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p.with_name(p.name + ".lock"), "a+", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def _write_jsonl(p: Path, rows: list[dict[str, Any]]) -> None:
+    """Whole-file atomic write: a crash mid-write never leaves half a gold file."""
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    tmp.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    tmp.replace(p)
+
+
 def save_label(pid: str, label: str, *, directory: Path | None = None) -> dict[str, Any]:
     """Write one label as a gold row (``""`` removes it). Only a queued finding, and only a valid label."""
     from auditor import finding_class_review as review
@@ -136,24 +157,17 @@ def save_label(pid: str, label: str, *, directory: Path | None = None) -> dict[s
     if label and label not in review._choices(taxonomy()):
         raise ValueError(f"not a class: {label!r}")
     p = labels_path(directory)
-    p.parent.mkdir(parents=True, exist_ok=True)
     # one lock for threads in this process and for other processes: two saves used to read the same snapshot
     # and the later write dropped the earlier label, and they shared one ``.tmp`` path
-    with _SAVE, open(p.with_name(p.name + ".lock"), "a+", encoding="utf-8") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        try:
-            labels = load_labels(directory)
-            if label:
-                labels[pid] = {"id": pid, "title": item["title"], "desc": item["desc"],
-                               "path": item.get("path", ""), "label": label, "set": current_set(directory),
-                               "at": datetime.now(UTC).isoformat(timespec="seconds")}
-            else:
-                labels.pop(pid, None)
-            tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-            tmp.write_text("".join(json.dumps(r) + "\n" for r in labels.values()), encoding="utf-8")
-            tmp.replace(p)  # whole file at once: a crash mid-write never leaves half a gold file
-        finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
+    with _SAVE, _file_lock(p):
+        labels = load_labels(directory)
+        if label:
+            labels[pid] = {"id": pid, "title": item["title"], "desc": item["desc"],
+                           "path": item.get("path", ""), "label": label, "set": current_set(directory),
+                           "at": datetime.now(UTC).isoformat(timespec="seconds")}
+        else:
+            labels.pop(pid, None)
+        _write_jsonl(p, list(labels.values()))
     return {"id": pid, "label": label, "labelled": len(labels), "total": len(q["items"])}
 
 
@@ -184,26 +198,35 @@ def promote(directory: Path | None = None) -> dict[str, int]:
     a retry after a partial one leaves them ``test`` instead of demoting them with the rest."""
     directory = directory or eval_dir()
     q = load_queue(directory)
-    labels = load_labels(directory)
-    _require_complete(q, labels)
+    if not q:
+        _require_complete(q, {})
     name = (q or {}).get("set") or SET
-    mine = labels_path(directory, name).name
+    mine_path = labels_path(directory, name)
+    mine = mine_path.name
     blind = {it["id"] for it in (q or {}).get("items", [])}
     moved = {"test_to_dev": 0, "blind_to_test": 0}
-    for p in sorted(directory.glob("finding_classes_*.jsonl")):
-        rows = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
-        changed = False
-        for r in rows:
-            if p.name == mine and r.get("id") in blind:
-                if r.get("set") != "test":
-                    r["set"], changed = "test", True
-                    moved["blind_to_test"] += 1
-            elif r.get("set") == "test":
-                r["set"], changed = "dev", True
-                moved["test_to_dev"] += 1
-        if changed:
-            _backup(p)
-            p.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    with _SAVE, ExitStack() as stack:
+        paths = sorted(set(directory.glob("finding_classes_*.jsonl")) | {mine_path})
+        for p in paths:
+            stack.enter_context(_file_lock(p))
+        labels = load_labels(directory)
+        _require_complete(q, labels)
+        for p in paths:
+            if not p.exists():
+                continue
+            rows = [json.loads(line) for line in p.read_text(encoding="utf-8").splitlines() if line.strip()]
+            changed = False
+            for r in rows:
+                if p.name == mine and r.get("id") in blind:
+                    if r.get("set") != "test":
+                        r["set"], changed = "test", True
+                        moved["blind_to_test"] += 1
+                elif r.get("set") == "test":
+                    r["set"], changed = "dev", True
+                    moved["test_to_dev"] += 1
+            if changed:
+                _backup(p)
+                _write_jsonl(p, rows)
     return moved
 
 
