@@ -24,7 +24,7 @@ from urllib.parse import quote
 import yaml
 from argus_cortex.fs import PathRefused, safe_join
 
-from auditor import action_log, rule_fixes, untrusted, workaround, yamlio
+from auditor import action_log, rule_fixes, secret_screen, untrusted, workaround, yamlio
 from auditor.callers import brief_lines as callers_brief_lines, compact_line as callers_compact_line, pack_callers
 from auditor.contracts import Finding, RuleViolation, utc_now_iso
 from auditor.fsutil import atomic_write_text
@@ -473,7 +473,11 @@ def read_code_snippet(
     file_path: str,
     line: int,
     radius: int = _SNIPPET_RADIUS,
+    *,
+    screened: bool = False,
 ) -> str:
+    """*screened*: the whole file goes through the secret screen before the window is cut, so a multi-line value
+    (a key whose header sits above the window) is never quoted in part."""
     if not file_path:
         return ""
     # file_path comes from model output: only ever read inside the repo (no "..", no outside
@@ -489,6 +493,8 @@ def read_code_snippet(
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
+    if screened:
+        text = secret_screen.screen_text(text, cache=False).text  # same line count
     lines = text.splitlines()
     if not lines:
         return ""
@@ -557,6 +563,7 @@ def build_pack_from_finding(
         finding_id=finding.id,
     )
     have_root = root is not None and root.exists()
+    screened = secret_screen.from_scan(finding.source)  # the pack quotes the code around the value, never it
     tool, cmds = suggest_test_commands(root, finding.file_path) if root and have_root else ("skipped", [])
     if code_root:
         code_file = finding.file_path
@@ -572,12 +579,13 @@ def build_pack_from_finding(
             # The checkout may predate the merge (it isn't synced first): its projects and test
             # scripts are read from the exported tree too.
             tool, cmds = suggest_test_commands(Path(code_root), code_file)
-            snippet = read_code_snippet(Path(code_root), code_file, finding.line)
+            snippet = read_code_snippet(Path(code_root), code_file, finding.line, screened=screened)
             callers = pack_callers(Path(code_root), code_file, finding.line, symbol)
         else:
             snippet, callers = "", {}
     else:
-        snippet = read_code_snippet(root, finding.file_path, finding.line) if root and have_root else ""
+        snippet = (read_code_snippet(root, finding.file_path, finding.line, screened=screened)
+                   if root and have_root else "")
         callers = pack_callers(root, finding.file_path, finding.line, symbol) if root and have_root else {}
     pack_url = f"{public_base_url.rstrip('/')}/audit/packs/{pack_id}" if public_base_url else ""
     return AgentCodingPack(

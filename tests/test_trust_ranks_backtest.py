@@ -43,6 +43,29 @@ def _obs(rate: float, per_week: float = 100.0) -> object:
                        reverted=0, rate=rate, lags=[0.0])
 
 
+def test_a_non_revert_failure_uses_the_conditional_probability(monkeypatch) -> None:
+    class Scripted(bt.random.Random):
+        def __init__(self, seed=None) -> None:
+            self._i = self._e = 0
+
+        def random(self) -> float:
+            # 0.5 is not a revert. 0.2 is under (0.3-0.1)/(1-0.1) and not under the raw gap 0.2.
+            self._i += 1
+            return (0.5, 0.2)[self._i - 1] if self._i <= 2 else 0.99
+
+        def expovariate(self, rate: float) -> float:
+            self._e += 1
+            return 1.0 if self._e == 1 else 1e9
+
+        def choice(self, seq):
+            return seq[0]
+
+    monkeypatch.setattr(bt.random, "Random", Scripted)
+    o = bt.Observed(tier="LOW", unit="pack", per_week=7, n_exposed=10, failures=3, reverted=1,
+                    rate=0.3, lags=[0.0])
+    assert bt.simulate(o, 1, rule="pr", trials=1)["reached"] == 0.0
+
+
 def test_a_clean_unit_reaches_the_rank_after_maturity_and_holds_it() -> None:
     got = bt.simulate(_obs(0.0), 30, rule="pack", trials=20)
     assert got["reached"] == 1.0 and got["held_share"] == 1.0 and got["demotions_per_12w"] == 0

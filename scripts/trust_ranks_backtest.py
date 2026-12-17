@@ -211,6 +211,17 @@ def _arrivals(rng: random.Random, per_week: float, days: float) -> list[float]:
         out.append(t)
 
 
+def _failure_draw(rng: random.Random, p_rev: float, p_fail: float) -> str:
+    """``revert``, ``other`` or ``""``. A revert is drawn first. Given it didn't happen, the other failure is drawn
+    with probability ``(p_fail - p_rev) / (1 - p_rev)``, so the unconditional failure rate stays ``p_fail``."""
+    if rng.random() < p_rev:
+        return "revert"
+    cond = (max(0.0, p_fail - p_rev) / (1.0 - p_rev)) if p_rev < 1.0 else 0.0
+    if rng.random() < cond:
+        return "other"
+    return ""
+
+
 def simulate(o: Observed, n: int, *, rule: str, confirm: float = 1.0, label_days: float = 3.0,
              trials: int = 400, seed: int = 546, window: str = "apart", block: str = "run") -> dict[str, Any]:
     """One tier under one rule. ``rule`` is ``pr`` (single strike, every break counts at once) or ``pack`` (a
@@ -230,9 +241,10 @@ def simulate(o: Observed, n: int, *, rule: str, confirm: float = 1.0, label_days
         merge_t = _arrivals(rng, o.per_week, horizon)
         events: list[tuple[float, int, int, str]] = []  # (time, order, unit index, "pend" | "fail" | "clear")
         for i, t in enumerate(merge_t):
-            if rng.random() < p_rev:
+            kind = _failure_draw(rng, p_rev, p_fail)
+            if kind == "revert":
                 events.append((t + rng.choice(lags), 1, i, "fail"))
-            elif rng.random() < max(0.0, p_fail - p_rev):
+            elif kind == "other":
                 seen = t + rng.choice(lags)
                 if rule == "pr":
                     events.append((seen, 1, i, "fail"))

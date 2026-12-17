@@ -6,6 +6,7 @@
   "auditor.limits._cache": 2,
   "auditor.profile._APPLIED": 1,
   "auditor.retry._BREAKERS": 1,
+  "auditor.secret_screen._patterns": 2,
   "auditor.ui._db_session": 1
  },
  "test_action_log.py": {
@@ -496,7 +497,6 @@
   "conductor.scanners._run_in_group": 2
  },
  "test_secret_screen.py": {
-  "auditor.secret_screen._patterns": 2,
   "auditor.secret_screen._screen": 1,
   "wiki.ask._anthropic": 1
  },

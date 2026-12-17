@@ -92,6 +92,22 @@ def test_skipped_push_stops_before_gh(repo: Path, monkeypatch: pytest.MonkeyPatc
     assert res.draft is None and "no remote 'origin' configured" in res.error and res.branch
 
 
+def test_a_timeout_keeps_a_pr_that_was_already_opened(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    deleted: list[str] = []
+    monkeypatch.setattr(dp, "_delete_pushed_branch", lambda *_a: deleted.append("deleted"))
+
+    def gh(args: Any, **kw: Any) -> Any:
+        if args[1:3] == ["pr", "create"]:
+            raise subprocess.TimeoutExpired(args, kw.get("timeout") or 0)
+        assert args[1:3] == ["pr", "list"] and "--head" in args
+        return subprocess.CompletedProcess(args, 0, "https://github.com/o/r/pull/4\n", "")
+
+    _gh(monkeypatch, gh)
+    res = dp.create_draft_pr(repo, repo_name="r", title="Fix it", body="notes", slug="fix it")
+    assert res.error == "" and res.draft is not None and res.draft.url.endswith("/pull/4")
+    assert deleted == []
+
+
 def test_gh_has_a_timeout_and_no_prompt(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def hang(args: Any, **kw: Any) -> Any:
         raise subprocess.TimeoutExpired(args, kw.get("timeout") or 0)

@@ -173,7 +173,11 @@ def run_rest_session(
 
     from auditor import suspension
 
-    me = conductor_agent()
+    try:
+        me = conductor_agent()
+    except ValueError as exc:  # a model id that can't be an agent id: still attributed, to the tool
+        logger.warning("conductor agent id: %s", exc)
+        me = "conductor"
     # Rotation: moved or least recently hunted repos first, and planning stops at the task cap, so every
     # repo gets its turn instead of the first few in config order every night (conductor/rotation.py).
     heads = {r.name: rotation.head_sha(r.path) for r in cfg.repos}
@@ -259,11 +263,7 @@ def run_rest_session(
 
         rotation.record(out, {name: sha for name, sha in planned.items()
                               if all(_ran(t) for t in pending_tasks if t.repo == name)})
-    try:
-        agent = conductor_agent()
-    except ValueError as exc:  # a model id that can't be an agent id: still attributed, to the tool
-        logger.warning("conductor agent id: %s", exc)
-        agent = "conductor"
+    agent = me
     for task in pending_tasks:
         result = by_id.get(task.id) or WorkerResult(task_id=task.id, status="FAILED", summary="missing")
         write_worker_handoff(task, result, handoff_dir)

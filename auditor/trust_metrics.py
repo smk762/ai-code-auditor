@@ -582,12 +582,46 @@ _REVERT_RE = re.compile(r"(?:This reverts commit|\bReverts?)\s+([0-9a-f]{7,40}(?
 @dataclass
 class DevHistory:
     """One mirror's dev as the recurrence metric needs it: when the first-parent line first held each commit
-    (``arrival``), the commits that name each pack, and each revert with the commits it took back out."""
+    (``arrival``), which first-parent commit brought it in (``arrived_via``), the commits that name each pack,
+    and each revert with the commits it took back out."""
 
     arrival: dict[str, datetime] = field(default_factory=dict)
+    arrived_via: dict[str, str] = field(default_factory=dict)  # first-parent commit that brought each commit onto dev
     named: dict[str, list[str]] = field(default_factory=dict)
     reverts: list[tuple[datetime, set[str]]] = field(default_factory=list)
     named_off_dev: set[str] = field(default_factory=set)  # packs a commit on another branch, never on dev, names
+
+
+def _commits_brought_in(merge: str, parents: dict[str, list[str]],
+                        reachable: dict[str, set[str]]) -> set[str]:
+    """Commits *merge* introduced: reachable from its other parents, and not from its first parent.
+
+    Arrival time is not an identity. Several commits share a committer second, and a nested merge's arrival is
+    the outer merge's date, so matching on the timestamp pulls in commits that merge never brought in."""
+    pars = parents.get(merge, [])
+    if len(pars) < 2:
+        return set()
+    first = pars[0]
+    if first not in reachable:
+        seen: set[str] = set()
+        stack = [first]
+        while stack:
+            c = stack.pop()
+            if c in seen:
+                continue
+            seen.add(c)
+            stack.extend(parents.get(c, []))
+        reachable[first] = seen
+    stop = reachable[first]
+    brought: set[str] = set()
+    stack = list(pars[1:])
+    while stack:
+        c = stack.pop()
+        if c in stop or c in brought:
+            continue
+        brought.add(c)
+        stack.extend(parents.get(c, []))
+    return brought
 
 
 def dev_history(path: Path) -> DevHistory | None:
@@ -612,16 +646,19 @@ def dev_history(path: Path) -> DevHistory | None:
         if f not in date:
             continue
         h.arrival[f] = date[f]
+        h.arrived_via[f] = f
         stack = list(parents.get(f, [])[1:])  # what a merge brought in; older first-parent commits arrived earlier
         while stack:
             c = stack.pop()
             if c in h.arrival or c not in date:
                 continue
             h.arrival[c] = date[f]
+            h.arrived_via[c] = f
             stack.extend(parents.get(c, []))
     from auditor.trailers import pack_ids
 
     full = sorted(h.arrival)
+    reachable: dict[str, set[str]] = {}
     for sha in h.arrival:
         msg = message.get(sha, "")
         if msg.lstrip().lower().startswith("revert"):
@@ -635,8 +672,9 @@ def dev_history(path: Path) -> DevHistory | None:
                 hit = [x for x in full if x.startswith(short)]
                 if len(hit) == 1:
                     t = hit[0]
-                    # a merge's revert takes out what it brought in
-                    targets |= {t} | {c for c, at in h.arrival.items() if at == h.arrival[t] and len(parents.get(t, [])) > 1}
+                    # a merge's revert takes out what that merge brought in, not every commit stamped the same second
+                    brought = _commits_brought_in(t, parents, reachable) if len(parents.get(t, [])) > 1 else set()
+                    targets |= {t} | {c for c in brought if c in h.arrival}
             if targets:
                 h.reverts.append((h.arrival[sha], targets))
     off = m._git("log", "--all", "--not", m.ref, "--format=%B%x1e")
@@ -767,8 +805,12 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
     def pack_keys(q: PackView) -> tuple[tuple, ...]:
         return ("pack", q.id), ("scan", q.repo, q.path, q.title)
 
-    # Evidence a wontfix pack stands for: the pack, and the scan finding it was emitted from.
-    dismissed = {k for q in packs if q.status == "wontfix" and q.is_finding for k in pack_keys(q)}
+    # A wontfix pack dismisses its own id whenever it is the evidence. Its scan key dismisses a later
+    # re-report only when this pack was seen after the resolution: an earlier duplicate shares the title
+    # and must not turn a real regression into a dispute.
+    wontfix_ids = {q.id for q in packs if q.status == "wontfix" and q.is_finding}
+    wontfix_scans = [(("scan", q.repo, q.path, q.title), seen)
+                     for q in packs if q.status == "wontfix" and q.is_finding and (seen := pack_seen(q))]
 
     for p in packs:
         if not p.is_finding or p.status != "resolved" or not p.path:
@@ -809,7 +851,9 @@ def recurrence_metric(packs: list[PackView], scans: list[Scan],
         assigned[i] = text
         source[i] = (src, seen_at, later)
         used.update(keys)
-        if dismissed.intersection(keys):
+        resolved_at = resolved[i][1]
+        if (any(k[0] == "pack" and k[1] in wontfix_ids for k in keys)
+                or any(seen > resolved_at and key in keys for key, seen in wontfix_scans)):
             rereport_dismissed.add(i)
 
     observed = regressed = disputed = disputed_rereports = reverted_n = 0
@@ -1037,8 +1081,8 @@ def mature_days() -> int:
 
 def classify_followups(pr: dict[str, Any], commits: list[tuple[str, str, str]], *,
                        window_days: int | None = None) -> dict[str, list[str]]:
-    """Reverts and fix-forwards of *pr* among *commits*: at any time after its merge, or within *window_days*
-    of it. A revert counts whenever it lands (#546): a PR reverted a month on still failed."""
+    """Reverts and fix-forwards of *pr* among *commits* after its merge. A revert counts whenever it lands
+    (#546): a PR reverted a month on still failed. *window_days*, when given, bounds only fix-forwards."""
     merged = _parse_ts(pr.get("merged_at"))
     if merged is None:
         return {"reverts": [], "fixes": []}
@@ -1051,7 +1095,7 @@ def classify_followups(pr: dict[str, Any], commits: list[tuple[str, str, str]], 
     reverts, fixes = [], []
     for sha, date, msg in commits:
         when = _parse_ts(date)
-        if sha in pr_shas or when is None or not (merged < when <= end):
+        if sha in pr_shas or when is None or not (merged < when):
             continue
         first = msg.strip().splitlines()[0] if msg.strip() else ""
         named = bool(ref_re and ref_re.search(msg))
@@ -1060,7 +1104,7 @@ def classify_followups(pr: dict[str, Any], commits: list[tuple[str, str, str]], 
                 or (title and first == f'Revert "{title}"')
                 or (named and _revert_depth(first) % 2 == 1)):  # 'Revert "Revert ..."' re-lands it
             reverts.append(sha)
-        elif named and re.match(r"(fix|hotfix|bugfix)\b", first, re.IGNORECASE):
+        elif when <= end and named and re.match(r"(fix|hotfix|bugfix)\b", first, re.IGNORECASE):
             fixes.append(sha)
     return {"reverts": reverts, "fixes": fixes}
 
@@ -1080,6 +1124,7 @@ def agent_pr_metric(prs: list[dict[str, Any]], git_log: GitLog | None, *, now: d
         got = attribution.get(str(pr.get("url") or "")) or {}
         row["agent"] = str(got.get("agent") or UNKNOWN_AGENT)
         row["attribution"] = str(got.get("attribution") or UNVERIFIED)
+        row["verified"] = row["attribution"] == VERIFIED
         row["attribution_problem"] = str(got.get("problem") or ("" if got else "not attributed"))
         row["claimed_agents"] = claimed_agents(pr)  # display only
         if row["attribution"] == VERIFIED:
@@ -1761,7 +1806,16 @@ def introduced_by_agent(rows: list[dict[str, Any]], pr_rows: list[dict[str, Any]
     since = now - timedelta(days=days)
     window = [r for r in rows if (t := _parse_ts(r.get("at"))) is not None and t >= since]
     split = [r for r in window if isinstance(r.get("prs"), list)]
-    agent_of = {(str(r.get("repo") or ""), int(r["number"])): str(r.get("agent") or UNKNOWN_AGENT)
+
+    def credited_name(r: dict[str, Any]) -> str:
+        # ``verified`` is the flag; rows built before it existed store the same fact as attribution.
+        if "verified" in r:
+            ok = bool(r.get("verified"))
+        else:
+            ok = r.get("attribution") == VERIFIED
+        return str(r.get("agent") or UNKNOWN_AGENT) if ok else UNKNOWN_AGENT
+
+    agent_of = {(str(r.get("repo") or ""), int(r["number"])): credited_name(r)
                 for r in pr_rows if str(r.get("number") or "").isdigit()}
     seen: set[tuple[str, int]] = set()
     per: dict[str, dict[str, Any]] = defaultdict(lambda: {"prs": 0, "by_severity": Counter()})

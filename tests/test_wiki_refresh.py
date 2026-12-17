@@ -441,6 +441,11 @@ def test_changes_that_alter_what_code_does_are_never_read_as_cosmetic() -> None:
     # "/*" inside a string opens no comment, so the lines after it still count
     js = ['app.get("/static/*", serve);', "const limit = 10;"]
     assert critical.classify_range(js, [js[0], "const limit = 99;"], 1, 2, "ts").critical
+    quoted = ['const g = "dir /* files";', "const limit = 10;"]
+    assert critical.classify_range(quoted, [quoted[0], "const limit = 99;"], 1, 2, "ts").critical
+    # a "/*" after "//" is inside the line comment, not the start of a block
+    noted = ["bar(); // TODO /* revisit", "const limit = 10;"]
+    assert critical.classify_range(noted, [noted[0], "const limit = 99;"], 1, 2, "ts").critical
     # an edited line whose old text is still elsewhere in the file changed; it didn't move there
     dup = ["def a():", "    return None", "", "def b():", "    return None"]
     assert critical.classify_range(dup, [*dup[:4], "    return user"], 5, 5, "py").critical
