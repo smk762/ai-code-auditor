@@ -57,6 +57,7 @@ const OLD = [
   "/ui/introduced-labels", "/ui/class-review", "/ui/class-relabel", "/ui/class-gold", "/ui/repro-labels",
   "/ui/reports/x.md", "/ui/topology", "/ui/timers", "/audit/usage", "/audit/prs", "/audit/agents/usage", "/audit/agents/tokens",
   "/ui/trust/tagging", "/ui/trust/evidence", "/ui/trust/activity",
+  "/ui/usage/forecast",
 ];
 
 describe("old addresses", () => {

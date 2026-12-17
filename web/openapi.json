@@ -24218,6 +24218,13 @@
             "title": "Next Up",
             "type": "array"
           },
+          "next_up_repos": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Next Up Repos",
+            "type": "object"
+          },
           "offset": {
             "title": "Offset",
             "type": "integer"
@@ -24261,6 +24268,7 @@
           "classes",
           "open",
           "next_up",
+          "next_up_repos",
           "handoff_max"
         ],
         "title": "WorkQueue",

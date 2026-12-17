@@ -1,7 +1,7 @@
 "use client";
 // The small shared pieces: cards, number tiles, badges, notes. Classes are in src/app/globals.css.
 import { ChevronDown, Info } from "lucide-react";
-import { type ReactNode, useId } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { SEVERITIES, words } from "@/lib/format";
 import { usePref } from "@/lib/prefs";
 import { usePathname } from "next/navigation";
@@ -28,16 +28,22 @@ export function Card({ title, hint, span = 12, className = "", children }: CardP
   );
 }
 
-/** A card that folds to its heading, remembered per page in this browser. `panel` names it. */
-export function FoldCard({ panel, title, hint, span = 12, className = "", startClosed = false, children }:
-  CardProps & { panel: string; title: ReactNode; startClosed?: boolean }) {
+/** A card that folds to its heading, remembered per page in this browser. `panel` names it. `openWhen` opens it
+ *  whenever it turns true (something in it needs reading), whatever was remembered, until it is folded by hand: the
+ *  remembered fold is left as it was for the next visit. */
+export function FoldCard({ panel, title, hint, span = 12, className = "", startClosed = false, openWhen = false, children }:
+  CardProps & { panel: string; title: ReactNode; startClosed?: boolean; openWhen?: boolean }) {
   const [stored, store] = usePref(`ai-audit-panel:${usePathname()}:${panel}`);
   const id = useId();
-  const open = stored === "" ? !startClosed : stored === "1";
+  const [was, setWas] = useState(false);
+  const [opened, setOpened] = useState(false);
+  if (openWhen !== was) { setWas(openWhen); if (openWhen) setOpened(true); }
+  const open = opened || (stored === "" ? !startClosed : stored === "1");
+  const flip = () => { setOpened(false); store(open ? "0" : "1"); };
   return (
     <section className={`card fold span-${span} ${className}`}>
       <h2>
-        <button type="button" aria-expanded={open} aria-controls={id} onClick={() => store(open ? "0" : "1")}>
+        <button type="button" aria-expanded={open} aria-controls={id} onClick={flip}>
           <span>{title}</span><ChevronDown size={14} aria-hidden="true" />
         </button>
       </h2>

@@ -31,15 +31,15 @@
         { "href": "/ui/trust/policy/merge-grants", "label": "Merge grants" },
         { "href": "/ui/trust/policy/tag-grants", "label": "Tagging" }
       ] },
-      { "href": "/ui/agents", "label": "Agent usage", "icon": "bot" },
+      { "href": "/ui/agents", "label": "Agent activity", "icon": "bot" },
       { "href": "/ui/agents/tokens", "label": "Agent tokens", "icon": "key-round" }
     ] },
     { "label": "Spend", "items": [
       { "href": "/ui/usage", "label": "Usage", "icon": "circle-dollar-sign", "children": [
         { "href": "/ui/usage", "label": "Budget" },
-        { "href": "/ui/usage/forecast", "label": "Forecast" },
         { "href": "/ui/usage/lanes", "label": "By lane" },
         { "href": "/ui/usage/models", "label": "By model" },
+        { "href": "/ui/usage/agents", "label": "By agent" },
         { "href": "/ui/usage/google", "label": "Google" }
       ] },
       { "href": "/ui/cost", "label": "Cost efficiency", "icon": "gauge", "children": [

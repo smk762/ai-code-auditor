@@ -1980,5 +1980,32 @@
   "pack-forge-0024",
   "pack-forge-0150"
  ],
+ "next_up_repos": {
+  "pack-forge-0000": "forge",
+  "pack-harbour-0000": "harbour",
+  "pack-harbour-0003": "harbour",
+  "pack-forge-0153": "forge",
+  "pack-forge-0143": "forge",
+  "pack-forge-0007": "forge",
+  "pack-forge-0072": "forge",
+  "pack-forge-0085": "forge",
+  "pack-harbour-0002": "harbour",
+  "pack-forge-0016": "forge",
+  "pack-forge-0146": "forge",
+  "pack-forge-0002": "forge",
+  "pack-forge-0083": "forge",
+  "pack-forge-0141": "forge",
+  "pack-forge-0061": "forge",
+  "pack-forge-0022": "forge",
+  "pack-forge-0147": "forge",
+  "pack-forge-0003": "forge",
+  "pack-forge-0101": "forge",
+  "pack-forge-0095": "forge",
+  "pack-forge-0133": "forge",
+  "pack-forge-0006": "forge",
+  "pack-forge-0015": "forge",
+  "pack-forge-0024": "forge",
+  "pack-forge-0150": "forge"
+ },
  "handoff_max": 25
 }

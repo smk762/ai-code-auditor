@@ -28,6 +28,7 @@ export const REDIRECTS = {
   "/ui/trust/evidence": "/ui/trust/gates", // its per-repo and cause reports, now under the gates they explain
   // its packs that came back are on the gates; the page sends #prs, #flow and #actions on (ACTIVITY_SECTIONS)
   "/ui/trust/activity": "/ui/trust/gates",
+  "/ui/usage/forecast": "/ui/usage", // the burn chart and scheduled runs, merged into Budget (its ?show= reads the same)
 };
 
 /**
@@ -63,7 +64,7 @@ export const STATIC = [
   "/ui/trust/policy/merge-grants",
   "/ui/trust/policy/tag-grants",
   "/ui/usage",
-  "/ui/usage/forecast",
+  "/ui/usage/agents",
   "/ui/usage/lanes",
   "/ui/usage/models", "/ui/usage/google",
   "/ui/cost",
