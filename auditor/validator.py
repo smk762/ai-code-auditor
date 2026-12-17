@@ -607,10 +607,14 @@ def _workflow_texts(root: Path) -> list[str]:
     return out
 
 
+_NOT_A_COMMAND_RE = re.compile(r"^\s*(?:#|(?:-\s+)?name:)")
+
+
 def _install_lines(root: Path) -> list[str]:
-    """:func:`_workflow_texts` without comment lines, for reading what CI installs: argus-ci's comment
-    "`uv pip install --system` is permission denied" read as three packages, and pip refused the env (#839)."""
-    return ["\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    """:func:`_workflow_texts` without comment lines and step names, for reading what CI installs: argus-ci's
+    comment "`uv pip install --system` is permission denied" read as three packages, and pip refused the env
+    (#839). A step named "pip install deps and run tests" would be read the same way."""
+    return ["\n".join(ln for ln in text.splitlines() if not _NOT_A_COMMAND_RE.match(ln))
             for text in _workflow_texts(root)]
 
 
@@ -630,7 +634,8 @@ def _pip_requirement_args(toks: list[str]) -> list[str]:
 def ci_requirement_files(root: Path) -> list[Path]:
     """Requirement files the repo's CI installs (``pip install -r scripts/requirements.txt``), read from the
     repo root that holds the workflows. A path that is absolute, leads out of that root or holds an
-    expression (``$X``) is skipped: the audited repo must not make us read host files."""
+    expression (``$X``) is skipped: the audited repo must not make us read host files. A step's
+    ``working-directory:`` or ``cd`` isn't followed: every path is read from the repo root."""
     home = _workflow_home(root)
     if home is None:
         return []
@@ -724,9 +729,12 @@ def _declared_deps(root: Path) -> tuple[list[Path], list[str]]:
     files it names (:func:`ci_requirement_files`) and the packages it names (:func:`ci_tool_deps`).
     argus-ci and argus-halo are projects only through a root ``tests/`` dir; their CI installs
     hypothesis and pyyaml by ``--with`` and by ``-r scripts/requirements.txt``, so their tests didn't
-    collect and every patch validated on lint alone (#839)."""
+    collect and every patch validated on lint alone (#839). Only such a root: a project with a marker
+    that declares nothing (a Poetry pyproject, setup.py alone) keeps the env it had, since every workflow
+    job's installs, release and docs jobs included, could conflict there. A markerless root gets CI's
+    packages through :func:`loose_test_deps`."""
     req_files, specs = _own_declared_deps(root)
-    if req_files or specs:
+    if req_files or specs or not tests_only_project(root):
         return req_files, specs
     return ci_requirement_files(root), ci_tool_deps(root)
 
@@ -1249,7 +1257,7 @@ def _has_project(root: Path) -> bool:
 
 
 # Files that say how a root's tests run together: a project marker, or pytest's own config.
-_TESTS_TOGETHER = (*_PROJECT_MARKERS, "pytest.ini", "tox.ini", "setup.cfg", "conftest.py")
+_TESTS_TOGETHER = (*_PROJECT_MARKERS, "pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg", "conftest.py")
 
 
 def tests_only_project(root: Path) -> bool:
@@ -1260,23 +1268,27 @@ def tests_only_project(root: Path) -> bool:
     return _has_project(root) and not any((root / m).exists() for m in _TESTS_TOGETHER)
 
 
-_TEST_DATA_DIRS = frozenset({"fixtures", "testdata", "node_modules", ".git", ".venv", "venv", "__pycache__",
-                             "site-packages", ".tox"})
+# Directories whose files are never a project's tests: test data, installed packages, caches. The test-env
+# report skips the same ones.
+TEST_DATA_DIRS = frozenset({"fixtures", "testdata", "node_modules", ".git", ".venv", "venv", "__pycache__",
+                            "site-packages", ".tox"})
 
 
 def project_test_groups(root: Path) -> dict[str, list[str]]:
     """Every test file of a :func:`tests_only_project`, grouped by directory as :func:`loose_tests` groups them.
     Files under test data (argus-ci's ``suite-rules/fixtures/*/tests/test_cli.py`` imports a package only its
-    sample project has) and files of a nested project (argus-halo's ``scripts/``) are left out."""
+    sample project has) and files of a nested project (argus-halo's ``scripts/``) are left out. Neither kind of
+    directory is walked into."""
     root = root.resolve()
     groups: dict[str, list[str]] = {}
-    for f in sorted(root.rglob("*.py")):
-        rel = f.relative_to(root)
-        if (not _LOOSE_TEST_RE.match(f.name) or any(p in _TEST_DATA_DIRS for p in rel.parts[:-1])
-                or not f.is_file() or project_root(root, str(rel)) != root):
-            continue
-        groups.setdefault(str(rel.parent), []).append(str(rel))
-    return groups
+    for d, dirs, files in os.walk(root):
+        here = Path(d)
+        dirs[:] = sorted(n for n in dirs if n not in TEST_DATA_DIRS and not _has_project(here / n))
+        tests = sorted(n for n in files if _LOOSE_TEST_RE.match(n) and (here / n).is_file())
+        if tests:
+            rel = here.relative_to(root)
+            groups[str(rel)] = [str(rel / n) for n in tests]
+    return dict(sorted(groups.items()))
 
 
 def _docs_or_config_only(changed: list[str]) -> bool:
@@ -1459,7 +1471,8 @@ def _test_python_projects(
                 notes.append(f"{label}: no test_*.py in its tests/ or beside its code, lint only")
                 lint_only.append(label)
                 continue
-            ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips, lint_only, base_runs)
+            ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips, lint_only, base_runs,
+                               every_dir=True)
             continue
         if skip := netns.plan_for(root).skip:  # the tests couldn't run isolated: don't build their env either
             skips.append(f"{label}: {skip}")
@@ -1494,10 +1507,14 @@ def _test_python_projects(
 def _test_loose(
     root: Path, tree: Path, groups: dict[str, list[str]], cache: Path,
     base_tree: Callable[[], Path | None] | None, timeout_s: int, notes: list[str], skips: list[str],
-    lint_only: list[str], base_runs: BaseRuns | None = None,
+    lint_only: list[str], base_runs: BaseRuns | None = None, *, every_dir: bool = False,
 ) -> list[tuple[str, ValidationResult]]:
     """Run a markerless root's loose tests (#102), one pytest run per directory so one file that
-    fails to collect doesn't stop the rest. They run from *root*, as the repo's CI runs them."""
+    fails to collect doesn't stop the rest. They run from *root*, as the repo's CI runs them.
+
+    *every_dir*: *groups* is every directory of a :func:`tests_only_project`, not just the ones the patch
+    touches. A directory there whose ``test_*.py`` holds no tests (a helpers module) lost no coverage: it is
+    noted, never put on *lint_only*, or one such file would mark every patch to the repo lint only (#839)."""
     ran: list[tuple[str, ValidationResult]] = []
     if skip := netns.plan_for(root).skip:  # the tests couldn't run isolated: don't build their env either
         skips += [f"{d if root == tree.resolve() else f'{_label(root, tree)}/{d}'}: {skip}" for d in groups]
@@ -1512,6 +1529,8 @@ def _test_loose(
         outcome, res = _run_project_tests(root, python, timeout_s, only=tests)
         if outcome == "no_network":
             skips.append(f"{label}: {res.skipped_reason}")
+        elif outcome == "no_tests" and every_dir:
+            notes.append(f"{label}: no tests collected from {', '.join(tests)}")
         elif outcome == "no_tests":
             notes.append(f"{label}: no tests collected from {', '.join(tests)}, lint only")
             lint_only.append(label)

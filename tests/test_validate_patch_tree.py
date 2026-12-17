@@ -559,6 +559,11 @@ def test_a_tests_only_root_runs_each_directory_on_its_own(tmp_path: Path, host_p
     r = validate_patch_tree(_Repo(), tmp_path, ["adr/check.py"])
     assert r.passed and r.tool == "pytest", r.raw_output
     assert r.tests["passed"] == 3 and "lint only" not in r.raw_output
+    # a directory whose test_*.py holds no tests lost no coverage: the result stays pytest, not pytest+lint_only
+    _write(tmp_path, {"helpers/test_utils.py": "def helper():\n    return 1\n"})
+    r = validate_patch_tree(_Repo(), tmp_path, ["adr/check.py"])
+    assert r.passed and r.tool == "pytest", r.raw_output
+    assert "helpers: no tests collected from helpers/test_utils.py" in r.raw_output
 
 
 def test_a_root_with_its_own_pytest_config_runs_its_tests_together(tmp_path: Path) -> None:
@@ -595,6 +600,7 @@ def test_a_project_declaring_nothing_gets_what_its_ci_installs(tmp_path: Path, m
         ".git/HEAD": "",
         ".github/workflows/ci.yml": (
             "      # The runner cannot write /usr/local, so `uv pip install --system` is permission denied.\n"
+            "      - name: pip install deps and run tests\n"
             "      - run: uv run --no-project --with hypothesis==6.1 --with pyyaml python -m unittest t.py\n"
             "      - run: python3 -m pip install --quiet pytest -r scripts/requirements.txt -r ../out.txt\n"
             "      - run: pip install -r/etc/passwd --requirement=ci/req.txt\n"
@@ -613,3 +619,8 @@ def test_a_project_declaring_nothing_gets_what_its_ci_installs(tmp_path: Path, m
     # a project that declares its own dependencies keeps them alone
     _write(repo, {"requirements.txt": "fastapi\n"})
     assert _venv_requirements(repo, tmp_path / "c2", monkeypatch) == ["pytest", "fastapi"]
+    # and one with a marker that declares nothing (Poetry, setup.py alone) keeps its env: every job's installs,
+    # release and docs jobs included, are no guide to what its tests need
+    (repo / "requirements.txt").unlink()
+    _write(repo, {"pyproject.toml": "[tool.poetry]\nname = 'p'\n"})
+    assert _venv_requirements(repo, tmp_path / "c3", monkeypatch) == ["pytest"]

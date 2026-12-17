@@ -58,9 +58,6 @@ logger = logging.getLogger(__name__)
 
 REPORT_NAME = "test_env_readiness.json"
 COLLECT_TIMEOUT_S = 300
-# Directories whose files the validator would never be asked about, or that only hold fixtures.
-_SKIP_PARTS = frozenset({"node_modules", ".git", ".venv", "venv", "__pycache__", "fixtures", "testdata",
-                         "site-packages", ".tox"})
 _MISSING_RE = re.compile(r"ModuleNotFoundError: No module named '([^']+)'")
 _CANT_IMPORT_RE = re.compile(r"ImportError: cannot import name '([^']+)' from '([^']+)'")
 _COLLECTED_RE = re.compile(r"(\d+) tests? collected")
@@ -70,7 +67,9 @@ BAD = ("import_errors", "collect_errors", "env_failed")
 
 
 def _skipped(rel: Path) -> bool:
-    return any(p in _SKIP_PARTS for p in rel.parts)
+    from auditor.validator import TEST_DATA_DIRS
+
+    return any(p in TEST_DATA_DIRS for p in rel.parts)
 
 
 def python_projects(tree: Path) -> list[Path]:
