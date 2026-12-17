@@ -132,6 +132,19 @@ def test_only_the_nights_first_start_runs(tmp_path) -> None:
                                                                     "2026-12-13T01:45"]
 
 
+def test_mark_worked_does_not_stamp_another_process_start(tmp_path) -> None:
+    import os
+
+    path = tmp_path / "pack_loop" / night_start.STARTS_NAME
+    path.parent.mkdir(parents=True)
+    stale = {"at": "2026-12-17T02:00:00+00:00", "pid": os.getpid() + 1}
+    path.write_text(json.dumps(stale) + "\n", encoding="utf-8")
+    night_start.mark_worked(tmp_path, now=_at(17, 3, 0))
+    rows = night_start.starts(tmp_path)
+    assert "worked" not in rows[0]
+    assert rows[-1]["pid"] == os.getpid() and rows[-1].get("worked")
+
+
 def test_a_start_that_failed_before_its_work_leaves_the_night_to_the_next(tmp_path) -> None:
     # the early start's ExecStart failed (claude missing, a broken env) before pack-loop got to its work
     assert night_start.claim(tmp_path, now=_at(11, 2, 22), hour=1)[0] is True

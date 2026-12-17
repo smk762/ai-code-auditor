@@ -222,7 +222,14 @@ def check_repo(name: str, slug: str, hub: ReadHub) -> dict[str, Any]:
                               for t in teams]
                            + [{"source": "classic", "type": "App", "id": a, "person": False, "text": f"GitHub App {a}"}
                               for a in apps])
-                lists_without_person += not (users or teams)
+                # classic push restrictions do not bind repository admins unless enforce_admins is on
+                admins = prot.get("enforce_admins")
+                admins_bound = isinstance(admins, dict) and bool(admins.get("enabled"))
+                if not admins_bound:
+                    who.append("Admin:repository")
+                    actors.append({"source": "classic", "type": "Admin", "id": "admins", "person": True,
+                                   "text": "repository admins (enforce_admins is off)"})
+                lists_without_person += not (users or teams or not admins_bound)
                 out["classic_apps"] = sorted({str(a) for a in apps if a})
         else:
             out["classic_read"] = False
@@ -406,13 +413,17 @@ def tag_app_bypass(row: dict[str, Any], app_id: int | None) -> bool | None:
 def app_bypass(row: dict[str, Any], app_id: int | None, app_slug: str) -> bool | None:
     """Whether the merge App is on the bypass list of what restricts updates to dev in *row*.
 
-    True: a ruleset names it (an Integration with the App's numeric id) or classic protection's restrictions list
-    its slug. False: every ruleset restricting updates was read and none names it, where a ruleset restricts them
-    (classic protection unread can't change that: a push must pass both), or where nothing restricts and classic
-    protection was read or isn't there. None only when the rulesets couldn't be read, or nothing but an unread
-    classic protection could hold it."""
+    True only when the App is on every layer that restricts updates: a ruleset names it (an Integration with the
+    App's numeric id) and, where classic protection also restricts, its slug is on that list too. One layer listing
+    it does not bypass a layer that omits it. False: a restricting layer was read and omits it, or nothing restricts
+    and classic protection was read or isn't there. None only when the rulesets couldn't be read, or nothing but an
+    unread classic protection could hold it."""
     in_rulesets = app_id is not None and app_id in (row.get("ruleset_apps") or [])
     in_classic = bool(app_slug) and app_slug in (row.get("classic_apps") or [])
+    ruleset_layer = bool(row.get("rulesets_read")) and app_id is not None and bool(row.get("ruleset_restricts"))
+    classic_layer = row.get("classic_read") is True and row.get("classic_apps") is not None
+    if (ruleset_layer and not in_rulesets) or (classic_layer and not in_classic):
+        return False
     if in_rulesets or in_classic:
         return True
     if not row.get("rulesets_read") or app_id is None:
@@ -550,7 +561,7 @@ def credential(repos: list[str] | None = None, *, app: Any = None,
         except merge_app.MintError as exc:
             rows.append({"repo": name, "slug": slug, "ok": False, "reason": exc.reason, "detail": str(exc)})
         except Exception as exc:  # noqa: BLE001 — one repo's failure is its own row; the type only (text may quote a secret)
-            logger.warning("merge credential: minting for %s failed unexpectedly: %s", slug, type(exc).__name__)
+            logger.warning("merge app: minting for %s failed unexpectedly: %s", slug, type(exc).__name__)
             rows.append({"repo": name, "slug": slug, "ok": False, "reason": "unexpected",
                          "detail": f"the mint failed unexpectedly [{type(exc).__name__}]"})
         else:

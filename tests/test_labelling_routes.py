@@ -120,3 +120,15 @@ def test_one_unreadable_queue_leaves_the_others_on_the_overview(queues, tmp_path
         class_gold.labels_path().write_text(broken)
         got = {q["id"]: q for q in queues.get("/audit/labelling.json").json()["queues"]}
         assert got["class-gold"]["missing"].startswith("Could not read") and got["outcome"]["total"] == 2
+
+
+def test_a_queue_of_the_wrong_shape_is_one_missing_line(queues, monkeypatch) -> None:
+    """A reader that returns a queue of the wrong shape is one missing line, not a 500 for the overview."""
+    monkeypatch.setattr(outcome_causes, "blind_queue", lambda *args, **kwargs: {"no": "items"})
+    try:
+        got = queues.get("/audit/labelling.json")
+    except (KeyError, TypeError):
+        pytest.fail("a queue of the wrong shape escaped the overview")
+    outcome = next(q for q in got.json()["queues"] if q["id"] == "outcome")
+    assert outcome["missing"].startswith("Could not read") and outcome["total"] == 0
+    assert next(q for q in got.json()["queues"] if q["id"] == "repro")["total"] == 2

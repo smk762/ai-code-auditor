@@ -306,5 +306,5 @@ def test_an_unreadable_token_store_is_logged_by_class_only(monkeypatch, caplog) 
     with caplog.at_level(logging.INFO):
         assert agent_usage.token_labels() == {}
         assert agent_usage.known_agents() == []
-    assert "token store unreadable: ValueError" in caplog.text
+    assert "agent store unreadable: ValueError" in caplog.text
     assert "SECRETSECRET" not in caplog.text

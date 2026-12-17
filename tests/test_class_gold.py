@@ -201,3 +201,41 @@ def test_a_second_promotion_keeps_the_first_backup(tmp_path: Path) -> None:
         cg.promote(ed)
     assert gold.with_suffix(".jsonl.bak").read_text() == seen[0]
     assert gold.with_suffix(".jsonl.bak.2").read_text() == seen[1]
+
+
+def test_overlapping_saves_keep_both_labels(tmp_path: Path, monkeypatch) -> None:
+    import threading
+
+    ed = tmp_path / "gold"
+    ed.mkdir()
+    (ed / cg.QUEUE_NAME).write_text(json.dumps({"set": "test2", "generated_at": "t", "items": [
+        {"id": "a", "title": "A", "desc": "da", "path": "a.py"},
+        {"id": "b", "title": "B", "desc": "db", "path": "b.py"},
+    ]}))
+    real = cg.load_labels
+    gate = threading.Barrier(2)
+
+    def slow(directory=None):
+        got = real(directory)
+        try:
+            gate.wait(timeout=2)
+        except threading.BrokenBarrierError:
+            pass
+        return got
+
+    monkeypatch.setattr(cg, "load_labels", slow)
+    errors: list[BaseException] = []
+
+    def run(pid: str) -> None:
+        try:
+            cg.save_label(pid, "ssrf", directory=ed)
+        except (KeyError, ValueError, OSError) as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run, args=(pid,)) for pid in ("a", "b")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=8)
+    assert errors == [] and {t.is_alive() for t in threads} == {False}
+    assert set(real(ed)) == {"a", "b"}

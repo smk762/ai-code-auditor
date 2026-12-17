@@ -689,3 +689,13 @@ def test_an_action_the_repos_own_reusable_workflow_uses_is_still_read() -> None:
              ".github/actions/ruff/action.yml": "runs:\n  using: composite\n  steps:\n"
                                                 "    - run: ruff check .\n      shell: bash\n"}
     assert rr.check_ci_lint(DictTree(files), ctx()).status == PASS
+
+
+def test_summarize_counts_readiness_levels() -> None:
+    try:
+        got = rr.summarize({"a": {"name": "a", "level": "ready"}, "b": {"name": "b", "level": "ready"},
+                            "c": {"level": None}})
+    except KeyError:
+        pytest.fail("summarize keyed the histogram on the repo name")
+    assert got["by_level"] == {"ready": 2, "unknown": 1}
+    assert got["repos"] == 3 and got["unknown"] == ["c"]

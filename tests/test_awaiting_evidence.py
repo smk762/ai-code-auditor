@@ -380,3 +380,28 @@ def test_pull_lists_every_file_with_its_blob_or_none_when_it_cant(monkeypatch) -
     assert len(files) == 150 and files[149] == {"filename": "f149", "status": "modified", "sha": f"{149:040x}"}
     assert _files_hub(monkeypatch, ae.PR_FILES_CAP).pull("o/r", 1)["files"] is None  # GitHub cuts the list here
     assert _files_hub(monkeypatch, 150, fail_page=2).pull("o/r", 1)["files"] is None
+
+
+def test_removing_a_label_encodes_its_name(monkeypatch) -> None:
+    from auditor import http_open
+
+    seen: list[tuple[str, str]] = []
+
+    class _Resp:
+        def read(self) -> bytes:
+            return b""
+
+        def __enter__(self) -> _Resp:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    def urlopen(req, timeout=60):
+        seen.append((req.method, req.full_url))
+        return _Resp()
+
+    monkeypatch.setattr(http_open, "urlopen", urlopen)
+    ae.GitHubHub("t").labels("o/r", 3, add=[], remove=["awaiting evidence", "a/b"])
+    assert ("DELETE", "https://api.github.com/repos/o/r/issues/3/labels/awaiting%20evidence") in seen
+    assert ("DELETE", "https://api.github.com/repos/o/r/issues/3/labels/a%2Fb") in seen

@@ -301,3 +301,11 @@ def test_outcomes_skip_a_blank_line_and_refuse_a_row_that_is_not_an_object(tmp_p
     out.write_text(out.read_text() + "[1, 2]\n")
     assert pg.main([str(tmp_path)]) == 2
     assert "not a JSON object" in capsys.readouterr().err
+
+
+def test_a_rows_own_type_does_not_replace_the_outcome_kind(tmp_path: Path) -> None:
+    pg.write(tmp_path, [{"id": "i", "type": "noise", "title": "t"}], [{"id": "f", "type": "issue"}],
+             {"status": "pass"})
+    issues, fps = pg.read_outcomes(tmp_path)
+    assert issues == [{"id": "i", "title": "t"}]
+    assert fps == [{"id": "f"}]

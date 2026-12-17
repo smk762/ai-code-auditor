@@ -1030,3 +1030,17 @@ def test_the_nightly_timer_runs_after_the_pack_loop_and_is_installed() -> None:
     loop = (units / "ai-audit-pack-loop.service").read_text()
     until = re.search(r"pack-loop --nightly --until (\d\d):(\d\d)", loop)
     assert until and (int(until[1]), int(until[2])) < (9, 30), "the tags run after the pack loop's last session start"
+
+
+def test_an_already_tagged_rc_stops_before_the_harm_read(world) -> None:
+    """A commit that already has this rc stops there, even when a later harm read would also refuse."""
+    from auditor import harm_labels
+
+    _grant(world)
+    world["hub"].refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    fix = {"sha": "9" * 40, "at": "2026-12-07T09:00:00Z"}
+    _trust(world["out"], [_pr(1, "2026-12-04T10:00:00Z", fix_commits=[fix])])
+    harm_labels.add(harm_labels.candidate_id(_pr(1, "")["url"], fix["sha"]), "harmful", by="owner",
+                    output_dir=world["out"])
+    o = _tag(world, "rc")
+    assert o.codes == ["already_tagged"] and not o.tagged

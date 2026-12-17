@@ -296,3 +296,11 @@ def test_a_new_seed_draws_a_fresh_round_only_once_the_old_labels_are_moved_aside
     assert "move it aside" in rl.fresh_round_refusal(tmp_path, q["seed"] + 1, labels)
     labels.unlink()
     assert rl.fresh_round_refusal(tmp_path, q["seed"] + 1, labels) == ""
+
+
+def test_an_empty_sample_is_not_a_stop(tmp_path: Path) -> None:
+    items = [_item(f"a{i}>b{i}", d=0.1) for i in range(60)]
+    _queue(tmp_path, items, sampled=0)
+    labels = {f"a{i}>b{i}": {"label": "unrelated", "at": ""} for i in range(60)}
+    r = rl.report(tmp_path, labels)
+    assert r["status"] == "insufficient" and r.get("verdict") != "stop"

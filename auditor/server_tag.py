@@ -643,6 +643,7 @@ def _rc(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Path | N
     if o.sha in rcs:
         o.refuse("already_tagged", f"{nightly['name']} ({o.sha[:12]}) is tagged {rcs[o.sha]} already: the next rc "
                                    "waits for a newer aged nightly")
+        return
     tagged_at = _when(got.get("at"))
     events = _harms(o, o.repo, output_dir, cfg, hub, slug, now)
     if events is None:

@@ -2383,22 +2383,31 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
     # rule the merge refresh follows.
     # Files whose reviews wait in a batch are judged apart, as the merge refresh does: waiting, not blind.
     in_flight = set(getattr(result, "pending_files", None) or [])
-    blind = blind_reason(result, resolve_repo_path(repo), waiting=in_flight)
-    waiting = list(getattr(result, "pending_batches", None) or []) if not blind else []
+    # the review already ran: a mirror that can't be resolved now must not turn that into a 500
     try:
-        packs = [] if blind or waiting else emit_packs_from_findings(
-            result.findings,
-            output_dir=_output_dir(),
-            repo_path=resolve_repo_path(repo),
-            kind="diff_audit",
-            run_id=diff_run_id,
-            directly_changed=sorted(result.impact.directly_changed),
-            transitively_affected=sorted(result.impact.transitively_affected),
-            public_base_url=public_base_url(),
-            ingest_rag=False,
-        )
+        repo_path = resolve_repo_path(repo)
     except Exception:
-        logger.exception("failed to emit agent packs for diff-audit %r", request.repo)
+        logger.exception("diff-audit: repo path for %r unavailable after the review", request.repo)
+        repo_path = None
+    blind = ""
+    waiting: list[str] = []
+    if repo_path is not None:
+        try:
+            blind = blind_reason(result, repo_path, waiting=in_flight)
+            waiting = list(getattr(result, "pending_batches", None) or []) if not blind else []
+            packs = [] if blind or waiting else emit_packs_from_findings(
+                result.findings,
+                output_dir=_output_dir(),
+                repo_path=repo_path,
+                kind="diff_audit",
+                run_id=diff_run_id,
+                directly_changed=sorted(result.impact.directly_changed),
+                transitively_affected=sorted(result.impact.transitively_affected),
+                public_base_url=public_base_url(),
+                ingest_rag=False,
+            )
+        except Exception:
+            logger.exception("failed to emit agent packs for diff-audit %r", request.repo)
 
     return JSONResponse({
         "repo": result.repo,

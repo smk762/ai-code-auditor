@@ -468,6 +468,30 @@ def test_a_diff_the_model_could_not_review_is_not_audited(monkeypatch: pytest.Mo
     assert out["audited"] is True and "message" not in out and emitted == [1]
 
 
+def test_a_mirror_missing_after_the_review_is_not_a_500(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """The review finished. Resolving the mirror afterwards must not turn that result into a 500."""
+    from types import SimpleNamespace
+
+    from auditor import diff_auditor, repo_resolver
+
+    cfg = SimpleNamespace(repos=[SimpleNamespace(name="r1", enabled=True)], output_dir=str(tmp_path), auth_mode=False)
+    monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda: cfg)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+
+    def gone(repo):
+        raise RuntimeError("mirror gone")
+
+    monkeypatch.setattr(repo_resolver, "resolve_repo_path", gone)
+    impact = SimpleNamespace(directly_changed={"x.py"}, transitively_affected=set())
+    monkeypatch.setattr(diff_auditor, "run_diff_audit", lambda repo, diff, **_kw: SimpleNamespace(
+        repo="r1", findings=[], impact=impact, units_analyzed=[], unreviewed_files=set(), generated_at="now"))
+    try:
+        r = TestClient(audit_api.app).post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/x.py b/x.py\n"})
+    except RuntimeError:
+        pytest.fail("the review's result was lost to an exception")
+    assert r.status_code == 200 and r.json()["repo"] == "r1" and r.json()["status"] == "audited"
+
+
 def test_pack_discovery_does_not_leak_the_output_dir(client: TestClient, tmp_path) -> None:
     d = client.get("/audit/packs").json()["discovery"]
     assert d["index_file"] == "agent_packs/INDEX.json"

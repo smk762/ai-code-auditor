@@ -460,7 +460,7 @@ class GitHubHub:
             self._call("POST", f"/repos/{slug}/issues/{number}/labels", {"labels": add})
         for name in remove:
             try:
-                self._call("DELETE", f"/repos/{slug}/issues/{number}/labels/{name}")
+                self._call("DELETE", f"/repos/{slug}/issues/{number}/labels/{urllib.parse.quote(name, safe='')}")
             except urllib.error.HTTPError as exc:
                 if exc.code != 404:
                     raise

@@ -359,7 +359,7 @@ def test_premint_never_logs_the_session_store_it_could_not_parse(tmp_path: Path,
     monkeypatch.setattr(agent_tokens, "host_path", lambda p: p, raising=False)
     with caplog.at_level(logging.WARNING):
         comparison_sample._premint(["claude-code:claude-opus-5.5"])
-    assert "no session token" in caplog.text
+    assert "no session for" in caplog.text
     assert "SECRETSECRET" not in caplog.text
 
 

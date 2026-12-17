@@ -215,9 +215,10 @@ def write(eval_dir: str | Path, issues: list[dict[str, Any]], fps: list[dict[str
                 fh.write(json.dumps(row, sort_keys=True) + "\n")
     with (d / OUTCOMES_NAME).open("w", encoding="utf-8") as fh:
         for row in issues:
-            fh.write(json.dumps({"type": "issue", **row}, sort_keys=True) + "\n")
+            # the discriminator wins over a ``type`` the row already carries: that key is the file's, not the row's
+            fh.write(json.dumps({**row, "type": "issue"}, sort_keys=True) + "\n")
         for row in fps:
-            fh.write(json.dumps({"type": "false_positives", **row}, sort_keys=True) + "\n")
+            fh.write(json.dumps({**row, "type": "false_positives"}, sort_keys=True) + "\n")
     out = d / GATE_NAME
     out.write_text(json.dumps({"at": datetime.now(UTC).isoformat(), "eval": d.name, **(extra or {}), **result},
                               indent=1))

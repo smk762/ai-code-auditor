@@ -130,9 +130,11 @@ def mark_worked(output_dir: str | Path, *, now: datetime | None = None) -> None:
         fcntl.flock(fh, fcntl.LOCK_EX)
         try:
             rows = _rows(path)
-            if rows and not rows[-1].get("worked"):
+            # only this process's own unworked start: stamping the last row would mark a failed earlier start,
+            # or a unit start this hand-run overlapped, as the one that reached its work
+            if rows and not rows[-1].get("worked") and rows[-1].get("pid") == os.getpid():
                 rows[-1]["worked"] = now.isoformat(timespec="seconds")
-            else:  # run by hand, outside the unit: a start of its own
+            else:  # another start's row, or a run by hand outside the unit: a start of its own
                 rows.append({"at": now.isoformat(timespec="seconds"), "pid": os.getpid(),
                              "worked": now.isoformat(timespec="seconds")})
             from auditor.fsutil import atomic_write_text

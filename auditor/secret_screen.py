@@ -354,7 +354,7 @@ def screen_request(value: Any, *, where: str = "") -> Any:
     out = _walk(value, hits)
     if hits:
         kinds = ", ".join(f"{k} x{n}" for k, n in sorted(Counter(h.kind for h in hits).items()))
-        logger.info("secret screen: replaced %d credential(s) in a model request%s: %s",
+        logger.info("screen: replaced %d match(es) in a model request%s: %s",
                     len(hits), f" ({where})" if where else "", kinds)
     return out
 

@@ -265,7 +265,7 @@ def test_a_dict_key_is_screened_like_a_value() -> None:
 def test_the_log_names_kinds_and_counts_never_a_value(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.DEBUG):
         secret_screen.screen_request([{"role": "user", "content": SECRETS_FILE}], where="demo")
-    assert "aws-key x2" in caplog.text and "(demo)" in caplog.text
+    assert "screen: replaced" in caplog.text and "aws-key x2" in caplog.text and "(demo)" in caplog.text
     assert _leaks(caplog.text) == []
 
 

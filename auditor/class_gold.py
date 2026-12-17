@@ -14,8 +14,11 @@ the next unused name, so a promoted set's rows are never in the file the next se
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
+import os
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -23,6 +26,8 @@ from typing import Any
 from argus_cortex.fs import safe_name
 
 from auditor.finding_class import eval_dir
+
+_SAVE = threading.Lock()
 
 SET = "test2"  # the first blind set's name; a queue written before set names rotated has no other
 QUEUE_NAME = "class_blind_queue.json"
@@ -130,17 +135,25 @@ def save_label(pid: str, label: str, *, directory: Path | None = None) -> dict[s
         raise KeyError(pid)
     if label and label not in review._choices(taxonomy()):
         raise ValueError(f"not a class: {label!r}")
-    labels = load_labels(directory)
-    if label:
-        labels[pid] = {"id": pid, "title": item["title"], "desc": item["desc"], "path": item.get("path", ""),
-                       "label": label, "set": current_set(directory),
-                       "at": datetime.now(UTC).isoformat(timespec="seconds")}
-    else:
-        labels.pop(pid, None)
     p = labels_path(directory)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text("".join(json.dumps(r) + "\n" for r in labels.values()), encoding="utf-8")
-    tmp.replace(p)  # whole file at once: a crash mid-write never leaves half a gold file
+    p.parent.mkdir(parents=True, exist_ok=True)
+    # one lock for threads in this process and for other processes: two saves used to read the same snapshot
+    # and the later write dropped the earlier label, and they shared one ``.tmp`` path
+    with _SAVE, open(p.with_name(p.name + ".lock"), "a+", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            labels = load_labels(directory)
+            if label:
+                labels[pid] = {"id": pid, "title": item["title"], "desc": item["desc"],
+                               "path": item.get("path", ""), "label": label, "set": current_set(directory),
+                               "at": datetime.now(UTC).isoformat(timespec="seconds")}
+            else:
+                labels.pop(pid, None)
+            tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_text("".join(json.dumps(r) + "\n" for r in labels.values()), encoding="utf-8")
+            tmp.replace(p)  # whole file at once: a crash mid-write never leaves half a gold file
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
     return {"id": pid, "label": label, "labelled": len(labels), "total": len(q["items"])}
 
 
