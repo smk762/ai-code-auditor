@@ -548,6 +548,46 @@ def test_a_shipped_dist_info_is_not_replaced(tmp_path: Path) -> None:
     assert "Version: 9.9.9" in (shipped / "METADATA").read_text(encoding="utf-8")
 
 
+def test_an_empty_or_unreadable_installer_is_not_our_stub(tmp_path: Path) -> None:
+    # stub_version_files deletes a dist-info it classifies as its own. A tree that ships INSTALLER
+    # must be left alone even when that file is empty or cannot be decoded; only a missing INSTALLER
+    # may fall back to the METADATA-only stub.
+    meta = "Metadata-Version: 2.1\nName: p\nVersion: 9.9.9\n"
+    pyproject = '[project]\nname = "p"\nversion = "1.0.0"\n'
+
+    def foreign(root: Path, write_installer) -> Path:
+        info = root / "p-9.9.9.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(meta, encoding="utf-8")
+        write_installer(info / "INSTALLER")
+        _write(root, {"pyproject.toml": pyproject})
+        return info
+
+    empty = foreign(tmp_path / "empty", lambda p: p.write_text("", encoding="utf-8"))
+    assert validator.stub_version_files(empty.parent) == []
+    assert empty.joinpath("INSTALLER").read_text(encoding="utf-8") == ""
+    assert empty.joinpath("METADATA").read_text(encoding="utf-8") == meta
+    assert not (empty.parent / "p-1.0.0.dist-info").exists()
+
+    binary = foreign(tmp_path / "binary", lambda p: p.write_bytes(b"\xff\xfe"))
+    assert validator.stub_version_files(binary.parent) == []
+    assert binary.joinpath("INSTALLER").read_bytes() == b"\xff\xfe"
+    assert not (binary.parent / "p-1.0.0.dist-info").exists()
+
+    blocked = foreign(tmp_path / "blocked", lambda p: p.mkdir())
+    assert validator.stub_version_files(blocked.parent) == []
+    assert blocked.joinpath("INSTALLER").is_dir()
+    assert not (blocked.parent / "p-1.0.0.dist-info").exists()
+
+    legacy = tmp_path / "legacy"
+    old = legacy / "p-1.0.0.dist-info"
+    old.mkdir(parents=True)
+    (old / "METADATA").write_text("Metadata-Version: 2.1\nName: p\nVersion: 1.0.0\n", encoding="utf-8")
+    _write(legacy, {"pyproject.toml": pyproject})
+    assert validator.stub_version_files(legacy) == ["p-1.0.0.dist-info"]
+    assert (old / "INSTALLER").read_text(encoding="utf-8") == "ai-code-auditor-validate\n"
+
+
 def test_python_m_pytest_does_not_import_a_pytest_from_the_patch_tree(tmp_path: Path, monkeypatch) -> None:
     import shutil
 

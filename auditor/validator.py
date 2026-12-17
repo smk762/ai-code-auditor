@@ -1171,13 +1171,15 @@ def _validator_stub(path: Path) -> bool:
     INSTALLER) is left alone. A stub from a run before the tag existed is only METADATA and entry points."""
     if not path.is_dir():
         return False
-    try:
-        installer = (path / "INSTALLER").read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
-        installer = ""
-    if installer == _STUB_INSTALLER:
-        return True
-    if installer or (path / "RECORD").exists() or (path / "WHEEL").exists():
+    installer_path = path / "INSTALLER"
+    # Existence, not decoded text: an empty or unreadable INSTALLER is still someone else's tree.
+    # The METADATA-only fallback is only for a stub from before the tag, which has no INSTALLER at all.
+    if installer_path.exists():
+        try:
+            return installer_path.read_text(encoding="utf-8") == _STUB_INSTALLER
+        except (OSError, UnicodeDecodeError):
+            return False
+    if (path / "RECORD").exists() or (path / "WHEEL").exists():
         return False
     return (path / "METADATA").is_file()
 
