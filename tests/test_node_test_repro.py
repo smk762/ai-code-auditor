@@ -277,6 +277,8 @@ def test_the_node_test_command_is_read_as_the_shell_reads_it() -> None:
         == evidence.NodeTestCommand(["--import", "tsx", "--no-warnings"], {})
     assert cmd("cross-env NODE_ENV=test node --test") == evidence.NodeTestCommand([], {"NODE_ENV": "test"})
     assert cmd("npm run build && env NODE_ENV=ci node --test") == evidence.NodeTestCommand([], {"NODE_ENV": "ci"})
+    assert cmd("echo v#1 && node --test") == evidence.NodeTestCommand([], {})  # `#` inside a word isn't a comment
+    assert cmd("node --disable-warning ExperimentalWarning --test") == evidence.NodeTestCommand([], {})
 
 
 @needs_node
@@ -332,6 +334,11 @@ def test_a_browser_runner_behind_a_wrapper_is_named(tmp_path: Path, monkeypatch)
     assert not res.ran
     assert "e2e: its test script runs playwright browser tests, which the repro can't run (needs a waiver)" in res.notes
     assert any(n.startswith("tests/bombadil: its test script runs bombadil") for n in res.notes), res.notes
+    # a runner named only in a comment isn't what the script runs
+    _write(tmp_path / "m", {"package.json": json.dumps({"scripts": {"test": "./run-tests.sh"}}),
+                            "run-tests.sh": "#!/bin/sh\n# TODO: move to playwright\nexec mocha\n", "a.test.js": "x"})
+    res = evidence.node_repro(tmp_path / "m", lambda: None, ["a.test.js"], cache_dir=tmp_path / "nc")
+    assert "isn't vitest or node --test" in res.notes[0], res.notes
 
 
 def test_a_project_with_no_dependencies_needs_no_lockfile(tmp_path: Path) -> None:
@@ -345,3 +352,24 @@ def test_a_project_with_no_dependencies_needs_no_lockfile(tmp_path: Path) -> Non
     _write(tmp_path / "q", {"package.json": json.dumps({"devDependencies": {"tsx": "^4"}})})
     modules, err = validate_node.ensure_node_modules(tmp_path / "q", tmp_path / "nc")
     assert modules is None and "no package-lock.json" in err
+    _write(tmp_path / "w", {"package.json": json.dumps({"workspaces": ["packages/*"]})})
+    modules, err = validate_node.ensure_node_modules(tmp_path / "w", tmp_path / "nc")
+    assert modules is None and "no package-lock.json" in err  # its packages' deps still need a lockfile
+
+
+@needs_node
+def test_a_helpers_test_inside_the_files_suite_keeps_the_suite_name(tmp_path: Path, monkeypatch) -> None:
+    """#839: a test a helper defines inside the test file's describe() sits under that suite."""
+    helper = ("import test from 'node:test';\nimport assert from 'node:assert/strict';\n"
+              "import { slug } from '../scripts/slug.mjs';\n"
+              "export const slugCases = () => { test('joins words', () => { assert.equal(slug('a b'), 'a-b'); }); };\n")
+    suite = ("import { describe } from 'node:test';\nimport { slugCases } from './cases.mjs';\n"
+             "describe('slug', () => { slugCases(); });\n")
+    base, patched = tmp_path / "base", tmp_path / "patched"
+    _write(base, {"package.json": PKG, "scripts/slug.mjs": BROKEN})
+    _write(patched, {"package.json": PKG, "scripts/slug.mjs": FIXED, "tests/cases.mjs": helper,
+                     "tests/slug.test.mjs": suite, "tests/__tests__/data.json": "{}"})
+    _no_install(monkeypatch, tmp_path)
+    tests = ["tests/cases.mjs", "tests/slug.test.mjs", "tests/__tests__/data.json"]
+    res = evidence.node_repro(patched, _fresh(base, tmp_path), tests, cache_dir=tmp_path / "nc")
+    assert res.repro == ["tests/slug.test.mjs::slug > joins words"], (res.patched, res.notes)

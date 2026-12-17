@@ -262,7 +262,8 @@ def _declares_no_deps(pkg: Path) -> bool:
         data = json.loads(_read_nofollow(pkg))
     except (OSError, ValueError):
         return False
-    return isinstance(data, dict) and not any(data.get(f) for f in _DEP_FIELDS)
+    # A workspaces root installs its packages' deps too: with no lockfile it isn't dependency-free.
+    return isinstance(data, dict) and not any(data.get(f) for f in (*_DEP_FIELDS, "workspaces"))
 
 
 def _no_deps_modules(cache_dir: Path) -> Path:

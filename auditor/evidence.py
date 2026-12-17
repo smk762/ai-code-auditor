@@ -792,11 +792,15 @@ _NODE_VALUE_FLAGS = frozenset({"--import", "--require", "-r", "--loader", "--exp
 _NODE_BOOL_FLAGS = frozenset({"--experimental-strip-types", "--experimental-transform-types",
                               "--experimental-vm-modules", "--experimental-test-module-mocks", "--no-warnings",
                               "--enable-source-maps", "--test-force-exit"})
-# Options node:test takes a separate value for, dropped with it: read as the script's name, the value hid `--test`.
+# Options of node and node:test that take a separate value, dropped with it: read as the script's name, the value
+# hid `--test` (`node --disable-warning ExperimentalWarning --test`).
 _NODE_DROPPED_VALUE_OPTS = frozenset({
     "--test-reporter", "--test-reporter-destination", "--test-name-pattern", "--test-skip-pattern",
     "--test-concurrency", "--test-timeout", "--test-shard", "--test-coverage-include", "--test-coverage-exclude",
-    "--test-isolation", "--test-global-setup", "--input-type", "--env-file-if-exists", "--watch-path"})
+    "--test-isolation", "--test-global-setup", "--input-type", "--env-file-if-exists", "--watch-path",
+    "--disable-warning", "--unhandled-rejections", "--experimental-default-type", "--max-old-space-size",
+    "--stack-size", "--stack-trace-limit", "--title", "--redirect-warnings", "--dns-result-order",
+    "--localstorage-file"})
 # Variables a test script sets for its tests (``NODE_ENV=test node --test``) that the repro sets too. Only these:
 # the run is sandboxed by a wrapper process, and a variable such as LD_PRELOAD or PATH would reach it first.
 # NODE_OPTIONS is read as options instead, and only the ones kept above pass.
@@ -842,6 +846,7 @@ def _script_tokens(script: str) -> list[str] | None:
     try:
         lex = shlex.shlex(script, posix=True, punctuation_chars=True)
         lex.whitespace_split = True
+        lex.commenters = ""  # as shlex.split: a `#` inside a word (`v#1`, `./a#b.mjs`) must not end the script
         return list(lex)
     except ValueError:
         return None
@@ -919,8 +924,12 @@ def js_test_runner(script: str) -> str:
     return "node:test" if node_test_flags(script) is not None else ""
 
 
-def parse_node_test_events(text: str, root: Path) -> tuple[dict[str, str], dict[str, str]]:
+def parse_node_test_events(text: str, root: Path, *, one_file: bool = False,
+                           ) -> tuple[dict[str, str], dict[str, str]]:
     """Outcomes and first failure lines from the reporter's JSON lines, keyed ``<file>::<suite> > <test>``.
+
+    *one_file*: the run was of one test file, so every event nests in one tree whatever file node names: a test a
+    shared helper defines inside the test file's ``describe`` sits under that suite, not under a name of its own.
 
     A suite's own pass or fail is left out: it only repeats its tests'. So is the entry node reports for a file
     that never loaded (named for the file, with no tests under it): such a file gives no results, which is what
@@ -978,7 +987,7 @@ def parse_node_test_events(text: str, root: Path) -> tuple[dict[str, str], dict[
         if not (isinstance(file, str) and file and isinstance(name, str) and isinstance(nesting, int)
                 and 0 <= nesting < 64):
             continue
-        stack, opened = stacks.setdefault(file, ([], []))
+        stack, opened = stacks.setdefault("" if one_file else file, ([], []))
         own = opened[nesting] if len(opened) > nesting and stack[nesting] == name else None
         del stack[nesting:], opened[nesting:]
         parent = opened[-1] if nesting and len(opened) == nesting else None
@@ -1052,16 +1061,22 @@ def _node_test(root: Path, files: list[str], timeout_s: int, flags: list[str] | 
     msgs: dict[str, str] = {}
     outputs: list[str] = []
     try:
+        # One time budget for all the files, as the single run of all of them had: a patch of ten hanging test
+        # files must not cost ten time limits on each tree. A file the budget doesn't reach gives no results.
+        deadline = time.monotonic() + timeout_s
         for target in targets:
+            if (left := int(deadline - time.monotonic())) < 1:
+                outputs.append(f"node:test: time limit reached, {Path(target).name} not run")
+                continue
             with tempfile.NamedTemporaryFile(suffix=".jsonl", prefix=".ai_audit_node_test.", dir=root,
                                              delete=False) as fh:
                 report = Path(fh.name)
                 made = os.fstat(fh.fileno())
             try:
                 res = _run(["node", *(flags or []), "--test", f"--test-reporter={reporter.resolve().as_uri()}",
-                            f"--test-reporter-destination={report}", target], root, timeout_s, tool="node:test",
+                            f"--test-reporter-destination={report}", target], root, left, tool="node:test",
                            env=env)
-                got, why = parse_node_test_events(_read_report(report, made), root)
+                got, why = parse_node_test_events(_read_report(report, made), root, one_file=True)
             finally:
                 report.unlink(missing_ok=True)
             outputs.append(res.raw_output)
@@ -1078,6 +1093,7 @@ def _node_test(root: Path, files: list[str], timeout_s: int, flags: list[str] | 
 
 
 _VITEST_FILE_RE = re.compile(r"\.(test|spec)\.")
+_JS_SRC_RE = re.compile(r"\.(ts|tsx|js|jsx|mts|mjs|cts|cjs)$")
 # A JS/TS file under a test directory: node --test runs it as named, whatever its name.
 _TEST_DIR_JS_RE = re.compile(r"(^|/)(tests?|__tests__)/(.*/)?[^/]+\.(ts|tsx|js|jsx|mts|mjs|cts|cjs)$")
 # Runners whose tests need a browser: a test script naming one, or a wrapper script in the project that does,
@@ -1097,9 +1113,11 @@ def _browser_runner(root: Path, script: str) -> str:
             continue
         try:
             with path.open("rb") as fh:
-                texts.append(fh.read(_WRAPPER_READ_LIMIT).decode("utf-8", "replace"))
+                body = fh.read(_WRAPPER_READ_LIMIT).decode("utf-8", "replace")
         except OSError:
             continue
+        # a comment ("# TODO: playwright") names no runner the script runs
+        texts.append("\n".join(ln for ln in body.splitlines() if not ln.lstrip().startswith(("#", "//"))))
     text = "\n".join(texts)
     return next((r for r in _BROWSER_RUNNERS if re.search(rf"\b{r}\b", text, re.IGNORECASE)), "")
 
@@ -1110,7 +1128,8 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
     ``node --test``."""
     from auditor.validate_node import _link_modules, ensure_node_modules, node_root
 
-    js_tests = [t for t in tests if _JS_TEST_RE.search(t) or _TEST_DIR_JS_RE.search(t)]
+    # _JS_TEST_RE alone takes anything under __tests__/ (snapshots, JSON fixtures): only JS/TS files are run
+    js_tests = [t for t in tests if (_JS_TEST_RE.search(t) or _TEST_DIR_JS_RE.search(t)) and _JS_SRC_RE.search(t)]
     js_tests = [t for t in js_tests if (tree / t).is_file()]
     if not js_tests:
         return ReproResult()
