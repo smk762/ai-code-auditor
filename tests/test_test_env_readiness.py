@@ -78,10 +78,12 @@ def test_env_build_failure_is_reported_not_raised(tmp_path: Path, monkeypatch) -
 
 def test_node_project_without_checks_or_lockfile(tmp_path: Path) -> None:
     _write(tmp_path, {"a/package.json": '{"scripts": {"build": "tsc"}}',
-                      "b/package.json": '{"scripts": {"lint": "eslint ."}}'})
+                      "b/package.json": '{"scripts": {"lint": "eslint ."}, "devDependencies": {"eslint": "^9"}}',
+                      "c/package.json": '{"scripts": {"test": "node --test"}}'})
     res = {p["project"]: p for p in ter.check_tree(tmp_path, venv_cache=tmp_path / "v", node_cache=tmp_path / "n")}
     assert res["a"]["status"] == "no_checks"
     assert res["b"]["status"] == "env_failed" and "package-lock.json" in res["b"]["error"]
+    assert res["c"]["status"] == "ready"  # no dependencies: nothing to lock or install (#839)
 
 
 def test_parse_collect_names_missing_modules_and_cant_import() -> None:

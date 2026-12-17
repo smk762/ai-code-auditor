@@ -261,3 +261,87 @@ def test_a_runner_the_repro_cannot_read_is_noted(tmp_path: Path, monkeypatch) ->
     monkeypatch.setattr(evidence.shutil, "which", lambda name: "/usr/bin/" + name)
     res = evidence.node_repro(tmp_path / "p", lambda: None, ["web/a.test.ts"], cache_dir=tmp_path / "nc")
     assert not res.ran and "isn't vitest or node --test" in res.notes[0]
+
+
+def test_the_node_test_command_is_read_as_the_shell_reads_it() -> None:
+    """#839: `--test` after the script node runs is that script's; an operator may touch a word; the script's
+    variables carry over, but only the allowed ones, and NODE_OPTIONS only through the options kept."""
+    cmd = evidence.node_test_command
+    assert cmd("node scripts/run.mjs --test") is None
+    assert cmd("node --test;") == evidence.NodeTestCommand([], {})
+    assert cmd("node --test&&echo ok") == evidence.NodeTestCommand([], {})
+    assert cmd("node --test-reporter spec --test") == evidence.NodeTestCommand([], {})  # spec isn't a script
+    assert cmd("NODE_ENV=test TZ=UTC LD_PRELOAD=/x.so PATH=/evil node --test") \
+        == evidence.NodeTestCommand([], {"NODE_ENV": "test", "TZ": "UTC"})
+    assert cmd("NODE_OPTIONS='--import tsx --inspect' node --test --no-warnings") \
+        == evidence.NodeTestCommand(["--import", "tsx", "--no-warnings"], {})
+    assert cmd("cross-env NODE_ENV=test node --test") == evidence.NodeTestCommand([], {"NODE_ENV": "test"})
+    assert cmd("npm run build && env NODE_ENV=ci node --test") == evidence.NodeTestCommand([], {"NODE_ENV": "ci"})
+
+
+@needs_node
+def test_a_test_defined_through_a_helper_is_keyed_to_the_file_run(tmp_path: Path, monkeypatch) -> None:
+    """#839: node names a test by the file that called test(); the repro keys it to the test file it ran."""
+    helper = ("import test from 'node:test';\nimport assert from 'node:assert/strict';\n"
+              "import { slug } from '../scripts/slug.mjs';\n"
+              "export const slugCases = () => { test('joins words', () => { assert.equal(slug('a b'), 'a-b'); }); };\n")
+    base, patched = tmp_path / "base", tmp_path / "patched"
+    _write(base, {"package.json": PKG, "scripts/slug.mjs": BROKEN})
+    _write(patched, {"package.json": PKG, "scripts/slug.mjs": FIXED, "tests/cases.mjs": helper,
+                     "tests/slug.test.mjs": "import { slugCases } from './cases.mjs';\nslugCases();\n"})
+    _no_install(monkeypatch, tmp_path)
+    tests = ["tests/cases.mjs", "tests/slug.test.mjs"]
+    res = evidence.node_repro(patched, _fresh(base, tmp_path), tests, cache_dir=tmp_path / "nc")
+    assert res.repro == ["tests/slug.test.mjs::joins words"], (res.patched, res.notes)
+
+
+@needs_node
+def test_node_test_names_and_the_scripts_variables_reach_the_repro(tmp_path: Path, monkeypatch) -> None:
+    """#839: test/slug.mjs isn't *.test.*, and NODE_ENV=test set by the script must be set for the run too."""
+    pkg = json.dumps({"type": "module", "scripts": {"test": "NODE_ENV=test node --test test/"}})
+    test = ("import test from 'node:test';\nimport assert from 'node:assert/strict';\n"
+            "import { slug } from '../scripts/slug.mjs';\n"
+            "test('in test env', () => { assert.equal(process.env.NODE_ENV, 'test'); });\n"
+            "test('joins words', () => { assert.equal(slug('a b'), 'a-b'); });\n")
+    base, patched = tmp_path / "base", tmp_path / "patched"
+    _write(base, {"package.json": pkg, "scripts/slug.mjs": BROKEN})
+    _write(patched, {"package.json": pkg, "scripts/slug.mjs": FIXED, "test/slug.mjs": test})
+    _no_install(monkeypatch, tmp_path)
+    res = evidence.node_repro(patched, _fresh(base, tmp_path), ["test/slug.mjs"], cache_dir=tmp_path / "nc")
+    assert res.patched == {"test/slug.mjs::in test env": "passed", "test/slug.mjs::joins words": "passed"}, res.output
+    assert res.repro == ["test/slug.mjs::joins words"]
+
+
+def test_a_vitest_project_notes_a_test_file_vitest_would_not_run(tmp_path: Path, monkeypatch) -> None:
+    _write(tmp_path / "p", {"package.json": json.dumps({"scripts": {"test": "vitest run"}}), "test/helpers.ts": "x"})
+    monkeypatch.setattr(evidence.shutil, "which", lambda name: "/usr/bin/" + name)
+    res = evidence.node_repro(tmp_path / "p", lambda: None, ["test/helpers.ts"], cache_dir=tmp_path / "nc")
+    assert not res.ran and "test/helpers.ts isn't a file vitest runs" in res.notes[0]
+
+
+def test_a_browser_runner_behind_a_wrapper_is_named(tmp_path: Path, monkeypatch) -> None:
+    """#839: herald's Bombadil tests run through ./run.sh; the note says what they are, not "isn't vitest"."""
+    _write(tmp_path / "p", {"tests/bombadil/package.json": json.dumps({"scripts": {"test": "./run.sh"}}),
+                            "tests/bombadil/run.sh": "#!/bin/sh\nexec node_modules/.bin/bombadil test spec.ts\n",
+                            "tests/bombadil/spec.test.ts": "x",
+                            "e2e/package.json": json.dumps({"scripts": {"test": "playwright test"}}),
+                            "e2e/tests/a.spec.ts": "x"})
+    monkeypatch.setattr(evidence.shutil, "which", lambda name: "/usr/bin/" + name)
+    res = evidence.node_repro(tmp_path / "p", lambda: None, ["tests/bombadil/spec.test.ts", "e2e/tests/a.spec.ts"],
+                              cache_dir=tmp_path / "nc")
+    assert not res.ran
+    assert "e2e: its test script runs playwright browser tests, which the repro can't run (needs a waiver)" in res.notes
+    assert any(n.startswith("tests/bombadil: its test script runs bombadil") for n in res.notes), res.notes
+
+
+def test_a_project_with_no_dependencies_needs_no_lockfile(tmp_path: Path) -> None:
+    """#839: npm writes no lockfile for a project with no dependencies; it gets an empty node_modules."""
+    from auditor import validate_cache, validate_node
+
+    _write(tmp_path / "p", {"package.json": PKG})
+    modules, err = validate_node.ensure_node_modules(tmp_path / "p", tmp_path / "nc")
+    assert err == "" and modules is not None and modules.is_dir() and not any(modules.iterdir())
+    assert validate_cache.is_cache_modules(modules)  # a confined run may read through its link
+    _write(tmp_path / "q", {"package.json": json.dumps({"devDependencies": {"tsx": "^4"}})})
+    modules, err = validate_node.ensure_node_modules(tmp_path / "q", tmp_path / "nc")
+    assert modules is None and "no package-lock.json" in err

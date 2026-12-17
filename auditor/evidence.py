@@ -792,7 +792,17 @@ _NODE_VALUE_FLAGS = frozenset({"--import", "--require", "-r", "--loader", "--exp
 _NODE_BOOL_FLAGS = frozenset({"--experimental-strip-types", "--experimental-transform-types",
                               "--experimental-vm-modules", "--experimental-test-module-mocks", "--no-warnings",
                               "--enable-source-maps", "--test-force-exit"})
-_SHELL_SEPARATORS = frozenset({"&&", "||", ";", "|"})
+# Options node:test takes a separate value for, dropped with it: read as the script's name, the value hid `--test`.
+_NODE_DROPPED_VALUE_OPTS = frozenset({
+    "--test-reporter", "--test-reporter-destination", "--test-name-pattern", "--test-skip-pattern",
+    "--test-concurrency", "--test-timeout", "--test-shard", "--test-coverage-include", "--test-coverage-exclude",
+    "--test-isolation", "--test-global-setup", "--input-type", "--env-file-if-exists", "--watch-path"})
+# Variables a test script sets for its tests (``NODE_ENV=test node --test``) that the repro sets too. Only these:
+# the run is sandboxed by a wrapper process, and a variable such as LD_PRELOAD or PATH would reach it first.
+# NODE_OPTIONS is read as options instead, and only the ones kept above pass.
+_NODE_ENV_KEEP = frozenset({"NODE_ENV", "TZ", "LANG", "LC_ALL"})
+# Commands that only set variables for the one they run: `env NODE_ENV=test node --test`, `cross-env ...`.
+_ENV_SETTERS = frozenset({"env", "cross-env"})
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_]\w*=")
 
 # One JSON line per test event. Names can hold anything, so nothing but JSON is written; the error's own name
@@ -820,34 +830,86 @@ _NODE_FAILED_BY_SUBTEST = "subtestsFailed"
 _NODE_FAILED_BY_PARENT = "cancelledByParent"
 
 
-def node_test_flags(script: str) -> list[str] | None:
-    """The options to keep from a ``node --test`` command in an npm test *script*, or None when the script runs
-    no such command (another runner, or one hidden behind a wrapper script)."""
+@dataclass
+class NodeTestCommand:
+    """What the repro keeps from a project's ``node --test`` command: loader options, and variables it sets."""
+    flags: list[str]
+    env: dict[str, str]
+
+
+def _script_tokens(script: str) -> list[str] | None:
+    """*script*'s words, with shell operators split off even when stuck to a word (``node --test;``)."""
     try:
-        tokens = shlex.split(script)
+        lex = shlex.shlex(script, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        return list(lex)
     except ValueError:
+        return None
+
+
+def _node_test_args(args: list[str]) -> list[str] | None:
+    """The options to keep from node's arguments *args*, or None when they don't run node's test runner. An
+    argument that isn't an option, before ``--test``, is the script node runs (``node scripts/run.mjs --test``):
+    what follows it is that script's, not node's."""
+    flags: list[str] = []
+    test = False
+    it = iter(args)
+    for a in it:
+        if a == "--test":
+            test = True
+            continue
+        if not a.startswith("-"):
+            if not test:
+                return None
+            continue  # test files or globs
+        name = a.split("=", 1)[0]
+        if name in _NODE_VALUE_FLAGS:
+            flags.append(a)
+            if "=" not in a and (value := next(it, None)) is not None:
+                flags.append(value)
+        elif a in _NODE_BOOL_FLAGS:
+            flags.append(a)
+        elif name in _NODE_DROPPED_VALUE_OPTS and "=" not in a:
+            next(it, None)
+    return flags if test else None
+
+
+def node_test_command(script: str) -> NodeTestCommand | None:
+    """The first ``node --test`` command in an npm test *script*, or None when the script runs no such command
+    (another runner, or one hidden behind a wrapper script)."""
+    tokens = _script_tokens(script)
+    if tokens is None:
         return None
     command: list[str] = []
     for tok in [*tokens, ";"]:
-        if tok not in _SHELL_SEPARATORS:
+        if not (tok and set(tok) <= set("();&|")):
             command.append(tok)
             continue
-        while command and _ENV_ASSIGN_RE.match(command[0]):
-            command.pop(0)
-        if command[:1] == ["node"] and "--test" in command[1:]:
-            flags: list[str] = []
-            args = iter(command[1:])
-            for a in args:
-                name = a.split("=", 1)[0]
-                if name in _NODE_VALUE_FLAGS:
-                    flags.append(a)
-                    if "=" not in a and (value := next(args, None)) is not None:
-                        flags.append(value)
-                elif a in _NODE_BOOL_FLAGS:
-                    flags.append(a)
-            return flags
+        assigns: list[str] = []
+        while command and (_ENV_ASSIGN_RE.match(command[0]) or command[0] in _ENV_SETTERS):
+            word = command.pop(0)
+            if word not in _ENV_SETTERS:
+                assigns.append(word)
+        if command[:1] == ["node"] and (flags := _node_test_args(command[1:])) is not None:
+            env: dict[str, str] = {}
+            for a in assigns:
+                key, value = a.split("=", 1)
+                if key == "NODE_OPTIONS":
+                    try:
+                        flags = [*(_node_test_args(["--test", *shlex.split(value)]) or []), *flags]
+                    except ValueError:
+                        pass
+                elif key in _NODE_ENV_KEEP and "\x00" not in value:
+                    env[key] = value
+            return NodeTestCommand(flags, env)
         command = []
     return None
+
+
+def node_test_flags(script: str) -> list[str] | None:
+    """The options :func:`node_test_command` keeps, or None when *script* runs no ``node --test``."""
+    cmd = node_test_command(script)
+    return cmd.flags if cmd else None
 
 
 def js_test_runner(script: str) -> str:
@@ -969,30 +1031,77 @@ def _node_targets(root: Path, files: list[str]) -> list[str]:
 
 
 def _node_test(root: Path, files: list[str], timeout_s: int, flags: list[str] | None = None,
-               ) -> tuple[dict[str, str], str, dict[str, str]]:
+               env: dict[str, str] | None = None) -> tuple[dict[str, str], str, dict[str, str]]:
     """:func:`_vitest` for a project whose tests run with ``node --test``: the patch's test files, run with the
-    project's own loader options (*flags*, :func:`node_test_flags`) and a reporter that writes one JSON line per
-    test. The reporter and its output sit inside the project, the one place the sandboxed run may write."""
+    project's own loader options and variables (:func:`node_test_command`) and a reporter that writes one JSON
+    line per test. The reporter and its output sit inside the project, the one place the sandboxed run may write.
+
+    One run per file, and every result keyed to the file run: node names a test by the file that called
+    ``test()``, so a test defined through a shared helper was filed under the helper and matched no
+    ``pack_tests`` entry naming the test file."""
     from auditor.validate_node import _run
 
-    with tempfile.NamedTemporaryFile(suffix=".jsonl", prefix=".ai_audit_node_test.", dir=root, delete=False) as fh:
-        report = Path(fh.name)
-        made = os.fstat(fh.fileno())
+    # Absolute paths: a file name from the repo is never read as an option. Each one is
+    # confined to root first: the names come from the patch, and ``root / abs`` is ``abs``.
+    targets = _node_targets(root, files)
     with tempfile.NamedTemporaryFile("w", suffix=".mjs", prefix=".ai_audit_node_reporter.", dir=root,
                                      delete=False, encoding="utf-8") as fh:
         fh.write(_NODE_REPORTER)
         reporter = Path(fh.name)
+    outcomes: dict[str, str] = {}
+    msgs: dict[str, str] = {}
+    outputs: list[str] = []
     try:
-        # Absolute paths: a file name from the repo is never read as an option. Each one is
-        # confined to root first: the names come from the patch, and ``root / abs`` is ``abs``.
-        targets = _node_targets(root, files)
-        res = _run(["node", *(flags or []), "--test", f"--test-reporter={reporter.resolve().as_uri()}",
-                    f"--test-reporter-destination={report}", *targets], root, timeout_s, tool="node:test")
-        outcomes, msgs = parse_node_test_events(_read_report(report, made), root)
-        return outcomes, res.raw_output, msgs
+        for target in targets:
+            with tempfile.NamedTemporaryFile(suffix=".jsonl", prefix=".ai_audit_node_test.", dir=root,
+                                             delete=False) as fh:
+                report = Path(fh.name)
+                made = os.fstat(fh.fileno())
+            try:
+                res = _run(["node", *(flags or []), "--test", f"--test-reporter={reporter.resolve().as_uri()}",
+                            f"--test-reporter-destination={report}", target], root, timeout_s, tool="node:test",
+                           env=env)
+                got, why = parse_node_test_events(_read_report(report, made), root)
+            finally:
+                report.unlink(missing_ok=True)
+            outputs.append(res.raw_output)
+            ran = str(Path(target).relative_to(root.resolve()))
+            for key, status in got.items():
+                mine = f"{ran}::{key.split('::', 1)[1]}"
+                if _VITEST_RANK[status] > _VITEST_RANK.get(outcomes.get(mine, ""), -1):
+                    outcomes[mine] = status
+                if key in why:
+                    msgs.setdefault(mine, why[key])
+        return outcomes, "\n".join(outputs), {k: m for k, m in msgs.items() if outcomes.get(k) == "failed"}
     finally:
-        report.unlink(missing_ok=True)
         reporter.unlink(missing_ok=True)
+
+
+_VITEST_FILE_RE = re.compile(r"\.(test|spec)\.")
+# A JS/TS file under a test directory: node --test runs it as named, whatever its name.
+_TEST_DIR_JS_RE = re.compile(r"(^|/)(tests?|__tests__)/(.*/)?[^/]+\.(ts|tsx|js|jsx|mts|mjs|cts|cjs)$")
+# Runners whose tests need a browser: a test script naming one, or a wrapper script in the project that does,
+# gets a note saying so, not "isn't vitest" (herald's, iris's and mask's Bombadil `./run.sh`, #839).
+_BROWSER_RUNNERS = ("bombadil", "playwright", "cypress", "puppeteer", "webdriverio", "wdio", "nightwatch", "testcafe")
+_WRAPPER_READ_LIMIT = 256 * 1024
+
+
+def _browser_runner(root: Path, script: str) -> str:
+    """The browser test runner *script* runs, read from the script and from the files in *root* it names
+    (``./run.sh``, ``bash scripts/e2e.sh``), or ""."""
+    from auditor.safe_paths import tree_file
+
+    texts = [script]
+    for tok in (_script_tokens(script) or [])[:4]:
+        if tok.startswith("-") or not (path := tree_file(root, tok)):
+            continue
+        try:
+            with path.open("rb") as fh:
+                texts.append(fh.read(_WRAPPER_READ_LIMIT).decode("utf-8", "replace"))
+        except OSError:
+            continue
+    text = "\n".join(texts)
+    return next((r for r in _BROWSER_RUNNERS if re.search(rf"\b{r}\b", text, re.IGNORECASE)), "")
 
 
 def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[str], *, cache_dir: Path,
@@ -1001,7 +1110,8 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
     ``node --test``."""
     from auditor.validate_node import _link_modules, ensure_node_modules, node_root
 
-    js_tests = [t for t in tests if _JS_TEST_RE.search(t) and re.search(r"\.(test|spec)\.", t) and (tree / t).is_file()]
+    js_tests = [t for t in tests if _JS_TEST_RE.search(t) or _TEST_DIR_JS_RE.search(t)]
+    js_tests = [t for t in js_tests if (tree / t).is_file()]
     if not js_tests:
         return ReproResult()
     material = [t for t in tests if (tree / t).is_file()]
@@ -1032,16 +1142,29 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
             script = ""
         runner = js_test_runner(script)
         if not runner:
-            res.notes.append(f"{label}: its test script isn't vitest or node --test, so per-test results aren't "
-                             "read (needs a waiver)")
+            if browser := _browser_runner(root, script):
+                res.notes.append(f"{label}: its test script runs {browser} browser tests, which the repro can't run "
+                                 "(needs a waiver)")
+            else:
+                res.notes.append(f"{label}: its test script isn't vitest or node --test, so per-test results aren't "
+                                 "read (needs a waiver)")
             continue
+        # vitest runs only *.test.* and *.spec.* by default; node --test runs any file it is given, and its own
+        # default names (test/slug.mjs, slug-test.js, test-slug.js) aren't those (#839).
+        if runner == "vitest" and (other := [f for f in files if not _VITEST_FILE_RE.search(f)]):
+            res.notes.append(f"{label}: {', '.join(other)} isn't a file vitest runs (*.test.* or *.spec.*), not run")
+            files = [f for f in files if f not in other]
+            if not files:
+                continue
         runners.add(runner)  # named even when its run never starts (a failed install): not left as "vitest"
+        node_cmd = node_test_command(script)
 
-        def run_tests(where: Path, targets: list[str], runner: str = runner, script: str = script,
-                      ) -> tuple[dict[str, str], str, dict[str, str]]:
+        def run_tests(where: Path, targets: list[str], runner: str = runner,
+                      node_cmd: NodeTestCommand | None = node_cmd) -> tuple[dict[str, str], str, dict[str, str]]:
             if runner == "vitest":
                 return _vitest(where, targets, timeout_s)
-            return _node_test(where, targets, timeout_s, node_test_flags(script))
+            return _node_test(where, targets, timeout_s, node_cmd.flags if node_cmd else None,
+                              node_cmd.env if node_cmd else None)
         modules, err = ensure_node_modules(root, cache_dir)
         if modules is None:
             res.notes.append(f"{label}: npm ci failed: {err[:200]}")
