@@ -18,6 +18,9 @@ import pytest
 
 from auditor import netns, tripwire, validator
 
+# the go test and cargo test runners, named once for every test of them (tests/test_private_access_guard.py)
+GO_CARGO = {"go test": validator._run_go, "cargo test": validator._run_rust}
+
 
 def _flags(cmd: list[str], flag: str) -> list[str]:
     return [cmd[i + 1] for i, a in enumerate(cmd[:-1]) if a == flag]
@@ -146,7 +149,7 @@ def test_no_env_is_built_for_tests_that_could_not_run_isolated(tmp_path, monkeyp
     assert ran == [] and skips == ["svc: network isolation unavailable"]
 
 
-@pytest.mark.parametrize(("runner", "tool"), [(validator._run_go, "go test"), (validator._run_rust, "cargo test")])
+@pytest.mark.parametrize(("runner", "tool"), [(r, t) for t, r in GO_CARGO.items()])
 def test_go_and_cargo_tests_do_not_run_isolated(tmp_path, monkeypatch, runner, tool):
     monkeypatch.setenv(netns.MODE_ENV, netns.ISOLATE)
     monkeypatch.setattr(validator.shutil, "which", lambda name: f"/usr/bin/{name}")
@@ -155,7 +158,7 @@ def test_go_and_cargo_tests_do_not_run_isolated(tmp_path, monkeypatch, runner, t
     assert res.skipped_reason.startswith(f"{tool} can't run isolated yet") and not res.passed
 
 
-@pytest.mark.parametrize("runner", [validator._run_go, validator._run_rust])
+@pytest.mark.parametrize("runner", list(GO_CARGO.values()))
 def test_go_and_cargo_run_when_the_host_opted_out(tmp_path, monkeypatch, runner):
     monkeypatch.setenv(netns.MODE_ENV, netns.ALLOW)
     monkeypatch.setattr(validator.shutil, "which", lambda name: f"/usr/bin/{name}")
@@ -164,7 +167,7 @@ def test_go_and_cargo_run_when_the_host_opted_out(tmp_path, monkeypatch, runner)
     assert runner(tmp_path, 30) == "result" and ran
 
 
-@pytest.mark.parametrize("runner", [validator._run_go, validator._run_rust])
+@pytest.mark.parametrize("runner", list(GO_CARGO.values()))
 def test_go_and_cargo_network_opt_out_keeps_the_file_sandbox(tmp_path, monkeypatch, runner):
     """AI_AUDIT_VALIDATE_NETWORK=allow lifts the network namespace only: Landlock still confines the run."""
     monkeypatch.setenv(netns.MODE_ENV, netns.ALLOW)
