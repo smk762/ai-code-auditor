@@ -184,6 +184,23 @@ def test_a_project_that_got_lint_alone_is_not_covered_by_another_ones_tests(tool
     assert (d.status, d.kind) == ("unverified", "none")
 
 
+@pytest.mark.parametrize("changed", [["svc/app/calc.py", "web/src/a.ts", "svc/tests/test_calc.py"],
+                                     ["deploy/compose.yaml", "svc/tests/test_calc.py"]])
+def test_a_test_failing_on_dev_proves_a_pack_that_needs_no_repro(changed: list[str]) -> None:  # #1032
+    """A contract or routing fix whose test fails on dev and passes patched is proven, even where a touched
+    project got lint alone: the repro, not the patched run, is the evidence. One passing on dev proves nothing."""
+    fails_on_dev = _repro({"t::a": "passed"}, {"t::a": "failed"})
+    d = decide(CONTRACT, tool="pytest+lint_only", changed=changed, repro=fails_on_dev)
+    assert (d.status, d.kind) == ("resolved", "repro"), d.reason
+    assert d.evidence["repro"]["repro"] == ["t::a"] and not d.evidence["needs_repro"]
+    passes_on_dev = decide(CONTRACT, tool="pytest+lint_only", changed=changed,
+                           repro=_repro({"t::a": "passed"}, {"t::a": "passed"}))
+    assert (passes_on_dev.status, passes_on_dev.kind) == ("unverified", "none")
+    # a test that fails on dev only for a name the patch adds still shows new code, not the fix
+    new_api = ReproResult(tool="pytest", patched={"t::a": "passed"}, base={"t::a": "failed"}, new_api={"t::a": "f"})
+    assert decide(CONTRACT, tool="pytest+lint_only", changed=changed, repro=new_api).status == "unverified"
+
+
 def test_unverified_reasons_say_what_to_do() -> None:
     no_test = decide(BUG, tool="pytest", changed=["svc/app/calc.py"], repro=None)
     assert "add one that fails on dev" in no_test.reason
@@ -729,6 +746,52 @@ def test_endpoint_runs_the_repro_of_a_config_fix(mono) -> None:
             "+def test_cap():\n+    assert 'cap: 5' in (Path(__file__).parents[1] / 'limits.yaml').read_text()\n")
     body = _post(patch=config + test, pack_id=pack.work_item_id)
     assert body["pack"]["status"] == "resolved" and body["pack"]["evidence"] == "repro", body["pack"]
+
+
+def _contract_pack_on(out: str, path: Path) -> str:
+    from auditor.agent_pack import emit_packs_from_findings
+    from auditor.contracts import Finding
+
+    f = Finding(id="llm:edge:1", type="contract", severity="LOW", repo="mono", file_path=str(path), line=1,
+                title="no trailing-slash twin", description="d", evidence="e", recommendation="r", source="llm")
+    [pack] = emit_packs_from_findings([f], output_dir=out, kind="diff_audit", run_id="run-3")
+    return pack.work_item_id
+
+
+def test_endpoint_proves_a_contract_fix_in_a_project_left_to_lint_by_its_repro(mono, tmp_path: Path) -> None:
+    """#1032 (argus-halo): the fix is in a project with no tests of its own, so that project gets lint alone,
+    and the pack (not a bug) was told "only lint ran" though its test in another project fails on dev."""
+    repo = tmp_path / "mono"
+    _write(repo, {"edge/pyproject.toml": "[project]\nname='edge'\n",
+                  "edge/routes.py": "OFFLIMITS = ['/run']\n"})
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "edge")
+    pid = _contract_pack_on(mono["out"], repo / "edge/routes.py")
+    fix = ("--- a/edge/routes.py\n+++ b/edge/routes.py\n@@ -1 +1 @@\n-OFFLIMITS = ['/run']\n"
+           "+OFFLIMITS = ['/run', '/run/']\n")
+    test = ("--- /dev/null\n+++ b/svc/tests/test_edge.py\n@@ -0,0 +1,5 @@\n+from pathlib import Path\n+\n+\n"
+            "+def test_trailing_slash_is_refused():\n"
+            "+    assert \"'/run/'\" in (Path(__file__).parents[2] / 'edge/routes.py').read_text()\n")
+    body = _post(patch=fix + test, pack_id=pid)
+    assert body["passed"] and "lint_only" in body["tool"], body
+    assert body["pack"]["status"] == "resolved" and body["pack"]["evidence"] == "repro", body["pack"]
+    assert body["evidence"]["repro"]["repro"] == ["svc/tests/test_edge.py::test_trailing_slash_is_refused"]
+    # the fix without its test is still only lint: nothing ran that could fail
+    pid2 = _contract_pack_on(mono["out"], repo / "edge/routes.py")
+    assert _post(patch=fix, pack_id=pid2)["pack"]["status"] == "unverified"
+
+
+def test_endpoint_skips_the_dev_run_for_a_pack_its_passing_tests_already_prove(mono, monkeypatch) -> None:
+    """A pack that needs no repro and whose tests ran costs no dev-side run (#1032 widens the run only where the
+    patched run doesn't count)."""
+    calls: list[list[str]] = []
+    real = evidence.run_repro
+    monkeypatch.setattr(evidence, "run_repro", lambda tree, base, tests, **kw: calls.append(tests) or real(
+        tree, base, tests, **kw))
+    pid = _contract_pack_on(mono["out"], Path(mono["out"]).parent / "mono/svc/app/calc.py")
+    body = _post(patch=FIX + NEW_TEST, pack_id=pid)
+    assert body["pack"]["status"] == "resolved" and body["pack"]["evidence"] == "tests", body["pack"]
+    assert calls == []
 
 
 def test_endpoint_marks_unverified_without_a_test_and_resolves_with_a_waiver(mono) -> None:

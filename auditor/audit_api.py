@@ -2674,7 +2674,12 @@ def _judge_evidence(
     repro = None
     # With a waiver too: it is the last resort (evidence.decide), so the tests get their chance to show the bug.
     # Docs or config with a test counts too: the dev tree keeps the old config, so a test can fail there.
-    if evidence.needs_repro(pack) and ch["tests"] and (ch["code"] or ch["non_code"]):
+    # A pack that needs no repro gets the run only where the patched run alone doesn't count (a project left to
+    # lint, #1032): there a test failing on dev is the evidence, and elsewhere the run would cost a dev-side run
+    # for nothing.
+    wants_repro = evidence.needs_repro(pack) or (pack.get("kind") not in evidence.STRUCTURE_KINDS
+                                                 and not evidence.tests_ran(tool, tests))
+    if wants_repro and ch["tests"] and (ch["code"] or ch["non_code"]):
         cache = repro_cache if repro_cache is not None else {}
         if "repro" not in cache:
             cache["repro"] = evidence.run_repro(tree, fresh_base, ch["tests"], venv_cache=venv_cache,
