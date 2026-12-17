@@ -110,9 +110,9 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 **Changes state (needs the token).** Ask the server to tag repo at level: nightly (dev's tip, nightly-YYYY-MM-DD), rc (an aged nightly, vX.Y.Z-rc.N) or release (main's merge commit of a person-merged dev to main PR, vX.Y.Z). It tags with its own GitHub identity only when a person's live tag grant covers the repo at that level and every condition of the level holds now; it never merges anything. Answers tagged, the tag and the commit, or every reason it refused. Your work token may call it, but who asks decides nothing: call it only when a person or your task asks for a tag and tag_decide answers would_tag (the nightly step asks every night on its own). Never make a nightly-* or v* tag any other way. A refusal is the answer: don't work around it.
 
-### `unblock_claim(repo, pr, release)`
+### `unblock_claim(repo, pr, release, lease_token)`
 
-**Changes state (needs the token).** Take the lease on one of your blocked PRs before working on it (release=true drops it when you are done). A 409 means another session holds it: take the next. Only the PR's author may claim it. Push fixes to the PR's own head branch, never a new PR.
+**Changes state (needs the token).** Take the lease on one of your blocked PRs before working on it; its answer's `token` releases it when you are done (release=true, lease_token=that token). A 409 means another session holds it: take the next. Only the PR's author may claim it. Push fixes to the PR's own head branch, never a new PR.
 
 ### `validate_patch(repo, patch, pack_id, pack_ids, pack_tests, evidence_waiver, base_ref, agent, way_in)`
 

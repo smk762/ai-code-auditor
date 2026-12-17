@@ -1447,7 +1447,8 @@ def review_only(view: dict[str, Any]) -> bool:
 
 
 def gh_view(url: str) -> dict[str, Any]:
-    out = subprocess.run(["gh", "pr", "view", url, "--json", "state,mergeable,headRefName,statusCheckRollup"],
+    out = subprocess.run(["gh", "pr", "view", url, "--json",
+                          "state,mergeable,headRefName,statusCheckRollup,labels,isDraft"],
                          capture_output=True, **LENIENT_TEXT, timeout=60, check=True).stdout
     return json.loads(out or "{}")
 
@@ -1591,7 +1592,10 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
         p = live[url]
         p["state"], p["checked_at"] = state, datetime.now(UTC).isoformat(timespec="seconds")
         r = CiResult(url=url, pack_id=str(p.get("pack_id")), repo=str(p.get("repo")), state=state)
-        if state in ("red", "conflict", "review"):
+        if any(str((lb or {}).get("name") or "") == "needs-human" for lb in v.get("labels") or []):
+            # a person (or an agent, by the house rules) handed it over on the forge: no more paid sessions
+            r.action, p["needs_human"] = "needs_human", True
+        elif state in ("red", "conflict", "review"):
             # a review counts apart from fixes; both run as the PR's author (auditor/unblock.py)
             counter, most = ("reviews", MAX_REVIEWS) if state == "review" else ("fixes", max_fixes)
             recorded = str(p.get("model") or "") or MODEL
@@ -1603,6 +1607,13 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                        if state == "review" else f"still {state} after {p.get(counter)} fix sessions")
                 needs_human(url, Path(str(p.get("checkout"))), why)
                 p["needs_human"] = True
+            elif not want and author.startswith(f"{OUTSIDE_TOOL}:"):
+                # no interactive agent is ever a fix-loop agent, so nobody could take it: left, it would wait forever
+                why = (f"{left}; no interactive agent runs as {author}, so a person takes it (or runs the review and "
+                       "posts its marker)")
+                r.action, r.error = "needs_human", why[:500]
+                needs_human(url, Path(str(p.get("checkout"))), why)
+                p["needs_human"] = True
             elif not want:
                 r.action, r.error = "left", left[:500]
             elif sus := suspension.covering(r.repo, classes.get(r.pack_id) or UNCLASSIFIED, author, output_dir=out):
@@ -1612,7 +1623,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 r.error = f"budget: no {'review' if state == 'review' else 'fix'} session"
             else:
                 try:
-                    pr_lease.claim(out, url, author)
+                    lease = pr_lease.claim(out, url, author)
                 except pr_lease.Held as exc:  # an interactive session (or another run) has it: no second session
                     r.action, r.error = "leased", f"lease held: {exc}"[:500]
                 else:
@@ -1632,7 +1643,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                             logger.exception("pack-loop: CI fix session for %s failed", url)
                             r.action, r.error = "fix", f"{type(exc).__name__}: {exc}"[:500]
                     finally:
-                        pr_lease.release(out, url, author)
+                        pr_lease.release(out, url, author, lease["token"])
                     spent_on = provider_of(r.model or MODEL)
                     paid[spent_on] = paid.get(spent_on, 0.0) + float(r.cost_usd or 0)
                     if r.result_line.startswith("RESULT: cant_fix"):
