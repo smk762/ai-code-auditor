@@ -613,7 +613,7 @@ def _name_words(name: str) -> list[str]:
 def round_trips(us: list[Unit]) -> list[tuple[Unit, Unit, int]]:
     """Pairs of units (same owner, the same name but for the verb) that undo each other, strongest pair first."""
     out: list[tuple[Unit, Unit, int]] = []
-    seen: set[tuple[int, int]] = set()
+    seen: set[frozenset[int]] = set()
     for a_verb, b_verb, weight in ROUND_TRIP_PAIRS:
         # (owner, the name with the verb taken out) -> verb -> the unit: encode_frame and decode_frame meet
         halves: dict[tuple[str, tuple[str, ...]], dict[str, Unit]] = {}
@@ -628,7 +628,7 @@ def round_trips(us: list[Unit]) -> list[tuple[Unit, Unit, int]]:
             ua, ub = pair.get(a_verb), pair.get(b_verb)
             if ua is None or ub is None or ua is ub or ua.lines + ub.lines < _MIN_PAIR_LINES:
                 continue
-            ids = (min(ua.start, ub.start), max(ua.start, ub.start))
+            ids = frozenset((id(ua), id(ub)))
             if ids not in seen:
                 seen.add(ids)
                 out.append((ua, ub, weight))
