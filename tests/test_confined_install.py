@@ -162,3 +162,16 @@ def test_go_and_cargo_run_when_the_host_opted_out(tmp_path, monkeypatch, runner)
     ran: list[list[str]] = []
     monkeypatch.setattr(validator, "_exec", lambda cmd, **k: ran.append(cmd) or "result")
     assert runner(tmp_path, 30) == "result" and ran
+
+
+@pytest.mark.parametrize("runner", [validator._run_go, validator._run_rust])
+def test_go_and_cargo_network_opt_out_keeps_the_file_sandbox(tmp_path, monkeypatch, runner):
+    """AI_AUDIT_VALIDATE_NETWORK=allow lifts the network namespace only: Landlock still confines the run."""
+    monkeypatch.setenv(netns.MODE_ENV, netns.ALLOW)
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ISOLATE)
+    monkeypatch.setattr(netns, "probe_fs", lambda: "")
+    monkeypatch.setattr(validator.shutil, "which", lambda name: f"/usr/bin/{name}")
+    plans: list[netns.Plan] = []
+    monkeypatch.setattr(validator, "_exec", lambda cmd, **k: plans.append(k["net"]) or "result")
+    assert runner(tmp_path, 30) == "result"
+    assert plans and plans[0].fs and not plans[0].isolate and not plans[0].skip
