@@ -19,15 +19,18 @@ import yaml
 
 from auditor import agent_pack, awaiting_evidence, fix_loop, pack_loop, secret_screen, suspension, suspension_issues
 from auditor import trailers
+from auditor.config import ModelProviderConfig
 from auditor.contracts import CodeUnit
-from auditor.llm_client import _parse_findings_json
+from auditor.llm_client import LLMClient
 from conductor import draft_pr
 from tests.test_secret_screen import AWS_ID, DECOYS, GITHUB, ORDINARY, PEM, SECRETS_FILE, SLACK, STRIPE
 from tests.test_suspension_issues import SLUG, FakeGitHub, _red
-from tests.test_wiki_public import VIS, wiki  # noqa: F401  (a fixture)
+from tests.test_wiki import FakeClient, responder
+from tests.test_wiki_public import VIS
 from wiki import build as build_mod
 from wiki import notes as notes_mod
 from wiki import public
+from wiki.batch import Runner
 
 PROSE = f"Rotate {STRIPE} and {GITHUB}; the Slack bot uses {SLACK}.\nKey:\n{PEM}\n"
 
@@ -38,8 +41,10 @@ def _leaks(value: object) -> list[str]:
 
 
 @pytest.fixture(autouse=True)
-def _fresh() -> None:
-    secret_screen._screen.cache_clear()
+def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "spend.db"))
+    monkeypatch.setenv("AI_AUDIT_LLM_CACHE", "0")
+    monkeypatch.delenv("AI_AUDIT_SPEND_LANE", raising=False)
 
 
 # ── the rule ─────────────────────────────────────────────────────────────────
@@ -69,12 +74,18 @@ def test_a_wiki_note_is_prose_throughout() -> None:
 
 # ── findings ─────────────────────────────────────────────────────────────────
 
-def test_a_models_findings_hold_no_decoy_in_their_prose() -> None:
+def test_a_models_findings_hold_no_decoy_in_their_prose(monkeypatch: pytest.MonkeyPatch) -> None:
+    import auditor.llm_client as lc
+
     unit = CodeUnit(id="demo:a.py:f", repo="demo", file_path="/m/demo/a.py", symbol="f", kind="function",
                     language="python", start_line=1, end_line=3, raw_text="def f():\n    pass\n")
     reply = json.dumps([{"severity": "HIGH", "title": f"Key {STRIPE}", "description": PROSE,
                          "recommendation": f"Revoke {GITHUB}", "line": 1}])
-    found = _parse_findings_json(reply, unit)
+    monkeypatch.setattr(lc.requests, "post", lambda url, json, headers, timeout: SimpleNamespace(
+        raise_for_status=lambda: None, json=lambda: {"choices": [{"message": {"content": reply}}]}))
+    client = LLMClient(provider_config=ModelProviderConfig(provider="openai-compatible", model="m",
+                                                           endpoint="http://127.0.0.1:9/v1/chat/completions"))
+    found = client.analyze_code(unit, "/m/demo")
     assert found and _leaks([dataclasses.asdict(f) for f in found]) == []
     assert "<secret:stripe-key>" in found[0].title
 
@@ -111,18 +122,25 @@ def test_a_pack_redacts_its_prose_and_reports_its_code_byte_for_byte(tmp_path: P
 
 # ── text that leaves the host ────────────────────────────────────────────────
 
-def test_a_draft_pr_sends_no_decoy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    sent: list[list[str]] = []
-    monkeypatch.setattr(draft_pr, "_gh_available", lambda: True)
+def _fake_forge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sent: list[Any]) -> None:
+    """``create_draft_pr`` with git and gh faked: what it commits (the intent note too) and runs lands in *sent*."""
+    clone = tmp_path / "scratch" / "clone"
+    clone.mkdir(parents=True)
+    monkeypatch.setattr(draft_pr, "scratch_clone", lambda repo, base: clone)
     monkeypatch.setattr(draft_pr, "create_repair_branch", lambda repo, slug: SimpleNamespace(branch="repair/x"))
-    monkeypatch.setattr(draft_pr, "commit_repair", lambda repo, message, paths: sent.append([message]))
+    monkeypatch.setattr(draft_pr, "commit_repair", lambda repo, message, paths: sent.append(
+        [message, *((repo / p).read_text() for p in paths)]))
     monkeypatch.setattr(draft_pr, "push_repair_branch", lambda repo, branch: SimpleNamespace(pushed=True))
     monkeypatch.setattr(draft_pr.subprocess, "run", lambda cmd, **kw: sent.append(cmd) or SimpleNamespace(
         returncode=0, stdout="https://github.com/o/r/pull/1\n", stderr=""))
-    draft_pr._draft_pr_in(tmp_path, repo_name="demo", title=f"Fix {STRIPE}", body=PROSE, slug="x",
-                          severity="HIGH", action="review", base_branch="dev")
-    intent = next(tmp_path.rglob("intent.md")).read_text()
-    assert sent and _leaks(sent) == [] and _leaks(intent) == [] and "<secret:stripe-key>" in intent
+
+
+def test_a_draft_pr_sends_no_decoy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[Any] = []
+    _fake_forge(tmp_path, monkeypatch, sent)
+    draft_pr.create_draft_pr(tmp_path, repo_name="demo", title=f"Fix {STRIPE}", body=PROSE, slug="x",
+                             base_branch="dev")
+    assert len(sent) == 3 and _leaks(sent) == [] and "<secret:stripe-key>" in sent[1][1]  # the intent note
 
 
 def test_the_fix_loops_pr_and_the_pack_loops_comment_send_no_decoy(tmp_path: Path,
@@ -167,23 +185,20 @@ def test_issue_and_pr_comments_send_no_decoy(tmp_path: Path, monkeypatch: pytest
 
 # ── the wiki ─────────────────────────────────────────────────────────────────
 
-def test_wiki_pages_and_raw_drafts_hold_no_decoy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    class _Rep:
-        def to_dict(self) -> dict:
-            return {}
+def test_wiki_pages_raw_drafts_and_notes_hold_no_decoy(ecosystem: Path) -> None:
+    def reply(params: dict) -> str:  # the model quotes a credential in its note and in the checked page
+        text = responder(params)
+        if params["model"].startswith("claude-haiku"):
+            return json.dumps({**json.loads(text), "summary": PROSE})
+        sys0 = params["system"][0]["text"] if params.get("system") else ""
+        return text if sys0.startswith("You write pages") else text + "\n" + PROSE
 
-    monkeypatch.setattr(build_mod.citations, "drop_failed_claims", lambda text, root: (text, []))
-    monkeypatch.setattr(build_mod.citations, "check", lambda md, root: _Rep())
-    monkeypatch.setattr(build_mod.citations, "cited_files", lambda *a, **k: {})
-    monkeypatch.setattr(build_mod.citations, "cited_ranges", lambda *a, **k: {})
-    monkeypatch.setattr(build_mod, "build_findings_page", lambda name, out: "# Notable findings\n")
-    report = build_mod.BuildReport(repos={"svc": build_mod.RepoResult("svc")})
-    checked = {"cid": SimpleNamespace(ok=True, text=f"# Overview\n\n{PROSE}", error="", stop_reason="")}
-    c = {"repo": SimpleNamespace(path=str(tmp_path)), "root": tmp_path,
-         "verify": {"overview": "cid"}, "requested": {"overview"}}
-    assert build_mod._write_repo("svc", c, checked, report, tmp_path) == ["overview"]
-    written = "".join(p.read_text() for p in (tmp_path / "wiki").rglob("*.md"))
-    assert "<secret:stripe-key>" in written and _leaks(written) == []
+    rep = build_mod.build(["svc"], ecosystem, runner=Runner(ecosystem, client=FakeClient(reply=reply), poll_s=0))
+    assert rep.repos["svc"].notes_written == 1 and "overview" in rep.repos["svc"].pages_written
+    pages = "".join(p.read_text() for p in (ecosystem / "wiki").rglob("*.md"))
+    notes = "".join(p.read_text() for p in notes_mod.notes_dir(ecosystem).rglob("*.json"))
+    assert "<secret:stripe-key>" in pages and "secret:stripe-key" in notes
+    assert _leaks(pages) == [] and _leaks(notes) == []
 
 
 def test_a_wiki_note_holds_no_decoy(tmp_path: Path) -> None:
@@ -194,7 +209,7 @@ def test_a_wiki_note_holds_no_decoy(tmp_path: Path) -> None:
     assert _leaks(stored) == []
 
 
-def test_the_public_export_holds_no_decoy_from_a_page_built_before_the_screen(wiki: Path) -> None:  # noqa: F811
+def test_the_public_export_holds_no_decoy_from_a_page_built_before_the_screen(wiki: Path) -> None:
     page = wiki / "wiki" / "argus-good" / "interfaces.md"
     page.write_text(page.read_text() + f"\nThe demo token is {STRIPE}.\n")
     rep = public.export(wiki, denylist_path=wiki.parent / "deny.txt", visibility=VIS.get)
@@ -247,15 +262,16 @@ def test_a_long_title_is_screened_before_its_cell_cuts_it(tmp_path: Path) -> Non
 
 
 def test_a_draft_pr_without_the_detector_is_a_failed_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(draft_pr, "_gh_available", lambda: True)
+    sent: list[Any] = []
+    _fake_forge(tmp_path, monkeypatch, sent)
 
     def unavailable(text: str, **kw: Any) -> str:
         raise secret_screen.ScreenUnavailable("no detector")
 
     monkeypatch.setattr(secret_screen, "redact", unavailable)
-    res = draft_pr._draft_pr_in(tmp_path, repo_name="demo", title="t", body="b", slug="x", severity="HIGH",
-                                action="review", base_branch="dev")
+    res = draft_pr.create_draft_pr(tmp_path, repo_name="demo", title="t", body="b", slug="x", base_branch="dev")
     assert res.draft is None and "secret screen unavailable" in res.error
+    assert not [c for c in sent if c[:3] == ["gh", "pr", "create"]] and len(sent) == 1  # only `gh --version`
 
 
 def test_the_night_top_findings_hold_no_decoy() -> None:
@@ -266,7 +282,7 @@ def test_the_night_top_findings_hold_no_decoy() -> None:
     assert tops and _leaks([t.title for t in tops]) == []
 
 
-def test_the_public_export_screens_markdown_before_rendering_it(wiki: Path) -> None:  # noqa: F811
+def test_the_public_export_screens_markdown_before_rendering_it(wiki: Path) -> None:
     from tests.test_secret_screen import URL_PASSWORD
 
     page = wiki / "wiki" / "argus-good" / "interfaces.md"
