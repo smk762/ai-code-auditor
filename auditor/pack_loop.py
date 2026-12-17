@@ -130,6 +130,7 @@ from auditor import (
     limits,
     pack_feedback,
     pack_preflight,
+    pr_lease,
     risk,
     rule_hold,
     suspension,
@@ -220,7 +221,7 @@ HARNESS_PATHS = ("*config/prompts.yaml", "*config/guard_seeds.yaml", "*config/au
 # Kinds whose change is a guard across repos: CLAUDE.md wants a person and a harness-change record.
 PERSON_KINDS = frozenset({"class_guard", "rule_fix"})
 PROJECT_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "package.json")
-REPORT_DIR = "pack_loop"
+REPORT_DIR = pr_lease.REPORT_DIR
 PRS_NAME = "prs.json"
 MAX_CI_FIXES = 3
 # A PR whose only red check is the house rules' `pre-merge review` status (auditor/pre_merge_review.py) needs a review,
@@ -1599,10 +1600,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     that opened the PR, on its recorded model (else :data:`MODEL`), never another. Where the loop has no unattended
     harness for that agent in that state (a review of a fix-loop model's PR), the PR is left (``action`` ``left``)
     for its author to take interactively through ``GET /audit/work/unblock``. *model* (``pack-loop --model``) picks
-    the packs' sessions only, never a PR's. Each session holds the PR's lease (:func:`auditor.unblock.claim`), the
+    the packs' sessions only, never a PR's. Each session holds the PR's lease (:func:`auditor.pr_lease.claim`), the
     one interactive agents take, so a PR another session holds is passed over (``action`` ``leased``)."""
-    from auditor import unblock
-
     del model  # a PR's sessions run as its author, whatever model the run's packs were forced onto
     out = Path(output_dir)
     prs = _load_prs(out)
@@ -1644,7 +1643,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             counter, most = ("reviews", MAX_REVIEWS) if state == "review" else ("fixes", max_fixes)
             recorded = str(p.get("model") or "") or MODEL
             author = session_agent(recorded)
-            want, left = unblock.unattended_model({"author": author, "model": recorded, "state": state})
+            want, left = pr_lease.unattended_model({"author": author, "model": recorded, "state": state})
             if int(p.get(counter) or 0) >= most:
                 r.action = "needs_human"
                 why = (f"the pre-merge review is still missing after {p.get(counter)} review sessions"
@@ -1660,8 +1659,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 r.error = f"budget: no {'review' if state == 'review' else 'fix'} session"
             else:
                 try:
-                    unblock.claim(out, url, author)
-                except unblock.Held as exc:  # an interactive session (or another run) has it: no second session
+                    pr_lease.claim(out, url, author)
+                except pr_lease.Held as exc:  # an interactive session (or another run) has it: no second session
                     r.action, r.error = "leased", f"lease held: {exc}"[:500]
                 else:
                     try:
@@ -1679,7 +1678,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                             logger.exception("pack-loop: CI fix session for %s failed", url)
                             r.action, r.error = "fix", f"{type(exc).__name__}: {exc}"[:500]
                     finally:
-                        unblock.release(out, url, author)
+                        pr_lease.release(out, url, author)
                     spent_on = provider_of(r.model or MODEL)
                     paid[spent_on] = paid.get(spent_on, 0.0) + float(r.cost_usd or 0)
                     if r.result_line.startswith("RESULT: cant_fix"):

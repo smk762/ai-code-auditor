@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import opened_prs, pack_loop, pr_scanner, standing_agents, unblock
+from auditor import opened_prs, pack_loop, pr_lease, pr_scanner, standing_agents
 
 SLUG = "acme/demo"
 HAIKU = "claude-code:claude-haiku-5.5"
@@ -98,11 +98,11 @@ def test_a_persons_pr_is_never_read_or_worked(out: Path) -> None:
 
 def test_a_leased_pr_gets_no_second_session(out: Path) -> None:
     _follow(out, {1: "claude-haiku-5-5", 2: "claude-haiku-5-5"})
-    unblock.claim(out, _url(2), HAIKU, now=NOW)  # an interactive Haiku session holds 2
+    pr_lease.claim(out, _url(2), HAIKU, now=NOW)  # an interactive Haiku session holds 2
     ran: list[tuple[str, str, str]] = []
 
     def fixer(r, p, v, **kw):
-        ran.append((r.url, unblock.leases(out)[r.url]["agent"], pack_loop._LANE.get()))
+        ran.append((r.url, pr_lease.leases(out)[r.url]["agent"], pack_loop._LANE.get()))
         r.result_line = "RESULT: pushed"
         return r
 
@@ -110,7 +110,7 @@ def test_a_leased_pr_gets_no_second_session(out: Path) -> None:
     assert rep.leased == [_url(2)] and rep.todo == [_url(1)]
     # one session, as its author, holding the PR's lease, its spend in the scanner's own ledger lane
     assert ran == [(_url(1), HAIKU, pr_scanner.LANE)]
-    assert unblock.leases(out)[_url(2)]["agent"] == HAIKU and _url(1) not in unblock.leases(out)
+    assert pr_lease.leases(out)[_url(2)]["agent"] == HAIKU and _url(1) not in pr_lease.leases(out)
     prs = json.loads((out / "pack_loop" / "prs.json").read_text())
     assert prs[_url(1)]["fixes"] == 1 and prs[_url(2)]["fixes"] == 0
     assert pack_loop._LANE.get() == pack_loop.LANE  # the lane is the scanner's only inside its pass

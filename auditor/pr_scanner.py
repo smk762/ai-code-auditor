@@ -6,9 +6,9 @@ overlap) looks every few minutes and works the same PRs the same way:
 
 * **What it looks at** is :func:`auditor.unblock.selection`: the pack loop's PRs and the ones an agent registered
   (``POST /audit/prs/opened``), never a person's, never one labelled ``needs-human``. A PR another session holds
-  (:func:`auditor.unblock.claim`) is passed over. A registered PR is left for its author to take at
+  (:func:`auditor.pr_lease.claim`) is passed over. A registered PR is left for its author to take at
   ``GET /audit/work/unblock``: the loop has no checkout, billing or attempt count recorded for it.
-* **Who works it** is the agent that opened it, on its own model (:func:`auditor.unblock.unattended_model`). Where no
+* **Who works it** is the agent that opened it, on its own model (:func:`auditor.pr_lease.unattended_model`). Where no
   unattended harness runs as that agent in that state, the PR is left, and the pass's log says why. Never another
   model.
 * **How** is :func:`auditor.pack_loop.ci_pass`, the loop's own CI pass, given only the PRs picked here: the same
@@ -32,7 +32,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from auditor import pack_loop, standing_agents, suspension, unblock
+from auditor import pack_loop, pr_lease, standing_agents, suspension, unblock
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -159,7 +159,7 @@ def _scan(out: Path, rep: Pass, *, binary: str, day_usd: float, per_session_usd:
             rep.leased.append(url)
         elif item.get("source") != "pack_loop":
             rep.left[url] = REGISTERED_WHY
-        elif not (want := unblock.unattended_model(item))[0]:
+        elif not (want := pr_lease.unattended_model(item))[0]:
             rep.left[url] = want[1]
         elif pack_loop.is_outside(want[0]):
             rep.left[url] = (f"{want[0]} is an outside model: the scanner runs Claude sessions only, so its PR waits "
