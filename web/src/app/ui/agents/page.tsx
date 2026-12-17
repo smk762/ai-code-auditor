@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { UsagePage } from "./UsagePage";
+import { ActivityPage } from "./ActivityPage";
 
-export const metadata: Metadata = { title: "Agent usage" };
-export default function Page() { return <UsagePage />; }
+export const metadata: Metadata = { title: "Agent activity" };
+export default function Page() { return <ActivityPage />; }

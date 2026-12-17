@@ -483,5 +483,5 @@ def checks(output_dir: str | Path, **kw: Any) -> list[dict[str, str]]:
         later = sum(1 for r in f["runs"] if not r["warn"] and r["hits"])
         out.append(_check("forecast", "ok",
                          f"{len(soon)} scheduled paid run(s) due within {f['warn_hours_before']:g}h, each within "
-                         "its caps" + (f"; {later} later in the week would not be (/ui/usage/forecast)" if later else "")))
+                         "its caps" + (f"; {later} later in the week would not be (/ui/usage)" if later else "")))
     return out
