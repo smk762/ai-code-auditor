@@ -80,7 +80,7 @@ export function TokensPage() {
   return (
     <div className="agents-page">
       <PageHead title="Agent tokens" sub={data
-        ? <>{int(data.tokens.length)} of {plural(data.total, "token")} match · store <span className="mono">{data.store}</span> · loaded {ago(data.generated_at)} · <AppLink href="/ui/agents">usage per agent</AppLink></>
+        ? <>{int(data.tokens.length)} of {plural(data.total, "token")} match · store <span className="mono">{data.store}</span> · loaded {ago(data.generated_at)} · <AppLink href="/ui/agents">activity per agent</AppLink></>
         : "The list loads once you give the API token, an auth code or an admin agent token. Issuing, revoking and rotating take a person's, never an agent's."} />
       {shown && <NewToken shown={shown} close={hide} />}
       <p className={`flash ${flash?.bad ? "err" : "muted"}`} role="status">{busy ? "Working…" : flash?.text}</p>

@@ -1,6 +1,6 @@
 "use client";
 import "./packs.css";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { AppLink } from "@/components/AppLink";
 import { HandoffBox, useHandoff } from "@/components/Handoff";
 import { Markdown } from "@/components/Markdown";
@@ -158,8 +158,11 @@ function Similar({ id }: { id: string }) {
   );
 }
 
-/** One pack. `compact` is the side panel's version: the same parts in one column. `onSaved` hears of a new status. */
-export function PackDetail({ id, compact = false, onSaved }: { id: string; compact?: boolean; onSaved?: (id: string, status: string) => void }) {
+/** One pack. `compact` is the side panel's version: the same parts in one column. `onSaved` hears of a new status.
+ *  `gone` shows in its place when the pack's file is gone (a 404) though a list still has its row. */
+export function PackDetail({ id, compact = false, onSaved, gone }: {
+  id: string; compact?: boolean; onSaved?: (id: string, status: string) => void; gone?: ReactNode;
+}) {
   const { data: pack, error, reload } = useApi("/audit/packs/{pack_id}/detail.json", { path: { pack_id: id } }, { skip: !id });
   const { state: handoff, handOff, close } = useHandoff();
   const title = pack?.title;
@@ -169,6 +172,7 @@ export function PackDetail({ id, compact = false, onSaved }: { id: string; compa
     // a link to a heading of the brief: the brief wasn't there when the browser looked for it
     if (location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
   }, [compact, title]);
+  if (!pack && gone && error.startsWith("404")) return gone;
   if (!pack) return <Waiting error={error} />;
   const api = `/audit/packs/${encodeURIComponent(pack.id)}`;
   const where = pack.path ? `${pack.path}${pack.line ? `:${pack.line}` : ""}` : "";
