@@ -10,6 +10,7 @@ import { useUrlState } from "@/lib/location";
 import { PackPanel, PackStatus, PrLink } from "../packs";
 import { RepoPick, useRepo } from "../repo";
 import { useTyped } from "../typed";
+import { ProviderErrors } from "./ProviderErrors";
 import "../work.css";
 
 type Loop = Json<"/audit/pack-loop.json">;
@@ -28,6 +29,7 @@ export function PackLoopPage() {
       <Grid>
         <ClearPacks />
         {data && <Nights days={data.days} />}
+        <ProviderErrors />
       </Grid>
       <Grid>
         <Unblock />

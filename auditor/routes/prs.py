@@ -1,4 +1,4 @@
-"""PRs an agent registered opening (#1022): the list the activity page shows, and the instruction it copies.
+"""PRs an agent registered opening (#1022): the list the pull requests page shows, and the instruction it copies.
 
 The write is ``POST /audit/prs/opened`` in ``audit_api``: it needs the agent's own token.
 """
@@ -31,7 +31,7 @@ def get_opened_handoff(
     pr: int = Query(..., ge=1, le=100_000_000),
     format: Literal["json", "text"] = Query(default="json"),  # query-parameter name
 ):
-    """The instruction for registering one PR: what the activity page copies, and what an agent fetches.
+    """The instruction for registering one PR: what the pull requests page copies, and what an agent fetches.
 
     Read-only, no auth. The POST it describes takes the agent's own token."""
     from auditor.opened_prs import handoff

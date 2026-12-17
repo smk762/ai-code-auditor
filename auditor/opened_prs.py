@@ -237,7 +237,7 @@ def listing(output_dir: str | Path, *, limit: int = LIST_LIMIT) -> dict[str, Any
 
 
 def handoff(base_url: str, repo: str, pr: int) -> dict[str, Any]:
-    """The instruction the activity page copies: one line that fetches this text, and the text itself."""
+    """The instruction the pull requests page copies: one line that fetches this text, and the text itself."""
     repo = check_repo(repo)
     if not isinstance(pr, int) or not 1 <= pr <= 100_000_000:
         raise ValueError("pr must be a pull request number")

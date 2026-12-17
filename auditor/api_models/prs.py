@@ -1,4 +1,4 @@
-"""PRs an agent registered opening (#1022). The list is what the activity page shows; the hand-off is the line it copies."""
+"""PRs an agent registered opening (#1022). The list is what the pull requests page shows; the hand-off is the line it copies."""
 from __future__ import annotations
 
 from auditor.api_models import Shape

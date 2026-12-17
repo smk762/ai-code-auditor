@@ -1,0 +1,110 @@
+{
+ "runs": [
+  {
+   "run_id": "repo-audit-0100",
+   "pipeline": "repo-audit",
+   "status": "success",
+   "started_at": "2026-11-20T02:00:00+00:00",
+   "finished_at": "2026-11-20T02:41:00+00:00",
+   "scanned_repos": [
+    "forge",
+    "harbour"
+   ],
+   "scanned_files": 240,
+   "code_units": 1800,
+   "findings": 7,
+   "violations": 1,
+   "errors": [],
+   "duration_ms": 720000,
+   "current_stage": "reports",
+   "repos_total": 2,
+   "repos_completed": 2,
+   "stage_timings_ms": {
+    "scan": 600000,
+    "reports": 120000
+   },
+   "stage_status": {
+    "scan": "success",
+    "reports": "success"
+   },
+   "extra": {},
+   "findings_stored": 12
+  },
+  {
+   "run_id": "repo-audit-0098",
+   "pipeline": "repo-audit",
+   "status": "failed",
+   "started_at": "2026-11-19T22:00:00+00:00",
+   "finished_at": "2026-11-19T22:05:00+00:00",
+   "scanned_repos": [
+    "forge",
+    "harbour"
+   ],
+   "scanned_files": 240,
+   "code_units": 1800,
+   "findings": 0,
+   "violations": 1,
+   "errors": [],
+   "duration_ms": 720000,
+   "current_stage": "reports",
+   "repos_total": 2,
+   "repos_completed": 2,
+   "stage_timings_ms": {
+    "scan": 600000,
+    "reports": 120000
+   },
+   "stage_status": {
+    "scan": "success",
+    "reports": "success"
+   },
+   "extra": {},
+   "findings_stored": 12
+  },
+  {
+   "run_id": "repo-audit-0090",
+   "pipeline": "repo-audit",
+   "status": "success",
+   "started_at": "2026-11-18T02:00:00+00:00",
+   "finished_at": "2026-11-18T02:30:00+00:00",
+   "scanned_repos": [
+    "forge",
+    "harbour"
+   ],
+   "scanned_files": 240,
+   "code_units": 1800,
+   "findings": 2,
+   "violations": 1,
+   "errors": [],
+   "duration_ms": 720000,
+   "current_stage": "reports",
+   "repos_total": 2,
+   "repos_completed": 2,
+   "stage_timings_ms": {
+    "scan": 600000,
+    "reports": 120000
+   },
+   "stage_status": {
+    "scan": "success",
+    "reports": "success"
+   },
+   "extra": {},
+   "findings_stored": 12
+  }
+ ],
+ "total": 3,
+ "pipelines": {
+  "ecosystem-audit": 1,
+  "repo-audit": 4
+ },
+ "statuses": {
+  "failed": 1,
+  "running": 2,
+  "success": 2
+ },
+ "filters": {
+  "pipeline": "",
+  "status": "failed,success",
+  "limit": 50,
+  "offset": 0
+ }
+}

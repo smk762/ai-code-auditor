@@ -49,3 +49,4 @@
 .trust dialog label { margin: 10px 0; }
 .trust section[id], .trust div[id] { scroll-margin-top: 60px; }
 @media (max-width: 600px) { .trust .standing { grid-template-columns: minmax(0, 1fr); gap: 2px; } .trust .standing dd { margin-bottom: 8px; } }
+.trust h2.part { font-size: 14px; font-weight: 600; margin: 14px 0 0; }
