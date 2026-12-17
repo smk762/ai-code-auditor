@@ -3,7 +3,7 @@ import "./usage.css";
 import { type FormEvent, useCallback, useState } from "react";
 import { AppLink } from "@/components/AppLink";
 import { Chart, token } from "@/components/Chart";
-import { Card, Empty, Grid, Kpi, PageHead, StaleNote, Waiting } from "@/components/ui";
+import { Card, Empty, FoldCard, Grid, Kpi, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { type Json, send, useApi } from "@/lib/api";
 import { int, money } from "@/lib/format";
 import { useUrlState } from "@/lib/location";
@@ -192,8 +192,11 @@ function Scheduled() {
   const { state, set } = useUrlState(FILTER);
   const short = data?.runs.filter((r) => r.hits.length) ?? [];
   const rows = state.show === "short" ? short : data?.runs ?? [];
+  // a long list at the page's end, so it starts folded: open when something in it needs reading (a failed read, a problem)
+  const trouble = !!error || !!data?.problems.length;
   return (
-    <Card title="Scheduled runs against the caps, next 7 days"
+    <FoldCard panel="scheduled" startClosed={!trouble}
+      title={<>Scheduled runs against the caps, next 7 days{data && !trouble && <span className="muted"> · {int(short.length)} of {int(data.runs.length)} short of a cap</span>}</>}
       hint={<>Each scheduled paid run, what it is expected to cost (the most its recent runs spent, plus {data ? `${data.margin_pct}%` : "a margin"}) and the caps that won&apos;t cover it. The hourly watchdog sends a notice once per run and cap for those due within {data ? `${data.warn_hours_before} hours` : "the warning window"}. When they run: <AppLink href="/ui/timers">timers</AppLink>. Same data: <a href="/audit/usage/forecast.json">JSON</a>.</>}>
       {!data ? <Waiting error={error} /> : (
         <>
@@ -216,7 +219,7 @@ function Scheduled() {
           )}
         </>
       )}
-    </Card>
+    </FoldCard>
   );
 }
 

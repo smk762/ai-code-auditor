@@ -123,14 +123,31 @@ test.describe("budget", () => {
 });
 
 test.describe("budget: burn and scheduled runs", () => {
+  const SCHEDULED = /^Scheduled runs against the caps, next 7 days/;
+  const scheduled = (page: Page) => page.locator("main section.card").filter({ has: page.getByRole("heading", { name: SCHEDULED }) });
+  const unfold = (page: Page) => page.getByRole("button", { name: SCHEDULED }).click();
+
+  test("the scheduled runs start folded, with the count in their heading", async ({ page }) => {
+    await page.goto("/ui/usage");
+    const head = page.getByRole("button", { name: SCHEDULED });
+    await expect(head).toHaveAttribute("aria-expanded", "false");
+    await expect(head).toContainText("7 of 22 short of a cap");
+    await expect(scheduled(page).locator("tbody tr")).toHaveCount(0);
+    await head.click();
+    await expect(scheduled(page).locator("tbody tr")).toHaveCount(22);
+    await page.reload(); // the choice is kept in this browser
+    await expect(head).toHaveAttribute("aria-expanded", "true");
+  });
+
   test("the runs short of a cap can be shown alone, and the choice is in the address", async ({ page }) => {
     await page.goto("/ui/usage");
+    await unfold(page);
     await expect(page.getByText("7 of 22 runs are short of a cap")).toBeVisible();
     const only = page.getByLabel("Only runs short of a cap");
     await only.click(); // not check(): the box follows the address, which changes a moment after the click
     await expect(only).toBeChecked();
     await expect(page).toHaveURL(/\?show=short$/);
-    const runs = card(page, "Scheduled runs against the caps, next 7 days").locator("tbody tr");
+    const runs = scheduled(page).locator("tbody tr");
     await expect(runs).toHaveCount(7);
     await page.reload();
     await expect(runs).toHaveCount(7);
@@ -138,7 +155,8 @@ test.describe("budget: burn and scheduled runs", () => {
 
   test("a run with no history is unknown, not one that fits", async ({ page }) => {
     await page.goto("/ui/usage");
-    const wiki = row(page, "Scheduled runs against the caps, next 7 days", "weekly wiki refresh").first();
+    await unfold(page);
+    const wiki = scheduled(page).getByRole("row").filter({ hasText: "weekly wiki refresh" }).first();
     await expect(wiki).toContainText("unknown: no history for Wiki");
     await expect(wiki).not.toContainText("fits");
   });
