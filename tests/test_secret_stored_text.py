@@ -222,3 +222,57 @@ def test_the_db_stores_no_decoy_in_a_finding_title(monkeypatch: pytest.MonkeyPat
                                               file_path="a.py", line=1, title=f"Key {STRIPE}", description="",
                                               evidence="", recommendation="", source="llm")])
     assert len(rows) == 1 and rows[0].title == "Key <secret:stripe-key>"
+
+
+# ── review fixes ─────────────────────────────────────────────────────────────
+
+def test_a_status_note_is_redacted_in_the_history_too(tmp_path: Path) -> None:
+    pack = _pack("")
+    pack.apply_status("claimed", f"saw {GITHUB}")
+    stored = yaml.safe_load(agent_pack.write_pack(pack, tmp_path).read_text())
+    assert _leaks([stored["status_note"], stored["status_history"]]) == []
+    assert "<secret:github-token>" in stored["status_history"][-1]["note"]
+
+
+def test_a_long_title_is_screened_before_its_cell_cuts_it(tmp_path: Path) -> None:
+    from tests.test_secret_screen import JWT
+
+    pack = _pack("")
+    pack.narrative["title"] = "Hardcoded session token in the config loader, quoted here: " + JWT
+    d = agent_pack.packs_dir(tmp_path)
+    d.mkdir(parents=True)
+    (d / f"{pack.work_item_id}.yaml").write_text(yaml.safe_dump(pack.to_dict()))
+    out = trailers.summary_markdown(tmp_path, [pack.work_item_id])
+    assert JWT[:40] not in out  # no part of the cut value
+
+
+def test_a_draft_pr_without_the_detector_is_a_failed_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(draft_pr, "_gh_available", lambda: True)
+
+    def unavailable(text: str, **kw: Any) -> str:
+        raise secret_screen.ScreenUnavailable("no detector")
+
+    monkeypatch.setattr(secret_screen, "redact", unavailable)
+    res = draft_pr._draft_pr_in(tmp_path, repo_name="demo", title="t", body="b", slug="x", severity="HIGH",
+                                action="review", base_branch="dev")
+    assert res.draft is None and "secret screen unavailable" in res.error
+
+
+def test_the_night_top_findings_hold_no_decoy() -> None:
+    from conductor import wrapup
+
+    tops = wrapup.top_findings_from_worker_results([{"repo": "demo", "findings": [
+        {"severity": "HIGH", "title": f"Key {STRIPE} in settings"}]}])
+    assert tops and _leaks([t.title for t in tops]) == []
+
+
+def test_the_public_export_screens_markdown_before_rendering_it(wiki: Path) -> None:  # noqa: F811
+    from tests.test_secret_screen import URL_PASSWORD
+
+    page = wiki / "wiki" / "argus-good" / "interfaces.md"
+    # underscores that markdown would read as emphasis and split the value
+    page.write_text(page.read_text() + f"\nCache at redis://:{URL_PASSWORD}_x_y@cache:6379.\n")
+    public.export(wiki, denylist_path=wiki.parent / "deny.txt", visibility=VIS.get)
+    html = (wiki / "wiki_public" / "argus-good" / "interfaces.html").read_text()
+    assert URL_PASSWORD not in html
+    assert "&lt;secret:url-password&gt;" in html and 'href="secret:' not in html  # text, not an autolink

@@ -356,6 +356,11 @@ def export(output_dir: str | Path, out: str | Path | None = None, *, denylist_pa
                 missing = f"a listed page could not be read (page '{entry['slug']}')"
                 break
             md = _MERMAID.sub("", md)  # diagrams are omitted until they are rendered to SVG at build time
+            # screened as markdown, before rendering can split a value (emphasis, autolinks, escaping), and so the
+            # placeholder is escaped into visible text rather than read as an HTML tag (#759 task 3)
+            md = secret_screen.redact(md, where=f"public wiki {name}/{entry['slug']}")
+            # ``<secret:kind>`` reads as a CommonMark autolink: escaped, it renders as the text it is
+            md = secret_screen.PLACEHOLDER_RE.sub(lambda m: "\\" + m.group(0), md)
             hit = gate(md, denylist, private_names) or gate(title, denylist, private_names)
             if hit:
                 report.refused.append(Refusal(name, entry["slug"], *hit))
@@ -430,7 +435,9 @@ def _write_bundle(dest: Path, final: Path, staged: dict[str, dict[str, Any]], re
         for p in r["pages"]:
             rel = f"{name}/{p['slug']}.html"
             # leaves the host (the public docs site): pages built before the build screened them too (#759 task 3)
-            p["html"] = secret_screen.redact(p["html"], where=f"public wiki {rel}")
+            p["html"] = secret_screen.PLACEHOLDER_RE.sub(  # escaped, so a browser shows it rather than hiding a tag
+                lambda m: m.group(0).replace("<", "&lt;").replace(">", "&gt;"),
+                secret_screen.redact(p["html"], where=f"public wiki {rel}"))
             (dest / rel).write_text(p["html"], encoding="utf-8")
             hashes[rel] = sha256_hex(p["html"].encode())
             files.append({"slug": p["slug"], "title": p["title"], "html": rel, "sha256": hashes[rel],

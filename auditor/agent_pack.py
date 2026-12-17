@@ -842,16 +842,16 @@ def _reported_again_wontfix(pack: AgentCodingPack, closes: WontfixCloses) -> Non
 
 def _screen_pack(pack: AgentCodingPack) -> bool:
     """Committed credentials in *pack* before it is written (#759 task 3, ``secret_screen.screen_stored``): its
-    narrative and status note redacted, its location's code reported in ``governance.secret_report`` and left as it
-    is. True when prose changed."""
-    from auditor import secret_screen
-
+    narrative, status note and the notes in its status history (each status note is kept there too) redacted, its
+    location's code reported in ``governance.secret_report`` and left as it is. True when prose changed."""
     where = pack.work_item_id
     narrative, _ = secret_screen.screen_stored(pack.narrative or {}, where=f"{where} narrative")
     note = secret_screen.redact(pack.status_note or "", where=f"{where} status_note")
+    history = [secret_screen.screen_stored(h, where=f"{where} status_history")[0] if isinstance(h, dict) else h
+               for h in pack.status_history or []]
     _, reported = secret_screen.screen_stored({"location": pack.location or {}}, where=where)
     changed = narrative != (pack.narrative or {}) or note != (pack.status_note or "")
-    pack.narrative, pack.status_note = narrative, note
+    pack.narrative, pack.status_note, pack.status_history = narrative, note, history
     if reported:
         pack.governance = {**(pack.governance or {}), "secret_report": reported}
     elif (pack.governance or {}).get("secret_report"):

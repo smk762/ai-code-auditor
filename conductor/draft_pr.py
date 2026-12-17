@@ -174,8 +174,11 @@ def _draft_pr_in(
     from auditor import secret_screen
 
     # leaves the host: the intent note, the commit and the PR all carry it (#759 task 3)
-    title = secret_screen.redact(title, where=f"draft PR {slug} title")
-    body = secret_screen.redact(body, where=f"draft PR {slug} body")
+    try:
+        title = secret_screen.redact(title, where=f"draft PR {slug} title")
+        body = secret_screen.redact(body, where=f"draft PR {slug} body")
+    except secret_screen.ScreenUnavailable as exc:  # fails closed, as a result like every other failure here
+        return DraftPrResult(draft=None, error=f"secret screen unavailable: {exc}")
     try:
         br = create_repair_branch(repo_path, slug)
     except GitError as exc:
