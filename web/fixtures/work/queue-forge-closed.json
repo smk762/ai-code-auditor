@@ -35,7 +35,10 @@
    "line": 48,
    "draft_pr_url": "",
    "finding_class": "injection",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0013",
@@ -51,7 +54,10 @@
    "line": 51,
    "draft_pr_url": "",
    "finding_class": "cache_key",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0014",
@@ -67,7 +73,10 @@
    "line": 54,
    "draft_pr_url": "https://git.example/forge/pull/114",
    "finding_class": "swallowed_error",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0018",
@@ -83,7 +92,10 @@
    "line": 66,
    "draft_pr_url": "",
    "finding_class": "resource_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0020",
@@ -99,7 +111,10 @@
    "line": 72,
    "draft_pr_url": "https://git.example/forge/pull/120",
    "finding_class": "resource_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0028",
@@ -115,7 +130,10 @@
    "line": 96,
    "draft_pr_url": "https://git.example/forge/pull/128",
    "finding_class": "resource_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0029",
@@ -131,7 +149,10 @@
    "line": 99,
    "draft_pr_url": "",
    "finding_class": "information_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0034",
@@ -147,7 +168,10 @@
    "line": 114,
    "draft_pr_url": "",
    "finding_class": "swallowed_error",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0035",
@@ -163,7 +187,10 @@
    "line": 117,
    "draft_pr_url": "https://git.example/forge/pull/135",
    "finding_class": "lock_scope",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0038",
@@ -179,7 +206,10 @@
    "line": 0,
    "draft_pr_url": "https://git.example/forge/pull/138",
    "finding_class": "resource_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0039",
@@ -195,7 +225,10 @@
    "line": 129,
    "draft_pr_url": "https://git.example/forge/pull/139",
    "finding_class": "information_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0044",
@@ -211,7 +244,10 @@
    "line": 144,
    "draft_pr_url": "",
    "finding_class": "swallowed_error",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0047",
@@ -227,7 +263,10 @@
    "line": 153,
    "draft_pr_url": "https://git.example/forge/pull/147",
    "finding_class": "input_limit",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0048",
@@ -243,7 +282,10 @@
    "line": 156,
    "draft_pr_url": "",
    "finding_class": "resource_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0049",
@@ -259,7 +301,10 @@
    "line": 159,
    "draft_pr_url": "https://git.example/forge/pull/149",
    "finding_class": "information_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0050",
@@ -275,7 +320,10 @@
    "line": 162,
    "draft_pr_url": "",
    "finding_class": "resource_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0051",
@@ -291,7 +339,10 @@
    "line": 165,
    "draft_pr_url": "",
    "finding_class": "unbounded_retry",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0053",
@@ -307,7 +358,10 @@
    "line": 0,
    "draft_pr_url": "",
    "finding_class": "cache_key",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0054",
@@ -323,7 +377,10 @@
    "line": 174,
    "draft_pr_url": "https://git.example/forge/pull/154",
    "finding_class": "swallowed_error",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0057",
@@ -339,7 +396,10 @@
    "line": 183,
    "draft_pr_url": "",
    "finding_class": "input_limit",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0058",
@@ -355,7 +415,10 @@
    "line": 186,
    "draft_pr_url": "",
    "finding_class": "resource_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0059",
@@ -371,7 +434,10 @@
    "line": 0,
    "draft_pr_url": "https://git.example/forge/pull/159",
    "finding_class": "information_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0060",
@@ -387,7 +453,10 @@
    "line": 192,
    "draft_pr_url": "",
    "finding_class": "resource_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0062",
@@ -403,7 +472,10 @@
    "line": 198,
    "draft_pr_url": "https://git.example/forge/pull/162",
    "finding_class": "injection",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0065",
@@ -419,7 +491,10 @@
    "line": 207,
    "draft_pr_url": "https://git.example/forge/pull/165",
    "finding_class": "lock_scope",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0066",
@@ -435,7 +510,10 @@
    "line": 210,
    "draft_pr_url": "",
    "finding_class": "timezone",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0067",
@@ -451,7 +529,10 @@
    "line": 0,
    "draft_pr_url": "https://git.example/forge/pull/167",
    "finding_class": "input_limit",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0069",
@@ -467,7 +548,10 @@
    "line": 219,
    "draft_pr_url": "",
    "finding_class": "information_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0074",
@@ -483,7 +567,10 @@
    "line": 0,
    "draft_pr_url": "",
    "finding_class": "swallowed_error",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0078",
@@ -499,7 +586,10 @@
    "line": 0,
    "draft_pr_url": "https://git.example/forge/pull/178",
    "finding_class": "resource_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0079",
@@ -515,7 +605,10 @@
    "line": 249,
    "draft_pr_url": "https://git.example/forge/pull/179",
    "finding_class": "information_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0081",
@@ -531,7 +624,10 @@
    "line": 255,
    "draft_pr_url": "",
    "finding_class": "unbounded_retry",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0086",
@@ -547,7 +643,10 @@
    "line": 270,
    "draft_pr_url": "https://git.example/forge/pull/186",
    "finding_class": "timezone",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0088",
@@ -563,7 +662,10 @@
    "line": 276,
    "draft_pr_url": "https://git.example/forge/pull/188",
    "finding_class": "resource_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0089",
@@ -579,7 +681,10 @@
    "line": 279,
    "draft_pr_url": "https://git.example/forge/pull/189",
    "finding_class": "information_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0090",
@@ -595,7 +700,10 @@
    "line": 282,
    "draft_pr_url": "",
    "finding_class": "resource_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0091",
@@ -611,7 +719,10 @@
    "line": 285,
    "draft_pr_url": "",
    "finding_class": "unbounded_retry",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0093",
@@ -627,7 +738,10 @@
    "line": 0,
    "draft_pr_url": "",
    "finding_class": "cache_key",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0096",
@@ -643,7 +757,10 @@
    "line": 300,
    "draft_pr_url": "https://git.example/forge/pull/196",
    "finding_class": "timezone",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0097",
@@ -659,7 +776,10 @@
    "line": 303,
    "draft_pr_url": "",
    "finding_class": "input_limit",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0098",
@@ -675,7 +795,10 @@
    "line": 306,
    "draft_pr_url": "https://git.example/forge/pull/198",
    "finding_class": "resource_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0100",
@@ -691,7 +814,10 @@
    "line": 312,
    "draft_pr_url": "https://git.example/forge/pull/200",
    "finding_class": "resource_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0103",
@@ -707,7 +833,10 @@
    "line": 321,
    "draft_pr_url": "",
    "finding_class": "cache_key",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0106",
@@ -723,7 +852,10 @@
    "line": 330,
    "draft_pr_url": "",
    "finding_class": "timezone",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0111",
@@ -739,7 +871,10 @@
    "line": 345,
    "draft_pr_url": "https://git.example/forge/pull/211",
    "finding_class": "unbounded_retry",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0113",
@@ -755,7 +890,10 @@
    "line": 351,
    "draft_pr_url": "https://git.example/forge/pull/213",
    "finding_class": "cache_key",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0114",
@@ -771,7 +909,10 @@
    "line": 354,
    "draft_pr_url": "https://git.example/forge/pull/214",
    "finding_class": "swallowed_error",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0118",
@@ -787,7 +928,10 @@
    "line": 366,
    "draft_pr_url": "https://git.example/forge/pull/218",
    "finding_class": "resource_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0119",
@@ -803,7 +947,10 @@
    "line": 369,
    "draft_pr_url": "https://git.example/forge/pull/219",
    "finding_class": "information_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0121",
@@ -819,7 +966,10 @@
    "line": 375,
    "draft_pr_url": "https://git.example/forge/pull/221",
    "finding_class": "unbounded_retry",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   }
  ],
  "total": 78,
@@ -841,6 +991,17 @@
   "Finding": 29,
   "Module cycle": 3
  },
+ "classes": [
+  "cache_key",
+  "information_leak",
+  "injection",
+  "input_limit",
+  "lock_scope",
+  "resource_leak",
+  "swallowed_error",
+  "timezone",
+  "unbounded_retry"
+ ],
  "open": 0,
  "next_up": [],
  "handoff_max": 25

@@ -23,6 +23,7 @@ export const REDIRECTS = {
   "/audit/prs": "/ui/prs",
   "/audit/agents/usage": "/ui/agents",
   "/audit/agents/tokens": "/ui/agents/tokens",
+  "/ui/packs": "/ui/work", // the packs list, merged into Work: its filters read the same (a pack's page stays)
 };
 
 /**
@@ -71,7 +72,6 @@ export const STATIC = [
   "/ui/findings",
   "/ui/findings/trends",
   "/ui/findings/dropped",
-  "/ui/packs",
   "/ui/architecture",
   "/ui/architecture/extraction",
   "/ui/architecture/cycles",

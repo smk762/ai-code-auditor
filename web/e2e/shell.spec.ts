@@ -5,7 +5,7 @@ test.describe("the menu", () => {
     await page.goto("/ui/runs");
     const menu = page.getByRole("navigation", { name: "Main" });
     await expect(menu.getByRole("link", { name: "Runs" })).toHaveAttribute("aria-current", "page");
-    await expect(menu.locator("section[data-here]")).toContainText("Review");
+    await expect(menu.locator("section[data-here]")).toContainText("Operations");
     await menu.getByRole("button", { name: "Fold menu" }).click();
     await expect.poll(async () => (await menu.boundingBox())?.width).toBeLessThan(60);
     await page.reload();
@@ -30,9 +30,9 @@ test.describe("the menu", () => {
   test("keeps the current page in view inside a folded group", async ({ page }) => {
     await page.goto("/ui/runs");
     const menu = page.getByRole("navigation", { name: "Main" });
-    await menu.getByRole("button", { name: "Review" }).click();
+    await menu.getByRole("button", { name: "Operations" }).click();
     await expect(menu.getByRole("link", { name: "Runs" })).toBeVisible();
-    await expect(menu.getByRole("link", { name: "Findings" })).toBeHidden();
+    await expect(menu.getByRole("link", { name: "Timers" })).toBeHidden();
   });
 
   test("shows a folded group's icons in the strip, which has no heading to unfold it", async ({ page }) => {
@@ -47,7 +47,7 @@ test.describe("the menu", () => {
   test("is a drawer on a narrow screen", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 800 });
     await page.goto("/ui/runs");
-    const link = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Packs" });
+    const link = page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Work" });
     await expect(link).toBeHidden();
     await page.getByRole("button", { name: "Open the menu" }).click();
     await expect(link).toBeVisible();

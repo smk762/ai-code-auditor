@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { backlogChange, openOf, recent, totalOf } from "./history/trend";
-import { OPEN_WORK, shownGroups, toggled } from "./show";
+import { canHandOver } from "./packs";
+import { groupsOfStatus, OPEN_WORK, shownGroups, toggled } from "./show";
 
 describe("the statuses shown", () => {
   it("come from the address, then this browser, then are the open ones", () => {
@@ -9,10 +10,22 @@ describe("the statuses shown", () => {
     expect(shownGroups("wontfix,todo", "resolved")).toEqual(["todo", "wontfix"]);
     expect(shownGroups("nonsense", "")).toEqual([...OPEN_WORK]);
   });
+  it("follow a link from the packs list this page replaced", () => {
+    expect(groupsOfStatus("open")).toBe("todo");
+    expect(groupsOfStatus("claimed,in_progress,wontfix")).toBe("in_flight,wontfix,duplicate");
+    expect(groupsOfStatus("all").split(",")).toHaveLength(7);
+    expect(groupsOfStatus("nonsense")).toBe("");
+  });
   it("keep at least one", () => {
     expect(toggled(["todo"], "todo")).toEqual(["todo"]);
     expect(toggled(["todo", "resolved"], "todo")).toEqual(["resolved"]);
     expect(toggled(["todo"], "obsolete")).toEqual(["todo", "obsolete"]);
+  });
+  it("never hands over world-model reference packs", () => {
+    expect(canHandOver("open", "nightly")).toBe(true);
+    expect(canHandOver("unverified", "diff_audit")).toBe(true);
+    expect(canHandOver("open", "world_model")).toBe(false);
+    expect(canHandOver("claimed", "nightly")).toBe(false);
   });
 });
 

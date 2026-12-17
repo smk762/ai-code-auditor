@@ -39,7 +39,9 @@ describe("the menu", () => {
   it("marks the deepest entry a page is under", () => {
     const at = (p: string) => { const x = locate(p); return x && [x.group.label, x.item.label, x.child?.label]; };
     expect(at("/")).toEqual(["Review", "Overview", undefined]);
-    expect(at("/ui/packs/abc")).toEqual(["Review", "Packs", undefined]);
+    expect(at("/ui/packs/abc")).toEqual(["Agents", "Work", "Packs"]);
+    expect(at("/ui/work")).toEqual(["Agents", "Work", "Packs"]);
+    expect(at("/ui/topology")).toEqual(["Operations", "Architecture", "Topology"]);
     expect(at("/ui/trust/policy")?.[1]).toBe("Trust policy");
     expect(at("/ui/trust/comparisons")).toEqual(["Agents", "Trust", "Comparisons"]);
     expect(at("/ui/nothing-here")).toBeNull();

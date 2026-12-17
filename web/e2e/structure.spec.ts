@@ -299,6 +299,7 @@ test.describe("the ecosystem map", () => {
     const spot = () => node(page, "mill").getAttribute("transform");
     await expect.poll(at).toContain("scale");
     const [view, before] = [await at(), await spot()];
+    await node(page, "mill").locator("circle").first().scrollIntoViewIfNeeded(); // below the fold under the section's tabs
     const b = (await node(page, "mill").locator("circle").first().boundingBox())!;
     await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
     await page.mouse.down();
@@ -307,6 +308,7 @@ test.describe("the ecosystem map", () => {
     expect(await spot()).not.toBe(before);
     expect(await at()).toBe(view);
     await expect(details(page)).toContainText("How to read this");
+    await page.evaluate(() => window.scrollTo(0, 0)); // the map's top corner back in view
     const map = (await page.locator(".map > svg").boundingBox())!;
     await page.mouse.move(map.x + 30, map.y + 30);
     await page.mouse.down();

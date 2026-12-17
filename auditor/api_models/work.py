@@ -30,6 +30,9 @@ class WorkRow(Shape):
     draft_pr_url: str
     finding_class: str
     class_parent: str
+    class_exception: bool
+    repo: str
+    detected_at: str | None
 
 
 class WorkQueue(Shape):
@@ -41,17 +44,14 @@ class WorkQueue(Shape):
     offset: int
     counts: dict[Group, int]
     kinds: dict[str, int]
+    classes: list[str]
     open: int
     next_up: list[str]
     handoff_max: int
 
 
-class PackRow(WorkRow):
-    repo: str
-
-
 class WorkPack(Shape):
-    pack: PackRow
+    pack: WorkRow
     brief_html: str
 
 

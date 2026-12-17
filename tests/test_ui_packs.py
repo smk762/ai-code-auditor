@@ -1,4 +1,4 @@
-"""The packs list and the pack page's data. Their shapes are checked by ``conftest`` on each answer."""
+"""The pack page's data. Their shapes are checked by ``conftest`` on each answer."""
 from __future__ import annotations
 
 import json
@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 
-from auditor import db, ui
+from auditor import db
 from auditor.agent_pack import AgentCodingPack, rebuild_index, update_pack_status, write_pack
 from auditor.db import FindingRecord
 
@@ -49,33 +49,6 @@ def _get(client: TestClient, path: str) -> dict:
 
 def _ids(d: dict) -> list[str]:
     return [p["id"] for p in d["packs"]]
-
-
-def test_the_list_pages_in_order_and_counts_every_match(client: TestClient, packs: Path) -> None:
-    first = _get(client, "/audit/packs/list.json?limit=2")
-    rest = _get(client, "/audit/packs/list.json?limit=10&offset=2")
-    assert _ids(first) + _ids(rest) == ["crit", "high-b", "high-a", "held", "low"]
-    assert first["total"] == rest["total"] == 5
-    assert _ids(_get(client, "/audit/packs/list.json?sort=found")) == ["low", "high-b", "crit", "held", "high-a"]
-
-
-def test_status_tabs_keep_their_numbers_while_one_is_open(client: TestClient, packs: Path) -> None:
-    d = _get(client, "/audit/packs/list.json?status=claimed,unverified&repo=forge")
-    assert _ids(d) == ["held"] and d["total"] == 1
-    assert (d["statuses"]["open"], d["statuses"]["claimed"], d["statuses"]["resolved"]) == (3, 1, 0)
-    assert set(ui.PACK_STATUSES) <= set(d["statuses"])
-
-
-def test_the_list_and_the_board_filter_alike(client: TestClient, packs: Path) -> None:
-    for query in ("severity=HIGH", "repo=harbour", "q=HIGH-a", "kind=nightly", "layer=world_model"):
-        listed, board = (_get(client, f"/audit/packs/{p}.json?{query}") for p in ("list", "board"))
-        assert listed["total"] == board["total"], query
-        assert listed["facets"] == board["facets"], query
-
-
-def test_the_last_pack_moved_comes_first_when_sorted_by_it(client: TestClient, packs: Path) -> None:
-    update_pack_status(packs, "low", "claimed", note="taken")
-    assert _ids(_get(client, "/audit/packs/list.json?sort=moved"))[0] == "low"
 
 
 def test_the_detail_routes_dont_hide_the_stored_pack(client: TestClient, packs: Path) -> None:

@@ -1,9 +1,9 @@
-"""The work page (``/ui/work``): every pack a repo needs done, of every kind, to select and hand to an agent.
+"""The work page (``/ui/work``): every pack the repos need done, of every kind, to select and hand to an agent.
 
 The findings page only lists the findings of one repo-audit run, so packs of other kinds (diff
 reviews, architecture violations, module cycles, extractions, class guards, invariants) and finding
-packs a later run didn't re-report had no hand-off and piled up. This page lists them all for one
-repo, with the progress over time above them.
+packs a later run didn't re-report had no hand-off and piled up. This page lists them all, for one repo or
+every repo, and its History tab the progress over time.
 
 Two parts, split by cost:
 
@@ -417,12 +417,13 @@ def _item(e: dict[str, Any]) -> dict[str, Any]:
         "path": _rel(e["repo"], str(e.get("file_path") or "")) if e.get("file_path") else "",
         "line": e.get("line") or 0, "draft_pr_url": e.get("draft_pr_url") or "",
         "finding_class": e.get("finding_class") or "", "class_parent": e.get("class_parent") or "",
+        "class_exception": bool(e.get("class_exception")), "repo": e["repo"], "detected_at": e.get("detected_at"),
     }
 
 
 def _items(entries: list[dict[str, Any]], repo: str) -> list[dict[str, Any]]:
-    """*repo*'s packs as rows, most severe first."""
-    items = [_item(e) for e in entries if e["repo"] == repo]
+    """*repo*'s packs as rows (every repo's when *repo* is empty), most severe first."""
+    items = [_item(e) for e in entries if not repo or e["repo"] == repo]
     items.sort(key=lambda i: (_SEV_RANK.get(i["severity"], 5), -float(i["score"] or 0), i["id"] or ""))
     return items
 
@@ -452,33 +453,57 @@ def work_data(output_dir: str | Path, repo: str = "") -> dict[str, Any]:
     return res
 
 
+def _kind_matches(item: dict[str, Any], kind: str) -> bool:
+    """A kind filter names a kind's label (``Diff review``) or the kind itself (``diff_audit``, as the packs list's
+    links did)."""
+    return not kind or kind in (item["kind_label"], item["kind"])
+
+
+def _class_matches(item: dict[str, Any], cls: str) -> bool:
+    """A class's packs and its class pack."""
+    return not cls or item["finding_class"] == cls or item["id"] == f"pack-class-{cls.replace('_', '-')}"
+
+
 def queue(output_dir: str | Path, repo: str = "", *, show: str = "", kind: str = "", severity: str = "", q: str = "",
-          sort: str = "severity", limit: int = 100, offset: int = 0) -> dict[str, Any]:
-    """One page of *repo*'s packs that match the filters; :func:`work_data` answers all of them at once, which for a
-    big repo is megabytes. Without *repo*, the repo list and no rows.
+          cls: str = "", layer: str = "", sort: str = "severity", limit: int = 100, offset: int = 0) -> dict[str, Any]:
+    """One page of the packs that match the filters, in *repo* or, when it is empty, in every repo; :func:`work_data`
+    answers all of a repo's at once, which for a big repo is megabytes.
 
     *show* and *severity* are comma-separated (groups of :data:`GROUPS`; severities), and a name that is neither
-    matches nothing; *q* matches title, id or path.
-    ``counts`` (per group) covers the whole repo and ``kinds`` the groups shown, so a filter's own choices don't
-    vanish as it is used. ``next_up`` is the matching packs a hand-off would take: the most severe that are open or
-    unverified and not blocked on another repo, at most :data:`MAX_HANDOFF`, of the ``open`` there are."""
-    entries = _work_entries(Path(output_dir))
-    items = _items(entries, repo) if repo else []
+    matches nothing; *q* matches title, id, path or repo; *cls* a finding class's packs and its class pack. *layer*
+    ``world_model`` lists the reference packs every bundle opens with instead of the work (``specialist``, the
+    default). *sort*: ``severity`` (most severe, then highest score), ``updated`` (last moved) or ``found`` (newest).
+
+    ``counts`` (per group) covers the repo, or every repo, whatever the other filters; ``kinds`` and ``classes`` the
+    groups shown, so a filter's own choices don't vanish as it is used. ``next_up`` is the matching packs a hand-off
+    would take: the most severe that are open or unverified and not blocked on another repo, at most
+    :data:`MAX_HANDOFF`, of the ``open`` there are. A hand-off without a repo takes them per repo."""
+    out = Path(output_dir)
+    entries = _work_entries(out)
+    if layer == "world_model":
+        listed = [e for e in _index_entries(out) if e.get("repo") and not is_work(str(e.get("kind") or ""))]
+    elif layer in ("", "specialist"):
+        listed = entries
+    else:
+        listed = []
+    items = _items(listed, repo)
     groups = {g.strip() for g in show.split(",") if g.strip()} or set(GROUPS)
     sevs = {s.strip().upper() for s in severity.split(",") if s.strip()}
     text = q.strip().lower()
     in_groups = [i for i in items if i["group"] in groups]
-    rows = [i for i in in_groups if (not kind or i["kind_label"] == kind) and (not sevs or i["severity"] in sevs)
-            and (not text or any(text in str(i[k] or "").lower() for k in ("id", "title", "path")))]
-    ready = [i["id"] for i in rows if i["status"] in HANDED_OVER]
+    rows = [i for i in in_groups if _kind_matches(i, kind) and _class_matches(i, cls) and (not sevs or i["severity"] in sevs)
+            and (not text or any(text in str(i[k] or "").lower() for k in ("id", "title", "path", "repo")))]
+    ready = [i["id"] for i in rows if i["status"] in HANDED_OVER and is_work(i["kind"])]
     # blocked ones are dropped before the cap, or they would fill the same places every time
     next_up = list(islice((i for i in ready if not pack_feedback.blocked_on_repo(output_dir, i)), MAX_HANDOFF))
-    if sort == "updated":
+    if sort in ("updated", "found"):
         never = datetime.min.replace(tzinfo=UTC)
-        rows.sort(key=lambda i: _ts(i["status_updated_at"]) or never, reverse=True)
+        key = "status_updated_at" if sort == "updated" else "detected_at"
+        rows.sort(key=lambda i: _ts(i[key]) or never, reverse=True)  # stable: ties keep their severity order
     return {"repos": _repos(entries), "repo": repo, "rows": rows[offset:offset + limit], "total": len(rows),
             "limit": limit, "offset": offset, "counts": dict(Counter(i["group"] for i in items)),
             "kinds": dict(sorted(Counter(i["kind_label"] for i in in_groups).items())),
+            "classes": sorted({i["finding_class"] for i in in_groups} - {""}),
             "open": len(ready), "next_up": next_up, "handoff_max": MAX_HANDOFF}
 
 
@@ -495,5 +520,5 @@ def pack_row(output_dir: str | Path, pack_id: str) -> dict[str, Any] | None:
     """One pack's row and its repo, whatever page of the list it is on; None when no work pack has that id."""
     for e in _work_entries(Path(output_dir)):
         if e.get("id") == pack_id:
-            return {**_item(e), "repo": e["repo"]}
+            return _item(e)
     return None

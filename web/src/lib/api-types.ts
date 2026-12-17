@@ -927,26 +927,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/audit/packs/list.json": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Packs List Json
-         * @description One page of packs, filtered, with how many the filters match in each status.
-         */
-        get: operations["get_packs_list_json_audit_packs_list_json_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/audit/packs/{pack_id}/detail.json": {
         parameters: {
             query?: never;
@@ -2149,8 +2129,8 @@ export interface paths {
         };
         /**
          * Get Work Queue Json
-         * @description One page of a repo's packs, counts per status group, and the open ones a hand-off would take first
-         *     (``GET /audit/work.json`` answers every pack at once).
+         * @description One page of the packs of a repo or of every repo, counts per status group, and the open ones a hand-off would
+         *     take first (``GET /audit/work.json`` answers every pack at once).
          */
         get: operations["get_work_queue_json_audit_work_queue_json_get"];
         put?: never;
@@ -6111,43 +6091,6 @@ export interface components {
             /** Wiki */
             wiki: components["schemas"]["WikiPage"][];
         };
-        /** PackFacets */
-        PackFacets: {
-            /** Classes */
-            classes: string[];
-            /** Kinds */
-            kinds: string[];
-            /** Layers */
-            layers: string[];
-            /** Repos */
-            repos: string[];
-        };
-        /** PackFilters */
-        PackFilters: {
-            /** Cls */
-            cls: string;
-            /** Kind */
-            kind: string;
-            /** Layer */
-            layer: string;
-            /** Limit */
-            limit: number;
-            /** Offset */
-            offset: number;
-            /** Q */
-            q: string;
-            /** Repo */
-            repo: string;
-            /** Severity */
-            severity: string;
-            /**
-             * Sort
-             * @enum {string}
-             */
-            sort: "priority" | "found" | "moved";
-            /** Status */
-            status: string;
-        };
         /** PackGc */
         PackGc: {
             /** Closed */
@@ -6199,19 +6142,6 @@ export interface components {
             resolved_by_severity: {
                 [key: string]: number;
             };
-        };
-        /** PacksList */
-        PacksList: {
-            facets: components["schemas"]["PackFacets"];
-            filters: components["schemas"]["PackFilters"];
-            /** Packs */
-            packs: components["schemas"]["auditor__api_models__packs__PackRow"][];
-            /** Statuses */
-            statuses: {
-                [key: string]: number;
-            };
-            /** Total */
-            total: number;
         };
         /** Pair */
         Pair: {
@@ -9565,10 +9495,12 @@ export interface components {
         WorkPack: {
             /** Brief Html */
             brief_html: string;
-            pack: components["schemas"]["auditor__api_models__work__PackRow"];
+            pack: components["schemas"]["WorkRow"];
         };
         /** WorkQueue */
         WorkQueue: {
+            /** Classes */
+            classes: string[];
             /** Counts */
             counts: {
                 [key: string]: number;
@@ -9607,8 +9539,12 @@ export interface components {
         };
         /** WorkRow */
         WorkRow: {
+            /** Class Exception */
+            class_exception: boolean;
             /** Class Parent */
             class_parent: string;
+            /** Detected At */
+            detected_at: string | null;
             /** Draft Pr Url */
             draft_pr_url: string;
             /** Finding Class */
@@ -9628,6 +9564,8 @@ export interface components {
             line: number;
             /** Path */
             path: string;
+            /** Repo */
+            repo: string;
             /** Score */
             score: number | null;
             /** Severity */
@@ -9995,39 +9933,6 @@ export interface components {
             /** Packs */
             packs: number;
         };
-        /** PackRow */
-        auditor__api_models__packs__PackRow: {
-            /** Class Exception */
-            class_exception: boolean;
-            /** Class Parent */
-            class_parent: string;
-            /** Detected At */
-            detected_at: string;
-            /** Draft Pr Url */
-            draft_pr_url: string;
-            /** Finding Class */
-            finding_class: string;
-            /** Id */
-            id: string;
-            /** Kind */
-            kind: string;
-            /** Layer */
-            layer: string;
-            /** Path */
-            path: string;
-            /** Repo */
-            repo: string;
-            /** Score */
-            score: number;
-            /** Severity */
-            severity: string;
-            /** Status */
-            status: string;
-            /** Status Updated At */
-            status_updated_at: string;
-            /** Title */
-            title: string;
-        };
         /** PackRef */
         auditor__api_models__structure__PackRef: {
             /** Id */
@@ -10113,42 +10018,6 @@ export interface components {
             start: string | null;
             /** Tier */
             tier: string;
-        };
-        /** PackRow */
-        auditor__api_models__work__PackRow: {
-            /** Class Parent */
-            class_parent: string;
-            /** Draft Pr Url */
-            draft_pr_url: string;
-            /** Finding Class */
-            finding_class: string;
-            /**
-             * Group
-             * @enum {string}
-             */
-            group: "todo" | "in_flight" | "unverified" | "resolved" | "wontfix" | "duplicate" | "obsolete";
-            /** Id */
-            id: string;
-            /** Kind */
-            kind: string;
-            /** Kind Label */
-            kind_label: string;
-            /** Line */
-            line: number;
-            /** Path */
-            path: string;
-            /** Repo */
-            repo: string;
-            /** Score */
-            score: number | null;
-            /** Severity */
-            severity: string;
-            /** Status */
-            status: string;
-            /** Status Updated At */
-            status_updated_at: string | null;
-            /** Title */
-            title: string;
         };
     };
     responses: never;
@@ -11588,52 +11457,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SavingsReport"] | components["schemas"]["SavingsHistory"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_packs_list_json_audit_packs_list_json_get: {
-        parameters: {
-            query?: {
-                repo?: string;
-                /** @description world_model | specialist */
-                layer?: string;
-                kind?: string;
-                /** @description comma-separated, e.g. CRITICAL,HIGH */
-                severity?: string;
-                /** @description substring of id, title, file or repo */
-                q?: string;
-                /** @description finding class (#53): its packs and its class pack */
-                cls?: string;
-                /** @description comma-separated statuses; default: every one */
-                status?: string;
-                /** @description most severe first, or newest */
-                sort?: "priority" | "found" | "moved";
-                limit?: number;
-                offset?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PacksList"];
                 };
             };
             /** @description Validation Error */
@@ -13261,7 +13084,7 @@ export interface operations {
     get_work_queue_json_audit_work_queue_json_get: {
         parameters: {
             query?: {
-                /** @description omit: the repo list only */
+                /** @description omit: every repo */
                 repo?: string;
                 /** @description comma-separated groups: todo, in_flight, unverified, resolved, wontfix, duplicate, obsolete; empty: all */
                 show?: string;
@@ -13269,9 +13092,13 @@ export interface operations {
                 kind?: string;
                 /** @description comma-separated severities */
                 severity?: string;
-                /** @description text in a title, id or path */
+                /** @description text in a title, id, path or repo */
                 q?: string;
-                sort?: "severity" | "updated";
+                /** @description a finding class: its packs and its class pack */
+                cls?: string;
+                /** @description specialist (the work, default) or world_model */
+                layer?: string;
+                sort?: "severity" | "updated" | "found";
                 limit?: number;
                 offset?: number;
             };

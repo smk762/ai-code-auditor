@@ -81,7 +81,7 @@ test.describe("a queue", () => {
     await page.goto("/ui/outcome-labels");
     await expect(item(page)).toContainText("Retry loop");
     await page.keyboard.press("4");
-    await page.getByRole("link", { name: "Harm", exact: true }).click();
+    await page.getByRole("navigation", { name: "Label queues" }).getByRole("link", { name: "Harm", exact: true }).click();
     await expect(item(page)).toContainText("a1b2c3d4e5f6");
     const landed = page.waitForResponse((r) => r.url().endsWith("/audit/outcome-labels"));
     w.free();

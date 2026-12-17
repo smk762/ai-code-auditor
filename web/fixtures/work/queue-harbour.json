@@ -35,7 +35,10 @@
    "line": 12,
    "draft_pr_url": "",
    "finding_class": "resource_leak",
-   "class_parent": "pack-guard-resource-leak"
+   "class_parent": "pack-guard-resource-leak",
+   "class_exception": false,
+   "repo": "harbour",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-harbour-0003",
@@ -51,7 +54,10 @@
    "line": 21,
    "draft_pr_url": "",
    "finding_class": "cache_key",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "harbour",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-harbour-0001",
@@ -67,7 +73,10 @@
    "line": 15,
    "draft_pr_url": "javascript:alert(1)",
    "finding_class": "unbounded_retry",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "harbour",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-harbour-0002",
@@ -83,7 +92,10 @@
    "line": 18,
    "draft_pr_url": "https://git.example/harbour/pull/102",
    "finding_class": "injection",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "harbour",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-harbour-0009",
@@ -99,7 +111,10 @@
    "line": 39,
    "draft_pr_url": "",
    "finding_class": "information_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "harbour",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-harbour-0004",
@@ -115,7 +130,10 @@
    "line": 24,
    "draft_pr_url": "",
    "finding_class": "swallowed_error",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "harbour",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-harbour-0006",
@@ -131,7 +149,10 @@
    "line": 30,
    "draft_pr_url": "",
    "finding_class": "timezone",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "harbour",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-harbour-0008",
@@ -147,7 +168,10 @@
    "line": 36,
    "draft_pr_url": "",
    "finding_class": "resource_leak",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "harbour",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   }
  ],
  "total": 8,
@@ -164,6 +188,15 @@
   "Diff review": 1,
   "Finding": 7
  },
+ "classes": [
+  "cache_key",
+  "information_leak",
+  "injection",
+  "resource_leak",
+  "swallowed_error",
+  "timezone",
+  "unbounded_retry"
+ ],
  "open": 6,
  "next_up": [
   "pack-harbour-0000",

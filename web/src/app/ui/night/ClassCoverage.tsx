@@ -3,6 +3,7 @@ import { AppLink } from "@/components/AppLink";
 import { Badge, Card, Empty, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { int } from "@/lib/format";
+import { packUrl } from "@/lib/links";
 
 type Coverage = Json<"/audit/night/class-coverage.json">;
 
@@ -24,7 +25,7 @@ function ClassTable({ rows, days }: { rows: Coverage["classes"]; days: number })
         {rows.map((r) => (
           <tr key={r.pack_id}>
             <td>
-              <AppLink href={`/ui/packs?q=${encodeURIComponent(r.pack_id)}`}>{r.class_id}</AppLink>
+              <AppLink href={packUrl(r.pack_id)}>{r.class_id}</AppLink>
               {r.done && <> <Badge>done</Badge></>}
             </td>
             <td>

@@ -1,77 +1,8 @@
-import { expect, fixture, rows, test } from "./mock";
+// A pack's own page (the list is Work's: work.spec.ts).
+import { expect, fixture, test } from "./mock";
 
-const panelOf = (page: import("@playwright/test").Page) => page.getByRole("region", { name: "Pack", exact: true });
 const saved = (id: string, status: string) => ({
   json: { id, status, status_note: "", status_updated_at: "2026-01-10T06:00:00+00:00", draft_pr_url: null, attribution: { agent: "" } },
-});
-
-test("open an item, step to the next, and return to the same filters and place", async ({ page }) => {
-  await page.goto("/ui/packs");
-  await expect(rows(page)).toHaveCount(60);
-  await page.getByLabel("Severity").selectOption("HIGH");
-  await expect(page).toHaveURL(/\?severity=HIGH$/);
-  await expect(rows(page)).toHaveCount(12);
-  await rows(page).first().locator("[data-row]").click();
-  const panel = panelOf(page);
-  await expect(panel).toContainText("1 of 12");
-  await expect(panel.getByText("none fails on dev without the fix")).toBeVisible();
-  await page.keyboard.press("j");
-  await expect(panel).toContainText("2 of 12");
-  await page.keyboard.press("Escape");
-  await expect(panel).toBeHidden();
-  await expect(rows(page).nth(1).locator("[data-row]")).toBeFocused();
-  await rows(page).first().locator("[data-row]").click();
-  await panel.getByRole("link", { name: "Full page" }).click();
-  await expect(page).toHaveURL(/\/ui\/packs\/pack-forge-0003$/);
-  await expect(page.getByText("1 of 12")).toBeVisible();
-  await page.keyboard.press("j");
-  await expect(page).toHaveURL(/\/ui\/packs\/pack-harbour-0004$/);
-  await expect(page.getByText("2 of 12")).toBeVisible();
-  await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Packs" }).click();
-  await expect(page).toHaveURL(/\/ui\/packs\?severity=HIGH$/);
-  await expect(rows(page)).toHaveCount(12);
-});
-
-test("shows the work to do first, one status at a time, and pages through the rest", async ({ page, api }) => {
-  await page.goto("/ui/packs");
-  await expect(rows(page)).toHaveCount(60);
-  expect(api.calls[0]).toContain("status=open%2Cclaimed%2Cin_progress%2Cunverified");
-  await page.getByRole("button", { name: "Next page" }).click();
-  await expect(page).toHaveURL(/\?offset=100$/);
-  await expect(rows(page)).toHaveCount(10);
-  await page.getByRole("button", { name: /^resolved/ }).click();
-  await expect(page).toHaveURL(/\?status=resolved$/); // a changed filter starts at the first page
-  await expect(rows(page)).toHaveCount(8);
-});
-
-test("a link to the old board's columns still picks them", async ({ page, api }) => {
-  await page.goto("/ui/packs?cols=open,claimed&cls=resource_leak");
-  await expect(rows(page).first()).toBeVisible();
-  expect(api.calls[0]).toContain("status=open%2Cclaimed");
-  expect(api.calls[0]).toContain("cls=resource_leak");
-  await expect(page.getByRole("button", { name: "open + claimed" })).toHaveAttribute("aria-pressed", "true");
-});
-
-test("a row's status is saved from the list; resolving goes to the form that asks why", async ({ page, api }) => {
-  api.answer("/audit/packs/pack-forge-0001/status", saved("pack-forge-0001", "wontfix"));
-  await page.goto("/ui/packs");
-  const move = page.getByLabel("Move File handle kept open after an early return", { exact: true });
-  await move.selectOption("wontfix");
-  await expect(page.getByText("Moved pack-forge-0001 to wontfix")).toBeVisible();
-  expect(api.sent).toEqual([{ status: "wontfix", note: "set from the packs list", force: false, override_reason: "" }]);
-  await move.selectOption("resolved");
-  await expect(panelOf(page)).toBeVisible();
-  await expect(page.getByText("give a reason in the pack's status form")).toBeVisible();
-  expect(api.sent).toHaveLength(1);
-});
-
-test("a refused move says why and leaves the row as it was", async ({ page, api }) => {
-  api.answer("/audit/packs/pack-forge-0001/status", { status: 409, json: { detail: { error: "pack-forge-0001 is already claimed", status: "claimed" } } });
-  await page.goto("/ui/packs");
-  const move = page.getByLabel("Move File handle kept open after an early return", { exact: true });
-  await move.selectOption("claimed");
-  await expect(page.getByText("Not moved: 409 pack-forge-0001 is already claimed")).toBeVisible();
-  await expect(move).toHaveValue("open");
 });
 
 test("the page saves a status, and an override only with a reason", async ({ page, api }) => {
@@ -102,43 +33,6 @@ test("one save at a time", async ({ page, api }) => {
   expect(api.sent).toHaveLength(1);
 });
 
-test("a pack saved in the panel stays in the list until the panel closes", async ({ page, api }) => {
-  api.answer("/audit/packs/pack-forge-0001/status", saved("pack-forge-0001", "wontfix"));
-  await page.goto("/ui/packs?open=pack-forge-0001");
-  const panel = panelOf(page);
-  await panel.getByLabel("Status", { exact: true }).selectOption("wontfix");
-  await panel.getByRole("button", { name: "Save status" }).click();
-  await expect(page.getByLabel("Move File handle kept open after an early return", { exact: true })).toHaveValue("wontfix");
-  const lists = () => api.calls.filter((c) => c.includes("list.json")).length;
-  expect(lists()).toBe(1);
-  await panel.getByRole("button", { name: "Next (J)" }).click();
-  await expect(panel).toContainText("2 of 60");
-  await page.keyboard.press("Escape");
-  await expect.poll(lists).toBe(2);
-});
-
-test("pressing the open tab after a save in the panel reads the list again", async ({ page, api }) => {
-  api.answer("/audit/packs/pack-forge-0001/status", saved("pack-forge-0001", "wontfix"));
-  await page.goto("/ui/packs?open=pack-forge-0001");
-  const panel = panelOf(page);
-  await panel.getByLabel("Status", { exact: true }).selectOption("wontfix");
-  await panel.getByRole("button", { name: "Save status" }).click();
-  await expect(page.getByLabel("Move File handle kept open after an early return", { exact: true })).toHaveValue("wontfix");
-  await page.getByRole("button", { name: /^to do/ }).click();
-  await expect(panel).toBeHidden();
-  await expect.poll(() => api.calls.filter((c) => c.includes("list.json")).length).toBe(2);
-});
-
-test("a pack moved in the list is read again in the open panel", async ({ page, api }) => {
-  api.answer("/audit/packs/pack-forge-0001/status", saved("pack-forge-0001", "claimed"));
-  await page.goto("/ui/packs?open=pack-forge-0001");
-  const status = panelOf(page).getByLabel("Status", { exact: true });
-  await expect(status).toHaveValue("open");
-  api.answer("/audit/packs/pack-forge-0001/detail.json", { json: { ...fixture<object>("packs/detail-1.json"), status: "claimed" } });
-  await page.getByLabel("Move File handle kept open after an early return", { exact: true }).selectOption("claimed");
-  await expect(status).toHaveValue("claimed"); // else a note saved there would put the old status back
-});
-
 test("a pack leads to its finding, PRs, run, repo, class and wiki", async ({ page }) => {
   await page.goto("/ui/packs/pack-forge-0001");
   const main = page.getByRole("main");
@@ -159,9 +53,6 @@ test("a stored address that isn't https is text, never a link", async ({ page })
   await page.goto("/ui/packs/pack-harbour-0004");
   await expect(page.getByText("Draft PR")).toBeVisible();
   await expect(page.getByRole("link", { name: "Draft PR" })).toHaveCount(0);
-  await page.goto("/ui/packs");
-  await expect(rows(page)).toHaveCount(60);
-  await expect(page.locator('a[href^="javascript:"]')).toHaveCount(0);
 });
 
 test("a class pack shows its guards and the findings it stands for", async ({ page }) => {
@@ -194,7 +85,7 @@ test("an open pack is handed to an agent from its page", async ({ page, api }) =
   expect(api.calls.some((c) => c.includes("/audit/work/handoff?ids=pack-forge-0001"))).toBe(true);
 });
 
-for (const path of ["/ui/packs", "/ui/packs/pack-forge-0001", "/ui/packs?open=pack-forge-0001"]) {
+for (const path of ["/ui/packs/pack-forge-0001", "/ui/work?repo=forge&open=pack-forge-0000"]) {
   test(`${path} fits a phone`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 800 });
     await page.goto(path);

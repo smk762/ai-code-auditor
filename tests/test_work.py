@@ -156,6 +156,44 @@ def test_packs_blocked_on_another_repo_take_no_place_in_the_next_hand_off(tmp_pa
     assert work.handoff(tmp_path, "r", q["next_up"], base_url="http://h")["ids"] == ["lower"]
 
 
+def test_the_queue_lists_every_repo_when_none_is_named(tmp_path: Path) -> None:
+    write_index(tmp_path, [entry("a", repo="r", severity="LOW"), entry("b", repo="s"), entry("c", repo="r", status="claimed")])
+    q = work.queue(tmp_path)
+    assert [(i["id"], i["repo"]) for i in q["rows"]] == [("b", "s"), ("c", "r"), ("a", "r")]
+    assert q["counts"] == {"todo": 2, "in_flight": 1} and q["next_up"] == ["b", "a"]
+    assert [i["id"] for i in work.queue(tmp_path, q="S")["rows"]] == ["b"]  # a repo's name matches too
+    assert [i["id"] for i in work.queue(tmp_path, "r")["rows"]] == ["c", "a"]
+
+
+def test_the_queue_filters_by_class_layer_and_either_name_of_a_kind(tmp_path: Path) -> None:
+    write_index(tmp_path, [
+        entry("f", kind="diff_audit") | {"finding_class": "ssrf"}, entry("pack-class-ssrf", kind="class_guard"),
+        entry("g"), entry("w", kind="world_model"),
+    ])
+    assert [i["id"] for i in work.queue(tmp_path, cls="ssrf")["rows"]] == ["f", "pack-class-ssrf"]
+    assert [i["id"] for i in work.queue(tmp_path, kind="diff_audit")["rows"]] == \
+        [i["id"] for i in work.queue(tmp_path, kind="Diff review")["rows"]] == ["f"]
+    assert "w" not in [i["id"] for i in work.queue(tmp_path)["rows"]]
+    world = work.queue(tmp_path, layer="world_model")
+    assert [i["id"] for i in world["rows"]] == ["w"] and world["next_up"] == [] and world["open"] == 0  # context, not work
+    assert [i["id"] for i in work.queue(tmp_path, layer="specialist")["rows"]] == ["f", "g", "pack-class-ssrf"]
+    assert work.queue(tmp_path, cls="ssrf")["classes"] == ["ssrf"]
+
+
+def test_the_queue_sorts_by_last_moved_or_newest_found(tmp_path: Path) -> None:
+    write_index(tmp_path, [entry("old") | {"detected_at": at(9), "status_updated_at": at(1)},
+                           entry("new", severity="LOW") | {"detected_at": at(2), "status_updated_at": at(5)},
+                           entry("never", severity="LOW") | {"detected_at": None, "status_updated_at": None}])
+
+    def ids(sort: str) -> list[str]:
+        return [i["id"] for i in work.queue(tmp_path, sort=sort)["rows"]]
+
+    assert (ids("severity"), ids("updated"), ids("found")) == (
+        ["old", "never", "new"], ["old", "new", "never"], ["new", "old", "never"])
+    r = work.queue(tmp_path, limit=1, offset=1)
+    assert [i["id"] for i in r["rows"]] == ["never"] and r["total"] == 3
+
+
 def test_the_web_apps_work_routes_answer_one_part_each(tmp_path: Path, monkeypatch) -> None:
     from auditor import audit_api
 
@@ -164,8 +202,9 @@ def test_the_web_apps_work_routes_answer_one_part_each(tmp_path: Path, monkeypat
         "closed": [{"week": "2025-12-29", "resolved": 1, "wontfix": 0, "obsolete": 0}], "backlog": []}}}))
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     c = TestClient(audit_api.app)
-    none = c.get("/audit/work/queue.json").json()
-    assert [r["repo"] for r in none["repos"]] == ["r"] and none["rows"] == [] and none["total"] == 0
+    every = c.get("/audit/work/queue.json").json()
+    assert [r["repo"] for r in every["repos"]] == ["r"] and [i["id"] for i in every["rows"]] == ["f1"]
+    assert c.get("/audit/work/queue.json", params={"sort": "found", "cls": "x", "layer": "world_model"}).json()["total"] == 0
     assert [i["id"] for i in c.get("/audit/work/queue.json", params={"repo": "r", "show": "todo"}).json()["rows"]] == ["f1"]
     assert c.get("/audit/work/queue.json", params={"repo": "r", "limit": 0}).status_code == 422
     h = c.get("/audit/work/history.json", params={"repo": "r"}).json()

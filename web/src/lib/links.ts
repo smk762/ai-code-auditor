@@ -21,9 +21,10 @@ export const repoUrl = (name: string) => `/ui/repos/${encodeURIComponent(name)}`
 export const wikiUrl = (repo: string, page = "") => `/ui/wiki/${encodeURIComponent(repo)}${page ? `/${encodeURIComponent(page)}` : ""}`;
 export const reportUrl = (name: string) => `/ui/reports/${encodeURIComponent(name)}`;
 export const prsUrl = (query: Record<string, string> = {}) => { const q = new URLSearchParams(query).toString(); return q ? `/ui/prs?${q}` : "/ui/prs"; };
-export const packsUrl = (query: Record<string, string>) => `/ui/packs?${new URLSearchParams(query)}`;
-/** The open packs a count stands for: the counts leave out the world-model layer, which is no work. */
-export const openPacksUrl = (query: Record<string, string>) => packsUrl({ ...query, status: "open", layer: "specialist" });
+/** The Work list, filtered: it lists the work, never the world-model layer, unless `layer` says so. */
+export const packsUrl = (query: Record<string, string>) => `/ui/work?${new URLSearchParams(query)}`;
+/** The open packs a count stands for. */
+export const openPacksUrl = (query: Record<string, string>) => packsUrl({ ...query, show: "todo" });
 export const packUrl = (id: string) => `/ui/packs/${encodeURIComponent(id)}`;
 export const findingUrl = (id: number | string) => `/ui/findings/${encodeURIComponent(id)}`;
 export const findingsUrl = (query: Record<string, string>) => `/ui/findings?${new URLSearchParams(query)}`;

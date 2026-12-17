@@ -35,7 +35,10 @@
    "line": 111,
    "draft_pr_url": "",
    "finding_class": "cache_key",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   },
   {
    "id": "pack-forge-0076",
@@ -51,7 +54,10 @@
    "line": 240,
    "draft_pr_url": "",
    "finding_class": "timezone",
-   "class_parent": ""
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
   }
  ],
  "total": 102,
@@ -73,6 +79,10 @@
   "Finding": 40,
   "Module cycle": 10
  },
+ "classes": [
+  "cache_key",
+  "timezone"
+ ],
  "open": 87,
  "next_up": [
   "pack-forge-0000",

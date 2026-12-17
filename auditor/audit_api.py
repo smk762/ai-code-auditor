@@ -25,7 +25,7 @@ POST /audit/agents/tokens            Issue an agent token, shown once with its s
 POST /audit/agents/tokens/revoke     Revoke by sha256 prefix, agent or label (a person only)
 POST /audit/agents/tokens/{sha}/rotate  Replace a token; the old one stops after the grace period (a person only)
 GET  /audit/dropped-findings.json    Candidates the newest scan dropped, per repo, stage and reason (#166)
-GET  /audit/work/queue.json           One page of a repo's packs (?repo=&show=&kind=&severity=&q=&sort=&limit=&offset=), counts and the next to hand over
+GET  /audit/work/queue.json           One page of packs, a repo's or every repo's (?repo=&show=&kind=&severity=&q=&cls=&layer=&sort=&limit=&offset=), counts and the next to hand over
 GET  /audit/work/history.json         A repo's closures per week and nightly backlog (?repo=)
 GET  /audit/work/pack.json            One pack's row and its brief as HTML (?id=)
 GET  /audit/work/handoff              Agent instructions for chosen packs (?ids=[&repo=][&format=text][&loop=1]): what the work and findings pages copy
@@ -100,7 +100,6 @@ GET  /audit/merge                     Pending/running merge-hook status
 POST /audit/hooks/github              GitHub push webhook (dev branch → merge refresh)
 GET  /audit/packs                     List/search agent coding packs (repo, severity, kind, layer, status, q)
 GET  /audit/packs/bundle              Mission bundle: world model + ranked specialists, token-capped briefs
-GET  /audit/packs/list.json           One page of packs with per-status totals (the web app's list)
 GET  /audit/packs/{pack_id}/detail.json  What the pack page shows: brief as HTML, evidence, history, related items
 GET  /audit/packs/{pack_id}           Full agent coding pack (YAML-backed JSON)
 GET  /audit/packs/{pack_id}/brief     Markdown brief for coding agents
