@@ -1,10 +1,9 @@
-"""Data for the packs list and the pack page of the web app (``auditor/routes/packs.py``)."""
+"""Data for the pack page of the web app (``auditor/routes/packs.py``)."""
 from __future__ import annotations
 
 import json
 import logging
 import re
-from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -15,36 +14,10 @@ from auditor import pack_feedback, ui, ui_wiki
 from auditor.agent_pack import AgentCodingPack, load_pack
 from auditor.db import FindingRecord
 from auditor.trust_metrics import PRS_CACHE_NAME
-from auditor.ui_repos import _class_meta, filter_packs, pack_card, pack_facets
+from auditor.ui_repos import _class_meta
 from auditor.ui_runs import _display_path
 
 logger = logging.getLogger(__name__)
-
-LIST_LIMIT = 100
-
-
-def packs_list(output_dir: str | Path, *, status: str = "", sort: str = "priority", limit: int = LIST_LIMIT,
-               offset: int = 0, **filters: str) -> dict[str, Any]:
-    """One page of packs. ``statuses`` counts what the other filters match, so each status tab can show its number;
-    ``total`` counts the rows with the status filter on.
-
-    ``sort``: ``priority`` (most severe, then highest score), ``found`` or ``moved`` (newest first)."""
-    entries, rows = filter_packs(output_dir, **filters)
-    statuses = Counter(str(e.get("status") or "open") for e in rows)
-    wanted = {x.strip() for x in status.split(",") if x.strip()}
-    rows = [e for e in rows if not wanted or str(e.get("status") or "open") in wanted]
-    if sort != "priority":
-        key = "detected_at" if sort == "found" else "status_updated_at"
-        rows.sort(key=lambda e: str(e.get(key) or ""), reverse=True)  # stable: ties keep their priority order
-    return {
-        "packs": [pack_card(e) | {"status": str(e.get("status") or "open")} for e in rows[offset:offset + limit]],
-        "total": len(rows),
-        "statuses": {s: statuses.get(s, 0) for s in [*ui.PACK_STATUSES, *sorted(set(statuses) - set(ui.PACK_STATUSES))]},
-        "facets": pack_facets(entries),
-        "filters": {k: filters.get(k, "") for k in ("repo", "layer", "kind", "severity", "q", "cls")}
-        | {"status": status, "sort": sort, "limit": limit, "offset": offset},
-    }
-
 
 def merged_prs(output_dir: str | Path, pack_id: str) -> list[dict[str, Any]]:
     """The merged PRs whose commits name *pack_id*, from the trust metrics' PR cache. [] when there is none."""

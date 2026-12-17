@@ -10,7 +10,7 @@ test.describe("Overview", () => {
     await expect(links).toHaveCount(6);
     await expect(links.first()).toContainText("3 pull requests or issues are P0: other work waits on them");
     await expect(page.getByRole("link", { name: "2 pull requests are blocked" })).toHaveAttribute("href", "/ui/prs?state=blocked");
-    await expect(page.getByRole("link", { name: /critical or high/ })).toHaveAttribute("href", "/ui/packs?severity=CRITICAL%2CHIGH&status=open&layer=specialist");
+    await expect(page.getByRole("link", { name: /critical or high/ })).toHaveAttribute("href", "/ui/work?severity=CRITICAL%2CHIGH&show=todo");
     await expect(page.getByRole("group", { name: "Headline numbers" })).toContainText("83% of $50.00 cap");
     await expect(page.getByRole("img", { name: /^Critical 1, High 2/ })).toBeVisible();
   });
@@ -89,7 +89,7 @@ test.describe("Repos", () => {
   test("a repo's page links its work with the repo as the filter", async ({ page }) => {
     await page.goto("/ui/repos/forge");
     await expect(page.getByRole("heading", { name: "forge" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "all packs" })).toHaveAttribute("href", "/ui/packs?repo=forge");
+    await expect(page.getByRole("link", { name: "all packs" })).toHaveAttribute("href", "/ui/work?repo=forge");
     await expect(page.getByRole("link", { name: "all findings" })).toHaveAttribute("href", "/ui/findings?repo=forge");
     await expect(page.getByRole("link", { name: "Back off between retries" })).toHaveAttribute("href", "/ui/packs/pack-forge-0001");
     await expect(page.getByRole("link", { name: "Wiki", exact: true }).last()).toHaveAttribute("href", "/ui/wiki/forge");

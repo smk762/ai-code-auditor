@@ -15,6 +15,16 @@ export const GROUPS: readonly (readonly [Group, string, string])[] = [
 ];
 export const OPEN_WORK: readonly Group[] = ["todo", "in_flight", "unverified"];
 
+/** Each pack status's group, for an address from the packs list this page replaced (`?status=open,claimed`). */
+const OF_STATUS: Record<string, readonly Group[]> = {
+  open: ["todo"], claimed: ["in_flight"], in_progress: ["in_flight"], unverified: ["unverified"], resolved: ["resolved"],
+  wontfix: ["wontfix", "duplicate"], obsolete: ["obsolete"], all: GROUPS.map(([g]) => g),
+};
+
+/** The groups an old `status` (or `cols`) names, as `show` writes them; "" when it names none. */
+export const groupsOfStatus = (status: string) =>
+  [...new Set(status.split(",").flatMap((s) => OF_STATUS[s.trim()] ?? []))].join(",");
+
 /** The groups from the address, else the ones kept in this browser, else the open ones. */
 export function shownGroups(fromUrl: string, kept: string): Group[] {
   for (const list of [fromUrl, kept]) {

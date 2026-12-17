@@ -1,41 +1,19 @@
-"""Packs: the list, one pack's page, and the earlier packs near it by meaning."""
+"""Packs: one pack's page, and the earlier packs near it by meaning."""
 from __future__ import annotations
 
 import logging
 from datetime import datetime
-from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from auditor.api_models import answers
-from auditor.api_models.packs import PackDetail, PacksList, SimilarPacks
+from auditor.api_models.packs import PackDetail, SimilarPacks
 from auditor.routes import UI_TAG, output_dir
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=[UI_TAG])
-
-
-@router.get("/audit/packs/list.json", responses=answers(PacksList))
-def get_packs_list_json(
-    repo: str = Query(default=""),
-    layer: str = Query(default="", description="world_model | specialist"),
-    kind: str = Query(default=""),
-    severity: str = Query(default="", description="comma-separated, e.g. CRITICAL,HIGH"),
-    q: str = Query(default="", description="substring of id, title, file or repo"),
-    cls: str = Query(default="", description="finding class (#53): its packs and its class pack"),
-    status: str = Query(default="", description="comma-separated statuses; default: every one"),
-    sort: Literal["priority", "found", "moved"] = Query(default="priority", description="most severe first, or newest"),
-    limit: int = Query(default=100, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
-    out_dir: str = Depends(output_dir),
-) -> JSONResponse:
-    """One page of packs, filtered, with how many the filters match in each status."""
-    from auditor.ui_packs import packs_list
-
-    return JSONResponse(packs_list(out_dir, status=status, sort=sort, limit=limit, offset=offset, repo=repo,
-                                   layer=layer, kind=kind, severity=severity, q=q, cls=cls))
 
 
 @router.get("/audit/packs/{pack_id}/detail.json", responses=answers(PackDetail))

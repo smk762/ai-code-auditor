@@ -17,23 +17,25 @@ router = APIRouter(tags=[UI_TAG])
 
 @router.get("/audit/work/queue.json", responses=answers(WorkQueue))
 def get_work_queue_json(
-    repo: str = Query(default="", max_length=200, description="omit: the repo list only"),
+    repo: str = Query(default="", max_length=200, description="omit: every repo"),
     show: str = Query(default="", max_length=200, description="comma-separated groups: todo, in_flight, unverified, "
                                                               "resolved, wontfix, duplicate, obsolete; empty: all"),
     kind: str = Query(default="", max_length=100, description="a kind's label, e.g. Finding"),
     severity: str = Query(default="", max_length=100, description="comma-separated severities"),
-    q: str = Query(default="", max_length=200, description="text in a title, id or path"),
-    sort: Literal["severity", "updated"] = Query(default="severity"),
+    q: str = Query(default="", max_length=200, description="text in a title, id, path or repo"),
+    cls: str = Query(default="", max_length=100, description="a finding class: its packs and its class pack"),
+    layer: str = Query(default="", max_length=20, description="specialist (the work, default) or world_model"),
+    sort: Literal["severity", "updated", "found"] = Query(default="severity"),
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     out_dir: str = Depends(output_dir),
 ) -> JSONResponse:
-    """One page of a repo's packs, counts per status group, and the open ones a hand-off would take first
-    (``GET /audit/work.json`` answers every pack at once)."""
+    """One page of the packs of a repo or of every repo, counts per status group, and the open ones a hand-off would
+    take first (``GET /audit/work.json`` answers every pack at once)."""
     from auditor.work import queue
 
-    return JSONResponse(queue(out_dir, repo.strip(), show=show, kind=kind, severity=severity, q=q, sort=sort,
-                              limit=limit, offset=offset))
+    return JSONResponse(queue(out_dir, repo.strip(), show=show, kind=kind, severity=severity, q=q, cls=cls,
+                              layer=layer, sort=sort, limit=limit, offset=offset))
 
 
 @router.get("/audit/work/history.json", responses=answers(WorkHistory))
@@ -50,11 +52,10 @@ def get_work_pack_json(id: str = Query(..., min_length=1, max_length=200),  # qu
                        out_dir: str = Depends(output_dir)) -> JSONResponse:
     """One pack: its row in the queue, and its brief with what agents reported on it, rendered to HTML ("" when its
     file is gone)."""
-    from conductor.publish import public_base_url
-
     from auditor import pack_feedback, ui
     from auditor.agent_pack import AgentCodingPack, load_pack
     from auditor.work import pack_row
+    from conductor.publish import public_base_url
 
     row = pack_row(out_dir, id)
     if row is None:
@@ -81,9 +82,8 @@ def get_work_clear_packs(
     """The clear-packs loop for an interactive agent (``auditor/clear_packs.py``): the text the MCP prompt
     ``clear_packs`` gives and the work page's form copies a line fetching. Read-only, no auth: every step it describes
     needs the agent's token."""
-    from conductor.publish import public_base_url
-
     from auditor import clear_packs
+    from conductor.publish import public_base_url
 
     try:  # arguments first, so `help` (or a typo) answers the usage, not "no such repo"
         res = clear_packs.instructions(public_base_url() or str(request.base_url).rstrip("/"), repo=repo.strip(),

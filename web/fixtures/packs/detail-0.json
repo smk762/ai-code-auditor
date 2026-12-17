@@ -1,0 +1,67 @@
+{
+ "id": "pack-forge-0000",
+ "title": "File handle kept open after an early return",
+ "status": "open",
+ "kind": "nightly",
+ "layer": "specialist",
+ "severity": "CRITICAL",
+ "score": 0.24,
+ "repo": "forge",
+ "path": "app/store.py",
+ "detected_at": "2026-01-09T03:00:00+00:00",
+ "draft_pr_url": "https://github.com/example/forge/pull/7",
+ "finding_class": "resource_leak",
+ "class_parent": "",
+ "line": 12,
+ "run_id": "repo-audit-0001",
+ "merged_prs": [
+  {
+   "repo": "forge",
+   "number": 5,
+   "title": "fix(queue): close the file on every path",
+   "url": "https://github.com/example/forge/pull/5",
+   "merged_at": "2026-01-07T03:00:00+00:00"
+  }
+ ],
+ "duplicate_of": "",
+ "recurrence_of": "pack-forge-0900",
+ "brief_html": "<ul>\n<li><strong>kind:</strong> nightly</li>\n<li><strong>repo:</strong> forge</li>\n</ul>\n<h2 id=\"brief-finding\">Finding</h2>\n<p><code>drain()</code> returns before <code>close()</code> when the queue is empty, so each empty poll keeps one file open.</p>\n<h2 id=\"brief-recommendation\">Recommendation</h2>\n<p>Open the file in a <code>with</code> block, so every return closes it.</p>\n<h2 id=\"brief-verify\">Verify</h2>\n<pre><code>pytest tests/test_queue.py\n</code></pre>\n<h2 id=\"brief-done-means\">Done means</h2>\n<ul>\n<li>A test that fails on <code>dev</code> and passes with your fix.</li>\n</ul>\n",
+ "history": [
+  {
+   "status": "claimed",
+   "at": "2026-01-08T21:00:00+00:00",
+   "note": "taken by the loop",
+   "agent": "example-agent"
+  },
+  {
+   "status": "open",
+   "at": "2026-01-09T01:00:00+00:00",
+   "note": "released: needs a fixture",
+   "agent": ""
+  }
+ ],
+ "evidence": null,
+ "feedback": [
+  {
+   "category": "cant_reproduce",
+   "message": "The queue never drains in a unit test.",
+   "agent": "example:model",
+   "at": "2026-01-09T01:00:00+00:00",
+   "copied_from": "src/jobs/worker.py:40"
+  }
+ ],
+ "class_unverified": true,
+ "class_exception": "",
+ "guard": null,
+ "finding": {
+  "id": 101,
+  "run_id": "repo-audit-0001"
+ },
+ "wiki": [
+  {
+   "slug": "architecture",
+   "title": "Architecture",
+   "cites": true
+  }
+ ]
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { backlogChange, openOf, recent, totalOf } from "./history/trend";
-import { OPEN_WORK, shownGroups, toggled } from "./show";
+import { groupsOfStatus, OPEN_WORK, shownGroups, toggled } from "./show";
 
 describe("the statuses shown", () => {
   it("come from the address, then this browser, then are the open ones", () => {
@@ -8,6 +8,12 @@ describe("the statuses shown", () => {
     expect(shownGroups("", "resolved")).toEqual(["resolved"]);
     expect(shownGroups("wontfix,todo", "resolved")).toEqual(["todo", "wontfix"]);
     expect(shownGroups("nonsense", "")).toEqual([...OPEN_WORK]);
+  });
+  it("follow a link from the packs list this page replaced", () => {
+    expect(groupsOfStatus("open")).toBe("todo");
+    expect(groupsOfStatus("claimed,in_progress,wontfix")).toBe("in_flight,wontfix,duplicate");
+    expect(groupsOfStatus("all").split(",")).toHaveLength(7);
+    expect(groupsOfStatus("nonsense")).toBe("");
   });
   it("keep at least one", () => {
     expect(toggled(["todo"], "todo")).toEqual(["todo"]);

@@ -16,7 +16,7 @@ const write = (key: string, value: string | null) => {
   try { if (value === null) sessionStorage.removeItem(key); else sessionStorage.setItem(key, value); } catch { /* blocked or full */ }
 };
 
-/** `/ui/packs?repo=forge&open=abc` → the list itself, without the item open over it. */
+/** `/ui/work?repo=forge&open=abc` → the list itself, without the item open over it. */
 export function listUrl(pathname: string, search: string): string {
   const qs = new URLSearchParams(search);
   qs.delete("open");

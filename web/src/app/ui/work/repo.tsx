@@ -26,11 +26,15 @@ export function useRepo(): [string, (repo: string) => void] {
   return [state.repo || kept, choose];
 }
 
-export function RepoPick({ repos, value, onChange }: { repos: RepoWork[]; value: string; onChange: (repo: string) => void }) {
+/** `every`: "" is every repo, not none chosen yet. */
+export function RepoPick({ repos, value, onChange, every = false }: {
+  repos: RepoWork[]; value: string; onChange: (repo: string) => void; every?: boolean;
+}) {
+  const open = repos.reduce((n, r) => n + r.todo + r.unverified, 0);
   return (
     <label>Repo{" "}
       <select value={value} onChange={(e) => onChange(e.target.value)}>
-        <option value="">choose…</option>
+        <option value="">{every ? `all repos${repos.length ? ` (${int(open)} open)` : ""}` : "choose…"}</option>
         {value && !repos.some((r) => r.repo === value) && <option value={value}>{value}</option>}
         {repos.map((r) => (
           <option key={r.repo} value={r.repo}>

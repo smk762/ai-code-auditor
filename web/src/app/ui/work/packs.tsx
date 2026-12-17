@@ -48,5 +48,6 @@ export function PackPanel({ id }: { id: string }) {
   );
 }
 
-export const handoffLimit = (n: number, max: number) =>
-  `${int(n)} selected: the ${max} most severe are handed over, since agents stall on long lists.`;
+/** `perRepo`: the selection may span repos, and the hand-off takes the most severe of each. */
+export const handoffLimit = (n: number, max: number, perRepo = false) =>
+  `${int(n)} selected: the ${max} most severe${perRepo ? " of each repo" : ""} are handed over, since agents stall on long lists.`;

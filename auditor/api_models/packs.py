@@ -1,56 +1,8 @@
-"""Packs: the list, one pack, the packs near it, and a status change (``auditor/ui_packs.py``)."""
+"""Packs: one pack, the packs near it, and a status change (``auditor/ui_packs.py``)."""
 from __future__ import annotations
-
-from typing import Literal
 
 from auditor.api_models import Shape
 from auditor.api_models.findings import MergedPr, WikiPage
-
-
-class PackRow(Shape):
-    id: str
-    title: str
-    repo: str
-    kind: str
-    layer: str
-    severity: str
-    score: float
-    status: str
-    path: str
-    status_updated_at: str
-    detected_at: str
-    draft_pr_url: str
-    finding_class: str
-    class_parent: str
-    class_exception: bool
-
-
-class PackFacets(Shape):
-    repos: list[str]
-    kinds: list[str]
-    layers: list[str]
-    classes: list[str]
-
-
-class PackFilters(Shape):
-    repo: str
-    layer: str
-    kind: str
-    severity: str
-    q: str
-    cls: str
-    status: str
-    sort: Literal["priority", "found", "moved"]
-    limit: int
-    offset: int
-
-
-class PacksList(Shape):
-    packs: list[PackRow]
-    total: int
-    statuses: dict[str, int]
-    facets: PackFacets
-    filters: PackFilters
 
 
 class HistoryEntry(Shape):

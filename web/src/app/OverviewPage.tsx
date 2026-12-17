@@ -44,7 +44,7 @@ function target(kind: Data["attention"][number]["kind"], d: Data): string {
     case "prs_blocked": return prsUrl({ state: "blocked" });
     case "decisions": return menu("Night", "/ui/night");
     case "packs_high": return openPacksUrl({ severity: "CRITICAL,HIGH" });
-    case "packs_unverified": return "/ui/packs";
+    case "packs_unverified": return "/ui/work?show=unverified";
   }
 }
 
@@ -75,7 +75,7 @@ function Tiles({ d }: { d: Data }) {
             <AppLink href={findingsUrl({ severity: "CRITICAL" })}>{int(f.by_severity.CRITICAL)} critical</AppLink> · <AppLink href={findingsUrl({ severity: "HIGH" })}>{int(f.by_severity.HIGH)} high</AppLink> · {f.pipeline} {ago(f.started_at)}
           </>
         ) : "no run has findings stored yet"} />
-      <Kpi label="Open packs" value={p ? <AppLink href="/ui/packs">{int(st.open)}</AppLink> : "—"}
+      <Kpi label="Open packs" value={p ? <AppLink href="/ui/work">{int(st.open)}</AppLink> : "—"}
         note={p ? `${int((st.claimed ?? 0) + (st.in_progress ?? 0))} claimed or in progress · ${int(p.total)} total` : "pack index unavailable"} />
       <Kpi label="Open pull requests" value={prs ? <AppLink href={prsUrl()}>{int(prs.open)}</AppLink> : "—"}
         note={prs ? <><AppLink href={prsUrl({ state: "ready" })}>{int(prs.ready)} ready</AppLink> · <AppLink href={prsUrl({ state: "blocked" })}>{int(prs.blocked)} blocked</AppLink> · {ago(prs.generated_at)}</> : "not read from GitHub yet"} />

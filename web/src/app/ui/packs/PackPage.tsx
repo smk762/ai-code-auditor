@@ -8,7 +8,7 @@ export function PackPage() {
   const id = usePathIds("/ui/packs")[0] ?? "";
   return (
     <>
-      <Crumbs items={[{ label: "Packs", href: "/ui/packs" }, { label: id }]} list="packs" base="/ui/packs" id={id} urlOf={packUrl} />
+      <Crumbs items={[{ label: "Work", href: "/ui/work" }, { label: id }]} list="work" base="/ui/work" id={id} urlOf={packUrl} />
       <PackDetail id={id} />
     </>
   );

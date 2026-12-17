@@ -13313,111 +13313,6 @@
         "title": "PackDetail",
         "type": "object"
       },
-      "PackFacets": {
-        "additionalProperties": false,
-        "properties": {
-          "classes": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Classes",
-            "type": "array"
-          },
-          "kinds": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Kinds",
-            "type": "array"
-          },
-          "layers": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Layers",
-            "type": "array"
-          },
-          "repos": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Repos",
-            "type": "array"
-          }
-        },
-        "required": [
-          "repos",
-          "kinds",
-          "layers",
-          "classes"
-        ],
-        "title": "PackFacets",
-        "type": "object"
-      },
-      "PackFilters": {
-        "additionalProperties": false,
-        "properties": {
-          "cls": {
-            "title": "Cls",
-            "type": "string"
-          },
-          "kind": {
-            "title": "Kind",
-            "type": "string"
-          },
-          "layer": {
-            "title": "Layer",
-            "type": "string"
-          },
-          "limit": {
-            "title": "Limit",
-            "type": "integer"
-          },
-          "offset": {
-            "title": "Offset",
-            "type": "integer"
-          },
-          "q": {
-            "title": "Q",
-            "type": "string"
-          },
-          "repo": {
-            "title": "Repo",
-            "type": "string"
-          },
-          "severity": {
-            "title": "Severity",
-            "type": "string"
-          },
-          "sort": {
-            "enum": [
-              "priority",
-              "found",
-              "moved"
-            ],
-            "title": "Sort",
-            "type": "string"
-          },
-          "status": {
-            "title": "Status",
-            "type": "string"
-          }
-        },
-        "required": [
-          "repo",
-          "layer",
-          "kind",
-          "severity",
-          "q",
-          "cls",
-          "status",
-          "sort",
-          "limit",
-          "offset"
-        ],
-        "title": "PackFilters",
-        "type": "object"
-      },
       "PackGc": {
         "additionalProperties": false,
         "properties": {
@@ -13589,44 +13484,6 @@
           "open_by_severity"
         ],
         "title": "PackWork",
-        "type": "object"
-      },
-      "PacksList": {
-        "additionalProperties": false,
-        "properties": {
-          "facets": {
-            "$ref": "#/components/schemas/PackFacets"
-          },
-          "filters": {
-            "$ref": "#/components/schemas/PackFilters"
-          },
-          "packs": {
-            "items": {
-              "$ref": "#/components/schemas/auditor__api_models__packs__PackRow"
-            },
-            "title": "Packs",
-            "type": "array"
-          },
-          "statuses": {
-            "additionalProperties": {
-              "type": "integer"
-            },
-            "title": "Statuses",
-            "type": "object"
-          },
-          "total": {
-            "title": "Total",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "packs",
-          "total",
-          "statuses",
-          "facets",
-          "filters"
-        ],
-        "title": "PacksList",
         "type": "object"
       },
       "Pair": {
@@ -24301,7 +24158,7 @@
             "type": "string"
           },
           "pack": {
-            "$ref": "#/components/schemas/auditor__api_models__work__PackRow"
+            "$ref": "#/components/schemas/WorkRow"
           }
         },
         "required": [
@@ -24314,6 +24171,13 @@
       "WorkQueue": {
         "additionalProperties": false,
         "properties": {
+          "classes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Classes",
+            "type": "array"
+          },
           "counts": {
             "additionalProperties": {
               "type": "integer"
@@ -24394,6 +24258,7 @@
           "offset",
           "counts",
           "kinds",
+          "classes",
           "open",
           "next_up",
           "handoff_max"
@@ -24428,9 +24293,24 @@
       "WorkRow": {
         "additionalProperties": false,
         "properties": {
+          "class_exception": {
+            "title": "Class Exception",
+            "type": "boolean"
+          },
           "class_parent": {
             "title": "Class Parent",
             "type": "string"
+          },
+          "detected_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detected At"
           },
           "draft_pr_url": {
             "title": "Draft Pr Url",
@@ -24471,6 +24351,10 @@
           },
           "path": {
             "title": "Path",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
             "type": "string"
           },
           "score": {
@@ -24522,7 +24406,10 @@
           "line",
           "draft_pr_url",
           "finding_class",
-          "class_parent"
+          "class_parent",
+          "class_exception",
+          "repo",
+          "detected_at"
         ],
         "title": "WorkRow",
         "type": "object"
@@ -25270,90 +25157,6 @@
         "title": "Split",
         "type": "object"
       },
-      "auditor__api_models__packs__PackRow": {
-        "additionalProperties": false,
-        "properties": {
-          "class_exception": {
-            "title": "Class Exception",
-            "type": "boolean"
-          },
-          "class_parent": {
-            "title": "Class Parent",
-            "type": "string"
-          },
-          "detected_at": {
-            "title": "Detected At",
-            "type": "string"
-          },
-          "draft_pr_url": {
-            "title": "Draft Pr Url",
-            "type": "string"
-          },
-          "finding_class": {
-            "title": "Finding Class",
-            "type": "string"
-          },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "kind": {
-            "title": "Kind",
-            "type": "string"
-          },
-          "layer": {
-            "title": "Layer",
-            "type": "string"
-          },
-          "path": {
-            "title": "Path",
-            "type": "string"
-          },
-          "repo": {
-            "title": "Repo",
-            "type": "string"
-          },
-          "score": {
-            "title": "Score",
-            "type": "number"
-          },
-          "severity": {
-            "title": "Severity",
-            "type": "string"
-          },
-          "status": {
-            "title": "Status",
-            "type": "string"
-          },
-          "status_updated_at": {
-            "title": "Status Updated At",
-            "type": "string"
-          },
-          "title": {
-            "title": "Title",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "title",
-          "repo",
-          "kind",
-          "layer",
-          "severity",
-          "score",
-          "status",
-          "path",
-          "status_updated_at",
-          "detected_at",
-          "draft_pr_url",
-          "finding_class",
-          "class_parent",
-          "class_exception"
-        ],
-        "title": "PackRow",
-        "type": "object"
-      },
       "auditor__api_models__structure__PackRef": {
         "additionalProperties": false,
         "properties": {
@@ -25713,113 +25516,6 @@
           "arms"
         ],
         "title": "Split",
-        "type": "object"
-      },
-      "auditor__api_models__work__PackRow": {
-        "additionalProperties": false,
-        "properties": {
-          "class_parent": {
-            "title": "Class Parent",
-            "type": "string"
-          },
-          "draft_pr_url": {
-            "title": "Draft Pr Url",
-            "type": "string"
-          },
-          "finding_class": {
-            "title": "Finding Class",
-            "type": "string"
-          },
-          "group": {
-            "enum": [
-              "todo",
-              "in_flight",
-              "unverified",
-              "resolved",
-              "wontfix",
-              "duplicate",
-              "obsolete"
-            ],
-            "title": "Group",
-            "type": "string"
-          },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "kind": {
-            "title": "Kind",
-            "type": "string"
-          },
-          "kind_label": {
-            "title": "Kind Label",
-            "type": "string"
-          },
-          "line": {
-            "title": "Line",
-            "type": "integer"
-          },
-          "path": {
-            "title": "Path",
-            "type": "string"
-          },
-          "repo": {
-            "title": "Repo",
-            "type": "string"
-          },
-          "score": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Score"
-          },
-          "severity": {
-            "title": "Severity",
-            "type": "string"
-          },
-          "status": {
-            "title": "Status",
-            "type": "string"
-          },
-          "status_updated_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Status Updated At"
-          },
-          "title": {
-            "title": "Title",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "title",
-          "kind",
-          "kind_label",
-          "severity",
-          "score",
-          "status",
-          "group",
-          "status_updated_at",
-          "path",
-          "line",
-          "draft_pr_url",
-          "finding_class",
-          "class_parent",
-          "repo"
-        ],
-        "title": "PackRow",
         "type": "object"
       }
     }
@@ -28808,160 +28504,6 @@
         ]
       }
     },
-    "/audit/packs/list.json": {
-      "get": {
-        "description": "One page of packs, filtered, with how many the filters match in each status.",
-        "operationId": "get_packs_list_json_audit_packs_list_json_get",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "repo",
-            "required": false,
-            "schema": {
-              "default": "",
-              "title": "Repo",
-              "type": "string"
-            }
-          },
-          {
-            "description": "world_model | specialist",
-            "in": "query",
-            "name": "layer",
-            "required": false,
-            "schema": {
-              "default": "",
-              "description": "world_model | specialist",
-              "title": "Layer",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "kind",
-            "required": false,
-            "schema": {
-              "default": "",
-              "title": "Kind",
-              "type": "string"
-            }
-          },
-          {
-            "description": "comma-separated, e.g. CRITICAL,HIGH",
-            "in": "query",
-            "name": "severity",
-            "required": false,
-            "schema": {
-              "default": "",
-              "description": "comma-separated, e.g. CRITICAL,HIGH",
-              "title": "Severity",
-              "type": "string"
-            }
-          },
-          {
-            "description": "substring of id, title, file or repo",
-            "in": "query",
-            "name": "q",
-            "required": false,
-            "schema": {
-              "default": "",
-              "description": "substring of id, title, file or repo",
-              "title": "Q",
-              "type": "string"
-            }
-          },
-          {
-            "description": "finding class (#53): its packs and its class pack",
-            "in": "query",
-            "name": "cls",
-            "required": false,
-            "schema": {
-              "default": "",
-              "description": "finding class (#53): its packs and its class pack",
-              "title": "Cls",
-              "type": "string"
-            }
-          },
-          {
-            "description": "comma-separated statuses; default: every one",
-            "in": "query",
-            "name": "status",
-            "required": false,
-            "schema": {
-              "default": "",
-              "description": "comma-separated statuses; default: every one",
-              "title": "Status",
-              "type": "string"
-            }
-          },
-          {
-            "description": "most severe first, or newest",
-            "in": "query",
-            "name": "sort",
-            "required": false,
-            "schema": {
-              "default": "priority",
-              "description": "most severe first, or newest",
-              "enum": [
-                "priority",
-                "found",
-                "moved"
-              ],
-              "title": "Sort",
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "default": 100,
-              "maximum": 500,
-              "minimum": 1,
-              "title": "Limit",
-              "type": "integer"
-            }
-          },
-          {
-            "in": "query",
-            "name": "offset",
-            "required": false,
-            "schema": {
-              "default": 0,
-              "minimum": 0,
-              "title": "Offset",
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PacksList"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "summary": "Get Packs List Json",
-        "tags": [
-          "ui"
-        ]
-      }
-    },
     "/audit/packs/{pack_id}/detail.json": {
       "get": {
         "description": "One pack for its page: the brief as safe HTML, status history, evidence, feedback, class guard, and the\nfinding, PRs and wiki pages it goes with. ``/audit/packs/{pack_id}`` is the pack as stored.",
@@ -31843,17 +31385,17 @@
     },
     "/audit/work/queue.json": {
       "get": {
-        "description": "One page of a repo's packs, counts per status group, and the open ones a hand-off would take first\n(``GET /audit/work.json`` answers every pack at once).",
+        "description": "One page of the packs of a repo or of every repo, counts per status group, and the open ones a hand-off would\ntake first (``GET /audit/work.json`` answers every pack at once).",
         "operationId": "get_work_queue_json_audit_work_queue_json_get",
         "parameters": [
           {
-            "description": "omit: the repo list only",
+            "description": "omit: every repo",
             "in": "query",
             "name": "repo",
             "required": false,
             "schema": {
               "default": "",
-              "description": "omit: the repo list only",
+              "description": "omit: every repo",
               "maxLength": 200,
               "title": "Repo",
               "type": "string"
@@ -31899,15 +31441,41 @@
             }
           },
           {
-            "description": "text in a title, id or path",
+            "description": "text in a title, id, path or repo",
             "in": "query",
             "name": "q",
             "required": false,
             "schema": {
               "default": "",
-              "description": "text in a title, id or path",
+              "description": "text in a title, id, path or repo",
               "maxLength": 200,
               "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "description": "a finding class: its packs and its class pack",
+            "in": "query",
+            "name": "cls",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "a finding class: its packs and its class pack",
+              "maxLength": 100,
+              "title": "Cls",
+              "type": "string"
+            }
+          },
+          {
+            "description": "specialist (the work, default) or world_model",
+            "in": "query",
+            "name": "layer",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "specialist (the work, default) or world_model",
+              "maxLength": 20,
+              "title": "Layer",
               "type": "string"
             }
           },
@@ -31919,7 +31487,8 @@
               "default": "severity",
               "enum": [
                 "severity",
-                "updated"
+                "updated",
+                "found"
               ],
               "title": "Sort",
               "type": "string"
