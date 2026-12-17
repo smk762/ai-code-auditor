@@ -3133,6 +3133,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             timeout_s=timeout_s, repo_cfg=repo_cfg, caller=validate_result_cache.caller_identity(action_log.current()))
         reused = kept.get()
         suite_envs: list[Path] = []
+        suite_ids: dict[str, str] = {}
         with action_log.phase("suite"):
             if reused is not None:
                 val_result = reused
@@ -3142,6 +3143,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                         repo_cfg, repo_copy, changed, timeout_s=timeout_s,
                         cache_dir=venv_cache, base_tree=_base_tree, node_cache_dir=node_cache, base_runs=base_runs,
                     )
+                suite_ids = validate_result_cache.snapshot(suite_envs)  # the envs as this run ended
         if reused is not None:
             action_log.note(suite_reused=True, reused_request=kept.hit.get("request", ""))
         if base_runs is not None:
@@ -3157,7 +3159,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                 logger.warning("validate_patch: timeout circuit opened for %s on %s", request.repo, base.sha[:12])
             elif hit:
                 action_log.note(circuit="timeout_counted")
-        action_log.note(tool=val_result.tool, ms_tests=val_result.duration_ms,
+        # a reused run took no test time in this request (its own duration_ms stays on the response)
+        action_log.note(tool=val_result.tool, ms_tests=0 if reused is not None else val_result.duration_ms,
                         base_failures=len(val_result.base_failures or []),
                         **{f"tests_{k}": v for k, v in (val_result.tests or {}).items() if isinstance(v, int)})
 
@@ -3294,7 +3297,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         if reused is None and not wire.tripped:
             from datetime import datetime, timezone
 
-            if kept.put(val_result, suite_envs, request_id=action_log.request_id() or "",
+            if kept.put(val_result, suite_envs, request_id=action_log.request_id() or "", identities=suite_ids,
                         ran_at=datetime.now(timezone.utc).isoformat(timespec="seconds")):
                 action_log.note(suite_kept=True)
         return JSONResponse({**response, "attribution": _attribution()})

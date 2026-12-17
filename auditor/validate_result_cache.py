@@ -64,7 +64,7 @@ MAX_AGE_S = 7 * 86400
 _SHA_LENGTHS = (40, 64)
 # The code that runs and judges a patched suite run: any change to it starts afresh. Read, never imported.
 _CODE = ("validator.py", "netns.py", "validate_node.py", "validate_base_cache.py", "contracts.py", "tripwire.py",
-         "validate_result_cache.py")
+         "validate_result_cache.py", "validate_base.py", "validate_cache.py", "proc.py", "safe_paths.py")
 
 _envs: contextvars.ContextVar[list[Path] | None] = contextvars.ContextVar("validate_result_envs", default=None)
 
@@ -83,12 +83,19 @@ def validator_version() -> str:
             h.update(name.encode() + b"\0" + (here / name).read_bytes())
         except OSError:
             h.update(name.encode() + b"\0missing")
-    net = here.parent / "config" / "validate_network.yaml"
-    try:
-        h.update(b"net\0" + net.read_bytes())
-    except OSError:
-        h.update(b"net\0none")
     return h.hexdigest()[:16]
+
+
+def network_allowances() -> str:
+    """The network allow list as :mod:`netns` reads it (``config_path``: a profile's own copy when it has one), read
+    for each request rather than once per process: an allowance changed without a restart is another key."""
+    from auditor.netns import CONFIG_FILE
+    from auditor.profile import config_path
+
+    try:
+        return hashlib.sha256(config_path(CONFIG_FILE).read_bytes()).hexdigest()[:16]
+    except OSError:
+        return "none"
 
 
 def note_env(python: Path) -> None:
@@ -111,10 +118,11 @@ def recording() -> Iterator[list[Path]]:
 
 
 def caller_identity(current: dict[str, Any] | None) -> str:
-    """Who asked, as the action log knows it: "" (nothing kept or reused) when the request isn't authenticated."""
+    """Who asked, as the action log knows it: an agent's or the host jobs' token, or the shared token. "" (nothing
+    kept or reused) for anything else: no auth, an open API, or a person's auth code or JWT, which name no one."""
     cur = current or {}
     caller = str(cur.get("caller") or "")
-    if not caller or caller == "none":
+    if not (caller == "token" or caller.startswith(("agent:", "job:"))):
         return ""
     return "|".join([caller, str(cur.get("agent") or ""), str(cur.get("token_sha") or "")])
 
@@ -134,12 +142,24 @@ def keepable(result: ValidationResult, envs: list[Path]) -> bool:
     if not result.passed or result.skipped_reason or result.tool != "pytest" or result.errors:
         return False
     tests = result.tests or {}
-    if not isinstance(tests.get("passed"), int) or tests["passed"] < 1 or tests.get("failed") or tests.get("errors"):
-        return False
+    if not isinstance(tests.get("passed"), int) or tests["passed"] < 1 or tests.get("partial"):
+        return False  # partial: a project's run had no pytest summary, so its count is unknown
+    # The patched run's own counts still hold the failures its base rerun confirmed as the commit's own: those are
+    # kept with the pass, any failure beyond them is not.
+    confirmed = 0
     for lists in (result.base_failures or {}).values():
-        if isinstance(lists, dict) and lists.get("flaky"):
+        if not isinstance(lists, dict) or lists.get("flaky"):
             return False
+        confirmed += len(lists.get("failed") or []) + len(lists.get("errored") or [])
+    if int(tests.get("failed") or 0) + int(tests.get("errors") or 0) > confirmed:
+        return False
     return bool(envs) and all(env_identity(p) for p in envs)
+
+
+def snapshot(envs: list[Path]) -> dict[str, str]:
+    """Each env's identity now: taken as the suite run ends, so an env rebuilt later in the request (while the
+    evidence bar runs) isn't credited with this run."""
+    return {str(p): env_identity(p) for p in dict.fromkeys(envs)}
 
 
 @dataclass
@@ -161,7 +181,10 @@ class KeptResults:
             return None
         if not isinstance(data, dict) or data.get("key") != self.key:
             return None
-        if time.time() - float(data.get("at") or 0) > MAX_AGE_S:
+        try:
+            if time.time() - float(data.get("at") or 0) > MAX_AGE_S:
+                return None
+        except (TypeError, ValueError):
             return None
         envs = data.get("envs")
         if not isinstance(envs, list) or not envs:
@@ -176,24 +199,28 @@ class KeptResults:
             result = ValidationResult(**{k: r[k] for k in ("passed", "tool", "duration_ms", "errors", "raw_output")},
                                       skipped_reason=str(r.get("skipped_reason") or ""), tests=dict(r.get("tests") or {}),
                                       base_failures=dict(r.get("base_failures") or {}))
-        except (KeyError, TypeError):
+        except (KeyError, TypeError, ValueError):
             return None
         if not keepable(result, [Path(str(e["python"])) for e in envs]):
             return None
         self.hit = {"at": str(data.get("ran_at") or ""), "request": str(data.get("request") or "")}
         return result
 
-    def put(self, result: ValidationResult, envs: list[Path], *, request_id: str = "", ran_at: str = "") -> bool:
-        """Keep *result* if :func:`keepable`. Never raises: a run that can't be kept just runs again next time."""
+    def put(self, result: ValidationResult, envs: list[Path], *, request_id: str = "", ran_at: str = "",
+            identities: dict[str, str] | None = None) -> bool:
+        """Keep *result* if :func:`keepable`. *identities* is :func:`snapshot` of *envs* as the run ended: an env
+        that has changed since is not kept. Never raises: a run that can't be kept just runs again next time."""
         if not self.key or not keepable(result, envs):
             return False
+        now = snapshot(envs)
+        if identities is not None and any(identities.get(p) != i for p, i in now.items()):
+            return False
         line = {"key": self.key, "at": int(time.time()), "ran_at": ran_at, "request": request_id,
-                "envs": [{"python": str(p), "identity": env_identity(p)} for p in dict.fromkeys(envs)],
-                "result": asdict(result)}
+                "envs": [{"python": p, "identity": i} for p, i in now.items()], "result": asdict(result)}
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
             atomic_write_text(self.directory / f"{self.key}.json", json.dumps(line, sort_keys=True))
-        except OSError as exc:
+        except (OSError, TypeError, ValueError) as exc:
             logger.warning("could not keep a validate_patch run: %s", exc)
             return False
         prune(self.directory, max_age_s=MAX_AGE_S)
@@ -221,7 +248,7 @@ def for_request(output_dir: str | Path, *, repo: str, base: Any, pinned: bool, p
         "repo": repo, "sha": sha, "pinned": bool(pinned), "prefix": str(getattr(base, "prefix", "") or ""),
         "patch": hashlib.sha256(patch.encode("utf-8", "surrogateescape")).hexdigest(),
         "timeout_s": int(timeout_s), "repo_cfg": _digest(repo_cfg), "validator": validator_version(),
-        "ci_python": ci_python_flag(), "caller": caller,
+        "network_allowances": network_allowances(), "ci_python": ci_python_flag(), "caller": caller,
         # how the tests are isolated (netns): a run made with the network or the filesystem open isn't this one
         "isolation": [os.getenv("AI_AUDIT_VALIDATE_NETWORK", ""), os.getenv("AI_AUDIT_VALIDATE_FS", "")],
     }

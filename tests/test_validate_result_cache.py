@@ -116,11 +116,13 @@ def test_an_env_rebuilt_with_other_versions_or_evicted_is_a_miss(tmp_path) -> No
     (_passed(tests={"passed": 0, "failed": 0}), None),
     (_passed(tests={}), None),
     (_passed(tests={"passed": 4, "failed": 1}), None),
+    (_passed(tests={"passed": 4, "failed": 0, "partial": True}), None),
+    (_passed(tests={"passed": 4, "failed": 2}, base_failures={"svc": {"failed": ["t::env"]}}), None),
     (_passed(base_failures={".": {"failed": [], "errored": [], "flaky": ["t::flaky"]}}), None),
     (_passed(), []),
     (_passed(), ["no-identity"]),
 ], ids=["failed", "skipped", "lint-only-part", "lint-only", "npm-part", "errors", "no-tests", "no-count",
-        "a-failure", "a-flake-set-aside", "no-envs", "env-without-identity"])
+        "a-failure", "a-partial-count", "more-failures-than-the-base-confirmed", "a-flake-set-aside", "no-envs", "env-without-identity"])
 def test_a_run_that_is_not_a_clean_complete_pass_is_never_kept(tmp_path, result, envs) -> None:
     used = [_env()] if envs is None else [Path("/cache/nobody/bin/python")] if envs == ["no-identity"] else []
     assert not _kept(tmp_path).put(result, used)
@@ -128,8 +130,24 @@ def test_a_run_that_is_not_a_clean_complete_pass_is_never_kept(tmp_path, result,
 
 
 def test_a_failure_confirmed_on_the_base_is_kept_with_the_pass(tmp_path) -> None:
-    assert _kept(tmp_path).put(_passed(base_failures={"svc": {"failed": ["t::env"]}}), [_env()])
+    # the patched run's own count still holds the failure its base rerun confirmed (validator._against_base)
+    run = _passed(tests={"passed": 40, "failed": 1, "skipped": 0}, base_failures={"svc": {"failed": ["t::env"]}})
+    assert _kept(tmp_path).put(run, [_env()])
     assert _kept(tmp_path).get().base_failures == {"svc": {"failed": ["t::env"]}}
+
+
+def test_an_env_that_changed_after_the_run_ended_is_not_kept(tmp_path) -> None:
+    env = _env(identity="id-1")
+    ids = validate_result_cache.snapshot([env])
+    ENVS[str(env)] = "id-2"  # rebuilt with other versions while the evidence bar ran
+    assert not _kept(tmp_path).put(_passed(), [env], identities=ids)
+    assert _kept(tmp_path).put(_passed(), [env], identities=validate_result_cache.snapshot([env]))
+
+
+def test_a_change_in_the_network_allow_list_is_a_miss(tmp_path, monkeypatch) -> None:
+    assert _kept(tmp_path).put(_passed(), [_env()])
+    monkeypatch.setattr(validate_result_cache, "network_allowances", lambda: "changed")
+    assert _kept(tmp_path).get() is None
 
 
 def test_no_caller_or_no_full_commit_or_switched_off_keeps_and_reuses_nothing(tmp_path, monkeypatch) -> None:
@@ -142,6 +160,8 @@ def test_no_caller_or_no_full_commit_or_switched_off_keeps_and_reuses_nothing(tm
     assert validate_result_cache.caller_identity({"caller": "none"}) == ""
     assert validate_result_cache.caller_identity(None) == ""
     assert validate_result_cache.caller_identity({"caller": "token"}) == "token||"
+    for nobody in ("open", "jwt", "auth_code"):  # a person's login or an open API names no one
+        assert validate_result_cache.caller_identity({"caller": nobody}) == ""
 
 
 def test_a_corrupt_foreign_or_old_entry_is_a_miss_and_old_ones_are_pruned(tmp_path) -> None:
@@ -154,6 +174,9 @@ def test_a_corrupt_foreign_or_old_entry_is_a_miss_and_old_ones_are_pruned(tmp_pa
     assert _kept(tmp_path).get() is None
     entry.write_text(text.replace(kept.key, "f" * 64))
     assert _kept(tmp_path).get() is None
+    for field_, bad in (("at", "yesterday"), ("result", {**json.loads(text)["result"], "tests": "x"})):
+        entry.write_text(json.dumps({**json.loads(text), field_: bad}))
+        assert _kept(tmp_path).get() is None
     data = json.loads(text)
     data["at"] = data["at"] - validate_result_cache.MAX_AGE_S - 10
     entry.write_text(json.dumps(data))
