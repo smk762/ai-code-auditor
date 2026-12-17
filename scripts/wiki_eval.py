@@ -52,9 +52,9 @@ from auditor import secret_screen
 from auditor.chunker import extract_code_units
 from auditor.config import load_ecosystem_config
 from auditor.fsutil import atomic_write_text
+from auditor.llm_client import anthropic_sdk_client, anthropic_stream
 from auditor.repo_resolver import resolve_repo_path, resolve_scan_root
 from auditor.repo_scanner import scan_repo
-from auditor.spend_ledger import get_ledger
 from auditor.textio import read_text_lenient
 from wiki.pages import readme_file
 
@@ -198,27 +198,25 @@ notable_omissions. Then rank labels best to worst. Do not reward length or confi
 
 # ---------------------------------------------------------------- helpers
 
-def client() -> anthropic.Anthropic:
-    return anthropic.Anthropic(max_retries=4)
+def client() -> Any:
+    return anthropic_sdk_client(max_retries=4)
 
 
-def call(cl: anthropic.Anthropic, model: str, effort: str, *, system: Any = None,
+def call(cl: Any, model: str, effort: str, *, system: Any = None,
          content: Any, max_tokens: int, schema: dict | None = None) -> dict:
     output_config: dict[str, Any] = {"effort": effort}
     if schema:
         output_config["format"] = {"type": "json_schema", "schema": schema}
     # the repo's code and pages, committed credentials replaced (auditor/secret_screen.py)
-    kwargs: dict[str, Any] = dict(model=model, max_tokens=max_tokens, output_config=output_config,
+    kwargs: dict[str, Any] = dict(max_tokens=max_tokens, output_config=output_config,
                                   messages=[{"role": "user", "content": secret_screen.screen_request(content, where=NOTE)}])
     if system is not None:
         kwargs["system"] = secret_screen.screen_request(system, where=NOTE)
     t0 = time.time()
     try:
-        with cl.messages.stream(**kwargs) as stream:
-            msg = stream.get_final_message()
+        msg, usd = anthropic_stream(LANE, model, note=NOTE, client=cl, **kwargs)
     except anthropic.APIError as exc:
         return {"error": f"{type(exc).__name__}: {exc}", "latency_s": time.time() - t0, "cost": 0.0}
-    usd = get_ledger().record_usage(LANE, model, msg.usage, note=NOTE)
     text = "".join(b.text for b in msg.content if b.type == "text")
     u = msg.usage
     return {

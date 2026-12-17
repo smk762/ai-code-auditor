@@ -447,9 +447,7 @@ class LLMClient:
         """The SDK client for this scan's calls and batches: the key and endpoint health_check vouched for, not
         the SDK's own env defaults."""
         if self._anthropic is None:
-            import anthropic
-
-            self._anthropic = anthropic.Anthropic(
+            self._anthropic = anthropic_sdk_client(
                 api_key=self.api_key or None, base_url=_anthropic_base_url(self.endpoint),
                 max_retries=4, timeout=float(self.timeout_s or 600),
             )
@@ -559,14 +557,12 @@ class LLMClient:
         if self.provider == "anthropic":
             # Token counting is free, and goes through the same base URL and key as a generate call: a wrong
             # endpoint or a dead key fails here instead of on every unit (every merge refresh 404'd 2026-12-03..05).
-            try:
-                import anthropic
-
-                anthropic.Anthropic(api_key=self.api_key or None, base_url=_anthropic_base_url(self.endpoint),
-                                    max_retries=1, timeout=float(timeout or 10)).messages.count_tokens(
-                    model=self.model, messages=[{"role": "user", "content": "ping"}])
-            except Exception as exc:  # noqa: BLE001 — any failure here means every generate call fails too
-                return False, f"Anthropic probe failed at {_anthropic_base_url(self.endpoint) or 'the default URL'}: {exc}"
+            err = probe_anthropic_model(
+                self.model, api_key=self.api_key or None,
+                base_url=_anthropic_base_url(self.endpoint), timeout=float(timeout or 10),
+            )
+            if err:
+                return False, f"Anthropic probe failed at {_anthropic_base_url(self.endpoint) or 'the default URL'}: {err}"
             return True, "ok (endpoint and key probed)"
         return True, "ok (key present; endpoint not probed)"
 
@@ -676,6 +672,54 @@ class LLMClient:
                     unit.id, self.provider, self.model, response,
                 )
         return _heuristic_findings(unit)
+
+
+def anthropic_sdk_client(*, api_key: str | None = None, base_url: str | None = None,
+                         max_retries: int = 4, timeout: float | None = None) -> Any:
+    """Build an Anthropic SDK client inside the gateway (#760)."""
+    import anthropic
+
+    kwargs: dict[str, Any] = {"max_retries": max_retries}
+    if api_key is not None:
+        kwargs["api_key"] = api_key
+    if base_url is not None:
+        kwargs["base_url"] = base_url
+    if timeout is not None:
+        kwargs["timeout"] = timeout
+    return anthropic.Anthropic(**kwargs)
+
+
+def probe_anthropic_model(model: str, *, api_key: str | None = None, base_url: str | None = None,
+                          timeout: float = 15.0) -> str:
+    """'' when ``count_tokens`` for *model* succeeds, else why not. Free (Anthropic doesn't bill it)."""
+    try:
+        anthropic_sdk_client(api_key=api_key, base_url=base_url, max_retries=1, timeout=timeout).messages.count_tokens(
+            model=model, messages=[{"role": "user", "content": "ping"}])
+    except Exception as exc:  # noqa: BLE001 — any failure here means every call on this model fails too
+        return f"{type(exc).__name__}: {str(exc)[:300]}"
+    return ""
+
+
+def anthropic_stream(lane: str, model: str, *, note: str = "", client: Any = None,
+                     max_retries: int = 4, ledger: Any = None, **params: Any) -> tuple[Any, float]:
+    """Check *lane* and *model* caps, screen request text, stream an Anthropic Messages call, and record spend.
+
+    Raises :class:`BudgetExceeded` before building a client or sending a request when over cap (#760).
+    Returns ``(final_message, cost_usd)``.
+    """
+    led = ledger or get_ledger()
+    led.check(lane, model)
+    screened = dict(params)
+    where = note or lane
+    if "messages" in screened:
+        screened["messages"] = secret_screen.screen_request(screened["messages"], where=where)
+    if "system" in screened and screened["system"] is not None:
+        screened["system"] = secret_screen.screen_request(screened["system"], where=where)
+    cl = client if client is not None else anthropic_sdk_client(max_retries=max_retries)
+    with cl.messages.stream(model=model, **screened) as stream:
+        msg = stream.get_final_message()
+    usd = led.record_usage_or_refuse(lane, model, msg.usage, note=note)
+    return msg, usd
 
 
 def _anthropic_base_url(endpoint: str) -> str | None:

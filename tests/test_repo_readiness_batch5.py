@@ -69,7 +69,7 @@ def test_a_malformed_review_findings_list_does_not_abort_the_run(
     real_issue_body = mod.issue_body
     _stub(mod, monkeypatch, tmp_path, broken=set())
     monkeypatch.setattr(mod, "issue_body", real_issue_body)
-    monkeypatch.setattr(mod.anthropic, "Anthropic", lambda **k: object())  # never called: llm_review is stubbed
+    monkeypatch.setattr(mod, "anthropic_sdk_client", lambda **k: object())  # never called: llm_review is stubbed
     reviews = {"argus-good": {"findings": [{"severity": "high", "fix": "x"}, "junk"]},
                "argus-bad": {"findings": None}}
     monkeypatch.setattr(mod, "llm_review", lambda cl, path, pre: reviews.pop(next(iter(reviews))))

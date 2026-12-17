@@ -63,7 +63,6 @@ ALLOWED: dict[str, str] = {
     "auditor/outside_models.py": "the outside-model (xAI/Gemini) chat client; checks and holds the lane for a paid "
                                  "provider, records every call ($0 on a free tier)",
     "auditor/prose_rules.py": "its own lane and model; checks the prose_rules lane before each call, records each",
-    "auditor/watchdog.py": "UNRECORDED, UNCAPPED: a health probe calling count_tokens, which Anthropic doesn't bill",
     "conductor/llm.py": "the conductor's gateway (litellm, raw HTTP fallback, tool-loop client); checks the lane "
                         "before a metered call, records every call",
     "scripts/hunter_eval.py": "eval script; spends through conductor.llm.tool_turn and model_eval.call, both checked "
@@ -73,8 +72,6 @@ ALLOWED: dict[str, str] = {
     "scripts/model_eval.py": "the prompt gate's eval; checks the eval lane (reserves for a batch), records every call",
     "scripts/model_eval_round2.py": "eval script; spends through model_eval.call, checked and recorded",
     "scripts/overflow_eval.py": "eval script; spends through model_eval.call, checked and recorded",
-    "scripts/repo_readiness.py": "UNCAPPED: --llm review records to the wiki lane but never checks it",
-    "scripts/wiki_eval.py": "UNCAPPED: one-off wiki baseline; records to the wiki lane but never checks it",
     "wiki/ask.py": "the wiki's ask route; checks the ask lane, records each call",
     "wiki/batch.py": "Message Batches runner for the wiki and classifiers; reserves the lane before submitting, "
                      "records each result",
