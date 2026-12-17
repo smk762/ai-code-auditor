@@ -254,15 +254,47 @@ def _read_nofollow(path: Path) -> bytes:
         return fh.read()
 
 
+def _declares_no_deps(pkg: Path) -> bool:
+    """*pkg* is a readable package.json (not a link) that names no dependency of any kind: npm has nothing to
+    install, and writes no lockfile for it. A `node --test` project with no dependencies was refused for lack
+    of a lockfile, in validate_patch and in the repro (#839)."""
+    try:
+        data = json.loads(_read_nofollow(pkg))
+    except (OSError, ValueError):
+        return False
+    # A workspaces root installs its packages' deps too: with no lockfile it isn't dependency-free.
+    return isinstance(data, dict) and not any(data.get(f) for f in (*_DEP_FIELDS, "workspaces"))
+
+
+def _no_deps_modules(cache_dir: Path) -> Path:
+    """An empty ``node_modules`` for a project with no dependencies: a cache entry like an installed one (lock
+    file, ``.ready``), so a confined run may read through its link and eviction treats it like the others."""
+    cache_dir = cache_dir.resolve()
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    validate_cache.register_root(cache_dir)
+    entry = cache_dir / "no-deps"
+    with open(cache_dir / f".{entry.name}.lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        if (entry / ".ready").exists():
+            validate_cache.touch(entry)
+        else:
+            shutil.rmtree(entry, ignore_errors=True)
+            (entry / "node_modules").mkdir(parents=True, exist_ok=True)
+            (entry / ".ready").write_text("no dependencies", encoding="utf-8")
+    return entry / "node_modules"
+
+
 def ensure_node_modules(root: Path, cache_dir: Path) -> tuple[Path | None, str]:
     """``node_modules`` holding *root*'s locked deps, installed once per lockfile hash.
 
     ``npm ci --ignore-scripts``: install scripts never run, and the patched tree is not
     touched. Returns ``(node_modules, "")`` or ``(None, error)``."""
     lock = next((root / n for n in LOCKFILES if (root / n).is_file() or (root / n).is_symlink()), None)
-    if lock is None:
-        return None, "no package-lock.json (yarn and pnpm lockfiles aren't supported)"
     pkg = root / "package.json"
+    if lock is None:
+        if _declares_no_deps(pkg):
+            return _no_deps_modules(cache_dir), ""
+        return None, "no package-lock.json (yarn and pnpm lockfiles aren't supported)"
     for f in (pkg, lock):
         # The audited repo is untrusted: a symlinked manifest could point at a host file, whose
         # contents would be copied into the cache and quoted back in npm's parse errors.
@@ -363,8 +395,10 @@ def project_checks(root: Path) -> list[tuple[str, list[str]]]:
     return out
 
 
-def _run(cmd: list[str], cwd: Path, timeout_s: int, tool: str = TOOL, *, isolate: bool = True) -> ValidationResult:
-    """Run *cmd*; on timeout kill its whole process group (npm leaves node children behind).
+def _run(cmd: list[str], cwd: Path, timeout_s: int, tool: str = TOOL, *, isolate: bool = True,
+         env: dict[str, str] | None = None) -> ValidationResult:
+    """Run *cmd*; on timeout kill its whole process group (npm leaves node children behind). *env* adds
+    variables to the child's.
 
     *isolate*: run it with no network route out (:mod:`auditor.netns`, #274). When that can't be done the
     command doesn't run, and the result carries ``skipped_reason``: never a pass or a failure."""
@@ -378,7 +412,7 @@ def _run(cmd: list[str], cwd: Path, timeout_s: int, tool: str = TOOL, *, isolate
                                 raw_output=f"env: node: No such file: {validate_cache.ENV_GONE}")
     t0 = time.monotonic()
     try:
-        proc = subprocess.Popen(net.wrap(cmd), cwd=cwd, env=_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        proc = subprocess.Popen(net.wrap(cmd), cwd=cwd, env={**_env(), **(env or {})}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, encoding="utf-8", errors="replace", start_new_session=True)
     except OSError as exc:
         return ValidationResult(passed=False, tool=tool, duration_ms=0, errors=[str(exc)],
