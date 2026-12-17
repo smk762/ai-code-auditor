@@ -446,3 +446,123 @@ def test_github_get_token_never_follows_a_redirect_or_leaves_api_github(monkeypa
     with pytest.raises(BombadilError):
         gh.get("https://evil.example/steal")
     assert len(sent) == 1
+
+
+def _two_workflow_mirror(tmp_path: Path) -> Mirror:
+    root = tmp_path / "argus-studio"
+    wf = root / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    (wf / "bombadil-a.yml").write_text(NIGHTLY.replace("bombadil/spec.ts", "bombadil/spec-a.ts"))
+    (wf / "bombadil-b.yml").write_text(NIGHTLY.replace("bombadil/spec.ts", "bombadil/spec-b.ts"))
+    return Mirror("argus-studio", "smk762/argus-studio", root)
+
+
+class _MultiWorkflowGitHub:
+    """Routes workflow runs/jobs/artifacts independently for two workflows in the same repo."""
+
+    def __init__(self, states: dict[str, dict]) -> None:
+        self.states = states  # filename -> {run_id, conclusion, trace_zip, error}
+
+    def __call__(self, path: str) -> bytes:
+        for name, st in self.states.items():
+            if f"/workflows/{name}/runs" in path:
+                if st.get("error"):
+                    raise BombadilError(st["error"])
+                return json.dumps({"workflow_runs": [{"id": st["run_id"], "conclusion": st["conclusion"]}]}).encode()
+            rid = st["run_id"]
+            if path.endswith(f"/runs/{rid}/jobs?per_page=100"):
+                return json.dumps({"jobs": []}).encode()
+            if path.endswith(f"/runs/{rid}/artifacts?per_page=100"):
+                arts = [{"id": rid * 10, "name": "bombadil-output", "expired": False}] if st.get("trace_zip") else []
+                return json.dumps({"artifacts": arts}).encode()
+            if path.endswith(f"/artifacts/{rid * 10}/zip"):
+                return st["trace_zip"]
+        raise AssertionError(path)
+
+
+def _trace_zip(*props: str) -> bytes:
+    lines = [
+        json.dumps({"url": "http://127.0.0.1:4173/", "violations": [{"name": p, "violation": {"v": p}}]})
+        for p in props
+    ]
+    return _zip("\n".join(lines))
+
+
+def test_per_workflow_clear_and_replace_keeps_sibling_findings(quiet, memdb, tmp_path: Path) -> None:
+    """#1037: clear and replace Bombadil findings per (repo, workflow), not per repo."""
+    from auditor import ui_runs
+
+    with memdb() as s:
+        s.add(AuditRun(run_id="scan-1", pipeline="repo-audit", status="success",
+                       started_at=NOW, finished_at=NOW, metadata_json={"scanned_repos": ["argus-studio"]}))
+        s.add(FindingRecord(run_id="scan-1", repo="argus-studio", file_path="a.py", line=1,
+                            finding_type="bug", severity="LOW", title="unrelated", source="llm",
+                            created_at=NOW))
+    mirror = _two_workflow_mirror(tmp_path)
+    out = tmp_path / "packs"
+
+    def bombadil_titles() -> set[str]:
+        rows = ui_runs.findings_data("scan-1", output_dir=out)["findings"]
+        return {f["title"] for f in rows if f["source"] == "bombadil"}
+
+    # Initial ingest: both workflows fail with violations.
+    gh = _MultiWorkflowGitHub({
+        "bombadil-a.yml": {"run_id": 11, "conclusion": "failure", "trace_zip": _trace_zip("propA1")},
+        "bombadil-b.yml": {"run_id": 12, "conclusion": "failure", "trace_zip": _trace_zip("propB1")},
+    })
+    res0 = ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")
+    assert res0["errors"] == [] and bombadil_titles() == {"propA1", "propB1"}
+
+    # 1. A errors, B fails -> A's findings stay, B's findings are replaced.
+    gh.states["bombadil-a.yml"] = {"run_id": 21, "conclusion": "failure", "error": "GitHub 500"}
+    gh.states["bombadil-b.yml"] = {"run_id": 22, "conclusion": "failure", "trace_zip": _trace_zip("propB2")}
+    res1 = ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")
+    assert len(res1["errors"]) == 1 and res1["errors"][0]["workflow"] == "bombadil-a.yml"
+    assert res1["cleared"] == []
+    assert bombadil_titles() == {"propA1", "propB2"}
+
+    # 2. A inconclusive (failed with no trace), B green -> A's findings stay, B's findings are cleared.
+    gh.states["bombadil-a.yml"] = {"run_id": 31, "conclusion": "failure", "trace_zip": b""}
+    gh.states["bombadil-b.yml"] = {"run_id": 32, "conclusion": "success", "trace_zip": b""}
+    res2 = ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")
+    assert res2["errors"] == [] and res2["cleared_workflows"] == [{"repo": "argus-studio", "workflow": "bombadil-b.yml"}]
+    assert bombadil_titles() == {"propA1"}
+
+    # 3. A green, B fails -> A's findings are cleared, B's new findings are stored.
+    gh.states["bombadil-a.yml"] = {"run_id": 41, "conclusion": "success", "trace_zip": b""}
+    gh.states["bombadil-b.yml"] = {"run_id": 42, "conclusion": "failure", "trace_zip": _trace_zip("propB3")}
+    res3 = ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")
+    assert res3["errors"] == [] and res3["cleared_workflows"] == [{"repo": "argus-studio", "workflow": "bombadil-a.yml"}]
+    assert bombadil_titles() == {"propB3"}
+
+
+def test_legacy_untagged_bombadil_rows_survive_partial_ingest_and_clear_once_all_workflows_decide(
+        quiet, memdb, tmp_path: Path) -> None:
+    from auditor import ui_runs
+
+    with memdb() as s:
+        s.add(AuditRun(run_id="scan-1", pipeline="repo-audit", status="success",
+                       started_at=NOW, finished_at=NOW, metadata_json={"scanned_repos": ["argus-studio"]}))
+        s.add(FindingRecord(run_id="scan-1", repo="argus-studio", file_path="bombadil/spec-a.ts", line=1,
+                            finding_type="ui_property", severity="HIGH", title="legacyProp", source="bombadil",
+                            created_at=NOW))
+    mirror = _two_workflow_mirror(tmp_path)
+    out = tmp_path / "packs"
+
+    def bombadil_titles() -> set[str]:
+        rows = ui_runs.findings_data("scan-1", output_dir=out)["findings"]
+        return {f["title"] for f in rows if f["source"] == "bombadil"}
+
+    # A errors while B fails: legacy untagged row is kept because we cannot tell whether A owned it.
+    gh = _MultiWorkflowGitHub({
+        "bombadil-a.yml": {"run_id": 51, "conclusion": "failure", "error": "GitHub 502"},
+        "bombadil-b.yml": {"run_id": 52, "conclusion": "failure", "trace_zip": _trace_zip("propB1")},
+    })
+    ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")
+    assert bombadil_titles() == {"legacyProp", "propB1"}
+
+    # Once every workflow in the repo is decided (A green, B fails), legacy untagged rows are dropped.
+    gh.states["bombadil-a.yml"] = {"run_id": 61, "conclusion": "success", "trace_zip": b""}
+    gh.states["bombadil-b.yml"] = {"run_id": 62, "conclusion": "failure", "trace_zip": _trace_zip("propB2")}
+    ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")
+    assert bombadil_titles() == {"propB2"}
