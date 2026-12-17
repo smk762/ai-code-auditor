@@ -65,7 +65,7 @@ def test_the_brief_gives_the_cited_projects_requires_python(tmp_path: Path) -> N
                                                     encoding="utf-8")
     assert pack.requires_python() == ">=3.12"  # the nearest project's, not the root's
     full, compact = pack.to_brief_md(), pack.to_compact_md()
-    assert "## Supported Python" in full and "requires-python: >=3.12" in full and "pack_feedback" in full
+    assert "## Supported Python" in full and "requires-python: >=3.12" in full and "`false_positive`" in full
     block = full.split("## Supported Python", 1)[1].split("## Done means", 1)[0]
     assert "requires-python: >=3.12" in block.split("```")[1]  # inside the untrusted block, not ours
     assert "requires-python: >=3.12" in compact and "excluded Python" in compact

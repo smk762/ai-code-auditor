@@ -1488,9 +1488,10 @@ def _truncate_text(text: str, cap: int) -> tuple[str, bool]:
 
 # What a brief says beside the cited project's requires-python (#700): 11 packs were fixed and "proven" by tests that
 # injected an exception only an excluded Python raises.
-_PYTHON_ASK = ("A finding that holds only on a Python this excludes is not a bug here: close it with `pack_feedback` "
-               "(false_positive), don't fix it, and never prove it with a test that injects the exception.")
-_PYTHON_ASK_SHORT = "Holds only on an excluded Python? pack_feedback false_positive, no fix."
+_PYTHON_ASK = ("A finding that holds only on a Python this excludes is not a bug here: report it as a "
+               "`false_positive` through the pack feedback tool, don't fix it, and never prove it with a test that "
+               "injects the exception.")
+_PYTHON_ASK_SHORT = "Holds only on an excluded Python? Report a false_positive, no fix."
 
 
 def _world_brief_md(data: dict[str, Any], cap: int) -> tuple[str, bool]:
