@@ -72,10 +72,11 @@ def _row(prs, by_pr, *, repo="r", at=None, unattributed=0):
 
 def test_introduced_per_pr_by_credited_agent():
     now = datetime.now(UTC)
-    pr_rows = [{"repo": "r", "number": n, "agent": "opus"} for n in range(1, 11)]
+    pr_rows = [{"repo": "r", "number": n, "agent": "opus", "verified": True} for n in range(1, 11)]
     pr_rows.append({"repo": "r", "number": 11, "agent": "unknown"})
+    pr_rows.append({"repo": "r", "number": 12, "agent": "sonnet", "verified": False})  # a self-reported name
     rows = [_row(list(range(1, 6)), {"1": {"MEDIUM": 2, "LOW": 4}}),
-            _row(list(range(5, 12)), {"11": {"HIGH": 1}}, unattributed=3),  # #5 covered twice: counted once
+            _row([*range(5, 12), 12], {"11": {"HIGH": 1}, "12": {"HIGH": 4}}, unattributed=3),
             _row([20], {"20": {"CRITICAL": 1}}),
             {"repo": "r", "at": now.isoformat(), "introduced_by_severity": {"HIGH": 9}},  # before #675: no split
             _row([30], {"30": {"HIGH": 5}}, at=now - timedelta(days=30))]  # outside the window
@@ -83,6 +84,7 @@ def test_introduced_per_pr_by_credited_agent():
     assert (got["refreshes_split"], got["refreshes_unsplit"], got["unattributed"]) == (3, 1, 3)
     a = got["agents"]
     assert a["opus"]["prs"] == 10 and a["opus"]["introduced_medium_plus"] == 2 and a["opus"]["medium_plus_per_pr"] == 0.2
-    assert a["unknown"] == {"prs": 1, "introduced_by_severity": {"HIGH": 1}, "introduced_medium_plus": 1,
+    assert "sonnet" not in a  # unverified: the claim is not that agent's
+    assert a["unknown"] == {"prs": 2, "introduced_by_severity": {"HIGH": 5}, "introduced_medium_plus": 5,
                             "medium_plus_per_pr": None}  # below the floor: no rate
     assert a[trust_metrics.NOT_AGENT]["introduced_medium_plus"] == 1

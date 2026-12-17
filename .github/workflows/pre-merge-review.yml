@@ -42,4 +42,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+          # the App logins whose markers count (#1049): CI has no merge credential to read the identity from
+          PRE_MERGE_REVIEW_BOTS: ${{ vars.PRE_MERGE_REVIEW_BOTS }}
         run: python -m auditor.pre_merge_review --repo "$REPO" --pr "$PR"

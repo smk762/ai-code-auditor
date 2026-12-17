@@ -52,17 +52,11 @@ def _context(repo, output_dir: Path) -> str:
 
 
 def _anthropic(model: str, effort: str, context: str, question: str, client: Any = None) -> tuple[str, str, float]:
-    from auditor.spend_ledger import get_ledger
+    from auditor.llm_client import anthropic_create
 
-    ledger = get_ledger()
-    ledger.check(LANE)
-    if client is None:
-        import anthropic
-
-        client = anthropic.Anthropic(max_retries=2)
     # the README and notes are the repo's text: committed credentials are replaced (auditor/secret_screen.py)
-    msg = client.messages.create(
-        model=model,
+    msg, cost = anthropic_create(
+        LANE, model, note="ask", client=client, max_retries=2,
         max_tokens=MAX_TOKENS,
         output_config={"effort": effort},
         system=secret_screen.screen_request([{"type": "text", "text": ASK_SYSTEM},
@@ -70,7 +64,6 @@ def _anthropic(model: str, effort: str, context: str, question: str, client: Any
                                             where="ask"),
         messages=secret_screen.screen_request([{"role": "user", "content": question}], where="ask"),
     )
-    cost = ledger.record_usage(LANE, getattr(msg, "model", model) or model, msg.usage, note="ask")
     text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
     return text, msg.stop_reason or "", cost
 

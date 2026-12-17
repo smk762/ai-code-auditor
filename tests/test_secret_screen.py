@@ -280,14 +280,6 @@ def test_the_same_text_is_screened_the_same_way_so_cached_prefixes_stay_identica
 
 # ── fail closed ──────────────────────────────────────────────────────────────
 
-@pytest.fixture
-def no_detector(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setitem(sys.modules, "detect_secrets.core.plugins.util", None)
-    secret_screen._patterns.cache_clear()
-    yield
-    secret_screen._patterns.cache_clear()
-
-
 def test_without_the_detector_the_screen_refuses_and_says_why(no_detector: None) -> None:
     assert not secret_screen.available()
     with pytest.raises(secret_screen.ScreenUnavailable, match="detect-secrets is not installed"):

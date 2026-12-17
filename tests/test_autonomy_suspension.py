@@ -260,3 +260,16 @@ def test_a_suspension_is_due_three_days_after_it_and_its_gates_are_held(tmp_path
     assert suspension.due(sus) == at + timedelta(days=3)
     suspension.suspend(reason=REASON, by="cli", output_dir=tmp_path)
     assert suspension.held_gates(tmp_path) == {"evidence.seeded_recall"}
+
+
+def test_an_unusable_conductor_model_does_not_abort_the_session(monkeypatch, tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    import conductor.session as cs
+
+    monkeypatch.setattr(cs, "load_ecosystem_config", lambda: SimpleNamespace(repos=[], output_dir=str(tmp_path)))
+    monkeypatch.setattr(cs, "sync_mirrors", lambda: [])
+    monkeypatch.setattr(cs, "conductor_agent", lambda: (_ for _ in ()).throw(ValueError("bad model id")))
+    got = cs.run_rest_session(force=True, dry_run=True, enable_pr_review=False, enable_draft_prs=False,
+                              send_webhook=False, ingest_rag=False, output_dir=tmp_path)
+    assert isinstance(got, dict) and got.get("status", {}).get("run_id")

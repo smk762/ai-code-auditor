@@ -189,6 +189,29 @@ def test_the_nightly_pack_loop_caps_each_severity_and_has_no_total(monkeypatch, 
     assert seen["provider_budgets"] == {"anthropic": 10, "xai": 2, "gemini": None, "openai": None}
 
 
+def test_pack_loop_until_after_midnight_is_tomorrow(monkeypatch, tmp_path) -> None:
+    import datetime as dt
+    import cli
+    from auditor import pack_loop
+
+    seen: dict = {}
+    monkeypatch.setattr(pack_loop, "run", lambda *a, **k: seen.update(k) or pack_loop.Report(started_at=""))
+    zone = dt.datetime.now().astimezone().tzinfo
+    fixed = dt.datetime(2026, 12, 17, 23, 30, tzinfo=zone)
+
+    class _Clock(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed if tz is None else fixed.astimezone(tz)
+
+    monkeypatch.setattr(dt, "datetime", _Clock)
+    args = argparse.Namespace(nightly=False, budget_usd=1, per_pack_usd=1, limit=1, dry_run=True, until="06:00",
+                              claude="", stale_days=7, severity=[], repo=[], ids="", ci_only=False, model="",
+                              json=True, box=None, claim_night=False)
+    cli._run_pack_loop(args, str(tmp_path))
+    assert (seen["deadline"].day, seen["deadline"].hour, seen["deadline"].minute) == (18, 6, 0)
+
+
 # ── nothing reads the retired variables ──────────────────────────────────────
 
 CODE = ("auditor", "conductor", "wiki", "scripts", "patterns", "pipelines", "semantic", "copilot", "qa", "ecosystem")

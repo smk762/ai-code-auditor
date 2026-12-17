@@ -172,7 +172,8 @@ def known_agents() -> list[str]:
     from auditor import agent_tokens
 
     try:
-        return sorted({str(r["agent"]) for r in agent_tokens.listing() if r.get("agent")})
+        return sorted({str(r["agent"]) for r in agent_tokens.listing()
+                       if r.get("agent") and not agent_tokens.is_job(str(r["agent"]))})  # the jobs: a caller row
     except Exception as exc:  # noqa: BLE001 — a report without the idle agents is still a report
         # the class only: a YAML error quotes the line it choked on, and the store is token material
         logger.info("agent usage: agent store unreadable: %s", type(exc).__name__)
@@ -366,6 +367,8 @@ def compute(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]
     def label(key: str) -> str:
         if key.startswith("agent:"):
             return key.removeprefix("agent:")
+        if key.startswith("job:"):
+            return "host jobs' token (revalidate, awaiting-evidence, pack loop, merge poll)"
         return {SHARED: "shared token (people, CLI)", LOCAL: "no API request (CLI, nightly jobs)",
                 UNKNOWN: "request not in the action log", UNATTRIBUTED: "no Agent: trailer"}.get(key, key)
 

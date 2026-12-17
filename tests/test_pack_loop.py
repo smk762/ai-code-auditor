@@ -806,7 +806,7 @@ def test_a_session_gets_its_own_agents_work_token_never_the_shared_one(tmp_path,
 
     assert json.loads(settings.read_text())["env"] == {agent_tokens.ENV_VAR: tok, "AI_AUDIT_API_TOKEN": "",
                                                        "AI_AUDIT_AUTH_CODE": "", "AI_AUDIT_AUTH_TOKEN": "",
-                                                       "AI_AUDIT_MERGE_TOKEN": "",
+                                                       "AI_AUDIT_MERGE_TOKEN": "", "AI_AUDIT_JOB_TOKEN": "",
                                                        **dict.fromkeys(outside_key_vars(), "")}
     assert oct(settings.stat().st_mode & 0o777) == "0o600"
     assert session(pack_loop.SONNET)[2] == tok  # the same agent keeps its token

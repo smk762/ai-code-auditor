@@ -62,17 +62,9 @@ ALLOWED: dict[str, str] = {
                               "and the lane's month, records every response",
     "auditor/outside_models.py": "the outside-model (xAI/Gemini) chat client; checks and holds the lane for a paid "
                                  "provider, records every call ($0 on a free tier)",
-    "auditor/prose_rules.py": "its own lane and model; checks the prose_rules lane before each call, records each",
     "conductor/llm.py": "the conductor's gateway (litellm, raw HTTP fallback, tool-loop client); checks the lane "
                         "before a metered call, records every call",
-    "scripts/hunter_eval.py": "eval script; spends through conductor.llm.tool_turn and model_eval.call, both checked "
-                              "and recorded",
-    "scripts/judge_eval.py": "eval script; spends through model_eval's call/batch helpers, checked (or reserved) "
-                             "and recorded in the eval lane",
     "scripts/model_eval.py": "the prompt gate's eval; checks the eval lane (reserves for a batch), records every call",
-    "scripts/model_eval_round2.py": "eval script; spends through model_eval.call, checked and recorded",
-    "scripts/overflow_eval.py": "eval script; spends through model_eval.call, checked and recorded",
-    "wiki/ask.py": "the wiki's ask route; checks the ask lane, records each call",
     "wiki/batch.py": "Message Batches runner for the wiki and classifiers; reserves the lane before submitting, "
                      "records each result",
 }

@@ -61,8 +61,8 @@ Each pick runs in a fresh worktree of the repo's checkout, cut from ``origin/dev
 session fetches from ``GET /audit/work/handoff?loop=1`` (the route the work page copies, in the variant whose last
 step stops at the open PR instead of watching CI), with a 1-hour prompt cache (:func:`session_env`), under
 ``--max-budget-usd`` and at a fixed effort (:data:`EFFORT`). A session authenticates as its own agent, with a work-scoped token
-(``AI_AUDIT_AGENT_TOKEN``, :func:`session_settings`); the shared ``AI_AUDIT_API_TOKEN`` is the loop's own, for
-the hand-off and claim releases, and never reaches a session (#270). The loop stops at ``limit`` packs (the nightly
+(``AI_AUDIT_AGENT_TOKEN``, :func:`session_settings`); the host jobs' ``AI_AUDIT_JOB_TOKEN`` (#310, else the shared
+``AI_AUDIT_API_TOKEN``) is the loop's own, for the hand-off and claim releases, and never reaches a session (#270). The loop stops at ``limit`` packs (the nightly
 run has no total: each model provider works at most its ``pack_loop.night_packs_per_severity`` packs of each
 severity instead), the
 night's ``budget_usd`` (it never starts a session whose cap would overrun it), the ``deadline``, or :data:`MAX_CONSECUTIVE_MISSES` sessions in a row that ended

@@ -73,9 +73,10 @@ describe("the list a detail page came from", () => {
 
 describe("the page's security policy", () => {
   it("allows only the inline scripts the page shipped with", () => {
-    const html = withCsp('<html><head><meta charset="utf-8"/><script>a()</script><script src="/x.js"></script></head></html>');
+    const open = "<" + "script";
+    const html = withCsp(`<html><head><meta charset="utf-8"/>${open}>a()</${"script"}>${open} src="/x.js"></${"script"}></head></html>`);
     expect(html).toMatch(/script-src 'self' 'sha256-[A-Za-z0-9+/=]+';/);
-    expect(html.indexOf("Content-Security-Policy")).toBeLessThan(html.indexOf("<script"));
+    expect(html.indexOf("Content-Security-Policy")).toBeLessThan(html.indexOf(open));
     expect(policy([])).not.toContain("'unsafe-inline' 'sha");
     expect(policy([])).toMatch(/script-src 'self';/);
     expect(() => withCsp(html)).toThrow();

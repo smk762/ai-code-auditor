@@ -226,7 +226,9 @@ def _draft_pr_in(
             env={**os.environ, "GH_PROMPT_DISABLED": "1"},
         )
     except subprocess.TimeoutExpired:
-        error = f"gh pr create timed out after {GH_TIMEOUT_S}s"
+        # A slow CLI is not "no PR": the create may have landed, and deleting the branch would close it.
+        url = _open_pr_url(repo_path, br.branch)
+        error = "" if url else f"gh pr create timed out after {GH_TIMEOUT_S}s"
     else:
         lines = (r.stdout or "").strip().splitlines()
         url = lines[-1].strip() if lines else ""
@@ -251,6 +253,21 @@ def _draft_pr_in(
         ),
         branch=br.branch,
     )
+
+
+def _open_pr_url(repo_path: Path, branch: str) -> str:
+    """The URL of an open PR whose head is *branch*, or "" when there isn't one or gh can't say."""
+    try:
+        r = subprocess.run(
+            ["gh", "pr", "list", "--head", branch, "--json", "url", "--jq", ".[0].url"],
+            cwd=str(repo_path), capture_output=True, encoding="utf-8", errors="replace", check=False,
+            timeout=GH_TIMEOUT_S, env={**os.environ, "GH_PROMPT_DISABLED": "1"},
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return ""
+    if r.returncode != 0:
+        return ""
+    return (r.stdout or "").strip()
 
 
 def _delete_pushed_branch(repo_path: Path, remote: str, branch: str) -> None:

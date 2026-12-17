@@ -31,13 +31,11 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import anthropic
-
 import model_eval as me
 from auditor.chunker import extract_code_units
 from auditor.config import ModelProviderConfig, load_ecosystem_config
 from auditor.ecosystem_briefing import build_repo_briefing
-from auditor.llm_client import AUDIT_INSTRUCTIONS_V2, LLMClient, _parse_findings_json
+from auditor.llm_client import AUDIT_INSTRUCTIONS_V2, LLMClient, _parse_findings_json, anthropic_sdk_client
 from auditor.repo_resolver import resolve_scan_root
 from auditor.repo_scanner import scan_repo
 
@@ -151,7 +149,7 @@ def main() -> int:
             if r["arm"] == old_name and r["unit"] in units:
                 results[(new_name, r["unit"])] = r
 
-    client = anthropic.Anthropic(max_retries=4)
+    client = anthropic_sdk_client(max_retries=4)
 
     # ── Haiku with v2 prompt ────────────────────────────────────────────────
     def run_v2(uid: str) -> None:

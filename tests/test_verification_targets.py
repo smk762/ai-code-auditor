@@ -383,6 +383,12 @@ def test_review_a_pointer_type_is_not_arithmetic() -> None:
     assert "money_arithmetic" not in _signals("ledger/ledger.go", go, "Ledger.Record")
 
 
+def test_a_module_level_transition_table_with_no_function_is_kept() -> None:
+    src = "transitions = {\n    'idle': 'run',\n}\n"
+    cands = vt.file_candidates("core/table.py", src)
+    assert cands is not None and [c.symbol for c in cands] == ["transitions"]
+
+
 def test_review_a_local_list_named_transitions_is_no_table() -> None:
     src = ("def log_all(events):\n    transitions = []\n    for e in events:\n        transitions.append(e)\n"
            "    return transitions\n")

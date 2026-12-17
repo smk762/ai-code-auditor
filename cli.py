@@ -1420,7 +1420,7 @@ def _run_agent_box(args) -> None:
 
 def _run_pack_loop(args, out: str) -> None:
     from dataclasses import asdict
-    from datetime import datetime
+    from datetime import datetime, timedelta
     from datetime import time as dtime
 
     from auditor import pack_loop
@@ -1458,11 +1458,16 @@ def _run_pack_loop(args, out: str) -> None:
     deadline = None
     if args.until:
         hh, mm = (int(x) for x in args.until.split(":"))
-        deadline = datetime.combine(datetime.now().date(), dtime(hh, mm)).astimezone()
+        now = datetime.now().astimezone()
+        deadline = datetime.combine(now.date(), dtime(hh, mm)).astimezone()
+        if deadline <= now:  # 06:00 asked for in the evening is tomorrow morning, not earlier today
+            deadline += timedelta(days=1)
     base = public_base_url()
     if not base and not args.dry_run:
         raise SystemExit("pack-loop: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")
-    api = pack_loop.Api(base, os.getenv("AI_AUDIT_API_TOKEN", ""))
+    from auditor.agent_tokens import job_token
+
+    api = pack_loop.Api(base, job_token())  # the loop's own calls: the host jobs' token (#310), never a session's
     binary = args.claude or pack_loop.default_binary()
     if not args.dry_run:
         try:
@@ -2071,7 +2076,7 @@ def _run_compare(args: argparse.Namespace) -> None:
 def _compare_deadline(args: argparse.Namespace, now=None):
     """``compare run``'s deadline: the run's window from now (``--window-minutes``, or with ``--nightly``
     ``pack_loop.compare_window_minutes``), cut by ``--until``, the night's hard stop. None: no deadline."""
-    from datetime import datetime
+    from datetime import datetime, timedelta
     from datetime import time as dtime
 
     from auditor import comparison_sample
@@ -2080,7 +2085,9 @@ def _compare_deadline(args: argparse.Namespace, now=None):
     until = None
     if args.until:
         hh, mm = (int(x) for x in args.until.split(":"))
-        until = datetime.combine(now.date(), dtime(hh, mm)).astimezone()
+        until = datetime.combine(now.date(), dtime(hh, mm), tzinfo=now.tzinfo)
+        if until <= now:  # the night's hard stop is the next 06:00, including one asked for before midnight
+            until += timedelta(days=1)
     minutes = getattr(args, "window_minutes", None)
     if minutes is None and args.nightly:
         from auditor import limits
@@ -2146,7 +2153,7 @@ def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
     deadline = _compare_deadline(args)
     if deadline is not None:
         print(f"compare run: no new session after {deadline.isoformat(timespec='minutes')}")
-    from auditor import pack_loop
+    from auditor import agent_tokens, pack_loop
     from conductor.publish import public_base_url
 
     base = public_base_url()
@@ -2158,7 +2165,7 @@ def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
     except RuntimeError as exc:
         sys.exit(str(exc))
     got = comparison_sample.run(out, c.name, budget_usd=args.budget_usd, deadline=deadline,
-                                api=pack_loop.Api(base, os.getenv("AI_AUDIT_API_TOKEN", "")), binary=binary)
+                                api=pack_loop.Api(base, agent_tokens.job_token()), binary=binary)
     print(json.dumps(got, indent=2, default=str) if args.json else comparison_sample.render_plan(got))
     if got.get("sessions"):
         print(f"comparisons: {comparison_report.refresh_quietly(out)}", file=sys.stderr)
@@ -3208,8 +3215,9 @@ def _run_diff_audit(
                 print(f"    {f.description[:120]}")
 
 
-def _post_merge_refresh(api_base: str, payload: dict) -> dict:
-    """POST a merge-refresh request to the audit API ``/audit/merge`` endpoint.
+def _post_merge_refresh(api_base: str, payload: dict, *, job: bool = False) -> dict:
+    """POST a merge-refresh request to the audit API ``/audit/merge`` endpoint, with the host jobs' token when
+    *job* (merge-poll's timer, #310), else the shared one (a person's ``merge-refresh``).
 
     Raises ``urllib.error.HTTPError`` / ``URLError`` on failure.
     """
@@ -3221,9 +3229,11 @@ def _post_merge_refresh(api_base: str, payload: dict) -> dict:
         or "http://127.0.0.1:8765"
     ).rstrip("/")
     from auditor import action_log
+    from auditor.agent_tokens import job_token
 
     headers = {"Content-Type": "application/json", **action_log.origin_headers("cli")}
-    tok = os.getenv("AI_AUDIT_API_TOKEN", "").strip()
+    # merge-poll's timer: the host jobs' token (#310); a person's merge-refresh: the shared one, as before
+    tok = job_token() if job else os.getenv("AI_AUDIT_API_TOKEN", "").strip()
     if tok:
         headers["X-API-Token"] = tok
     req = urllib.request.Request(
@@ -3789,6 +3799,7 @@ def main() -> None:
                         "force": True,
                         "sync_mirror": True,
                     },
+                    job=True,
                 )
 
         result = poll_dev_tips(

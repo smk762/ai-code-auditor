@@ -48,7 +48,9 @@ def api_poster(api_base: str = "", timeout_s: int | None = None, busy_wait_s: fl
     # *origin* and one session id per run, so the action log tells this job's validations from agents'
     run = f"{origin}-{datetime.now(UTC):%Y%m%dT%H%M%S}-{os.getpid()}"
     headers = {"Content-Type": "application/json", **action_log.origin_headers(origin, run)}
-    if tok := os.getenv("AI_AUDIT_API_TOKEN", "").strip():
+    from auditor.agent_tokens import job_token
+
+    if tok := job_token():  # the host jobs' own token, never an agent's (#310)
         headers["X-API-Token"] = tok
 
     def post(body: dict[str, Any]) -> dict[str, Any]:

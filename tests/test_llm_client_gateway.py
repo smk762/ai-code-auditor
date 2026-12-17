@@ -110,3 +110,40 @@ def test_wiki_eval_call_respects_wiki_lane_cap(we, set_limits) -> None:
     with pytest.raises(BudgetExceeded):
         we.call(client, "claude-haiku-5-5", "low", content="hi", max_tokens=100)
     assert sent == []
+
+
+def test_anthropic_create_checks_cap_and_records_usage(tmp_path: Path, set_limits) -> None:
+    ledger = SpendLedger(tmp_path / "spend.db")
+    set_limits({"spend": {"lanes": {"prose_rules_usd": 0}}})
+    sent: list[dict[str, Any]] = []
+    usage = SimpleNamespace(input_tokens=100, output_tokens=50,
+                            cache_read_input_tokens=0, cache_creation_input_tokens=0)
+
+    def _create(**kw: Any) -> Any:
+        sent.append(kw)
+        return SimpleNamespace(
+            model="claude-haiku-5-5",
+            content=[SimpleNamespace(type="text", text="ok")],
+            stop_reason="end_turn",
+            usage=usage,
+        )
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=_create))
+
+    with pytest.raises(BudgetExceeded):
+        lc.anthropic_create(
+            "prose_rules", "claude-haiku-5-5", note="test", client=client, ledger=ledger,
+            max_tokens=100, messages=[{"role": "user", "content": "hi"}],
+        )
+    assert sent == []
+
+    set_limits({"spend": {"lanes": {"prose_rules_usd": 5}}})
+    msg, usd = lc.anthropic_create(
+        "prose_rules", "claude-haiku-5-5", note="test", client=client, ledger=ledger,
+        max_tokens=100, messages=[{"role": "user", "content": "hi"}],
+    )
+    assert len(sent) == 1
+    assert msg.stop_reason == "end_turn"
+    assert usd > 0
+    assert ledger.spent("prose_rules") == pytest.approx(usd)
+
