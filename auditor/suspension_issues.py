@@ -135,9 +135,12 @@ def sync(output_dir: str | Path, *, gates_report: dict[str, Any] | None = None,
             continue
         r, n = lifted[sus_id], issue["number"]
         try:
-            call("POST", f"/repos/{slug}/issues/{n}/comments",
-                 {"body": f"Lifted {r.get('at')} by `{r.get('by')}`: {r.get('reason')} (gates evaluated "
-                          f"{r.get('gates_at')})."})
+            from auditor import secret_screen
+
+            text = (f"Lifted {r.get('at')} by `{r.get('by')}`: {r.get('reason')} (gates evaluated "
+                    f"{r.get('gates_at')}).")
+            call("POST", f"/repos/{slug}/issues/{n}/comments",  # leaves the host (#759 task 3), as the open path
+                 {"body": secret_screen.redact(text, where=f"suspension issue {sus_id}")})
             call("PATCH", f"/repos/{slug}/issues/{n}", {"state": "closed", "state_reason": "completed"})
             done["closed"].append(f"#{n}")
         except Exception as exc:  # one issue failing never stops the others; reported and logged

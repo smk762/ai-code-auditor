@@ -76,6 +76,20 @@ def test_the_issue_closes_with_the_run_that_lifted_it(tmp_path: Path) -> None:
     assert suspension_issues.sync(tmp_path, github=(SLUG, gh))["closed"] == []  # once
 
 
+def test_the_lifted_comment_screens_the_reason_before_it_leaves_the_host(tmp_path: Path) -> None:
+    gh = FakeGitHub()
+    sus = suspension.suspend(reason="", by="auto:rules.fixtures", gates=["rules.fixtures"], output_dir=tmp_path,
+                             now=datetime.now(UTC) - timedelta(hours=5))
+    suspension_issues.sync(tmp_path, gates_report=_red("rules.fixtures"), github=(SLUG, gh))
+    key = "AKIA" + "IOSFODNN7EXAMPLE"
+    green = {"at": datetime.now(UTC).isoformat(),
+             "gates": [{"id": "rules.fixtures", "status": "pass", "op": ">=", "threshold": 1.0}]}
+    suspension.resume(sus["id"], reason=f"fixed the checker, it leaked {key} in a log", gates_report=green,
+                      by="cli", output_dir=tmp_path)
+    assert suspension_issues.sync(tmp_path, github=(SLUG, gh))["closed"] == ["#1"]
+    assert key not in gh.comments[-1][1] and "fixed the checker" in gh.comments[-1][1]
+
+
 def test_no_token_is_reported_and_a_profile_refuses(tmp_path: Path, monkeypatch) -> None:
     for var in ("GITHUB_TOKEN", "GH_TOKEN", "AI_AUDIT_GITHUB_TOKEN"):
         monkeypatch.delenv(var, raising=False)
