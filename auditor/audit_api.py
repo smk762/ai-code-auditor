@@ -510,6 +510,14 @@ def _check_mutating_auth(
     except agent_tokens.TokenRefused as exc:
         action_log.refuse("token_refused")
         raise HTTPException(status_code=401, detail=str(exc)) from exc
+    if grant is not None and agent_tokens.is_job(grant.agent):
+        # The host's own jobs (#310): logged apart from the shared token, but never an agent, so nothing they
+        # validate or merge is credited to anyone, and no suspension (an agent's) applies.
+        action_log.set_caller(f"job:{grant.agent}", scope=grant.scope, token_sha=grant.sha)
+        if not agent_tokens.allows(grant, method, route):
+            action_log.refuse("scope_denied")
+            raise HTTPException(status_code=403, detail=f"the host jobs' token doesn't allow {method} {route}")
+        return
     if grant is not None:
         action_log.set_caller(f"agent:{grant.agent}", agent=grant.agent, scope=grant.scope, token_sha=grant.sha)
         if not agent_tokens.allows(grant, method, route):
@@ -4244,6 +4252,10 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
         action_log.refuse("scope_denied")
         raise HTTPException(status_code=403, detail="a work-scoped agent token can't force a status or give an "
                                                     "override_reason; ask a person (admin)")
+    if request.status in HOLDING_STATUSES and action_log.caller().startswith("job:"):
+        action_log.refuse("job_token_claim")  # the host's jobs release claims, never take one (#310)
+        raise HTTPException(status_code=403, detail="the host jobs' token can't take a pack: "
+                                                    f"{SHARED_TOKEN_CLAIM_REFUSED}")
     if request.status in HOLDING_STATUSES and action_log.caller() == "token":
         # Taking a pack is agent work: on the shared token it credits nobody, so the pack's holder, its
         # validate_patch runs and its PR's merge trust would all be "unknown". Refused whatever the flag says.

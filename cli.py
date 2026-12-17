@@ -1462,7 +1462,9 @@ def _run_pack_loop(args, out: str) -> None:
     base = public_base_url()
     if not base and not args.dry_run:
         raise SystemExit("pack-loop: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")
-    api = pack_loop.Api(base, os.getenv("AI_AUDIT_API_TOKEN", ""))
+    from auditor.agent_tokens import job_token
+
+    api = pack_loop.Api(base, job_token())  # the loop's own calls: the host jobs' token (#310), never a session's
     binary = args.claude or pack_loop.default_binary()
     if not args.dry_run:
         try:
@@ -2146,7 +2148,7 @@ def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
     deadline = _compare_deadline(args)
     if deadline is not None:
         print(f"compare run: no new session after {deadline.isoformat(timespec='minutes')}")
-    from auditor import pack_loop
+    from auditor import agent_tokens, pack_loop
     from conductor.publish import public_base_url
 
     base = public_base_url()
@@ -2158,7 +2160,7 @@ def _run_compare_sample(args: argparse.Namespace, out: str) -> None:
     except RuntimeError as exc:
         sys.exit(str(exc))
     got = comparison_sample.run(out, c.name, budget_usd=args.budget_usd, deadline=deadline,
-                                api=pack_loop.Api(base, os.getenv("AI_AUDIT_API_TOKEN", "")), binary=binary)
+                                api=pack_loop.Api(base, agent_tokens.job_token()), binary=binary)
     print(json.dumps(got, indent=2, default=str) if args.json else comparison_sample.render_plan(got))
     if got.get("sessions"):
         print(f"comparisons: {comparison_report.refresh_quietly(out)}", file=sys.stderr)
@@ -3221,9 +3223,10 @@ def _post_merge_refresh(api_base: str, payload: dict) -> dict:
         or "http://127.0.0.1:8765"
     ).rstrip("/")
     from auditor import action_log
+    from auditor.agent_tokens import job_token
 
     headers = {"Content-Type": "application/json", **action_log.origin_headers("cli")}
-    tok = os.getenv("AI_AUDIT_API_TOKEN", "").strip()
+    tok = job_token()  # merge-poll's timer and merge-refresh: the host jobs' token (#310)
     if tok:
         headers["X-API-Token"] = tok
     req = urllib.request.Request(

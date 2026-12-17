@@ -228,7 +228,8 @@ def record_change(change: dict[str, Any], *, by: str = "cli") -> None:
 
 
 def caller() -> str:
-    """How this request authenticated (``token``, ``auth_code``, ``jwt``, ``agent:<id>``, ``open``), or ""."""
+    """How this request authenticated (``token``, ``auth_code``, ``jwt``, ``agent:<id>``, ``job:host:jobs``, ``open``),
+    or ""."""
     cur = _request.get()
     return str((cur or {}).get("caller") or "")
 

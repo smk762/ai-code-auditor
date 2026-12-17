@@ -366,6 +366,8 @@ def compute(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]
     def label(key: str) -> str:
         if key.startswith("agent:"):
             return key.removeprefix("agent:")
+        if key.startswith("job:"):
+            return "host jobs' token (revalidate, awaiting-evidence, pack loop, merge poll)"
         return {SHARED: "shared token (people, CLI)", LOCAL: "no API request (CLI, nightly jobs)",
                 UNKNOWN: "request not in the action log", UNATTRIBUTED: "no Agent: trailer"}.get(key, key)
 

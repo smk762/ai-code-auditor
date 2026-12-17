@@ -29,6 +29,14 @@ default ``~/.config/ai-code-auditor/agent-sessions/tokens.yaml``: 0600 in a 0700
 directory the API container mounts). A stored token that is revoked, expired, expiring within a day or no
 longer ``work`` is replaced, and the old one revoked.
 
+The host's own jobs (#310) hold one token of their own, not the shared one: ``AI_AUDIT_JOB_TOKEN``
+(:func:`job_token`), issued once by a person for :data:`JOB_AGENT` at ``work`` scope and kept in this checkout's
+``.env`` (0600), which the timers and the CLI read and the API container doesn't. It is no agent: the server logs
+its requests as caller ``job:host:jobs`` with no agent, so nothing it validates or merges is credited to anyone
+(as with the shared token), and it may call only :data:`JOB_ROUTES` (re-validation, releasing a stale claim, a
+merge refresh), never take a pack. Agent sessions never get it (:data:`SHARED_SECRET_VARS`). Until it is issued
+the jobs fall back to the shared token, with a warning.
+
 Managing tokens (#512). Two writers share the file: the host CLI (``ai-audit agent-token``) and the API's admin
 routes (``/audit/agents/tokens``; the container mounts the agents directory read-write for this). Every
 read-modify-write holds an exclusive ``fcntl`` lock on ``tokens.yaml.lock`` beside the file, then replaces the file
@@ -48,6 +56,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import logging
 import os
 import re
 import secrets
@@ -62,6 +71,8 @@ from typing import Any
 import yaml
 
 from auditor.fsutil import atomic_write_text, host_path
+
+logger = logging.getLogger(__name__)
 
 SCOPES = ("read", "work", "admin")  # in rising order
 # What each scope may do, in a line; shown on the trust policy page (test_trust_policy checks every scope has one).
@@ -96,7 +107,8 @@ SESSION_NOTE = "minted for the agent sessions this host launches (pack loop)"
 # (pack_loop.session_env), nor in a checkout's settings the awareness install rewrites
 # (pack_awareness.without_shared_secrets). The CLI's admin JWT and the merge route's own GitHub token are a person's
 # and the server's: with either, a session could grant itself a merge or merge on GitHub without the route.
-SHARED_SECRET_VARS = ("AI_AUDIT_API_TOKEN", "AI_AUDIT_AUTH_CODE", "AI_AUDIT_AUTH_TOKEN", "AI_AUDIT_MERGE_TOKEN")
+SHARED_SECRET_VARS = ("AI_AUDIT_API_TOKEN", "AI_AUDIT_AUTH_CODE", "AI_AUDIT_AUTH_TOKEN", "AI_AUDIT_MERGE_TOKEN",
+                      "AI_AUDIT_JOB_TOKEN")  # the last: the host's jobs' own (JOB_ENV_VAR, #310)
 
 # Where an agent finds its own work token: the Argus suite file holds one per model (AUDIT_WORK_OPUS, _SONNET, _HAIKU,
 # _FABLE). An agent says which model it is and reads that model's line, and only that line: sourcing the whole file
@@ -163,6 +175,43 @@ WORK_ROUTES = frozenset({
     ("POST", "/audit/autonomy/tag"),  # the server tags only what a person's tag grant and the forge allow (#608)
     ("POST", "/audit/prs/opened"),  # who opened a PR, from this token; the record never feeds merge trust (#1022)
 })
+
+
+# The host's own jobs (#310): revalidate, the awaiting-evidence re-check, the pack loop's own calls and the merge
+# poll. Not a model, never credited, and held to these routes whatever its scope (allows); add() issues it only at
+# work scope.
+JOB_AGENT = "host:jobs"
+JOB_ENV_VAR = "AI_AUDIT_JOB_TOKEN"
+JOB_ROUTES = frozenset({
+    ("POST", "/audit/validate_patch"),  # revalidate, awaiting-evidence
+    ("POST", "/audit/packs/{pack_id}/status"),  # the pack loop releasing a stale or abandoned claim
+    ("POST", "/audit/merge"),  # merge-poll / merge-refresh: re-score after a merge into dev
+})
+
+
+def is_job(agent: str) -> bool:
+    """Whether *agent* is the host's jobs (:data:`JOB_AGENT`), which no route credits as an agent."""
+    from auditor.trailers import parse_agent
+
+    return parse_agent(agent) == JOB_AGENT
+
+
+_job_fallback_warned = False
+
+
+def job_token() -> str:
+    """The token the host's jobs send: ``AI_AUDIT_JOB_TOKEN``, else the shared ``AI_AUDIT_API_TOKEN`` with a
+    warning (once per process) until a person issues the job's own (#310). "" when neither is set."""
+    global _job_fallback_warned
+    if tok := os.getenv(JOB_ENV_VAR, "").strip():
+        return tok
+    shared = os.getenv("AI_AUDIT_API_TOKEN", "").strip()
+    if shared and not _job_fallback_warned:
+        _job_fallback_warned = True
+        logger.warning("%s is unset: this job sends the shared AI_AUDIT_API_TOKEN (#310). Issue its own with "
+                       "`ai-audit agent-token add --agent %s --scope work` and put it in the checkout's .env",
+                       JOB_ENV_VAR, JOB_AGENT)
+    return shared
 
 
 class TokenRefused(Exception):
@@ -253,6 +302,8 @@ def resolve(token: str, *, now: datetime | None = None) -> Grant | None:
 
 
 def allows(grant: Grant, method: str, route: str) -> bool:
+    if is_job(grant.agent):
+        return grant.scope == "work" and (method, route) in JOB_ROUTES
     if grant.scope == "admin":
         return True
     if grant.scope == "work":
@@ -346,7 +397,7 @@ def check_listed(agent: str, scope: str) -> None:
     be one is left to :func:`add`, which says so."""
     from auditor.trailers import parse_agent
 
-    if scope == "work" and parse_agent(agent) and unlisted(agent):
+    if scope == "work" and parse_agent(agent) and unlisted(agent) and not is_job(agent):
         raise ValueError(f"{agent} is not a listed model, and only those may work packs: "
                          f"{', '.join(aid for _, aid, _ in LISTED_MODELS)}. To list a model, add it to LISTED_MODELS "
                          "in auditor/agent_tokens.py by a PR")
@@ -387,6 +438,9 @@ def add(agent: str, scope: str, *, expires_days: float | None = None, note: str 
     if expires_days is not None and expires_days <= 0:
         raise ValueError("expires_days must be more than 0")
     check_scope(aid, scope)
+    if is_job(aid) and scope != "work":
+        raise ValueError(f"{JOB_AGENT} (the host's jobs) is issued at work scope only; it may call only "
+                         f"{', '.join(f'{m} {r}' for m, r in sorted(JOB_ROUTES))}")
     token, row = _new_row(aid, scope, expires_days=expires_days, label=_check_label(label), note=note,
                           now=now or datetime.now(UTC))
     with _locked():
@@ -515,7 +569,8 @@ def unlisted_holders(now: datetime | None = None) -> list[tuple[str, str]]:
     now = now or datetime.now(UTC)
     return sorted((str(r.get("agent")), str(r.get("sha256", ""))[:SHA_SHOWN]) for r in _rows_for_edit()
                   if r.get("scope") == "work" and _live(r, now) and not ((exp := _when(r.get("expires"))) and exp <= now)
-                  and (r.get("note") != SESSION_NOTE or r.get("rotated_from")) and unlisted(str(r.get("agent"))))
+                  and (r.get("note") != SESSION_NOTE or r.get("rotated_from")) and unlisted(str(r.get("agent")))
+                  and not is_job(str(r.get("agent"))))
 
 
 def suite_var(agent: str, scope: str) -> str:
