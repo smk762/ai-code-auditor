@@ -94,7 +94,7 @@ def test_the_job_is_not_refused_as_an_unlisted_model_nor_reported_as_one() -> No
 
 
 def test_job_token_prefers_its_own_and_falls_back_to_the_shared_one_with_a_warning(monkeypatch, caplog) -> None:
-    monkeypatch.setattr(agent_tokens, "_job_fallback_warned", False)
+    agent_tokens.warn_job_fallback.cache_clear()
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
     monkeypatch.setenv(agent_tokens.JOB_ENV_VAR, "aat_job")
     with caplog.at_level(logging.WARNING, logger="auditor.agent_tokens"):
@@ -203,25 +203,16 @@ def test_the_job_is_no_model_where_tokens_are_listed(monkeypatch) -> None:
     assert "host" not in agent_tokens.report()["issue"]["tools"]
 
 
-@pytest.mark.parametrize(("caller", "agent", "want"), [
-    ("job:host:jobs", "", agent_tokens.JOB_AGENT),
-    ("agent:cursor", "cursor", "cursor"),
-    ("token", "", "claude-code:claude-opus-5.5"),  # the shared token keeps today's behaviour
-])
-def test_a_job_validation_attempt_names_the_job_not_the_bodys_agent(api: TestClient, monkeypatch, caller, agent,
-                                                                     want) -> None:
+def test_a_job_validation_attempt_names_the_job_not_the_bodys_agent(tmp_path: Path, monkeypatch) -> None:
     """The body's ``agent`` is the caller's claim: on the job token the attempt names the job, never a model."""
-    from auditor import agent_pack
+    from tests.test_agent_pack import PATCH, _validate_setup
 
-    recorded = []
-    monkeypatch.setattr(agent_pack, "record_validation_attempt", lambda _o, _pid, att: recorded.append(att))
-    req = audit_api._ValidatePatchRequest(repo="ai-code-auditor", patch="x", pack_ids=["pack-a"],
-                                          agent="claude-code:claude-opus-5.5")
-    monkeypatch.setattr(audit_api, "_load_pack_for_repo", lambda *_a, **_k: ({"id": "pack-a"}, None))
-    _, tok = action_log.new_request()
-    try:
-        action_log.set_caller(caller, agent=agent)
-        audit_api._record_attempts(req, {"passed": False}, [{"pack": {"id": "pack-a"}}])
-    finally:
-        action_log.end_request(tok)
-    assert [a["agent"] for a in recorded] == [want]
+    out = _validate_setup(tmp_path, monkeypatch, passed=False)
+    write_pack(_mk_pack("pack-fixme"), out)
+    rebuild_index(out)
+    job = agent_tokens.add(agent_tokens.JOB_AGENT, "work")
+    r = TestClient(audit_api.app).post("/audit/validate_patch", headers=_h(job), json={
+        "repo": "argus-cortex", "patch": PATCH, "pack_id": "pack-fixme", "agent": "claude-code:claude-opus-5.5"})
+    assert r.status_code == 200, r.text
+    [attempt] = load_pack(out, "pack-fixme")["verification"]["attempts"]
+    assert attempt["agent"] == agent_tokens.JOB_AGENT

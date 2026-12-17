@@ -56,6 +56,7 @@ atomically at 0600, so two writers never lose a row.
 from __future__ import annotations
 
 import fcntl
+import functools
 import hashlib
 import logging
 import os
@@ -197,21 +198,22 @@ def is_job(agent: str) -> bool:
     return parse_agent(agent) == JOB_AGENT
 
 
-_job_fallback_warned = False
+@functools.cache
+def warn_job_fallback() -> None:
+    """Say once per process that a job sent the shared token (``warn_job_fallback.cache_clear()`` re-arms it)."""
+    logger.warning("%s is unset: this job sends the shared AI_AUDIT_API_TOKEN (#310). Issue its own with "
+                   "`ai-audit agent-token add --agent %s --scope work` and put it in the checkout's .env",
+                   JOB_ENV_VAR, JOB_AGENT)
 
 
 def job_token() -> str:
     """The token the host's jobs send: ``AI_AUDIT_JOB_TOKEN``, else the shared ``AI_AUDIT_API_TOKEN`` with a
     warning (once per process) until a person issues the job's own (#310). "" when neither is set."""
-    global _job_fallback_warned
     if tok := os.getenv(JOB_ENV_VAR, "").strip():
         return tok
     shared = os.getenv("AI_AUDIT_API_TOKEN", "").strip()
-    if shared and not _job_fallback_warned:
-        _job_fallback_warned = True
-        logger.warning("%s is unset: this job sends the shared AI_AUDIT_API_TOKEN (#310). Issue its own with "
-                       "`ai-audit agent-token add --agent %s --scope work` and put it in the checkout's .env",
-                       JOB_ENV_VAR, JOB_AGENT)
+    if shared:
+        warn_job_fallback()
     return shared
 
 
