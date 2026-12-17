@@ -385,3 +385,103 @@ def test_one_failed_mirror_case_keeps_the_paid_replies_of_the_others(tmp_path: P
     assert [r["verdict"] for r in rows] == ["", "real"]
     assert "git timed out" in rows[0]["error"] and rows[1]["cost"] == 0.5
     assert rows[0]["cost"] == (0.5 if stage == "ground" else None)  # what was paid is still counted
+
+
+def test_resume_rebuilds_cases_from_sample_json_even_when_packs_changed(tmp_path: Path, monkeypatch) -> None:
+    """Packs change while a 24 h Message Batch runs; --resume reloads the run's sample.json instead of re-drawing."""
+    from types import SimpleNamespace
+
+    import anthropic
+
+    from auditor.agent_pack import index_path
+    from tests.test_wiki import FakeClient
+
+    mod = _script(monkeypatch)
+    m = tmp_path / "mirror"
+    m.mkdir()
+    _git(m, "init", "-q", "-b", "dev")
+    (m / "a.py").write_text("def f():\n    return 1\n")
+    (m / "b.py").write_text("def g():\n    return 2\n")
+    _git(m, "add", ".")
+    _git(m, "commit", "-qm", "one", when="2026-12-01T00:00:00+00:00")
+    sha = _git(m, "rev-parse", "HEAD")
+
+    packs = tmp_path / "reports"
+
+    def set_real(pid: str, file: str, title: str) -> None:
+        p = _mk_pack(pid, repo="r", severity="MEDIUM", status="resolved")
+        p = dataclasses.replace(p, repo={"name": "r", "path": str(m), "base_branch": "dev"},
+                                location={**p.location, "file_path": str(m / file), "line": 1, "evidence": ""},
+                                narrative={**p.narrative, "title": title},
+                                verification={"evidence": {"kind": "repro", "base_sha": sha}})
+        write_pack(p, packs, preserve_status=False)
+        idx = index_path(packs)
+        idx.parent.mkdir(parents=True, exist_ok=True)
+        idx.write_text(json.dumps({"packs": [{"id": pid, "status": "resolved", "severity": "MEDIUM",
+                                              "repo": "r", "title": title}]}), encoding="utf-8")
+
+    def set_false(pid: str, file: str, title: str, *, status: str = "wontfix") -> None:
+        p = _mk_pack(pid, repo="r", severity="MEDIUM", status=status)
+        p = dataclasses.replace(p, repo={"name": "r", "path": str(m), "base_branch": "dev"},
+                                location={**p.location, "file_path": str(m / file), "line": 1, "evidence": ""},
+                                narrative={**p.narrative, "title": title},
+                                provenance={"source": "llm"})
+        write_pack(p, packs, preserve_status=False)
+        _feedback(packs, pid, ("false_positive", REASON))
+
+    set_real("pack-r-real-1", "a.py", "title-real-1")
+    set_false("pack-r-false-1", "a.py", "title-false-1")
+
+    monkeypatch.setattr(mod, "ROOT", tmp_path)
+    monkeypatch.setattr(mod, "build_repo_briefing", lambda *a, **k: "")
+    monkeypatch.setattr(mod, "resolve_repo_path", lambda r: m)
+    monkeypatch.setattr(mod, "load_ecosystem_config",
+                        lambda: type("E", (), {"repos": [type("R", (), {"name": "r", "enabled": True})()]})())
+    monkeypatch.delenv("AI_AUDIT_OUTPUT_DIR", raising=False)
+    monkeypatch.delenv("AI_AUDIT_EVAL_SYNC", raising=False)
+
+    def reply(params: dict) -> str:
+        prompt = json.dumps(params)
+        v = "real" if "title-real-1" in prompt else ("false_positive" if "title-false-1" in prompt else "unclear")
+        return json.dumps({"findings": [{"id": "F1", "verdict": v, "issue_key": "k", "true_severity": "MEDIUM"}],
+                           "missed_issues": []})
+
+    client = FakeClient(reply=reply)
+    ended = client.messages.batches.retrieve
+    monkeypatch.setattr(anthropic, "Anthropic", lambda *a, **k: client)
+
+    orig_me = mod._model_eval
+    me1 = orig_me()
+    me1.BATCH_MAX_WAIT_S = 0
+    monkeypatch.setattr(mod, "_model_eval", lambda: me1)
+    client.messages.batches.retrieve = lambda bid: SimpleNamespace(processing_status="in_progress",
+                                                                   request_counts=SimpleNamespace(processing=2))
+    monkeypatch.setattr(sys, "argv", ["judge_eval.py", "--n-real", "1", "--n-false", "1", "--yes"])
+    assert mod.main() == 3  # stopped waiting on the batch
+    assert len(client.batches_created) == 1
+    [run] = list((tmp_path / "reports" / "judge_eval").iterdir())
+    first_sample = json.loads((run / "sample.json").read_text(encoding="utf-8"))
+    assert [r["pack"] for r in first_sample] == ["pack-r-real-1", "pack-r-false-1"]
+
+    # Packs change while the batch runs: a fresh draw would now pick pack-r-real-2 and pack-r-false-2.
+    set_real("pack-r-real-2", "b.py", "title-real-2")
+    set_false("pack-r-false-1", "a.py", "title-false-1", status="resolved")
+    set_false("pack-r-false-2", "b.py", "title-false-2")
+
+    monkeypatch.setattr(mod, "_model_eval", orig_me)
+    client.messages.batches.retrieve = ended
+    monkeypatch.setattr(sys, "argv", ["judge_eval.py", "--n-real", "1", "--n-false", "1", "--yes",
+                                      "--resume", str(run)])
+    assert mod.main() == 0
+    assert len(client.batches_created) == 1  # harvested the paid batch, never sent a second
+    assert json.loads((run / "sample.json").read_text(encoding="utf-8")) == first_sample
+    judgements = [json.loads(ln) for ln in (run / "judgements.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [(r["pack"], r["set"], r["verdict"]) for r in judgements] == [
+        ("pack-r-real-1", "real", "real"),
+        ("pack-r-false-1", "false", "false_positive"),
+    ]
+    res = json.loads((run / "result.json").read_text(encoding="utf-8"))
+    assert res["known_real"]["right"] == 1 and res["known_false"]["right"] == 1
+
+    (run / "sample.json").unlink()
+    assert mod.main() == 2  # ResumeRefused when sample.json is missing

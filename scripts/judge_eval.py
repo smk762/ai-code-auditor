@@ -118,16 +118,31 @@ def _main() -> int:
         return 0
 
     me = _model_eval()
+    me.MODE, me.BATCH_ROOT = me.eval_mode(args.sync), ROOT / "reports"
+    run_args = {k: getattr(args, k) for k in ("n_real", "n_false", "seed", "mirror", "exclude", "packs_dir")}
+    out = me.open_run(ROOT / "reports" / "judge_eval", "je", args.resume, run_args) if args.resume else None
     packs_dir = Path(args.packs_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or ROOT / "reports")
     mirrors = {r.name: resolve_repo_path(r) for r in load_ecosystem_config().repos if r.enabled}
     from auditor.repro_fidelity import load_labels
 
-    held_out = {str(r.get("pack")) for path in args.exclude
-                for r in json.loads(Path(path).read_text(encoding="utf-8"))}
+    if out is not None:
+        sample_path = out / "sample.json"
+        try:
+            rows = json.loads(sample_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise me.ResumeRefused(f"--resume {args.resume}: no readable sample.json there ({exc}); "
+                                   "start a new run instead") from exc
+        if not isinstance(rows, list):
+            raise me.ResumeRefused(f"--resume {args.resume}: sample.json is not a case list; start a new run instead")
     if args.replay:
         real, false = replay(Path(args.replay), mirrors)
         real_skipped, false_pool, pool_skipped, false_skipped = Counter(), false, Counter(), Counter()
+    elif out is not None:
+        real, false = replay(out / "sample.json", mirrors)
+        real_skipped, false_pool, pool_skipped, false_skipped = Counter(), false, Counter(), Counter()
     else:
+        held_out = {str(r.get("pack")) for path in args.exclude
+                    for r in json.loads(Path(path).read_text(encoding="utf-8"))}
         real_pool = [k for k in prompt_retention.eligible(packs_dir, fidelity=load_labels())
                      if k.pack not in held_out]
         real, real_skipped = prompt_retention.sample(real_pool, args.n_real, args.seed, mirrors)
@@ -141,9 +156,8 @@ def _main() -> int:
         print("nothing sampled; nothing to judge", file=sys.stderr)
         return 1
 
-    me.MODE, me.BATCH_ROOT = me.eval_mode(args.sync), ROOT / "reports"
-    out = me.open_run(ROOT / "reports" / "judge_eval", "je", args.resume,
-                      {k: getattr(args, k) for k in ("n_real", "n_false", "seed", "mirror", "exclude", "packs_dir")})
+    if out is None:
+        out = me.open_run(ROOT / "reports" / "judge_eval", "je", "", run_args)
     cases = [(judge_eval.REAL, k, u) for k, u in real] + [(judge_eval.FALSE, k, u) for k, u in false]
     briefings: dict[str, str] = {}
     prompts: list[str] = []
