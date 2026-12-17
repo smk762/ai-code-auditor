@@ -174,9 +174,9 @@ def _main() -> int:
             print("not run: pass --yes to spend", file=sys.stderr)
         return 0
 
-    import anthropic
+    from auditor.llm_client import anthropic_sdk_client
 
-    client = anthropic.Anthropic()
+    client = anthropic_sdk_client()
     me.RUN_NOTE = f"judge_eval {out.name}"
     results: list[dict[str, Any]] = [{}] * len(cases)
     # pinned before any call: each case's repo at the commit its code was cut from

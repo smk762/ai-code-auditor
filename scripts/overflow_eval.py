@@ -270,12 +270,12 @@ def _usable_judgement(value: Any) -> dict | None:
 
 
 def step_judge(args: argparse.Namespace) -> int:
-    import anthropic
+    from auditor.llm_client import anthropic_sdk_client
 
     out = Path(args.judge)
     prompts: dict[str, dict] = json.loads((out / "prompts.json").read_text(encoding="utf-8"))
     results = read_raw(out)
-    client = anthropic.Anthropic(max_retries=4)
+    client = anthropic_sdk_client(max_retries=4)
     ledger = get_ledger()
     lock = threading.Lock()
 

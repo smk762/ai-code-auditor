@@ -941,25 +941,26 @@ def llm_pass(report: dict[str, Any], requests: list[dict[str, Any]], out: Path, 
             except ValueError:  # an unreadable reply cached by an older version: ask again
                 text = None
         if text is None:
+            import anthropic
+
+            from auditor.llm_client import anthropic_create
+
             try:
-                ledger.check(LANE, model)
+                msg, usd = anthropic_create(
+                    LANE, model, note=f"prose-rules {req['repo']}", client=client, ledger=ledger,
+                    max_tokens=MAX_TOKENS,
+                    messages=[{"role": "user", "content": secret_screen.screen_request(
+                        req["prompt"], where=f"prose-rules {req['repo']}")}],
+                    output_config={"effort": "medium",
+                                   "format": {"type": "json_schema", "schema": ANSWER_SCHEMA}},
+                )
             except BudgetExceeded as exc:
                 stats["errors"].append(f"{req['repo']}: {exc}"[:300])
                 break
-            import anthropic
-
-            if client is None:
-                client = anthropic.Anthropic()
-            try:
-                msg = client.messages.create(model=model, max_tokens=MAX_TOKENS,
-                                             messages=[{"role": "user", "content": secret_screen.screen_request(
-                                                 req["prompt"], where=f"prose-rules {req['repo']}")}],
-                                             output_config={"effort": "medium",
-                                                            "format": {"type": "json_schema", "schema": ANSWER_SCHEMA}})
             except anthropic.APIError as exc:  # overload, rate limit, network: this repo only, the pass goes on
                 stats["errors"].append(f"{req['repo']}: {type(exc).__name__}: {exc}"[:300])
                 continue
-            stats["cost_usd"] += ledger.record_usage(LANE, model, msg.usage, note=f"prose-rules {req['repo']}")
+            stats["cost_usd"] += usd
             stats["requests"] += 1
             stop = getattr(msg, "stop_reason", "end_turn")
             text = "".join(getattr(b, "text", "") for b in msg.content if getattr(b, "type", "") == "text")
