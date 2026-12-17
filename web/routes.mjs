@@ -24,6 +24,7 @@ export const REDIRECTS = {
   "/audit/agents/usage": "/ui/agents",
   "/audit/agents/tokens": "/ui/agents/tokens",
   "/ui/packs": "/ui/work", // the packs list, merged into Work: its filters read the same (a pack's page stays)
+  "/ui/usage/forecast": "/ui/usage", // the burn chart and scheduled runs, merged into Budget (its ?show= reads the same)
 };
 
 /**
@@ -62,7 +63,7 @@ export const STATIC = [
   "/ui/trust/policy/tag-grants",
   "/ui/trust/tagging",
   "/ui/usage",
-  "/ui/usage/forecast",
+  "/ui/usage/agents",
   "/ui/usage/lanes",
   "/ui/usage/models", "/ui/usage/google",
   "/ui/cost",

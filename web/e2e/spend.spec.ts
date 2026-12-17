@@ -6,12 +6,12 @@ const row = (page: Page, title: string, text: string) => card(page, title).getBy
 
 test.beforeEach(({ page }) => page.clock.setFixedTime(new Date("2026-11-20T14:10:00Z")));
 
-const PAGES = { "/ui/usage": "budget", "/ui/usage/forecast": "burn", "/ui/usage/lanes": "lanes", "/ui/usage/models": "models", "/ui/usage/google": "google" };
+const PAGES = { "/ui/usage": "budget", "/ui/usage/lanes": "lanes", "/ui/usage/models": "models", "/ui/usage/google": "google" };
 for (const [path, name] of Object.entries(PAGES)) {
   test(`${path} reads only its own part of the usage data`, async ({ page, api }) => {
     await page.goto(path);
     await expect(page.locator("main .card").first()).toBeVisible();
-    const own = [`/audit/usage/${name}.json`, ...(name === "burn" ? ["/audit/usage/forecast.json"] : [])].sort();
+    const own = [`/audit/usage/${name}.json`, ...(name === "budget" ? ["/audit/usage/burn.json", "/audit/usage/forecast.json"] : [])].sort();
     const read = () => [...new Set(api.calls.filter((c) => c.includes("/audit/usage")).map((c) => c.replace(/^GET |\?.*$/g, "")))].sort();
     await expect.poll(read).toEqual(own); // a page with two reads draws the first answer before it has both
     await page.waitForLoadState("networkidle");
@@ -122,23 +122,56 @@ test.describe("budget", () => {
   });
 });
 
-test.describe("forecast", () => {
+test.describe("budget: burn and scheduled runs", () => {
+  const SCHEDULED = /^Scheduled runs against the caps, next 7 days/;
+  const scheduled = (page: Page) => page.locator("main section.card").filter({ has: page.getByRole("heading", { name: SCHEDULED }) });
+  const unfold = (page: Page) => page.getByRole("button", { name: SCHEDULED }).click();
+
+  test("the scheduled runs start folded, with the count in their heading", async ({ page }) => {
+    await page.goto("/ui/usage");
+    const head = page.getByRole("button", { name: SCHEDULED });
+    await expect(head).toHaveAttribute("aria-expanded", "false");
+    await expect(head).toContainText("7 of 22 short of a cap");
+    await expect(scheduled(page).locator("tbody tr")).toHaveCount(0);
+    await head.click();
+    await expect(scheduled(page).locator("tbody tr")).toHaveCount(22);
+    await page.reload(); // the choice is kept in this browser
+    await expect(head).toHaveAttribute("aria-expanded", "true");
+  });
+
   test("the runs short of a cap can be shown alone, and the choice is in the address", async ({ page }) => {
-    await page.goto("/ui/usage/forecast");
+    await page.goto("/ui/usage");
+    await unfold(page);
     await expect(page.getByText("7 of 22 runs are short of a cap")).toBeVisible();
     const only = page.getByLabel("Only runs short of a cap");
     await only.click(); // not check(): the box follows the address, which changes a moment after the click
     await expect(only).toBeChecked();
     await expect(page).toHaveURL(/\?show=short$/);
-    const runs = card(page, "Scheduled runs against the caps, next 7 days").locator("tbody tr");
+    const runs = scheduled(page).locator("tbody tr");
     await expect(runs).toHaveCount(7);
     await page.reload();
     await expect(runs).toHaveCount(7);
   });
 
+  test("folded by hand, they still open for a failed read or a link to the runs short of a cap", async ({ page, api }) => {
+    await page.goto("/ui/usage");
+    const head = page.getByRole("button", { name: SCHEDULED });
+    await head.click();
+    await head.click(); // folded by hand: remembered
+    await expect(head).toHaveAttribute("aria-expanded", "false");
+    await page.goto("/ui/usage?show=short"); // the old forecast link's ?show= lands here
+    await expect(scheduled(page).locator("tbody tr")).toHaveCount(7);
+    await head.click(); // and folds again by hand
+    await expect(head).toHaveAttribute("aria-expanded", "false");
+    api.answer("/audit/usage/forecast.json", { status: 500, json: { detail: "no timers snapshot" } });
+    await page.goto("/ui/usage");
+    await expect(page.getByRole("alert").filter({ hasText: "no timers snapshot" })).toBeVisible();
+  });
+
   test("a run with no history is unknown, not one that fits", async ({ page }) => {
-    await page.goto("/ui/usage/forecast");
-    const wiki = row(page, "Scheduled runs against the caps, next 7 days", "weekly wiki refresh").first();
+    await page.goto("/ui/usage");
+    await unfold(page);
+    const wiki = scheduled(page).getByRole("row").filter({ hasText: "weekly wiki refresh" }).first();
     await expect(wiki).toContainText("unknown: no history for Wiki");
     await expect(wiki).not.toContainText("fits");
   });
@@ -146,20 +179,20 @@ test.describe("forecast", () => {
   test("a forecast that can't be made doesn't say nothing is scheduled", async ({ page, api }) => {
     const f = fixture<object>("spend/forecast.json"); // with no ledger the answer leaves out caps and month_by_lane
     api.answer("/audit/usage/forecast.json", { json: { ...f, runs: [], problems: ["no spend ledger"], caps: undefined, month_by_lane: undefined } });
-    await page.goto("/ui/usage/forecast");
+    await page.goto("/ui/usage");
     await expect(page.getByText("Unknown: the forecast can't be made")).toBeVisible();
     await expect(page.getByText("No scheduled paid run")).toBeHidden();
   });
 
   test("one part failing leaves the other", async ({ page, api }) => {
     api.answer("/audit/usage/forecast.json", { status: 500, json: { detail: "no timers snapshot" } });
-    await page.goto("/ui/usage/forecast");
+    await page.goto("/ui/usage");
     await expect(page.getByRole("alert").filter({ hasText: "no timers snapshot" })).toBeVisible();
     await expect(page.getByText("by the 1 Dec reset, under the $90.00 cap")).toBeVisible();
   });
 
   test("the chart's numbers are in a table", async ({ page }) => {
-    await page.goto("/ui/usage/forecast");
+    await page.goto("/ui/usage");
     await page.getByText("Show as table").click();
     await expect(row(page, "Month burn against the cap", "20 Nov")).toContainText("$50.40");
   });
@@ -199,6 +232,49 @@ test.describe("by lane and by model", () => {
     await expect(fold).toHaveAttribute("aria-expanded", "false");
     await page.reload();
     await expect(fold).toHaveAttribute("aria-expanded", "false");
+  });
+});
+
+test.describe("by agent", () => {
+  test("switches between the month and 7 days, and unknown spend is never $0", async ({ page, api }) => {
+    await page.goto("/ui/usage/agents");
+    const table = card(page, "Every agent").locator("tbody tr");
+    await expect(table.filter({ hasText: "claude-code:claude-opus-5.5" })).toContainText("$37.20");
+    await expect(card(page, "Spend per agent")).toContainText("$1.50 of pack-loop spend that names no agent");
+    await page.getByRole("button", { name: "Last 7 days" }).click();
+    await expect(page).toHaveURL(/window=7d/);
+    await expect(table.filter({ hasText: "claude-code:claude-opus-5.5" })).toContainText("$12.40");
+    await expect(table.filter({ hasText: "cursor:grok-4.7" })).toContainText("not recorded");
+    await expect(table.filter({ hasText: "cursor:grok-4.7" })).not.toContainText("$0");
+    expect([...new Set(api.calls.map((c) => c.replace(/\?.*$/, "")))]).toEqual(["GET /audit/agents/usage.json"]);
+  });
+
+  test("a caller that isn't an agent is never charged, and spend naming no agent shows with none charged", async ({ page, api }) => {
+    const u = fixture<{ rows: { kind: string; windows: Record<string, { spend_usd: number | null }> }[] }>("agents/usage.json");
+    await page.goto("/ui/usage/agents");
+    const shared = card(page, "Every agent").locator("tbody tr").filter({ hasText: "shared token" });
+    await expect(shared).toContainText("—");
+    await expect(shared).not.toContainText("not recorded");
+    const none = u.rows.map((r) => ({ ...r, windows: Object.fromEntries(Object.entries(r.windows).map(([k, w]) => [k, { ...w, spend_usd: null }])) }));
+    api.answer("/audit/agents/usage.json", { json: { ...u, rows: none } });
+    await page.reload();
+    await expect(card(page, "Spend per agent")).toContainText("No agent spend recorded in this window.");
+    await expect(card(page, "Spend per agent")).toContainText("$1.50 of pack-loop spend that names no agent");
+  });
+
+  test("an unreadable ledger is unknown spend, not none", async ({ page, api }) => {
+    api.answer("/audit/agents/usage.json", { json: { ...fixture<object>("agents/usage.json"), ledger_readable: false } });
+    await page.goto("/ui/usage/agents");
+    await expect(page.getByRole("alert").filter({ hasText: "Spend ledger unreadable" })).toBeVisible();
+    await expect(card(page, "Every agent").locator("tbody tr").first()).toContainText("unknown");
+  });
+
+  test("links to what each agent did, and back", async ({ page }) => {
+    await page.goto("/ui/usage/agents");
+    await page.getByRole("main").getByRole("link", { name: "agent activity" }).click();
+    await expect(page.getByRole("heading", { name: "Agent activity" })).toBeVisible();
+    await page.getByRole("main").getByRole("link", { name: "spend by agent" }).click();
+    await expect(page.getByRole("heading", { name: "Spend by agent" })).toBeVisible();
   });
 });
 
@@ -268,7 +344,7 @@ test.describe("pack savings", () => {
   });
 });
 
-for (const path of [...Object.keys(PAGES), "/ui/cost", "/ui/pack-savings"]) {
+for (const path of [...Object.keys(PAGES), "/ui/usage/agents", "/ui/cost", "/ui/pack-savings"]) {
   test(`${path} fits a phone without sideways scrolling`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 800 });
     await page.goto(path);
