@@ -43,6 +43,8 @@ from typing import Any, Callable
 from argus_cortex.fs import PathRefused, safe_join
 from argus_cortex.hashing import sha256_hex
 
+from auditor import secret_screen
+
 PUBLIC_PAGES = ("overview", "architecture", "interfaces", "integration")  # never "findings"
 DEFAULT_DENYLIST = Path.home() / ".config" / "ai-code-auditor" / "opsec-denylist.txt"
 OWNER = "smk762"
@@ -427,6 +429,8 @@ def _write_bundle(dest: Path, final: Path, staged: dict[str, dict[str, Any]], re
         files = []
         for p in r["pages"]:
             rel = f"{name}/{p['slug']}.html"
+            # leaves the host (the public docs site): pages built before the build screened them too (#759 task 3)
+            p["html"] = secret_screen.redact(p["html"], where=f"public wiki {rel}")
             (dest / rel).write_text(p["html"], encoding="utf-8")
             hashes[rel] = sha256_hex(p["html"].encode())
             files.append({"slug": p["slug"], "title": p["title"], "html": rel, "sha256": hashes[rel],

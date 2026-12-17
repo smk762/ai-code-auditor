@@ -779,6 +779,8 @@ def _parse_findings_json(raw: str, unit: CodeUnit) -> list[Finding] | None:
         if not isinstance(item, dict):
             continue
         severity = str(item.get("severity", "LOW")).upper()
+        # model prose, stored and briefed: a credential that slipped past the request screen goes no further (#759)
+        where = f"finding {unit.id}:{idx}"
         findings.append(
             Finding(
                 id=f"llm:{unit.id}:{idx}",
@@ -787,10 +789,11 @@ def _parse_findings_json(raw: str, unit: CodeUnit) -> list[Finding] | None:
                 repo=unit.repo,
                 file_path=unit.file_path,
                 line=finding_line(item.get("line"), unit),
-                title=str(item.get("title", "LLM finding")),
-                description=str(item.get("description", "")),
+                title=secret_screen.redact(str(item.get("title", "LLM finding")), where=where),
+                description=secret_screen.redact(str(item.get("description", "")), where=where),
                 evidence=unit.symbol,
-                recommendation=str(item.get("recommendation", "Review and remediate.")),
+                recommendation=secret_screen.redact(str(item.get("recommendation", "Review and remediate.")),
+                                                    where=where),
                 source="llm",
             )
         )

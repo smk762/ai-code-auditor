@@ -1,0 +1,224 @@
+"""#759 task 3: what the auditor writes is screened before it is written (``secret_screen.redact`` / ``report``).
+
+Prose (finding and pack titles, descriptions, recommendations, wiki pages and notes) and text that leaves the host (PR
+titles and bodies, the pack-summary section, issue and PR comments, the public wiki export) hold no decoy. Code an agent
+copies (a pack's snippet and evidence) stays byte for byte, and its hits are reported by kind and line on the pack.
+Decoys and fixtures are task 1's (``tests/test_secret_screen.py``). No network, no model."""
+from __future__ import annotations
+
+import dataclasses
+import json
+import logging
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import yaml
+
+from auditor import agent_pack, awaiting_evidence, fix_loop, pack_loop, secret_screen, suspension, suspension_issues
+from auditor import trailers
+from auditor.contracts import CodeUnit
+from auditor.llm_client import _parse_findings_json
+from conductor import draft_pr
+from tests.test_secret_screen import AWS_ID, DECOYS, GITHUB, ORDINARY, PEM, SECRETS_FILE, SLACK, STRIPE
+from tests.test_suspension_issues import SLUG, FakeGitHub, _red
+from tests.test_wiki_public import VIS, wiki  # noqa: F401  (a fixture)
+from wiki import build as build_mod
+from wiki import notes as notes_mod
+from wiki import public
+
+PROSE = f"Rotate {STRIPE} and {GITHUB}; the Slack bot uses {SLACK}.\nKey:\n{PEM}\n"
+
+
+def _leaks(value: object) -> list[str]:
+    blob = value if isinstance(value, str) else json.dumps(value, default=repr)
+    return [d for d in DECOYS if d in blob or json.dumps(d)[1:-1] in blob]
+
+
+@pytest.fixture(autouse=True)
+def _fresh() -> None:
+    secret_screen._screen.cache_clear()
+
+
+# ── the rule ─────────────────────────────────────────────────────────────────
+
+def test_prose_is_redacted_and_code_is_reported_unchanged(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    record = {"title": PROSE, "description": [PROSE], "code_snippet": SECRETS_FILE, "evidence": PROSE,
+              "other": PROSE}
+    out, reported = secret_screen.screen_stored(record, where="t")
+    assert _leaks([out["title"], out["description"]]) == []
+    assert "<secret:stripe-key>" in out["title"] and out["title"].count("\n") == PROSE.count("\n")
+    assert out["code_snippet"] == SECRETS_FILE and out["evidence"] == PROSE  # byte for byte
+    assert out["other"] == PROSE  # neither prose nor code: not this rule's
+    assert {r["field"] for r in reported} == {"code_snippet", "evidence"}
+    assert {(r["kind"], r["line"]) for r in reported if r["field"] == "code_snippet"} == {
+        (h.kind, h.line) for h in secret_screen.find(SECRETS_FILE)}
+    assert record["title"] == PROSE  # the caller's record is not changed
+    assert _leaks(reported) == [] and _leaks(caplog.text) == []
+    assert secret_screen.screen_stored({"title": ORDINARY}, where="t") == ({"title": ORDINARY}, [])
+
+
+def test_a_wiki_note_is_prose_throughout() -> None:
+    out, _ = secret_screen.screen_stored({"summary": PROSE, "symbols": [{"name": "x", "purpose": PROSE}],
+                                          "risks": PROSE}, prose=True)
+    assert _leaks(out) == []
+
+
+# ── findings ─────────────────────────────────────────────────────────────────
+
+def test_a_models_findings_hold_no_decoy_in_their_prose() -> None:
+    unit = CodeUnit(id="demo:a.py:f", repo="demo", file_path="/m/demo/a.py", symbol="f", kind="function",
+                    language="python", start_line=1, end_line=3, raw_text="def f():\n    pass\n")
+    reply = json.dumps([{"severity": "HIGH", "title": f"Key {STRIPE}", "description": PROSE,
+                         "recommendation": f"Revoke {GITHUB}", "line": 1}])
+    found = _parse_findings_json(reply, unit)
+    assert found and _leaks([dataclasses.asdict(f) for f in found]) == []
+    assert "<secret:stripe-key>" in found[0].title
+
+
+# ── packs ────────────────────────────────────────────────────────────────────
+
+def _pack(snippet: str) -> agent_pack.AgentCodingPack:
+    return agent_pack.AgentCodingPack(
+        work_item_id="pack-demo-0123456789", kind="security", priority={"severity": "HIGH", "score": 1.0},
+        repo={"name": "demo"}, location={"file_path": "app/settings.py", "line": 4, "code_snippet": snippet,
+                                         "evidence": ""},
+        narrative={"title": f"Key {STRIPE} committed", "description": PROSE, "recommendation": f"Revoke {GITHUB}",
+                   "acceptance_criteria": [f"{SLACK} is gone"]},
+        impact={}, governance={}, verification={}, repair={"intent_markdown": f"stale brief quoting {STRIPE}"},
+        provenance={}, status_note=f"claimed; saw {GITHUB}")
+
+
+def test_a_pack_redacts_its_prose_and_reports_its_code_byte_for_byte(tmp_path: Path) -> None:
+    snippet = f'AWS_ACCESS_KEY_ID = "{AWS_ID}"\n'
+    path = agent_pack.write_pack(_pack(snippet), tmp_path)
+    stored = yaml.safe_load(path.read_text())
+    assert stored["location"]["code_snippet"] == snippet
+    assert stored["governance"]["secret_report"] == [{"field": "location.code_snippet", "kind": "aws-key", "line": 1}]
+    rest = {k: v for k, v in stored.items() if k not in ("location", "repair")}  # the brief quotes the snippet
+    assert _leaks(rest) == [] and "<secret:stripe-key>" in stored["narrative"]["title"]
+    for brief in (stored["repair"]["intent_markdown"], path.with_suffix(".md").read_text()):
+        assert [d for d in _leaks(brief) if d != AWS_ID] == []  # rebuilt from the redacted narrative
+    # a later write whose code no longer holds a hit drops the report
+    clean = agent_pack.AgentCodingPack.from_dict(agent_pack.load_pack(tmp_path, "pack-demo-0123456789"))
+    clean.location["code_snippet"] = ORDINARY
+    stored = yaml.safe_load(agent_pack.write_pack(clean, tmp_path).read_text())
+    assert "secret_report" not in stored["governance"]
+
+
+# ── text that leaves the host ────────────────────────────────────────────────
+
+def test_a_draft_pr_sends_no_decoy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[list[str]] = []
+    monkeypatch.setattr(draft_pr, "_gh_available", lambda: True)
+    monkeypatch.setattr(draft_pr, "create_repair_branch", lambda repo, slug: SimpleNamespace(branch="repair/x"))
+    monkeypatch.setattr(draft_pr, "commit_repair", lambda repo, message, paths: sent.append([message]))
+    monkeypatch.setattr(draft_pr, "push_repair_branch", lambda repo, branch: SimpleNamespace(pushed=True))
+    monkeypatch.setattr(draft_pr.subprocess, "run", lambda cmd, **kw: sent.append(cmd) or SimpleNamespace(
+        returncode=0, stdout="https://github.com/o/r/pull/1\n", stderr=""))
+    draft_pr._draft_pr_in(tmp_path, repo_name="demo", title=f"Fix {STRIPE}", body=PROSE, slug="x",
+                          severity="HIGH", action="review", base_branch="dev")
+    intent = next(tmp_path.rglob("intent.md")).read_text()
+    assert sent and _leaks(sent) == [] and _leaks(intent) == [] and "<secret:stripe-key>" in intent
+
+
+def test_the_fix_loops_pr_and_the_pack_loops_comment_send_no_decoy(tmp_path: Path,
+                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[list[str]] = []
+
+    def run(cmd: list[str], **kw: Any) -> Any:
+        sent.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "https://github.com/o/r/pull/2\n", "")
+
+    monkeypatch.setattr(fix_loop.subprocess, "run", run)
+    monkeypatch.setattr(pack_loop.subprocess, "run", run)
+    fix_loop.open_pr(tmp_path, "fix/x", f"Fix {STRIPE}", PROSE, draft=True)
+    pack_loop.needs_human("https://github.com/o/r/pull/2", tmp_path, f"CI printed {GITHUB}")
+    assert len(sent) == 4 and _leaks(sent) == []
+
+
+def test_the_pack_summary_section_holds_no_decoy_from_an_old_pack(tmp_path: Path) -> None:
+    pack = _pack("")
+    d = agent_pack.packs_dir(tmp_path)
+    d.mkdir(parents=True)
+    # written before the screen existed: straight to disk, not through write_pack
+    (d / f"{pack.work_item_id}.yaml").write_text(yaml.safe_dump(pack.to_dict()))
+    out = trailers.summary_markdown(tmp_path, [pack.work_item_id])
+    assert pack.work_item_id in out and _leaks(out) == []
+
+
+def test_issue_and_pr_comments_send_no_decoy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, str, Any]] = []
+    hub = awaiting_evidence.GitHubHub(token="t")
+    monkeypatch.setattr(hub, "_call", lambda method, path, body=None: calls.append((method, path, body)))
+    hub.comment("o/r", 3, PROSE)
+    assert calls and _leaks(calls) == []
+
+    gh = FakeGitHub()
+    report = _red()
+    report["gates"][0]["description"] = PROSE
+    suspension.auto_suspend(report, output_dir=tmp_path, notify=lambda _r: None)
+    done = suspension_issues.sync(tmp_path, gates_report=report, github=(SLUG, gh))
+    assert done["opened"] and _leaks(gh.issues) == []
+
+
+# ── the wiki ─────────────────────────────────────────────────────────────────
+
+def test_wiki_pages_and_raw_drafts_hold_no_decoy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Rep:
+        def to_dict(self) -> dict:
+            return {}
+
+    monkeypatch.setattr(build_mod.citations, "drop_failed_claims", lambda text, root: (text, []))
+    monkeypatch.setattr(build_mod.citations, "check", lambda md, root: _Rep())
+    monkeypatch.setattr(build_mod.citations, "cited_files", lambda *a, **k: {})
+    monkeypatch.setattr(build_mod.citations, "cited_ranges", lambda *a, **k: {})
+    monkeypatch.setattr(build_mod, "build_findings_page", lambda name, out: "# Notable findings\n")
+    report = build_mod.BuildReport(repos={"svc": build_mod.RepoResult("svc")})
+    checked = {"cid": SimpleNamespace(ok=True, text=f"# Overview\n\n{PROSE}", error="", stop_reason="")}
+    c = {"repo": SimpleNamespace(path=str(tmp_path)), "root": tmp_path,
+         "verify": {"overview": "cid"}, "requested": {"overview"}}
+    assert build_mod._write_repo("svc", c, checked, report, tmp_path) == ["overview"]
+    written = "".join(p.read_text() for p in (tmp_path / "wiki").rglob("*.md"))
+    assert "<secret:stripe-key>" in written and _leaks(written) == []
+
+
+def test_a_wiki_note_holds_no_decoy(tmp_path: Path) -> None:
+    job = notes_mod.NoteJob(repo="svc", path="app/settings.py", key="k", text=SECRETS_FILE)
+    reply = {k: PROSE for k in notes_mod.NOTE_SCHEMA["required"]}
+    assert notes_mod.save_note(job, json.dumps(reply), tmp_path)
+    stored = (notes_mod.notes_dir(tmp_path) / "svc" / "k.json").read_text()
+    assert _leaks(stored) == []
+
+
+def test_the_public_export_holds_no_decoy_from_a_page_built_before_the_screen(wiki: Path) -> None:  # noqa: F811
+    page = wiki / "wiki" / "argus-good" / "interfaces.md"
+    page.write_text(page.read_text() + f"\nThe demo token is {STRIPE}.\n")
+    rep = public.export(wiki, denylist_path=wiki.parent / "deny.txt", visibility=VIS.get)
+    b = wiki / "wiki_public"
+    assert "interfaces" in rep.exported["argus-good"]
+    html = (b / "argus-good" / "interfaces.html").read_text()
+    assert _leaks(html) == [] and "secret:stripe-key" in html
+    assert json.loads((b / "manifest.json").read_text())["bundle_sha256"] == public.bundle_hash_of(b)
+
+
+def test_the_db_stores_no_decoy_in_a_finding_title(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import contextmanager
+
+    from auditor import persistence
+    from auditor.contracts import Finding
+
+    rows: list[Any] = []
+
+    @contextmanager
+    def session() -> Any:
+        yield SimpleNamespace(execute=lambda *a, **k: None, add=rows.append)
+
+    monkeypatch.setattr(persistence, "db_session", session)
+    persistence.store_findings("r1", [Finding(id="x", type="security", severity="HIGH", repo="demo",
+                                              file_path="a.py", line=1, title=f"Key {STRIPE}", description="",
+                                              evidence="", recommendation="", source="llm")])
+    assert len(rows) == 1 and rows[0].title == "Key <secret:stripe-key>"

@@ -171,6 +171,11 @@ def _draft_pr_in(
     opened is deleted again, so a failed run leaves no orphan branch on the remote."""
     if not _gh_available():
         return DraftPrResult(draft=None, error="gh CLI not available")
+    from auditor import secret_screen
+
+    # leaves the host: the intent note, the commit and the PR all carry it (#759 task 3)
+    title = secret_screen.redact(title, where=f"draft PR {slug} title")
+    body = secret_screen.redact(body, where=f"draft PR {slug} body")
     try:
         br = create_repair_branch(repo_path, slug)
     except GitError as exc:

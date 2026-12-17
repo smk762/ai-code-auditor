@@ -111,8 +111,12 @@ def sync(output_dir: str | Path, *, gates_report: dict[str, Any] | None = None,
         try:
             issue = find(sus["id"])
             if issue is None:
+                from auditor import secret_screen
+
+                where = f"suspension issue {sus['id']}"  # leaves the host (#759 task 3)
                 made = call("POST", f"/repos/{slug}/issues",
-                            {"title": _title(sus), "body": body(sus, gates_report), "labels": [LABEL]})
+                            {"title": secret_screen.redact(_title(sus), where=where),
+                             "body": secret_screen.redact(body(sus, gates_report), where=where), "labels": [LABEL]})
                 done["opened"].append(f"#{made.get('number')}")
             elif issue.get("state") == "closed":
                 n = issue["number"]

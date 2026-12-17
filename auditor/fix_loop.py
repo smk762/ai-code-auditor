@@ -629,6 +629,8 @@ def _commit_env() -> dict[str, str]:
 def open_pr(worktree: Path, branch: str, title: str, body: str, *, draft: bool, label: str = "") -> str:
     """Open the PR into dev with ``gh``; its URL. *label* goes on through the REST API (``gh pr edit`` fails on
     repos that had classic Projects)."""
+    title = secret_screen.redact(title, where=f"fix-loop PR {branch} title")  # leaves the host (#759 task 3)
+    body = secret_screen.redact(body, where=f"fix-loop PR {branch} body")
     cmd = ["gh", "pr", "create", "--base", "dev", "--head", branch, "--title", title, "--body", body]
     out = subprocess.run(cmd + (["--draft"] if draft else []), cwd=worktree, check=True, capture_output=True,
                          text=True, encoding="utf-8", errors="replace", timeout=120).stdout
