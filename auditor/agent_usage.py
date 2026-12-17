@@ -172,7 +172,8 @@ def known_agents() -> list[str]:
     from auditor import agent_tokens
 
     try:
-        return sorted({str(r["agent"]) for r in agent_tokens.listing() if r.get("agent")})
+        return sorted({str(r["agent"]) for r in agent_tokens.listing()
+                       if r.get("agent") and not agent_tokens.is_job(str(r["agent"]))})  # the jobs: a caller row
     except Exception as exc:  # noqa: BLE001 — a report without the idle agents is still a report
         # the class only: a YAML error quotes the line it choked on, and the store is token material
         logger.info("agent usage: agent store unreadable: %s", type(exc).__name__)

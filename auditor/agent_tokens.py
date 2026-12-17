@@ -31,10 +31,11 @@ longer ``work`` is replaced, and the old one revoked.
 
 The host's own jobs (#310) hold one token of their own, not the shared one: ``AI_AUDIT_JOB_TOKEN``
 (:func:`job_token`), issued once by a person for :data:`JOB_AGENT` at ``work`` scope and kept in this checkout's
-``.env`` (0600), which the timers and the CLI read and the API container doesn't. It is no agent: the server logs
+``.env`` (0600), which the timers, the CLI and the API container read, and no agent does (the suite file is the
+one agents read a line of; a patch's test run gets only ``proc.child_env``'s allowlist). It is no agent: the server logs
 its requests as caller ``job:host:jobs`` with no agent, so nothing it validates or merges is credited to anyone
 (as with the shared token), and it may call only :data:`JOB_ROUTES` (re-validation, releasing a stale claim, a
-merge refresh), never take a pack. Agent sessions never get it (:data:`SHARED_SECRET_VARS`). Until it is issued
+merge refresh), and on the status route only release a claim (``open``, compare-and-set). Agent sessions never get it (:data:`SHARED_SECRET_VARS`). Until it is issued
 the jobs fall back to the shared token, with a warning.
 
 Managing tokens (#512). Two writers share the file: the host CLI (``ai-audit agent-token``) and the API's admin
@@ -573,10 +574,21 @@ def unlisted_holders(now: datetime | None = None) -> list[tuple[str, str]]:
                   and not is_job(str(r.get("agent"))))
 
 
+JOB_ENV_FILE = "this checkout's .env (chmod 600), never the Argus suite file"  # where the job token goes (#310)
+
+
+def suite_file(agent: str) -> str:
+    """Where a person keeps *agent*'s token: the Argus suite file, or for the host's jobs the checkout's .env."""
+    return JOB_ENV_FILE if is_job(agent) else SUITE_FILE
+
+
 def suite_var(agent: str, scope: str) -> str:
-    """The Argus suite file variable a machine keeps this token in: ``AUDIT_WORK_<MODEL>`` (OPUS, SONNET, HAIKU, FABLE)
+    """The variable a machine keeps this token in: ``AI_AUDIT_JOB_TOKEN`` for the host's jobs (:func:`job_token`
+    reads it), else the Argus suite file variable a machine keeps this token in: ``AUDIT_WORK_<MODEL>`` (OPUS, SONNET, HAIKU, FABLE)
     for a Claude Code work token, ``AUDIT_<SCOPE>_<TOOL>_<MODEL>`` otherwise: LISTED_MODELS names the lines agents
     read (SUITE_TOKEN_STEP)."""
+    if is_job(agent):
+        return JOB_ENV_VAR
     tool, _, model = agent.partition(":")
     if tool == "claude-code" and scope == "work":
         for var in SUITE_TOKEN_VARS:
@@ -593,7 +605,8 @@ def model_choices() -> list[str]:
     from auditor.spend_ledger import PRICES
     from auditor.trailers import canonical_model
 
-    held = {canonical_model(model_of(str(r.get("agent") or ""))) for r in _rows_for_edit()}
+    held = {canonical_model(model_of(str(r.get("agent") or ""))) for r in _rows_for_edit()
+            if not is_job(str(r.get("agent") or ""))}  # the host's jobs are no model
     return sorted({model_of(aid) for _, aid, _ in LISTED_MODELS} | {canonical_model(m) for m in PRICES}
                   | {m for m in held if m})
 
@@ -695,7 +708,7 @@ def report(output_dir: str | Path | None = None, *, model: str = "", scope: str 
         "total": len(out),
         "facets": {k: sorted({str(r.get(k)) for r in out if r.get(k)}) for k in ("model", "scope", "label", "agent")},
         "issue": {"tools": sorted({"claude-code", "cursor", "codex", *(aid.partition(":")[0] for _, aid, _ in LISTED_MODELS),
-                                   *(r["tool"] for r in out if r["tool"])}),
+                                   *(r["tool"] for r in out if r["tool"] and not is_job(str(r.get("agent"))))}),
                   "models": model_choices(), "scopes": list(SCOPES),
                   "max_scope_by_model": limits.max_scope_by_model(),
                   "rotate_grace_hours": limits.number("tokens.rotate_grace_hours")},

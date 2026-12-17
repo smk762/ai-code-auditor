@@ -32,27 +32,36 @@ def _h(token: str) -> dict[str, str]:
     return {"X-API-Token": token}
 
 
-def test_the_job_token_is_logged_as_the_job_and_credits_no_agent(api: TestClient) -> None:
+def test_the_job_token_is_logged_as_the_job_and_credits_no_agent(api: TestClient, tmp_path: Path) -> None:
     job = agent_tokens.add(agent_tokens.JOB_AGENT, "work")
-    r = api.post("/audit/packs/pack-a/status", headers=_h(job), json={"status": "open", "note": "release"})
-    assert r.status_code == 200
+    status = load_pack(tmp_path, "pack-a")["status"]
+    r = api.post("/audit/packs/pack-a/status", headers=_h(job),
+                 json={"status": "open", "expect_status": [status], "note": "release"})
+    assert r.status_code == 200, r.text
     row = action_log.read()[-1]
     assert row["caller"] == "job:host:jobs" and not row.get("agent")
     assert row.get("token_sha") == agent_tokens.digest(job)[:agent_tokens.SHA_SHOWN]
+    assert r.json()["attribution"] == {"agent": "", "caller": "job:host:jobs", "warning": audit_api.JOB_NO_AGENT_NOTE}
 
 
-@pytest.mark.parametrize("status", ["claimed", "in_progress"])
-def test_the_job_token_never_takes_a_pack(api: TestClient, tmp_path: Path, status: str) -> None:
+@pytest.mark.parametrize(("status", "refusal"), [("claimed", "job_token_claim"), ("in_progress", "job_token_claim"),
+                                                  ("wontfix", "job_token_status"), ("obsolete", "job_token_status"),
+                                                  ("unverified", "job_token_status"), ("resolved", "job_token_status")])
+def test_the_job_token_only_releases_a_claim(api: TestClient, tmp_path: Path, status: str, refusal: str) -> None:
     job = agent_tokens.add(agent_tokens.JOB_AGENT, "work")
-    r = api.post("/audit/packs/pack-a/status", headers=_h(job), json={"status": status})
-    assert r.status_code == 403 and "can't take a pack" in r.json()["detail"]
-    assert action_log.read()[-1]["detail"]["refusal"] == "job_token_claim"
+    r = api.post("/audit/packs/pack-a/status", headers=_h(job), json={"status": status, "expect_status": ["open"]})
+    assert r.status_code == 403 and "only releases a claim" in r.json()["detail"]
+    assert action_log.read()[-1]["detail"]["refusal"] == refusal
     assert load_pack(tmp_path, "pack-a")["status"] != status
+    # a release without compare-and-set is refused too: the loop always names the status it saw
+    r = api.post("/audit/packs/pack-a/status", headers=_h(job), json={"status": "open"})
+    assert r.status_code == 403
 
 
 def test_the_job_token_cant_force_or_override(api: TestClient) -> None:
     job = agent_tokens.add(agent_tokens.JOB_AGENT, "work")
-    r = api.post("/audit/packs/pack-a/status", headers=_h(job), json={"status": "open", "force": True})
+    r = api.post("/audit/packs/pack-a/status", headers=_h(job),
+                 json={"status": "open", "expect_status": ["open"], "force": True})
     assert r.status_code == 403
 
 
@@ -128,7 +137,8 @@ def test_revalidate_and_awaiting_evidence_send_the_job_token(monkeypatch) -> Non
     assert sent == ["aat_job", "aat_job"]
 
 
-def test_merge_refresh_sends_the_job_token(monkeypatch) -> None:
+@pytest.mark.parametrize(("job", "want"), [(True, "aat_job"), (False, SHARED)])
+def test_merge_poll_sends_the_job_token_and_a_persons_merge_refresh_the_shared_one(monkeypatch, job, want) -> None:
     import cli
     from auditor import http_open
 
@@ -151,16 +161,24 @@ def test_merge_refresh_sends_the_job_token(monkeypatch) -> None:
         return _Resp()
 
     monkeypatch.setattr(http_open, "urlopen", urlopen)
-    assert cli._post_merge_refresh("http://api.test", {"repo": "r"}) == {"ok": True}
-    assert sent == ["aat_job"]
+    assert cli._post_merge_refresh("http://api.test", {"repo": "r"}, job=job) == {"ok": True}
+    assert sent == [want]
+
+
+_SHARED_READ = re.compile(r"""(getenv\(|environ\.get\(|environ\[)\s*["']AI_AUDIT_API_TOKEN["']""")
 
 
 def test_the_hosts_jobs_never_read_the_shared_token_themselves() -> None:
     """Every job reads its token through agent_tokens.job_token(), so moving it off the shared one is one place."""
-    for rel in ("cli.py", "auditor/validate_client.py", "auditor/pack_loop.py", "auditor/revalidate.py",
+    for rel in ("auditor/validate_client.py", "auditor/pack_loop.py", "auditor/revalidate.py",
                 "auditor/awaiting_evidence.py", "auditor/merge_poll.py"):
-        text = (ROOT / rel).read_text(encoding="utf-8")
-        assert not re.search(r"""getenv\(\s*["']AI_AUDIT_API_TOKEN["']""", text), rel
+        assert not _SHARED_READ.search((ROOT / rel).read_text(encoding="utf-8")), rel
+    text = (ROOT / "cli.py").read_text(encoding="utf-8")
+    apis = re.findall(r"pack_loop\.Api\(([^)]*\))", text)
+    assert apis and all("job_token()" in a for a in apis), apis
+    poll = text[text.index('args.command == "merge-poll"'):]
+    poll = poll[:poll.index("elif args.command")]
+    assert "_post_merge_refresh(" in poll and "job=True" in poll
 
 
 def test_an_agent_session_never_gets_the_job_token(tmp_path: Path, monkeypatch) -> None:
@@ -169,3 +187,41 @@ def test_an_agent_session_never_gets_the_job_token(tmp_path: Path, monkeypatch) 
     assert agent_tokens.JOB_ENV_VAR not in env
     _, settings = pack_loop.session_settings("claude-code:claude-sonnet-5.5")
     assert json.loads(settings.read_text())["env"][agent_tokens.JOB_ENV_VAR] == ""
+
+
+def test_the_job_is_no_model_where_tokens_are_listed(monkeypatch) -> None:
+    from auditor import agent_usage, watchdog
+
+    agent_tokens.add(agent_tokens.JOB_AGENT, "work")
+    agent_tokens.add("cursor", "work")
+    assert agent_tokens.suite_var(agent_tokens.JOB_AGENT, "work") == agent_tokens.JOB_ENV_VAR
+    assert agent_tokens.suite_file(agent_tokens.JOB_AGENT) != agent_tokens.SUITE_FILE
+    assert agent_tokens.suite_file("cursor") == agent_tokens.SUITE_FILE
+    assert agent_tokens.JOB_AGENT not in agent_usage.known_agents() and "cursor" in agent_usage.known_agents()
+    assert all("jobs" != m for _, m in watchdog.agent_models(0))
+    assert "jobs" not in agent_tokens.model_choices()
+    assert "host" not in agent_tokens.report()["issue"]["tools"]
+
+
+@pytest.mark.parametrize(("caller", "agent", "want"), [
+    ("job:host:jobs", "", agent_tokens.JOB_AGENT),
+    ("agent:cursor", "cursor", "cursor"),
+    ("token", "", "claude-code:claude-opus-5.5"),  # the shared token keeps today's behaviour
+])
+def test_a_job_validation_attempt_names_the_job_not_the_bodys_agent(api: TestClient, monkeypatch, caller, agent,
+                                                                     want) -> None:
+    """The body's ``agent`` is the caller's claim: on the job token the attempt names the job, never a model."""
+    from auditor import agent_pack
+
+    recorded = []
+    monkeypatch.setattr(agent_pack, "record_validation_attempt", lambda _o, _pid, att: recorded.append(att))
+    req = audit_api._ValidatePatchRequest(repo="ai-code-auditor", patch="x", pack_ids=["pack-a"],
+                                          agent="claude-code:claude-opus-5.5")
+    monkeypatch.setattr(audit_api, "_load_pack_for_repo", lambda *_a, **_k: ({"id": "pack-a"}, None))
+    _, tok = action_log.new_request()
+    try:
+        action_log.set_caller(caller, agent=agent)
+        audit_api._record_attempts(req, {"passed": False}, [{"pack": {"id": "pack-a"}}])
+    finally:
+        action_log.end_request(tok)
+    assert [a["agent"] for a in recorded] == [want]

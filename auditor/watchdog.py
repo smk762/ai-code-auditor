@@ -475,7 +475,8 @@ def agent_models(now: float) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     try:
         for r in agent_tokens.listing():
-            if r.get("agent") and not r.get("revoked") and (m := model_of_agent(str(r["agent"]))):
+            if (r.get("agent") and not r.get("revoked") and not agent_tokens.is_job(str(r["agent"]))
+                    and (m := model_of_agent(str(r["agent"])))):
                 out.append((f"agent token {r['agent']}", m))
     except Exception as exc:  # noqa: BLE001 — the other sources still count
         # the class only: a YAML error quotes the line it choked on, and the store is token material

@@ -3210,8 +3210,9 @@ def _run_diff_audit(
                 print(f"    {f.description[:120]}")
 
 
-def _post_merge_refresh(api_base: str, payload: dict) -> dict:
-    """POST a merge-refresh request to the audit API ``/audit/merge`` endpoint.
+def _post_merge_refresh(api_base: str, payload: dict, *, job: bool = False) -> dict:
+    """POST a merge-refresh request to the audit API ``/audit/merge`` endpoint, with the host jobs' token when
+    *job* (merge-poll's timer, #310), else the shared one (a person's ``merge-refresh``).
 
     Raises ``urllib.error.HTTPError`` / ``URLError`` on failure.
     """
@@ -3226,7 +3227,8 @@ def _post_merge_refresh(api_base: str, payload: dict) -> dict:
     from auditor.agent_tokens import job_token
 
     headers = {"Content-Type": "application/json", **action_log.origin_headers("cli")}
-    tok = job_token()  # merge-poll's timer and merge-refresh: the host jobs' token (#310)
+    # merge-poll's timer: the host jobs' token (#310); a person's merge-refresh: the shared one, as before
+    tok = job_token() if job else os.getenv("AI_AUDIT_API_TOKEN", "").strip()
     if tok:
         headers["X-API-Token"] = tok
     req = urllib.request.Request(
@@ -3792,6 +3794,7 @@ def main() -> None:
                         "force": True,
                         "sync_mirror": True,
                     },
+                    job=True,
                 )
 
         result = poll_dev_tips(
