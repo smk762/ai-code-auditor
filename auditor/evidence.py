@@ -590,6 +590,7 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
         loose_test_deps,
         project_root,
         stub_version_files,
+        tests_only_project,
     )
 
     res = ReproResult(tool="pytest")
@@ -607,9 +608,10 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
         by_root.setdefault(root, []).append(t)
     groups: list[tuple[Path, list[str], bool]] = []
     for root, files in sorted(by_root.items()):
-        if _has_project(root):
+        if _has_project(root) and not tests_only_project(root):
             groups.append((root, files, False))
-        else:  # loose tests (#102): one run per directory, so one collection error doesn't sink the rest
+        else:  # loose tests (#102), or a project only by its tests/ (#839): one run per directory, so one
+            # collection error doesn't sink the rest, and two directories' same-named modules don't meet
             per_dir: dict[str, list[str]] = {}
             for f in files:
                 per_dir.setdefault(str(Path(f).parent), []).append(f)

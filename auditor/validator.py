@@ -582,28 +582,74 @@ _IMPORT_DISTS = {"yaml": "pyyaml", "toml": "toml", "tomli": "tomli", "requests":
 _IMPORT_RE = re.compile(r"^\s*(?:import|from)\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
 
 
-def _workflow_texts(root: Path) -> list[str]:
-    """Texts of the workflows in the nearest ``.github/workflows`` at or above *root*, within its repo."""
+def _workflow_home(root: Path) -> Path | None:
+    """The nearest directory at or above *root*, within its repo, that holds ``.github/workflows``."""
     for d in (root, *root.parents[:4]):  # a project dir is at most a few levels into its repo
-        wf = d / ".github" / "workflows"
-        if wf.is_dir():
-            out = []
-            for f in sorted([*wf.glob("*.yml"), *wf.glob("*.yaml")]):
-                try:
-                    out.append(f.read_text(encoding="utf-8", errors="replace"))  # a stray non-UTF-8 byte
-                except OSError:
-                    continue
-            return out
+        if (d / ".github" / "workflows").is_dir():
+            return d
         if (d / ".git").exists():
             break
-    return []
+    return None
+
+
+def _workflow_texts(root: Path) -> list[str]:
+    """Texts of the workflows in the nearest ``.github/workflows`` at or above *root*, within its repo."""
+    home = _workflow_home(root)
+    if home is None:
+        return []
+    wf = home / ".github" / "workflows"
+    out = []
+    for f in sorted([*wf.glob("*.yml"), *wf.glob("*.yaml")]):
+        try:
+            out.append(f.read_text(encoding="utf-8", errors="replace"))  # a stray non-UTF-8 byte
+        except OSError:
+            continue
+    return out
+
+
+def _install_lines(root: Path) -> list[str]:
+    """:func:`_workflow_texts` without comment lines, for reading what CI installs: argus-ci's comment
+    "`uv pip install --system` is permission denied" read as three packages, and pip refused the env (#839)."""
+    return ["\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+            for text in _workflow_texts(root)]
+
+
+def _pip_requirement_args(toks: list[str]) -> list[str]:
+    """The files a pip install's tokens name with ``-r`` (``-r f``, ``-rf``, ``--requirement=f``)."""
+    out: list[str] = []
+    for i, t in enumerate(toks):
+        if t in ("-r", "--requirement"):
+            out += toks[i + 1:i + 2]
+        elif t.startswith("--requirement="):
+            out.append(t.split("=", 1)[1])
+        elif t.startswith("-r") and not t.startswith("--"):
+            out.append(t[2:].lstrip("="))
+    return [f for f in out if f]
+
+
+def ci_requirement_files(root: Path) -> list[Path]:
+    """Requirement files the repo's CI installs (``pip install -r scripts/requirements.txt``), read from the
+    repo root that holds the workflows. A path that is absolute, leads out of that root or holds an
+    expression (``$X``) is skipped: the audited repo must not make us read host files."""
+    home = _workflow_home(root)
+    if home is None:
+        return []
+    found: list[Path] = []
+    for text in _install_lines(root):
+        for m in _CI_PIP_INSTALL_RE.finditer(text):
+            if "$" in m.group(1):
+                continue
+            for rel in _pip_requirement_args([t.strip("'\"") for t in m.group(1).split()]):
+                if (path := tree_file(home, rel)) is not None:
+                    found.append(path)
+    return list(dict.fromkeys(found))
 
 
 def ci_tool_deps(root: Path) -> list[str]:
     """Packages the repo's CI installs by name (``--with a,b``, ``pip install a b``), for a repo
     with no declared dependencies. Paths, editable installs, options and expressions are skipped."""
     found: list[str] = []
-    for text in _workflow_texts(root):
+    for text in _install_lines(root):
         for m in _CI_WITH_RE.finditer(text):
             found += m.group(1).split(",")
         for m in _CI_PIP_INSTALL_RE.finditer(text):
@@ -672,7 +718,21 @@ def _dist_name(spec: str) -> str:
 
 def _declared_deps(root: Path) -> tuple[list[Path], list[str]]:
     """Requirement files and pyproject dependency specs of *root*: the project's dependencies
-    plus its dev/test extras and the extras its CI installs for tests (:func:`ci_test_extras`)."""
+    plus its dev/test extras and the extras its CI installs for tests (:func:`ci_test_extras`).
+
+    A project that declares none of its own gets what its repo's CI installs instead: the requirement
+    files it names (:func:`ci_requirement_files`) and the packages it names (:func:`ci_tool_deps`).
+    argus-ci and argus-halo are projects only through a root ``tests/`` dir; their CI installs
+    hypothesis and pyyaml by ``--with`` and by ``-r scripts/requirements.txt``, so their tests didn't
+    collect and every patch validated on lint alone (#839)."""
+    req_files, specs = _own_declared_deps(root)
+    if req_files or specs:
+        return req_files, specs
+    return ci_requirement_files(root), ci_tool_deps(root)
+
+
+def _own_declared_deps(root: Path) -> tuple[list[Path], list[str]]:
+    """:func:`_declared_deps` from *root*'s own requirement files and pyproject only."""
     req_files = [root / n for n in _REQUIREMENT_FILES if (root / n).is_file()]
     specs: list[str] = []
     pyproject = root / "pyproject.toml"
@@ -1188,6 +1248,37 @@ def _has_project(root: Path) -> bool:
     return tests.is_dir() and next(tests.rglob("*.py"), None) is not None
 
 
+# Files that say how a root's tests run together: a project marker, or pytest's own config.
+_TESTS_TOGETHER = (*_PROJECT_MARKERS, "pytest.ini", "tox.ini", "setup.cfg", "conftest.py")
+
+
+def tests_only_project(root: Path) -> bool:
+    """A project only through its ``tests/`` dir: no project marker and no pytest config (argus-ci,
+    argus-halo). Nothing says how its tests run together, and argus-ci's can't: each tool's directory has its
+    own ``check.py`` that its tests import by that name, so in one interpreter the first one imported wins. Its
+    CI runs each directory on its own, and so does validate_patch (:func:`project_test_groups`, #839)."""
+    return _has_project(root) and not any((root / m).exists() for m in _TESTS_TOGETHER)
+
+
+_TEST_DATA_DIRS = frozenset({"fixtures", "testdata", "node_modules", ".git", ".venv", "venv", "__pycache__",
+                             "site-packages", ".tox"})
+
+
+def project_test_groups(root: Path) -> dict[str, list[str]]:
+    """Every test file of a :func:`tests_only_project`, grouped by directory as :func:`loose_tests` groups them.
+    Files under test data (argus-ci's ``suite-rules/fixtures/*/tests/test_cli.py`` imports a package only its
+    sample project has) and files of a nested project (argus-halo's ``scripts/``) are left out."""
+    root = root.resolve()
+    groups: dict[str, list[str]] = {}
+    for f in sorted(root.rglob("*.py")):
+        rel = f.relative_to(root)
+        if (not _LOOSE_TEST_RE.match(f.name) or any(p in _TEST_DATA_DIRS for p in rel.parts[:-1])
+                or not f.is_file() or project_root(root, str(rel)) != root):
+            continue
+        groups.setdefault(str(rel.parent), []).append(str(rel))
+    return groups
+
+
 def _docs_or_config_only(changed: list[str]) -> bool:
     from auditor.change_kinds import classify_changes
 
@@ -1359,6 +1450,13 @@ def _test_python_projects(
             if not groups:
                 notes.append(f"{label}: no project (pyproject, setup.py, requirements or tests/) and no "
                              f"test_*.py beside {', '.join(mine)}; lint only")
+                lint_only.append(label)
+                continue
+            ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips, lint_only, base_runs)
+            continue
+        if tests_only_project(root):
+            if not (groups := project_test_groups(root)):
+                notes.append(f"{label}: no test_*.py in its tests/ or beside its code, lint only")
                 lint_only.append(label)
                 continue
             ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips, lint_only, base_runs)

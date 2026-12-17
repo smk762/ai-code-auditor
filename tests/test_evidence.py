@@ -948,6 +948,22 @@ def test_loose_tests_repro_per_directory_so_one_collection_error_spares_the_rest
     assert any(n.startswith("scripts: the patch's tests produced no results") for n in res.notes)
 
 
+
+def test_a_tests_only_root_repros_per_directory_so_same_named_modules_never_meet(tmp_path: Path, host_python) -> None:
+    # argus-ci (#839): a root tests/ makes the repo a project, but each tool's test_check.py imports its own
+    # check.py by that name. In one run the second file can't even be collected ("import file mismatch").
+    def tool(d: str, ok: str) -> dict[str, str]:
+        return {f"{d}/check.py": f"def ok():\n    return {ok}\n",
+                f"{d}/test_check.py": ("import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).parent))\n"
+                                       f"import check\n\ndef test_{d}():\n    assert check.ok()\n")}
+    common = {".git/HEAD": "", "tests/properties/test_p.py": "def test_p():\n    pass\n"}
+    base, patched = tmp_path / "base", tmp_path / "patched"
+    _write(base, {**common, **tool("adr", "False"), **tool("typecheck", "False")})
+    _write(patched, {**common, **tool("adr", "True"), **tool("typecheck", "True")})
+    tests = ["adr/test_check.py", "typecheck/test_check.py"]
+    res = evidence.python_repro(patched, _fresh(base, tmp_path), tests, cache_dir=tmp_path / "c")
+    assert sorted(res.repro) == ["adr/test_check.py::test_adr", "typecheck/test_check.py::test_typecheck"], res.notes
+
 def _second_bug_pack(mono) -> str:
     from auditor.agent_pack import emit_packs_from_findings
     from auditor.contracts import Finding

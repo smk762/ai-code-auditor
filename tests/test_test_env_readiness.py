@@ -126,3 +126,16 @@ def test_run_quietly_never_raises(monkeypatch) -> None:
     assert ter.run_quietly("x") == {"error": "boom"}
     monkeypatch.setenv("AI_AUDIT_TEST_ENV_CHECK", "0")
     assert "skipped" in ter.run_quietly("x")
+
+
+def test_a_tests_only_root_is_collected_one_directory_at_a_time(tmp_path: Path, host_python) -> None:
+    # argus-ci (#839): two directories' test_check.py clash in one collection, and so did a fixture's test.
+    _write(tmp_path, {".git/HEAD": "", "a/test_check.py": "def test_a():\n    pass\n",
+                      "b/test_check.py": "def test_b():\n    pass\n", "tests/test_t.py": "def test_t():\n    pass\n",
+                      "a/fixtures/s/test_cli.py": "import widget  # noqa: F401\n"})
+    res = ter.check_python(tmp_path, tmp_path / "v")
+    assert res["status"] == "ready" and res["tests"] == 3, res
+    _write(tmp_path, {"b/test_needs.py": "import not_a_declared_dependency_xyz  # noqa: F401\n"})
+    res = ter.check_python(tmp_path, tmp_path / "v")
+    assert res["status"] == "import_errors" and res["missing"] == ["not_a_declared_dependency_xyz"], res
+    assert res["error_files"] == ["b/test_needs.py"]
