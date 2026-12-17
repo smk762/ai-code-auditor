@@ -855,6 +855,25 @@ def test_a_reconciliation_dated_in_the_future_is_stale(age_s: int, name: str) ->
     assert [c.name for c in watchdog.check_merges(report=rep, now=now.timestamp())] == [name]
 
 
+def test_a_busy_repo_is_read_past_five_pages_and_a_partial_read_says_why() -> None:
+    """2026-12-18: 627 closed PRs into dev in 14 days on one repo; the old 5-page cap left ~120 merges unreconciled."""
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+
+    class Paged:
+        def get(self, path: str) -> tuple[int, object]:
+            page = int(path.rsplit("page=", 1)[1])
+            rows = [] if page > 7 else _prs(now, *[(page * 100 + i, f"{page:02d}{i:038d}") for i in range(100)])
+            return 200, rows
+
+    merges, err = merge_enforcement.merged_into_dev("owner/demo", Paged(), now - timedelta(days=14))
+    assert err == "" and len(merges) == 700
+
+    rep = {"at": now.isoformat(), "merged": 1, "days": 14, "errors": ["demo"],
+           "repos": {"demo": {"error": "closed PRs couldn't be listed (HTTP 404)"}}}
+    [check] = watchdog.check_merges(report=rep, now=now.timestamp())
+    assert check.name == "merges:unread" and "demo: closed PRs couldn't be listed (HTTP 404)" in check.detail
+
+
 def test_with_no_merge_identity_configured_everything_is_a_persons_or_unattributed_and_nothing_alerts(
         world, monkeypatch) -> None:
     monkeypatch.delenv("AI_AUDIT_MERGE_IDENTITY", raising=False)

@@ -57,7 +57,9 @@ REPORT_NAME = "merge_reconciliation.json"
 CHECK_NAME = "merge_enforcement.json"
 BRANCH = "dev"
 DAYS = 14
-MAX_PAGES = 5
+# Pages of 100 closed PRs read per repo. 2026-12-18: ai-code-auditor had 627 closed into dev in 14 days (the pack
+# loop's PRs), past the old 5, so ~120 of its merges went unreconciled. 20 leaves three times that.
+MAX_PAGES = 20
 API = "https://api.github.com"
 RESTRICTED, OPEN, UNKNOWN = "restricted", "open", "unknown"
 
