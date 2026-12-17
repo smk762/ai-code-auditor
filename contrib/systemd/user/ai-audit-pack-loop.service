@@ -24,6 +24,8 @@ ExecCondition=%h/ai-code-auditor/.venv/bin/ai-audit pack-loop --claim-night
 # late night shortens the nightly loop's share, not the test's. Once the sample is done it says so and spends
 # nothing. "-": its failure never stops the nightly.
 ExecStartPre=-%h/ai-code-auditor/.venv/bin/ai-audit compare run low-cheap-4way-1 --nightly --until 08:00
+# Then the cheap-Gemini LOW test (low-flash-1), the same way: it gets what the run above left of each night budget.
+ExecStartPre=-%h/ai-code-auditor/.venv/bin/ai-audit compare run low-flash-1 --nightly --until 08:00
 ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit pack-loop --nightly --until 08:00
 # The night's merges are in: recompute the trust metrics, cost efficiency, comparisons, ranks and action record the
 # batch review's tail computed before the loop (#641; no model call, auditor/trust_recompute.py). "-": a failure
