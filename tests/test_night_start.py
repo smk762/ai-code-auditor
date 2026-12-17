@@ -257,8 +257,11 @@ def test_a_late_start_still_gives_the_test_its_window(set_limits) -> None:
     assert cli._compare_deadline(Namespace(until="06:00", window_minutes=None, nightly=False), now=late) == \
         late.replace(hour=6, minute=0) + timedelta(days=1)
     unit = (UNITS / "ai-audit-pack-loop.service").read_text()
-    [pre] = [ln for ln in unit.splitlines() if ln.startswith("ExecStartPre=")]
-    assert " compare run " in pre and " --nightly" in pre and pre.endswith("--until 08:00")
+    # one line per running comparison, each serial with its own window: every one keeps the night's hard stop
+    pres = [ln for ln in unit.splitlines() if ln.startswith("ExecStartPre=")]
+    assert pres
+    for pre in pres:
+        assert " compare run " in pre and " --nightly" in pre and pre.endswith("--until 08:00")
 
 
 def test_the_checked_in_window_and_night_start() -> None:
