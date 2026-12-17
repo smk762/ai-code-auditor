@@ -438,22 +438,27 @@ def test_harm_open_a_came_back_pack_or_an_unlabelled_fix_forward_is_shown_and_ne
 
 
 def test_every_harm_where_path_is_a_current_web_page() -> None:
-    """Every /ui/... path in HARM_WHERE names a current page in web/routes.mjs, never a dead or retired one (#1072)."""
-    import re
-
-    routes_path = Path(__file__).resolve().parents[1] / "web" / "routes.mjs"
-    if not routes_path.is_file():
-        pytest.skip("web/routes.mjs not present")
-    routes = routes_path.read_text(encoding="utf-8")
+    """Every /ui/... path and #fragment in HARM_WHERE names a current page in web/routes.mjs and an anchor on it (#1072)."""
+    web = Path(__file__).resolve().parents[1] / "web"
+    if not web.is_dir():
+        pytest.skip("web/ not present")
+    routes = (web / "routes.mjs").read_text(encoding="utf-8")
     static = set(re.findall(r'"(/[^"]*)"', routes.split("export const STATIC = [")[1].split("]")[0]))
     assert len(static) > 20
-    for key in server_tag.SHOWN_HARM:
-        text = server_tag.HARM_WHERE[key]
-        paths = re.findall(r"/ui/[a-z0-9/_-]+(?:#[a-z0-9_-]+)?", text)
+    assert set(server_tag.HARM_WHERE) == set(server_tag.SHOWN_HARM)
+    for key, text in server_tag.HARM_WHERE.items():
+        paths = re.findall(r"/ui/[^\s),;\"']+", text)
         assert paths, f"HARM_WHERE[{key!r}] names no /ui/... path: {text!r}"
         for full in paths:
-            page = full.split("#", 1)[0]
+            page, _, frag = full.partition("#")
             assert page in static, f"HARM_WHERE[{key!r}] points at {full!r}, not a current page in web/routes.mjs"
+            if frag:
+                page_dir = web / "src" / "app" / page.lstrip("/")
+                assert page_dir.is_dir(), f"HARM_WHERE[{key!r}] points at {full!r}, but {page_dir} is missing"
+                sources = "\n".join(p.read_text(encoding="utf-8") for p in sorted(page_dir.rglob("*.tsx")))
+                assert f'id="{frag}"' in sources or f"id='{frag}'" in sources, (
+                    f"HARM_WHERE[{key!r}] anchor #{frag} not found in {page_dir}"
+                )
 
 
 def test_with_no_harm_the_answer_says_nothing_of_it(world) -> None:
