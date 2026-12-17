@@ -99,11 +99,24 @@ def _write_status(out: Path, rep: Pass) -> None:
     atomic_write_text(d / STATUS_NAME, json.dumps(body, indent=1, default=str))
 
 
+def _failure_reason(rep: Pass) -> str:
+    """Why a completed pass counts as ``failed`` for the standing agent's stop counter, or ``""``."""
+    if rep.spent_today_usd is None and "spend ledger can't be read" in rep.stopped:
+        return rep.stopped
+    attempted = [r for r in rep.ci if r.action in ("fix", "review")]
+    if attempted and all(r.error for r in attempted):
+        return f"all {len(attempted)} session(s) failed: {attempted[-1].error}"[:500]
+    return ""
+
+
 def _record(out: Path, rep: Pass, *, now: datetime, failed: str = "") -> None:
     """The pass as one run of its standing agent: every pass that started a session or failed, and the quiet ones at
     most every :data:`QUIET_EVERY`, so the watchdog sees the timer stop."""
     try:
         agent = standing_agents.get(AGENT_ID)
+        st = standing_agents.state(agent, out, now=now)
+        if st.status in ("stopped", "ended", "expired", "waiting"):
+            return
         rows = standing_agents.runs(agent, out)
         # a quiet pass after a failed one is always recorded: it is what breaks the run of failures that stops the job
         if not failed and not rep.ci and rows and rows[-1]["outcome"] != "failed" \
@@ -141,7 +154,7 @@ def scan(output_dir: str | Path, *, binary: str, day_usd: float, per_session_usd
         if not dry_run:
             _write_status(out, rep)
     if not dry_run:
-        _record(out, rep, now=now)
+        _record(out, rep, now=now, failed=_failure_reason(rep))
     return rep
 
 

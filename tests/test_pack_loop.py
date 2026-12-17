@@ -1817,3 +1817,32 @@ def test_an_agent_boxs_clone_fetches_in_the_checkout_under_its_git_lock(tmp_path
     pack_loop.make_box(pack_loop.Pick(id="pack-2", repo="demo", severity="MEDIUM", score=0.5, status="open",
                                       checkout=str(checkout)))
     assert held == [True, True]
+
+
+def test_ci_pass_never_reverts_a_pr_marked_merged_by_another_pass(tmp_path):
+    """If another pass records u/2 as merged while this pass works u/1, u/2 gets no session and stays merged."""
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    entry = {"repo": "r", "checkout": "/x/r", "model": "claude-haiku-5-5", "fixes": 0, "state": "", "needs_human": False}
+    (out / "pack_loop" / "prs.json").write_text(json.dumps({
+        "u/1": {**entry, "pack_id": "p-1", "branch": "fix/pack-loop-1"},
+        "u/2": {**entry, "pack_id": "p-2", "branch": "fix/pack-loop-2"}}))
+    red = {"state": "OPEN", "statusCheckRollup": [{"name": "t", "status": "COMPLETED", "conclusion": "FAILURE"}]}
+    merged = {"state": "MERGED", "statusCheckRollup": []}
+    ran: list[str] = []
+
+    def fixer(r, p, v, **kw):
+        ran.append(r.url)
+        if r.url == "u/1":  # while u/1 runs, another pass sees u/2 merged and records it in prs.json
+            pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda *_p: 10,
+                              view=lambda _u: merged, fixer=lambda *a, **k: None, sync=lambda _r: "", urls=["u/2"])
+        r.result_line = "RESULT: pushed"
+        return r
+
+    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda *_p: 10, view=lambda _u: red,
+                            fixer=fixer, sync=lambda _r: "")
+    assert ran == ["u/1"]
+    by_url = {r.url: r for r in res}
+    assert "merged" in by_url["u/2"].error
+    prs = json.loads((out / "pack_loop" / "prs.json").read_text())
+    assert prs["u/2"]["state"] == "merged" and prs["u/2"]["fixes"] == 0

@@ -1561,24 +1561,36 @@ def _prs_locked(out: Path) -> Iterator[None]:
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
+_TERMINAL_PR_STATES = frozenset({"merged", "closed"})
+
+
 def _update_pr(out: Path, url: str, entry: dict[str, Any], *, bump: str = "", most: int | None = None,
                fields: Iterable[str] = ("state", "checked_at", "needs_human")) -> bool:
     """Write *entry*'s *fields* (and one more on its *bump* counter) onto *url*'s line of ``prs.json`` as it is now,
     under its lock, so a pass that read the file earlier never writes back another pass's counts or PRs. *entry* gets
-    the counter's new value. ``needs_human`` only ever goes on: a pass that read the PR before another handed it to a
-    person never takes it back.
+    the counter's new value. ``needs_human`` only ever goes on, and a terminal ``state`` (``merged`` or ``closed``)
+    never reverts: a pass that read the PR before another ended or handed it to a person never undoes that.
 
-    With *bump*, the attempt is taken only while the file's count is under *most* and no pass handed the PR to a
-    person: else nothing is written, *entry* gets the file's count and ``needs_human``, and the answer is False."""
+    With *bump*, the attempt is taken only while the file's count is under *most*, the PR is still open, and no pass
+    handed it to a person: else nothing is written, *entry* gets the file's count, ``needs_human`` and terminal
+    ``state``, and the answer is False."""
     with _prs_locked(out):
         prs = _load_prs(out)
         cur = prs.setdefault(url, dict(entry))
-        if bump and (cur.get("needs_human") or (most is not None and int(cur.get(bump) or 0) >= most)):
+        terminal = cur.get("state") in _TERMINAL_PR_STATES
+        if bump and (terminal or cur.get("needs_human") or (most is not None and int(cur.get(bump) or 0) >= most)):
             entry[bump], entry["needs_human"] = int(cur.get(bump) or 0), bool(cur.get("needs_human"))
+            if terminal:
+                entry["state"] = cur["state"]
             return False
         for k in fields:
             if k in entry:
-                cur[k] = bool(cur.get(k) or entry[k]) if k == "needs_human" else entry[k]
+                if k == "needs_human":
+                    cur[k] = bool(cur.get(k) or entry[k])
+                elif k == "state" and terminal:
+                    entry[k] = cur[k]
+                else:
+                    cur[k] = entry[k]
         if bump:
             cur[bump] = entry[bump] = int(cur.get(bump) or 0) + 1
             # when the attempt was taken: the PR scanner spaces a PR's sessions by it (pr_scanner.RETRY_AFTER)
@@ -1753,7 +1765,9 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                         except OSError:  # the lease expires on its own; the pass goes on
                             logger.exception("pack-loop: couldn't release the lease on %s", url)
                     if not taken:
-                        r.error = ("another pass handed it to a person" if p.get("needs_human") else
+                        r.error = (f"another pass already saw it {p.get('state')}"
+                                   if p.get("state") in _TERMINAL_PR_STATES else
+                                   "another pass handed it to a person" if p.get("needs_human") else
                                    f"another pass took its last {counter} attempt ({p.get(counter)} of {most})")
                     spent_on = provider_of(r.model or MODEL)
                     paid[spent_on] = paid.get(spent_on, 0.0) + float(r.cost_usd or 0)

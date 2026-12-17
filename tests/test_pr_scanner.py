@@ -216,3 +216,27 @@ def test_a_pr_that_needs_no_session_goes_to_a_person_when_the_budget_is_spent(ou
     monkeypatch.setattr(pack_loop, "needs_human", lambda url, _cwd, why: labelled.append(url))
     rep = _scan(out, Forge({1: review, 2: RED}), ci=_ci(_never), spent=lambda _now: 10.0, preflight=_never)
     assert rep.stopped.startswith("budget") and rep.todo == [_url(1)] and labelled == [_url(1)]
+
+
+def test_expired_does_not_record_and_broken_ledger_or_failing_sessions_count_as_failed(out: Path) -> None:
+    _follow(out, {1: "claude-haiku-5-5"})
+    agent = standing_agents.get(pr_scanner.AGENT_ID)
+
+    # An expired standing agent records nothing (does not append quiet rows indefinitely after term.until).
+    expired_now = agent.ends + timedelta(hours=1)
+    rep_exp = _scan(out, Forge({1: RED}), ci=_never, now=expired_now)
+    assert "is expired" in rep_exp.stopped
+    assert standing_agents.runs(agent, out) == []
+
+    # An unreadable spend ledger records failed (not quiet), so repeated failures can stop the job.
+    rep_led = _scan(out, Forge({1: RED}), ci=_never, spent=lambda _now: None)
+    assert "can't be read" in rep_led.stopped
+    assert [r["outcome"] for r in standing_agents.runs(agent, out)] == ["failed"]
+
+    # All attempted sessions ending in error records failed too.
+    def broken(r, p, v, **kw):
+        r.action, r.error = "fix", "agent box refused"
+        return r
+
+    _scan(out, Forge({1: RED}), ci=_ci(broken), now=NOW + timedelta(minutes=5))
+    assert [r["outcome"] for r in standing_agents.runs(agent, out)] == ["failed", "failed"]
