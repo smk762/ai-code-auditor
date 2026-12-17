@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from auditor import agent_tokens, merge_trust, validate_result_cache, validator
 from auditor.contracts import ValidationResult
-from tests.test_evidence import FIX, NEW_TEST, mono  # noqa: F401  (mono is a fixture)
+from tests.test_evidence import FIX, NEW_TEST
 from tests.test_validate_base_cache import _second_pack
 
 SHA = "b" * 40
@@ -205,7 +205,7 @@ def _post(client: TestClient, tok: str, pack: str, patch: str = FIX + NEW_TEST) 
     return r.json()
 
 
-def test_the_same_caller_resending_a_passed_patch_reuses_its_suite_run_and_says_so(mono, recorded_envs,  # noqa: F811
+def test_the_same_caller_resending_a_passed_patch_reuses_its_suite_run_and_says_so(mono, recorded_envs,
                                                                                    monkeypatch) -> None:
     from auditor.agent_pack import load_pack
     from auditor.audit_api import app
@@ -232,7 +232,7 @@ def test_the_same_caller_resending_a_passed_patch_reuses_its_suite_run_and_says_
                                                                           ("cursor", [other])]
 
 
-def test_another_caller_sending_the_same_patch_runs_its_own_suite(mono, recorded_envs, monkeypatch) -> None:  # noqa: F811
+def test_another_caller_sending_the_same_patch_runs_its_own_suite(mono, recorded_envs, monkeypatch) -> None:
     from auditor.audit_api import app
 
     trees = _spy(monkeypatch)
@@ -245,7 +245,7 @@ def test_another_caller_sending_the_same_patch_runs_its_own_suite(mono, recorded
     assert two["attribution"] == {"agent": "codex"}
 
 
-def test_a_failed_patch_is_run_again_when_resent(mono, recorded_envs, monkeypatch) -> None:  # noqa: F811
+def test_a_failed_patch_is_run_again_when_resent(mono, recorded_envs, monkeypatch) -> None:
     from auditor.audit_api import app
 
     trees = _spy(monkeypatch)
@@ -258,7 +258,7 @@ def test_a_failed_patch_is_run_again_when_resent(mono, recorded_envs, monkeypatc
     assert not again["passed"] and "reused" not in again and "repo" in trees
 
 
-def test_the_route_keeps_nothing_when_switched_off(mono, recorded_envs, monkeypatch) -> None:  # noqa: F811
+def test_the_route_keeps_nothing_when_switched_off(mono, recorded_envs, monkeypatch) -> None:
     from auditor.audit_api import app
 
     monkeypatch.setenv("AI_AUDIT_VALIDATE_REUSE_RESULTS", "0")
