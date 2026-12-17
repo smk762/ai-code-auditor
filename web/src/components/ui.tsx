@@ -1,6 +1,6 @@
 "use client";
 // The small shared pieces: cards, number tiles, badges, notes. Classes are in src/app/globals.css.
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Info } from "lucide-react";
 import { type ReactNode, useId } from "react";
 import { SEVERITIES, words } from "@/lib/format";
 import { usePref } from "@/lib/prefs";
@@ -46,10 +46,28 @@ export function FoldCard({ panel, title, hint, span = 12, className = "", startC
   );
 }
 
-export function Kpi({ label, value, note, span = 3 }: { label: ReactNode; value: ReactNode; note?: ReactNode; span?: 3 | 4 | 6 }) {
+/** An info icon that shows *children* on hover or keyboard focus; Escape hides it again. *label* names the icon for
+ * screen readers, which also read the text through aria-describedby. */
+export function InfoTip({ label, children }: { label: string; children: ReactNode }) {
+  const id = useId();
+  return (
+    <span className="infotip">
+      <button type="button" aria-label={label} aria-describedby={id}
+        onKeyDown={(e) => { if (e.key === "Escape") e.currentTarget.blur(); }}>
+        <Info size={13} strokeWidth={2} aria-hidden="true" />
+      </button>
+      <span role="tooltip" id={id}>{children}</span>
+    </span>
+  );
+}
+
+export function Kpi({ label, value, note, info, span = 3 }: {
+  label: ReactNode; value: ReactNode; note?: ReactNode; info?: ReactNode; span?: 3 | 4 | 6;
+}) {
   return (
     <div className={`card kpi span-${span}`}>
-      <div className="label">{label}</div><div className="value">{value}</div><div className="note">{note}</div>
+      <div className="label">{label}{info != null && <InfoTip label={`About ${typeof label === "string" ? label.toLowerCase() : "this number"}`}>{info}</InfoTip>}</div>
+      <div className="value">{value}</div><div className="note">{note}</div>
     </div>
   );
 }
