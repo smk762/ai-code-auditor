@@ -80,3 +80,13 @@ def test_merge_app_bypass_is_pull_requests_only_and_the_push_gap_is_stated() -> 
     assert "always" not in bypass and "pull requests only" in bypass
     gap = section.split("A known gap:", 1)[1]
     assert "direct push" in gap and "reconciliation" in gap and "merges" in gap
+
+
+def test_go_and_cargo_network_opt_in_is_stated_as_keeping_the_file_sandbox() -> None:
+    """The network switch lifts only the network namespace for go/cargo test: Landlock still confines them
+    (``validator._exec_confined``, ``netns.plan_for``). The README must not say they run with no sandbox
+    (pack ebd7b6d05b)."""
+    row = next(line for line in README.splitlines() if line.startswith("| Patch validation |"))
+    go = row.split("`go test` and `cargo test`", 1)[1].split(". ", 1)[0]
+    assert "no sandbox" not in go
+    assert "Landlock" in go and "AI_AUDIT_VALIDATE_FS=allow" in go
