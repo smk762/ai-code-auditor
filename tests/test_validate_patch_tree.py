@@ -533,3 +533,94 @@ def test_loose_test_deps_follow_the_modules_beside_the_test(tmp_path: Path) -> N
         "scripts/helper.py": "import numpy as np\nimport make_fixture\n",  # a loop is read once
     })
     assert validator.loose_test_deps(tmp_path, ["scripts/test_make.py"]) == ["pillow", "numpy"]
+
+
+# argus-ci's shape (#839): a root that is a project only by its tests/ dir, with a check.py and a test_check.py
+# importing it by that name in each tool's directory, and a sample project's test among its fixtures.
+TESTS_ONLY = {
+    ".git/HEAD": "",
+    **{f"{d}/check.py": f"NAME = {d!r}\n" for d in ("adr", "typecheck")},
+    **{f"{d}/test_check.py": ("import sys\nfrom pathlib import Path\n\nsys.path.insert(0, str(Path(__file__).parent))\n"
+                              f"import check  # noqa: E402\n\n\ndef test_name():\n    assert check.NAME == {d!r}\n")
+       for d in ("adr", "typecheck")},
+    "tests/properties/test_props.py": "def test_p():\n    pass\n",
+    "suite/fixtures/sample/tests/test_cli.py": "import widget  # noqa: F401\n",
+}
+
+
+def test_a_tests_only_root_runs_each_directory_on_its_own(tmp_path: Path, host_python) -> None:
+    # In one pytest run the two test_check.py clash ("import file mismatch"), the first `check` imported wins, and
+    # the fixture's missing widget module stops collection: every argus-ci patch validated on lint alone.
+    _write(tmp_path, TESTS_ONLY)
+    assert validator.tests_only_project(tmp_path)
+    assert validator.project_test_groups(tmp_path) == {
+        "adr": ["adr/test_check.py"], "tests/properties": ["tests/properties/test_props.py"],
+        "typecheck": ["typecheck/test_check.py"]}
+    r = validate_patch_tree(_Repo(), tmp_path, ["adr/check.py"])
+    assert r.passed and r.tool == "pytest", r.raw_output
+    assert r.tests["passed"] == 3 and "lint only" not in r.raw_output
+    # a directory whose test_*.py holds no tests lost no coverage: the result stays pytest, not pytest+lint_only
+    _write(tmp_path, {"helpers/test_utils.py": "def helper():\n    return 1\n"})
+    r = validate_patch_tree(_Repo(), tmp_path, ["adr/check.py"])
+    assert r.passed and r.tool == "pytest", r.raw_output
+    assert "helpers: no tests collected from helpers/test_utils.py" in r.raw_output
+
+
+def test_a_root_with_its_own_pytest_config_runs_its_tests_together(tmp_path: Path) -> None:
+    _write(tmp_path, {**TESTS_ONLY, "conftest.py": ""})
+    assert project_root(tmp_path, "adr/check.py") == tmp_path and not validator.tests_only_project(tmp_path)
+    # a nested project's tests stay its own: argus-halo's scripts/ has a requirements.txt
+    _write(tmp_path / "halo", {"tests/test_t.py": "", "scripts/requirements.txt": "", "scripts/test_s.py": ""})
+    assert validator.project_test_groups(tmp_path / "halo") == {"tests": ["tests/test_t.py"]}
+
+
+def _venv_requirements(root: Path, cache: Path, monkeypatch) -> list[str]:
+    """What ensure_test_venv gives pip for *root*, with no venv built."""
+    seen: list[str] = []
+
+    def fake_run(cmd, **kw):
+        if cmd[1:3] == ["-m", "venv"]:
+            (Path(cmd[3]) / "bin").mkdir(parents=True)
+        elif "-r" in cmd:
+            seen.extend(Path(cmd[cmd.index("-r") + 1]).read_text().split())
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(validator.subprocess, "run", fake_run)
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+    monkeypatch.setattr(validator.netns, "install_wrap", lambda cmd, **kw: (cmd, ""))
+    python, err = validator.ensure_test_venv(root, cache)
+    assert python is not None, err
+    return seen
+
+
+def test_a_project_declaring_nothing_gets_what_its_ci_installs(tmp_path: Path, monkeypatch) -> None:
+    # argus-ci installs hypothesis and pyyaml by --with, argus-halo pyyaml by -r scripts/requirements.txt.
+    repo = tmp_path / "repo"
+    _write(repo, {
+        ".git/HEAD": "",
+        ".github/workflows/ci.yml": (
+            "      # The runner cannot write /usr/local, so `uv pip install --system` is permission denied.\n"
+            "      - name: pip install deps and run tests\n"
+            "      - run: uv run --no-project --with hypothesis==6.1 --with pyyaml python -m unittest t.py\n"
+            "      - run: python3 -m pip install --quiet pytest -r scripts/requirements.txt -r ../out.txt\n"
+            "      - run: pip install -r/etc/passwd --requirement=ci/req.txt\n"
+            "      - run: pip install -r \"$REQS\" -r scripts/never.txt\n"),  # an expression: the command is unknown
+        "scripts/requirements.txt": "pyyaml==6.0\n",
+        "ci/req.txt": "httpx\n",
+        "scripts/never.txt": "never\n",
+        "tests/test_w.py": "",
+    })
+    _write(tmp_path, {"out.txt": "outside\n"})
+    assert [f.resolve() for f in validator.ci_requirement_files(repo)] == [
+        (repo / "scripts/requirements.txt").resolve(), (repo / "ci/req.txt").resolve()]
+    assert validator.ci_tool_deps(repo) == ["hypothesis==6.1", "pyyaml", "pytest"]  # nothing from the comment
+    assert _venv_requirements(repo, tmp_path / "c1", monkeypatch) == [
+        "pytest", "pyyaml==6.0", "httpx", "hypothesis==6.1", "pyyaml", "pytest"]
+    # a project that declares its own dependencies keeps them alone
+    _write(repo, {"requirements.txt": "fastapi\n"})
+    assert _venv_requirements(repo, tmp_path / "c2", monkeypatch) == ["pytest", "fastapi"]
+    # and one with a marker that declares nothing (Poetry, setup.py alone) keeps its env: every job's installs,
+    # release and docs jobs included, are no guide to what its tests need
+    (repo / "requirements.txt").unlink()
+    _write(repo, {"pyproject.toml": "[tool.poetry]\nname = 'p'\n"})
+    assert _venv_requirements(repo, tmp_path / "c3", monkeypatch) == ["pytest"]

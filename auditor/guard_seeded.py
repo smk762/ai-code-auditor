@@ -237,6 +237,7 @@ def trace_proof(tree: Path, proof_test: str, *, venv_cache: Path, timeout_s: int
         loose_test_deps,
         project_root,
         stub_version_files,
+        tests_only_project,
     )
 
     if not proof_test.endswith(".py"):
@@ -244,7 +245,7 @@ def trace_proof(tree: Path, proof_test: str, *, venv_cache: Path, timeout_s: int
     tree_r = tree.resolve()
     root = project_root(tree, proof_test).resolve()
     rel = str((tree / proof_test).resolve().relative_to(root))
-    python, err = ensure_test_venv(root, venv_cache, None if _has_project(root) else loose_test_deps(root, [rel]))
+    python, err = ensure_test_venv(root, venv_cache, None if _has_project(root) and not tests_only_project(root) else loose_test_deps(root, [rel]))
     if python is None:
         return Trace(note=f"test env did not build: {err[:200]}")
     stub_version_files(root)

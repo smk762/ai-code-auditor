@@ -58,9 +58,6 @@ logger = logging.getLogger(__name__)
 
 REPORT_NAME = "test_env_readiness.json"
 COLLECT_TIMEOUT_S = 300
-# Directories whose files the validator would never be asked about, or that only hold fixtures.
-_SKIP_PARTS = frozenset({"node_modules", ".git", ".venv", "venv", "__pycache__", "fixtures", "testdata",
-                         "site-packages", ".tox"})
 _MISSING_RE = re.compile(r"ModuleNotFoundError: No module named '([^']+)'")
 _CANT_IMPORT_RE = re.compile(r"ImportError: cannot import name '([^']+)' from '([^']+)'")
 _COLLECTED_RE = re.compile(r"(\d+) tests? collected")
@@ -70,7 +67,9 @@ BAD = ("import_errors", "collect_errors", "env_failed")
 
 
 def _skipped(rel: Path) -> bool:
-    return any(p in _SKIP_PARTS for p in rel.parts)
+    from auditor.validator import TEST_DATA_DIRS
+
+    return any(p in TEST_DATA_DIRS for p in rel.parts)
 
 
 def python_projects(tree: Path) -> list[Path]:
@@ -113,18 +112,51 @@ def parse_collect(output: str, returncode: int) -> dict[str, Any]:
 
 
 def check_python(root: Path, cache: Path, timeout_s: int = COLLECT_TIMEOUT_S) -> dict[str, Any]:
-    """Build *root*'s test venv as validate_patch does, then collect its tests."""
-    from auditor.validator import ensure_test_venv, requires_python, venv_python_version
+    """Build *root*'s test venv as validate_patch does, then collect its tests. A project only by its
+    ``tests/`` dir is collected one directory at a time, as validate_patch runs it."""
+    from auditor.validator import (
+        ensure_test_venv,
+        loose_test_deps,
+        project_test_groups,
+        requires_python,
+        tests_only_project,
+        venv_python_version,
+    )
 
-    python, err = ensure_test_venv(root, cache)
+    groups = project_test_groups(root) if tests_only_project(root) else None
+    extra = loose_test_deps(root, [t for ts in groups.values() for t in ts]) if groups else None
+    python, err = ensure_test_venv(root, cache, extra)
     if python is None:
         return {"status": "env_failed", "error": err[-1200:], "requires_python": requires_python(root)}
-    res = _collect(root, python, timeout_s)
+    if groups is None:
+        res = _collect(root, python, timeout_s)
+    elif not groups:
+        res = {"status": "no_tests", "tests": 0}
+    else:
+        res = _merge([_collect(root, python, timeout_s, only=ts) for ts in groups.values()])
     res["python"] = venv_python_version(python)  # per project: requires-python may pick another (#141)
     return res
 
 
-def _collect(root: Path, python: Path, timeout_s: int) -> dict[str, Any]:
+def _merge(parts: list[dict[str, Any]]) -> dict[str, Any]:
+    """One project's status from its directories' collections: the worst of them, with every missing module,
+    error file and test counted."""
+    order = ["env_failed", "import_errors", "collect_errors", "ready", "no_tests"]
+    worst = min(parts, key=lambda r: order.index(r["status"]) if r["status"] in order else 0)
+    out: dict[str, Any] = {"status": worst["status"], "tests": sum(int(r.get("tests") or 0) for r in parts)}
+    if missing := sorted({m for r in parts for m in r.get("missing", [])}):
+        out["missing"] = missing
+    if files := sorted({f for r in parts for f in r.get("error_files", [])}):
+        out["error_files"] = files[:30]
+    if "error" in worst:
+        out["error"] = worst["error"]
+    if any(r.get("needs_network_to_collect") for r in parts):
+        out["needs_network_to_collect"] = True
+    out["network"] = worst.get("network", "")
+    return out
+
+
+def _collect(root: Path, python: Path, timeout_s: int, only: list[str] | None = None) -> dict[str, Any]:
     from auditor.validator import stub_version_files
 
     stub_version_files(root)
@@ -137,7 +169,8 @@ def _collect(root: Path, python: Path, timeout_s: int) -> dict[str, Any]:
 
     # Collected as validate_patch runs tests: with no network route out (#274). ``network`` says how it ran.
     net = netns.plan_for(root)
-    cmd = [str(python), "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"]
+    cmd = [str(python), "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
+           *(["--", *only] if only else [])]
 
     def collect(plan: netns.Plan) -> dict[str, Any]:
         try:
