@@ -1039,7 +1039,7 @@ export interface paths {
         };
         /**
          * Get Opened Handoff
-         * @description The instruction for registering one PR: what the activity page copies, and what an agent fetches.
+         * @description The instruction for registering one PR: what the pull requests page copies, and what an agent fetches.
          *
          *     Read-only, no auth. The POST it describes takes the agent's own token.
          */

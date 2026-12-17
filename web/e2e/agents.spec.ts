@@ -188,3 +188,17 @@ test("usage says so when none is stored yet", async ({ page, api }) => {
   await page.goto("/ui/agents");
   await expect(page.getByRole("alert").filter({ hasText: "No stored agent usage yet" })).toBeVisible();
 });
+
+test("the write requests show without the list's credential, and say so when they can't be read again", async ({ page, api }) => {
+  api.answer("/audit/agents/tokens.json", { status: 401, json: { detail: "no credentials" } });
+  await page.goto("/ui/agents/tokens");
+  const writes = page.locator("main section.card").filter({ has: page.getByRole("heading", { name: "Write requests", exact: true }) });
+  await expect(writes.locator("table tbody tr").first()).toBeVisible();
+  await expect(writes).toContainText("write requests in");
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("navigation", { name: "Main" }).locator('a[href="/ui/runs"]').first().click();
+  await expect(page).toHaveURL(/\/ui\/runs$/);
+  api.answer("/audit/actions.json", { status: 500, json: { detail: "bad file" } });
+  await page.goBack();
+  await expect(writes.getByText("Could not refresh: 500 bad file")).toBeVisible();
+});

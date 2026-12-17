@@ -1,13 +1,12 @@
 "use client";
-import { Card, PageHead, StaleNote } from "@/components/ui";
-import { type Json, useApi } from "@/lib/api";
+import { Card, StaleNote } from "@/components/ui";
+import type { Json } from "@/lib/api";
 import { ago, int } from "@/lib/format";
 import { packUrl } from "@/lib/links";
 import { pct } from "../fmt";
 import { Code, NotYet, Table, Tag } from "../parts";
-import { useSection } from "../sections";
 
-type Evidence = Json<"/audit/trust/evidence.json">;
+type Report = Json<"/audit/trust/evidence.json">;
 
 const CAUSE: Record<string, string> = {
   fix_is_the_test: "the fix is the test", patch_or_base: "patch or base", credentials: "permission or credentials",
@@ -19,7 +18,7 @@ const FIDELITY: Record<string, string> = {
   unrelated: "unrelated to the finding", unclear: "can't tell (not counted)",
 };
 
-function Causes({ of: c }: { of: Evidence["causes"] }) {
+function Causes({ of: c }: { of: Report["causes"] }) {
   const shown = c.causes.filter((k) => c.by_cause[k]);
   const p = c.precision;
   if (!c.total) return <Card title="Why packs end unverified or waived"><p className="muted" id="causes">No pack is unverified or resolved on a waiver.</p></Card>;
@@ -44,7 +43,7 @@ function Causes({ of: c }: { of: Evidence["causes"] }) {
   );
 }
 
-function Fidelity({ of: f }: { of: Evidence["fidelity"] }) {
+function Fidelity({ of: f }: { of: Report["fidelity"] }) {
   return (
     <Card title="Do repro tests exercise the bug?" hint={<>
       {int(f.repro_resolved)} packs resolved on a test that fails on dev and passes with the fix. That proves <i>a</i> test, not that it tests the finding.
@@ -56,7 +55,7 @@ function Fidelity({ of: f }: { of: Evidence["fidelity"] }) {
   );
 }
 
-function Runtime({ of: r }: { of: Evidence["runtime"] }) {
+function Runtime({ of: r }: { of: Report["runtime"] }) {
   const other = Object.values(r.not_runtime).reduce((a, b) => a + b, 0);
   if (!r.total) return <Card title="Runtime-unchecked resolutions"><p className="muted" id="runtime">No pack was resolved on a waiver that needs a running system.</p></Card>;
   return (
@@ -77,27 +76,27 @@ function Runtime({ of: r }: { of: Evidence["runtime"] }) {
   );
 }
 
-export function EvidencePage() {
-  const { data: d, error } = useApi("/audit/trust/evidence.json");
-  useSection(!!d);
+/** How far a resolved pack can be believed, per repo and by cause. Its own request: the gates stay if it fails. */
+export function Evidence({ data: d, error }: { data: Report | undefined; error: string }) {
   return (
-    <div className="trust">
-      <PageHead title="Evidence" sub={<>How far a resolved pack can be believed{d && <> · measured {ago(d.generated_at)} · <a href="/audit/trust/evidence.json">JSON</a></>}</>} />
-      {!d ? <NotYet error={error} /> : (
+    <>
+      <div className="span-12" id="evidence">
+        <h2 className="part">Per repo and causes</h2>
+        <p className="hint">How far a resolved pack can be believed{d && <> · measured {ago(d.generated_at)} · <a href="/audit/trust/evidence.json">JSON</a></>}</p>
+        {!d ? <NotYet error={error} /> : <StaleNote error={error} />}
+      </div>
+      {d && (
         <>
-          <StaleNote error={error} />
-          <div className="grid">
-            <Causes of={d.causes} />
-            <Fidelity of={d.fidelity} />
-            <Runtime of={d.runtime} />
-            <Card title="Per repo" hint={<><b>Lint-only</b>: share of validator resolutions where no tests ran. <b>Regressed</b>: resolved packs whose issue came back after the fix. <b>Persistence</b>: share of a scan&apos;s findings the next scan of the repo reports again.</>}>
-              <Table id="repos" heads={["Repo", { num: "Validator resolutions" }, { num: "Lint-only" }, { num: "Observed" }, { num: "Regressed" }, { num: "Disputed" }, { num: "Persistence" }]}
-                rows={d.repos} keyOf={(r) => r.repo} empty="No data yet." cells={(r) => [r.repo, int(r.validator), pct(r.lint_rate), int(r.observed),
-                  r.regressed ? int(r.regressed) : "—", r.disputed ? int(r.disputed) : "—", pct(r.persistence)]} />
-            </Card>
-          </div>
+          <Causes of={d.causes} />
+          <Fidelity of={d.fidelity} />
+          <Runtime of={d.runtime} />
+          <Card title="Per repo" hint={<><b>Lint-only</b>: share of validator resolutions where no tests ran. <b>Regressed</b>: resolved packs whose issue came back after the fix. <b>Persistence</b>: share of a scan&apos;s findings the next scan of the repo reports again.</>}>
+            <Table id="repos" heads={["Repo", { num: "Validator resolutions" }, { num: "Lint-only" }, { num: "Observed" }, { num: "Regressed" }, { num: "Disputed" }, { num: "Persistence" }]}
+              rows={d.repos} keyOf={(r) => r.repo} empty="No data yet." cells={(r) => [r.repo, int(r.validator), pct(r.lint_rate), int(r.observed),
+                r.regressed ? int(r.regressed) : "—", r.disputed ? int(r.disputed) : "—", pct(r.persistence)]} />
+          </Card>
         </>
       )}
-    </div>
+    </>
   );
 }

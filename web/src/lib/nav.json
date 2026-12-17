@@ -8,7 +8,10 @@
         { "href": "/ui/findings/trends", "label": "Trends" },
         { "href": "/ui/findings/dropped", "label": "Dropped" }
       ] },
-      { "href": "/ui/prs", "label": "Pull requests", "icon": "git-pull-request" },
+      { "href": "/ui/prs", "label": "Pull requests", "icon": "git-pull-request", "children": [
+        { "href": "/ui/prs", "label": "Open" },
+        { "href": "/ui/prs/agents", "label": "Agent PRs" }
+      ] },
       { "href": "/ui/wiki", "label": "Wiki", "icon": "book-open" }
     ] },
     { "label": "Agents", "items": [
@@ -20,16 +23,13 @@
       { "href": "/ui/trust", "label": "Trust", "icon": "shield-check", "children": [
         { "href": "/ui/trust", "label": "Ranks" },
         { "href": "/ui/trust/gates", "label": "Gates" },
-        { "href": "/ui/trust/tagging", "label": "Tagging" },
         { "href": "/ui/trust/harness-changes", "label": "Harness changes" },
-        { "href": "/ui/trust/evidence", "label": "Evidence" },
-        { "href": "/ui/trust/activity", "label": "Activity" },
         { "href": "/ui/trust/comparisons", "label": "Comparisons" }
       ] },
       { "href": "/ui/trust/policy", "label": "Trust policy", "icon": "scroll-text", "children": [
         { "href": "/ui/trust/policy", "label": "Policy" },
         { "href": "/ui/trust/policy/merge-grants", "label": "Merge grants" },
-        { "href": "/ui/trust/policy/tag-grants", "label": "Tag grants" }
+        { "href": "/ui/trust/policy/tag-grants", "label": "Tagging" }
       ] },
       { "href": "/ui/agents", "label": "Agent activity", "icon": "bot" },
       { "href": "/ui/agents/tokens", "label": "Agent tokens", "icon": "key-round" }

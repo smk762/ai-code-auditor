@@ -24,6 +24,10 @@ export const REDIRECTS = {
   "/audit/agents/usage": "/ui/agents",
   "/audit/agents/tokens": "/ui/agents/tokens",
   "/ui/packs": "/ui/work", // the packs list, merged into Work: its filters read the same (a pack's page stays)
+  "/ui/trust/tagging": "/ui/trust/policy/tag-grants", // merged into the tag grants page, which repeated its grants
+  "/ui/trust/evidence": "/ui/trust/gates", // its per-repo and cause reports, now under the gates they explain
+  // its packs that came back are on the gates; the page sends #prs, #flow and #actions on (ACTIVITY_SECTIONS)
+  "/ui/trust/activity": "/ui/trust/gates",
   "/ui/usage/forecast": "/ui/usage", // the burn chart and scheduled runs, merged into Budget (its ?show= reads the same)
 };
 
@@ -53,15 +57,12 @@ export const STATIC = [
   "/ui/labelling", "/ui/outcome-labels", "/ui/harm-labels", "/ui/introduced-labels", "/ui/recurrence-labels",
   "/ui/repro-labels", "/ui/class-review", "/ui/class-relabel", "/ui/class-gold",
   "/ui/trust",
-  "/ui/trust/activity",
   "/ui/trust/comparisons",
-  "/ui/trust/evidence",
   "/ui/trust/gates",
   "/ui/trust/harness-changes",
   "/ui/trust/policy",
   "/ui/trust/policy/merge-grants",
   "/ui/trust/policy/tag-grants",
-  "/ui/trust/tagging",
   "/ui/usage",
   "/ui/usage/agents",
   "/ui/usage/lanes",
@@ -79,6 +80,7 @@ export const STATIC = [
   "/ui/architecture/patterns",
   "/ui/topology",
   "/ui/prs",
+  "/ui/prs/agents",
   "/ui/wiki",
   "/ui/mcp",
   "/ui/agents",

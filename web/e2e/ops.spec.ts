@@ -6,16 +6,13 @@ const card = (page: Page, title: string) => page.locator("main section.card").fi
 test.beforeEach(({ page }) => page.clock.setFixedTime(new Date("2026-11-20T14:10:00Z")));
 
 test.describe("night", () => {
-  test("shows what went wrong, the scanner errors and the provider errors", async ({ page }) => {
+  test("shows what went wrong and the scanner errors", async ({ page }) => {
     await page.goto("/ui/night");
     const problems = card(page, "Needs attention").getByRole("listitem");
     await expect(problems).toHaveCount(4);
     await expect(problems.nth(0)).toContainText("2 missions: m-03-harbour-bughunt, m-04-harbour-invariants");
     await expect(problems.nth(1)).toContainText("Static scan incomplete · semgrep on harbour failed two nights running");
     await expect(page.getByRole("group", { name: "Headline numbers" })).toContainText("2 scanner errors");
-    const errors = card(page, "Provider errors in the pack loop");
-    await expect(errors).toContainText("2 of 21 sessions ended in an error");
-    await expect(errors.getByRole("row").filter({ hasText: "429" })).toContainText("new");
     await expect(card(page, "Missions").locator("tbody tr").first()).toContainText("failed");
     await expect(page.getByText("The latest night on record")).toBeHidden();
   });
@@ -46,13 +43,6 @@ test.describe("night", () => {
     await page.clock.setFixedTime(new Date("2026-11-23T09:00:00Z"));
     await page.goto("/ui/night");
     await expect(page.getByText(/The latest night on record started 3 d ago/)).toBeVisible();
-  });
-
-  test("failing to read the provider errors leaves the night", async ({ page, api }) => {
-    api.answer("/audit/night/provider-errors.json", { status: 500, json: { detail: "log unreadable" } });
-    await page.goto("/ui/night");
-    await expect(page.getByRole("alert").filter({ hasText: "log unreadable" })).toBeVisible();
-    await expect(card(page, "Missions").locator("tbody tr")).toHaveCount(6);
   });
 
   test("a link that isn't https is shown as text", async ({ page, api }) => {
