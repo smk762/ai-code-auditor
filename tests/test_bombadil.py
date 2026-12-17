@@ -566,3 +566,28 @@ def test_legacy_untagged_bombadil_rows_survive_partial_ingest_and_clear_once_all
     gh.states["bombadil-b.yml"] = {"run_id": 62, "conclusion": "failure", "trace_zip": _trace_zip("propB2")}
     ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")
     assert bombadil_titles() == {"propB2"}
+
+
+def test_with_no_repo_audit_run_the_fallback_bombadil_run_is_reused_and_replaced(
+        quiet, memdb, tmp_path: Path) -> None:
+    """With no finished repo-audit run, later ingests reuse the bombadil run, so a workflow's findings replace."""
+    from sqlalchemy import select
+
+    mirror = _two_workflow_mirror(tmp_path)
+    out = tmp_path / "packs"
+    gh = _MultiWorkflowGitHub({
+        "bombadil-a.yml": {"run_id": 71, "conclusion": "failure", "trace_zip": _trace_zip("propA1")},
+        "bombadil-b.yml": {"run_id": 72, "conclusion": "failure", "trace_zip": _trace_zip("propB1")},
+    })
+    first = ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")
+    gh.states["bombadil-a.yml"] = {"run_id": 81, "conclusion": "success", "trace_zip": b""}
+    gh.states["bombadil-b.yml"] = {"run_id": 82, "conclusion": "failure", "trace_zip": _trace_zip("propB2")}
+    second = ingest([mirror], output_dir=out, github=GitHub(opener=gh), public_base_url="")
+
+    assert second["run_id"] == first["run_id"]
+    with memdb() as s:
+        runs = s.execute(select(AuditRun).where(AuditRun.pipeline == "bombadil")).scalars().all()
+        titles = {r.title for r in s.execute(
+            select(FindingRecord).where(FindingRecord.source == "bombadil")).scalars()}
+    assert len(runs) == 1
+    assert titles == {"propB2"}

@@ -689,7 +689,7 @@ def _attach(
     workflow in that repo was decided (green or failed with violations) in the same ingest.
 
     That is the run ``/ui/findings`` shows. With no such run, a ``bombadil`` run is recorded so the
-    page still has them.
+    page still has them; later ingests with still no such run reuse the newest ``bombadil`` run.
     """
     from sqlalchemy import delete, select
 
@@ -706,6 +706,18 @@ def _attach(
             ).order_by(AuditRun.started_at.desc()).limit(1)
         ).scalar_one_or_none()
         now = utcnow()
+        scanned = sorted({f.repo for f in findings} | {repo for repo, _ in drop_workflows})
+        if row is None:
+            # Reuse the fallback run an earlier ingest recorded, so its workflow map still replaces findings.
+            row = session.execute(
+                select(AuditRun).where(AuditRun.pipeline == "bombadil")
+                .order_by(AuditRun.started_at.desc()).limit(1)
+            ).scalar_one_or_none()
+            if row is not None:
+                prev = dict(row.metadata_json or {})
+                prev["scanned_repos"] = sorted(set(prev.get("scanned_repos") or []) | set(scanned))
+                row.metadata_json = prev
+                row.finished_at = now
         if row is None:
             from auditor.runtime import RunMetadata
 
@@ -714,7 +726,7 @@ def _attach(
                 run_id=meta_init.run_id, pipeline="bombadil", status="success",
                 started_at=now, finished_at=now,
                 metadata_json={
-                    "scanned_repos": sorted({f.repo for f in findings} | {repo for repo, _ in drop_workflows}),
+                    "scanned_repos": scanned,
                     "findings": len(findings),
                 },
             )
