@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, opened_prs, pack_loop, unblock
+from auditor import agent_tokens, audit_api, opened_prs, pack_loop, pr_lease, unblock
 from tests.test_agent_pack import _client
 from tests.test_mcp_server import _call
 
@@ -106,17 +106,17 @@ def test_the_forge_is_asked_once_a_minute_however_often_the_list_is(prs: Path) -
 
 def test_a_claim_is_exclusive_even_to_its_own_agent_and_expires(tmp_path: Path) -> None:
     url = _url(1)
-    unblock.claim(tmp_path, url, HAIKU, now=NOW)
-    with pytest.raises(unblock.Held):
-        unblock.claim(tmp_path, url, OPUS, now=NOW + timedelta(minutes=5))
-    with pytest.raises(unblock.Held):  # another session of the same agent: the agent can't tell sessions apart
-        unblock.claim(tmp_path, url, HAIKU, now=NOW + timedelta(minutes=5))
-    assert not unblock.release(tmp_path, url, OPUS)  # another's lease is never dropped
-    assert unblock.leases(tmp_path, now=NOW + timedelta(minutes=6))[url]["agent"] == HAIKU
-    later = NOW + timedelta(seconds=unblock.LEASE_S + 1)
-    assert unblock.leases(tmp_path, now=later) == {}
-    unblock.claim(tmp_path, url, OPUS, now=later)  # a stale lease is taken over
-    assert unblock.release(tmp_path, url, OPUS)
+    pr_lease.claim(tmp_path, url, HAIKU, now=NOW)
+    with pytest.raises(pr_lease.Held):
+        pr_lease.claim(tmp_path, url, OPUS, now=NOW + timedelta(minutes=5))
+    with pytest.raises(pr_lease.Held):  # another session of the same agent: the agent can't tell sessions apart
+        pr_lease.claim(tmp_path, url, HAIKU, now=NOW + timedelta(minutes=5))
+    assert not pr_lease.release(tmp_path, url, OPUS)  # another's lease is never dropped
+    assert pr_lease.leases(tmp_path, now=NOW + timedelta(minutes=6))[url]["agent"] == HAIKU
+    later = NOW + timedelta(seconds=pr_lease.LEASE_S + 1)
+    assert pr_lease.leases(tmp_path, now=later) == {}
+    pr_lease.claim(tmp_path, url, OPUS, now=later)  # a stale lease is taken over
+    assert pr_lease.release(tmp_path, url, OPUS)
 
 
 def test_two_claims_at_once_give_the_lease_to_one(tmp_path: Path) -> None:
@@ -126,9 +126,9 @@ def test_two_claims_at_once_give_the_lease_to_one(tmp_path: Path) -> None:
     def go(i: int) -> None:
         gate.wait()
         try:
-            unblock.claim(tmp_path, _url(1), f"claude-code:claude-opus-5.{i}")
+            pr_lease.claim(tmp_path, _url(1), f"claude-code:claude-opus-5.{i}")
             won.append(i)
-        except unblock.Held:
+        except pr_lease.Held:
             lost.append(i)
 
     threads = [threading.Thread(target=go, args=(i,)) for i in range(8)]
@@ -140,14 +140,14 @@ def test_two_claims_at_once_give_the_lease_to_one(tmp_path: Path) -> None:
 
 
 def test_the_loop_runs_a_session_only_as_the_author_and_never_another_model() -> None:
-    assert unblock.unattended_model({"author": HAIKU, "model": "claude-haiku-5-5", "state": "review"}) == (
+    assert pr_lease.unattended_model({"author": HAIKU, "model": "claude-haiku-5-5", "state": "review"}) == (
         "claude-haiku-5-5", "")
-    assert unblock.unattended_model({"author": OPUS, "model": "", "state": "red"}) == ("claude-opus-5-5", "")
-    model, why = unblock.unattended_model({"author": "fix-loop:grok-4.7", "model": "xai/grok-4.7", "state": "review"})
+    assert pr_lease.unattended_model({"author": OPUS, "model": "", "state": "red"}) == ("claude-opus-5-5", "")
+    model, why = pr_lease.unattended_model({"author": "fix-loop:grok-4.7", "model": "xai/grok-4.7", "state": "review"})
     assert model == "" and "interactively" in why
-    assert unblock.unattended_model({"author": "fix-loop:grok-4.7", "model": "xai/grok-4.7", "state": "red"}) == (
+    assert pr_lease.unattended_model({"author": "fix-loop:grok-4.7", "model": "xai/grok-4.7", "state": "red"}) == (
         "xai/grok-4.7", "")
-    model, why = unblock.unattended_model({"author": GROK, "model": "", "state": "conflict"})
+    model, why = pr_lease.unattended_model({"author": GROK, "model": "", "state": "conflict"})
     assert model == "" and GROK in why  # a person's IDE agent: no unattended harness runs as it
 
 
@@ -189,9 +189,9 @@ def test_a_claim_goes_to_the_author_alone_and_only_once(prs: Path, monkeypatch) 
         assert c.post("/audit/work/unblock/demo/4/claim", headers={"X-API-Token": grok}).status_code == 404  # a person's
         r = c.post(claim, headers={"X-API-Token": grok})
         assert r.status_code == 200 and r.json()["item"]["lease"]["agent"] == GROK
-        unblock.leases(prs)  # held now: an unattended session as Grok can't take it either
-        with pytest.raises(unblock.Held):
-            unblock.claim(prs, _url(2), "fix-loop:grok-4.7")
+        pr_lease.leases(prs)  # held now: an unattended session as Grok can't take it either
+        with pytest.raises(pr_lease.Held):
+            pr_lease.claim(prs, _url(2), "fix-loop:grok-4.7")
         assert c.post("/audit/work/unblock/demo/2/release", headers={"X-API-Token": opus}).status_code == 409
         assert c.post("/audit/work/unblock/demo/2/release", headers={"X-API-Token": grok}).status_code == 200
 
@@ -221,11 +221,11 @@ def _follow(out: Path, urls: dict[str, dict]) -> None:
 def test_the_ci_pass_passes_over_a_pr_another_session_holds_and_releases_its_own(tmp_path: Path) -> None:
     out = tmp_path / "out"
     _follow(out, {"u/1": {"model": "claude-haiku-5-5"}, "u/2": {"model": "claude-haiku-5-5"}})
-    unblock.claim(out, "u/2", HAIKU)  # an interactive Haiku session holds u/2
+    pr_lease.claim(out, "u/2", HAIKU)  # an interactive Haiku session holds u/2
     held_during = []
 
     def fixer(r, p, v, **kw):
-        held_during.append(unblock.leases(out).get(r.url, {}).get("agent"))
+        held_during.append(pr_lease.leases(out).get(r.url, {}).get("agent"))
         r.result_line = "RESULT: pushed"
         return r
 
@@ -234,6 +234,6 @@ def test_the_ci_pass_passes_over_a_pr_another_session_holds_and_releases_its_own
     by = {r.url: r for r in res}
     assert held_during == [HAIKU]  # u/1's session held its lease, as its author
     assert by["u/2"].action == "leased" and "holds it" in by["u/2"].error
-    assert "u/1" not in unblock.leases(out) and unblock.leases(out)["u/2"]["agent"] == HAIKU
+    assert "u/1" not in pr_lease.leases(out) and pr_lease.leases(out)["u/2"]["agent"] == HAIKU
     p = json.loads((out / "pack_loop" / "prs.json").read_text())
     assert p["u/2"]["fixes"] == 0  # passed over: no attempt counted

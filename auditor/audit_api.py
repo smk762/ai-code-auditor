@@ -3833,7 +3833,7 @@ def post_unblock_claim(repo: str, pr: int) -> JSONResponse:
     """Take the lease on a blocked agent PR (``auditor/unblock.py``): compare-and-set, so two agents can't both hold
     it. Only the PR's author may (like works on like): 403 for any other agent, 404 when the PR isn't blocked or isn't
     an agent's, 409 while another session holds it."""
-    from auditor import unblock
+    from auditor import pr_lease, unblock
 
     agent, repo = _unblock_target("/audit/work/unblock/{repo}/{pr}/claim", repo, pr)
     _refuse_if_suspended(repo)
@@ -3846,8 +3846,8 @@ def post_unblock_claim(repo: str, pr: int) -> JSONResponse:
         raise HTTPException(status_code=403, detail=f"{repo}#{pr} was opened by {item['author']}: only that agent "
                                                     "takes it (like works on like)")
     try:
-        lease = unblock.claim(_output_dir(), item["url"], agent)
-    except unblock.Held as exc:
+        lease = pr_lease.claim(_output_dir(), item["url"], agent)
+    except pr_lease.Held as exc:
         action_log.refuse("lease_held")
         raise HTTPException(status_code=409, detail=f"{repo}#{pr}: {exc}") from exc
     action_log.note(repo=repo, pr=pr, state=item["state"])
@@ -3857,11 +3857,11 @@ def post_unblock_claim(repo: str, pr: int) -> JSONResponse:
 @app.post("/audit/work/unblock/{repo}/{pr}/release", dependencies=[Depends(_require_mutating_auth)])
 def post_unblock_release(repo: str, pr: int) -> JSONResponse:
     """Drop this agent's lease on a PR. 409 when this agent holds none on it (another's is never dropped)."""
-    from auditor import unblock
+    from auditor import pr_lease, unblock
 
     agent, repo = _unblock_target("/audit/work/unblock/{repo}/{pr}/release", repo, pr)
     url = unblock.pr_url(repo, pr)
-    if not url or not unblock.release(_output_dir(), url, agent):
+    if not url or not pr_lease.release(_output_dir(), url, agent):
         action_log.refuse("no_lease")
         raise HTTPException(status_code=409, detail=f"{agent} holds no lease on {repo}#{pr}")
     action_log.note(repo=repo, pr=pr)

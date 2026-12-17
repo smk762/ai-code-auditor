@@ -12,10 +12,10 @@ An agent PR is blocked when its CI is red, it conflicts with ``dev``, or its onl
 * Like works on like (owner, 2026-12-17): only the agent that opened a PR takes it, fix or review, compared as
   canonical agent ids the way suspensions compare them (:func:`may_take`). An agent's list holds only its own PRs,
   and a claim by any other agent is refused. Unattended, the pack loop runs a session only as the author
-  (:func:`unattended_model`): where it has no harness for that agent in that state (a review by a fix-loop model,
+  (:func:`auditor.pr_lease.unattended_model`): where it has no harness for that agent in that state (a review by a fix-loop model,
   any PR a person's IDE agent opened), the PR waits for its author to take it interactively. Never another model.
-* :func:`claim` and :func:`release` are the per-PR lease (``pack_loop/pr_leases.json``): compare-and-set under a file
-  lock, so two agents told the same PR can't both hold it. A lease nobody releases expires after :data:`LEASE_S`.
+* :func:`auditor.pr_lease.claim` and ``release`` are the per-PR lease (``pack_loop/pr_leases.json``): compare-and-set under a file
+  lock, so two agents told the same PR can't both hold it. A lease nobody releases expires after ``pr_lease.LEASE_S``.
   The pack loop's CI pass takes the same lease around each session it starts, so an interactive agent and the loop
   never work one PR at once.
 
@@ -25,44 +25,31 @@ text everywhere (:func:`instructions`). Every fix is pushed to the PR's own head
 """
 from __future__ import annotations
 
-import fcntl
 import json
 import logging
 import re
 import subprocess
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from argus_cortex.fs import safe_name
 
 from auditor import untrusted, work
+from auditor.pr_lease import leases, read_map
 from auditor.fsutil import atomic_write_text
-from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
 
 STATES = ("red", "conflict", "review")  # what blocks a PR: the states an agent can act on
-LEASE_NAME = "pr_leases.json"
 CACHE_NAME = "unblock.json"
-LEASE_S = 2 * 3600  # a session's longest run: a fix session's cap ends it well before
 CACHE_S = 60
 VIEW_WORKERS = 8
 NEEDS_HUMAN = "needs-human"
 _PR_URL = re.compile(r"\Ahttps://github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/pull/(\d{1,9})\Z")
 _FIELDS = "state,mergeable,headRefName,statusCheckRollup,labels,isDraft"
-
-
-class Held(Exception):
-    """Another agent holds the PR's lease."""
-
-    def __init__(self, holder: dict[str, Any]) -> None:
-        super().__init__(f"{holder.get('agent')} holds it until {holder.get('until')}")
-        self.holder = holder
 
 
 # ── who opened what ──────────────────────────────────────────────────────────
@@ -144,95 +131,6 @@ def may_take(caller: str, item: Mapping[str, Any]) -> bool:
     return bool(who) and who == parse_agent(str(item.get("author") or ""))
 
 
-def unattended_model(item: Mapping[str, Any]) -> tuple[str, str]:
-    """The model the pack loop can run a session on, unattended, as *item*'s author in its state; ("", why) when it
-    has no such harness, so the PR waits for its author to take it interactively. Never another model."""
-    from auditor.providers import is_outside
-    from auditor.trailers import CLAUDE_CODE_TOOL, agent_for, harness_for, parse_agent
-
-    author = parse_agent(str(item.get("author") or ""))
-    tool, _, model = author.partition(":")
-    run = str(item.get("model") or "")
-    if not run and tool == CLAUDE_CODE_TOOL and model.startswith("claude-"):
-        run = model.replace(".", "-")  # a registered Claude Code PR: claude-opus-5.5 runs as claude-opus-5-5
-    if not run or agent_for(run, harness_for(run)) != author:
-        return "", f"the pack loop has no unattended harness that runs as {author or 'its author'}: it waits for that agent"
-    if item.get("state") == "review" and is_outside(run):
-        return "", f"the fix loop has no review session: the review waits for {author} to take it interactively"
-    return run, ""
-
-
-# ── the lease ────────────────────────────────────────────────────────────────
-
-def _lease_file(output_dir: str | Path) -> Path:
-    from auditor.pack_loop import REPORT_DIR
-
-    return Path(output_dir) / REPORT_DIR / LEASE_NAME
-
-
-@contextmanager
-def _locked(file: Path) -> Iterator[None]:
-    file.parent.mkdir(parents=True, exist_ok=True)
-    with (file.parent / safe_name(file.name + ".lock")).open("a") as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(fh, fcntl.LOCK_UN)
-
-
-def _read(file: Path) -> dict[str, dict[str, Any]]:
-    try:
-        data = json.loads(read_text_lenient(file))
-    except (OSError, ValueError):
-        return {}
-    return {str(k): v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
-
-
-def _live(lease: Mapping[str, Any] | None, now: datetime) -> bool:
-    try:
-        return bool(lease) and datetime.fromisoformat(str(lease.get("until"))) > now  # type: ignore[union-attr]
-    except ValueError:
-        return False
-
-
-def leases(output_dir: str | Path, *, now: datetime | None = None) -> dict[str, dict[str, Any]]:
-    """The live leases, ``{url: {agent, at, until}}``."""
-    now = now or datetime.now(UTC)
-    return {u: v for u, v in _read(_lease_file(output_dir)).items() if _live(v, now)}
-
-
-def claim(output_dir: str | Path, url: str, agent: str, *, seconds: int = LEASE_S,
-          now: datetime | None = None) -> dict[str, Any]:
-    """Take *agent*'s lease on *url*; :class:`Held` while any lease on it is live, *agent*'s own included: an
-    interactive session and the loop's can share an agent id (and a token), so the agent alone can't tell two
-    sessions apart, and a lease is never renewed. It ends at :func:`release` or after *seconds*."""
-    now = now or datetime.now(UTC)
-    file = _lease_file(output_dir)
-    with _locked(file):
-        held = _read(file)
-        cur = held.get(url)
-        if cur and _live(cur, now):
-            raise Held(cur)
-        lease = {"agent": agent, "at": now.isoformat(timespec="seconds"),
-                 "until": (now + timedelta(seconds=seconds)).isoformat(timespec="seconds")}
-        kept = {u: v for u, v in held.items() if _live(v, now)}  # an expired lease goes when the file is next written
-        atomic_write_text(file, json.dumps({**kept, url: lease}, indent=1, sort_keys=True))
-        return lease
-
-
-def release(output_dir: str | Path, url: str, agent: str) -> bool:
-    """Drop *agent*'s lease on *url*. False when *agent* doesn't hold it (another's lease is never dropped)."""
-    file = _lease_file(output_dir)
-    with _locked(file):
-        held = _read(file)
-        if (held.get(url) or {}).get("agent") != agent:
-            return False
-        del held[url]
-        atomic_write_text(file, json.dumps(held, indent=1, sort_keys=True))
-        return True
-
-
 # ── the selection ────────────────────────────────────────────────────────────
 
 def _views(urls: list[str], view: Callable[[str], dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -254,7 +152,7 @@ def _states(output_dir: Path, prs: dict[str, dict[str, Any]], view: Callable[[st
     from auditor.pack_loop import REPORT_DIR
 
     file = output_dir / REPORT_DIR / CACHE_NAME
-    cached = _read(file)
+    cached = read_map(file)
     try:
         at = datetime.fromisoformat(str((cached.get("_meta") or {}).get("at")))
     except ValueError:
