@@ -1,6 +1,6 @@
 "use client";
 import { Pager } from "@/components/Pager";
-import { Card } from "@/components/ui";
+import { Card, StaleNote } from "@/components/ui";
 import type { Json } from "@/lib/api";
 import { ago, int } from "@/lib/format";
 import { packUrl } from "@/lib/links";
@@ -15,7 +15,7 @@ function CameBack({ evidence }: { evidence: string }) {
   return pack ? <a href={packUrl(pack)}>{text}</a> : <>{text}</>;
 }
 
-export function Recurrences({ of: d, offset, go }: { of: Activity; offset: number; go: (o: number) => void }) {
+export function Recurrences({ of: d, error, offset, go }: { of: Activity; error: string; offset: number; go: (o: number) => void }) {
   return (
     <Card title="Packs that came back" hint={<>
       Resolved packs whose issue came back. <b>Disputed</b>: the pack was closed without a patch as already handled and the scanner still reports it, or
@@ -23,6 +23,7 @@ export function Recurrences({ of: d, offset, go }: { of: Activity; offset: numbe
       file and title wording, so some pairs are two different issues in one file.
       {d.recurrences_total > d.recurrences.length && ` Listed: ${int(d.recurrences.length)} of ${int(d.recurrences_total)}.`}
     </>}>
+      <StaleNote error={error} />
       <Table id="recur" heads={["Kind", "Repo", "Resolved pack", "Came back as", "Resolved"]} rows={d.recurrences.slice(offset, offset + LIMIT)} empty="No resolved pack has come back."
         cells={(e) => [<Tag key="" tone={e.kind === "regressed" ? "warn" : ""}>{e.kind}</Tag>, e.repo,
           <div key="" className="long"><a href={packUrl(e.pack_id)}>{e.title}</a><div className="muted mono source">{e.path}</div>{e.resolve_note && <div className="muted">{e.resolve_note}</div>}</div>,

@@ -171,7 +171,7 @@ export function GatesPage() {
         <div className="span-12" id="kpis">{head.data ? <><StaleNote error={head.error} /><Headlines of={head.data} /></> : <NotYet error={head.error} />}</div>
         {gates.data ? <GatesCard of={gates.data} error={gates.error} /> : <Card title="Reliability gates"><Waiting error={gates.error} /></Card>}
         <OverTime data={past.data} error={past.error} />
-        {activity.data ? <Recurrences of={activity.data} offset={Math.max(0, Number(state.back) || 0)} go={(o) => set({ back: String(o) })} />
+        {activity.data ? <Recurrences of={activity.data} error={activity.error} offset={Math.max(0, Number(state.back) || 0)} go={(o) => set({ back: String(o) })} />
           : <Card title="Packs that came back"><NotYet error={activity.error} /></Card>}
         <Evidence data={evidence.data} error={evidence.error} />
       </div>

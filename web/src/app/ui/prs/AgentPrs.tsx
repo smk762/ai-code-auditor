@@ -55,6 +55,8 @@ type OpenedRow = Opened["records"][number];
 /** The record of who opened a PR. Registering copies a line that fetches the instruction; the POST takes the agent's token. */
 function OpenedPrs() {
   const { data, error } = useApi("/audit/prs/opened.json");
+  // its table is drawn after its own answer, which may come after the page's: a link to it scrolls once it is there
+  useSection((!!data || !!error) && typeof window !== "undefined" && window.location.hash === "#opened");
   const [repo, setRepo] = useState("");
   const [pr, setPr] = useState("");
   const box = useRef<HTMLTextAreaElement>(null);

@@ -357,6 +357,30 @@ test.describe("tag grants", () => {
     expect(api.calls.filter((c) => c.endsWith("/tagging.json"))).toEqual([]);
   });
 
+  test("the tags made and the next tag show when the grants' policy can't be read", async ({ page, api }) => {
+    api.answer("/audit/trust/policy/tag.json", { status: 500, json: { detail: "bad file" } });
+    await page.goto("/ui/trust/policy/tag-grants");
+    await expect(page.locator("#tag-next")).toContainText("nightly-2026-01-10 on 89abcdef0123");
+    await expect(page.locator("#tag-levels tbody tr")).toHaveCount(3);
+  });
+
+  test("a grant made here asks the tag route again", async ({ page, api }) => {
+    await page.goto("/ui/trust/policy/tag-grants");
+    await expect(page.locator("#tag-next")).toContainText("nightly-2026-01-10 on 89abcdef0123");
+    const state = fixture<{ grants: object[] }>("trust/tagging-state.json");
+    api.answer("/audit/trust/tagging/state.json", { json: { ...state, grants: [...state.grants, { ...state.grants[0], id: "tg-new", repo: "harbour" }] } });
+    api.answer("/audit/autonomy/tag-grants", { json: { id: "tg-new", expires: "2026-01-13T12:00:00.000Z" } });
+    api.calls.length = 0;
+    const form = page.getByRole("form", { name: "Grant a tag level" });
+    await form.getByLabel("Repo").fill("harbour");
+    await form.getByLabel("Up to").selectOption("rc");
+    await form.getByLabel("Expires in (days)").fill("3");
+    await form.getByLabel("Given by").fill("Robin");
+    await form.getByLabel(/^Reason/).fill(REASON);
+    await form.getByRole("button", { name: "Grant" }).click();
+    await expect.poll(() => api.calls.filter((c) => c.endsWith("/tagging.json"))).toHaveLength(1);
+  });
+
   test("the grants show while the route's answer is awaited, and if it fails", async ({ page, api }) => {
     api.answer("/audit/autonomy/tag-grants.json", { status: 502, json: { detail: "GitHub timed out" } });
     await page.goto("/ui/trust/policy/tag-grants");
