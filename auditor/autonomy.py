@@ -235,7 +235,7 @@ def load_config(path: str | Path | None = None) -> Config:
             # grant. Fail closed, as a profile does when the suite's list can't be read.
             raise ConfigRefused(f"{path}: missing: the sensitive list lives there, so nothing is decided without it") from None
         raw = {}  # a profile with no autonomy.yaml still keeps the suite's sensitive lists, below
-    except (yaml.YAMLError, OSError) as exc:  # broken YAML, a directory, unreadable: a bad config
+    except (yaml.YAMLError, OSError, UnicodeDecodeError) as exc:  # broken YAML, bad UTF-8, a directory, unreadable
         raise ValueError(f"{path}: {exc}") from exc
     if raw is None:
         if not in_profile:
