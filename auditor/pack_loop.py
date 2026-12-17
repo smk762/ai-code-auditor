@@ -1526,8 +1526,11 @@ def branch_worktree(checkout: str | Path, branch: str) -> Path:
 
 
 def needs_human(url: str, cwd: Path, why: str) -> None:
+    from auditor import secret_screen
+
     body = (f"**needs-human** (pack loop CI pass): {why}\n\nThe loop stops sending fix sessions to this PR. "
             "What has to change, or who has to act, is in the failure above and the last session's result.")
+    body = secret_screen.redact(body, where=f"needs-human comment {url}")  # leaves the host (#759 task 3)
     for cmd in (["gh", "label", "create", "needs-human", "--color", "B60205", "--force"],
                 ["gh", "pr", "edit", url, "--add-label", "needs-human"],
                 ["gh", "pr", "comment", url, "--body", body]):

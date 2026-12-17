@@ -511,14 +511,18 @@ class GitHub:
         if self._opener is not None:
             return self._opener(path)
         url = path if path.startswith("https://") else f"{API}{path}"
+        if urlsplit(url).hostname != urlsplit(API).hostname:
+            # The token is for api.github.com: an absolute URL to any other host is refused.
+            raise BombadilError(f"refusing a GitHub read outside {API}: {path}")
         headers = {
             "Accept": "application/vnd.github+json",
             "User-Agent": "ai-code-auditor-bombadil",
             "X-GitHub-Api-Version": "2022-11-28",
         }
-        if self.token:
-            headers["Authorization"] = f"Bearer {self.token}"
         req = urllib.request.Request(url, headers=headers, method="GET")
+        if self.token:
+            # Unredirected, as in open_zip: urllib copies ordinary headers onto a redirect's target.
+            req.add_unredirected_header("Authorization", f"Bearer {self.token}")
         try:
             with http_open.urlopen(req, timeout=self.timeout_s) as resp:
                 return resp.read(MAX_ZIP_BYTES + 1)

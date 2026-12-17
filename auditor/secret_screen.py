@@ -42,7 +42,23 @@ text. ``LLMClient`` turns that into a failed review (heuristics only, logged), t
 ``secrets``, run with the static scanners): its kind, file and line, never the value or the line holding it. A pack on
 one quotes its snippet screened (``agent_pack.build_pack_from_finding``). Test files are left out.
 
-Seam for #759 task 3: :func:`screen_text` is the screen stored text goes through.
+**Stored and outgoing text (task 3).** What the auditor writes is screened before it is written, by one rule kept
+here (:data:`PROSE_KEYS`, :data:`CODE_KEYS`):
+
+- *Prose* (a finding's or pack's title, description, recommendation; a wiki page or note) and text that *leaves the
+  host* (PR titles and bodies, the pack-summary section agents paste, issue and PR comments, the public wiki export)
+  go through :func:`redact`: a hit becomes its placeholder, as in a request.
+- *Code* (a pack's ``code_snippet`` and ``evidence``: excerpts agents copy and run) goes through :func:`report`: the
+  hit is logged and flagged on the pack (``governance.secret_report``: field, kind, line), and the text is left byte
+  for byte. Replacing a value there would break the code that quotes it, and most such hits are test data or false
+  matches (a base64 image, a URL running into the next line).
+
+The writers: ``llm_client._parse_findings_json`` (model findings), ``persistence.store_findings`` (the DB's titles),
+``agent_pack.write_pack`` (a pack's narrative and status note redacted, its location reported; its brief built after),
+``conductor.draft_pr._draft_pr_in`` (title, body, intent note), ``fix_loop`` (``gh pr create``), ``pack_loop``'s
+``needs-human`` comment, ``trailers.summary_markdown``, ``awaiting_evidence`` and ``suspension_issues`` (issue
+comments and issues), ``wiki.build`` (pages and raw drafts), ``wiki.notes.save_note`` and ``wiki.public`` (the export).
+Like a request, a write fails closed: :class:`ScreenUnavailable` when the detector can't load.
 """
 from __future__ import annotations
 
@@ -456,3 +472,67 @@ def scan(repo_name: str, repo_path: str, rel_paths: list[str] | None = None) -> 
         logger.info("secrets: %d committed credential(s) in %s: %s", len(out), repo_name,
                     ", ".join(f"{k} x{n}" for k, n in sorted(Counter(f.id.split(":")[1] for f in out).items())))
     return out
+
+
+# ── stored and outgoing text (#759 task 3) ───────────────────────────────────
+
+# The one place that says which stored fields are prose and which are code. Prose is redacted; code is reported and
+# left as it is (an agent copies and runs it). A field in neither is not screened by :func:`screen_stored`.
+PROSE_KEYS = frozenset({"title", "description", "recommendation", "acceptance_criteria", "missing_evidence",
+                        "suggested_fix", "summary", "status_note", "note"})
+CODE_KEYS = frozenset({"code_snippet", "evidence", "snippet", "patch", "diff", "test_source", "repro_sources"})
+
+
+def _log(hits: tuple[Hit, ...] | list[Hit], what: str, where: str) -> None:
+    if hits:
+        kinds = ", ".join(f"{k} x{n}" for k, n in sorted(Counter(h.kind for h in hits).items()))
+        logger.warning("screen: %d match(es) %s%s: %s", len(hits), what, f" ({where})" if where else "", kinds)
+
+
+def redact(text: str, *, where: str = "") -> str:
+    """*text* (prose, or text leaving the host) with every credential replaced by its placeholder. Logs kinds and
+    counts, never a value. ScreenUnavailable when the detector can't run."""
+    if not isinstance(text, str) or not text:
+        return text
+    s = screen_text(text, cache=False)
+    _log(s.hits, "replaced in stored or outgoing text", where)
+    return s.text
+
+
+def report(text: str, *, where: str = "") -> tuple[Hit, ...]:
+    """The credentials in *text* (code an agent copies), logged by kind and count; the text itself is not changed."""
+    if not isinstance(text, str) or not text:
+        return ()
+    hits = find(text, cache=False)
+    _log(hits, "left in code (reported, not replaced)", where)
+    return hits
+
+
+def screen_stored(record: dict[str, Any], *, where: str = "",
+                  prose: bool = False) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """A copy of *record* with every string under a :data:`PROSE_KEYS` key redacted, and the hits in strings under a
+    :data:`CODE_KEYS` key (``{"field", "kind", "line"}``; the field is the dotted path), those strings unchanged. The
+    nearest key decides: a list or dict under a prose key is prose throughout. *prose*: the whole record is model
+    prose (a wiki note), so a string under any other key is redacted too."""
+    reported: list[dict[str, Any]] = []
+
+    def walk(value: Any, path: str, mode: str) -> Any:
+        if isinstance(value, str):
+            if mode == "prose":
+                return redact(value, where=f"{where} {path}".strip())
+            if mode == "code":
+                reported.extend({"field": path, "kind": h.kind, "line": h.line}
+                                for h in report(value, where=f"{where} {path}".strip()))
+            return value
+        if isinstance(value, dict):
+            out = {}
+            for k, v in value.items():
+                m = "prose" if k in PROSE_KEYS else "code" if k in CODE_KEYS else mode
+                # under a code key the dict's keys are names (paths, test ids), so the path names the key
+                out[k] = walk(v, f"{path}.{k}" if path else str(k), m)
+            return out
+        if isinstance(value, list):
+            return [walk(v, f"{path}[{i}]", mode) for i, v in enumerate(value)]
+        return value
+
+    return walk(dict(record), "", "prose" if prose else ""), reported

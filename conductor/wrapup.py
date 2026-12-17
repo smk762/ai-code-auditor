@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from auditor import secret_screen
 from conductor.briefing import build_briefing
 from conductor.publish import latest_urls, public_base_url, publish_status
 from conductor.scanner_failures import describe, repeated_scanners
@@ -182,7 +183,9 @@ def top_findings_from_worker_results(results: list[dict[str, Any]], limit: int =
                 TopFinding(
                     repo=str(f.get("repo") or r.get("repo") or ""),
                     severity=str(f.get("severity") or "MEDIUM").strip().upper() or "MEDIUM",
-                    title=str(f.get("title") or f.get("symbol") or "finding")[:160],
+                    # worker prose, sent in the night status, briefing and webhook: screened before it is cut (#759)
+                    title=secret_screen.redact(str(f.get("title") or f.get("symbol") or "finding"),
+                                               where="night top finding")[:160],
                     pr_url=f.get("pr_url"),
                 )
             )

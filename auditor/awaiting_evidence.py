@@ -448,6 +448,9 @@ class GitHubHub:
             page += 1
 
     def comment(self, slug: str, number: int, body: str) -> None:
+        from auditor import secret_screen
+
+        body = secret_screen.redact(body, where=f"comment {slug}#{number}")  # leaves the host (#759 task 3)
         self._call("POST", f"/repos/{slug}/issues/{number}/comments", {"body": body})
 
     def labels(self, slug: str, number: int, *, add: list[str], remove: list[str]) -> None:

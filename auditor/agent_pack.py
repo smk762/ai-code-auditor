@@ -840,6 +840,25 @@ def _reported_again_wontfix(pack: AgentCodingPack, closes: WontfixCloses) -> Non
     pack.status_history = [*pack.status_history[:-1 if times > 1 else None], entry][-_STATUS_HISTORY_MAX:]
 
 
+def _screen_pack(pack: AgentCodingPack) -> bool:
+    """Committed credentials in *pack* before it is written (#759 task 3, ``secret_screen.screen_stored``): its
+    narrative, status note and the notes in its status history (each status note is kept there too) redacted, its
+    location's code reported in ``governance.secret_report`` and left as it is. True when prose changed."""
+    where = pack.work_item_id
+    narrative, _ = secret_screen.screen_stored(pack.narrative or {}, where=f"{where} narrative")
+    note = secret_screen.redact(pack.status_note or "", where=f"{where} status_note")
+    history = [secret_screen.screen_stored(h, where=f"{where} status_history")[0] if isinstance(h, dict) else h
+               for h in pack.status_history or []]
+    _, reported = secret_screen.screen_stored({"location": pack.location or {}}, where=where)
+    changed = narrative != (pack.narrative or {}) or note != (pack.status_note or "")
+    pack.narrative, pack.status_note, pack.status_history = narrative, note, history
+    if reported:
+        pack.governance = {**(pack.governance or {}), "secret_report": reported}
+    elif (pack.governance or {}).get("secret_report"):
+        pack.governance = {k: v for k, v in pack.governance.items() if k != "secret_report"}
+    return changed
+
+
 def write_pack(
     pack: AgentCodingPack,
     output_dir: str | Path,
@@ -858,6 +877,8 @@ def write_pack(
         existing = _read_pack_yaml(path)
         if existing:
             _carry_over_lifecycle(pack, existing, wontfix_closes)
+    if _screen_pack(pack):  # the stored brief was built from text the screen just changed
+        pack.repair["intent_markdown"] = ""
     if not pack.repair.get("intent_markdown"):
         pack.repair["intent_markdown"] = pack.to_brief_md()
     # Atomic: a concurrent load_pack must never read half a YAML (it would 404 a real pack).

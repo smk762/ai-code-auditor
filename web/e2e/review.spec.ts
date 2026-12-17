@@ -15,6 +15,21 @@ test.describe("Overview", () => {
     await expect(page.getByRole("img", { name: /^Critical 1, High 2/ })).toBeVisible();
   });
 
+  test("the findings and open packs tiles say what each one counts", async ({ page }) => {
+    await page.goto("/");
+    const finding = page.getByRole("button", { name: "About findings" });
+    await finding.hover();
+    await expect(page.getByRole("tooltip").filter({ hasText: "A finding is one problem a scan reported" })).toBeVisible();
+    await expect(finding).toHaveAccessibleDescription(/a report, not work/);
+    await page.mouse.move(0, 0);
+    const pack = page.getByRole("button", { name: "About open packs" });
+    await pack.focus();
+    await expect(page.getByRole("tooltip").filter({ hasText: "A pack is one unit of agent work" })).toBeVisible();
+    await page.screenshot({ path: process.env.SHOT ?? "test-results/overview-pack-info.png" });
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("tooltip").filter({ hasText: "A pack is one unit of agent work" })).toBeHidden();
+  });
+
   test("a suspension is the first line, and it goes to the gates", async ({ page, api }) => {
     const text = "Autonomy suspended since 2026-12-16 (sus-d0d739270a): every agent's PRs are held. zero-tolerance gate(s) failed: evidence.seeded_recall. It lifts by itself the night evidence.seeded_recall passes, due 2026-12-19";
     const summary = fixture<{ attention: object[] }>("review/summary.json");

@@ -256,6 +256,13 @@ def summary_markdown(output_dir: str | Path, ids: list[str]) -> str:
     ids = list(dict.fromkeys(ids))
     if not ids:
         return "### Audit packs\n\nThis PR fixes no audit packs."
+    from auditor import secret_screen
+
+    def cell(text: str, limit: int = 90) -> str:
+        # pasted into a PR body, which leaves the host (#759 task 3): screened before the cell cuts, joins or escapes
+        # it, so a value cut at the limit is never quoted in part
+        return _cell(secret_screen.redact(str(text or ""), where="pack summary"), limit)
+
     rows = ["### Audit packs", "", "| Pack | Class | Evidence | Status |", "|---|---|---|---|"]
     for i in ids:
         f = _pack_facts(output_dir, i)
@@ -265,10 +272,10 @@ def summary_markdown(output_dir: str | Path, ids: list[str]) -> str:
             continue
         ev = f["evidence"] or "none yet"
         if f["repro"]:
-            ev += " (" + ", ".join(_cell(t, 200) for t in f["repro"]) + ")"
-        rows.append(f"| {name} {_cell(f['title'])} | {f['class'] or ''} | {ev} | {f['status']} |")
+            ev += " (" + ", ".join(cell(t, 200) for t in f["repro"]) + ")"
+        rows.append(f"| {name} {cell(f['title'])} | {f['class'] or ''} | {ev} | {f['status']} |")
     rows += ["", "<sub>From the commits' `Pack:` trailers (ai-code-auditor #73).</sub>"]
-    return "\n".join(rows)
+    return secret_screen.redact("\n".join(rows), where="pack summary")
 
 
 # A pack fix's PR title and commit subject (#311): built only from facts the server holds, never from the finding's
