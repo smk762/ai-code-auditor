@@ -93,6 +93,22 @@ def test_failed_checkout_never_resets_the_current_branch(tmp_path: Path) -> None
     assert _git(mirror, "rev-parse", "HEAD") == work and (mirror / "b.txt").read_text() == "dirty\n"
 
 
+def test_a_failed_dev_checkout_does_not_switch_to_main(tmp_path: Path) -> None:
+    """main can be checked out when dev cannot. The scan must stay put, not read main."""
+    mirror, other = _setup(tmp_path)
+    _git(other, "branch", "main", "HEAD~1")  # before b.txt, so the untracked file does not block it
+    _git(other, "push", "-q", "origin", "main")
+    _git(mirror, "fetch", "-q")
+    _git(mirror, "checkout", "-q", "-b", "work", "origin/main")
+    (mirror / "b.txt").write_text("dirty\n")
+
+    rep: dict[str, str] = {}
+    assert checkout_scan_branch(mirror, "dev", report=rep) == "work"
+    assert _git(mirror, "rev-parse", "--abbrev-ref", "HEAD") == "work"
+    assert (mirror / "b.txt").read_text() == "dirty\n"
+    assert rep["update"] == "checkout-failed"
+
+
 def test_rebased_upstream_is_matched_commit_by_commit(tmp_path: Path) -> None:
     """The argus-atlas case: upstream replayed the same commits with new hashes."""
     mirror, other = _setup(tmp_path)

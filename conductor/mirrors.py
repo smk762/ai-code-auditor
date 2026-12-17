@@ -220,14 +220,14 @@ def checkout_scan_branch(repo: Path, preferred: str = "dev", report: dict[str, s
             if _branch_exists(repo, remote):
                 if _branch_exists(repo, local):
                     if not _checked_out(["checkout", local]):
-                        continue
+                        break  # the branch exists but will not check out: do not switch to a later one
                     outcome = _update_local_branch(repo, local, remote)
                     if report is not None:
                         report["update"] = outcome
                 elif not _checked_out(["checkout", "-B", local, remote]):
-                    continue
+                    break
             elif not _checked_out(["checkout", local]):
-                continue
+                break
             return name
     # Stay on current HEAD if nothing matches
     cur = _git(["rev-parse", "--abbrev-ref", "HEAD"], repo)
