@@ -722,7 +722,8 @@ class MirrorSync:
             if repo not in self.done:
                 cause = ""
                 try:
-                    r = mirrors.fetch_repo(repo)
+                    with repo_git_lock(f"mirror:{repo}"):  # the PR scanner fetches beside the loops
+                        r = mirrors.fetch_repo(repo)
                     if not r.ok:
                         cause = r.cause or mirrors.fetch_failure_cause(r.error)
                         # git's own output (it can hold the remote's URL or host paths) goes to the log only, and
@@ -904,9 +905,32 @@ def make_pr_box(repo: str, checkout: str, pack_id: str, branch: str) -> agent_bo
                              start=branch)
 
 
+GIT_LOCK_DIR = Path.home() / ".cache" / "ai-audit" / "git-locks"
+
+
+@contextmanager
+def repo_git_lock(key: str | Path) -> Iterator[None]:
+    """Hold one repo's git setup lock across processes, for one short git step (a fetch, a worktree add or
+    remove, a branch delete), never for a session. *key* is a checkout path or a mirror's name. The PR scanner
+    runs beside the nightly and day loops and shares no run lock with them, and two git processes updating one
+    repo's refs at once fail on a ref or index lock, which would spend one of a PR's fix attempts on an error."""
+    name = hashlib.sha256(str(Path(key).expanduser().resolve() if isinstance(key, Path) else key).encode()).hexdigest()
+    GIT_LOCK_DIR.mkdir(parents=True, exist_ok=True)
+    with (GIT_LOCK_DIR / f"{name[:24]}.lock").open("a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
 def make_worktree(checkout: str | Path, pack_id: str) -> tuple[Path, str]:
     """A fresh worktree beside *checkout*, on a new branch from ``origin/dev`` (house rules §1)."""
-    checkout = Path(checkout)
+    with repo_git_lock(Path(checkout)):
+        return _make_worktree(Path(checkout), pack_id)
+
+
+def _make_worktree(checkout: Path, pack_id: str) -> tuple[Path, str]:
     slug = safe_name(pack_id.removeprefix("pack-")[:60], label="pack id")  # a path segment and a branch name
     branch = f"{BRANCH_PREFIX}{slug}"
     path = checkout.parent / f"{checkout.name}-pl-{slug}"
@@ -1181,8 +1205,9 @@ def remove_if_empty(checkout: str | Path, worktree: Path, branch: str) -> bool:
     try:
         if not _is_empty(worktree):
             return False
-        _git(checkout, "worktree", "remove", str(worktree))
-        _git(checkout, "branch", "-D", branch)
+        with repo_git_lock(Path(checkout)):
+            _git(checkout, "worktree", "remove", str(worktree))
+            _git(checkout, "branch", "-D", branch)
         return True
     except (subprocess.SubprocessError, OSError):
         return False
@@ -1534,25 +1559,37 @@ def _prs_locked(out: Path) -> Iterator[None]:
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
-def _update_pr(out: Path, url: str, entry: dict[str, Any], *, bump: str = "",
-               fields: Iterable[str] = ("state", "checked_at", "needs_human")) -> None:
+def _update_pr(out: Path, url: str, entry: dict[str, Any], *, bump: str = "", most: int | None = None,
+               fields: Iterable[str] = ("state", "checked_at", "needs_human")) -> bool:
     """Write *entry*'s *fields* (and one more on its *bump* counter) onto *url*'s line of ``prs.json`` as it is now,
     under its lock, so a pass that read the file earlier never writes back another pass's counts or PRs. *entry* gets
-    the counter's new value."""
+    the counter's new value. ``needs_human`` only ever goes on: a pass that read the PR before another handed it to a
+    person never takes it back.
+
+    With *bump*, the attempt is taken only while the file's count is under *most* and no pass handed the PR to a
+    person: else nothing is written, *entry* gets the file's count and ``needs_human``, and the answer is False."""
     with _prs_locked(out):
         prs = _load_prs(out)
         cur = prs.setdefault(url, dict(entry))
+        if bump and (cur.get("needs_human") or (most is not None and int(cur.get(bump) or 0) >= most)):
+            entry[bump], entry["needs_human"] = int(cur.get(bump) or 0), bool(cur.get("needs_human"))
+            return False
         for k in fields:
             if k in entry:
-                cur[k] = entry[k]
+                cur[k] = bool(cur.get(k) or entry[k]) if k == "needs_human" else entry[k]
         if bump:
             cur[bump] = entry[bump] = int(cur.get(bump) or 0) + 1
         _save_prs(out, prs)
+    return True
 
 
 def branch_worktree(checkout: str | Path, branch: str) -> Path:
     """The PR branch's worktree beside *checkout*: the one the pick used, or a new one from ``origin/<branch>``."""
-    checkout, branch = Path(checkout), plain_branch(branch)
+    with repo_git_lock(Path(checkout)):
+        return _branch_worktree(Path(checkout), plain_branch(branch))
+
+
+def _branch_worktree(checkout: Path, branch: str) -> Path:
     path = checkout.parent / f"{checkout.name}-pl-{branch.removeprefix(BRANCH_PREFIX)}"
     _git(checkout, "fetch", "-q", "origin", branch)
     if not path.exists():
@@ -1680,21 +1717,27 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                     r.action, r.error = "leased", f"lease held: {exc}"[:500]
                 else:
                     try:
-                        # the repo's one fetch of the run comes first, as for a pack, but a failed one holds no PR:
-                        # its session works from the PR branch in the working checkout, which branch_worktree
-                        # fetches on its own
-                        synced(r.repo)
-                        r.model = want
-                        _update_pr(out, url, p, bump=counter)  # the attempt counts before it's paid for: no repeat on a crash
-                        try:
-                            kw = {} if fixer else {"output_dir": out}
-                            r = (fixer or fix_pr)(r, p, v, binary=binary, budget_usd=cap, model=r.model,
-                                                  max_fixes=max_fixes, **kw)
-                        except Exception as exc:  # one PR's crash must not end the pass for the others
-                            logger.exception("pack-loop: CI fix session for %s failed", url)
-                            r.action, r.error = "fix", f"{type(exc).__name__}: {exc}"[:500]
+                        # the attempt counts before it's paid for (no repeat on a crash), against prs.json as it is
+                        # now: another pass (the PR scanner beside a nightly run) may have taken the last one, or
+                        # handed the PR to a person, since this pass read it
+                        if taken := _update_pr(out, url, p, bump=counter, most=most):
+                            # the repo's one fetch of the run comes first, as for a pack, but a failed one holds no
+                            # PR: its session works from the PR branch in the working checkout, which
+                            # branch_worktree fetches on its own
+                            synced(r.repo)
+                            r.model = want
+                            try:
+                                kw = {} if fixer else {"output_dir": out}
+                                r = (fixer or fix_pr)(r, p, v, binary=binary, budget_usd=cap, model=r.model,
+                                                      max_fixes=max_fixes, **kw)
+                            except Exception as exc:  # one PR's crash must not end the pass for the others
+                                logger.exception("pack-loop: CI fix session for %s failed", url)
+                                r.action, r.error = "fix", f"{type(exc).__name__}: {exc}"[:500]
                     finally:
                         pr_lease.release(out, url, author, lease["token"])
+                    if not taken:
+                        r.error = ("another pass handed it to a person" if p.get("needs_human") else
+                                   f"another pass took its last {counter} attempt ({p.get(counter)} of {most})")
                     spent_on = provider_of(r.model or MODEL)
                     paid[spent_on] = paid.get(spent_on, 0.0) + float(r.cost_usd or 0)
                     if r.result_line.startswith("RESULT: cant_fix"):

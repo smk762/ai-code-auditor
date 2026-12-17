@@ -1750,3 +1750,31 @@ def test_a_pr_labelled_needs_human_on_the_forge_gets_no_more_sessions(tmp_path, 
     assert sessions == ["u/2"]
     assert next(r for r in res if r.url == "u/1").action == "needs_human"
     assert json.loads((out / "pack_loop" / "prs.json").read_text())["u/1"]["needs_human"] is True
+
+
+def test_one_repos_git_setup_waits_for_another_holder_and_other_repos_dont(tmp_path, monkeypatch):
+    """The PR scanner runs beside the nightly and day loops: their git setup steps in one repo take turns, so two
+    git processes never race for its ref or index lock; another repo's step never waits on it."""
+    import threading
+    import time as _time
+
+    monkeypatch.setattr(pack_loop, "GIT_LOCK_DIR", tmp_path / "locks")
+    events: list[str] = []
+    held = threading.Event()
+
+    def first() -> None:
+        with pack_loop.repo_git_lock(tmp_path / "demo"):
+            events.append("first in")
+            held.set()
+            _time.sleep(0.3)
+            events.append("first out")
+
+    t = threading.Thread(target=first)
+    t.start()
+    held.wait(5)
+    with pack_loop.repo_git_lock(tmp_path / "other"):
+        events.append("other in")  # a different repo: no wait
+    with pack_loop.repo_git_lock(tmp_path / "demo"):
+        events.append("second in")
+    t.join()
+    assert events == ["first in", "other in", "first out", "second in"]

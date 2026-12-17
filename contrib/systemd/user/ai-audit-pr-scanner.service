@@ -5,7 +5,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-# oneshot: the timer counts from the end of a pass, so two passes never overlap
+# oneshot: a timer that elapses while a pass still runs starts nothing new (OnUnitActiveSec counts from a
+# pass's start, or its last firing), so two passes never overlap
 Type=oneshot
 WorkingDirectory=%h/ai-code-auditor
 EnvironmentFile=-%h/ai-code-auditor/.env

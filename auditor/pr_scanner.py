@@ -56,6 +56,7 @@ class Pass:
     leased: list[str] = field(default_factory=list)  # PRs another session holds
     ci: list[pack_loop.CiResult] = field(default_factory=list)
     spent_today_usd: float | None = None
+    would_spend_usd: float | None = None  # dry run: the most its sessions could spend, each at its cap
     stopped: str = ""  # why the pass started no session at all, when it didn't for a reason other than "nothing"
 
     @property
@@ -95,7 +96,9 @@ def _record(out: Path, rep: Pass, *, now: datetime, failed: str = "") -> None:
     try:
         agent = standing_agents.get(AGENT_ID)
         rows = standing_agents.runs(agent, out)
-        if not failed and not rep.ci and rows and now - rows[-1]["at"] < QUIET_EVERY:
+        # a quiet pass after a failed one is always recorded: it is what breaks the run of failures that stops the job
+        if not failed and not rep.ci and rows and rows[-1]["outcome"] != "failed" \
+                and now - rows[-1]["at"] < QUIET_EVERY:
             return
         note = failed or (f"{len(rep.ci)} PR(s): " + ", ".join(f"{r.url} {r.action}" for r in rep.ci) if rep.ci
                           else rep.stopped)
@@ -147,7 +150,8 @@ def _scan(out: Path, rep: Pass, *, binary: str, day_usd: float, per_session_usd:
         rep.stopped = f"no standing agent {AGENT_ID!r} in config/standing_agents.yaml: {exc}"
         return
     st = standing_agents.state(agent, out, now=now)
-    if st.status in ("stopped", "ended", "expired"):
+    # waiting: before `started` its runs aren't recorded, so neither its term cap nor its failures would hold
+    if st.status in ("stopped", "ended", "expired", "waiting"):
         rep.stopped = f"standing agent {AGENT_ID} is {st.status}: {st.why}"
         return
     term_left = agent.spend_cap_usd - st.spent_usd
@@ -183,6 +187,7 @@ def _scan(out: Path, rep: Pass, *, binary: str, day_usd: float, per_session_usd:
                        f"${rep.spent_today_usd:.2f} spent today), under one session's ${pack_loop.CLAUDE_MIN_FIX_USD:.2f}")
         return
     if dry_run:
+        rep.would_spend_usd = round(min(room, len(rep.todo) * min(per_session_usd, room)), 2)
         return
     preflight(binary)
 
@@ -208,4 +213,7 @@ def render(rep: Pass) -> str:
         lines.append(f"  {r.action:<11} {r.url} {r.model} ${r.cost_usd:.2f} {r.error or r.result_line}".rstrip())
     if rep.spent_today_usd is not None:
         lines.append(f"  spent: ${rep.spent:.2f} this pass, ${rep.spent_today_usd:.2f} today before it")
+    if rep.would_spend_usd is not None:
+        lines.append(f"  dry run: at most ${rep.would_spend_usd:.2f} ({len(rep.todo)} session(s), each capped at "
+                     "spend.pack_loop_session_usd, within the day's room)")
     return "\n".join(lines)
