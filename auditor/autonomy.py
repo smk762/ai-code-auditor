@@ -401,11 +401,14 @@ def _sensitive_lists(raw: dict, where: str, errors: list[str]) -> dict[str, list
 
 def _suite_sensitive(errors: list[str]) -> dict[str, list[str]]:
     """The suite's ``sensitive`` lists, the floor a profile can't remove. Any failure to read it (missing,
-    unreadable, broken YAML, not a mapping) goes to *errors*: a profile must not run with the list gone."""
+    unreadable, empty, broken YAML, not a mapping) goes to *errors*: a profile must not run with the list gone."""
     try:
-        raw = yaml.safe_load(suite_file().read_text(encoding="utf-8")) or {}
+        raw = yaml.safe_load(suite_file().read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         errors.append(f"the suite's sensitive list can't be read from {CONFIG_PATH}: {exc}")
+        return {}
+    if raw is None:
+        errors.append(f"the suite's sensitive list can't be read from {CONFIG_PATH}: empty file")
         return {}
     if not isinstance(raw, dict):
         errors.append(f"the suite's sensitive list can't be read from {CONFIG_PATH}: expected a mapping")
