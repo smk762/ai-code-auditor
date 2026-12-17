@@ -5,11 +5,11 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from auditor.api_models import answers
-from auditor.api_models.work import ClearPacks, PackLoop, WorkHistory, WorkPack, WorkQueue
+from auditor.api_models.work import ClearPacks, PackLoop, Unblock, WorkHistory, WorkPack, WorkQueue
 from auditor.routes import UI_TAG, output_dir
 
 router = APIRouter(tags=[UI_TAG])
@@ -95,6 +95,33 @@ def get_work_clear_packs(
     if format == "text":
         return PlainTextResponse(res["prompt"])
     return JSONResponse(res)
+
+
+@router.get("/audit/work/unblock", responses=answers(Unblock))
+def get_work_unblock(
+    request: Request,
+    format: Literal["json", "text"] = Query(default="json"),  # query-parameter name
+    x_api_token: str | None = Header(default=None),
+    out_dir: str = Depends(output_dir),
+):
+    """The agent PRs that are red, conflicting or waiting on the pre-merge review, and the instructions for
+    unblocking them (``auditor/unblock.py``). With an agent's token: only the PRs that agent opened, always (like
+    works on like). With no agent token (a person's page, the shared token): every one, read-only. A claim takes the
+    author's own token (``POST /audit/work/unblock/{repo}/{pr}/claim``)."""
+    from auditor import agent_tokens, unblock
+    from conductor.publish import public_base_url
+
+    base = public_base_url() or str(request.base_url).rstrip("/")
+    if format == "text":
+        return PlainTextResponse(unblock.instructions(base)["prompt"])
+    caller = ""
+    if x_api_token:
+        try:
+            grant = agent_tokens.resolve(x_api_token)
+        except agent_tokens.TokenRefused as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        caller = grant.agent if grant is not None and not agent_tokens.is_job(grant.agent) else ""
+    return JSONResponse(unblock.listing(out_dir, base, caller=caller))
 
 
 @router.get("/audit/pack-loop.json", responses=answers(PackLoop))

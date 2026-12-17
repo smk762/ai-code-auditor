@@ -239,3 +239,111 @@ def test_overlapping_saves_keep_both_labels(tmp_path: Path, monkeypatch) -> None
         t.join(timeout=8)
     assert errors == [] and {t.is_alive() for t in threads} == {False}
     assert set(real(ed)) == {"a", "b"}
+
+
+def test_save_label_during_promote_keeps_both(tmp_path: Path, monkeypatch) -> None:
+    import fcntl
+    import threading
+
+    # 1. save_label mid-read while promote runs: promote waits for the lock so save_label can't clobber it.
+    out, ed = _world(tmp_path / "save_first")
+    q = cg.build_queue(out, n=2, directory=ed)
+    a, b = (it["id"] for it in q["items"])
+    cg.save_label(a, "ssrf", directory=ed)
+    cg.save_label(b, "ssrf", directory=ed)
+
+    real_load = cg.load_labels
+    entered = threading.Event()
+    gate = threading.Barrier(2)
+
+    def slow_load(directory=None):
+        got = real_load(directory)
+        entered.set()
+        try:
+            gate.wait(timeout=0.3)
+        except threading.BrokenBarrierError:
+            pass
+        return got
+
+    monkeypatch.setattr(cg, "load_labels", slow_load)
+    errors: list[BaseException] = []
+
+    def run(fn) -> None:
+        try:
+            fn()
+        except (KeyError, ValueError, OSError) as exc:
+            errors.append(exc)
+
+    t_save = threading.Thread(target=run, args=(lambda: cg.save_label(a, "injection", directory=ed),))
+    t_save.start()
+    assert entered.wait(timeout=2)
+    t_promote = threading.Thread(target=run, args=(lambda: cg.promote(ed),))
+    t_promote.start()
+    t_save.join(timeout=8)
+    t_promote.join(timeout=8)
+    assert errors == [] and not t_save.is_alive() and not t_promote.is_alive()
+
+    rows = {r["id"]: r for r in review.load_gold(ed, reviewed=False)}
+    assert (rows[a]["label"], rows[a]["set"]) == ("injection", "test")
+    assert rows[b]["set"] == "test" and rows["p0"]["set"] == "dev"
+
+    # 2. promote mid-read while save_label runs: save_label waits for the lock so promote can't drop the new label.
+    monkeypatch.setattr(cg, "load_labels", real_load)
+    out2, ed2 = _world(tmp_path / "promote_first")
+    q2 = cg.build_queue(out2, n=2, directory=ed2)
+    a2, b2 = (it["id"] for it in q2["items"])
+    cg.save_label(a2, "ssrf", directory=ed2)
+    cg.save_label(b2, "ssrf", directory=ed2)
+    mine2 = cg.labels_path(ed2)
+    real_read = Path.read_text
+    promote_read = threading.Event()
+    save_launched = threading.Event()
+    reads = 0
+
+    def slow_read(self: Path, *args, **kwargs) -> str:
+        nonlocal reads
+        txt = real_read(self, *args, **kwargs)
+        if self == mine2:
+            reads += 1
+            if reads == 2:  # 1st read is load_labels(_require_complete); 2nd is promote's rewrite loop
+                promote_read.set()
+                save_launched.wait(timeout=0.3)
+        return txt
+
+    monkeypatch.setattr(Path, "read_text", slow_read)
+    t_p2 = threading.Thread(target=run, args=(lambda: cg.promote(ed2),))
+    t_p2.start()
+    assert promote_read.wait(timeout=2)
+    t_s2 = threading.Thread(target=run, args=(lambda: cg.save_label(a2, "injection", directory=ed2),))
+    t_s2.start()
+    t_s2.join(timeout=0.15)
+    assert t_s2.is_alive()  # blocked on promote's lock, not racing into the file
+    save_launched.set()
+    t_p2.join(timeout=8)
+    t_s2.join(timeout=8)
+    assert errors == [] and not t_p2.is_alive() and not t_s2.is_alive()
+
+    rows2 = {r["id"]: r for r in review.load_gold(ed2, reviewed=False)}
+    assert rows2[a2]["label"] == "injection"
+    assert rows2[b2]["set"] == "test" and rows2["p0"]["set"] == "dev"
+
+    # 3. Cross-process lock: promote takes the same .lock file as save_label and waits while it is held.
+    monkeypatch.setattr(Path, "read_text", real_read)
+    out3, ed3 = _world(tmp_path / "flock")
+    q3 = cg.build_queue(out3, n=2, directory=ed3)
+    for it in q3["items"]:
+        cg.save_label(it["id"], "ssrf", directory=ed3)
+    lock_file = cg.labels_path(ed3).with_name(cg.labels_path(ed3).name + ".lock")
+    with open(lock_file, "a+", encoding="utf-8") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            t_locked = threading.Thread(target=run, args=(lambda: cg.promote(ed3),))
+            t_locked.start()
+            t_locked.join(timeout=0.15)
+            assert t_locked.is_alive()
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+    t_locked.join(timeout=8)
+    assert errors == [] and not t_locked.is_alive()
+    rows3 = {r["id"]: r for r in review.load_gold(ed3, reviewed=False)}
+    assert {rows3[it["id"]]["set"] for it in q3["items"]} == {"test"} and rows3["p0"]["set"] == "dev"

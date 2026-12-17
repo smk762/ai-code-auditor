@@ -16,5 +16,6 @@
   "clear-packs-high.json": "/audit/work/clear-packs?repo=forge&severity=high&count=3",
   "handoff.json": "/audit/work/handoff?repo=forge",
   "pack-loop.json": "/audit/pack-loop.json",
+  "unblock.json": "/audit/work/unblock",
   "provider-errors.json": "/audit/night/provider-errors.json"
 }

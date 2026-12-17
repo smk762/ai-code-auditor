@@ -3839,6 +3839,72 @@ def post_opened_pr(body: _OpenedPrBody) -> JSONResponse:
     return JSONResponse({**saved, "attribution": _attribution()})
 
 
+def _unblock_target(route: str, repo: str, pr: int) -> tuple[str, str]:
+    """This request's agent and the checked repo name, for the unblock lease routes. 403 for the shared token or
+    none, 422 for a bad repo or PR number."""
+    from auditor import opened_prs
+
+    agent = action_log.agent()
+    if not agent:
+        action_log.refuse("no_agent_token")
+        raise HTTPException(status_code=403, detail=f"POST {route} takes an agent's own token (AI_AUDIT_AGENT_TOKEN)")
+    try:
+        repo = opened_prs.check_repo(repo)
+        if not 1 <= pr <= 100_000_000:
+            raise ValueError("pr must be a PR number")
+    except ValueError as exc:
+        action_log.refuse("bad_repo")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return agent, repo
+
+
+@app.post("/audit/work/unblock/{repo}/{pr}/claim", dependencies=[Depends(_require_mutating_auth)])
+def post_unblock_claim(repo: str, pr: int) -> JSONResponse:
+    """Take the lease on a blocked agent PR (``auditor/unblock.py``): compare-and-set, so two agents can't both hold
+    it. Only the PR's author may (like works on like): 403 for any other agent, 404 when the PR isn't blocked or isn't
+    an agent's, 409 while another session holds it."""
+    from auditor import pr_lease, unblock
+
+    agent, repo = _unblock_target("/audit/work/unblock/{repo}/{pr}/claim", repo, pr)
+    _refuse_if_suspended(repo)
+    url = unblock.url_for(_output_dir(), repo, pr)
+    item = next((i for i in unblock.selection(_output_dir()) if i["url"] == url), None)
+    if item is None:
+        action_log.refuse("not_blocked")
+        raise HTTPException(status_code=404, detail=f"{repo}#{pr} is not a blocked agent PR")
+    if not unblock.may_take(agent, item):
+        action_log.refuse("not_author")
+        raise HTTPException(status_code=403, detail=f"{repo}#{pr} was opened by {item['author']}: only that agent "
+                                                    "takes it (like works on like)")
+    try:
+        lease = pr_lease.claim(_output_dir(), item["url"], agent)
+    except pr_lease.Held as exc:
+        action_log.refuse("lease_held")
+        raise HTTPException(status_code=409, detail=f"{repo}#{pr}: {exc}") from exc
+    action_log.note(repo=repo, pr=pr, state=item["state"])
+    # the token is in this answer alone: release needs it, and no list shows it
+    return JSONResponse({"item": {**item, "lease": lease}, "token": lease["token"], "attribution": _attribution()})
+
+
+class _LeaseRelease(BaseModel):
+    token: str = Field(min_length=8, max_length=64, description="The lease's token, from the claim's answer")
+
+
+@app.post("/audit/work/unblock/{repo}/{pr}/release", dependencies=[Depends(_require_mutating_auth)])
+def post_unblock_release(repo: str, pr: int, body: _LeaseRelease) -> JSONResponse:
+    """Drop the lease this session's claim took on a PR: its token is the claim's. 409 for any other lease (another
+    agent's, another session's, or one that expired and was claimed again), which is never dropped."""
+    from auditor import pr_lease, unblock
+
+    agent, repo = _unblock_target("/audit/work/unblock/{repo}/{pr}/release", repo, pr)
+    url = unblock.url_for(_output_dir(), repo, pr)
+    if not url or not pr_lease.release(_output_dir(), url, agent, body.token):
+        action_log.refuse("no_lease")
+        raise HTTPException(status_code=409, detail=f"{agent} holds no lease on {repo}#{pr}")
+    action_log.note(repo=repo, pr=pr)
+    return JSONResponse({"released": True, "attribution": _attribution()})
+
+
 @app.get("/audit/agent-flow", response_class=PlainTextResponse)
 def get_agent_flow(repo: str = Query(..., min_length=1, max_length=200)) -> PlainTextResponse:
     """The pack flow for one scanned repo (markdown): what each suite repo's committed stub fetches, so the flow

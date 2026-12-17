@@ -136,8 +136,11 @@ export function QueuePage() {
   const here = shown?.rows.filter((r) => canHandOver(rowStatus(r), r.kind)).map((r) => r.id) ?? [];
   const allHere = here.length > 0 && here.every((id) => selected.has(id));
   const max = shown?.handoff_max ?? 25;
+  // One button hands over: the ticked packs, or with none ticked the next set (the most severe open packs nobody holds)
+  const nextUp = shown?.next_up ?? [];
+  const giving = selected.size ? perRepo : nextUp.reduce((m, id) => { const r = repoOf(id); return m.set(r, (m.get(r) ?? 0) + 1); }, new Map<string, number>());
   const over = [...perRepo.values()].some((n) => n > max); // the server takes the most severe `max` of each repo
-  const handed = [...perRepo.values()].reduce((a, n) => a + Math.min(n, max), 0);
+  const handed = [...giving.values()].reduce((a, n) => a + Math.min(n, max), 0);
   const where = repo ? <b>{repo}</b> : "every repo";
 
   return (
@@ -169,16 +172,15 @@ export function QueuePage() {
 
         {shown && (
           <div className="actions" role="group" aria-label="Hand over">
-            <button type="button" className="primary" disabled={!selected.size || hand.busy} onClick={() => void handOff([...selected.keys()], repo)}>
-              Copy agent instruction{selected.size ? ` (${int(handed)})` : ""}
+            <button type="button" className="primary" disabled={!handed || hand.busy}
+              onClick={() => void handOff(selected.size ? [...selected.keys()] : nextUp, repo)}>
+              {selected.size ? `Hand over ${int(handed)} selected` : `Hand over the next ${int(handed)}`}
             </button>
-            <button type="button" className="secondary" disabled={!data || !shown.next_up.length} onClick={() => tick(shown.next_up, true)}>
-              {shown.open > shown.next_up.length ? `Select the ${int(shown.next_up.length)} most severe of ${int(shown.open)} open` : `Select all ${int(shown.open)} open`}
-            </button>
-            <button type="button" className="secondary" disabled={!selected.size} onClick={clearTicks}>Clear</button>
+            {!!selected.size && <button type="button" className="secondary" onClick={clearTicks}>Clear</button>}
             <span className="muted" role="status">
               {over ? handoffLimit(selected.size, max, !repo) : selected.size ? `${plural(selected.size, "pack")} selected`
-                : <>Select open or unverified packs to hand to an agent, or let one <AppLink href="/ui/work/pack-loop">clear them one at a time</AppLink>.</>}
+                : nextUp.length ? <>The {int(handed)} most severe of {int(shown.open)} open that nobody holds, copied as one instruction. Tick packs to choose others, or let an agent <AppLink href="/ui/work/pack-loop">clear them one at a time</AppLink>.</>
+                : <>No open pack is free to hand over.</>}
             </span>
             {said && <span className={said.ok ? "status ok" : "err"} role="status">{said.text}</span>}
           </div>
