@@ -58,7 +58,7 @@ def _fake_round(r2, tmp_path, monkeypatch, unit_ids, call):
     monkeypatch.setattr(r2, "extract_code_units", lambda repo, f: units)
     monkeypatch.setattr(r2, "LLMClient", Client)
     monkeypatch.setattr(r2, "_parse_findings_json", lambda text, unit: [])
-    monkeypatch.setattr(r2.anthropic, "Anthropic", lambda **kw: built.append(1) or object())
+    monkeypatch.setattr(r2, "anthropic_sdk_client", lambda **kw: built.append(1) or object())
     monkeypatch.setattr(r2.me, "call", call)
     monkeypatch.setattr(sys, "argv", ["model_eval_round2.py", "--base", str(base), "--concurrency", "2"])
     return built

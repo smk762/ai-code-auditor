@@ -252,9 +252,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def run(args: argparse.Namespace, tasks: list[WorkerTask], db: Path) -> int:
-    import anthropic
     import model_eval
 
+    from auditor.llm_client import anthropic_sdk_client
     from conductor.workers import run_worker, write_worker_handoff
 
     run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
@@ -265,7 +265,7 @@ def run(args: argparse.Namespace, tasks: list[WorkerTask], db: Path) -> int:
     (out / "tasks.json").write_text(json.dumps([{"id": t.id, "repo": t.repo, "mission": t.mission,
                                                  "prompt": t.prompt} for t in tasks], indent=1))
     since = time.time()
-    client = anthropic.Anthropic()
+    client = anthropic_sdk_client()
     budget = LoopBudget(max_turns=args.max_turns, max_tool_bytes=args.max_tool_bytes)
     model = f"anthropic/{args.model}" if "/" not in args.model else args.model
 
@@ -354,8 +354,9 @@ def judge_and_summarize(args: argparse.Namespace, client: Any, tasks: list[Worke
 def rejudge(args: argparse.Namespace, db: Path) -> int:
     """Judge a finished run's findings again (``--rejudge DIR``): the arms are not re-run. The earlier
     judgements are kept as ``judgements.<n>.jsonl``; the judge's ledger rows keep the run's note."""
-    import anthropic
     import model_eval
+
+    from auditor.llm_client import anthropic_sdk_client
 
     out = Path(args.rejudge)
     rows = [json.loads(x) for x in (out / "raw.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
@@ -374,7 +375,7 @@ def rejudge(args: argparse.Namespace, db: Path) -> int:
     run_id = out.name
     os.environ["AI_AUDIT_SPEND_DB"] = str(db)
     model_eval.RUN_NOTE = f"{NOTE}:{run_id}"
-    return judge_and_summarize(args, anthropic.Anthropic(), tasks, rows, out, db, run_id, time.time())
+    return judge_and_summarize(args, anthropic_sdk_client(), tasks, rows, out, db, run_id, time.time())
 
 
 if __name__ == "__main__":

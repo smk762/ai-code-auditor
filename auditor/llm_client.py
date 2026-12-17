@@ -700,6 +700,37 @@ def probe_anthropic_model(model: str, *, api_key: str | None = None, base_url: s
     return ""
 
 
+def _screen_anthropic_params(params: dict[str, Any], *, where: str) -> dict[str, Any]:
+    screened = dict(params)
+    if "messages" in screened:
+        screened["messages"] = secret_screen.screen_request(screened["messages"], where=where)
+    if "system" in screened and screened["system"] is not None:
+        screened["system"] = secret_screen.screen_request(screened["system"], where=where)
+    return screened
+
+
+def _record_anthropic_usage(led: Any, lane: str, model: str, msg: Any, *, note: str) -> float:
+    billed_model = getattr(msg, "model", None) or model
+    record = getattr(led, "record_usage_or_refuse", led.record_usage)
+    return float(record(lane, billed_model, msg.usage, note=note))
+
+
+def anthropic_create(lane: str, model: str, *, note: str = "", client: Any = None,
+                     max_retries: int = 4, ledger: Any = None, **params: Any) -> tuple[Any, float]:
+    """Check *lane* and *model* caps, screen request text, send an Anthropic Messages call, and record spend.
+
+    Raises :class:`BudgetExceeded` before building a client or sending a request when over cap (#760).
+    Returns ``(message, cost_usd)``.
+    """
+    led = ledger or get_ledger()
+    led.check(lane, model)
+    screened = _screen_anthropic_params(params, where=note or lane)
+    cl = client if client is not None else anthropic_sdk_client(max_retries=max_retries)
+    msg = cl.messages.create(model=model, **screened)
+    usd = _record_anthropic_usage(led, lane, model, msg, note=note)
+    return msg, usd
+
+
 def anthropic_stream(lane: str, model: str, *, note: str = "", client: Any = None,
                      max_retries: int = 4, ledger: Any = None, **params: Any) -> tuple[Any, float]:
     """Check *lane* and *model* caps, screen request text, stream an Anthropic Messages call, and record spend.
@@ -709,16 +740,11 @@ def anthropic_stream(lane: str, model: str, *, note: str = "", client: Any = Non
     """
     led = ledger or get_ledger()
     led.check(lane, model)
-    screened = dict(params)
-    where = note or lane
-    if "messages" in screened:
-        screened["messages"] = secret_screen.screen_request(screened["messages"], where=where)
-    if "system" in screened and screened["system"] is not None:
-        screened["system"] = secret_screen.screen_request(screened["system"], where=where)
+    screened = _screen_anthropic_params(params, where=note or lane)
     cl = client if client is not None else anthropic_sdk_client(max_retries=max_retries)
     with cl.messages.stream(model=model, **screened) as stream:
         msg = stream.get_final_message()
-    usd = led.record_usage_or_refuse(lane, model, msg.usage, note=note)
+    usd = _record_anthropic_usage(led, lane, model, msg, note=note)
     return msg, usd
 
 

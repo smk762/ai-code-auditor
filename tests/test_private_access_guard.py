@@ -61,6 +61,7 @@ EXTRA_SEAMS: dict[str, str] = {
     "auditor.merge_hook._is_ancestor": "git merge-base, through validate_base._git",
     "auditor.evidence._vitest": "runs vitest, through _run",
     "auditor.evidence._pytest": "runs pytest, through _pytest_run",
+    "wiki.ask._anthropic": "Anthropic Messages call for the ask box, through auditor.llm_client.anthropic_create",
 }
 
 # A private function is a seam when it calls one of these itself.
@@ -262,7 +263,7 @@ def test_no_test_adds_private_access() -> None:
 def test_seams_are_found_from_the_source() -> None:
     found = seams()
     assert {"auditor.fix_loop._git", "auditor.static_tools._run_tool", "auditor.validate_node._run",
-            "conductor.webhook._post", "wiki.ask._anthropic"} <= found
+            "conductor.webhook._post", "conductor.llm._requests_completion"} <= found
     # pure functions, and orchestrators that reach the outside only through other functions, are not seams
     assert not {"auditor.validator._is_boilerplate", "auditor.audit_api._output_dir", "auditor.evidence._owner_has",
                 "auditor.validator._test_python_projects", "auditor.ui_topology._build"} & found
