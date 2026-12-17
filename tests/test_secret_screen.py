@@ -193,6 +193,16 @@ def test_a_url_password_holding_sub_delimiters_is_replaced_with_or_without_a_use
             assert [h.kind for h in out.hits] == ["url-password"], url
 
 
+def test_a_url_ending_at_a_quote_or_an_escape_keeps_the_code_after_it() -> None:
+    # the password run stops where code would end the URL: no later ``@`` (an email) pulls the code between into it
+    for text in ("fetch('http://localhost:3000');email='a@b.c'", "['http://h:8000','admin@x.com']",
+                 "`http://h:81`+'x@y'", "<a href=http://h:1>a@b</a>",
+                 "redis://:${REDIS_PASSWORD}@cache", "postgres://{user}:{password}@{host}", "amqp://%s:%s@%s",
+                 "postgresql://user:<password>@host", "http://host:8080@evil.com"):
+        out = secret_screen.screen_text(text)
+        assert out.text == text and not out.hits, text
+
+
 def test_a_jwt_followed_by_a_path_or_a_full_stop_is_replaced() -> None:
     for text in (f"https://x/verify/{JWT}/a", f"see {JWT}.x for details", f"token {JWT}."):
         out = secret_screen.screen_text(text)

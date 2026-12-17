@@ -149,9 +149,11 @@ BUILTIN: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("google-api-key", re.compile(rf"{_TOKEN_EDGE}AIza[0-9A-Za-z_-]{{35}}{_TOKEN_END}")),
     ("xai-key", re.compile(rf"{_TOKEN_EDGE}xai-[A-Za-z0-9]{{48,}}{_TOKEN_END}")),
     ("openai-key", re.compile(rf"{_TOKEN_EDGE}sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{{40,}}")),
-    # A URL password, after an empty user name or any other: RFC 3986 lets it hold ``!$&'()*+,;=`` and ``:``, which
-    # BasicAuthDetector's class leaves out, so a password holding one passed both unscreened. It runs to the ``@``.
-    ("url-password", re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}://[^\s:/?#\[\]@\"]*:([^\s/?#\[\]@\"]+)@")),
+    # A URL password, after an empty user name or any other: RFC 3986 lets it hold ``!$&()*+,;=`` and ``:``, which
+    # BasicAuthDetector's class leaves out, so a password holding one passed both unscreened. It runs to the ``@``,
+    # but never past a quote, a backslash (``\n`` in a string), ``<``, ``>`` or a backtick: those end the URL in code,
+    # so ``fetch('http://h:3000');x='a@b'`` keeps its code. A password holding ``'`` is left, as before.
+    ("url-password", re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}://[^\s:/?#\[\]@\"'\\<>`]*:([^\s/?#\[\]@\"'\\<>`]+)@")),
     # An AWS secret access key: detect-secrets finds one only inside quotes within 20 characters of ``aws``. Here also
     # after a name for it (``AWS_SECRET_ACCESS_KEY=``, ``secretAccessKey:``, unquoted too) or a little after an access
     # key ID (``NewStaticCredentials("AKIA…", "<secret>")``). Mixed case, so a 40-character hex digest is no hit.
