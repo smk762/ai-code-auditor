@@ -406,3 +406,54 @@ def test_combined_report_accepts_pipeline_success_status(client: TestClient, tmp
     (tmp_path / "ecosystem_report.md").write_text("# Eco")
     r = client.get("/audit/reports/cli-run")
     assert r.status_code == 200 and "# Eco" in r.text
+
+
+def test_bombadil_findings_are_excluded_from_run_delta(memdb, tmp_path: Path) -> None:
+    """#1036: a scan run landing between Bombadil ingests must not show Bombadil findings as fixed (or new)."""
+    with memdb() as s:
+        s.add_all([
+            AuditRun(run_id="scan-1", pipeline="repo-audit", status="success",
+                     started_at=NOW - timedelta(hours=2), finished_at=NOW - timedelta(hours=2),
+                     metadata_json={"scanned_repos": ["argus-studio"]}),
+            AuditRun(run_id="scan-2", pipeline="repo-audit", status="success",
+                     started_at=NOW - timedelta(hours=1), finished_at=NOW - timedelta(hours=1),
+                     metadata_json={"scanned_repos": ["argus-studio"]}),
+            FindingRecord(run_id="scan-1", repo="argus-studio", file_path="src/app.py", line=10,
+                          finding_type="bug", severity="MEDIUM", title="real scan finding",
+                          source="llm", created_at=NOW - timedelta(hours=2)),
+            FindingRecord(run_id="scan-1", repo="argus-studio", file_path="bombadil/spec.ts", line=5,
+                          finding_type="ui_property", severity="HIGH", title="noUncaughtExceptions",
+                          source="bombadil", created_at=NOW - timedelta(hours=2)),
+            FindingRecord(run_id="scan-2", repo="argus-studio", file_path="src/app.py", line=10,
+                          finding_type="bug", severity="MEDIUM", title="real scan finding",
+                          source="llm", created_at=NOW - timedelta(hours=1)),
+        ])
+
+    # Before the next Bombadil ingest attaches to scan-2, scan-2 must not report the Bombadil finding as fixed.
+    summary = ui_runs.run_summary("scan-2", tmp_path)
+    assert summary is not None
+    delta = summary["findings"]["delta"]
+    assert delta["fixed"] == 0 and delta["new"] == 0 and delta["fixed_findings"] == []
+    assert delta["by_severity"]["HIGH"] == 0 and delta["by_severity"]["MEDIUM"] == 0
+
+    fixed_view = ui_runs.findings_data("scan-2", change="fixed")
+    assert fixed_view is not None
+    assert fixed_view["delta"]["fixed"] == 0 and fixed_view["findings"] == []
+
+    # After Bombadil attaches a violation to scan-2, it stays visible on /ui/findings without showing as delta-new.
+    with memdb() as s:
+        s.add(FindingRecord(run_id="scan-2", repo="argus-studio", file_path="bombadil/spec.ts", line=8,
+                            finding_type="ui_property", severity="HIGH", title="noHttp500",
+                            source="bombadil", created_at=NOW))
+
+    all_view = ui_runs.findings_data("scan-2")
+    assert all_view is not None
+    bombadil_rows = [f for f in all_view["findings"] if f["source"] == "bombadil"]
+    assert len(bombadil_rows) == 1 and bombadil_rows[0]["is_new"] is False
+    assert all_view["delta"]["new"] == 0 and all_view["delta"]["fixed"] == 0
+
+    summary_after = ui_runs.run_summary("scan-2", tmp_path)
+    assert summary_after is not None
+    assert summary_after["findings"]["stored"] == 2
+    assert summary_after["findings"]["delta"]["new"] == 0
+    assert summary_after["findings"]["delta"]["by_severity"]["HIGH"] == 0

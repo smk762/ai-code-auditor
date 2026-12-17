@@ -21,6 +21,7 @@ from typing import Any, Iterable
 from sqlalchemy import func, select
 
 from auditor import ui
+from auditor.bombadil import SOURCE as BOMBADIL_SOURCE
 from auditor.db import AuditRun, FindingRecord, RepoRun, as_utc
 from auditor.finding_match import reworded_score
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict, resolve_run, run_to_dict
@@ -156,7 +157,10 @@ def unreviewed(run: dict[str, Any], f: dict[str, Any]) -> bool:
 def _delta(current: list[dict[str, Any]], previous: list[dict[str, Any]], repos: set[str],
            run: dict[str, Any] | None = None) -> dict[str, Any]:
     """New/fixed findings. Only repos this run scanned count, so a repo it skipped isn't 'fixed', and nor is a
-    finding in a file *run* (``run_to_dict``'s) didn't review all of: those are ``not_reviewed`` (#985)."""
+    finding in a file *run* (``run_to_dict``'s) didn't review all of: those are ``not_reviewed`` (#985).
+    Bombadil findings are excluded: they attach to the newest run outside the scan (#1036)."""
+    current = [f for f in current if f.get("source") != BOMBADIL_SOURCE]
+    previous = [f for f in previous if f.get("source") != BOMBADIL_SOURCE]
     if repos:
         previous = [f for f in previous if f["repo"] in repos]
     new, fixed, pairs = _changed(current, previous)
@@ -314,13 +318,17 @@ def run_summary(run_id: str, output_dir: str | Path) -> dict[str, Any] | None:
     findings["by_repo"] = {r: dict(c) for r, c in sorted(by_repo.items())}
     if base:
         d = _delta(current, prev_findings, set(run["scanned_repos"]), run)
-        prev_counts = _sev_counts(f for f in prev_findings if not run["scanned_repos"] or f["repo"] in run["scanned_repos"])
+        cur_counts = _sev_counts(f for f in current if f.get("source") != BOMBADIL_SOURCE)
+        prev_counts = _sev_counts(
+            f for f in prev_findings
+            if f.get("source") != BOMBADIL_SOURCE and (not run["scanned_repos"] or f["repo"] in run["scanned_repos"])
+        )
         findings["delta"] = {
             "new": len(d["new"]),
             "fixed": len(d["fixed"]),
             "not_reviewed": len(d["not_reviewed"]),
             "reworded": d["reworded"],
-            "by_severity": {sev: findings["by_severity"].get(sev, 0) - prev_counts.get(sev, 0) for sev in SEVERITIES},
+            "by_severity": {sev: cur_counts.get(sev, 0) - prev_counts.get(sev, 0) for sev in SEVERITIES},
             "new_findings": sorted(d["new"], key=_sev_rank)[:DELTA_LIST_LIMIT],
             "fixed_findings": sorted(d["fixed"], key=_sev_rank)[:DELTA_LIST_LIMIT],
         }
@@ -428,7 +436,7 @@ def findings_data(
         matrix_prev = dict(sorted(matrix_prev.items()))
     new_keys = {_key(f) for f in d["new"]} if d else set()
     for f in current:
-        f["is_new"] = bool(d) and _key(f) in new_keys
+        f["is_new"] = bool(d) and f.get("source") != BOMBADIL_SOURCE and _key(f) in new_keys
 
     matrix: dict[str, dict[str, int]] = defaultdict(lambda: {s: 0 for s in SEVERITIES})
     for r in run["scanned_repos"]:  # a scanned repo with no findings still gets its (all-zero) row
