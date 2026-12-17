@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from auditor import repro_reach
-from tests.test_evidence import FIX, NEW_TEST, _post, mono  # noqa: F401  (mono is a fixture)
+from tests.test_evidence import FIX, NEW_TEST, _post
 
 # The #696 oracle's shapes, cut down: forge's store called with a run id no caller sends (function), realms' URL
 # opener standing in for a proxy's HTML 502 (seam), and a route reached through the app (entry).
@@ -106,7 +106,7 @@ def test_a_resolution_takes_its_strongest_shape_and_keeps_the_claim(tree: Path) 
     assert repro_reach.record(tree, [], "")["test"] == "unknown"
 
 
-def test_endpoint_records_the_reach_of_a_repro_resolution(mono) -> None:  # noqa: F811
+def test_endpoint_records_the_reach_of_a_repro_resolution(mono) -> None:
     from auditor.agent_pack import load_pack
 
     claim = "add() is called by the /sum route with the two query values"
@@ -116,7 +116,7 @@ def test_endpoint_records_the_reach_of_a_repro_resolution(mono) -> None:  # noqa
     assert reach == {"test": "function", "tests": {"svc/tests/test_calc.py::test_add": "function"}, "claim": claim}
 
 
-def test_endpoint_refuses_a_way_in_for_a_pack_not_in_the_request(mono) -> None:  # noqa: F811
+def test_endpoint_refuses_a_way_in_for_a_pack_not_in_the_request(mono) -> None:
     from fastapi.testclient import TestClient
 
     from auditor.audit_api import app
