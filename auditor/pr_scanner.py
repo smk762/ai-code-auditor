@@ -12,9 +12,10 @@ overlap) looks every few minutes and works the same PRs the same way:
   unattended harness runs as that agent in that state, the PR is left, and the pass's log says why. Never another
   model.
 * **How** is :func:`auditor.pack_loop.ci_pass`, the loop's own CI pass, given only the PRs picked here: the same
-  prompts, attempt counts (``MAX_CI_FIXES``, ``MAX_REVIEWS``, then ``needs-human``), suspensions, agent box and
-  mirror sync. Each session holds the PR's lease, not the pack loop's run lock, so the scanner runs beside a nightly
-  run and neither starts a second session on one PR. Every fix is pushed to the PR's own branch.
+  prompts, attempt counts (``MAX_CI_FIXES``, ``MAX_REVIEWS``, then ``needs-human``), suspensions and agent box,
+  but no mirror fetch (:func:`_no_mirror_fetch`). A PR's sessions are :data:`RETRY_AFTER` apart, and a pass starts at
+  most :data:`MAX_SESSIONS`. Each session holds the PR's lease, not the pack loop's run lock, so the scanner runs
+  beside a nightly run and neither starts a second session on one PR. Every fix is pushed to the PR's own branch.
 * **What it costs** is capped three ways: ``spend.pr_scanner_day_usd`` a day, the ``pr_scanner`` ledger lane's
   month, and its standing agent's term cap (``config/standing_agents.yaml``, ``pr-scanner``, which also stops it
   after failed passes in a row). A session whose cap doesn't fit in what is left doesn't start. Only Claude sessions
@@ -41,6 +42,13 @@ LANE = "pr_scanner"  # the spend-ledger lane its sessions are recorded in
 AGENT_ID = "pr-scanner"  # its entry in config/standing_agents.yaml
 STATUS_NAME = "pr_scanner.json"  # the last pass, in pack_loop/
 QUIET_EVERY = timedelta(minutes=50)  # a pass that did nothing is recorded at most this often
+# A PR's attempts (MAX_CI_FIXES, MAX_REVIEWS) were sized for one look a night: a session that ends without changing
+# the PR (a plan's usage limit, a refused box, a crash) would spend them all in three passes, fifteen minutes, and hand
+# the PR to a person. Its next session waits this long after the last one started.
+RETRY_AFTER = timedelta(minutes=30)
+# Sessions one pass starts, at up to 90 minutes each, so a pass ends inside the unit's TimeoutStartSec (4h) and its
+# standing agent's cadence; the rest wait for the next pass, five minutes after this one ends.
+MAX_SESSIONS = 2
 REGISTERED_WHY = ("a registered PR: the loop has no checkout, billing or attempt count for it, so its author takes "
                   "it at GET /audit/work/unblock")
 
@@ -54,6 +62,7 @@ class Pass:
     todo: list[str] = field(default_factory=list)  # PRs a session was started for (or, dry run, would be)
     left: dict[str, str] = field(default_factory=dict)  # PR → why no session runs as its author here
     leased: list[str] = field(default_factory=list)  # PRs another session holds
+    later: dict[str, str] = field(default_factory=dict)  # PR → why its session waits for a later pass
     ci: list[pack_loop.CiResult] = field(default_factory=list)
     spent_today_usd: float | None = None
     would_spend_usd: float | None = None  # dry run: the most its sessions could spend, each at its cap
@@ -156,6 +165,8 @@ def _scan(out: Path, rep: Pass, *, binary: str, day_usd: float, per_session_usd:
         return
     term_left = agent.spend_cap_usd - st.spent_usd
 
+    label_only: list[str] = []  # PRs the CI pass hands to a person, with no session and no spend
+    sessions: list[str] = []
     for item in unblock.selection(out, view=view, now=now):
         rep.looked_at += 1
         url = item["url"]
@@ -163,33 +174,55 @@ def _scan(out: Path, rep: Pass, *, binary: str, day_usd: float, per_session_usd:
             rep.leased.append(url)
         elif item.get("source") != "pack_loop":
             rep.left[url] = REGISTERED_WHY
-        elif not (want := pr_lease.unattended_model(item))[0] and str(item.get("author")).startswith("fix-loop:"):
-            rep.todo.append(url)  # nobody could ever take it: the CI pass labels it needs-human, with no session
+        elif not (want := pr_lease.unattended_model(item))[0] \
+                and str(item.get("author")).startswith(f"{pack_loop.OUTSIDE_TOOL}:"):
+            label_only.append(url)  # nobody could ever take it: the CI pass labels it needs-human, with no session
         elif not want[0]:
             rep.left[url] = want[1]
         elif pack_loop.is_outside(want[0]):
             rep.left[url] = (f"{want[0]} is an outside model: the scanner runs Claude sessions only, so its PR waits "
                              "for the nightly loop and its provider's night budget")
         else:
-            rep.todo.append(url)
+            sessions.append(url)
     for url, why in rep.left.items():
         logger.info("pr-scanner: left %s: %s", url, why)
+    if sessions:
+        prs = pack_loop._load_prs(out)
+        for url in list(sessions):
+            try:
+                last = datetime.fromisoformat(str(prs.get(url, {}).get("attempt_at") or ""))
+            except ValueError:
+                continue
+            last = last if last.tzinfo else last.replace(tzinfo=UTC)
+            if timedelta(0) <= now - last < RETRY_AFTER:
+                sessions.remove(url)
+                rep.later[url] = (f"its last session started at {last.isoformat(timespec='minutes')}: the next waits "
+                                  f"until {(last + RETRY_AFTER).isoformat(timespec='minutes')}")
+        for url in sessions[MAX_SESSIONS:]:
+            rep.later[url] = f"this pass starts at most {MAX_SESSIONS} session(s): the next pass takes it"
+        sessions = sessions[:MAX_SESSIONS]
+    rep.todo = label_only + sessions
     if not rep.todo:
         return
 
-    rep.spent_today_usd = spent(now)
-    if rep.spent_today_usd is None:  # an unreadable ledger never reads as $0
-        rep.stopped = "the spend ledger can't be read, so the day's spend is unknown"
-        return
-    room = min(day_usd - rep.spent_today_usd, month(), term_left)
-    if room < pack_loop.CLAUDE_MIN_FIX_USD:
-        rep.stopped = (f"budget: ${max(room, 0):.2f} left (spend.pr_scanner_day_usd ${day_usd:.2f}, "
-                       f"${rep.spent_today_usd:.2f} spent today), under one session's ${pack_loop.CLAUDE_MIN_FIX_USD:.2f}")
-        return
+    room = 0.0
+    if sessions:
+        rep.spent_today_usd = spent(now)
+        if rep.spent_today_usd is None:  # an unreadable ledger never reads as $0
+            rep.stopped = "the spend ledger can't be read, so the day's spend is unknown"
+        elif (room := min(day_usd - rep.spent_today_usd, month(), term_left)) < pack_loop.CLAUDE_MIN_FIX_USD:
+            rep.stopped = (f"budget: ${max(room, 0):.2f} left (spend.pr_scanner_day_usd ${day_usd:.2f}, "
+                           f"${rep.spent_today_usd:.2f} spent today), under one session's "
+                           f"${pack_loop.CLAUDE_MIN_FIX_USD:.2f}")
+        if rep.stopped:  # the PRs that need no session still go to a person
+            room, rep.todo = 0.0, label_only
+            if not rep.todo:
+                return
     if dry_run:
-        rep.would_spend_usd = round(min(room, len(rep.todo) * min(per_session_usd, room)), 2)
+        rep.would_spend_usd = round(min(room, len(sessions) * min(per_session_usd, room)), 2) if room else 0.0
         return
-    preflight(binary)
+    if room:
+        preflight(binary)
 
     def left(provider: str = pack_loop.ANTHROPIC) -> float:
         """What the pass may spend on *provider*: Claude's room above (ci_pass takes off its own sessions as they
@@ -198,8 +231,15 @@ def _scan(out: Path, rep: Pass, *, binary: str, day_usd: float, per_session_usd:
 
     with pack_loop.in_lane(LANE):
         rep.ci = ci(out, binary=binary, per_pack_usd=per_session_usd, budget_left=left, view=view or pack_loop.gh_view,
-                    urls=rep.todo)
+                    urls=rep.todo, sync=_no_mirror_fetch)
     pack_loop._append_ci(out, rep.ci)
+
+
+def _no_mirror_fetch(_repo: str) -> str:
+    """The CI pass's mirror sync, for the scanner: none. A PR's session works from its branch in the working checkout,
+    never from the mirror, and a fetch every few minutes all day would race the nightly full sync
+    (``conductor/mirrors.py``), which takes no lock with the loops."""
+    return ""
 
 
 def render(rep: Pass) -> str:
@@ -209,6 +249,8 @@ def render(rep: Pass) -> str:
         lines.append(f"  stopped: {rep.stopped}")
     for url, why in rep.left.items():
         lines.append(f"  left {url}: {why}")
+    for url, why in rep.later.items():
+        lines.append(f"  later {url}: {why}")
     for r in rep.ci:
         lines.append(f"  {r.action:<11} {r.url} {r.model} ${r.cost_usd:.2f} {r.error or r.result_line}".rstrip())
     if rep.spent_today_usd is not None:

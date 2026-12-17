@@ -1784,3 +1784,36 @@ def test_one_repos_git_setup_waits_for_another_holder_and_other_repos_dont(tmp_p
         events.append("second in")
     t.join()
     assert events == ["first in", "other in", "first out", "second in"]
+
+
+def test_an_agent_boxs_clone_fetches_in_the_checkout_under_its_git_lock(tmp_path, monkeypatch):
+    """agent_box.prepare fetches in the working checkout, as make_worktree and branch_worktree do: under the same
+    per-repo lock, so a box session the PR scanner starts never races a loop's fetch there."""
+    import fcntl
+    import hashlib
+
+    monkeypatch.setattr(pack_loop, "GIT_LOCK_DIR", tmp_path / "locks")
+    monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: "acme/demo")
+    monkeypatch.setattr(pack_loop.agent_box, "load_config", lambda: object())
+    monkeypatch.setattr(pack_loop.agent_box, "ensure_infra", lambda *a, **k: None)
+    monkeypatch.setattr(pack_loop.agent_box, "egress_hosts", lambda cfg: [])
+    monkeypatch.setattr(pack_loop.agent_box, "bot_identity", lambda slug: ("bot", "bot@x"))
+    checkout = tmp_path / "demo"
+    lock = tmp_path / "locks" / (hashlib.sha256(str(checkout.resolve()).encode()).hexdigest()[:24] + ".lock")
+    held: list[bool] = []
+
+    def prepare(*_a, **_k):
+        with lock.open("a") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fh, fcntl.LOCK_UN)
+                held.append(False)
+            except BlockingIOError:
+                held.append(True)
+        return "box"
+
+    monkeypatch.setattr(pack_loop.agent_box, "prepare", prepare)
+    pack_loop.make_pr_box("demo", str(checkout), "pack-1", "fix/pack-loop-1")
+    pack_loop.make_box(pack_loop.Pick(id="pack-2", repo="demo", severity="MEDIUM", score=0.5, status="open",
+                                      checkout=str(checkout)))
+    assert held == [True, True]

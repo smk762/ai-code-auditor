@@ -65,7 +65,8 @@ agents:
     cadence:
       every_hours: 1
       when: every 5 minutes, all day (the host's clock); a pass with nothing to do is recorded at most hourly
-      grace_hours: 1
+      # a pass is recorded when it ends, and one with two sessions (pr_scanner.MAX_SESSIONS) runs up to ~3 hours
+      grace_hours: 3
     key_result:
       done_when: The median hours an agent PR stays red, conflicting or unreviewed falls, with no session on another
         model and no PR worked twice at once; the last run says keep the timer or turn it off.

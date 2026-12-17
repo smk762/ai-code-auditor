@@ -888,7 +888,8 @@ def make_box(pick: Pick) -> agent_box.Box:
     if not slug:
         raise agent_box.BoxRefused(f"{pick.repo} has no GitHub mirror to push to")
     branch = BRANCH_PREFIX + safe_name(pick.id.removeprefix("pack-")[:60], label="pack id")
-    return agent_box.prepare(pick.checkout, pick.id, slug, branch, cfg, identity=agent_box.bot_identity(slug))
+    with repo_git_lock(Path(pick.checkout)):  # prepare fetches in the checkout, as make_worktree does
+        return agent_box.prepare(pick.checkout, pick.id, slug, branch, cfg, identity=agent_box.bot_identity(slug))
 
 
 def make_pr_box(repo: str, checkout: str, pack_id: str, branch: str) -> agent_box.Box:
@@ -901,8 +902,9 @@ def make_pr_box(repo: str, checkout: str, pack_id: str, branch: str) -> agent_bo
     slug = github_slug(repo)
     if not slug:
         raise agent_box.BoxRefused(f"{repo} has no GitHub mirror to push to")
-    return agent_box.prepare(checkout, pack_id, slug, branch, cfg, identity=agent_box.bot_identity(slug),
-                             start=branch)
+    with repo_git_lock(Path(checkout)):  # prepare fetches in the checkout, as branch_worktree does
+        return agent_box.prepare(checkout, pack_id, slug, branch, cfg, identity=agent_box.bot_identity(slug),
+                                 start=branch)
 
 
 GIT_LOCK_DIR = Path.home() / ".cache" / "ai-audit" / "git-locks"
@@ -1579,6 +1581,8 @@ def _update_pr(out: Path, url: str, entry: dict[str, Any], *, bump: str = "", mo
                 cur[k] = bool(cur.get(k) or entry[k]) if k == "needs_human" else entry[k]
         if bump:
             cur[bump] = entry[bump] = int(cur.get(bump) or 0) + 1
+            # when the attempt was taken: the PR scanner spaces a PR's sessions by it (pr_scanner.RETRY_AFTER)
+            cur["attempt_at"] = entry["attempt_at"] = datetime.now(UTC).isoformat(timespec="seconds")
         _save_prs(out, prs)
     return True
 

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import functools
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -60,8 +60,8 @@ def _never(*_a, **_k):
 
 
 def _scan(out: Path, forge: Forge, **kw) -> pr_scanner.Pass:
-    kw = {"spent": lambda _now: 0.0, "month": lambda: 100.0, "preflight": lambda _b: "ok", **kw}
-    return pr_scanner.scan(out, binary="claude", day_usd=10, per_session_usd=3, view=forge, now=NOW, **kw)
+    kw = {"spent": lambda _now: 0.0, "month": lambda: 100.0, "preflight": lambda _b: "ok", "now": NOW, **kw}
+    return pr_scanner.scan(out, binary="claude", day_usd=10, per_session_usd=3, view=forge, **kw)
 
 
 def _ci(fixer):
@@ -182,3 +182,37 @@ def test_a_fix_loop_prs_review_goes_to_a_person_not_left_waiting(out: Path, monk
     monkeypatch.setattr(pack_loop, "needs_human", lambda url, _cwd, why: labelled.append(url))
     rep = _scan(out, Forge({1: review}), ci=_ci(_never))
     assert labelled == [_url(1)] and [r.action for r in rep.ci] == ["needs_human"] and rep.spent == 0
+
+
+def test_a_prs_sessions_are_spaced_and_a_pass_starts_at_most_its_share(out: Path) -> None:
+    """A session that ends without changing the PR (a usage limit, a refused box) must not spend its attempts in
+    fifteen minutes, and a pass must end inside its unit's timeout: the rest wait for a later pass."""
+    _follow(out, {n: "claude-haiku-5-5" for n in (1, 2, 3, 4)})
+    prs_file = out / "pack_loop" / "prs.json"
+    prs = json.loads(prs_file.read_text())
+    prs[_url(1)]["attempt_at"] = (NOW - timedelta(minutes=10)).isoformat()  # its last session started 10 minutes ago
+    prs_file.write_text(json.dumps(prs))
+    ran: list[str] = []
+
+    def fixer(r, p, v, **kw):
+        ran.append(r.url)
+        r.error = "usage limit"
+        return r
+
+    rep = _scan(out, Forge({n: RED for n in (1, 2, 3, 4)}), ci=_ci(fixer))
+    assert ran == [_url(2), _url(3)] and pr_scanner.MAX_SESSIONS == 2
+    assert set(rep.later) == {_url(1), _url(4)} and "later " + _url(4) in pr_scanner.render(rep)
+    prs = json.loads(prs_file.read_text())
+    assert [prs[_url(n)].get("fixes") for n in (1, 2, 3, 4)] == [0, 1, 1, 0]
+    assert all(prs[_url(n)].get("attempt_at") for n in (2, 3))  # the CI pass records when it took the attempt
+
+
+def test_a_pr_that_needs_no_session_goes_to_a_person_when_the_budget_is_spent(out: Path, monkeypatch) -> None:
+    _follow(out, {1: "xai/grok-4.7", 2: "claude-haiku-5-5"})
+    review = {"state": "OPEN", "headRefName": "fix/pack-loop-1", "statusCheckRollup": [
+        {"name": "pytest", "status": "COMPLETED", "conclusion": "SUCCESS"},
+        {"__typename": "StatusContext", "context": "pre-merge review", "state": "FAILURE"}]}
+    labelled: list[str] = []
+    monkeypatch.setattr(pack_loop, "needs_human", lambda url, _cwd, why: labelled.append(url))
+    rep = _scan(out, Forge({1: review, 2: RED}), ci=_ci(_never), spent=lambda _now: 10.0, preflight=_never)
+    assert rep.stopped.startswith("budget") and rep.todo == [_url(1)] and labelled == [_url(1)]
