@@ -48,6 +48,7 @@
       ] }
     ] },
     { "label": "Operations", "items": [
+      { "href": "/ui/live", "label": "Live", "icon": "activity" },
       { "href": "/ui/runs", "label": "Runs", "icon": "play" },
       { "href": "/ui/night", "label": "Night", "icon": "moon" },
       { "href": "/ui/timers", "label": "Timers", "icon": "timer" },

@@ -1,0 +1,106 @@
+{
+ "repos": [
+  {
+   "repo": "forge",
+   "todo": 77,
+   "in_flight": 15,
+   "unverified": 10
+  },
+  {
+   "repo": "harbour",
+   "todo": 5,
+   "in_flight": 2,
+   "unverified": 1
+  },
+  {
+   "repo": "lantern",
+   "todo": 3,
+   "in_flight": 1,
+   "unverified": 1
+  }
+ ],
+ "repo": "",
+ "rows": [
+  {
+   "id": "pack-forge-0009",
+   "title": "Error message repeats the whole payload",
+   "kind": "architecture",
+   "kind_label": "Architecture",
+   "severity": "HIGH",
+   "score": 0.84,
+   "status": "claimed",
+   "group": "in_flight",
+   "status_updated_at": "2026-11-20T11:00:00+00:00",
+   "path": "jobs/nightly.py",
+   "line": 39,
+   "draft_pr_url": "",
+   "finding_class": "information_leak",
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
+  },
+  {
+   "id": "pack-forge-0021",
+   "title": "Retry loop has no upper bound",
+   "kind": "nightly",
+   "kind_label": "Finding",
+   "severity": "HIGH",
+   "score": 0.71,
+   "status": "in_progress",
+   "group": "in_flight",
+   "status_updated_at": "2026-11-20T12:00:00+00:00",
+   "path": "app/api/upload.py",
+   "line": 75,
+   "draft_pr_url": "https://git.example/forge/pull/121",
+   "finding_class": "unbounded_retry",
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
+  },
+  {
+   "id": "pack-forge-0105",
+   "title": "Lock held across a network call",
+   "kind": "nightly",
+   "kind_label": "Finding",
+   "severity": "HIGH",
+   "score": 0.27,
+   "status": "in_progress",
+   "group": "in_flight",
+   "status_updated_at": "2026-11-20T13:00:00+00:00",
+   "path": "app/store.py",
+   "line": 327,
+   "draft_pr_url": "https://git.example/forge/pull/205",
+   "finding_class": "lock_scope",
+   "class_parent": "",
+   "class_exception": false,
+   "repo": "forge",
+   "detected_at": "2026-01-09T03:00:00+00:00"
+  }
+ ],
+ "total": 15,
+ "limit": 20,
+ "offset": 0,
+ "counts": {
+  "todo": 77,
+  "duplicate": 18,
+  "wontfix": 12,
+  "obsolete": 11,
+  "in_flight": 15,
+  "resolved": 37,
+  "unverified": 10
+ },
+ "kinds": {
+  "Architecture": 1,
+  "Finding": 2
+ },
+ "classes": [
+  "information_leak",
+  "lock_scope",
+  "unbounded_retry"
+ ],
+ "open": 0,
+ "next_up": [],
+ "handoff_max": 25
+}
