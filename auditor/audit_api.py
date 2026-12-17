@@ -2833,6 +2833,8 @@ def _record_attempts(request: _ValidatePatchRequest, response: dict[str, Any],
                 # a failure's first error line says more than "did not pass"; with none, the runner's errors (#382)
                 "reason": reason if outcome != "failed" else _failed_attempt_reason(response),
                 "failures": list(response.get("failure_summary") or []) if outcome == "failed" else [],
+                # the suite run this attempt reused (auditor/validate_result_cache.py): when it really ran
+                **({"reused": dict(response["reused"])} if response.get("reused") else {}),
             })
         except Exception as exc:  # history is best-effort; the validation result stands
             logger.warning("could not record a validate_patch attempt on pack %s: %s", pid, exc, exc_info=True)
@@ -2982,6 +2984,10 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                          re-lands what a recent revert removed stays ``unverified`` whatever the
                          waiver (``auditor/reland.py``) unless a person passes ``reland_reviewed``.
         evidence:        the evidence record stored on the pack (kind, repro test ids, tool, base_sha).
+        reused:          present only when this caller's own passing suite run of this same patch on this same
+                         commit, env and validator was reused instead of run again
+                         (``auditor/validate_result_cache.py``): ``{at, request}`` of the run that really ran.
+                         The evidence bar still ran for this request.
         packs:           with more than one pack (``pack_id`` plus ``pack_ids``, ≤ 25): one ``pack``
                          entry per pack (plus its ``evidence_record``), each judged on its own evidence
                          from the one suite run; ``pack`` / ``evidence`` describe the first.
@@ -2994,7 +3000,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
     import shutil
     import tempfile
 
-    from auditor import validate_base_cache, validate_circuit
+    from auditor import validate_base_cache, validate_circuit, validate_result_cache
     from auditor.validator import extract_failure_summary, validate_patch_tree
     from auditor.repo_resolver import resolve_repo_path
 
@@ -3120,16 +3126,29 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         node_cache = Path(os.getenv("AI_AUDIT_VALIDATE_NODE_DIR") or Path(cfg.output_dir) / "_validate_node")
         # A complete base run of this commit, kept for the next patch on it (auditor/validate_base_cache.py).
         base_runs = validate_base_cache.for_request(cfg.output_dir, request.repo, base) if keep_base_runs() else None
+        # This caller's own passing run of this very patch on this very commit, env and validator, kept from an
+        # earlier request (auditor/validate_result_cache.py): the suite isn't run again. Evidence still is.
+        kept = validate_result_cache.for_request(
+            cfg.output_dir, repo=request.repo, base=base, pinned=bool(request.base_ref), patch=request.patch,
+            timeout_s=timeout_s, repo_cfg=repo_cfg, caller=validate_result_cache.caller_identity(action_log.current()))
+        reused = kept.get()
+        suite_envs: list[Path] = []
         with action_log.phase("suite"):
-            val_result = validate_patch_tree(
-                repo_cfg, repo_copy, changed, timeout_s=timeout_s,
-                cache_dir=venv_cache, base_tree=_base_tree, node_cache_dir=node_cache, base_runs=base_runs,
-            )
+            if reused is not None:
+                val_result = reused
+            else:
+                with validate_result_cache.recording() as suite_envs:
+                    val_result = validate_patch_tree(
+                        repo_cfg, repo_copy, changed, timeout_s=timeout_s,
+                        cache_dir=venv_cache, base_tree=_base_tree, node_cache_dir=node_cache, base_runs=base_runs,
+                    )
+        if reused is not None:
+            action_log.note(suite_reused=True, reused_request=kept.hit.get("request", ""))
         if base_runs is not None:
             action_log.note(base_kept_hits=base_runs.hits, base_kept_misses=base_runs.misses,
                             base_kept_stored=base_runs.stored)
-        if validate_circuit.timed_out(val_result.errors) or (val_result.tool != "skipped"
-                                                             and not val_result.skipped_reason):
+        if reused is None and (validate_circuit.timed_out(val_result.errors) or (val_result.tool != "skipped"
+                                                                                 and not val_result.skipped_reason)):
             # a timeout counts toward this commit's circuit; a run that finished resets the count
             hit = validate_circuit.timed_out(val_result.errors)
             if validate_circuit.record(cfg.output_dir, request.repo, base.sha, timed_out_run=hit, timeout_s=timeout_s,
@@ -3202,6 +3221,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             "tests":           val_result.tests,
             "base_failures":   val_result.base_failures,
         }
+        if reused is not None:  # never a fresh run in disguise: when and in which request it really ran
+            response["reused"] = dict(kept.hit)
         from auditor import equivalence
 
         refuted: list[dict[str, Any]] = []
@@ -3270,6 +3291,12 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         _record_attempts(request, response, results)
         _record_validated_change(request, response, results)
         _note_validation(response, results)
+        if reused is None and not wire.tripped:
+            from datetime import datetime, timezone
+
+            if kept.put(val_result, suite_envs, request_id=action_log.request_id() or "",
+                        ran_at=datetime.now(timezone.utc).isoformat(timespec="seconds")):
+                action_log.note(suite_kept=True)
         return JSONResponse({**response, "attribution": _attribution()})
     except HTTPException:
         raise
