@@ -13,8 +13,9 @@ than a second one. The brief carries the replay command (``bombadil browser test
 with the run's options), the artifact URL, and how to build and serve the static export.
 
 Findings are stored on the newest finished repo-audit run, which is what ``/ui/findings`` shows, and
-replaced the next time that repo is ingested. A green night drops them. Packs are left open: a later
-green run does not prove a property-test failure is gone.
+replaced per workflow the next time that workflow is ingested. A green night drops that workflow's
+findings without touching sibling workflows in the same repo. Packs are left open: a later green run
+does not prove a property-test failure is gone.
 
 Replaying a trace to decide ``validate_patch`` is a separate, opt-in check. It is not part of this
 ingest and not part of the default validation path: a replay takes minutes, needs Chromium, and a
@@ -652,8 +653,40 @@ def mirrors_from_config(mirrors_path: str | Path | None = None, repos: list[str]
     return out
 
 
-def _attach(findings: list[Finding], drop_repos: list[str]) -> str:
-    """Replace this source's findings for *drop_repos* on the newest finished repo-audit run.
+_WORKFLOW_MAP_KEY = "bombadil_workflows"
+
+
+def _workflow_map(meta: dict[str, Any]) -> dict[str, dict[str, list[int]]]:
+    raw = meta.get(_WORKFLOW_MAP_KEY)
+    out: dict[str, dict[str, list[int]]] = {}
+    if not isinstance(raw, dict):
+        return out
+    for repo, wfs in raw.items():
+        if not isinstance(wfs, dict):
+            continue
+        cleaned = {
+            str(wf): [int(fid) for fid in ids if isinstance(fid, int)]
+            for wf, ids in wfs.items()
+            if isinstance(ids, list)
+        }
+        if cleaned:
+            out[str(repo)] = cleaned
+    return out
+
+
+def _attach(
+    findings: list[Finding],
+    finding_workflows: dict[int, str],
+    drop_workflows: list[tuple[str, str]],
+    clear_untagged_repos: set[str] | None = None,
+) -> str:
+    """Replace this source's findings per ``(repo, workflow)`` on the newest finished repo-audit run.
+
+    Workflow ownership is tracked under ``AuditRun.metadata_json["bombadil_workflows"]``
+    (``repo -> workflow_filename -> [finding_id, ...]``) so sibling workflows in the same repo clear
+    and replace independently while keeping ``FindingRecord.source == "bombadil"``. Legacy untagged
+    Bombadil rows (not listed under any workflow) are dropped for a repo only once every discovered
+    workflow in that repo was decided (green or failed with violations) in the same ingest.
 
     That is the run ``/ui/findings`` shows. With no such run, a ``bombadil`` run is recorded so the
     page still has them.
@@ -676,31 +709,68 @@ def _attach(findings: list[Finding], drop_repos: list[str]) -> str:
         if row is None:
             from auditor.runtime import RunMetadata
 
-            meta = RunMetadata.start("bombadil")
-            session.add(AuditRun(
-                run_id=meta.run_id, pipeline="bombadil", status="success",
+            meta_init = RunMetadata.start("bombadil")
+            row = AuditRun(
+                run_id=meta_init.run_id, pipeline="bombadil", status="success",
                 started_at=now, finished_at=now,
                 metadata_json={
-                    "scanned_repos": sorted({f.repo for f in findings} | set(drop_repos)),
+                    "scanned_repos": sorted({f.repo for f in findings} | {repo for repo, _ in drop_workflows}),
                     "findings": len(findings),
                 },
-            ))
-            run_id = meta.run_id
-        else:
-            run_id = row.run_id
-        if drop_repos:
-            session.execute(delete(FindingRecord).where(
+            )
+            session.add(row)
+            session.flush()
+        run_id = row.run_id
+        meta = dict(row.metadata_json or {})
+        wf_map = _workflow_map(meta)
+
+        for repo, wf_name in sorted(set(drop_workflows)):
+            repo_wfs = wf_map.get(repo)
+            if not repo_wfs:
+                continue
+            old_ids = repo_wfs.pop(wf_name, [])
+            if not repo_wfs:
+                wf_map.pop(repo, None)
+            if old_ids:
+                session.execute(delete(FindingRecord).where(
+                    FindingRecord.run_id == run_id,
+                    FindingRecord.source == SOURCE,
+                    FindingRecord.repo == repo,
+                    FindingRecord.id.in_(old_ids),
+                ))
+
+        for repo in sorted(clear_untagged_repos or ()):
+            tagged_ids = {fid for ids in wf_map.get(repo, {}).values() for fid in ids}
+            stmt = delete(FindingRecord).where(
                 FindingRecord.run_id == run_id,
                 FindingRecord.source == SOURCE,
-                FindingRecord.repo.in_(drop_repos),
-            ))
+                FindingRecord.repo == repo,
+            )
+            if tagged_ids:
+                stmt = stmt.where(FindingRecord.id.notin_(tagged_ids))
+            session.execute(stmt)
+
+        added: list[tuple[str, str, FindingRecord]] = []
         for f in findings:
             f.validate()
-            session.add(FindingRecord(
+            rec = FindingRecord(
                 run_id=run_id, repo=f.repo, file_path=f.file_path, line=f.line,
                 finding_type=f.type, severity=f.severity, title=f.title,
                 source=f.source, created_at=now,
-            ))
+            )
+            session.add(rec)
+            added.append((f.repo, finding_workflows.get(id(f), ""), rec))
+        if added:
+            session.flush()
+            for repo, wf_name, rec in added:
+                if wf_name:
+                    wf_map.setdefault(repo, {}).setdefault(wf_name, []).append(rec.id)
+
+        if wf_map:
+            meta[_WORKFLOW_MAP_KEY] = wf_map
+        else:
+            meta.pop(_WORKFLOW_MAP_KEY, None)
+        row.metadata_json = meta
         return run_id
 
 
@@ -738,8 +808,9 @@ def ingest(
 ) -> dict[str, Any]:
     """Fetch each mirror's latest nightly run and store findings and packs.
 
-    A repo whose latest run succeeded contributes no findings (and drops the ones stored for it).
-    A repo that errors is left as it was. ``dry_run`` fetches and reports, and writes nothing.
+    Each workflow clears or replaces only its own stored findings: a green workflow drops its own,
+    a failed workflow with violations replaces its own, and an errored or inconclusive workflow
+    keeps whatever it already had. ``dry_run`` fetches and reports, and writes nothing.
     """
     gh = github or GitHub(token if token is not None else github_token())
     if public_base_url is None:
@@ -748,12 +819,13 @@ def ingest(
         public_base_url = base()
     findings: list[Finding] = []
     run_ids: dict[int, str] = {}
+    finding_workflows: dict[int, str] = {}
     mirror_paths = {m.repo: m.path for m in mirrors}
     errors: list[dict[str, str]] = []
     skipped: list[dict[str, str]] = []
-    cleared: list[str] = []
-    replace: list[str] = []
-    kept: set[str] = set()
+    cleared_wfs: list[tuple[str, str]] = []
+    replace_wfs: list[tuple[str, str]] = []
+    clear_untagged_repos: set[str] = set()
     for mirror in mirrors:
         if not mirror.path.is_dir():
             errors.append({"repo": mirror.repo, "error": f"mirror not found: {mirror.path}"})
@@ -762,46 +834,49 @@ def ingest(
         if not workflows:
             skipped.append({"repo": mirror.repo, "reason": "no nightly Bombadil workflow"})
             continue
+        all_decided = True
         for wf in workflows:
             try:
                 outcome = fetch_outcome(gh, mirror.slug, wf)
-            # A cut download (a read timeout, a reset, a truncated zip) is this repo's error, not the run's.
+            # A cut download (a read timeout, a reset, a truncated zip) is this workflow's error, not the run's.
             except (BombadilError, OSError, ValueError, zipfile.BadZipFile, http.client.HTTPException) as exc:
-                errors.append({"repo": mirror.repo, "error": f"{type(exc).__name__}: {exc}"})
+                errors.append({"repo": mirror.repo, "workflow": wf.filename, "error": f"{type(exc).__name__}: {exc}"})
+                all_decided = False
                 continue
             if outcome is None:
-                skipped.append({"repo": mirror.repo, "reason": f"no completed run of {wf.filename}"})
+                skipped.append({"repo": mirror.repo, "workflow": wf.filename, "reason": f"no completed run of {wf.filename}"})
+                all_decided = False
                 continue
             if outcome.conclusion == "success":
-                cleared.append(mirror.repo)
+                cleared_wfs.append((mirror.repo, wf.filename))
                 continue
             if outcome.conclusion not in {"failure", "timed_out"}:
-                skipped.append({"repo": mirror.repo, "reason": f"{wf.filename} concluded {outcome.conclusion}"})
-                kept.add(mirror.repo)
+                skipped.append({"repo": mirror.repo, "workflow": wf.filename, "reason": f"{wf.filename} concluded {outcome.conclusion}"})
+                all_decided = False
                 continue
             if not outcome.trace and not outcome.leak_failed:
-                skipped.append({"repo": mirror.repo, "reason": f"{wf.filename} failed with no trace"})
-                kept.add(mirror.repo)
+                skipped.append({"repo": mirror.repo, "workflow": wf.filename, "reason": f"{wf.filename} failed with no trace"})
+                all_decided = False
                 continue
             found = findings_for(wf, outcome, repo=mirror.repo, mirror=mirror.path)
             if not found:
                 # Failed for something the trace doesn't name (a build, a crash): that proves nothing gone.
-                skipped.append({"repo": mirror.repo, "reason": f"{wf.filename} failed with no violation in its trace"})
-                kept.add(mirror.repo)
+                skipped.append({"repo": mirror.repo, "workflow": wf.filename, "reason": f"{wf.filename} failed with no violation in its trace"})
+                all_decided = False
                 continue
             for f in found:
                 run_ids[id(f)] = str(outcome.run_id)
+                finding_workflows[id(f)] = wf.filename
             findings.extend(found)
-            replace.append(mirror.repo)
-    # A repo we could not read, or one of whose runs proved nothing, keeps the findings it already has,
-    # including when another of its workflows came back green.
-    errored = {e["repo"] for e in errors}
-    cleared = [repo for repo in cleared if repo not in errored and repo not in kept]
-    drop = sorted(set(cleared) | set(replace))
+            replace_wfs.append((mirror.repo, wf.filename))
+        if all_decided:
+            clear_untagged_repos.add(mirror.repo)
+    drop_wfs = sorted(set(cleared_wfs) | set(replace_wfs))
+    cleared = sorted({repo for repo, _ in cleared_wfs})
     stored_run = ""
     pack_ids: list[str] = []
-    if not dry_run and (findings or drop):
-        stored_run = _attach(findings, drop)
+    if not dry_run and (findings or drop_wfs or clear_untagged_repos):
+        stored_run = _attach(findings, finding_workflows, drop_wfs, clear_untagged_repos)
         if findings:
             pack_ids = _emit(
                 findings, output_dir=Path(output_dir), run_ids=run_ids,
@@ -811,11 +886,13 @@ def ingest(
         "run_id": stored_run,
         "dry_run": dry_run,
         "findings": [
-            {"repo": f.repo, "title": f.title, "severity": f.severity, "file": f.file_path, "line": f.line}
+            {"repo": f.repo, "workflow": finding_workflows.get(id(f), ""), "title": f.title,
+             "severity": f.severity, "file": f.file_path, "line": f.line}
             for f in findings
         ],
         "packs": pack_ids,
-        "cleared": sorted(set(cleared)),
+        "cleared": cleared,
+        "cleared_workflows": [{"repo": repo, "workflow": wf} for repo, wf in sorted(set(cleared_wfs))],
         "skipped": skipped,
         "errors": errors,
     }
