@@ -45,7 +45,8 @@ def _mirror(root: Path, name: str, files: dict[str, str]) -> tuple[Path, str]:
 
 
 def _pack(out: Path, pid: str, *, repo: str, repo_path: str, file: str, line: int = 1, symbol: str = "",
-          severity: str = "MEDIUM", status: str = "resolved", kind: str = "repro", base_sha: str = "a" * 40) -> dict:
+          severity: str = "MEDIUM", status: str = "resolved", kind: str = "repro", base_sha: str = "a" * 40,
+          needs_repro: bool | None = None) -> dict:
     d = out / "agent_packs"
     d.mkdir(parents=True, exist_ok=True)
     (d / f"{pid}.yaml").write_text(yaml.safe_dump({
@@ -53,7 +54,8 @@ def _pack(out: Path, pid: str, *, repo: str, repo_path: str, file: str, line: in
         "repo": {"name": repo, "path": repo_path},
         "location": {"file_path": f"{repo_path}/{file}", "line": line, "evidence": symbol},
         "narrative": {"title": f"title {pid}", "description": f"description {pid}"},
-        "verification": {"evidence": {"kind": kind, "base_sha": base_sha}}}))
+        "verification": {"evidence": {"kind": kind, "base_sha": base_sha,
+                                      **({} if needs_repro is None else {"needs_repro": needs_repro})}}}))
     return {"id": pid, "status": status, "severity": severity, "repo": repo}
 
 
@@ -73,10 +75,14 @@ def test_only_medium_plus_repro_packs_with_a_base_sha_and_a_scanned_file_are_eli
         _pack(tmp_path, "pack-outside", repo="r", repo_path=rp, file="../a.py"),
         _pack(tmp_path, "pack-unrelated", repo="r", repo_path=rp, file="a.py"),
         _pack(tmp_path, "pack-labelled", repo="r", repo_path=rp, file="b/c.ts"),
+        # a contract fix a test proved (#1032) is not a bug the scan must re-find; a bug pack's repro is
+        _pack(tmp_path, "pack-contract", repo="r", repo_path=rp, file="a.py", needs_repro=False),
+        _pack(tmp_path, "pack-bug", repo="r", repo_path=rp, file="a.py", needs_repro=True),
     ]
     _index(tmp_path, entries)
     got = pr.eligible(tmp_path, fidelity={"pack-unrelated": "unrelated", "pack-labelled": "exercises_the_bug"})
-    assert [(k.pack, k.rel_path, k.severity) for k in got] == [("pack-labelled", "b/c.ts", "MEDIUM"),
+    assert [(k.pack, k.rel_path, k.severity) for k in got] == [("pack-bug", "a.py", "MEDIUM"),
+                                                                ("pack-labelled", "b/c.ts", "MEDIUM"),
                                                                 ("pack-ok", "a.py", "HIGH")]
     # a file outside the repo whose path the pack names can't be placed in it
     assert pr._relative("/elsewhere/a.py", rp) == "" and pr._relative(f"{rp}/../x.py", rp) == ""

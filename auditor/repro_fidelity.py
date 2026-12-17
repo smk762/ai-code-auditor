@@ -62,7 +62,9 @@ TEST_IDS_SHOWN = 10
 
 
 def is_repro(p: Any) -> bool:
-    return p.status == "resolved" and (p.evidence or {}).get("kind") == "repro"
+    from auditor.evidence import proves_a_bug
+
+    return p.status == "resolved" and proves_a_bug(p.evidence)
 
 
 # ── report (trust.json) ──────────────────────────────────────────────────────

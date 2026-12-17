@@ -114,6 +114,14 @@ def needs_repro(pack: dict[str, Any]) -> bool:
     return pack.get("kind") not in FINDING_PACK_EXCLUDE and pack_finding_type(pack) in REPRO_KINDS
 
 
+def proves_a_bug(ev: dict[str, Any] | None) -> bool:
+    """A resolution's evidence is a bug or security finding a test proved: a repro for a pack that needed one.
+    A repro also proves a contract or config fix (#1032), and that is not a bug the scan must re-find or a
+    fixer task. Evidence from before ``needs_repro`` was recorded only ever held a bug pack's repro."""
+    ev = ev or {}
+    return ev.get("kind") == "repro" and ev.get("needs_repro", True) is not False
+
+
 # ── running the patch's tests on both trees ──────────────────────────────────
 
 @dataclass
@@ -1387,6 +1395,34 @@ def reland_hold(relands: list[dict[str, Any]] | None, reland_reviewed: str = "")
             "stands until a person reviews the change against the revert's reason")
 
 
+def _repro_not_counted(repro: ReproResult | None) -> str:
+    """Why a repro run whose tests ran shows nothing for this pack, or "" when no such reason applies."""
+    if repro is None:
+        return ""
+    # A test is in ``patched`` only once the dev side ran for its project, so one of the pack's own that passed
+    # but has no dev result couldn't load there: a test of a module the patch adds (argus-handbook's servedPath).
+    if no_dev := sorted(t for t, s in repro.patched.items() if s == "passed" and t not in repro.base):
+        return (f"{len(no_dev)} of this pack's own test(s) pass with the fix but give no result on dev "
+                f"({', '.join(no_dev[:3])}): they couldn't load there, often because they import a module the patch "
+                "adds, so they can't show the bug. Make a test fail on dev through code that is already there, or "
+                "pass evidence_waiver")
+    if repro.scoped_out and not repro.patched:
+        return (f"{len(repro.scoped_out)} test(s) fail on dev and pass with the fix, but none is this pack's own: "
+                "their test files don't name the pack's module, or they aren't among the tests pack_tests names for "
+                "it. Name this pack's tests in pack_tests")
+    if repro.new_api:
+        names = ", ".join(sorted(set(repro.new_api.values()))[:5])
+        return (f"{len(repro.new_api)} test(s) fail on dev only because they use {names}, which the patch adds: "
+                "that shows new code, not the bug. Make a test fail on dev through code that is already there, or "
+                "pass evidence_waiver")
+    return ""
+
+
+def _repro_done(done: Callable[[str, str, str], Decision], repro: ReproResult) -> Decision:
+    return done("resolved", "repro", f"{len(repro.repro)} test(s) fail on dev and pass with the fix: "
+                + ", ".join(repro.repro[:5]))
+
+
 def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproResult | None,
            waiver: str = "", base_sha: str = "", structure: dict[str, Any] | None = None,
            tests: dict[str, Any] | None = None, relands: list[dict[str, Any]] | None = None,
@@ -1471,19 +1507,19 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
                                                                                  "no tests ran (lint only)"))
     if not ch["code"]:
         cited = cited_path(pack)
-        if ev["needs_repro"] and cited and classify_changes([cited])["code"]:
+        cites_code = bool(cited and classify_changes([cited])["code"])
+        if ev["needs_repro"] and cites_code:
             # A bug or security pack citing code isn't fixed by a new test alone: a passing test shows the code
             # is right now, not that it was wrong on dev. Already fixed there? Prove it with the fixing commit.
             return done("unverified", "none", f"the pack cites {cited.rsplit('/', 1)[-1]}, code, but the "
                         "patch changes only tests: fix the code with a test that fails on dev, prove an earlier "
                         "fix with its commit's diff and base_ref, or pass evidence_waiver")
-        if ev["needs_repro"] and ch["non_code"] and repro is not None and repro.repro:
-            # A pack citing no code (or config/docs): config or docs changed as well, and a test fails on dev and
-            # passes with that change. A test file alone cannot show that: it is copied onto dev, so both trees
-            # run it. A pack citing code still needs a code change (above): a docs edit plus a test that reads it
-            # would otherwise "repro" a code bug.
-            return done("resolved", "repro", f"{len(repro.repro)} test(s) fail on dev and pass with the fix: "
-                        + ", ".join(repro.repro[:5]))
+        if ch["non_code"] and not cites_code and repro is not None and repro.repro:
+            # Config or docs changed as well, and a test fails on dev and passes with that change: evidence for any
+            # pack, not only a bug (#1032). A test file alone cannot show that: it is copied onto dev, so both
+            # trees run it. A pack citing code needs a code change: a docs edit plus a test that reads it would
+            # otherwise "repro" a fix to code the patch never touched.
+            return _repro_done(done, repro)
         if ev["needs_repro"]:
             # Citing nothing (or only docs) used to skip the repro bar and resolve as test-only.
             return done("unverified", "none", "a bug or security pack isn't fixed by a test alone, even when it "
@@ -1493,33 +1529,24 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
         return done("unverified", "none", "test-only change, but " + (_nothing_passed(tests) or "no tests ran (lint only)"))
     if ev["needs_repro"]:
         if repro is not None and repro.repro:
-            return done("resolved", "repro", f"{len(repro.repro)} test(s) fail on dev and pass with the fix: "
-                        + ", ".join(repro.repro[:5]))
+            return _repro_done(done, repro)
         if not ch["tests"]:
             return done("unverified", "none", "no test added or changed: add one that fails on dev and passes "
                         "with the fix, or pass evidence_waiver")
-        # A test is in ``patched`` only once the dev side ran for its project, so one of the pack's own that passed
-        # but has no dev result couldn't load there: a test of a module the patch adds (argus-handbook's servedPath).
-        no_dev = sorted(t for t, s in repro.patched.items() if s == "passed" and t not in repro.base) if repro else []
-        if no_dev:
-            return done("unverified", "none", f"{len(no_dev)} of this pack's own test(s) pass with the fix but give no "
-                        f"result on dev ({', '.join(no_dev[:3])}): they couldn't load there, often because they import "
-                        "a module the patch adds, so they can't show the bug. Make a test fail on dev through code "
-                        "that is already there, or pass evidence_waiver")
-        if repro is not None and repro.scoped_out and not repro.patched:
-            return done("unverified", "none", f"{len(repro.scoped_out)} test(s) fail on dev and pass with the fix, "
-                        "but none is this pack's own: their test files don't name the pack's module, or they "
-                        "aren't among the tests pack_tests names for it. Name this pack's tests in pack_tests")
-        if repro is not None and repro.new_api:
-            names = ", ".join(sorted(set(repro.new_api.values()))[:5])
-            return done("unverified", "none", f"{len(repro.new_api)} test(s) fail on dev only because they use "
-                        f"{names}, which the patch adds: that shows new code, not the bug. Make a test fail on dev "
-                        "through code that is already there, or pass evidence_waiver")
+        if why := _repro_not_counted(repro):
+            return done("unverified", "none", why)
         if repro is None or not repro.ran:
             why = "; ".join(repro.notes) if repro and repro.notes else "the patch's tests didn't run"
             return done("unverified", "none", f"couldn't run the patch's tests on both trees: {why}")
         return done("unverified", "none", "none of the patch's tests fails on dev, so they don't show the bug: "
                     "make a test fail without the fix")
+    if repro is not None and repro.repro:
+        # Stronger than a passing run, and it stands where one doesn't: a project left to lint beside another
+        # project's tests (#1032: argus-halo's compose and Caddyfile fixes, proven by tests at the root).
+        return _repro_done(done, repro)
     if tests_ran(tool, tests):
         return done("resolved", "tests", "tests ran and passed")
-    return done("unverified", "none", _nothing_passed(tests) or "only lint ran: no tests or npm checks cover this change")
+    # The repro ran because the patched run didn't count (a project left to lint): say why it didn't count
+    # either, or the agent reads "only lint ran" and waives a pack its own test could prove (#1032).
+    return done("unverified", "none", _repro_not_counted(repro) or _nothing_passed(tests)
+                or "only lint ran: no tests or npm checks cover this change")

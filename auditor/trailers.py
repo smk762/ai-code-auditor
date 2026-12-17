@@ -74,8 +74,9 @@ EVIDENCE_KINDS = ("repro", "tests", "test_only", "non_code", "structure", "waive
 # What each kind needs before validate_patch resolves a pack on it, in a line (the full rules: auditor/evidence.py).
 # Shown on the trust policy page; test_trust_policy checks every kind has one.
 EVIDENCE_NEEDS = {
-    "repro": "Bug and security packs that change code: a test in the patch that fails on dev and passes with the fix "
-             "(not one that only fails for a name the patch adds).",
+    "repro": "A test in the patch that fails on dev and passes with the fix (not one that only fails for a name the "
+             "patch adds). Bug and security packs that change code need it; it proves any other pack too, a docs or "
+             "config fix included, where a touched project got lint alone.",
     "tests": "Other packs that change code: the project's tests ran and passed (lint alone, or all skipped, is not "
              "enough).",
     "test_only": "The patch changes only tests, and they ran and passed. Not for a bug or security pack that cites "

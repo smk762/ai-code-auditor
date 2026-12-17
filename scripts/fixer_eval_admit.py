@@ -36,12 +36,13 @@ PACKS = Path.home() / "ai-code-auditor" / "reports" / "agent_packs"
 
 def repos_with_repro(packs: Path) -> Counter:
     from auditor import yamlio
+    from auditor.evidence import proves_a_bug
 
     out: Counter = Counter()
     for f in packs.glob("pack-*.yaml"):
         p = yamlio.safe_load(f.read_text(encoding="utf-8")) or {}
         ev = (p.get("verification") or {}).get("evidence") or {}
-        if p.get("status") == "resolved" and ev.get("kind") == "repro":
+        if p.get("status") == "resolved" and proves_a_bug(ev):
             out[(p.get("repo") or {}).get("name")] += 1
     return out
 

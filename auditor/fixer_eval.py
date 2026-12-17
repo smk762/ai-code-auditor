@@ -42,7 +42,7 @@ from typing import Any, Protocol
 from argus_cortex.fs import safe_join
 
 from auditor import fixer_quality, yamlio
-from auditor.evidence import _pytest, is_test_file
+from auditor.evidence import _pytest, is_test_file, proves_a_bug
 from auditor.fsutil import atomic_write_text
 from auditor.safe_paths import extract_tar
 
@@ -116,7 +116,7 @@ def candidates(packs_dir: Path, repo: str, cited_root: Path | None = None) -> tu
     for f in sorted(packs_dir.glob(f"pack-{repo}-*.yaml")):
         pack = yamlio.safe_load(f.read_text(encoding="utf-8")) or {}
         ev = (pack.get("verification") or {}).get("evidence") or {}
-        if pack.get("status") != "resolved" or ev.get("kind") != "repro" or (pack.get("repo") or {}).get("name") != repo:
+        if pack.get("status") != "resolved" or not proves_a_bug(ev) or (pack.get("repo") or {}).get("name") != repo:
             continue
         tests = sorted((ev.get("repro") or {}).get("repro") or [])
         owners.update(set(tests))
