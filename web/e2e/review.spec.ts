@@ -167,7 +167,7 @@ test.describe("Agent PRs", () => {
 
   test("credit an agent only where the server does, and link a PR only over https", async ({ page }) => {
     await page.clock.setFixedTime(new Date("2026-01-10T12:00:00Z"));
-    await page.goto("/ui/prs");
+    await page.goto("/ui/prs/agents");
     const prs = page.locator("#prs tbody tr");
     await expect(prs.nth(0)).toContainText("claimed by claude-code:sonnet-demo, not verified");
     await expect(prs.nth(1)).toContainText("harbour#199");
@@ -177,11 +177,10 @@ test.describe("Agent PRs", () => {
     await expect(prs.nth(5)).toContainText("no mirror");
     await card(page, "Agent PRs").getByRole("button", { name: "Next page" }).click();
     await expect(page).toHaveURL(/\?prs=10$/);
-    await expect(rows(page)).toHaveCount(8); // the open queue above is left as it was
   });
 
   test("the PRs agents registered, and the line that registers one", async ({ page }) => {
-    await page.goto("/ui/prs");
+    await page.goto("/ui/prs/agents");
     const opened = card(page, "PRs opened");
     await expect(opened).toContainText("lantern#210");
     await expect(opened).toContainText("cursor:grok-4.7");
@@ -197,11 +196,14 @@ test.describe("Agent PRs", () => {
     await expect(opened.getByLabel("Full instructions")).toHaveValue(/does not change merge trust/);
   });
 
-  test("a failed read of the agent PRs leaves the open queue", async ({ page, api }) => {
+  test("a tab of Pull requests: the open queue doesn't read them, and a failed read says why", async ({ page, api }) => {
     api.answer("/audit/trust/activity.json", { status: 500, json: { detail: "bad file" } });
     await page.goto("/ui/prs");
-    await expect(page.locator("#agent-prs")).toContainText("500 bad file");
     await expect(rows(page)).toHaveCount(8);
+    await expect(page.locator("#agent-prs")).toHaveCount(0);
+    await page.locator("nav.subnav").getByRole("link", { name: "Agent PRs" }).click();
+    await expect(page).toHaveURL(/\/ui\/prs\/agents$/);
+    await expect(page.locator("#agent-prs")).toContainText("500 bad file");
   });
 });
 

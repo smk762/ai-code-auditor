@@ -16,14 +16,14 @@ export const TRUST_SECTIONS: Record<string, string> = {
   ...at("/ui/trust/harness-changes", "changes-card changes spendgain-card spendgain"),
   ...at("/ui/trust/gates", "repos causes-card causes fidelity-card fidelity runtime-card runtime recur"),
   ...at("/ui/agents/tokens", "actions-card actions"),
-  ...at("/ui/prs", "prs"),
+  ...at("/ui/prs/agents", "prs"),
   ...at("/ui/findings/trends", "flow"),
   ...at("/ui/trust/comparisons", "comparisons-card comparisons"),
 };
 
 /** Old id on /ui/trust/activity, which leads to the gates (where the packs that came back are) → where the rest went. */
 export const ACTIVITY_SECTIONS: Record<string, string> = {
-  ...at("/ui/prs", "prs opened"),
+  ...at("/ui/prs/agents", "prs opened"),
   ...at("/ui/findings/trends", "flow"),
   ...at("/ui/agents/tokens", "actions"),
 };

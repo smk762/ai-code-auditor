@@ -2,7 +2,7 @@
 import { type FormEvent, useRef, useState } from "react";
 import { ExtLink } from "@/components/AppLink";
 import { Pager } from "@/components/Pager";
-import { Card, StaleNote, Waiting } from "@/components/ui";
+import { Card, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { get, type Json, useApi } from "@/lib/api";
 import { copyFrom, copyLater } from "@/lib/clipboard";
 import { ago, int } from "@/lib/format";
@@ -123,15 +123,14 @@ function OpenedPrs() {
   );
 }
 
-/** Merged agent PRs (from the trust report) and the PRs agents registered when they opened them: not the open queue above. */
-export function AgentPrs() {
+/** Merged agent PRs (from the trust report) and the PRs agents registered when they opened them: Pull requests' second tab. */
+export function AgentPrsPage() {
   const { state, set } = useUrlState(START);
   const { data: d, error } = useApi("/audit/trust/activity.json");
   useSection(!!d || !!error);
   return (
     <div className="trust" id="agent-prs">
-      <h2 className="part">Agent PRs: merged, and registered when opened</h2>
-      <p className="hint">What agents merged and which PRs they opened{d && <> · measured <On iso={d.generated_at} /> · <a href="/audit/trust/activity.json">JSON</a></>}</p>
+      <PageHead title="Agent PRs" sub={d ? <>merged, and registered when opened · measured <On iso={d.generated_at} /> · <a href="/audit/trust/activity.json">JSON</a></> : "merged, and registered when opened"} />
       <div className="grid">
         {!d ? <div className="span-12"><NotYet error={error} /></div> : (
           <>

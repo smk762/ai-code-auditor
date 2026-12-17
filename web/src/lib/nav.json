@@ -8,7 +8,10 @@
         { "href": "/ui/findings/trends", "label": "Trends" },
         { "href": "/ui/findings/dropped", "label": "Dropped" }
       ] },
-      { "href": "/ui/prs", "label": "Pull requests", "icon": "git-pull-request" },
+      { "href": "/ui/prs", "label": "Pull requests", "icon": "git-pull-request", "children": [
+        { "href": "/ui/prs", "label": "Open" },
+        { "href": "/ui/prs/agents", "label": "Agent PRs" }
+      ] },
       { "href": "/ui/wiki", "label": "Wiki", "icon": "book-open" }
     ] },
     { "label": "Agents", "items": [

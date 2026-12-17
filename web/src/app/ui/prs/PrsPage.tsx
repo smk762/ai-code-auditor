@@ -7,7 +7,6 @@ import { send, useApi } from "@/lib/api";
 import { ago, int } from "@/lib/format";
 import { prsUrl, safeUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
-import { AgentPrs } from "./AgentPrs";
 import { Chip, days, P0, PrDetail, Refs, Why } from "./PrDetail";
 import { held, inState, ofRepo, planRows, type Report, STATES } from "./prs";
 
@@ -176,7 +175,6 @@ export function PrsPage() {
           </Grid>
         </>
       )}
-      <AgentPrs />
       <SidePanel panel={panel} label="Pull request" full="On GitHub">
         {(ref) => { const p = byRef.get(ref); return p ? <PrDetail p={p} open={open} /> : d ? <Empty>{ref} is not open any more.</Empty> : <Waiting error={error} />; }}
       </SidePanel>

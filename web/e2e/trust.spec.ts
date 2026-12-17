@@ -109,10 +109,10 @@ test("an old section link leads to the part's own page", async ({ page }) => {
   const moved: [string, RegExp][] = [
     ["/ui/trust#tagging", /\/ui\/trust\/policy\/tag-grants#tag-grants-head$/], ["/ui/trust#gates", /\/ui\/trust\/gates#gates$/],
     ["/ui/trust#spendgain", /\/ui\/trust\/harness-changes#spendgain$/], ["/ui/trust#runtime-card", /\/ui\/trust\/gates#runtime$/],
-    ["/ui/trust#prs", /\/ui\/prs#prs$/], ["/ui/trust#recur", /\/ui\/trust\/gates#recur$/], ["/ui/trust#actions", /\/ui\/agents\/tokens#actions$/], ["/ui/trust#comparisons", /\/ui\/trust\/comparisons#comparisons$/],
+    ["/ui/trust#prs", /\/ui\/prs\/agents#prs$/], ["/ui/trust#recur", /\/ui\/trust\/gates#recur$/], ["/ui/trust#actions", /\/ui\/agents\/tokens#actions$/], ["/ui/trust#comparisons", /\/ui\/trust\/comparisons#comparisons$/],
     ["/ui/trust/policy#tag-grants", /\/ui\/trust\/policy\/tag-grants#tag-grants$/], ["/ui/trust/policy#merge-form", /\/merge-grants#merge-line$/],
     ["/ui/trust/policy#units", /\/ui\/trust$/], ["/ui/trust/activity#flow", /\/ui\/findings\/trends#flow$/],
-    ["/ui/trust/activity#prs", /\/ui\/prs#prs$/], ["/ui/trust/evidence#repos", /\/ui\/trust\/gates#repos$/],
+    ["/ui/trust/activity#prs", /\/ui\/prs\/agents#prs$/], ["/ui/trust/evidence#repos", /\/ui\/trust\/gates#repos$/],
     ["/ui/trust/tagging", /\/ui\/trust\/policy\/tag-grants$/], ["/ui/trust#unit-claude-code_opus-demo_LOW", /\/ui\/trust\?open=claude-code/],
   ];
   for (const [from, to] of moved) {

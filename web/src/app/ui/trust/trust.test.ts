@@ -67,7 +67,7 @@ describe("links", () => {
   it("sends every old section to a page that exists", () => {
     for (const to of [...Object.values(TRUST_SECTIONS), ...Object.values(POLICY_SECTIONS), ...Object.values(ACTIVITY_SECTIONS)]) expect(STATIC).toContain(to.split("#")[0]);
     expect(movedTo(TRUST_SECTIONS, "#tagging")).toBe("/ui/trust/policy/tag-grants#tag-grants-head");
-    expect(movedTo(ACTIVITY_SECTIONS, "#prs")).toBe("/ui/prs#prs");
+    expect(movedTo(ACTIVITY_SECTIONS, "#prs")).toBe("/ui/prs/agents#prs");
     expect(movedTo(ACTIVITY_SECTIONS, "#recur")).toBeNull(); // on the gates, where the old address leads
     expect(movedTo(POLICY_SECTIONS, "#grants")).toBe("/ui/trust/policy/merge-grants#grants");
     expect(movedTo(TRUST_SECTIONS, "#gates-card")).toBe("/ui/trust/gates#gates");
