@@ -24218,6 +24218,13 @@
             "title": "Next Up",
             "type": "array"
           },
+          "next_up_repos": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Next Up Repos",
+            "type": "object"
+          },
           "offset": {
             "title": "Offset",
             "type": "integer"
@@ -24261,6 +24268,7 @@
           "classes",
           "open",
           "next_up",
+          "next_up_repos",
           "handoff_max"
         ],
         "title": "WorkQueue",
@@ -28811,7 +28819,7 @@
     },
     "/audit/prs/opened/handoff": {
       "get": {
-        "description": "The instruction for registering one PR: what the activity page copies, and what an agent fetches.\n\nRead-only, no auth. The POST it describes takes the agent's own token.",
+        "description": "The instruction for registering one PR: what the pull requests page copies, and what an agent fetches.\n\nRead-only, no auth. The POST it describes takes the agent's own token.",
         "operationId": "get_opened_handoff_audit_prs_opened_handoff_get",
         "parameters": [
           {

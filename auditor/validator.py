@@ -31,7 +31,7 @@ from auditor.contracts import ValidationResult
 from auditor.repo_resolver import resolve_repo_path
 from auditor.safe_paths import tree_file
 from auditor.proc import child_env, run as proc_run
-from auditor import netns, tripwire, validate_cache
+from auditor import netns, tripwire, validate_cache, validate_result_cache
 from auditor.validate_base_cache import BaseRuns
 
 logger = logging.getLogger(__name__)
@@ -987,6 +987,7 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
         fcntl.flock(lock, fcntl.LOCK_EX)  # one build per env; others wait, then reuse it
         if (venv / ".ready").exists():
             validate_cache.touch(venv)  # last use, for eviction
+            validate_result_cache.note_env(python)
             return python, ""
         shutil.rmtree(venv, ignore_errors=True)
         reqs = cache_dir / f".{venv.name}.txt"
@@ -1036,6 +1037,7 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
         (venv / ".ready").write_text(key, encoding="utf-8")
         logger.info("built test venv %s for %s", venv.name, root)
         validate_cache.evict_in_background(cache_dir)
+        validate_result_cache.note_env(python)
         return python, ""
 
 

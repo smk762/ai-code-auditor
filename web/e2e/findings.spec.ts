@@ -147,6 +147,15 @@ test("trends and dropped are pages, not ids, and a word is not a finding", async
   expect(api.calls.filter((c) => c.includes("detail.json"))).toEqual([]);
 });
 
+test("the trend ends with the finding flow per week, and a failed read of it leaves the chart", async ({ page, api }) => {
+  await page.goto("/ui/findings/trends");
+  await expect(page.locator("#flow tbody tr").first().locator("td")).toHaveText(["2026-W02", "6", "11", "0", "1"]);
+  api.answer("/audit/trust/activity.json", { status: 500, json: { detail: "bad file" } });
+  await page.reload();
+  await expect(page.getByText("Could not load this: 500 bad file")).toBeVisible();
+  await expect(page.getByRole("img", { name: /Findings per run for all repos/ })).toBeVisible();
+});
+
 test("the trend narrows to a repo and its runs open the list", async ({ page }) => {
   await page.goto("/ui/findings/trends");
   await expect(page.getByRole("img", { name: /Findings per run for all repos/ })).toBeVisible();

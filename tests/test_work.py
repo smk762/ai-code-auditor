@@ -115,6 +115,14 @@ def test_a_dedupe_duplicate_is_its_own_group_and_a_decided_wontfix_stays_wontfix
     assert d["counts"] == {"wontfix": 1, "duplicate": 1, "todo": 1}
 
 
+def test_across_repos_next_up_names_each_packs_repo_whatever_its_id_says(tmp_path: Path) -> None:
+    """A page that ticks next_up off-page can't read the repo from its rows, and an id need not carry it."""
+    write_index(tmp_path, [entry("pack-abc123", repo="My_Repo"), entry("o1"), entry("c1", status="claimed")])
+    q = work.queue(tmp_path)
+    assert q["next_up_repos"] == {"pack-abc123": "My_Repo", "o1": "r"}
+    assert set(q["next_up"]) == set(q["next_up_repos"])
+
+
 def test_the_queue_is_one_page_of_what_matches_with_the_counts_of_the_whole_repo(tmp_path: Path) -> None:
     write_index(tmp_path, [entry("o1"), entry("o2", kind="diff_audit"), entry("c1", status="claimed"),
                            entry("u1", status="unverified"), entry("w1", status="wontfix"), entry("x", repo="other")])

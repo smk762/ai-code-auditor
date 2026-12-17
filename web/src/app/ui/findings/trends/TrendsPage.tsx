@@ -10,6 +10,7 @@ import { ago, int, plural, SEVERITIES, when } from "@/lib/format";
 import { useKept } from "@/lib/kept";
 import { findingsUrl, runUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
+import { FindingFlow } from "./FindingFlow";
 import { change, packWork, type Point, series } from "./series";
 
 const FILTERS = { run_id: "", repo: "" };
@@ -164,6 +165,7 @@ export function TrendsPage() {
           </Card>
         </>
       )}
+      <FindingFlow />
     </div>
   );
 }

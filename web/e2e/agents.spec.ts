@@ -46,8 +46,8 @@ test("a new token is shown once: never stored, logged or put in the address, and
 
 test("leaving the page drops a new token: coming back doesn't show it", async ({ page, api }) => {
   await issue(page, api);
-  await page.getByRole("link", { name: "usage per agent" }).click();
-  await expect(page.getByRole("heading", { name: "Agent usage" })).toBeVisible();
+  await page.getByRole("link", { name: "activity per agent" }).click();
+  await expect(page.getByRole("heading", { name: "Agent activity" })).toBeVisible();
   await page.goBack();
   await expect(list(page)).toHaveCount(4);
   await expect(line(page)).toHaveCount(0);
@@ -169,15 +169,16 @@ test("filters go to the server, and dead tokens show when asked", async ({ page 
   await expect(page).toHaveURL(/scope=read/);
 });
 
-test("usage switches between the month and 7 days, and unknown spend is never $0", async ({ page }) => {
+test("activity switches between the month and 7 days, and its spend is on By agent", async ({ page }) => {
   await page.goto("/ui/agents");
   const usage = page.locator("table.usage tbody tr");
-  await expect(usage.first()).toContainText("$37.20");
+  await expect(usage.first()).toContainText("360");
+  await expect(page.locator("table.usage thead")).not.toContainText("Spend");
+  await expect(usage.first()).not.toContainText("$");
   await page.getByRole("button", { name: "Last 7 days" }).click();
   await expect(page).toHaveURL(/window=7d/);
-  await expect(usage.first()).toContainText("$12.40");
-  await expect(usage.filter({ hasText: "cursor:grok-4.7" })).toContainText("not recorded");
-  await expect(usage.filter({ hasText: "on anvil" }).first()).toContainText("—");
+  await expect(usage.first()).toContainText("120");
+  await expect(usage.filter({ hasText: "on anvil" }).first()).toContainText("—"); // PRs aren't split by machine
   await usage.first().getByRole("link").click();
   await expect(page).toHaveURL(/\/ui\/agents\/tokens\?agent=claude-code%3Aclaude-opus-5.5$/);
 });
@@ -186,4 +187,18 @@ test("usage says so when none is stored yet", async ({ page, api }) => {
   api.answer("/audit/agents/usage.json", { status: 404, json: { detail: "No stored agent usage yet" } });
   await page.goto("/ui/agents");
   await expect(page.getByRole("alert").filter({ hasText: "No stored agent usage yet" })).toBeVisible();
+});
+
+test("the write requests show without the list's credential, and say so when they can't be read again", async ({ page, api }) => {
+  api.answer("/audit/agents/tokens.json", { status: 401, json: { detail: "no credentials" } });
+  await page.goto("/ui/agents/tokens");
+  const writes = page.locator("main section.card").filter({ has: page.getByRole("heading", { name: "Write requests", exact: true }) });
+  await expect(writes.locator("table tbody tr").first()).toBeVisible();
+  await expect(writes).toContainText("write requests in");
+  await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("navigation", { name: "Main" }).locator('a[href="/ui/runs"]').first().click();
+  await expect(page).toHaveURL(/\/ui\/runs$/);
+  api.answer("/audit/actions.json", { status: 500, json: { detail: "bad file" } });
+  await page.goBack();
+  await expect(writes.getByText("Could not refresh: 500 bad file")).toBeVisible();
 });

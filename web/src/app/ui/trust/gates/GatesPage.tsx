@@ -5,9 +5,12 @@ import { Chart, token } from "@/components/Chart";
 import { Card, Grid, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { ago, int, plural, when, words } from "@/lib/format";
+import { useUrlState } from "@/lib/location";
 import { gateNumber, pct, pct1 } from "../fmt";
 import { Code, Issue, NotYet, Source, Table, Tag, Verdict } from "../parts";
-import { useSection } from "../sections";
+import { ACTIVITY_SECTIONS, useMovedSections, useSection } from "../sections";
+import { Evidence } from "./Evidence";
+import { Recurrences } from "./Recurrences";
 
 type Gates = Json<"/audit/trust/gates.json">;
 type Headline = Json<"/audit/trust/headline.json">;
@@ -146,11 +149,17 @@ function OverTime({ data, error }: { data: Json<"/audit/trust/history.json"> | u
   );
 }
 
+const START = { back: "0" }; // the came-back list's offset
+
 export function GatesPage() {
+  useMovedSections(ACTIVITY_SECTIONS); // the Activity page's parts that went elsewhere
+  const { state, set } = useUrlState(START);
   const head = useApi("/audit/trust/headline.json");
   const gates = useApi("/audit/trust/gates.json");
   const past = useApi("/audit/trust/history.json");
-  useSection([head, gates, past].every((x) => x.data || x.error));
+  const activity = useApi("/audit/trust/activity.json");
+  const evidence = useApi("/audit/trust/evidence.json");
+  useSection([head, gates, past, activity, evidence].every((x) => x.data || x.error));
   const inp = head.data?.inputs;
   return (
     <div className="trust">
@@ -162,6 +171,9 @@ export function GatesPage() {
         <div className="span-12" id="kpis">{head.data ? <><StaleNote error={head.error} /><Headlines of={head.data} /></> : <NotYet error={head.error} />}</div>
         {gates.data ? <GatesCard of={gates.data} error={gates.error} /> : <Card title="Reliability gates"><Waiting error={gates.error} /></Card>}
         <OverTime data={past.data} error={past.error} />
+        {activity.data ? <Recurrences of={activity.data} error={activity.error} offset={Math.max(0, Number(state.back) || 0)} go={(o) => set({ back: String(o) })} />
+          : <Card title="Packs that came back"><NotYet error={activity.error} /></Card>}
+        <Evidence data={evidence.data} error={evidence.error} />
       </div>
     </div>
   );

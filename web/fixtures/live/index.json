@@ -1,0 +1,5 @@
+{
+  "runs-running.json": "/audit/runs.json?status=running",
+  "runs-recent.json": "/audit/runs.json?status=failed,success&limit=50",
+  "in-flight.json": "/audit/work/queue.json?show=in_flight&sort=updated"
+}

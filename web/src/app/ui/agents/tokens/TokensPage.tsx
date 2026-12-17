@@ -8,6 +8,7 @@ import { useUrlState } from "@/lib/location";
 import { type Ask, Confirm } from "./Confirm";
 import { type Issue, issueLines, listLine, type Revoke, revokeLines, rotateLines } from "./commands";
 import { NewToken, type Shown } from "./NewToken";
+import { Writes } from "./Writes";
 import "../agents.css";
 
 type Report = Json<"/audit/agents/tokens.json">;
@@ -80,7 +81,7 @@ export function TokensPage() {
   return (
     <div className="agents-page">
       <PageHead title="Agent tokens" sub={data
-        ? <>{int(data.tokens.length)} of {plural(data.total, "token")} match · store <span className="mono">{data.store}</span> · loaded {ago(data.generated_at)} · <AppLink href="/ui/agents">usage per agent</AppLink></>
+        ? <>{int(data.tokens.length)} of {plural(data.total, "token")} match · store <span className="mono">{data.store}</span> · loaded {ago(data.generated_at)} · <AppLink href="/ui/agents">activity per agent</AppLink></>
         : "The list loads once you give the API token, an auth code or an admin agent token. Issuing, revoking and rotating take a person's, never an agent's."} />
       {shown && <NewToken shown={shown} close={hide} />}
       <p className={`flash ${flash?.bad ? "err" : "muted"}`} role="status">{busy ? "Working…" : flash?.text}</p>
@@ -126,6 +127,7 @@ export function TokensPage() {
         <IssueForm choices={data?.issue} busy={busy} waiting={!!shown} base={base} issue={issue} />
         <RevokeMany busy={busy} base={base} refuse={(text) => setFlash({ text, bad: true })} revoke={revoke} agents={data?.facets.agent} labels={data?.facets.label} />
       </Grid>
+      <div className="trust"><Grid><Writes /></Grid></div>
       <Confirm ask={ask} close={() => setAsk(null)} />
     </div>
   );
