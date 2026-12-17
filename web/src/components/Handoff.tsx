@@ -63,7 +63,8 @@ export function HandoffBox({ state, close }: { state: State; close: () => void }
         </>
       )}
       <div className="row">
-        {got && <button type="button" className="primary" onClick={async () => { if (box.current) setAgain({ of: got, ok: await copyFrom(box.current) }); }}>Copy</button>}
+        {/* the hand-off button already copied it: this is for when that failed, or to copy it again */}
+        {got && <button type="button" className={copied ? "secondary" : "primary"} onClick={async () => { if (box.current) setAgain({ of: got, ok: await copyFrom(box.current) }); }}>{copied ? "Copy again" : "Copy"}</button>}
         <button type="button" className="secondary" onClick={close}>Close</button>
         <span className="muted" role="status">
           {got && [copied ? "Copied." : "Not copied yet: press Copy.", `${int(got.ids.length)} handed over`, skippedNote(got.skipped)].filter(Boolean).join(" · ")}
