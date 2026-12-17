@@ -430,11 +430,30 @@ def test_harm_open_a_came_back_pack_or_an_unlabelled_fix_forward_is_shown_and_ne
     assert d["would_tag"], d
     assert d["facts"]["harm"][kind] == 2 and d["facts"]["harm"]["blocking_kinds"] == ["revert", "harmful"]
     words = {"came_back": "2 pack(s) that came back", "unlabelled": "2 fix-forward(s) waiting for a person's harm label"}
-    where = {"came_back": "/ui/trust", "unlabelled": "/ui/harm-labels"}
+    where = {"came_back": "/ui/trust/gates#recur", "unlabelled": "/ui/harm-labels"}
     assert words[kind] in d["text"] and "Not blocking" in d["text"] and where[kind] in d["text"], d["text"]
     assert "pull/1" not in d["text"], "a count and where to look, not every event"
     o = _tag(world, "nightly")
     assert o.tagged and o.facts["harm"][kind] == 2
+
+
+def test_every_harm_where_path_is_a_current_web_page() -> None:
+    """Every /ui/... path in HARM_WHERE names a current page in web/routes.mjs, never a dead or retired one (#1072)."""
+    import re
+
+    routes_path = Path(__file__).resolve().parents[1] / "web" / "routes.mjs"
+    if not routes_path.is_file():
+        pytest.skip("web/routes.mjs not present")
+    routes = routes_path.read_text(encoding="utf-8")
+    static = set(re.findall(r'"(/[^"]*)"', routes.split("export const STATIC = [")[1].split("]")[0]))
+    assert len(static) > 20
+    for key in server_tag.SHOWN_HARM:
+        text = server_tag.HARM_WHERE[key]
+        paths = re.findall(r"/ui/[a-z0-9/_-]+(?:#[a-z0-9_-]+)?", text)
+        assert paths, f"HARM_WHERE[{key!r}] names no /ui/... path: {text!r}"
+        for full in paths:
+            page = full.split("#", 1)[0]
+            assert page in static, f"HARM_WHERE[{key!r}] points at {full!r}, not a current page in web/routes.mjs"
 
 
 def test_with_no_harm_the_answer_says_nothing_of_it(world) -> None:
