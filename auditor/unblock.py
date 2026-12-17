@@ -38,18 +38,21 @@ from urllib.parse import quote
 
 
 from auditor import untrusted, work
-from auditor.pr_lease import leases, read_map
+from auditor.pr_lease import leases, locked, read_map
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
 STATES = ("red", "conflict", "review")  # what blocks a PR: the states an agent can act on
 CACHE_NAME = "unblock.json"
+DONE_NAME = "unblock_done.json"  # registered PRs the forge showed merged or closed: never read again
 CACHE_S = 60
 VIEW_WORKERS = 8
 NEEDS_HUMAN = "needs-human"
 _PR_URL = re.compile(r"\Ahttps://github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/pull/(\d{1,9})\Z")
-_FIELDS = "state,mergeable,headRefName,statusCheckRollup,labels,isDraft"
+_FIELDS = "state,mergeable,headRefName,statusCheckRollup,labels,isDraft,isCrossRepository,commits"
+# A head branch name that is safe in the shell lines the steps give agents to run: no quoting, no option.
+_BRANCH = re.compile(r"\A[A-Za-z0-9._/][A-Za-z0-9._/-]{0,199}\Z")
 
 
 # ── who opened what ──────────────────────────────────────────────────────────
@@ -62,6 +65,14 @@ def pr_url(repo: str, number: int) -> str:
     return f"https://github.com/{slug}/pull/{int(number)}" if slug else ""
 
 
+def url_for(output_dir: str | Path, repo: str, number: int) -> str:
+    """The URL *repo*#*number* is tracked under (claim and release key the lease by it alike), else its forge URL."""
+    for url, p in tracked(output_dir).items():
+        if p["repo"] == repo and p["number"] == int(number):
+            return url
+    return pr_url(repo, number)
+
+
 def _number(url: str) -> int:
     m = _PR_URL.match(url)
     return int(m.group(3)) if m else 0
@@ -70,11 +81,14 @@ def _number(url: str) -> int:
 def tracked(output_dir: str | Path) -> dict[str, dict[str, Any]]:
     """``{url: {repo, number, author, model, source}}`` of the open PRs an agent opened: the pack loop's (its model
     recorded) and those registered through ``POST /audit/prs/opened`` (the agent its token named). The loop's record
-    comes first: it names the model the PR's sessions run on."""
+    comes first: it names the model the PR's sessions run on. A registered PR is only a claim of authorship until
+    :func:`selection` checks it against the PR's commits (:func:`_authored`). One the forge showed merged or closed
+    (``unblock_done.json``) is left out, so the forge reads don't grow with every PR ever registered."""
     from auditor import opened_prs, pack_loop
     from auditor.trailers import parse_agent, session_agent
 
     out = Path(output_dir)
+    done = read_map(out / pack_loop.REPORT_DIR / DONE_NAME)
     got: dict[str, dict[str, Any]] = {}
     for url, p in pack_loop._load_prs(out).items():
         if p.get("state") in ("merged", "closed") or p.get("needs_human") or not _PR_URL.match(str(url)):
@@ -88,7 +102,7 @@ def tracked(output_dir: str | Path) -> dict[str, dict[str, Any]]:
             url = pr_url(str(rec.get("repo") or ""), int(rec.get("pr") or 0))
         except (TypeError, ValueError):
             continue
-        if not agent or not url or url in got:
+        if not agent or not url or url in got or url in done:
             continue
         got[url] = {"repo": str(rec.get("repo")), "number": int(rec["pr"]), "author": agent, "model": "",
                     "source": "registered"}
@@ -146,28 +160,73 @@ def _views(urls: list[str], view: Callable[[str], dict[str, Any]]) -> dict[str, 
         return dict(pool.map(one, urls))
 
 
+def _row(v: Mapping[str, Any]) -> dict[str, Any]:
+    """What the selection keeps of one ``gh pr view``: its state, branch, whether it comes from a fork, and the
+    agents its commits name (``Agent:`` trailers, else known ``Co-Authored-By`` lines)."""
+    from auditor.trailers import agents
+
+    if "error" in v:
+        return {"state": "unknown", "error": v["error"]}
+    branch = str(v.get("headRefName") or "")
+    named: list[str] = []
+    for c in v.get("commits") or []:
+        if isinstance(c, Mapping):
+            named += agents(f"{c.get('messageHeadline') or ''}\n\n{c.get('messageBody') or ''}")
+    st = state_of(v)
+    if st in STATES and not _BRANCH.match(branch):  # never put into a shell line an agent runs
+        st = "bad_branch"
+    return {"state": st, "branch": branch if _BRANCH.match(branch) else "", "fork": bool(v.get("isCrossRepository")),
+            "agents": sorted(set(named))}
+
+
+def _fresh(cached: Mapping[str, Any], prs: Mapping[str, Any], now: datetime, max_age_s: int) -> bool:
+    try:
+        at = datetime.fromisoformat(str((cached.get("_meta") or {}).get("at")))
+    except ValueError:
+        return False
+    rows = set(cached) - {"_meta"}
+    return max_age_s > 0 and (now - at).total_seconds() < max_age_s and set(prs) <= rows
+
+
 def _states(output_dir: Path, prs: dict[str, dict[str, Any]], view: Callable[[str], dict[str, Any]],
             now: datetime, max_age_s: int) -> dict[str, dict[str, Any]]:
-    """``{url: {state, branch}}``, from the cache when it is fresh and covers every PR, else from the forge."""
+    """``{url: {state, branch, fork, agents}}``, from the cache when it is fresh and covers every PR, else from the
+    forge. One refresh at a time (a file lock): a caller that waited for another's refresh uses its answer, so pages
+    and agents polling at once ask the forge once. A registered PR seen merged or closed goes in ``DONE_NAME``."""
     from auditor.pack_loop import REPORT_DIR
 
     file = output_dir / REPORT_DIR / CACHE_NAME
     cached = read_map(file)
-    try:
-        at = datetime.fromisoformat(str((cached.get("_meta") or {}).get("at")))
-    except ValueError:
-        at = None
-    rows = {u: v for u, v in cached.items() if u != "_meta"}
-    if max_age_s > 0 and at and (now - at).total_seconds() < max_age_s and set(prs) <= set(rows):
-        return rows
-    rows = {}
-    for url, v in _views(sorted(prs), view).items():
-        rows[url] = ({"state": "unknown", "error": v["error"]} if "error" in v else
-                     {"state": state_of(v), "branch": str(v.get("headRefName") or "")})
-    file.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(file, json.dumps({"_meta": {"at": now.isoformat(timespec="seconds")}, **rows}, indent=1,
-                                       sort_keys=True))
+    if _fresh(cached, prs, now, max_age_s):
+        return {u: v for u, v in cached.items() if u != "_meta"}
+    with locked(file):
+        cached = read_map(file)
+        if _fresh(cached, prs, now, max_age_s):
+            return {u: v for u, v in cached.items() if u != "_meta"}
+        rows = {url: _row(v) for url, v in _views(sorted(prs), view).items()}
+        atomic_write_text(file, json.dumps({"_meta": {"at": now.isoformat(timespec="seconds")}, **rows}, indent=1,
+                                           sort_keys=True))
+        if ended := {u: r["state"] for u, r in rows.items()
+                     if r["state"] in ("merged", "closed") and prs[u]["source"] == "registered"}:
+            done_file = output_dir / REPORT_DIR / DONE_NAME
+            with locked(done_file):
+                atomic_write_text(done_file, json.dumps({**read_map(done_file),
+                                                         **{u: {"state": s} for u, s in ended.items()}},
+                                                        indent=1, sort_keys=True))
     return rows
+
+
+def _authored(p: Mapping[str, Any], st: Mapping[str, Any]) -> bool:
+    """Whether the PR is the agent's it is tracked as: never a fork's, and a registered one only when its commits
+    name that agent. Registering takes any open PR into dev, a person's included, and the forge's author is the
+    owner's login on every agent PR, so the commits are what tells an agent's PR from anyone else's."""
+    from auditor.trailers import parse_agent
+
+    if st.get("fork"):
+        return False
+    if p["source"] != "registered":
+        return True
+    return parse_agent(p["author"]) in {parse_agent(a) for a in st.get("agents") or []}
 
 
 def selection(output_dir: str | Path, *, view: Callable[[str], dict[str, Any]] | None = None,
@@ -182,7 +241,7 @@ def selection(output_dir: str | Path, *, view: Callable[[str], dict[str, Any]] |
     items = []
     for url, p in prs.items():
         st = states.get(url) or {}
-        if st.get("state") not in STATES:
+        if st.get("state") not in STATES or not _authored(p, st):
             continue
         items.append({"url": url, "repo": p["repo"], "number": p["number"], "state": st["state"],
                       "branch": st.get("branch") or "", "author": p["author"], "source": p["source"],
@@ -214,12 +273,13 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
               "Re-check each finding's severity against the code, fix what stays MEDIUM or above on the branch, and "
               "leave LOWs to the nightly scan. Then record the review on the PR's head as it is after your push: "
               f"`gh pr comment {url} --body \"<!-- pre-merge-review head=$(gh pr view {url} --json headRefOid -q "
-              ".headRefOid) level=high -->` and one line: the findings, which you fixed, which you left, with no "
-              "exploit detail (the PR may be public).")
+              ".headRefOid) level=high --> <one line: the findings, which you fixed, which you left>\"`, with no "
+              "exploit detail in that line (the PR may be public).")
     work_step = {"red": fix, "conflict": conflict, "review": review}.get(state, " ".join(
         [f"Do what its state asks. {fix}", conflict, review]))
     return [
-        f"Claim it: curl -s -X POST {claim_url}/claim {auth}. A 409 means another session holds it (the pack loop, "
+        f"Claim it: curl -s -X POST {claim_url}/claim {auth}. Keep the answer's `token`: only it releases the lease. "
+        "A 409 means another session holds it (the pack loop, "
         "or another session of yours): take the next. A 403 means it isn't yours: only the agent that opened a PR "
         "takes it.",
         f"Work on the PR's own head branch, in a worktree of your own: `git fetch origin {branch} && git worktree add "
@@ -228,7 +288,9 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
         "Never make CI pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing a guard "
         "seed, or --no-verify. Run only the tests of the files you changed, once: CI runs the rest.",
         f"Commit (TZ=UTC) and push to {branch}: the PR's own branch, never a new PR. Don't wait for CI.",
-        f"Release it: curl -s -X POST {claim_url}/release {auth}. If you couldn't move it, label it "
+        f"Release it: curl -s -X POST {claim_url}/release {auth} -H 'Content-Type: application/json' "
+        "-d '{\"token\": \"<the claim's token>\"}' (MCP: unblock_claim with release=true and lease_token). "
+        "If you couldn't move it, label it "
         f"{NEEDS_HUMAN} with a comment saying why and what would unblock it (house rules §3), then release.",
     ]
 

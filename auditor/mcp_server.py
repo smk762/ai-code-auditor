@@ -297,12 +297,15 @@ async def unblock_list(ctx: Context) -> dict[str, Any]:
 
 
 @_tool("write")
-async def unblock_claim(ctx: Context, repo: str, pr: int, release: bool = False) -> dict[str, Any]:
-    """Take the lease on one of your blocked PRs before working on it (release=true drops it when you are done).
-    A 409 means another session holds it: take the next. Only the PR's author may claim it. Push fixes to the PR's
-    own head branch, never a new PR."""
-    action = "release" if release else "claim"
-    return (await _call(ctx, "POST", f"/audit/work/unblock/{_seg(repo)}/{int(pr)}/{action}")).json()
+async def unblock_claim(ctx: Context, repo: str, pr: int, release: bool = False,
+                        lease_token: str = "") -> dict[str, Any]:
+    """Take the lease on one of your blocked PRs before working on it; its answer's `token` releases it when you are
+    done (release=true, lease_token=that token). A 409 means another session holds it: take the next. Only the PR's author
+    may claim it. Push fixes to the PR's own head branch, never a new PR."""
+    path = f"/audit/work/unblock/{_seg(repo)}/{int(pr)}"
+    if release:
+        return (await _call(ctx, "POST", f"{path}/release", body={"token": lease_token})).json()
+    return (await _call(ctx, "POST", f"{path}/claim")).json()
 
 
 @_tool("read")

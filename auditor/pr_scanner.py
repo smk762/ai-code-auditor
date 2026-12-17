@@ -159,7 +159,9 @@ def _scan(out: Path, rep: Pass, *, binary: str, day_usd: float, per_session_usd:
             rep.leased.append(url)
         elif item.get("source") != "pack_loop":
             rep.left[url] = REGISTERED_WHY
-        elif not (want := pr_lease.unattended_model(item))[0]:
+        elif not (want := pr_lease.unattended_model(item))[0] and str(item.get("author")).startswith("fix-loop:"):
+            rep.todo.append(url)  # nobody could ever take it: the CI pass labels it needs-human, with no session
+        elif not want[0]:
             rep.left[url] = want[1]
         elif pack_loop.is_outside(want[0]):
             rep.left[url] = (f"{want[0]} is an outside model: the scanner runs Claude sessions only, so its PR waits "

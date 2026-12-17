@@ -23,7 +23,8 @@ def _url(n: int) -> str:
     return f"https://github.com/{SLUG}/pull/{n}"
 
 
-RED = {"state": "OPEN", "statusCheckRollup": [{"name": "pytest", "status": "COMPLETED", "conclusion": "FAILURE"}]}
+RED = {"state": "OPEN", "headRefName": "fix/pack-loop-x",
+       "statusCheckRollup": [{"name": "pytest", "status": "COMPLETED", "conclusion": "FAILURE"}]}
 GREEN = {"state": "OPEN", "statusCheckRollup": [{"name": "pytest", "status": "COMPLETED", "conclusion": "SUCCESS"}]}
 
 
@@ -136,7 +137,8 @@ def test_the_cap_refuses_a_session_that_wont_fit(out: Path) -> None:
 def test_a_pr_no_harness_runs_as_its_author_is_left_never_given_to_another_model(out: Path) -> None:
     _follow(out, {1: "xai/grok-4.7"})  # the loop's Grok PR: the fix loop's, but no budget by day
     opened_prs.register(out, agent=OPUS, repo="demo", pr=3, head="ab" * 20, pack_backed=False)
-    rep = _scan(out, Forge({1: RED, 3: RED}), ci=_never)
+    signed = {**RED, "commits": [{"messageHeadline": "fix", "messageBody": "Agent: claude-code:claude-opus-5.5"}]}
+    rep = _scan(out, Forge({1: RED, 3: signed}), ci=_never)
     assert rep.todo == [] and set(rep.left) == {_url(1), _url(3)}
     assert "outside model" in rep.left[_url(1)] and "registered PR" in rep.left[_url(3)]
     assert "left " + _url(1) in pr_scanner.render(rep)
@@ -167,3 +169,16 @@ def test_sessions_in_the_scanners_lane_are_recorded_there(monkeypatch) -> None:
         pack_loop.record_spend({"session_id": "s1", "total_cost_usd": 0.2}, "claude-haiku-5-5", "ci-fix:p-1")
     pack_loop.record_spend({"session_id": "s2", "total_cost_usd": 0.2}, "claude-haiku-5-5", "ci-fix:p-1")
     assert rows == [("pr_scanner", "pr_scanner:s1"), ("pack_loop", "pack_loop:s2")]
+
+
+def test_a_fix_loop_prs_review_goes_to_a_person_not_left_waiting(out: Path, monkeypatch) -> None:
+    """No interactive agent is a fix-loop agent, so a review no unattended harness runs is labelled needs-human by
+    the CI pass the scanner hands it to, with no session; never given to another model."""
+    _follow(out, {1: "xai/grok-4.7"})
+    review = {"state": "OPEN", "headRefName": "fix/pack-loop-1", "statusCheckRollup": [
+        {"name": "pytest", "status": "COMPLETED", "conclusion": "SUCCESS"},
+        {"__typename": "StatusContext", "context": "pre-merge review", "state": "FAILURE"}]}
+    labelled: list[str] = []
+    monkeypatch.setattr(pack_loop, "needs_human", lambda url, _cwd, why: labelled.append(url))
+    rep = _scan(out, Forge({1: review}), ci=_ci(_never))
+    assert labelled == [_url(1)] and [r.action for r in rep.ci] == ["needs_human"] and rep.spent == 0
