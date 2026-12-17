@@ -2677,8 +2677,11 @@ def _judge_evidence(
     # A pack that needs no repro gets the run only where the patched run alone doesn't count (a project left to
     # lint, #1032): there a test failing on dev is the evidence, and elsewhere the run would cost a dev-side run
     # for nothing.
-    wants_repro = evidence.needs_repro(pack) or (pack.get("kind") not in evidence.STRUCTURE_KINDS
-                                                 and not evidence.tests_ran(tool, tests))
+    # Not for packs whose decision never reads one: structural ones, ones citing a test, and the kinds that stay
+    # in progress whatever the evidence (below).
+    wants_repro = evidence.needs_repro(pack) or (
+        pack.get("kind") not in evidence.STRUCTURE_KINDS | {"extraction", "readiness"}
+        and not evidence.is_test_file(evidence.cited_path(pack)) and not evidence.tests_ran(tool, tests))
     if wants_repro and ch["tests"] and (ch["code"] or ch["non_code"]):
         cache = repro_cache if repro_cache is not None else {}
         if "repro" not in cache:

@@ -33,6 +33,7 @@ from auditor import limits
 from auditor.agent_pack import index_path, load_pack
 from auditor.chunker import units_from_text
 from auditor.contracts import CodeUnit
+from auditor.evidence import proves_a_bug
 from auditor.repo_scanner import SOURCE_EXTENSIONS
 
 MEDIUM_PLUS = frozenset({"CRITICAL", "HIGH", "MEDIUM"})
@@ -76,7 +77,7 @@ def eligible(output_dir: str | Path, *, fidelity: dict[str, str] | None = None) 
             continue
         ev = (p.get("verification") or {}).get("evidence") or {}
         sev = str((p.get("priority") or {}).get("severity") or e.get("severity")).upper()
-        if ev.get("kind") != "repro" or sev not in MEDIUM_PLUS or not _SHA.fullmatch(str(ev.get("base_sha") or "")):
+        if not proves_a_bug(ev) or sev not in MEDIUM_PLUS or not _SHA.fullmatch(str(ev.get("base_sha") or "")):
             continue
         loc, narrative = p.get("location") or {}, p.get("narrative") or {}
         rel = _relative(str(loc.get("file_path") or ""), str((p.get("repo") or {}).get("path") or ""))

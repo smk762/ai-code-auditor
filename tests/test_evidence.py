@@ -201,6 +201,39 @@ def test_a_test_failing_on_dev_proves_a_pack_that_needs_no_repro(changed: list[s
     assert decide(CONTRACT, tool="pytest+lint_only", changed=changed, repro=new_api).status == "unverified"
 
 
+def test_a_contract_pack_citing_code_is_not_proven_by_a_docs_edit_and_a_test() -> None:
+    """A docs or config edit plus a test that reads it, failing on dev, would "repro" a fix to code the patch never
+    touched. Only a pack that cites no code (or cites the config) is proven that way."""
+    fails_on_dev = _repro({"t::a": "passed"}, {"t::a": "failed"})
+    cites_code = decide(_pack_at("/m/edge/routes.py", "contract"), tool="pytest+lint_only",
+                        changed=["edge/NOTES.md", "svc/tests/test_edge.py"], repro=fails_on_dev)
+    assert (cites_code.status, cites_code.kind) == ("unverified", "none"), cites_code.reason
+    cites_config = decide(_pack_at("/m/deploy/compose.yaml", "contract"), tool="pytest+lint_only",
+                          changed=["deploy/compose.yaml", "svc/tests/test_edge.py"], repro=fails_on_dev)
+    assert (cites_config.status, cites_config.kind) == ("resolved", "repro"), cites_config.reason
+
+
+def test_a_repro_that_does_not_count_says_why_for_any_pack() -> None:
+    """The run only shows tests that aren't this pack's: say so, as for a bug pack, not "only lint ran"."""
+    scoped = ReproResult(tool="pytest", scoped_out=["svc/tests/test_other.py::t"])
+    for pack in (BUG, CONTRACT):
+        d = decide(pack, tool="pytest+lint_only", changed=CODE_AND_TEST, repro=scoped)
+        assert d.status == "unverified" and "pack_tests" in d.reason, d.reason
+
+
+def test_proves_a_bug_is_a_bug_packs_repro_only() -> None:
+    """What the prompt gate's retention set, fixer_eval and the fidelity queue read as a bug a test proved."""
+    assert evidence.proves_a_bug({"kind": "repro", "needs_repro": True})
+    assert evidence.proves_a_bug({"kind": "repro"})  # recorded before needs_repro was: only bug packs had one
+    assert not evidence.proves_a_bug({"kind": "repro", "needs_repro": False})
+    assert not evidence.proves_a_bug({"kind": "tests", "needs_repro": True}) and not evidence.proves_a_bug(None)
+    from auditor import repro_fidelity
+    from types import SimpleNamespace
+    assert not repro_fidelity.is_repro(SimpleNamespace(status="resolved",
+                                                       evidence={"kind": "repro", "needs_repro": False}))
+    assert repro_fidelity.is_repro(SimpleNamespace(status="resolved", evidence={"kind": "repro", "needs_repro": True}))
+
+
 def test_unverified_reasons_say_what_to_do() -> None:
     no_test = decide(BUG, tool="pytest", changed=["svc/app/calc.py"], repro=None)
     assert "add one that fails on dev" in no_test.reason
@@ -788,9 +821,20 @@ def test_endpoint_skips_the_dev_run_for_a_pack_its_passing_tests_already_prove(m
     real = evidence.run_repro
     monkeypatch.setattr(evidence, "run_repro", lambda tree, base, tests, **kw: calls.append(tests) or real(
         tree, base, tests, **kw))
-    pid = _contract_pack_on(mono["out"], Path(mono["out"]).parent / "mono/svc/app/calc.py")
+    repo = Path(mono["out"]).parent / "mono"
+    pid = _contract_pack_on(mono["out"], repo / "svc/app/calc.py")
     body = _post(patch=FIX + NEW_TEST, pack_id=pid)
     assert body["pack"]["status"] == "resolved" and body["pack"]["evidence"] == "tests", body["pack"]
+    # nor does a pack citing a test, in a run left to lint: its decision never reads a repro
+    _write(repo, {"edge/pyproject.toml": "[project]\nname='edge'\n", "edge/routes.py": "OFFLIMITS = []\n"})
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "edge")
+    on_test = _contract_pack_on(mono["out"], repo / "svc/tests/test_existing.py")
+    edge = "--- a/edge/routes.py\n+++ b/edge/routes.py\n@@ -1 +1 @@\n-OFFLIMITS = []\n+OFFLIMITS = ['/run']\n"
+    touch = ("--- a/svc/tests/test_existing.py\n+++ b/svc/tests/test_existing.py\n@@ -1,2 +1,2 @@\n"
+             " def test_nothing():\n-    assert True\n+    assert 1\n")
+    body = _post(patch=edge + touch, pack_id=on_test)
+    assert "lint_only" in body["tool"], body
     assert calls == []
 
 
@@ -1094,8 +1138,8 @@ def test_pack_ids_are_capped(monkeypatch) -> None:
 
 # ── #127: in a multi-pack request each pack is judged on its own tests ───────
 
-def _pack_at(path: str) -> dict:
-    return {"location": {"file_path": path}, "narrative": {"finding_type": "bug"}, "kind": "nightly"}
+def _pack_at(path: str, finding_type: str = "bug") -> dict:
+    return {"location": {"file_path": path}, "narrative": {"finding_type": finding_type}, "kind": "nightly"}
 
 
 def test_for_pack_keeps_only_the_tests_naming_the_packs_module(tmp_path: Path) -> None:
