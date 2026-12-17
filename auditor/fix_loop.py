@@ -629,6 +629,8 @@ def _commit_env() -> dict[str, str]:
 def open_pr(worktree: Path, branch: str, title: str, body: str, *, draft: bool, label: str = "") -> str:
     """Open the PR into dev with ``gh``; its URL. *label* goes on through the REST API (``gh pr edit`` fails on
     repos that had classic Projects)."""
+    title = secret_screen.redact(title, where=f"fix-loop PR {branch} title")  # leaves the host (#759 task 3)
+    body = secret_screen.redact(body, where=f"fix-loop PR {branch} body")
     cmd = ["gh", "pr", "create", "--base", "dev", "--head", branch, "--title", title, "--body", body]
     out = subprocess.run(cmd + (["--draft"] if draft else []), cwd=worktree, check=True, capture_output=True,
                          text=True, encoding="utf-8", errors="replace", timeout=120).stdout
@@ -816,7 +818,8 @@ def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: 
     sent = summary.get("title")
     subject = sent if isinstance(sent, str) and trailers.is_pr_title(sent) else trailers.pr_title(
         pack_ids=[pack_id], finding_class=finding_class, kind=kind, file_path=file_path, repo=repo)
-    what = state.summary or f"Fix for pack {pack_id}."
+    # model prose in the commit message, which is pushed (#759 task 3)
+    what = secret_screen.redact(state.summary or f"Fix for pack {pack_id}.", where=f"fix-loop commit {branch}")
     try:
         # the finding's title still counts, as the pack's title: a data-deletion or security word drafts the PR
         sensitive = autonomy.sensitive_reason(autonomy.load_config(), [finding_class], paths, subject,
@@ -892,7 +895,9 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
     line, error = "", ""
     if end.outcome == "pushed":
         try:
-            what = said["summary"] or "Fix the failing checks."
+            # model prose that read the repo's logs, in a pushed commit message (#759 task 3)
+            what = secret_screen.redact(said["summary"] or "Fix the failing checks.",
+                                        where=f"fix-loop CI commit {branch}")
             # the subject names the pack by a server fact; the model's words, which read the repo's logs, go below it
             _git(wt.root, "commit", "-q", "-m", f"fix CI [{trailers.pack_suffix(pack_id)}]\n\n{what}\n\nAgent: {agent}\n",
                  env=_commit_env())
