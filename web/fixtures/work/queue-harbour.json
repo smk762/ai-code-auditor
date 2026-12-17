@@ -206,5 +206,13 @@
   "pack-harbour-0006",
   "pack-harbour-0008"
  ],
+ "next_up_repos": {
+  "pack-harbour-0000": "harbour",
+  "pack-harbour-0003": "harbour",
+  "pack-harbour-0002": "harbour",
+  "pack-harbour-0004": "harbour",
+  "pack-harbour-0006": "harbour",
+  "pack-harbour-0008": "harbour"
+ },
  "handoff_max": 25
 }

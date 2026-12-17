@@ -1,6 +1,6 @@
 import { expect, fixture, rows, test } from "./mock";
 
-type Queue = { repo: string; rows: { id: string; status: string; repo: string; title: string }[]; next_up: string[]; open: number; total: number };
+type Queue = { repo: string; rows: { id: string; status: string; repo: string; title: string }[]; next_up: string[]; next_up_repos: Record<string, string>; open: number; total: number };
 const FORGE = fixture<Queue>("work/queue-forge.json");
 const EVERY = fixture<Queue>("work/queue.json");
 const panelOf = (page: import("@playwright/test").Page) => page.getByRole("region", { name: "Pack", exact: true });
@@ -369,4 +369,106 @@ test("world-model reference packs cannot be ticked for hand-off", async ({ page,
   await page.goto("/ui/work?repo=forge&layer=world_model");
   await expect(page.getByLabel("Select pack-world-forge")).toBeDisabled();
   await expect(page.getByLabel("Select every open pack on this page")).toBeDisabled();
+});
+
+test("ticks made under every repo are never handed over under one repo's name", async ({ page }) => {
+  await page.goto("/ui/work");
+  await page.getByRole("button", { name: `Select the 25 most severe of ${EVERY.open} open` }).click();
+  await expect(page.getByText("25 packs selected")).toBeVisible();
+  await page.evaluate(() => window.history.pushState(null, "", "/ui/work?repo=forge")); // as a link or Forward would
+  await expect(rows(page)).toHaveCount(100);
+  await expect(page.getByRole("button", { name: "Copy agent instruction", exact: true })).toBeDisabled();
+  await page.goBack();
+  await expect(page.getByText("25 packs selected")).toBeVisible(); // back under every repo, they are there again
+});
+
+test("across repos the cap is per repo: the count is what goes, and the warning only when a repo is over", async ({ page }) => {
+  await page.goto("/ui/work");
+  const harbour = EVERY.rows.filter((r) => r.repo === "harbour" && r.status === "open").map((r) => r.id);
+  for (const id of harbour) await page.getByLabel(`Select ${id}`).check();
+  const forge = EVERY.rows.filter((r) => r.repo === "forge" && r.status === "open").map((r) => r.id).slice(0, 25);
+  for (const id of forge) await page.getByLabel(`Select ${id}`).check();
+  const n = harbour.length + forge.length;
+  await expect(page.getByText(`${n} packs selected`)).toBeVisible(); // over 25 in all, but no repo over 25
+  await expect(page.getByRole("button", { name: `Copy agent instruction (${n})` })).toBeVisible();
+  await page.getByLabel("Select every open pack on this page").check();
+  await expect(page.getByText("the 25 most severe of each repo are handed over")).toBeVisible();
+  const harbourAll = EVERY.rows.filter((r) => r.repo === "harbour" && ["open", "unverified"].includes(r.status)).length;
+  await expect(page.getByRole("button", { name: `Copy agent instruction (${25 + harbourAll})` })).toBeVisible();
+});
+
+test("a status moved from a row is said beside the selection, not in its place", async ({ page, api }) => {
+  api.answer("/audit/packs/pack-forge-0000/status", saved("pack-forge-0000", "claimed"));
+  await page.goto("/ui/work?repo=forge");
+  await page.getByLabel(`Select ${FORGE.rows[1]?.id}`).check();
+  await page.getByLabel("Move pack-forge-0000", { exact: true }).selectOption("claimed");
+  await expect(page.getByText("Moved pack-forge-0000 to claimed")).toBeVisible();
+  await expect(page.getByText("1 pack selected")).toBeVisible();
+});
+
+test("a filter changed after a save in the panel reads only the new list", async ({ page, api }) => {
+  api.answer("/audit/packs/pack-forge-0000/status", saved("pack-forge-0000", "wontfix"));
+  await page.goto("/ui/work?repo=forge&open=pack-forge-0000");
+  await panelOf(page).getByLabel("Status", { exact: true }).selectOption("wontfix");
+  await panelOf(page).getByRole("button", { name: "Save status" }).click();
+  await expect(page.getByLabel("Move pack-forge-0000", { exact: true })).toHaveValue("wontfix");
+  const before = api.calls.filter((c) => c.includes("queue.json")).length;
+  await page.getByLabel("Severity").selectOption("HIGH");
+  await expect(rows(page)).toHaveCount(fixture<Queue>("work/queue-forge-high.json").rows.length);
+  await page.waitForTimeout(200);
+  const after = api.calls.filter((c) => c.includes("queue.json")).slice(before);
+  expect(after).toHaveLength(1);
+  expect(after[0]).toContain("severity=HIGH");
+});
+
+test("a pack whose file is gone still opens beside the list, from its row", async ({ page, api }) => {
+  api.answer("/audit/packs/pack-forge-0000/detail.json", { status: 404, json: { detail: "Pack 'pack-forge-0000' not found." } });
+  await page.goto("/ui/work?repo=forge&open=pack-forge-0000");
+  const panel = panelOf(page);
+  await expect(panel.getByRole("heading", { name: FORGE.rows[0]?.title ?? "" })).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "What proves it" })).toBeVisible();
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+});
+
+test("a repo reached by a link is the one the other Work pages open on", async ({ page }) => {
+  await page.goto("/ui/work?repo=harbour");
+  await expect(rows(page)).toHaveCount(fixture<Queue>("work/queue-harbour.json").rows.length);
+  await page.goto("/ui/work?repo=forge");
+  await expect(rows(page)).toHaveCount(100);
+  await page.getByRole("navigation", { name: "Work" }).getByRole("link", { name: "History" }).click();
+  await expect(page).toHaveURL(/\/ui\/work\/history\?repo=forge$/);
+});
+
+test("off-page packs ticked across repos count under the repo the server names, not one read from the id", async ({ page, api }) => {
+  const off = Array.from({ length: 10 }, (_, i) => `pack-f00d${i}`); // `pack-<finding id>`: no repo in it
+  api.answer("/audit/work/queue.json", { json: { ...EVERY, next_up: off, next_up_repos: Object.fromEntries(off.map((id) => [id, "forge"])), open: 10 } });
+  await page.goto("/ui/work");
+  await page.getByRole("button", { name: "Select all 10 open" }).click();
+  const forge = EVERY.rows.filter((r) => r.repo === "forge" && r.status === "open").map((r) => r.id).slice(0, 20);
+  for (const id of forge) await page.getByLabel(`Select ${id}`).check();
+  await expect(page.getByText("the 25 most severe of each repo are handed over")).toBeVisible(); // forge has 30
+  await expect(page.getByRole("button", { name: "Copy agent instruction (25)" })).toBeVisible();
+});
+
+test("a status saved in the panel stays when a filter leaves the list as it was", async ({ page, api }) => {
+  api.answer("/audit/packs/pack-forge-0000/status", saved("pack-forge-0000", "wontfix"));
+  await page.goto("/ui/work?repo=forge&open=pack-forge-0000");
+  await panelOf(page).getByLabel("Status", { exact: true }).selectOption("wontfix");
+  await panelOf(page).getByRole("button", { name: "Save status" }).click();
+  await expect(page.getByLabel("Move pack-forge-0000", { exact: true })).toHaveValue("wontfix");
+  await page.getByLabel(/^Repo/).selectOption("forge"); // the same repo: nothing is read again
+  await expect(panelOf(page)).toBeHidden();
+  await expect(page.getByLabel("Move pack-forge-0000", { exact: true })).toHaveValue("wontfix");
+  await expect(page.getByLabel("Select pack-forge-0000")).toBeDisabled();
+});
+
+test("a failed hand-off for one repo isn't shown under another", async ({ page, api }) => {
+  api.answer("/audit/work/handoff", { status: 503, json: { detail: "try again" } });
+  await page.goto("/ui/work?repo=forge");
+  await page.getByLabel(`Select ${FORGE.rows[0]?.id}`).check();
+  await page.getByRole("button", { name: /^Copy agent instruction/ }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "try again" })).toBeVisible();
+  await page.evaluate(() => window.history.pushState(null, "", "/ui/work?repo=harbour")); // as a link or Forward would
+  await expect(rows(page)).toHaveCount(fixture<Queue>("work/queue-harbour.json").rows.length);
+  await expect(page.getByRole("alert").filter({ hasText: "try again" })).toBeHidden();
 });

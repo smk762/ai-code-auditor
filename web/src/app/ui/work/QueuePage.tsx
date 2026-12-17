@@ -1,6 +1,6 @@
 "use client";
 import "../packs/packs.css";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AppLink } from "@/components/AppLink";
 import { HandoffBox, useHandoff } from "@/components/Handoff";
 import { RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
@@ -13,7 +13,7 @@ import { useUrlState } from "@/lib/location";
 import { usePref } from "@/lib/prefs";
 import { PackDetail } from "../packs/PackDetail";
 import { type Status, STATUSES } from "../packs/parts";
-import { canHandOver, handoffLimit, PackStatus, place, PrLink } from "./packs";
+import { canHandOver, handoffLimit, PackPanel, PackStatus, place, PrLink } from "./packs";
 import { RepoPick } from "./repo";
 import { GROUPS, groupsOfStatus, shownGroups, toggled } from "./show";
 import { useTyped } from "./typed";
@@ -37,7 +37,8 @@ const none = (keys: readonly string[]) => Object.fromEntries(keys.map((k) => [k,
 export function QueuePage() {
   const { state: f, set } = useUrlState(FILTERS);
   const repo = f.repo;
-  const [, keepRepo] = usePref("work-repo"); // History and Pack loop open on the repo picked here
+  const [kept, keepRepo] = usePref("work-repo"); // History and Pack loop open on the repo this list shows
+  useEffect(() => { if (repo && repo !== kept) keepRepo(repo); }, [repo, kept, keepRepo]);
   const [keptShow, keepShow] = usePref("work-show-v2");
   const legacyShow = !f.show ? groupsOfStatus(f.status || f.cols) : "";
   const show = shownGroups(f.show || legacyShow, keptShow);
@@ -51,7 +52,6 @@ export function QueuePage() {
 
   // While another filter's answer is on its way the rows shown stay, dimmed. Another repo's never do.
   const [last, setLast] = useState<Queue>();
-  if (data && data !== last) setLast(data);
   const shown = data ?? (!error && last?.repo === repo ? last : undefined);
   const repos = (data ?? last)?.repos ?? [];
 
@@ -62,38 +62,46 @@ export function QueuePage() {
   const [busy, setBusy] = useState("");
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
   const refresh = async () => { await reload(); setMoved({}); };
+  // A list read again shows the saved statuses itself. Not before: a filter that leaves the query as it was reads
+  // nothing, so the rows keep their moves until an answer comes.
+  if (data && data !== last) { setLast(data); setMoved({}); }
 
-  // The ticks stay while filters and pages change, and go with a change of repo.
-  const [ticks, setTicks] = useState<ReadonlySet<string>>(new Set());
+  // The ticks stay while filters and pages change, and belong to the repo (or every repo) they were made in: however
+  // the address changes repo (the picker, Back, a link), another repo's ticks are never handed over under its name.
+  // Each tick keeps its pack's repo, for the per-repo cap of a hand-off across repos.
+  const [ticks, setTicks] = useState<{ repo: string; ids: ReadonlyMap<string, string> }>({ repo: "", ids: new Map() });
   // One that has been claimed or closed since it was ticked can't be handed over, nor its box unticked: it is dropped.
   const rowStatus = (r: Row) => moved[r.id] ?? r.status;
   const gone = new Set(shown?.rows.filter((r) => !canHandOver(rowStatus(r), r.kind)).map((r) => r.id));
-  const selected = new Set([...ticks].filter((id) => !gone.has(id)));
+  const selected = new Map([...(ticks.repo === repo ? ticks.ids : [])].filter(([id]) => !gone.has(id)));
+  // next_up's may be off this page; an id can't be read for its repo (`pack-<finding id>`, a slugged repo name)
+  const repoOf = (id: string) => shown?.rows.find((r) => r.id === id)?.repo ?? shown?.next_up_repos[id] ?? (repo || id);
   const tick = (ids: string[], on: boolean) => {
-    const next = new Set(selected);
-    for (const id of ids) if (on) next.add(id); else next.delete(id);
-    setTicks(next);
+    const next = new Map(selected);
+    for (const id of ids) if (on) next.set(id, repoOf(id)); else next.delete(id);
+    setTicks({ repo, ids: next });
   };
+  const clearTicks = () => setTicks({ repo, ids: new Map() });
   const dropTick = (id: string) => setTicks((prev) => {
-    if (!prev.has(id)) return prev;
-    const next = new Set(prev);
+    if (!prev.ids.has(id)) return prev;
+    const next = new Map(prev.ids);
     next.delete(id);
-    return next;
+    return { ...prev, ids: next };
   });
+  const perRepo = [...selected.values()].reduce((m, r) => m.set(r, (m.get(r) ?? 0) + 1), new Map<string, number>());
 
   const { state: hand, handOff, close: closeHand } = useHandoff();
   const panel = useListPanel("work", shown?.rows.map((r) => r.id), packUrl);
   const closePanel = () => { panel.close(); if (Object.keys(moved).length) void refresh(); };
   const filter = (patch: Partial<typeof FILTERS>) => {
-    closePanel();
+    panel.close(); // not closePanel: the old list is not read again first, and a query left as it was keeps its moves
     setSaid(null);
     const preserveShow = patch.show === undefined && legacyShow ? { show: show.join(",") } : {};
     set({ ...preserveShow, ...patch, status: "", cols: "", offset: "" });
   };
   const pickRepo = (r: string) => {
     closeHand();
-    setTicks(new Set());
-    if (r) keepRepo(r);
+    setTicks({ repo: r, ids: new Map() }); // a repo picked starts afresh
     filter({ repo: r, kind: "", cls: "" });
   };
   const toggle = (group: string) => {
@@ -128,6 +136,8 @@ export function QueuePage() {
   const here = shown?.rows.filter((r) => canHandOver(rowStatus(r), r.kind)).map((r) => r.id) ?? [];
   const allHere = here.length > 0 && here.every((id) => selected.has(id));
   const max = shown?.handoff_max ?? 25;
+  const over = [...perRepo.values()].some((n) => n > max); // the server takes the most severe `max` of each repo
+  const handed = [...perRepo.values()].reduce((a, n) => a + Math.min(n, max), 0);
   const where = repo ? <b>{repo}</b> : "every repo";
 
   return (
@@ -159,20 +169,21 @@ export function QueuePage() {
 
         {shown && (
           <div className="actions" role="group" aria-label="Hand over">
-            <button type="button" className="primary" disabled={!selected.size || hand.busy} onClick={() => void handOff([...selected], repo)}>
-              Copy agent instruction{selected.size ? ` (${int(repo ? Math.min(selected.size, max) : selected.size)})` : ""}
+            <button type="button" className="primary" disabled={!selected.size || hand.busy} onClick={() => void handOff([...selected.keys()], repo)}>
+              Copy agent instruction{selected.size ? ` (${int(handed)})` : ""}
             </button>
             <button type="button" className="secondary" disabled={!data || !shown.next_up.length} onClick={() => tick(shown.next_up, true)}>
               {shown.open > shown.next_up.length ? `Select the ${int(shown.next_up.length)} most severe of ${int(shown.open)} open` : `Select all ${int(shown.open)} open`}
             </button>
-            <button type="button" className="secondary" disabled={!selected.size} onClick={() => setTicks(new Set())}>Clear</button>
-            <span className={said ? (said.ok ? "status ok" : "err") : "muted"} role="status">
-              {said ? said.text : selected.size > max ? handoffLimit(selected.size, max, !repo) : selected.size ? `${plural(selected.size, "pack")} selected`
+            <button type="button" className="secondary" disabled={!selected.size} onClick={clearTicks}>Clear</button>
+            <span className="muted" role="status">
+              {over ? handoffLimit(selected.size, max, !repo) : selected.size ? `${plural(selected.size, "pack")} selected`
                 : <>Select open or unverified packs to hand to an agent, or let one <AppLink href="/ui/work/pack-loop">clear them one at a time</AppLink>.</>}
             </span>
+            {said && <span className={said.ok ? "status ok" : "err"} role="status">{said.text}</span>}
           </div>
         )}
-        <HandoffBox state={hand} close={closeHand} />
+        {hand.repo === repo && <HandoffBox state={hand} close={closeHand} />}
 
         {data && <StaleNote error={error} />}
         {!shown ? <Waiting error={error} /> : !shown.repos.length ? <Empty>No packs yet: the nightly audit writes them.</Empty> : !shown.rows.length ? (
@@ -222,10 +233,10 @@ export function QueuePage() {
             </table>
           </div>
         )}
-        {shown && <Pager offset={offset} limit={LIMIT} total={shown.total} go={(o) => { closePanel(); set({ offset: String(o) }); window.scrollTo(0, 0); }} />}
+        {shown && <Pager offset={offset} limit={LIMIT} total={shown.total} go={(o) => { panel.close(); set({ offset: String(o) }); window.scrollTo(0, 0); }} />}
       </section>
       <SidePanel panel={{ ...panel, close: closePanel }} label="Pack">
-        {(id) => <PackDetail key={moves} id={id} compact onSaved={(pid, s) => {
+        {(id) => <PackDetail key={moves} id={id} compact gone={<PackPanel id={id} />} onSaved={(pid, s) => {
           setMoved((m) => ({ ...m, [pid]: s }));
           if (!canHandOver(s)) dropTick(pid);
         }} />}

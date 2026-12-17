@@ -9596,6 +9596,10 @@ export interface components {
             limit: number;
             /** Next Up */
             next_up: string[];
+            /** Next Up Repos */
+            next_up_repos: {
+                [key: string]: string;
+            };
             /** Offset */
             offset: number;
             /** Open */

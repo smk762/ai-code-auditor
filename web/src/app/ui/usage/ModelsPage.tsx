@@ -90,7 +90,7 @@ export function ModelsPage() {
           <StaleNote error={error} />
           <Grid>
             <Card title="Spend by provider and model"
-              hint={<>This budget month and the one before, every profile, whatever the range above. Anthropic, xAI and Gemini are always listed; OpenAI and other rows (manual entries, local models) only when they have calls. Which agent spent it: <AppLink href="/audit/agents/usage">agent usage</AppLink>.</>}>
+              hint={<>This budget month and the one before, every profile, whatever the range above. Anthropic, xAI and Gemini are always listed; OpenAI and other rows (manual entries, local models) only when they have calls. Which agent spent it: <AppLink href="/ui/usage/agents">by agent</AppLink>.</>}>
               <Months of={data.spend_by_provider} />
             </Card>
             <Card title="Share by model" hint={`Of the spend in the selected range (${RANGES[range].toLowerCase()}).`}><Share models={data.models} /></Card>

@@ -47,6 +47,7 @@ class WorkQueue(Shape):
     classes: list[str]
     open: int
     next_up: list[str]
+    next_up_repos: dict[str, str]
     handoff_max: int
 
 

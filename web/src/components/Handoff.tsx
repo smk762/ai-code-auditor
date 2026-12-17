@@ -7,8 +7,10 @@ import { copyFrom, copyLater } from "@/lib/clipboard";
 import { int } from "@/lib/format";
 
 type Handoff = Json<"/audit/work/handoff">;
-type State = { open: boolean; busy: boolean; error: string; copied: boolean; got: Handoff | null; link: string };
-const CLOSED: State = { open: false, busy: false, error: "", copied: false, got: null, link: "" };
+/** `repo`: what the hand-off was asked for ("" every repo), so a page can keep it to that repo, whether it is waiting,
+ *  failed or got. */
+type State = { open: boolean; busy: boolean; error: string; copied: boolean; got: Handoff | null; link: string; repo: string };
+const CLOSED: State = { open: false, busy: false, error: "", copied: false, got: null, link: "", repo: "" };
 
 /** "3 left out (status is claimed; no such pack)", or "". */
 export function skippedNote(skipped: Handoff["skipped"]): string {
@@ -27,13 +29,13 @@ export function useHandoff() {
     const query = { ids: ids.join(","), repo };
     const job = get("/audit/work/handoff", { query }) as Promise<Handoff>;
     const copying = copyLater(job.then((h) => h.instruction || h.prompt));
-    setState({ ...CLOSED, open: true, busy: true });
+    setState({ ...CLOSED, open: true, busy: true, repo });
     try {
       const got = await job;
       const copied = await copying;
-      if (turn.current === mine) setState({ open: true, busy: false, error: "", copied, got, link: apiUrl("/audit/work/handoff", { query }) });
+      if (turn.current === mine) setState({ open: true, busy: false, error: "", copied, got, link: apiUrl("/audit/work/handoff", { query }), repo });
     } catch (e) {
-      if (turn.current === mine) setState({ ...CLOSED, open: true, error: e instanceof Error ? e.message : String(e) });
+      if (turn.current === mine) setState({ ...CLOSED, open: true, error: e instanceof Error ? e.message : String(e), repo });
     }
   }, []);
   const close = useCallback(() => { turn.current++; setState(CLOSED); }, []);
