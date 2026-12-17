@@ -667,6 +667,10 @@ def judge_child(child: Any, proof: dict[str, Any], scans: list[Any], mirror: Any
     return "close", f"rule {where} fired before the guard and not on dev{clause}"
 
 
+def _without_proof(rec: dict[str, Any]) -> dict[str, Any]:
+    return {k: val for k, val in rec.items() if k != "proof"}
+
+
 def run(output_dir: str | Path | None = None, *, session=None, mirrors_path: str | Path | None = None,
         runner: ProofRunner | None = None, dry_run: bool = False, public_base_url: str = "") -> dict[str, Any]:
     """Emit class packs, prove recorded guards, close children whose guard holds."""
@@ -696,6 +700,7 @@ def run(output_dir: str | Path | None = None, *, session=None, mirrors_path: str
         gov = data.get("governance") or {}
         guards = dict(gov.get("class_guard") or {})
         touched = False
+        new_proofs: dict[str, dict[str, Any]] = {}
         for repo, rec in guards.items():
             bad = _bad_guard_record(rec)
             if bad:  # one malformed record is reported and skipped, never a crash mid-run
@@ -709,6 +714,7 @@ def run(output_dir: str | Path | None = None, *, session=None, mirrors_path: str
             if proof.get("status") != "proven" and not (proof.get("status") == "failed" and proof.get("dev_sha") == dev_now):
                 proof = prove(rec, mpaths.get(repo), runner)
                 rec["proof"] = proof
+                new_proofs[repo] = proof
                 touched = True
                 proofs.append({"pack": v.id, "repo": repo, "status": proof["status"], "note": proof.get("note", "")})
             if proof.get("status") != "proven":
@@ -727,38 +733,56 @@ def run(output_dir: str | Path | None = None, *, session=None, mirrors_path: str
                 if verdict in ("wait", "unattributed"):
                     (waiting if verdict == "wait" else unattributed).append(item)
                     continue
-                (closed if verdict == "close" else exceptions).append(item)
                 if dry_run:
+                    (closed if verdict == "close" else exceptions).append(item)
                     continue
-                cdata = load_pack(out, cid)
-                if not cdata:
-                    continue
-                cp = AgentCodingPack.from_dict(cdata, fallback_id=cid)
-                if verdict == "close":
-                    cp.apply_status("resolved", f"class_guard ({v.id}): {why}"[:2000])
-                    cp.verification["evidence"] = {"kind": "class_guard", "parent": v.id, "repo": repo,
-                                                   "guard_commit": rec.get("commit"), "proof": proof.get("repro", []),
-                                                   "rule": rec.get("rule"), "reason": why}
-                    write_pack(cp, out, preserve_status=False)
-                    refresh_pack_rag(out, cp.to_dict())
-                elif (cp.governance.get("class_exception") or {}).get("reason") != why:
-                    cp.governance["class_exception"] = {"parent": v.id, "reason": why,
-                                                        "at": datetime.now(UTC).isoformat()}
-                    write_pack(cp, out, preserve_status=False)
-                changed = True
+                # Locked fresh load → write: a status or exception a person recorded since `views` was read stands.
+                resolved = None
+                with pack_lock(out):
+                    cdata = load_pack(out, cid)
+                    if not cdata or cdata.get("status") not in ACTIVE:
+                        continue  # moved meanwhile: not closed or excepted by this run, so not reported as such
+                    cp = AgentCodingPack.from_dict(cdata, fallback_id=cid)
+                    if verdict == "close":
+                        cp.apply_status("resolved", f"class_guard ({v.id}): {why}"[:2000])
+                        cp.verification["evidence"] = {"kind": "class_guard", "parent": v.id, "repo": repo,
+                                                       "guard_commit": rec.get("commit"),
+                                                       "proof": proof.get("repro", []),
+                                                       "rule": rec.get("rule"), "reason": why}
+                        write_pack(cp, out, preserve_status=False)
+                        resolved = cp.to_dict()
+                    elif (cp.governance.get("class_exception") or {}).get("reason") != why:
+                        cp.governance["class_exception"] = {"parent": v.id, "reason": why,
+                                                            "at": datetime.now(UTC).isoformat()}
+                        write_pack(cp, out, preserve_status=False)
+                    changed = True
+                (closed if verdict == "close" else exceptions).append(item)
+                if resolved is not None:  # a network call, outside the lock
+                    refresh_pack_rag(out, resolved)
         if dry_run:
             continue
-        if touched:
-            pack = AgentCodingPack.from_dict(data, fallback_id=v.id)
-            pack.governance["class_guard"] = guards
-            write_pack(pack, out, preserve_status=False)
-            changed = True
-        # Done when every repo with open findings in the class is covered (#771): one repo's guard is progress.
         # Locked load → write, so a guard, exemption or status recorded meanwhile isn't overwritten by a stale copy.
         with pack_lock(out):
             fresh = load_pack(out, v.id) or {}
             if not fresh:
                 continue
+            if touched:  # merge only the new proofs, onto the guard each was run for, into the fresh copy
+                fguards = dict((fresh.get("governance") or {}).get("class_guard") or {})
+                merged = False
+                for repo, proof in new_proofs.items():
+                    frec = fguards.get(repo)
+                    # The same record the proof ran for: a guard re-recorded meanwhile (even at the same commit,
+                    # with another proof test or rule) waits for its own proof.
+                    if isinstance(frec, dict) and _without_proof(frec) == _without_proof(guards[repo]):
+                        fguards[repo] = {**frec, "proof": proof}
+                        merged = True
+                if merged:
+                    pack = AgentCodingPack.from_dict(fresh, fallback_id=v.id)
+                    pack.governance["class_guard"] = fguards
+                    write_pack(pack, out, preserve_status=False)
+                    fresh = pack.to_dict()
+                    changed = True
+            # Done when every repo with open findings in the class is covered (#771): one repo's guard is progress.
             fgov = fresh.get("governance") or {}
             cov = coverage(fgov, _affected(out, fgov.get("children") or []))
             resolve = fresh.get("status") in ACTIVE and cov["done"]
