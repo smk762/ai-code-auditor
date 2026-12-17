@@ -308,3 +308,84 @@ def test_the_ci_pass_passes_over_a_pr_another_session_holds_and_releases_its_own
     assert "u/1" not in pr_lease.leases(out) and pr_lease.leases(out)["u/2"]["agent"] == HAIKU
     p = json.loads((out / "pack_loop" / "prs.json").read_text())
     assert p["u/2"]["fixes"] == 0  # passed over: no attempt counted
+
+
+def test_the_ci_pass_writes_nothing_to_a_pr_another_session_holds(tmp_path: Path, monkeypatch) -> None:
+    """Out of fix attempts but held by an interactive session: no needs-human label or comment under its lease."""
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {"model": "claude-haiku-5-5", "fixes": pack_loop.MAX_CI_FIXES}})
+    pr_lease.claim(out, "u/1", HAIKU)
+    monkeypatch.setattr(pack_loop, "needs_human", lambda *_a: (_ for _ in ()).throw(AssertionError("labelled")))
+    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda *_p: 10, view=lambda _u: _red(),
+                            fixer=lambda r, *_a, **_k: (_ for _ in ()).throw(AssertionError("ran")))
+    assert [r.action for r in res] == ["leased"]
+    assert not json.loads((out / "pack_loop" / "prs.json").read_text())["u/1"]["needs_human"]
+
+
+def test_a_lease_file_that_cant_be_written_holds_one_pr_not_the_pass(tmp_path: Path, monkeypatch) -> None:
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {"model": "claude-haiku-5-5"}, "u/2": {"model": "claude-haiku-5-5"}})
+    real = pr_lease.claim
+
+    def claim(o, url, agent, **kw):
+        if url == "u/1":
+            raise PermissionError("lock file")
+        return real(o, url, agent, **kw)
+
+    monkeypatch.setattr(pr_lease, "claim", claim)
+    ran = []
+
+    def fixer(r, p, v, **kw):
+        ran.append(r.url)
+        r.result_line = "RESULT: pushed"
+        return r
+
+    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda *_p: 10, view=lambda _u: _red(),
+                            fixer=fixer)
+    assert ran == ["u/2"]
+    assert next(r for r in res if r.url == "u/1").error.startswith("lease: PermissionError")
+
+
+def test_the_forge_is_read_through_the_api_when_there_is_a_token(monkeypatch) -> None:
+    """The API's image has no gh: with a token the PR is read by GraphQL, in gh's shape."""
+    from auditor import pr_intel
+
+    pr = {"state": "OPEN", "mergeable": "MERGEABLE", "headRefName": "fix/x", "isDraft": False,
+          "isCrossRepository": False, "labels": {"nodes": [{"name": "bug"}]},
+          "commits": {"nodes": [
+              {"commit": {"messageHeadline": "a", "messageBody": "Agent: cursor:grok-4.7", "statusCheckRollup": None}},
+              {"commit": {"messageHeadline": "b", "messageBody": "", "statusCheckRollup": {"contexts": {"nodes": [
+                  {"__typename": "CheckRun", "name": "pytest", "status": "COMPLETED", "conclusion": "FAILURE"}]}}}}]}}
+    asked = []
+
+    def graphql(_token):
+        def call(_q, variables):
+            asked.append(variables)
+            return {"repository": {"pullRequest": pr}}
+        return call
+
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.setattr(pr_intel, "github_graphql", graphql)
+    monkeypatch.setattr(unblock.subprocess, "run", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("gh")))
+    v = unblock.gh_view(_url(9))
+    assert asked == [{"owner": "acme", "name": "demo", "number": 9}]
+    assert unblock.state_of(v) == "red" and v["labels"] == [{"name": "bug"}] and v["headRefName"] == "fix/x"
+    assert unblock._row(v)["agents"] == [GROK]
+    pr["state"] = "MERGED"
+    assert unblock.state_of(unblock.gh_view(_url(9))) == "merged"
+
+
+def test_the_steps_start_from_origin_and_record_a_review_after_the_push() -> None:
+    item = {"repo": "demo", "number": 3, "url": _url(3), "branch": "fix/x", "state": "review"}
+    s = unblock.steps("https://a", item)
+    assert "git worktree add -B fix/x ../demo-pr3 origin/fix/x" in s[1]
+    assert "pre-merge-review" not in s[2] and "pre-merge-review" in s[4] and s[4].index("push") < s[4].index("record")
+    assert "pre-merge-review" not in " ".join(unblock.steps("https://a", {**item, "state": "red"}))
+    assert "`mine` is false" in unblock.instructions("https://a")["prompt"]
+
+
+def test_a_direct_review_call_for_an_outside_model_reports_a_review() -> None:
+    r = pack_loop.CiResult(url=_url(3), pack_id="p", repo="demo", state="review")
+    r = pack_loop.fix_pr(r, {"branch": "fix/x"}, {}, binary="c", budget_usd=1, model="gemini/gemini-4-neon",
+                         max_fixes=3)
+    assert r.action == "review" and "no unattended review session" in r.error

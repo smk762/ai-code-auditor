@@ -7,13 +7,14 @@ An agent PR is blocked when its CI is red, it conflicts with ``dev``, or its onl
   read through :func:`auditor.pack_loop._load_prs`) and those an agent registered with its own token
   (``POST /audit/prs/opened``, :mod:`auditor.opened_prs`). A person's PR is in neither, so it is never listed. Nor is
   one labelled ``needs-human`` (a person has it), a draft (it waits on something its body names), or one merged or
-  closed. The forge is read once per PR with ``gh pr view``; the answer is kept for :data:`CACHE_S` so a page or an
-  agent asking again doesn't ask GitHub again.
+  closed. The forge is read once per PR (:func:`gh_view`: the GitHub API, else ``gh``); the answer is kept for
+  :data:`CACHE_S` so a page or an agent asking again doesn't ask GitHub again.
 * Like works on like (owner, 2026-12-17): only the agent that opened a PR takes it, fix or review, compared as
   canonical agent ids the way suspensions compare them (:func:`may_take`). An agent's list holds only its own PRs,
   and a claim by any other agent is refused. Unattended, the pack loop runs a session only as the author
-  (:func:`auditor.pr_lease.unattended_model`): where it has no harness for that agent in that state (a review by a fix-loop model,
-  any PR a person's IDE agent opened), the PR waits for its author to take it interactively. Never another model.
+  (:func:`auditor.pr_lease.unattended_model`), never as another model. A PR an IDE agent opened and registered waits
+  for that agent to take it interactively; a fix-loop model's PR that waits on its review goes to a person
+  (``needs-human``), since no interactive agent runs as a fix-loop agent.
 * :func:`auditor.pr_lease.claim` and ``release`` are the per-PR lease (``pack_loop/pr_leases.json``): compare-and-set under a file
   lock, so two agents told the same PR can't both hold it. A lease nobody releases expires after ``pr_lease.LEASE_S``.
   The pack loop's CI pass takes the same lease around each session it starts, so an interactive agent and the loop
@@ -111,7 +112,46 @@ def tracked(output_dir: str | Path) -> dict[str, dict[str, Any]]:
 
 # ── what blocks it ───────────────────────────────────────────────────────────
 
+_VIEW_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+    state mergeable headRefName isDraft isCrossRepository
+    labels(first: 50) { nodes { name } }
+    commits(last: 100) { nodes { commit { messageHeadline messageBody
+      statusCheckRollup { contexts(first: 100) { nodes { __typename
+        ... on CheckRun { name status conclusion }
+        ... on StatusContext { context state } } } } } } }
+  } }
+}"""
+
+
+def _graphql_view(url: str, call: Callable[[str, dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
+    """``gh pr view --json`` :data:`_FIELDS`'s shape, from one GraphQL read: the checks are the head commit's."""
+    m = _PR_URL.match(url)
+    if not m:
+        raise ValueError(f"not a PR URL: {url[:200]}")
+    data = call(_VIEW_QUERY, {"owner": m.group(1), "name": m.group(2), "number": int(m.group(3))})
+    pr = ((data or {}).get("repository") or {}).get("pullRequest")
+    if not isinstance(pr, dict):
+        raise LookupError(f"no pull request {url[:200]}")
+    commits = [(n or {}).get("commit") or {} for n in (pr.get("commits") or {}).get("nodes") or []]
+    head = (commits[-1].get("statusCheckRollup") or {}) if commits else {}
+    return {"state": pr.get("state"), "mergeable": pr.get("mergeable"), "headRefName": pr.get("headRefName"),
+            "isDraft": bool(pr.get("isDraft")), "isCrossRepository": bool(pr.get("isCrossRepository")),
+            "labels": [{"name": str((lb or {}).get("name") or "")} for lb in (pr.get("labels") or {}).get("nodes") or []],
+            "commits": [{"messageHeadline": c.get("messageHeadline") or "", "messageBody": c.get("messageBody") or ""}
+                        for c in commits],
+            "statusCheckRollup": [c for c in (head.get("contexts") or {}).get("nodes") or [] if isinstance(c, dict)]}
+
+
 def gh_view(url: str) -> dict[str, Any]:
+    """One PR as ``gh pr view --json`` :data:`_FIELDS` gives it. Through the GitHub API with the process's token
+    (the API's image has no ``gh``), else through ``gh`` (a host with no token in its env but a gh login)."""
+    from auditor.github_auth import github_token
+
+    if token := github_token():
+        from auditor.pr_intel import github_graphql
+
+        return _graphql_view(url, github_graphql(token))
     out = subprocess.run(["gh", "pr", "view", url, "--json", _FIELDS], capture_output=True, encoding="utf-8",
                          errors="replace", timeout=60, check=True).stdout
     return json.loads(out or "{}")
@@ -151,7 +191,9 @@ def _views(urls: list[str], view: Callable[[str], dict[str, Any]]) -> dict[str, 
     def one(url: str) -> tuple[str, dict[str, Any]]:
         try:
             return url, view(url)
-        except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        except (subprocess.SubprocessError, OSError, ValueError, RuntimeError, LookupError) as exc:
+            # a forge that can't be read lists nothing for the PR: say so in the log, not only by its absence
+            logger.warning("unblock: couldn't read %s: %s: %s", url, type(exc).__name__, str(exc)[:200])
             return url, {"error": f"{type(exc).__name__}: {exc}"[:200]}
 
     if not urls:
@@ -271,23 +313,26 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
               "word for what it does (in Claude Code, the code-review skill does this: `/code-review high --fix " + url +
               "`; elsewhere read `gh pr diff " + url + "` file by file for bugs, missed cases and broken house rules). "
               "Re-check each finding's severity against the code, fix what stays MEDIUM or above on the branch, and "
-              "leave LOWs to the nightly scan. Then record the review on the PR's head as it is after your push: "
-              f"`gh pr comment {url} --body \"<!-- pre-merge-review head=$(gh pr view {url} --json headRefOid -q "
-              ".headRefOid) level=high --> <one line: the findings, which you fixed, which you left>\"`, with no "
-              "exploit detail in that line (the PR may be public).")
+              "leave LOWs to the nightly scan. You record the review after the push, below.")
+    marker = (f"record the review on the head you just pushed: `gh pr comment {url} --body \"<!-- pre-merge-review "
+              f"head=$(gh pr view {url} --json headRefOid -q .headRefOid) level=high --> <one line: the findings, "
+              "which you fixed, which you left>\"`, with no exploit detail in that line (the PR may be public).")
     work_step = {"red": fix, "conflict": conflict, "review": review}.get(state, " ".join(
         [f"Do what its state asks. {fix}", conflict, review]))
+    # the marker names the head it reviewed, so it comes after the push: a push after it would leave it stale
+    after_push = " Then " + marker if state == "review" else "" if item else " If you reviewed it, " + marker
     return [
         f"Claim it: curl -s -X POST {claim_url}/claim {auth}. Keep the answer's `token`: only it releases the lease. "
         "A 409 means another session holds it (the pack loop, "
         "or another session of yours): take the next. A 403 means it isn't yours: only the agent that opened a PR "
         "takes it.",
-        f"Work on the PR's own head branch, in a worktree of your own: `git fetch origin {branch} && git worktree add "
-        f"../{repo}-pr{number} {branch}` (or `-b {branch} origin/{branch}` when you have no local branch of it).",
+        f"Work on the PR's own head branch, in a worktree of your own, at the branch's tip on origin (never a stale "
+        f"local copy): `git fetch origin {branch} && git worktree add -B {branch} ../{repo}-pr{number} "
+        f"origin/{branch}`.",
         work_step,
         "Never make CI pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing a guard "
         "seed, or --no-verify. Run only the tests of the files you changed, once: CI runs the rest.",
-        f"Commit (TZ=UTC) and push to {branch}: the PR's own branch, never a new PR. Don't wait for CI.",
+        f"Commit (TZ=UTC) and push to {branch}: the PR's own branch, never a new PR. Don't wait for CI.{after_push}",
         f"Release it: curl -s -X POST {claim_url}/release {auth} -H 'Content-Type: application/json' "
         "-d '{\"token\": \"<the claim's token>\"}' (MCP: unblock_claim with release=true and lease_token). "
         "If you couldn't move it, label it "
@@ -308,7 +353,8 @@ def instructions(base_url: str) -> dict[str, Any]:
         f"1. List what you may take: MCP unblock_list(), or curl -s '{url}' {work.AUTH_HEADER}. With your agent "
         "token it answers `items`: the blocked PRs you opened yourself (like works on like: their fixes and reviews "
         "are yours alone), each with its state, its `lease`, and its own `steps`. Pass over an item whose `lease` "
-        "another session holds.",
+        "another session holds. If the answer's `mine` is false, your request carried no agent token and the list "
+        "is everyone's: stop and say so.",
         *[f"{i}. {s}" for i, s in enumerate(steps(base), start=2)],
         f"{len(steps(base)) + 2}. Then the next item, from step 1, until the list is empty.",
         "",
