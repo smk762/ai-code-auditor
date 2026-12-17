@@ -228,7 +228,7 @@ def load_config(path: str | Path | None = None) -> Config:
     base = PROFILE_BASE if in_profile else Config()
     path = path or config_file()
     try:
-        raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+        raw = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
     except FileNotFoundError:
         if not in_profile:
             # The suite's file holds the sensitive list itself: without it the defaults would merge an auth path on a
@@ -237,6 +237,10 @@ def load_config(path: str | Path | None = None) -> Config:
         raw = {}  # a profile with no autonomy.yaml still keeps the suite's sensitive lists, below
     except (yaml.YAMLError, OSError) as exc:  # broken YAML, a directory, unreadable: a bad config
         raise ValueError(f"{path}: {exc}") from exc
+    if raw is None:
+        if not in_profile:
+            raise ValueError(f"{path}: empty file: the sensitive list lives there, so nothing is decided without it")
+        raw = {}  # an empty profile autonomy.yaml keeps PROFILE_BASE + the suite's sensitive lists
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: expected a mapping")  # bad config data, not a bad call
     errors: list[str] = []
@@ -289,7 +293,7 @@ def load_config(path: str | Path | None = None) -> Config:
         except re.error as exc:
             errors.append(f"sensitive.title_patterns: {pat!r}: {exc}")
     preds = _predecessors(raw.get("predecessors"), errors)
-    overrides = _overrides(raw.get("overrides"), ceiling, errors, path)
+    overrides = _overrides(raw.get("overrides", []), ceiling, errors, path)
     tag = _tag(raw.get("tag"), base, errors)
     if errors:
         raise ValueError(f"{path}: " + "; ".join(errors))
@@ -390,7 +394,9 @@ def _sensitive_lists(raw: dict, where: str, errors: list[str]) -> dict[str, list
     joined to them, so an older profile's list still counts."""
     out: dict[str, list[str]] = {}
     for key in ("sensitive", "irreversible"):
-        sec = raw.get(key) or {}
+        sec = raw.get(key)
+        if sec is None:
+            continue
         if not isinstance(sec, dict):
             errors.append(f"{where}{key}: must be a mapping")
             continue
@@ -462,8 +468,11 @@ def _retired(path: str | Path, what: str) -> None:
 
 
 def _overrides(raw: Any, ceiling: Rank, errors: list[str], path: str | Path = CONFIG_PATH) -> list[Override]:
+    if not isinstance(raw, list):
+        errors.append("overrides: must be a list")
+        return []
     out: list[Override] = []
-    for i, o in enumerate(raw or []):
+    for i, o in enumerate(raw):
         old = isinstance(o, dict) and "rank" not in o and o.get("level") in (*RANK_OF_OLD_LEVEL, "report")
         if old:  # a level-era pin: its level read as a rank that permits no more; its class is handled below
             o = {**o, "rank": RANK_OF_OLD_LEVEL.get(str(o["level"]), "report")}
@@ -495,7 +504,19 @@ def _overrides(raw: Any, ceiling: Rank, errors: list[str], path: str | Path = CO
                 continue
             _retired(path, f"overrides[{i}]: capped at the ceiling {ceiling!r}")
             rk = ceiling
-        agent, tier, repo = str(o.get("agent") or ANY), str(o.get("tier") or ANY), str(o.get("repo") or ANY)
+        selectors: dict[str, str] = {}
+        bad_sel = False
+        for key in ("agent", "tier", "repo"):
+            if key not in o or o[key] is None:
+                selectors[key] = ANY
+            elif isinstance(o[key], str) and o[key]:
+                selectors[key] = o[key]
+            else:
+                errors.append(f"overrides[{i}]: {key} {o[key]!r} must be a non-empty string")
+                bad_sel = True
+        if bad_sel:
+            continue
+        agent, tier, repo = selectors["agent"], selectors["tier"], selectors["repo"]
         if agent != ANY and _agent(agent) != agent:
             errors.append(f"overrides[{i}]: agent {agent!r} is not a canonical agent id (<tool>[:<model>])")
             continue
