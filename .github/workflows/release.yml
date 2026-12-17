@@ -17,6 +17,8 @@ permissions:
 jobs:
   publish-image:
     runs-on: ubuntu-latest
+    outputs:
+      final: ${{ steps.tag.outputs.final }}
     permissions:
       contents: read
       packages: write
@@ -29,7 +31,7 @@ jobs:
       - name: Classify tag
         id: tag
         run: |
-          # Only a final vX.Y.Z tag moves `latest`; pre-releases (v0.4.0-rc.1, v0.4.0rc1) do not.
+          # Only a final vX.Y.Z tag moves `latest` and `X.Y`; pre-releases (v0.4.0-rc.1, v0.4.0rc1) do not.
           if echo "$GITHUB_REF_NAME" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'; then
             echo "final=true" >> "$GITHUB_OUTPUT"
           else
@@ -52,11 +54,13 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository_owner }}/ai-code-auditor
           labels: org.opencontainers.image.revision=${{ github.sha }}
-          # Pre-releases get their own version tag only: metadata-action skips {{major}}.{{minor}}
-          # for semver pre-releases and `latest` is gated on steps.tag.outputs.final.
+          # Disable automatic `latest=auto`: PEP 440 pre-releases (e.g. v0.4.0rc1) parse as loose semver
+          # without triggering strict semver.prerelease(), so gate both `X.Y` and `latest` on `final`.
+          flavor: |
+            latest=false
           tags: |
-            type=semver,pattern={{version}},value=${{ github.ref_name }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ github.ref_name }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ steps.tag.outputs.final == 'true' }}
             type=raw,value=latest,enable=${{ steps.tag.outputs.final == 'true' }}
 
       - name: Build and push image
@@ -85,14 +89,27 @@ jobs:
           persist-credentials: false
 
       - name: Extract release notes from CHANGELOG.md
+        env:
+          IS_FINAL: ${{ needs.publish-image.outputs.final }}
         run: |
           if [ ! -f CHANGELOG.md ]; then
             echo "::error::CHANGELOG.md is missing"
             exit 1
           fi
+          extract_section() {
+            HEAD="## [$1]" awk '
+              index($0, ENVIRON["HEAD"]) == 1 {found = 1; next}
+              found && (/^## \[/ || /^\[[^]]+\]:[[:space:]]/) {exit}
+              found
+            ' CHANGELOG.md
+          }
           version="${GITHUB_REF_NAME#v}"
-          awk -v head="## [${version}]" 'index($0, head) == 1 {found = 1; next} found && /^## \[/ {exit} found' \
-            CHANGELOG.md > notes.md
+          extract_section "$version" > notes.md
+          # Final vX.Y.Z releases must have their own section; pre-releases (e.g. server_tag.py's
+          # automated vX.Y.Z-rc.N tags on dev) fall back to [Unreleased] when no RC section exists.
+          if ! grep -q '[^[:space:]]' notes.md && [ "$IS_FINAL" != "true" ]; then
+            extract_section "Unreleased" > notes.md
+          fi
           if ! grep -q '[^[:space:]]' notes.md; then
             echo "::error::CHANGELOG.md has no section for ${version}"
             exit 1
@@ -101,10 +118,13 @@ jobs:
       - name: Create or update the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          IS_FINAL: ${{ needs.publish-image.outputs.final }}
         run: |
           tag="${GITHUB_REF_NAME}"
           args=(--verify-tag --title "$tag" --notes-file notes.md)
-          case "$tag" in *-*|*rc*|*a[0-9]*|*b[0-9]*) args+=(--prerelease) ;; esac
+          if [ "$IS_FINAL" != "true" ]; then
+            args+=(--prerelease)
+          fi
           if gh release view "$tag" >/dev/null 2>&1; then
             # Re-run of the workflow: refresh notes rather than failing.
             gh release edit "$tag" --notes-file notes.md
