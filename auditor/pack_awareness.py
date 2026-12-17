@@ -109,7 +109,8 @@ In neither place? Ask the user; don't guess, and don't open any other settings o
    or read `GET {base}/audit/packs/<id>` / `.../brief` and implement it yourself.
 4. **Close:** `POST {base}/audit/validate_patch` `{{"repo":"{repo}","patch":"<diff>","pack_id":"<id>"}}`
    — a pass resolves the pack only with evidence: for a bug or security pack, include a test that
-   **fails on `dev` and passes with your fix** (validate_patch runs it on both trees). Otherwise
+   **fails on `dev` and passes with your fix** (validate_patch runs it on both trees); add
+   `"way_in":"<where the failing input comes from, and the code that lets it through>"`. Otherwise
    the pack becomes `unverified` and the response's `pack.reason` says what's missing. If no test
    can exercise it, add `"evidence_waiver":"<why>"` (recorded and counted). Add `"agent":"<tool>:<model>"`
    (as in the `Agent:` trailer) so the pack's earlier attempts in its brief say whose they were.

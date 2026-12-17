@@ -225,7 +225,8 @@ with nothing changed since its last run. A pack you judge wrong or blocked needs
 
 validate_patch: once for each fix you believe complete (rules 1 and 2 pass), at most {max_validates} times.
 - Name your repro test in "pack_tests", a map from the pack id to its tests: {{"{pack_id}": ["tests/test_x.py::test_y"]}},
-  and say "agent" on the first call.
+  say in "way_in" ({{"{pack_id}": "..."}}) where the failing input comes from and which code lets it through, and say
+  "agent" on the first call.
 - Save the whole response to a file and read it from there:
   curl -s --max-time {validate_max_time} -o /tmp/vp-{pack_id}.json ... (Bash timeout 600000). Read passed, the pack's
   status, reason and failures. Never send it again to see its output. If the call times out on your side or moves to

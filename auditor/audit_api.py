@@ -2528,16 +2528,20 @@ class _ValidatePatchRequest(BaseModel):
     # without its [case] names every parametrized case. With several packs, unnamed packs get the tests
     # whose file names their cited module (#127); a lone unnamed pack is judged on all of them.
     pack_tests: dict[str, list[str]] = Field(default_factory=dict, max_length=MAX_PACKS_PER_VALIDATION)
+    # where each pack's failing input comes from, and the code that lets it through ({pack id: text}, #696):
+    # recorded with a repro resolution (``repro_reach``), read by nothing that decides
+    way_in: dict[str, str] = Field(default_factory=dict, max_length=MAX_PACKS_PER_VALIDATION)
 
     @model_validator(mode="before")
     @classmethod
     def _bare_test_list(cls, data: Any) -> Any:
-        """A bare list of tests means the request's one pack's: agents send it that way, and with one pack it can
-        mean nothing else. With several packs (or none) it is refused, as any wrong shape is."""
-        if isinstance(data, dict) and isinstance(data.get("pack_tests"), list):
+        """A bare list of tests (or a bare way_in) means the request's one pack's: agents send it that way, and with
+        one pack it can mean nothing else. With several packs (or none) it is refused, as any wrong shape is."""
+        if isinstance(data, dict):
             ids = {str(i) for i in (data.get("pack_id"), *(data.get("pack_ids") or [])) if i}
-            if len(ids) == 1:
-                return {**data, "pack_tests": {ids.pop(): data["pack_tests"]}}
+            for key, bare in (("pack_tests", list), ("way_in", str)):
+                if isinstance(data.get(key), bare) and len(ids) == 1:
+                    data = {**data, key: {next(iter(ids)): data[key]}}
         return data
 
     # classify changes as equivalent / behaviour change / "trust me" (None: AI_AUDIT_VALIDATE_SEMANTIC)
@@ -2721,6 +2725,10 @@ def _judge_evidence(
     if d.kind == "repro" and repro is not None:
         # The tests the decision rested on, as patched (#261): a labeller later judges the test the bar ran.
         d.evidence["repro_sources"] = evidence.repro_test_sources(tree, repro.repro, ch["tests"])
+        from auditor import repro_reach
+
+        # How the repro reaches the code, and the agent's word on where its input comes from (#696): recorded only.
+        d.evidence["reach"] = repro_reach.record(tree, repro.repro, request.way_in.get(pid, ""))
     if request.revalidate:
         return _upgrade_evidence(request, pack, d, tool=tool, pack_id=pid)
     status = d.status
@@ -2975,10 +2983,11 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
     from auditor.validator import extract_failure_summary, validate_patch_tree
     from auditor.repo_resolver import resolve_repo_path
 
-    stray = sorted(set(request.pack_tests) - set(_request_pack_ids(request)))
-    if stray:  # before any work: a typo here would otherwise cost a whole validation run
-        action_log.refuse("pack_tests_stray")
-        raise HTTPException(status_code=422, detail=f"pack_tests names packs not in this request: {stray[:5]}")
+    for key in ("pack_tests", "way_in"):
+        stray = sorted(set(getattr(request, key)) - set(_request_pack_ids(request)))
+        if stray:  # before any work: a typo here would otherwise cost a whole validation run
+            action_log.refuse(f"{key}_stray")
+            raise HTTPException(status_code=422, detail=f"{key} names packs not in this request: {stray[:5]}")
     caller = action_log.current() or {}
     if request.reland_reviewed and caller.get("agent") and caller.get("scope") != "admin":
         # the server knows this caller is an agent (#270): a revert stands against agents until a person reviews

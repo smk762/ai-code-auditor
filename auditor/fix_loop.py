@@ -148,7 +148,9 @@ _SUMMARY = {"type": "string", "description": "what you changed and why, in a few
 PACK_TOOLS = [*READ_TOOLS, *WRITE_TOOLS,
               _fn("validate", "Run the project's tests on your changes. A pass with evidence resolves the finding.",
                   {"summary": _SUMMARY, "pack_tests": {"type": "array", "items": {"type": "string"}, "description":
-                      "the test ids or test files in your changes that prove the fix"}}, ["summary"]),
+                      "the test ids or test files in your changes that prove the fix"},
+                   "way_in": {"type": "string", "description": "where the failing input comes from (a route, a CLI, "
+                              "a job, another service's output) and which code lets it through"}}, ["summary"]),
               _fn("give_up", "Stop without a fix, and say why.",
                   {"category": {"type": "string", "enum": list(pack_feedback.STOP_CATEGORIES)},
                    "message": {"type": "string", "description": "what you saw and tried"}}, ["category", "message"])]
@@ -704,8 +706,10 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
         state.validates += 1
         state.summary = clean_text(a.get("summary")) or state.summary
         tests = [str(t)[:300] for t in (a.get("pack_tests") or []) if isinstance(t, str) and t.strip()][:20]
+        way_in = clean_text(a.get("way_in"))[:1000]
         body = {"repo": repo, "patch": patch, "pack_id": pack_id, "agent": agent,
-                **({"pack_tests": {pack_id: tests}} if tests else {})}
+                **({"pack_tests": {pack_id: tests}} if tests else {}),
+                **({"way_in": {pack_id: way_in}} if way_in else {})}
         try:
             res = api.validate(body)
         except urllib.error.HTTPError as exc:
