@@ -370,7 +370,7 @@ def test_the_forge_is_read_through_the_api_when_there_is_a_token(monkeypatch) ->
     v = unblock.gh_view(_url(9))
     assert asked == [{"owner": "acme", "name": "demo", "number": 9}]
     assert unblock.state_of(v) == "red" and v["labels"] == [{"name": "bug"}] and v["headRefName"] == "fix/x"
-    assert unblock._row(v)["agents"] == [GROK]
+    assert [c["messageBody"] for c in v["commits"]] == ["Agent: cursor:grok-4.7", ""]
     pr["state"] = "MERGED"
     assert unblock.state_of(unblock.gh_view(_url(9))) == "merged"
 
