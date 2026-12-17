@@ -429,3 +429,16 @@ def _audit_model_is_healthy(monkeypatch: pytest.MonkeyPatch):
     """A merge refresh probes the audit model before auditing (merge_hook.model_unhealthy). Tests never call a real
     model; tests/test_llm_health.py exercises the probe itself."""
     monkeypatch.setattr("auditor.merge_hook.model_unhealthy", lambda *a, **k: "")
+
+
+@pytest.fixture
+def no_detector(monkeypatch: pytest.MonkeyPatch):
+    """detect-secrets can't be imported (test_secret_screen, test_secret_findings): the screen must fail closed."""
+    import sys
+
+    from auditor import secret_screen
+
+    monkeypatch.setitem(sys.modules, "detect_secrets.core.plugins.util", None)
+    secret_screen._patterns.cache_clear()
+    yield
+    secret_screen._patterns.cache_clear()

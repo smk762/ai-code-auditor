@@ -12,7 +12,7 @@ import pytest
 import yaml
 
 from auditor import agent_pack, finding_class, secret_screen, static_tools
-from tests.test_secret_screen import DECOYS, ORDINARY, SECRETS_FILE, no_detector  # noqa: F401 (a fixture)
+from tests.test_secret_screen import DECOYS, ORDINARY, SECRETS_FILE
 
 ROOT = Path(__file__).resolve().parents[1]
 
