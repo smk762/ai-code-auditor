@@ -293,35 +293,134 @@ FORBIDDEN_ANYWHERE = ("cost_efficiency", "action_record", "agent_usage", "usage_
                       "provider_credit")
 
 
-def _imports(path: Path) -> set[str]:
+def _prefixes(parts: tuple[str, ...]) -> set[str]:
+    return {".".join(parts[:i]) for i in range(1, len(parts) + 1)}
+
+
+def _package_modules(root: Path) -> dict[str, Path]:
+    mods: dict[str, Path] = {}
+    for p in root.rglob("*.py"):
+        rel = p.relative_to(root)
+        parts = rel.parts[:-1] if p.name == "__init__.py" else (*rel.parts[:-1], p.stem)
+        mods[".".join(parts)] = p
+    return mods
+
+
+def _imports(path: Path, root: Path | None = None) -> set[str]:
     """Every auditor module *path* (a module in ``auditor/``) imports, at the top or inside a function, absolute or
-    relative (``from . import x``, ``from .x import y``)."""
-    out = set()
+    relative (``from . import x``, ``from .x import y``, ``from ..x import y``), as dotted paths under ``auditor/``."""
+    package = path.resolve().relative_to(root.resolve()).parts[:-1] if root is not None else ()
+    out: set[str] = set()
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if isinstance(node, ast.ImportFrom) and node.level == 1:
-            out |= {node.module.split(".")[0]} if node.module else {a.name for a in node.names}
-        elif isinstance(node, ast.ImportFrom) and node.module and node.module.split(".")[0] == "auditor":
-            out |= {a.name for a in node.names} if node.module == "auditor" else {node.module.split(".")[1]}
-        elif isinstance(node, ast.Import):
-            out |= {a.name.split(".")[1] for a in node.names if a.name.startswith("auditor.")}
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                parts = tuple(a.name.split("."))
+                if parts[0] == "auditor":
+                    out |= _prefixes(parts[1:]) | {""}
+        elif isinstance(node, ast.ImportFrom):
+            if node.level > 0:
+                up = node.level - 1
+                if up > len(package):
+                    continue
+                base = package[: len(package) - up] + (tuple(node.module.split(".")) if node.module else ())
+            elif node.module:
+                parts = tuple(node.module.split("."))
+                if parts[0] != "auditor":
+                    continue
+                base = parts[1:]
+            else:
+                continue
+            out |= _prefixes(base) | {""}
+            for a in node.names:
+                if a.name != "*":
+                    out |= _prefixes((*base, a.name))
     return out
+
+
+def _check_no_trust_or_autonomy_reads_cost(root: Path) -> None:
+    mods = _package_modules(root)
+    for name in ("autonomy", "merge_trust", "trust_metrics"):
+        direct = _imports(mods[name], root) & set(FORBIDDEN_DIRECT)
+        assert not direct, f"auditor/{name}.py imports {sorted(direct)}"
+        seen, todo = set(), [name]
+        while todo:
+            for dep in _imports(mods[todo.pop()], root) & set(mods):
+                if dep not in seen:
+                    seen.add(dep)
+                    todo.append(dep)
+        hits = sorted(m for m in seen if m in FORBIDDEN_ANYWHERE or m.split(".")[0] in FORBIDDEN_ANYWHERE)
+        assert not hits, f"auditor/{name}.py reaches {hits}"
 
 
 def test_no_trust_or_autonomy_code_reads_cost() -> None:
     """Cost never moves a rank: the trust metrics, autonomy and merge trust import no cost or spend report, directly
     or through anything they import. (The spend ledger is reachable only as the model calls' budget guard.)"""
-    root = Path(cost_efficiency.__file__).resolve().parent
-    mods = {p.stem: p for p in root.glob("*.py")}
-    for name in ("autonomy", "merge_trust", "trust_metrics"):
-        direct = _imports(mods[name]) & set(FORBIDDEN_DIRECT)
-        assert not direct, f"auditor/{name}.py imports {sorted(direct)}"
-        seen, todo = set(), [name]
-        while todo:
-            for dep in _imports(mods[todo.pop()]) & set(mods):
-                if dep not in seen:
-                    seen.add(dep)
-                    todo.append(dep)
-        assert not seen & set(FORBIDDEN_ANYWHERE), f"auditor/{name}.py reaches {sorted(seen & set(FORBIDDEN_ANYWHERE))}"
+    _check_no_trust_or_autonomy_reads_cost(Path(cost_efficiency.__file__).resolve().parent)
+
+
+@pytest.mark.parametrize("files", [
+    {
+        "autonomy.py": "from auditor.subpkg import helper\n",
+        "subpkg/__init__.py": "",
+        "subpkg/helper.py": "from .. import cost_efficiency\n",
+    },
+    {
+        "autonomy.py": "import auditor.subpkg.deep.leaf\n",
+        "subpkg/__init__.py": "",
+        "subpkg/deep/__init__.py": "",
+        "subpkg/deep/leaf.py": "from ...cost_efficiency import report\n",
+    },
+    {
+        "autonomy.py": "from .subpkg import mid\n",
+        "subpkg/__init__.py": "",
+        "subpkg/mid.py": "from . import inner\n",
+        "subpkg/inner.py": "import auditor.provider_spend\n",
+    },
+    {
+        "autonomy.py": "from . import helper\n",
+        "helper.py": "import auditor.cost_efficiency.spend\n",
+        "cost_efficiency/__init__.py": "",
+        "cost_efficiency/spend.py": "",
+    },
+], ids=[
+    "subpackage_relative_up",
+    "subpackage_nested_dotted_import",
+    "subpackage_relative_from_root",
+    "dotted_import_of_forbidden_subpackage",
+])
+def test_cost_guard_catches_subpackage_and_dotted_imports(tmp_path: Path, files: dict[str, str]) -> None:
+    """Subpackages and dotted/relative imports cannot hide a transitive path to cost or spend."""
+    pkg = tmp_path / "auditor"
+    for name in ("__init__.py", "autonomy.py", "merge_trust.py", "trust_metrics.py", "cost_efficiency.py",
+                 "provider_spend.py"):
+        (pkg / name).parent.mkdir(parents=True, exist_ok=True)
+        (pkg / name).write_text("", encoding="utf-8")
+    for rel, src in files.items():
+        target = pkg / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(src, encoding="utf-8")
+    if (pkg / "cost_efficiency").is_dir():
+        (pkg / "cost_efficiency.py").unlink()
+    with pytest.raises(AssertionError, match=r"auditor/autonomy\.py"):
+        _check_no_trust_or_autonomy_reads_cost(pkg)
+
+
+def test_cost_guard_allows_clean_subpackage_imports(tmp_path: Path) -> None:
+    pkg = tmp_path / "auditor"
+    for rel, src in {
+        "__init__.py": "",
+        "autonomy.py": "import auditor.subpkg.helper\n",
+        "merge_trust.py": "from .subpkg import helper\n",
+        "trust_metrics.py": "",
+        "cost_efficiency.py": "",
+        "subpkg/__init__.py": "",
+        "subpkg/helper.py": "from . import pure\nfrom .. import merge_trust\n",
+        "subpkg/pure.py": "",
+    }.items():
+        target = pkg / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(src, encoding="utf-8")
+    _check_no_trust_or_autonomy_reads_cost(pkg)
 
 
 @pytest.fixture
