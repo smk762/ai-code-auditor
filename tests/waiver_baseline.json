@@ -129,7 +129,7 @@
   "type: ignore": 2
  },
  "auditor/watchdog.py": {
-  "noqa: BLE001": 4
+  "noqa: BLE001": 3
  },
  "cli.py": {
   "noqa: BLE001": 2,

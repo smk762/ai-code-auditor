@@ -109,14 +109,9 @@ def _int_env(name: str, default: int) -> int:
 
 def _anthropic_probe(model: str) -> str:
     """'' when ``count_tokens`` for *model* succeeds on the SDK's default URL and key, else why not. Free."""
-    try:
-        import anthropic
+    from auditor.llm_client import probe_anthropic_model
 
-        anthropic.Anthropic(max_retries=1, timeout=15.0).messages.count_tokens(
-            model=model, messages=[{"role": "user", "content": "ping"}])
-    except Exception as exc:  # noqa: BLE001 — any failure here means every call on this model fails too
-        return f"{type(exc).__name__}: {str(exc)[:300]}"
-    return ""
+    return probe_anthropic_model(model)
 
 
 def _scan_probe() -> tuple[bool, str, str]:

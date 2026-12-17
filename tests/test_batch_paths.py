@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DIRS = ("auditor", "conductor", "wiki", "scripts", "pipelines", "ecosystem", "copilot", "semantic")
-SENDERS = {"LLMClient", "OutsideClient", "completion", "tool_turn", "call_with_mirror", "run_worker"}
+SENDERS = {"LLMClient", "OutsideClient", "anthropic_stream", "completion", "tool_turn", "call_with_mirror", "run_worker"}
 
 PROMPT_ONLY = "builds prompts or the cache key only (model 'eval' or the scan's config); sends nothing"
 TOOL_LOOP = "multi-turn tool loop: each turn needs the last one's answer, so a batch would cost a day per turn"
@@ -64,6 +64,7 @@ SYNC_CALLERS: dict[str, str] = {
     "scripts/overflow_eval.py::run_outside.one_model": BY_HAND + " (outside models, sync HTTP)",
     # the wrappers themselves: their callers are listed
     "auditor/llm_client.py::_anthropic_generate": "LLMClient's Anthropic send; its callers are listed",
+    "auditor/llm_client.py::anthropic_stream": "llm_client's metered Anthropic stream helper; its callers are listed",
     "conductor/llm.py::completion": "conductor.llm.completion's litellm fallback chain calls itself",
     # nobody waits: to move
     "auditor/diff_auditor.py::run_diff_audit": "background=True (the merge refresh: merge-poll and the webhook; "
