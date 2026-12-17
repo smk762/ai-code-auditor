@@ -14,8 +14,8 @@ const TONE: Record<string, string> = { claimed: "warn", in_progress: "warn", unv
 
 export const PackStatus = ({ value }: { value: string }) => <span className={`status ${TONE[value] ?? ""}`}>{words(value) || "—"}</span>;
 
-/** A hand-off takes only these. */
-export const canHandOver = (status: string) => status === "open" || status === "unverified";
+/** A hand-off takes only open or unverified work packs (never world-model reference packs). */
+export const canHandOver = (status: string, kind = "") => (status === "open" || status === "unverified") && kind !== "world_model";
 
 export const PrLink = ({ url }: { url: string }) => (safeUrl(url) ? <> <ExtLink href={url}>PR</ExtLink></> : null);
 

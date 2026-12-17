@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { backlogChange, openOf, recent, totalOf } from "./history/trend";
+import { canHandOver } from "./packs";
 import { groupsOfStatus, OPEN_WORK, shownGroups, toggled } from "./show";
 
 describe("the statuses shown", () => {
@@ -19,6 +20,12 @@ describe("the statuses shown", () => {
     expect(toggled(["todo"], "todo")).toEqual(["todo"]);
     expect(toggled(["todo", "resolved"], "todo")).toEqual(["resolved"]);
     expect(toggled(["todo"], "obsolete")).toEqual(["todo", "obsolete"]);
+  });
+  it("never hands over world-model reference packs", () => {
+    expect(canHandOver("open", "nightly")).toBe(true);
+    expect(canHandOver("unverified", "diff_audit")).toBe(true);
+    expect(canHandOver("open", "world_model")).toBe(false);
+    expect(canHandOver("claimed", "nightly")).toBe(false);
   });
 });
 

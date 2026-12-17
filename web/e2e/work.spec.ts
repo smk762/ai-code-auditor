@@ -331,3 +331,32 @@ test("the packs list's old address opens Work with the same filters", async ({ p
   const menu = page.getByRole("navigation", { name: "Main" });
   await expect(menu.getByRole("link", { name: "Packs" })).toHaveAttribute("aria-current", "page");
 });
+
+test("legacy status/cols links keep their status filter when another filter changes", async ({ page, api }) => {
+  await page.goto("/ui/work?status=resolved");
+  await expect(rows(page).first()).toBeVisible();
+  await page.getByLabel("Severity").selectOption("HIGH");
+  await expect(page).toHaveURL(/show=resolved/);
+  await expect(page).not.toHaveURL(/status=/);
+  await expect.poll(() => decodeURIComponent(api.calls.at(-1) ?? "")).toContain("show=resolved");
+});
+
+test("moving a ticked pack to a hidden closed status drops its selection", async ({ page, api }) => {
+  const id = FORGE.rows[0]?.id ?? "";
+  await page.goto("/ui/work?repo=forge");
+  await page.getByLabel(`Select ${id}`).check();
+  await expect(page.getByRole("button", { name: "Copy agent instruction (1)" })).toBeEnabled();
+  api.answer(`/audit/packs/${id}/status`, saved(id, "wontfix"));
+  api.answer("/audit/work/queue.json", { json: { ...FORGE, rows: FORGE.rows.filter((r) => r.id !== id) } });
+  await page.getByLabel(`Move ${id}`, { exact: true }).selectOption("wontfix");
+  await expect(page.getByText(`Moved ${id} to wontfix`)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Copy agent instruction", exact: true })).toBeDisabled();
+});
+
+test("world-model reference packs cannot be ticked for hand-off", async ({ page, api }) => {
+  const world = { ...FORGE.rows[0], id: "pack-world-forge", kind: "world_model", kind_label: "World model", status: "open", group: "todo" };
+  api.answer("/audit/work/queue.json", { json: { ...FORGE, rows: [world], total: 1, open: 0, next_up: [] } });
+  await page.goto("/ui/work?repo=forge&layer=world_model");
+  await expect(page.getByLabel("Select pack-world-forge")).toBeDisabled();
+  await expect(page.getByLabel("Select every open pack on this page")).toBeDisabled();
+});

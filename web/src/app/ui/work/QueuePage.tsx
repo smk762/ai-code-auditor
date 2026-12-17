@@ -39,7 +39,8 @@ export function QueuePage() {
   const repo = f.repo;
   const [, keepRepo] = usePref("work-repo"); // History and Pack loop open on the repo picked here
   const [keptShow, keepShow] = usePref("work-show-v2");
-  const show = shownGroups(f.show || groupsOfStatus(f.status || f.cols), keptShow);
+  const legacyShow = !f.show ? groupsOfStatus(f.status || f.cols) : "";
+  const show = shownGroups(f.show || legacyShow, keptShow);
   const sort: Sort = isSort(f.sort) ? f.sort : OLD_SORTS[f.sort] ?? "severity";
   const severity = f.severity.toUpperCase();
   const layer = f.layer === "specialist" ? "" : f.layer; // the work: the old links named it
@@ -54,17 +55,6 @@ export function QueuePage() {
   const shown = data ?? (!error && last?.repo === repo ? last : undefined);
   const repos = (data ?? last)?.repos ?? [];
 
-  // The ticks stay while filters and pages change, and go with a change of repo.
-  const [ticks, setTicks] = useState<ReadonlySet<string>>(new Set());
-  // One that has been claimed or closed since it was ticked can't be handed over, nor its box unticked: it is dropped.
-  const gone = new Set(shown?.rows.filter((r) => !canHandOver(r.status)).map((r) => r.id));
-  const selected = new Set([...ticks].filter((id) => !gone.has(id)));
-  const tick = (ids: string[], on: boolean) => {
-    const next = new Set(selected);
-    for (const id of ids) if (on) next.add(id); else next.delete(id);
-    setTicks(next);
-  };
-
   // Statuses saved from this page. The rows stay put until the panel closes or the list is read again, so stepping on
   // to the next pack still works after one leaves the filter.
   const [moved, setMoved] = useState<Record<string, string>>({});
@@ -73,10 +63,33 @@ export function QueuePage() {
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
   const refresh = async () => { await reload(); setMoved({}); };
 
+  // The ticks stay while filters and pages change, and go with a change of repo.
+  const [ticks, setTicks] = useState<ReadonlySet<string>>(new Set());
+  // One that has been claimed or closed since it was ticked can't be handed over, nor its box unticked: it is dropped.
+  const rowStatus = (r: Row) => moved[r.id] ?? r.status;
+  const gone = new Set(shown?.rows.filter((r) => !canHandOver(rowStatus(r), r.kind)).map((r) => r.id));
+  const selected = new Set([...ticks].filter((id) => !gone.has(id)));
+  const tick = (ids: string[], on: boolean) => {
+    const next = new Set(selected);
+    for (const id of ids) if (on) next.add(id); else next.delete(id);
+    setTicks(next);
+  };
+  const dropTick = (id: string) => setTicks((prev) => {
+    if (!prev.has(id)) return prev;
+    const next = new Set(prev);
+    next.delete(id);
+    return next;
+  });
+
   const { state: hand, handOff, close: closeHand } = useHandoff();
   const panel = useListPanel("work", shown?.rows.map((r) => r.id), packUrl);
   const closePanel = () => { panel.close(); if (Object.keys(moved).length) void refresh(); };
-  const filter = (patch: Partial<typeof FILTERS>) => { closePanel(); setSaid(null); set({ ...patch, status: "", cols: "", offset: "" }); };
+  const filter = (patch: Partial<typeof FILTERS>) => {
+    closePanel();
+    setSaid(null);
+    const preserveShow = patch.show === undefined && legacyShow ? { show: show.join(",") } : {};
+    set({ ...preserveShow, ...patch, status: "", cols: "", offset: "" });
+  };
   const pickRepo = (r: string) => {
     closeHand();
     setTicks(new Set());
@@ -102,6 +115,7 @@ export function QueuePage() {
       const out = await send("post", "/audit/packs/{pack_id}/status", { path: { pack_id: p.id } },
         { status: to, note: "set from the work list", force: false, override_reason: "" });
       setSaid({ ok: true, text: `Moved ${out.id} to ${words(out.status)}` });
+      if (!canHandOver(out.status, p.kind)) dropTick(p.id);
       setMoves((n) => n + 1);
       await refresh();
     } catch (e) {
@@ -111,7 +125,7 @@ export function QueuePage() {
     }
   };
 
-  const here = shown?.rows.filter((r) => canHandOver(moved[r.id] ?? r.status)).map((r) => r.id) ?? [];
+  const here = shown?.rows.filter((r) => canHandOver(rowStatus(r), r.kind)).map((r) => r.id) ?? [];
   const allHere = here.length > 0 && here.every((id) => selected.has(id));
   const max = shown?.handoff_max ?? 25;
   const where = repo ? <b>{repo}</b> : "every repo";
@@ -174,11 +188,12 @@ export function QueuePage() {
               </tr></thead>
               <tbody>
                 {shown.rows.map((r) => {
-                  const now = moved[r.id] ?? r.status;
+                  const now = rowStatus(r);
+                  const handable = canHandOver(now, r.kind);
                   return (
                     <tr key={r.id} {...rowProps(panel, r.id)}>
-                      <td className="pick"><input type="checkbox" aria-label={`Select ${r.id}`} checked={selected.has(r.id)} disabled={!canHandOver(now)}
-                        title={canHandOver(now) ? undefined : "Only open or unverified packs can be handed over"} onChange={(e) => tick([r.id], e.target.checked)} /></td>
+                      <td className="pick"><input type="checkbox" aria-label={`Select ${r.id}`} checked={selected.has(r.id)} disabled={!handable}
+                        title={handable ? undefined : r.kind === "world_model" ? "World-model packs are reference context, not work to hand over" : "Only open or unverified packs can be handed over"} onChange={(e) => tick([r.id], e.target.checked)} /></td>
                       <td>{r.severity ? <Severity value={r.severity} /> : <span className="muted">—</span>}</td>
                       <td className="title"><RowLink panel={panel} id={r.id}>{r.title}</RowLink>
                         <div className="muted mono">
@@ -210,7 +225,10 @@ export function QueuePage() {
         {shown && <Pager offset={offset} limit={LIMIT} total={shown.total} go={(o) => { closePanel(); set({ offset: String(o) }); window.scrollTo(0, 0); }} />}
       </section>
       <SidePanel panel={{ ...panel, close: closePanel }} label="Pack">
-        {(id) => <PackDetail key={moves} id={id} compact onSaved={(pid, s) => setMoved((m) => ({ ...m, [pid]: s }))} />}
+        {(id) => <PackDetail key={moves} id={id} compact onSaved={(pid, s) => {
+          setMoved((m) => ({ ...m, [pid]: s }));
+          if (!canHandOver(s)) dropTick(pid);
+        }} />}
       </SidePanel>
     </div>
   );
