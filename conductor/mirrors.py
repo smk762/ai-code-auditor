@@ -178,12 +178,29 @@ def _update_local_branch(repo: Path, local: str, remote: str) -> str:
     if _git(["branch", "-f", backup, local], repo).returncode != 0:
         logger.warning("%s: could not create %s; not resetting %s", repo.name, backup, local)
         return "diverged"
+    stashed = False
     if _git(["status", "--porcelain"], repo).stdout.strip():
+        before = _stash_tip(repo)
         st = _git(["stash", "push", "--include-untracked", "-m", f"mirror sync: before reset of {local} ({old})"], repo)
         if st.returncode != 0:
             logger.warning("%s: could not stash local changes; not resetting %s", repo.name, local)
             return "diverged"
-    _git(["reset", "--hard", remote], repo, check=True)
+        stashed = _stash_tip(repo) not in ("", before)
+    rst = _git(["reset", "--hard", remote], repo)
+    if rst.returncode != 0:
+        stash_note = ""
+        if stashed:
+            pop = _git(["stash", "pop"], repo)
+            stash_note = (
+                "; restored local changes"
+                if pop.returncode == 0
+                else "; local changes are still in the stash (stash@{0})"
+            )
+        logger.warning(
+            "%s: could not reset %s to %s%s; leaving it as-is: %s",
+            repo.name, local, remote, stash_note, (rst.stderr or "").strip()[:200],
+        )
+        return "diverged"
     logger.warning(
         "%s: %s was rewritten upstream (all local commits already on %s); reset to it, old tip kept on %s",
         repo.name, local, remote, backup,
