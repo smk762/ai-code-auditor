@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { backlogChange, openOf, recent, totalOf } from "./history/trend";
-import { canHandOver, packSlug } from "./packs";
+import { canHandOver } from "./packs";
 import { groupsOfStatus, OPEN_WORK, shownGroups, toggled } from "./show";
 
 describe("the statuses shown", () => {
@@ -26,12 +26,6 @@ describe("the statuses shown", () => {
     expect(canHandOver("unverified", "diff_audit")).toBe(true);
     expect(canHandOver("open", "world_model")).toBe(false);
     expect(canHandOver("claimed", "nightly")).toBe(false);
-  });
-  it("spells a repo as a pack id does", () => {
-    expect(packSlug("forge")).toBe("forge");
-    expect(packSlug("Argus_Core")).toBe("argus-core");
-    expect(packSlug("-My.Repo-")).toBe("my-repo");
-    expect(packSlug("a".repeat(40))).toHaveLength(32);
   });
 });
 

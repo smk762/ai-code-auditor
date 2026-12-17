@@ -17,8 +17,6 @@ export const PackStatus = ({ value }: { value: string }) => <span className={`st
 /** A hand-off takes only open or unverified work packs (never world-model reference packs). */
 export const canHandOver = (status: string, kind = "") => (status === "open" || status === "unverified") && kind !== "world_model";
 
-/** A pack id's spelling of its repo, as agent_pack.pack_id makes it: lower case, other runs one "-", 32 at most. */
-export const packSlug = (repo: string) => repo.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32);
 export const PrLink = ({ url }: { url: string }) => (safeUrl(url) ? <> <ExtLink href={url}>PR</ExtLink></> : null);
 
 export const place = (p: { path: string; line: number }) => `${p.path}${p.line ? `:${p.line}` : ""}`;

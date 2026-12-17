@@ -13,7 +13,7 @@ import { useUrlState } from "@/lib/location";
 import { usePref } from "@/lib/prefs";
 import { PackDetail } from "../packs/PackDetail";
 import { type Status, STATUSES } from "../packs/parts";
-import { canHandOver, handoffLimit, PackPanel, PackStatus, packSlug, place, PrLink } from "./packs";
+import { canHandOver, handoffLimit, PackPanel, PackStatus, place, PrLink } from "./packs";
 import { RepoPick } from "./repo";
 import { GROUPS, groupsOfStatus, shownGroups, toggled } from "./show";
 import { useTyped } from "./typed";
@@ -74,9 +74,8 @@ export function QueuePage() {
   const rowStatus = (r: Row) => moved[r.id] ?? r.status;
   const gone = new Set(shown?.rows.filter((r) => !canHandOver(rowStatus(r), r.kind)).map((r) => r.id));
   const selected = new Map([...(ticks.repo === repo ? ticks.ids : [])].filter(([id]) => !gone.has(id)));
-  // next_up's may be off this page: the server says their repo; failing that, the longest repo whose slug starts the id
-  const repoOf = (id: string) => shown?.rows.find((r) => r.id === id)?.repo ?? shown?.next_up_repos[id]
-    ?? (repo || repos.map((r) => r.repo).filter((r) => id.startsWith(`pack-${packSlug(r)}-`)).sort((a, b) => b.length - a.length)[0] || id);
+  // next_up's may be off this page; an id can't be read for its repo (`pack-<finding id>`, a slugged repo name)
+  const repoOf = (id: string) => shown?.rows.find((r) => r.id === id)?.repo ?? shown?.next_up_repos[id] ?? (repo || id);
   const tick = (ids: string[], on: boolean) => {
     const next = new Map(selected);
     for (const id of ids) if (on) next.set(id, repoOf(id)); else next.delete(id);

@@ -136,7 +136,8 @@ export function TagGrantsPage() {
   const [revoking, setRevoking] = useState("");
   const state = useApi("/audit/trust/tagging/state.json"); // the tags made, the levels and the nightly step
   const p = policy.data, t = p?.tag_route, s = state.data;
-  useSection(!!p && (!!s || !!state.error));
+  // the levels and tags made are drawn without the policy too, so a link to them scrolls once both answers are in
+  useSection((!!p || !!policy.error) && (!!s || !!state.error));
   const reload = () => { void policy.reload(); void decided.reload(); void state.reload(); };
   // The tagging state is its own request: it shows whether or not the grants' policy could be read.
   // Keyed on the grants, so a grant or revoke made here asks the tag route again.
@@ -155,8 +156,11 @@ export function TagGrantsPage() {
   return (
     <div className="trust" id="tag-grants-head">
       <PageHead title="Tagging" sub="Nothing on this page tags a repo. A person grants a level here; the tag route tags when it is asked and every condition holds then. It never merges." />
-      {!p || !t ? <><Waiting error={policy.error} /><div className="grid">{nextTag}{made}</div></> : (
-        <div className="grid">
+      {(!p || !t) && <Waiting error={policy.error} />}
+      {/* One tree whether or not the policy is in: the next tag keeps its place, so the policy arriving after the
+          tagging state doesn't remount it and ask the tag route (which reads GitHub) a second time. */}
+      <div className="grid">
+        {p && t && (
           <Card title="Live grants" hint={<>{p.tag_grants.rule} <Source>{p.tag_grants.source}</Source></>}>
             <StaleNote error={policy.error} />
             <Table id="tag-grants" heads={["Repo", "Up to", "Reason", "By", "Expires", "The route would", ""]} rows={p.tag_grants.live} keyOf={(r) => r.id} empty="no live tag grant" cells={(r) => [
@@ -165,21 +169,25 @@ export function TagGrantsPage() {
               <button key="" type="button" className="secondary" disabled={write.busy} aria-label={`Revoke ${r.id}`} onClick={() => setRevoking(r.id)}>Revoke</button>]} />
             <p className="hint">&quot;The route would&quot; is the tag route&apos;s answer now for the repo at its level, read from GitHub and the server&apos;s records (nothing is tagged): <Code>{t.decide}</Code>. Every level: <a href="#tag-levels">below</a>.</p>
           </Card>
-          {nextTag}
-          <Card title="Grant a tag level"><GrantForm levels={p.tag_grants.levels} limits={limits} write={write} reload={reload} /></Card>
-          <Card title="The line that asks for a tag" hint={<>Ask the route with this line (an agent&apos;s own token, or a person&apos;s credential), MCP <Code>tag_repo</Code>, or <Code>ai-audit tag run</Code>; whether it would: <Code>tag_decide</Code>.</>}>
-            <div id="tag-line"><TagLine levels={t.levels} /></div>
-          </Card>
-          <Card title="What the tag route checks" hint={<>
-            {t.rule} <Code>{t.route}</Code>; ahead of time <Code>{t.decide}</Code>. An rc waits {plural(t.rc_age_nights, "night")} after its nightly; next
-            versions <List of={Object.entries(t.next_version).map(([r, v]) => `${r}: ${v}`)} />. <Source>{t.source}</Source>
-          </>}>
-            <Table id="tag-conditions" heads={["Refusal code", "Level", "Must hold", "Source"]} rows={t.conditions} keyOf={(r) => r.code} empty="none"
-              cells={(r) => [<Code key="">{r.code}</Code>, <List key="" of={r.levels} />, r.rule, <Source key="">{r.source}</Source>]} />
-          </Card>
-          {made}
-        </div>
-      )}
+        )}
+        {nextTag}
+        {p && t && (
+          <>
+            <Card title="Grant a tag level"><GrantForm levels={p.tag_grants.levels} limits={limits} write={write} reload={reload} /></Card>
+            <Card title="The line that asks for a tag" hint={<>Ask the route with this line (an agent&apos;s own token, or a person&apos;s credential), MCP <Code>tag_repo</Code>, or <Code>ai-audit tag run</Code>; whether it would: <Code>tag_decide</Code>.</>}>
+              <div id="tag-line"><TagLine levels={t.levels} /></div>
+            </Card>
+            <Card title="What the tag route checks" hint={<>
+              {t.rule} <Code>{t.route}</Code>; ahead of time <Code>{t.decide}</Code>. An rc waits {plural(t.rc_age_nights, "night")} after its nightly; next
+              versions <List of={Object.entries(t.next_version).map(([r, v]) => `${r}: ${v}`)} />. <Source>{t.source}</Source>
+            </>}>
+              <Table id="tag-conditions" heads={["Refusal code", "Level", "Must hold", "Source"]} rows={t.conditions} keyOf={(r) => r.code} empty="none"
+                cells={(r) => [<Code key="">{r.code}</Code>, <List key="" of={r.levels} />, r.rule, <Source key="">{r.source}</Source>]} />
+            </Card>
+          </>
+        )}
+        {made}
+      </div>
       {revoking && (
         <RevokeDialog id={revoking} minReason={limits.min_reason} write={write} close={() => setRevoking("")} revoke={async (reason, by) => {
           await send("post", "/audit/autonomy/tag-grants/{grant_id}/revoke", { path: { grant_id: revoking } }, { reason, by });

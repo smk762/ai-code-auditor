@@ -364,6 +364,25 @@ test.describe("tag grants", () => {
     await expect(page.locator("#tag-levels tbody tr")).toHaveCount(3);
   });
 
+  test("a link to the levels scrolls there when the grants' policy can't be read", async ({ page, api }) => {
+    api.answer("/audit/trust/policy/tag.json", { status: 500, json: { detail: "bad file" } });
+    await page.setViewportSize({ width: 1280, height: 400 });
+    await page.goto("/ui/trust/policy/tag-grants#tag-levels");
+    await expect(page.locator("#tag-levels")).toBeInViewport();
+  });
+
+  test("the policy arriving after the next tag doesn't ask the tag route again", async ({ page, api }) => {
+    let release = () => {};
+    const held = new Promise<void>((r) => { release = r; });
+    await page.route("**/audit/trust/policy/tag.json", async (route) => { await held; await route.fallback(); });
+    await page.goto("/ui/trust/policy/tag-grants");
+    await expect(page.locator("#tag-next")).toContainText("nightly-2026-01-10 on 89abcdef0123");
+    release();
+    await expect(page.locator("#tag-grants")).toBeVisible();
+    await expect(page.locator("#tag-next")).toContainText("nightly-2026-01-10 on 89abcdef0123");
+    expect(api.calls.filter((c) => c.endsWith("/tagging.json"))).toHaveLength(1);
+  });
+
   test("a grant made here asks the tag route again", async ({ page, api }) => {
     await page.goto("/ui/trust/policy/tag-grants");
     await expect(page.locator("#tag-next")).toContainText("nightly-2026-01-10 on 89abcdef0123");
