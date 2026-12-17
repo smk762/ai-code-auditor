@@ -28,9 +28,10 @@ and the private-key plugin matches only the header line, so a private key is fou
 (:func:`_key_end`), header to footer, also inside a numbered excerpt (``   12| ``) or a string escaped more than once.
 Built in beside them (:data:`BUILTIN`): this project's own providers' key formats that detect-secrets 1.5.0 lacks
 (GitHub fine-grained PATs, Anthropic, Google/Gemini, xAI, and OpenAI project, service-account and admin keys), and a
-URL password after an empty user name (``redis://:<value>@host``), and an AWS secret access key after its name or its
-key ID, unquoted too. The list is the providers this project calls, not every vendor. NpmDetector's pattern is
-swapped for a linear one (:data:`_LINEAR`). A match is replaced by its position, never by searching for its value again.
+URL password after an empty user name (``redis://:<value>@host``) or holding a sub-delimiter (``&``, ``+``, ``=``,
+``!``...), and an AWS secret access key after its name or its key ID, unquoted too. The list is the providers this
+project calls, not every vendor. NpmDetector's pattern is swapped for a linear one (:data:`_LINEAR`). A match is
+replaced by its position, never by searching for its value again.
 
 **Fail closed.** If detect-secrets can't be imported, :class:`ScreenUnavailable` is raised and the request is not
 sent. There is no weaker built-in fallback: a broken install would otherwise go unnoticed while sending less-screened
@@ -131,10 +132,11 @@ _URL_MIN = 4
 
 # Built in beside the private-key rule: this project's own providers' key formats, which detect-secrets 1.5.0 doesn't
 # know (its GitHubTokenDetector has the classic ghp_/gho_/ghu_/ghs_/ghr_ tokens, its OpenAIDetector the keys holding
-# ``T3BlbkFJ``), and a URL password after an empty user name, which BasicAuthDetector needs a user for. Each is the
-# vendor's prefix plus a minimum body, never inside a longer token, so ``xai_client`` or ``AIzaTest`` stay as they are.
-# Not exhaustive: the providers this project calls. The URL scheme's length is bounded: unbounded, a long run of
-# letters (a hex blob) makes the scan quadratic, and it runs on every request.
+# ``T3BlbkFJ``), and a URL password after an empty user name, which BasicAuthDetector needs a user for, or holding a
+# sub-delimiter, which its class leaves out. Each is the vendor's prefix plus a minimum body, never inside a longer
+# token, so ``xai_client`` or ``AIzaTest`` stay as they are. Not exhaustive: the providers this project calls. The
+# URL scheme's length is bounded: unbounded, a long run of letters (a hex blob) makes the scan quadratic, and it
+# runs on every request.
 # A key may follow an escape (``\n``, ``\t`` in a string, escaped once or more) or a percent-encoded character
 # (``%3D``): those end in a letter or digit but are not part of the token.
 _TOKEN_EDGE = r"(?:(?<![A-Za-z0-9_-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))"
@@ -147,7 +149,11 @@ BUILTIN: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("google-api-key", re.compile(rf"{_TOKEN_EDGE}AIza[0-9A-Za-z_-]{{35}}{_TOKEN_END}")),
     ("xai-key", re.compile(rf"{_TOKEN_EDGE}xai-[A-Za-z0-9]{{48,}}{_TOKEN_END}")),
     ("openai-key", re.compile(rf"{_TOKEN_EDGE}sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{{40,}}")),
-    ("url-password", re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}://:([^\s:/?#\[\]@!$&'()*+,;=\"]+)@")),
+    # A URL password, after an empty user name or any other: RFC 3986 lets it hold ``!$&()*+,;=`` and ``:``, which
+    # BasicAuthDetector's class leaves out, so a password holding one passed both unscreened. It runs to the ``@``,
+    # but never past a quote, a backslash (``\n`` in a string), ``<``, ``>`` or a backtick: those end the URL in code,
+    # so ``fetch('http://h:3000');x='a@b'`` keeps its code. A password holding ``'`` is left, as before.
+    ("url-password", re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,31}://[^\s:/?#\[\]@\"'\\<>`]*:([^\s/?#\[\]@\"'\\<>`]+)@")),
     # An AWS secret access key: detect-secrets finds one only inside quotes within 20 characters of ``aws``. Here also
     # after a name for it (``AWS_SECRET_ACCESS_KEY=``, ``secretAccessKey:``, unquoted too) or a little after an access
     # key ID (``NewStaticCredentials("AKIA…", "<secret>")``). Mixed case, so a 40-character hex digest is no hit.

@@ -184,6 +184,25 @@ def test_a_percent_encoded_url_password_is_replaced_and_a_printf_slot_is_not() -
     assert secret_screen.screen_text(slots).text == slots
 
 
+def test_a_url_password_holding_sub_delimiters_is_replaced_with_or_without_a_user() -> None:
+    # RFC 3986 lets a password hold ``!$&'()*+,;=`` and ``:`` unencoded; neither detector matched one that did.
+    for pw in ("Xk9p&Q2m+Zr=", "Xk9p!Q2m;Zr", "Xk9p*Q2m,Zr(1)", "Xk9p:Q2m+Zr"):
+        for url in (f"redis://:{pw}@cache:6379/0", f"https://user:{pw}@host/", f"amqp://svc.user:{pw}@mq"):
+            out = secret_screen.screen_text(f'URL = "{url}"\n')
+            assert pw not in out.text and "<secret:url-password>@" in out.text, url
+            assert [h.kind for h in out.hits] == ["url-password"], url
+
+
+def test_a_url_ending_at_a_quote_or_an_escape_keeps_the_code_after_it() -> None:
+    # the password run stops where code would end the URL: no later ``@`` (an email) pulls the code between into it
+    for text in ("fetch('http://localhost:3000');email='a@b.c'", "['http://h:8000','admin@x.com']",
+                 "`http://h:81`+'x@y'", "<a href=http://h:1>a@b</a>",
+                 "redis://:${REDIS_PASSWORD}@cache", "postgres://{user}:{password}@{host}", "amqp://%s:%s@%s",
+                 "postgresql://user:<password>@host", "http://host:8080@evil.com"):
+        out = secret_screen.screen_text(text)
+        assert out.text == text and not out.hits, text
+
+
 def test_a_jwt_followed_by_a_path_or_a_full_stop_is_replaced() -> None:
     for text in (f"https://x/verify/{JWT}/a", f"see {JWT}.x for details", f"token {JWT}."):
         out = secret_screen.screen_text(text)
