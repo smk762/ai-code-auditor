@@ -675,11 +675,13 @@ class LLMClient:
 
 
 def anthropic_sdk_client(*, api_key: str | None = None, base_url: str | None = None,
-                         max_retries: int = 4, timeout: float | None = None) -> Any:
+                         max_retries: int | None = None, timeout: float | None = None) -> Any:
     """Build an Anthropic SDK client inside the gateway (#760)."""
     import anthropic
 
-    kwargs: dict[str, Any] = {"max_retries": max_retries}
+    kwargs: dict[str, Any] = {}
+    if max_retries is not None:
+        kwargs["max_retries"] = max_retries
     if api_key is not None:
         kwargs["api_key"] = api_key
     if base_url is not None:
