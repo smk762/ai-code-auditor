@@ -675,11 +675,13 @@ def run_merge_refresh(
         if tmp is not None:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    gc: dict[str, Any] = {}
     if not not_audited:
         record_merge_audit(out, {"repo": repo_cfg.name, "run_id": run_id, "before": range_start, "after": after,
                                  "findings": findings_count, "findings_by_origin": by_origin,
                                  "introduced_by_severity": introduced_sev,
                                  "pre_existing_report_rows": report_rows, **pr_credit})
+        gc = gc_after_merge(out, repo_cfg.name, mirror=Path(mirror), git_dir=git_dir, sha=after or base.sha)
     return {
         "repo": repo_cfg.name,
         "ok": not not_audited,
@@ -706,8 +708,24 @@ def run_merge_refresh(
         "agent_packs": packs_ids,
         "ingest_rag": do_rag,
         "message": message,
+        "pack_gc": gc,
         "finished_at": datetime.now(timezone.utc).isoformat(),
     }
+
+
+def gc_after_merge(output_dir: str | Path, repo: str, *, mirror: Path, git_dir: Path | None,
+                   sha: str) -> dict[str, Any]:
+    """Pack GC for *repo* once its merge is audited: a pack the merge fixed by the way (its cited lines or file gone
+    from dev) closes now, not at the next nightly GC. It reads the merged commit *sha* in *git_dir* (the validate
+    cache the merge was fetched into; the read-only mirror only gets it at the nightly sync). The same rules and
+    holds as the nightly pass (:mod:`auditor.pack_gc`), its report in ``pack_gc_merge.json``; never raises, and
+    ``AI_AUDIT_PACK_GC=0`` turns both off."""
+    from auditor import pack_gc
+
+    if git_dir is None or not sha:  # nothing fetched to read: the nightly pass sees it after the sync
+        return {"skipped": "no fetched merge to read"}
+    return pack_gc.run_quietly(output_dir, repo=repo, report_name=pack_gc.MERGE_REPORT_NAME,
+                               mirror_overrides={repo: pack_gc.Mirror(mirror, git_dir=git_dir, ref=sha)})
 
 
 MERGE_AUDITS_LOG = "merge_audits.jsonl"

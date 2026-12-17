@@ -158,6 +158,24 @@ def test_a_merge_that_cannot_be_reached_is_not_audited(world) -> None:
     assert world.rec["world"] == []  # the world pack is not rebuilt from the unsynced mirror
 
 
+def test_an_audited_merge_runs_pack_gc_for_its_repo_and_an_unaudited_one_does_not(
+        world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pack a merge fixed by the way closes when the merge is audited, not at the next nightly GC."""
+    import auditor.merge_hook as mh
+
+    calls: list[tuple[str, str]] = []
+    seen: list[dict] = []
+    monkeypatch.setattr(mh, "gc_after_merge", lambda out, repo, **kw: calls.append((str(out), repo)) or seen.append(kw)
+                        or {"closed": 1})
+    merged = _commit(world.upstream, "x = 2  # merged\n")
+    out = run_merge_refresh(MergeEvent(repo="r", before="", after=merged), sync_mirror=True)
+    assert out["audited"] is True and out["pack_gc"] == {"closed": 1} and [r for _, r in calls] == ["r"]
+    assert seen[0]["sha"] == merged and seen[0]["git_dir"] is not None  # the fetched merge, not the mirror's dev
+
+    out = run_merge_refresh(MergeEvent(repo="r", before=world.base, after="ab" * 20), sync_mirror=True)
+    assert out["audited"] is False and out["pack_gc"] == {} and len(calls) == 1
+
+
 def test_a_fetch_within_the_ttl_is_redone_for_a_newer_merge(world, monkeypatch: pytest.MonkeyPatch) -> None:
     """A validate_patch fetch a few seconds before the merge leaves a cached dev without it."""
     from auditor.validate_base import resolve_base

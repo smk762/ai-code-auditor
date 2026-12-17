@@ -122,6 +122,7 @@ from auditor.trust_metrics import (
 logger = logging.getLogger(__name__)
 
 REPORT_NAME = "pack_gc.json"
+MERGE_REPORT_NAME = "pack_gc_merge.json"  # the last one-repo pass after a merge audit (merge_hook.gc_after_merge)
 HOLD_MIN = 10
 HOLD_SHARE = 0.5
 SCAN_KINDS = frozenset({"nightly"})          # re-detected by the nightly scan itself
@@ -161,27 +162,36 @@ class Closure:
 # ── mirror facts ─────────────────────────────────────────────────────────────
 
 class Mirror:
-    """Read-only facts about a repo's ``origin/dev`` (else ``HEAD``) in its local mirror."""
+    """Read-only facts about a repo's ``origin/dev`` (else ``HEAD``) in its local mirror.
+
+    With *git_dir* and *ref*, the facts are read from that repository at that commit instead: the merge hook's
+    pass reads the merge it just fetched into the validate cache, which the read-only mirror only gets at the
+    nightly sync (#285)."""
 
     _files_failed = False  # ls-tree failed: the listing is unknown
+    git_dir: Path | None = None  # set on an instance only to read another repository than the mirror's own
 
-    def __init__(self, path: Path | None):
+    def __init__(self, path: Path | None, *, git_dir: Path | None = None, ref: str = ""):
         self.path = path if path and (path / ".git").exists() else None
+        self.git_dir = git_dir if self.path else None
         self.ref = ""
         self._files: set[str] | None = None
         self._text: dict[str, list[str] | None] = {}
         if self.path:
-            for ref in ("origin/dev", "HEAD"):
-                if self._git("rev-parse", "--verify", "-q", ref).returncode == 0:
-                    self.ref = ref
+            for r in ((ref,) if ref else ("origin/dev", "HEAD")):
+                if self._git("rev-parse", "--verify", "-q", f"{r}^{{commit}}").returncode == 0:
+                    self.ref = r
                     break
+
+    def _cmd(self, *args: str) -> list[str]:
+        return ["git", *(["--git-dir", str(Path(self.git_dir).absolute())] if self.git_dir else []), *args]
 
     def _git(self, *args: str) -> subprocess.CompletedProcess[str]:
         # Decode leniently: a Latin-1 or binary blob must not raise out of ``lines()``.
         # A stalled mirror (timeout) or no git binary reads as a failed command, so every caller
         # takes its "can't read" branch instead of the GC run crashing.
         try:
-            return subprocess.run(["git", *args], cwd=self.path, capture_output=True, encoding="utf-8",
+            return subprocess.run(self._cmd(*args), cwd=self.path, capture_output=True, encoding="utf-8",
                                   errors="replace", timeout=60, check=False)
         except (subprocess.TimeoutExpired, OSError) as exc:
             logger.warning("pack gc: git %s failed in %s: %s", args[0] if args else "", self.path, exc)
@@ -218,7 +228,7 @@ class Mirror:
         if not self.ok:
             return None
         try:
-            r = subprocess.run(["git", "cat-file", "blob", f"{self.ref}:{path}"], cwd=self.path,
+            r = subprocess.run(self._cmd("cat-file", "blob", f"{self.ref}:{path}"), cwd=self.path,
                                capture_output=True, timeout=60, check=False)
         except (subprocess.TimeoutExpired, OSError) as exc:
             logger.warning("pack gc: git cat-file failed in %s: %s", self.path, exc)
@@ -721,8 +731,10 @@ def apply(output_dir: str | Path, closures: list[Closure], *, public_base_url: s
 
 def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: bool = False, repo: str = "",
         session=None, mirrors_path: str | Path | None = None, now: datetime | None = None,
-        public_base_url: str = "") -> dict[str, Any]:
-    """Plan (and unless *dry_run*, apply) a GC pass; writes ``pack_gc.json``."""
+        public_base_url: str = "", report_name: str = REPORT_NAME,
+        mirror_overrides: dict[str, Mirror] | None = None) -> dict[str, Any]:
+    """Plan (and unless *dry_run*, apply) a GC pass; writes *report_name* (``pack_gc.json``, the nightly pass's).
+    *mirror_overrides* replaces a repo's mirror (the merge hook's fetched merge)."""
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
     now = now or datetime.now(UTC)
     packs = load_packs(out)
@@ -733,7 +745,7 @@ def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: b
             scans = load_scans(s)
     else:
         scans = load_scans(session)
-    mirrors = {name: Mirror(path) for name, path in mirror_paths(mirrors_path).items()}
+    mirrors = {name: Mirror(path) for name, path in mirror_paths(mirrors_path).items()} | (mirror_overrides or {})
     misses = _int_env("AI_AUDIT_PACK_GC_MISSES", 3)
     unchanged_misses = _int_env("AI_AUDIT_PACK_GC_UNCHANGED_MISSES", UNCHANGED_MISSES)
     ttl = _int_env("AI_AUDIT_PACK_GC_DIFF_TTL_DAYS", 30)
@@ -759,7 +771,7 @@ def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: b
         "closures": [asdict(c) for c in p["closures"]],
     }
     if not dry_run:
-        atomic_write_text(out / REPORT_NAME, json.dumps(report, indent=1))
+        atomic_write_text(out / report_name, json.dumps(report, indent=1))
     return report
 
 

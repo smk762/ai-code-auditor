@@ -436,6 +436,40 @@ def live(tmp_path: Path, monkeypatch, memdb):
     return {"out": out, "mirrors": mirrors, "gone": gone.work_item_id, "kept": kept.work_item_id, "f": f}
 
 
+def test_the_merge_time_pass_closes_one_repo_and_keeps_the_nightly_report(live) -> None:
+    out = live["out"]
+    (out / pack_gc.REPORT_NAME).write_text('{"nightly": true}')
+    rep = pack_gc.run(out, repo="x", mirrors_path=live["mirrors"], report_name=pack_gc.MERGE_REPORT_NAME)
+    assert rep["closed"] == 1 and load_pack(out, live["gone"])["status"] == "obsolete"
+    assert (out / pack_gc.MERGE_REPORT_NAME).exists() and (out / pack_gc.REPORT_NAME).read_text() == '{"nightly": true}'
+    assert pack_gc.run(out, repo="other", mirrors_path=live["mirrors"])["planned"] == 0  # another repo's pass
+
+
+def test_a_mirror_reads_a_fetched_commit_from_another_git_dir(tmp_path: Path) -> None:
+    """The merge hook's pass reads the merge in the validate cache; the mirror has it only after the nightly sync."""
+    def git(cwd: Path, *a: str) -> str:
+        return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=cwd, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    up, mirror, cache = tmp_path / "up", tmp_path / "mirror", tmp_path / "cache.git"
+    up.mkdir()
+    git(up, "init", "-q", "-b", "dev")
+    (up / "a.py").write_text("bug = 1\n")
+    git(up, "add", ".")
+    git(up, "commit", "-qm", "one")
+    git(tmp_path, "clone", "-q", str(up), str(mirror))
+    (up / "a.py").write_text("fixed = 1\n")
+    git(up, "commit", "-qam", "merge")
+    merged = git(up, "rev-parse", "HEAD")
+    git(tmp_path, "clone", "-q", "--bare", str(up), str(cache))
+
+    assert Mirror(mirror).lines("a.py") == ["bug = 1"]  # the mirror's dev: before the merge
+    fetched = Mirror(mirror, git_dir=cache, ref=merged)
+    assert fetched.ok and fetched.lines("a.py") == ["fixed = 1"] and fetched.files() == {"a.py"}
+    assert fetched.blob("a.py") == b"fixed = 1\n"
+    assert not Mirror(mirror, git_dir=cache, ref="ab" * 20).ok  # a commit it doesn't hold reads nothing
+
+
 def test_apply_closes_records_and_reopens_on_comeback(live) -> None:
     out = live["out"]
     dry = pack_gc.run(out, dry_run=True, mirrors_path=live["mirrors"])
