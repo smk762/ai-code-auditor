@@ -220,6 +220,21 @@ class AgentCodingPack:
         name = str((self.repo or {}).get("name") or "")
         return rel_path(name, path) if name and path.startswith("/") and f"/{name}/" in path else path
 
+    def requires_python(self) -> str:
+        """``requires-python`` of the Python project holding the cited file, read from the repo's mirror, or "".
+        A finding about behaviour only a Python the project excludes has (``ast.parse`` raising ``ValueError`` on
+        NUL bytes before 3.12) is no bug there, and its fix proves nothing (#700). The value is the repo's text."""
+        from auditor.validator import project_root, requires_python
+
+        rel, root = self.shown_path(), str((self.repo or {}).get("path") or "")
+        if not rel.endswith(".py") or not root or rel.startswith("/") or ".." in Path(rel).parts:
+            return ""
+        try:
+            tree = Path(root)
+            return _one_line(requires_python(project_root(tree, rel)))[:80] if tree.is_dir() else ""
+        except (OSError, ValueError, RuntimeError):
+            return ""
+
     def _brief_text(self) -> tuple[str, list[str], list[str]]:
         """Recommendation, acceptance criteria and commands as a brief shows them."""
         stored = str((self.narrative or {}).get("recommendation") or "")
@@ -287,6 +302,8 @@ class AgentCodingPack:
         verify = self.verification or {}
         if cmds:
             lines.extend(["", "## Verify", untrusted.block("\n".join(f"- {_one_line(c)}" for c in cmds))])
+        if py := self.requires_python():
+            lines.extend(["", "## Supported Python", untrusted.block(f"requires-python: {py}"), _PYTHON_ASK])
         lines.extend(["", "## Done means", f"- {self.done_means()}"])
         if self.kind not in ROOTLESS_KINDS:
             lines.append(f"- {ROOT_EXAMPLE_ASK}")
@@ -365,6 +382,8 @@ class AgentCodingPack:
             data.extend(["", callers_compact_line(callers)])
         if cmds:
             data.extend(["", "Verify: " + "; ".join(_one_line(c) for c in cmds[:2])])
+        if py := self.requires_python():
+            data.extend(["", f"requires-python: {py}"])
         if attempts := self.attempts():
             data.extend(["", f"Tried {len(attempts)}x before; last: {_attempt_line(attempts[-1], short=True)}"])
         return "\n".join([
@@ -373,6 +392,7 @@ class AgentCodingPack:
             f"status={self.status or DEFAULT_PACK_STATUS} · repo: {(self.repo or {}).get('name', '')}",
             untrusted.block("\n".join(data)),
             f"Done: {self.done_means(short=True)}",
+            *([_PYTHON_ASK_SHORT] if self.requires_python() else []),
         ])
 
     def attempts(self) -> list[dict[str, Any]]:
@@ -1467,6 +1487,14 @@ def _truncate_text(text: str, cap: int) -> tuple[str, bool]:
         return text, False
     keep = max(0, cap - len(_TRUNCATION_MARK))
     return text[:keep].rstrip() + _TRUNCATION_MARK, True
+
+
+# What a brief says beside the cited project's requires-python (#700): 11 packs were fixed and "proven" by tests that
+# injected an exception only an excluded Python raises.
+_PYTHON_ASK = ("A finding that holds only on a Python this excludes is not a bug here: report it as a "
+               "`false_positive` through the pack feedback tool, don't fix it, and never prove it with a test that "
+               "injects the exception.")
+_PYTHON_ASK_SHORT = "Holds only on an excluded Python? Report a false_positive, no fix."
 
 
 def _world_brief_md(data: dict[str, Any], cap: int) -> tuple[str, bool]:
