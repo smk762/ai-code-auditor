@@ -170,6 +170,11 @@ LANE = "pack_loop"  # the spend-ledger lane every session is recorded in, so `ai
 _LANE: ContextVar[str] = ContextVar("pack_loop_lane", default=LANE)
 
 
+def current_lane() -> str:
+    """The lane a session started now is recorded in (:func:`in_lane`)."""
+    return _LANE.get()
+
+
 @contextmanager
 def in_lane(lane: str) -> Iterator[None]:
     """Record every session started in the block in the ledger's *lane* instead of :data:`LANE`."""

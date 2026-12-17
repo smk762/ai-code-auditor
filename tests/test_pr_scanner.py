@@ -102,7 +102,7 @@ def test_a_leased_pr_gets_no_second_session(out: Path) -> None:
     ran: list[tuple[str, str, str]] = []
 
     def fixer(r, p, v, **kw):
-        ran.append((r.url, pr_lease.leases(out)[r.url]["agent"], pack_loop._LANE.get()))
+        ran.append((r.url, pr_lease.leases(out)[r.url]["agent"], pack_loop.current_lane()))
         r.result_line = "RESULT: pushed"
         return r
 
@@ -113,7 +113,7 @@ def test_a_leased_pr_gets_no_second_session(out: Path) -> None:
     assert pr_lease.leases(out)[_url(2)]["agent"] == HAIKU and _url(1) not in pr_lease.leases(out)
     prs = json.loads((out / "pack_loop" / "prs.json").read_text())
     assert prs[_url(1)]["fixes"] == 1 and prs[_url(2)]["fixes"] == 0
-    assert pack_loop._LANE.get() == pack_loop.LANE  # the lane is the scanner's only inside its pass
+    assert pack_loop.current_lane() == pack_loop.LANE  # the lane is the scanner's only inside its pass
 
 
 def test_the_cap_refuses_a_session_that_wont_fit(out: Path) -> None:
