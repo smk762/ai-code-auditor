@@ -87,6 +87,37 @@ class ClearPacks(Shape):
     instruction: str
 
 
+class PrLease(Shape):
+    agent: str
+    at: str
+    until: str
+
+
+class UnblockItem(Shape):
+    url: str
+    repo: str
+    number: int
+    state: Literal["red", "conflict", "review"]
+    branch: str
+    author: str
+    source: Literal["pack_loop", "registered"]
+    model: str
+    take: str
+    why: str
+    lease: PrLease | None
+    steps: list[str]
+
+
+class Unblock(Shape):
+    agent: str
+    mine: bool
+    items: list[UnblockItem]
+    others: int
+    prompt: str
+    url: str
+    instruction: str
+
+
 class LoopSkip(Shape):
     id: str | None
     repo: str | None

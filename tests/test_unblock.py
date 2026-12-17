@@ -1,0 +1,239 @@
+"""Unblocking agent PRs (auditor/unblock.py): only agents' own PRs, like works on like for fixes and reviews alike,
+an exclusive lease shared with the pack loop's CI pass, and one text served by the route, the MCP tools and the page."""
+from __future__ import annotations
+
+import json
+import threading
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from auditor import agent_tokens, audit_api, opened_prs, pack_loop, unblock
+from tests.test_agent_pack import _client
+from tests.test_mcp_server import _call
+
+SLUG = "acme/demo"
+OPUS = "claude-code:claude-opus-5.5"
+HAIKU = "claude-code:claude-haiku-5.5"
+GROK = "cursor:grok-4.7"
+NOW = datetime(2026, 12, 17, 12, tzinfo=UTC)
+
+
+def _url(n: int) -> str:
+    return f"https://github.com/{SLUG}/pull/{n}"
+
+
+def _red():
+    return {"state": "OPEN", "statusCheckRollup": [{"name": "pytest", "status": "COMPLETED", "conclusion": "FAILURE"}]}
+
+
+def _review():
+    return {"state": "OPEN", "statusCheckRollup": [
+        {"name": "pytest", "status": "COMPLETED", "conclusion": "SUCCESS"},
+        {"__typename": "StatusContext", "context": "pre-merge review", "state": "FAILURE"}]}
+
+
+VIEWS = {
+    1: _red(),  # the loop's, on Haiku
+    2: {"state": "OPEN", "mergeable": "CONFLICTING", "statusCheckRollup": []},  # registered by Grok in Cursor
+    3: _review(),  # registered by Opus
+    4: _red(),  # a person's PR: in neither record
+    5: {**_red(), "labels": [{"name": "needs-human"}]},  # the loop's, a person has it
+    6: {**_red(), "isDraft": True},  # registered, a draft
+    7: {"state": "OPEN", "statusCheckRollup": [{"name": "pytest", "status": "COMPLETED", "conclusion": "SUCCESS"}]},
+}
+
+
+@pytest.fixture
+def prs(tmp_path: Path, monkeypatch) -> Path:
+    monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: SLUG if repo == "demo" else "")
+    out = tmp_path
+    (out / "pack_loop").mkdir(parents=True, exist_ok=True)
+    (out / "pack_loop" / "prs.json").write_text(json.dumps({
+        _url(1): {"pack_id": "p-1", "repo": "demo", "checkout": "/x/demo", "branch": "fix/pack-loop-1",
+                  "model": "claude-haiku-5-5", "fixes": 0, "state": "", "needs_human": False},
+        _url(5): {"pack_id": "p-5", "repo": "demo", "checkout": "/x/demo", "branch": "fix/pack-loop-5",
+                  "model": "claude-opus-5-5", "fixes": 0, "state": "", "needs_human": False},
+        _url(7): {"pack_id": "p-7", "repo": "demo", "checkout": "/x/demo", "branch": "fix/pack-loop-7",
+                  "model": "claude-opus-5-5", "fixes": 0, "state": "", "needs_human": False},
+    }))
+    for n, agent in ((2, GROK), (3, OPUS), (6, OPUS)):
+        opened_prs.register(out, agent=agent, repo="demo", pr=n, head="ab" * 20, pack_backed=False)
+    return out
+
+
+def _view(asked: list[str] | None = None):
+    def view(url: str) -> dict:
+        if asked is not None:
+            asked.append(url)
+        return VIEWS[int(url.rsplit("/", 1)[1])]
+    return view
+
+
+def test_only_an_agents_blocked_prs_are_listed_and_a_persons_pr_is_never_read(prs: Path) -> None:
+    asked: list[str] = []
+    items = unblock.selection(prs, view=_view(asked), now=NOW)
+    assert {(i["number"], i["state"], i["author"]) for i in items} == {
+        (1, "red", HAIKU), (2, "conflict", GROK), (3, "review", OPUS)}
+    assert _url(4) not in asked  # never asked about: no agent opened it
+    assert all(i["take"] == i["author"] for i in items)  # like works on like, in every state
+
+
+def test_an_agent_is_listed_only_its_own_prs_and_a_person_sees_all(prs: Path) -> None:
+    def numbers(caller: str) -> list[int]:
+        return [i["number"] for i in unblock.listing(prs, "https://a", caller=caller, view=_view(), now=NOW)["items"]]
+
+    assert numbers(HAIKU) == [1]
+    assert numbers(GROK) == [2]
+    assert numbers(OPUS) == [3]  # a review too: Opus reviews only what Opus opened
+    assert numbers("fix-loop:grok-4.7") == []  # another tool on the same model is another agent
+    assert numbers("") == [1, 2, 3]  # a person's overview, read-only
+    mine = unblock.listing(prs, "https://a", caller=GROK, view=_view(), now=NOW)
+    assert mine["mine"] is True and mine["others"] == 2
+
+
+def test_the_forge_is_asked_once_a_minute_however_often_the_list_is(prs: Path) -> None:
+    asked: list[str] = []
+    unblock.selection(prs, view=_view(asked), now=NOW)
+    n = len(asked)
+    unblock.selection(prs, view=_view(asked), now=NOW + timedelta(seconds=30))
+    assert len(asked) == n
+    unblock.selection(prs, view=_view(asked), now=NOW + timedelta(seconds=unblock.CACHE_S + 1))
+    assert len(asked) == 2 * n
+
+
+def test_a_claim_is_exclusive_even_to_its_own_agent_and_expires(tmp_path: Path) -> None:
+    url = _url(1)
+    unblock.claim(tmp_path, url, HAIKU, now=NOW)
+    with pytest.raises(unblock.Held):
+        unblock.claim(tmp_path, url, OPUS, now=NOW + timedelta(minutes=5))
+    with pytest.raises(unblock.Held):  # another session of the same agent: the agent can't tell sessions apart
+        unblock.claim(tmp_path, url, HAIKU, now=NOW + timedelta(minutes=5))
+    assert not unblock.release(tmp_path, url, OPUS)  # another's lease is never dropped
+    assert unblock.leases(tmp_path, now=NOW + timedelta(minutes=6))[url]["agent"] == HAIKU
+    later = NOW + timedelta(seconds=unblock.LEASE_S + 1)
+    assert unblock.leases(tmp_path, now=later) == {}
+    unblock.claim(tmp_path, url, OPUS, now=later)  # a stale lease is taken over
+    assert unblock.release(tmp_path, url, OPUS)
+
+
+def test_two_claims_at_once_give_the_lease_to_one(tmp_path: Path) -> None:
+    won, lost = [], []
+    gate = threading.Barrier(8)
+
+    def go(i: int) -> None:
+        gate.wait()
+        try:
+            unblock.claim(tmp_path, _url(1), f"claude-code:claude-opus-5.{i}")
+            won.append(i)
+        except unblock.Held:
+            lost.append(i)
+
+    threads = [threading.Thread(target=go, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(won) == 1 and len(lost) == 7
+
+
+def test_the_loop_runs_a_session_only_as_the_author_and_never_another_model() -> None:
+    assert unblock.unattended_model({"author": HAIKU, "model": "claude-haiku-5-5", "state": "review"}) == (
+        "claude-haiku-5-5", "")
+    assert unblock.unattended_model({"author": OPUS, "model": "", "state": "red"}) == ("claude-opus-5-5", "")
+    model, why = unblock.unattended_model({"author": "fix-loop:grok-4.7", "model": "xai/grok-4.7", "state": "review"})
+    assert model == "" and "interactively" in why
+    assert unblock.unattended_model({"author": "fix-loop:grok-4.7", "model": "xai/grok-4.7", "state": "red"}) == (
+        "xai/grok-4.7", "")
+    model, why = unblock.unattended_model({"author": GROK, "model": "", "state": "conflict"})
+    assert model == "" and GROK in why  # a person's IDE agent: no unattended harness runs as it
+
+
+# ── the route, the MCP tools and the page ────────────────────────────────────
+
+def _api(prs: Path, monkeypatch) -> TestClient:
+    _client(prs, monkeypatch)
+    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "https://audit.example")
+    monkeypatch.setattr(unblock, "gh_view", _view())
+    return TestClient(audit_api.app)
+
+
+def test_the_route_filters_to_the_callers_agent_and_serves_one_text(prs: Path, monkeypatch) -> None:
+    grok, opus = agent_tokens.add(GROK, "work"), agent_tokens.add(OPUS, "work")
+    with _api(prs, monkeypatch) as c:
+        j = c.get("/audit/work/unblock", headers={"X-API-Token": grok}).json()
+        assert [i["number"] for i in j["items"]] == [2] and j["mine"] is True
+        assert c.get("/audit/work/unblock", params={"all": "1"}, headers={"X-API-Token": grok}).json()["items"] == \
+            j["items"]  # no option widens an agent's list
+        assert [i["number"] for i in c.get("/audit/work/unblock").json()["items"]] == [1, 2, 3]
+        t = c.get("/audit/work/unblock", params={"format": "text"})
+        assert t.headers["content-type"].startswith("text/plain") and t.text == j["prompt"]
+        assert j["prompt"] == unblock.instructions("https://audit.example")["prompt"]
+        assert j["instruction"].endswith(f"curl -s '{j['url']}?format=text'")  # the line the page copies
+
+        err, text = _call(c, "unblock_list", token=opus)
+        listed = json.loads(text)
+        assert not err and [i["number"] for i in listed["items"]] == [3]
+        assert listed["prompt"].replace("http://testserver", "https://audit.example") == j["prompt"]
+
+
+def test_a_claim_goes_to_the_author_alone_and_only_once(prs: Path, monkeypatch) -> None:
+    grok, opus = agent_tokens.add(GROK, "work"), agent_tokens.add(OPUS, "work")
+    other_grok = agent_tokens.add("antigravity:gemini-4-neon", "work")
+    with _api(prs, monkeypatch) as c:
+        claim = "/audit/work/unblock/demo/2/claim"
+        assert c.post(claim, headers={"X-API-Token": opus}).status_code == 403  # Opus didn't open it
+        assert c.post(claim, headers={"X-API-Token": other_grok}).status_code == 403
+        assert c.post("/audit/work/unblock/demo/4/claim", headers={"X-API-Token": grok}).status_code == 404  # a person's
+        r = c.post(claim, headers={"X-API-Token": grok})
+        assert r.status_code == 200 and r.json()["item"]["lease"]["agent"] == GROK
+        unblock.leases(prs)  # held now: an unattended session as Grok can't take it either
+        with pytest.raises(unblock.Held):
+            unblock.claim(prs, _url(2), "fix-loop:grok-4.7")
+        assert c.post("/audit/work/unblock/demo/2/release", headers={"X-API-Token": opus}).status_code == 409
+        assert c.post("/audit/work/unblock/demo/2/release", headers={"X-API-Token": grok}).status_code == 200
+
+        err, text = _call(c, "unblock_claim", token=opus, repo="demo", pr=3)
+        assert not err and json.loads(text)["item"]["lease"]["agent"] == OPUS
+        err, text = _call(c, "unblock_claim", token=grok, repo="demo", pr=3)
+        assert err and "only that agent" in text
+
+
+def test_the_shared_token_can_read_the_list_but_never_claim(prs: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", "shared-" + "t" * 25)
+    with _api(prs, monkeypatch) as c:
+        monkeypatch.setenv("AI_AUDIT_API_TOKEN", "shared-" + "t" * 25)  # _client cleared it
+        r = c.post("/audit/work/unblock/demo/3/claim", headers={"X-API-Token": "shared-" + "t" * 25})
+        assert r.status_code == 403
+
+
+# ── the CI pass takes the same lease and runs as the author ─────────────────
+
+def _follow(out: Path, urls: dict[str, dict]) -> None:
+    (out / "pack_loop").mkdir(parents=True, exist_ok=True)
+    (out / "pack_loop" / "prs.json").write_text(json.dumps(
+        {u: {"pack_id": f"p-{u[-1]}", "repo": "r", "checkout": "/x/r", "branch": f"fix/pack-loop-{u[-1]}", "fixes": 0,
+             "state": "", "needs_human": False, **extra} for u, extra in urls.items()}))
+
+
+def test_the_ci_pass_passes_over_a_pr_another_session_holds_and_releases_its_own(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {"model": "claude-haiku-5-5"}, "u/2": {"model": "claude-haiku-5-5"}})
+    unblock.claim(out, "u/2", HAIKU)  # an interactive Haiku session holds u/2
+    held_during = []
+
+    def fixer(r, p, v, **kw):
+        held_during.append(unblock.leases(out).get(r.url, {}).get("agent"))
+        r.result_line = "RESULT: pushed"
+        return r
+
+    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda *_p: 10, view=lambda _u: _red(),
+                            fixer=fixer)
+    by = {r.url: r for r in res}
+    assert held_during == [HAIKU]  # u/1's session held its lease, as its author
+    assert by["u/2"].action == "leased" and "holds it" in by["u/2"].error
+    assert "u/1" not in unblock.leases(out) and unblock.leases(out)["u/2"]["agent"] == HAIKU
+    p = json.loads((out / "pack_loop" / "prs.json").read_text())
+    assert p["u/2"]["fixes"] == 0  # passed over: no attempt counted

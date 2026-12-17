@@ -2141,6 +2141,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/work/unblock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Work Unblock
+         * @description The agent PRs that are red, conflicting or waiting on the pre-merge review, and the instructions for
+         *     unblocking them (``auditor/unblock.py``). With an agent's token: only the PRs that agent opened, always (like
+         *     works on like). With no agent token (a person's page, the shared token): every one, read-only. A claim takes the
+         *     author's own token (``POST /audit/work/unblock/{repo}/{pr}/claim``).
+         */
+        get: operations["get_work_unblock_audit_work_unblock_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -6462,6 +6485,15 @@ export interface components {
             /** Verb */
             verb: string;
         };
+        /** PrLease */
+        PrLease: {
+            /** Agent */
+            agent: string;
+            /** At */
+            at: string;
+            /** Until */
+            until: string;
+        };
         /** PrLink */
         PrLink: {
             /** Number */
@@ -8887,6 +8919,55 @@ export interface components {
             "7d": number;
             /** Month */
             month: number;
+        };
+        /** Unblock */
+        Unblock: {
+            /** Agent */
+            agent: string;
+            /** Instruction */
+            instruction: string;
+            /** Items */
+            items: components["schemas"]["UnblockItem"][];
+            /** Mine */
+            mine: boolean;
+            /** Others */
+            others: number;
+            /** Prompt */
+            prompt: string;
+            /** Url */
+            url: string;
+        };
+        /** UnblockItem */
+        UnblockItem: {
+            /** Author */
+            author: string;
+            /** Branch */
+            branch: string;
+            lease: components["schemas"]["PrLease"] | null;
+            /** Model */
+            model: string;
+            /** Number */
+            number: number;
+            /** Repo */
+            repo: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "pack_loop" | "registered";
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "red" | "conflict" | "review";
+            /** Steps */
+            steps: string[];
+            /** Take */
+            take: string;
+            /** Url */
+            url: string;
+            /** Why */
+            why: string;
         };
         /** Unit */
         Unit: {
@@ -13115,6 +13196,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkQueue"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_work_unblock_audit_work_unblock_get: {
+        parameters: {
+            query?: {
+                format?: "json" | "text";
+            };
+            header?: {
+                "x-api-token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Unblock"];
                 };
             };
             /** @description Validation Error */

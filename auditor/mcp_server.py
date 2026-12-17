@@ -287,6 +287,25 @@ async def pr_opened(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
 
 
 @_tool("read")
+async def unblock_list(ctx: Context) -> dict[str, Any]:
+    """The PRs you opened that are blocked: red CI, a conflict with dev, or waiting only on the pre-merge review.
+    Like works on like: an agent sees and takes only its own PRs, fixes and reviews alike. Each item has its state,
+    its lease, and its steps; prompt is the whole procedure. Claim one with unblock_claim before working on it."""
+    request = ctx.request_context.request
+    base = str(request.base_url).rstrip("/") if request is not None else "http://audit-api"
+    return (await _call(ctx, "GET", "/audit/work/unblock", base_url=base)).json()
+
+
+@_tool("write")
+async def unblock_claim(ctx: Context, repo: str, pr: int, release: bool = False) -> dict[str, Any]:
+    """Take the lease on one of your blocked PRs before working on it (release=true drops it when you are done).
+    A 409 means another session holds it: take the next. Only the PR's author may claim it. Push fixes to the PR's
+    own head branch, never a new PR."""
+    action = "release" if release else "claim"
+    return (await _call(ctx, "POST", f"/audit/work/unblock/{_seg(repo)}/{int(pr)}/{action}")).json()
+
+
+@_tool("read")
 async def search(ctx: Context, q: str, repo: str = "", kind: str = "", top_k: int = 5) -> dict[str, Any]:
     """Semantic search over the repos' wiki sections (kind "wiki") and agent packs (kind
     "agent_coding_pack"). Wiki text cites [path:Lx-Ly]: open the cited lines to confirm.

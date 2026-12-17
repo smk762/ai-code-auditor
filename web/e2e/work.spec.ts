@@ -291,6 +291,16 @@ test("a bad count answers with the usage, and a failed loop report leaves the ha
   await expect(page.getByLabel("Agent instruction")).toHaveCount(0); // not the last count's lines
 });
 
+test("the unblock card lists the blocked agent PRs and copies the route's line", async ({ page }) => {
+  const unblock = fixture<{ instruction: string; prompt: string; items: { repo: string; number: number; author: string }[] }>("work/unblock.json");
+  await page.goto("/ui/work/pack-loop");
+  await expect(page.getByLabel("Unblock instruction", { exact: true })).toHaveValue(unblock.instruction);
+  await expect(page.getByLabel("Full unblock instructions")).toHaveValue(unblock.prompt);
+  for (const i of unblock.items) {
+    await expect(page.getByRole("row").filter({ hasText: `${i.repo}#${i.number}` })).toContainText(i.author);
+  }
+});
+
 test("the pack loop page says when nothing has run", async ({ page, api }) => {
   api.answer("/audit/pack-loop.json", { json: { last: null, days: [] } });
   await page.goto("/ui/work/pack-loop");

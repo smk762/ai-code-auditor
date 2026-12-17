@@ -29,6 +29,9 @@ export function PackLoopPage() {
         <ClearPacks />
         {data && <Nights days={data.days} />}
       </Grid>
+      <Grid>
+        <Unblock />
+      </Grid>
       <SidePanel panel={panel} label="Pack">{(id) => <PackPanel id={id} />}</SidePanel>
     </div>
   );
@@ -120,6 +123,42 @@ function ClearPacks() {
           <details className="tbl"><summary>What the agent will read</summary>
             <p className="hint">Served by <a href={apiUrl("/audit/work/clear-packs", { query: { ...query, format: "text" } })}>GET /audit/work/clear-packs</a>.</p>
             <div className="handoff"><textarea readOnly rows={14} value={data.prompt} aria-label="Full clear-packs instructions" /></div>
+          </details>
+        </>
+      )}
+    </Card>
+  );
+}
+
+/** Blocked agent PRs and the hand-off that unblocks them: both come from GET /audit/work/unblock. */
+function Unblock() {
+  const { data, error } = useApi("/audit/work/unblock", undefined, { poll: 60_000 });
+  return (
+    <Card span={12} title="Unblock agent PRs"
+      hint="Agent PRs that are red, conflict with dev, or wait only on the pre-merge review. Like works on like: only the agent that opened a PR fixes or reviews it, so an agent's list holds its own PRs alone.">
+      {error && <p className="err" role="alert">{error}</p>}
+      {!data ? !error && <Waiting /> : (
+        <>
+          <p className="label-line">In the agent that opened them, paste this line:</p>
+          <CopyLine text={data.instruction} label="Unblock instruction" />
+          {!data.items.length ? <Empty>No agent PR is blocked.</Empty> : (
+            <div className="table-wrap"><table>
+              <thead><tr><th>PR</th><th>Waits on</th><th>Opened by</th><th>Lease</th></tr></thead>
+              <tbody>
+                {data.items.map((i) => (
+                  <tr key={i.url}>
+                    <td className="mono"><ExtLink href={i.url}>{`${i.repo}#${i.number}`}</ExtLink></td>
+                    <td>{words(i.state)}</td>
+                    <td className="mono">{i.author}</td>
+                    <td className="muted">{i.lease ? `${i.lease.agent} until ${when(i.lease.until)}` : "free"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table></div>
+          )}
+          <details className="tbl"><summary>What the agent will read</summary>
+            <p className="hint">Served by <a href={apiUrl("/audit/work/unblock", { query: { format: "text" } })}>GET /audit/work/unblock</a>.</p>
+            <div className="handoff"><textarea readOnly rows={14} value={data.prompt} aria-label="Full unblock instructions" /></div>
           </details>
         </>
       )}

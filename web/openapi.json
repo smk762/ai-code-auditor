@@ -14460,6 +14460,30 @@
         "title": "PrDep",
         "type": "object"
       },
+      "PrLease": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "until": {
+            "title": "Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent",
+          "at",
+          "until"
+        ],
+        "title": "PrLease",
+        "type": "object"
+      },
       "PrLink": {
         "additionalProperties": false,
         "properties": {
@@ -22171,6 +22195,140 @@
           "7d"
         ],
         "title": "UnattributedSpend",
+        "type": "object"
+      },
+      "Unblock": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "instruction": {
+            "title": "Instruction",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UnblockItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "mine": {
+            "title": "Mine",
+            "type": "boolean"
+          },
+          "others": {
+            "title": "Others",
+            "type": "integer"
+          },
+          "prompt": {
+            "title": "Prompt",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent",
+          "mine",
+          "items",
+          "others",
+          "prompt",
+          "url",
+          "instruction"
+        ],
+        "title": "Unblock",
+        "type": "object"
+      },
+      "UnblockItem": {
+        "additionalProperties": false,
+        "properties": {
+          "author": {
+            "title": "Author",
+            "type": "string"
+          },
+          "branch": {
+            "title": "Branch",
+            "type": "string"
+          },
+          "lease": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrLease"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "pack_loop",
+              "registered"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "red",
+              "conflict",
+              "review"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Steps",
+            "type": "array"
+          },
+          "take": {
+            "title": "Take",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "repo",
+          "number",
+          "state",
+          "branch",
+          "author",
+          "source",
+          "model",
+          "take",
+          "why",
+          "lease",
+          "steps"
+        ],
+        "title": "UnblockItem",
         "type": "object"
       },
       "Unit": {
@@ -31541,6 +31699,70 @@
           }
         },
         "summary": "Get Work Queue Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/work/unblock": {
+      "get": {
+        "description": "The agent PRs that are red, conflicting or waiting on the pre-merge review, and the instructions for\nunblocking them (``auditor/unblock.py``). With an agent's token: only the PRs that agent opened, always (like\nworks on like). With no agent token (a person's page, the shared token): every one, read-only. A claim takes the\nauthor's own token (``POST /audit/work/unblock/{repo}/{pr}/claim``).",
+        "operationId": "get_work_unblock_audit_work_unblock_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "default": "json",
+              "enum": [
+                "json",
+                "text"
+              ],
+              "title": "Format",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "x-api-token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Api-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Unblock"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Work Unblock",
         "tags": [
           "ui"
         ]
