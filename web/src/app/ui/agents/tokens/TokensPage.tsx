@@ -8,6 +8,7 @@ import { useUrlState } from "@/lib/location";
 import { type Ask, Confirm } from "./Confirm";
 import { type Issue, issueLines, listLine, type Revoke, revokeLines, rotateLines } from "./commands";
 import { NewToken, type Shown } from "./NewToken";
+import { Writes } from "./Writes";
 import "../agents.css";
 
 type Report = Json<"/audit/agents/tokens.json">;
@@ -126,6 +127,7 @@ export function TokensPage() {
         <IssueForm choices={data?.issue} busy={busy} waiting={!!shown} base={base} issue={issue} />
         <RevokeMany busy={busy} base={base} refuse={(text) => setFlash({ text, bad: true })} revoke={revoke} agents={data?.facets.agent} labels={data?.facets.label} />
       </Grid>
+      <div className="trust"><Grid><Writes /></Grid></div>
       <Confirm ask={ask} close={() => setAsk(null)} />
     </div>
   );

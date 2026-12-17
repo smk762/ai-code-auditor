@@ -5,18 +5,27 @@ import { useRouter } from "next/navigation";
 import { useEffect } from "react";
 
 // A card's old id leads to what is in it, and the two copy forms to the line they build: those ids are gone.
-const NOW: Record<string, string> = { "merge-form": "merge-line", "tag-form": "tag-line" };
+const NOW: Record<string, string> = { "merge-form": "merge-line", "tag-form": "tag-line", tagging: "tag-grants-head" };
 const at = (page: string, ids: string) =>
   Object.fromEntries(ids.split(" ").map((id) => [id, `${page}#${NOW[id] ?? id.replace(/-card$/, "")}`]));
 
 /** Old id on /ui/trust → where that part is now. */
 export const TRUST_SECTIONS: Record<string, string> = {
   ...at("/ui/trust/gates", "kpis gates-card gates exit trend history"),
-  ...at("/ui/trust/tagging", "tagging tag-levels tag-grants tag-next tag-recent tag-nightly"),
+  ...at("/ui/trust/policy/tag-grants", "tagging tag-levels tag-grants tag-next tag-recent tag-nightly"),
   ...at("/ui/trust/harness-changes", "changes-card changes spendgain-card spendgain"),
-  ...at("/ui/trust/evidence", "repos causes-card causes fidelity-card fidelity runtime-card runtime"),
-  ...at("/ui/trust/activity", "actions-card actions recur prs flow"),
+  ...at("/ui/trust/gates", "repos causes-card causes fidelity-card fidelity runtime-card runtime recur"),
+  ...at("/ui/agents/tokens", "actions-card actions"),
+  ...at("/ui/prs", "prs"),
+  ...at("/ui/findings/trends", "flow"),
   ...at("/ui/trust/comparisons", "comparisons-card comparisons"),
+};
+
+/** Old id on /ui/trust/activity, which leads to the gates (where the packs that came back are) → where the rest went. */
+export const ACTIVITY_SECTIONS: Record<string, string> = {
+  ...at("/ui/prs", "prs opened"),
+  ...at("/ui/findings/trends", "flow"),
+  ...at("/ui/agents/tokens", "actions"),
 };
 
 /** Old id on /ui/trust/policy → where that part is now. */

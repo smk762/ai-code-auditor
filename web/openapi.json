@@ -28811,7 +28811,7 @@
     },
     "/audit/prs/opened/handoff": {
       "get": {
-        "description": "The instruction for registering one PR: what the activity page copies, and what an agent fetches.\n\nRead-only, no auth. The POST it describes takes the agent's own token.",
+        "description": "The instruction for registering one PR: what the pull requests page copies, and what an agent fetches.\n\nRead-only, no auth. The POST it describes takes the agent's own token.",
         "operationId": "get_opened_handoff_audit_prs_opened_handoff_get",
         "parameters": [
           {

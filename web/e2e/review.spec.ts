@@ -110,7 +110,7 @@ test.describe("Pull requests", () => {
     await expect(rows(page)).toHaveCount(8);
     await page.getByRole("button", { name: "Blocked 2" }).click();
     await expect(rows(page)).toHaveCount(2);
-    await page.getByLabel("Repo").selectOption("forge");
+    await page.getByRole("combobox", { name: "Repo" }).selectOption("forge");
     await expect(page).toHaveURL(/state=blocked&repo=forge$/);
     await expect(rows(page)).toHaveCount(1);
     await expect(page.getByRole("button", { name: "Ready 1" })).toBeVisible();
@@ -158,6 +158,50 @@ test.describe("Pull requests", () => {
     await page.goto("/ui/prs");
     await expect(page.getByRole("alert").filter({ hasText: "No PR intel yet" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Refresh now" })).toBeEnabled();
+  });
+});
+
+test.describe("Agent PRs", () => {
+  const card = (page: import("@playwright/test").Page, title: string) =>
+    page.locator("#agent-prs section.card").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+
+  test("credit an agent only where the server does, and link a PR only over https", async ({ page }) => {
+    await page.clock.setFixedTime(new Date("2026-01-10T12:00:00Z"));
+    await page.goto("/ui/prs");
+    const prs = page.locator("#prs tbody tr");
+    await expect(prs.nth(0)).toContainText("claimed by claude-code:sonnet-demo, not verified");
+    await expect(prs.nth(1)).toContainText("harbour#199");
+    await expect(prs.nth(1).getByRole("link")).toHaveCount(0); // its stored URL is a javascript: one
+    await expect(prs.nth(2).getByRole("link")).toHaveAttribute("href", "https://github.com/acme/lantern/pull/198");
+    await expect(prs.nth(3)).toContainText("revert deadbeef fix cafe1234");
+    await expect(prs.nth(5)).toContainText("no mirror");
+    await card(page, "Agent PRs").getByRole("button", { name: "Next page" }).click();
+    await expect(page).toHaveURL(/\?prs=10$/);
+    await expect(rows(page)).toHaveCount(8); // the open queue above is left as it was
+  });
+
+  test("the PRs agents registered, and the line that registers one", async ({ page }) => {
+    await page.goto("/ui/prs");
+    const opened = card(page, "PRs opened");
+    await expect(opened).toContainText("lantern#210");
+    await expect(opened).toContainText("cursor:grok-4.7");
+    await expect(opened).toContainText("feature");
+    await expect(opened).toContainText("1 later call was logged");
+    const copy = opened.getByRole("button", { name: "Copy the instruction" });
+    await expect(copy).toBeDisabled();
+    await opened.getByLabel("Repo").fill("lantern");
+    await opened.getByLabel("PR number").fill("210");
+    await copy.click();
+    await expect(opened.getByLabel("Agent instruction")).toHaveValue(/format=text/);
+    await opened.getByText("What the agent will read").click();
+    await expect(opened.getByLabel("Full instructions")).toHaveValue(/does not change merge trust/);
+  });
+
+  test("a failed read of the agent PRs leaves the open queue", async ({ page, api }) => {
+    api.answer("/audit/trust/activity.json", { status: 500, json: { detail: "bad file" } });
+    await page.goto("/ui/prs");
+    await expect(page.locator("#agent-prs")).toContainText("500 bad file");
+    await expect(rows(page)).toHaveCount(8);
   });
 });
 

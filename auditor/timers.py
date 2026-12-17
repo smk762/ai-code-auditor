@@ -263,7 +263,7 @@ def _stat_tag_nightly(out: Path) -> dict[str, str]:
     refused = sum(c.get("outcome") == "refused" for c in calls)
     return {"summary": t.get("note") or (f"{t.get('date')}: {len(calls)} asked, "
                                          + (f"tagged {', '.join(tagged[:3])}" if tagged else "none tagged")
-                                         + f", {refused} refused"), "at": t.get("at") or "", "link": "/ui/trust/tagging"}
+                                         + f", {refused} refused"), "at": t.get("at") or "", "link": "/ui/trust/policy/tag-grants"}
 
 
 STATS: dict[str, Callable[[Path], dict[str, str]]] = {

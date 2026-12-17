@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { STATIC } from "../../../../routes.mjs";
 import { agentLine, cameBackAs, daysAhead, epicNeeds, gateNumber, pct, pct1, personLine, prName, reading, signed, usd, waitingFor } from "./fmt";
-import { movedTo, POLICY_SECTIONS, TRUST_SECTIONS, unitHash } from "./sections";
+import { ACTIVITY_SECTIONS, movedTo, POLICY_SECTIONS, TRUST_SECTIONS, unitHash } from "./sections";
 
 describe("numbers", () => {
   it("rounds a rate at a glance, and keeps a tenth where it decides a gate", () => {
@@ -65,8 +65,10 @@ describe("links", () => {
     expect(cameBackAs("scan 7 reports it")).toEqual({ pack: null, text: "scan 7 reports it" });
   });
   it("sends every old section to a page that exists", () => {
-    for (const to of [...Object.values(TRUST_SECTIONS), ...Object.values(POLICY_SECTIONS)]) expect(STATIC).toContain(to.split("#")[0]);
-    expect(movedTo(TRUST_SECTIONS, "#tagging")).toBe("/ui/trust/tagging#tagging");
+    for (const to of [...Object.values(TRUST_SECTIONS), ...Object.values(POLICY_SECTIONS), ...Object.values(ACTIVITY_SECTIONS)]) expect(STATIC).toContain(to.split("#")[0]);
+    expect(movedTo(TRUST_SECTIONS, "#tagging")).toBe("/ui/trust/policy/tag-grants#tag-grants-head");
+    expect(movedTo(ACTIVITY_SECTIONS, "#prs")).toBe("/ui/prs#prs");
+    expect(movedTo(ACTIVITY_SECTIONS, "#recur")).toBeNull(); // on the gates, where the old address leads
     expect(movedTo(POLICY_SECTIONS, "#grants")).toBe("/ui/trust/policy/merge-grants#grants");
     expect(movedTo(TRUST_SECTIONS, "#gates-card")).toBe("/ui/trust/gates#gates");
     expect(movedTo(POLICY_SECTIONS, "#tag-form")).toBe("/ui/trust/policy/tag-grants#tag-line");

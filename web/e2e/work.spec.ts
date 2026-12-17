@@ -297,6 +297,17 @@ test("the pack loop page says when nothing has run", async ({ page, api }) => {
   await expect(page.getByText("No run report yet.")).toBeVisible();
 });
 
+test("the pack loop page shows what its sessions ended in, and a failed read of that leaves the rest", async ({ page, api }) => {
+  await page.goto("/ui/work/pack-loop");
+  const errors = page.locator("main section.card").filter({ has: page.getByRole("heading", { name: "Provider errors in the pack loop", exact: true }) });
+  await expect(errors).toContainText("2 of 21 sessions ended in an error");
+  await expect(errors.getByRole("row").filter({ hasText: "429" })).toContainText("new");
+  api.answer("/audit/night/provider-errors.json", { status: 500, json: { detail: "log unreadable" } });
+  await page.reload();
+  await expect(page.getByRole("alert").filter({ hasText: "log unreadable" })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Last run" })).toBeVisible();
+});
+
 test("history shows the trend as charts and tables, and the packs closed last", async ({ page, api }) => {
   await page.goto("/ui/work/history?repo=forge");
   await expect(page.getByRole("img", { name: "Packs closed per week in forge, by outcome" })).toBeVisible();
