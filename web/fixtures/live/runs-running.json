@@ -64,10 +64,12 @@
  "total": 2,
  "pipelines": {
   "ecosystem-audit": 1,
-  "repo-audit": 1
+  "repo-audit": 4
  },
  "statuses": {
-  "running": 2
+  "failed": 1,
+  "running": 2,
+  "success": 2
  },
  "filters": {
   "pipeline": "",

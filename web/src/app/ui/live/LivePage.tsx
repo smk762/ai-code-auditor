@@ -3,17 +3,24 @@ import "./live.css";
 import { useEffect, useState } from "react";
 import { AppLink } from "@/components/AppLink";
 import { Card, Empty, Grid, PageHead, StaleNote, Waiting } from "@/components/ui";
-import { useApi } from "@/lib/api";
+import { type Loaded, useApi } from "@/lib/api";
 import { ago, int } from "@/lib/format";
 import { untilRun } from "../timers/timers";
-import { clock, finished, type Item, running, snapshotAge, standingDue, upcoming, WINDOW } from "./live";
+import { clock, finished, finishedStatuses, type Item, running, snapshotAge, standingDue, upcoming, WINDOW } from "./live";
 
 /** How often the page reads again while it is in view. */
 export const POLL = 15_000;
+/** How many of the newest finished pipeline runs "Finished" reads. */
+const DONE_LIMIT = 50;
 const KIND = { job: "job", run: "pipeline run", agent: "standing agent", pack: "pack" } as const;
 
-function Feed({ items, at, empty }: { items: Item[]; at: (i: Item) => string; empty: string }) {
-  if (!items.length) return <Empty>{empty}</Empty>;
+/** `from` are the reads the list is made of: until each has answered, an empty list knows nothing, so it says
+ *  "Loading…" or why a read failed rather than that there is nothing. */
+function Feed({ items, at, empty, from }: { items: Item[]; at: (i: Item) => string; empty: string; from: Loaded<unknown>[] }) {
+  if (!items.length) {
+    const missing = from.filter((r) => r.data === undefined);
+    return missing.length ? <Waiting error={missing.find((r) => r.error)?.error} /> : <Empty>{empty}</Empty>;
+  }
   return (
     <ul className="feed">
       {items.map((i) => (
@@ -36,7 +43,9 @@ export function LivePage() {
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), POLL); return () => clearInterval(t); }, []);
   const timers = useApi("/audit/timers.json", undefined, opt);
   const live = useApi("/audit/runs.json", { query: { status: "running", limit: 20 } }, opt);
-  const done = useApi("/audit/runs.json", { query: { limit: 30 } }, opt);
+  // finished runs only, by the statuses the running read's facets name: else runs left "running" crowd them out
+  const done = useApi("/audit/runs.json", { query: { status: finishedStatuses(live.data?.statuses ?? {}), limit: DONE_LIMIT } },
+    { ...opt, skip: !live.data });
   const agents = useApi("/audit/standing-agents.json", undefined, opt);
   const held = useApi("/audit/work/queue.json", { query: { show: "in_flight", sort: "updated", limit: 20 } }, opt);
   const reads = [timers, live, done, agents, held];
@@ -51,6 +60,12 @@ export function LivePage() {
   const due = standingDue(agents.data?.agents ?? []);
   const past = finished(units, done.data?.runs ?? [], agents.data?.agents ?? [], now);
   const heldMore = (held.data?.total ?? 0) - (held.data?.rows.length ?? 0);
+  const runsMore = (live.data?.total ?? 0) - (live.data?.runs.length ?? 0);
+  const doneRuns = done.data?.runs ?? [];
+  const oldest = doneRuns.at(-1)?.started_at;
+  // the page holds the newest-started finished runs: when more exist and even the oldest of those started within the
+  // window, an earlier-started run may also have finished in it
+  const doneCut = (done.data?.total ?? 0) > doneRuns.length && !!oldest && now - Date.parse(oldest) <= WINDOW;
 
   return (
     <div className="live-page">
@@ -59,11 +74,15 @@ export function LivePage() {
       {failed.map((e) => <StaleNote key={e} error={e} />)}
       <Grid label="Live">
         <Card span={12} title={`Running now (${int(nowItems.length)})`}
-          hint={heldMore > 0 ? <>The {int(held.data?.rows.length ?? 0)} packs moved last are listed: <AppLink href="/ui/work?show=in_flight">all {int(held.data?.total ?? 0)} in flight</AppLink>.</> : undefined}>
-          <Feed items={nowItems} at={(i) => `since ${clock(i.at, now)}`} empty="Nothing is running." />
+          hint={heldMore > 0 || runsMore > 0 ? <>
+            {runsMore > 0 && <>The {int(live.data?.runs.length ?? 0)} pipeline runs started last are listed: <AppLink href="/ui/runs?status=running">all {int(live.data?.total ?? 0)} running</AppLink>. </>}
+            {heldMore > 0 && <>The {int(held.data?.rows.length ?? 0)} packs moved last are listed: <AppLink href="/ui/work?show=in_flight">all {int(held.data?.total ?? 0)} in flight</AppLink>.</>}
+          </> : undefined}>
+          <Feed items={nowItems} at={(i) => `since ${clock(i.at, now)}`} empty="Nothing is running." from={[timers, live, held]} />
         </Card>
         <Card span={6} title={`Next ${WINDOW / 3_600_000} hours (${int(next.length)})`} hint={<>Scheduled jobs. <AppLink href="/ui/timers">Every job and its schedule</AppLink>.</>}>
-          <Feed items={next} at={(i) => untilRun(i.at, now)} empty={listAge ? `No job is due in the next day, by a job list written ${listAge} ago.` : "No job is due in the next day."} />
+          <Feed items={next} at={(i) => untilRun(i.at, now)} empty={listAge ? `No job is due in the next day, by a job list written ${listAge} ago.` : "No job is due in the next day."}
+            from={[timers]} />
           {!!due.length && (
             <details className="standing"><summary>Standing agents ({int(due.length)})</summary>
               <ul className="feed">{due.map((a) => (
@@ -74,8 +93,9 @@ export function LivePage() {
             </details>
           )}
         </Card>
-        <Card span={6} title={`Finished in the last ${WINDOW / 3_600_000} hours (${int(past.length)})`} hint={<><AppLink href="/ui/runs">Every run</AppLink>.</>}>
-          <Feed items={past} at={(i) => ago(i.at, now)} empty="Nothing finished in the last day." />
+        <Card span={6} title={`Finished in the last ${WINDOW / 3_600_000} hours (${int(past.length)})`}
+          hint={<>{doneCut && <>The {int(doneRuns.length)} pipeline runs started last are listed, and more may have finished. </>}<AppLink href="/ui/runs">Every run</AppLink>.</>}>
+          <Feed items={past} at={(i) => ago(i.at, now)} empty="Nothing finished in the last day." from={[timers, done, agents]} />
         </Card>
       </Grid>
     </div>

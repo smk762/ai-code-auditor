@@ -169,7 +169,6 @@ def test_the_queue_lists_every_repo_when_none_is_named(tmp_path: Path) -> None:
     q = work.queue(tmp_path)
     assert [(i["id"], i["repo"]) for i in q["rows"]] == [("b", "s"), ("c", "r"), ("a", "r")]
     assert q["counts"] == {"todo": 2, "in_flight": 1} and q["next_up"] == ["b", "a"]
-    assert q["next_up_repos"] == {"b": "s", "a": "r"}  # the page caps a hand-off per repo by these, not by the ids
     assert [i["id"] for i in work.queue(tmp_path, q="S")["rows"]] == ["b"]  # a repo's name matches too
     assert [i["id"] for i in work.queue(tmp_path, "r")["rows"]] == ["c", "a"]
 

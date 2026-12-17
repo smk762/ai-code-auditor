@@ -39,6 +39,21 @@ test("reads again while in view, and a failed read leaves the rest", async ({ pa
   await expect.poll(reads).toBeGreaterThan(first);
 });
 
+test("a card whose read failed says so, not that there is nothing", async ({ page, api }) => {
+  api.answer("/audit/timers.json", { status: 500, json: { detail: "job list unreadable" } });
+  await page.goto("/ui/live");
+  await expect(card(page, /^Running now/).locator(".feed > li").first()).toBeVisible(); // runs and packs still show
+  await expect(card(page, /^Next 24 hours/).getByRole("alert")).toContainText("job list unreadable");
+  await expect(page.getByText("No job is due in the next day.")).toHaveCount(0);
+});
+
+test("finished runs are read by status, so runs left running can't crowd them out", async ({ page, api }) => {
+  await page.goto("/ui/live");
+  await expect(card(page, /^Finished in the last 24 hours/).getByRole("link", { name: "repo-audit-0100" })).toBeVisible();
+  expect(api.calls.filter((c) => c.includes("/audit/runs.json") && !c.includes("status=running")))
+    .toContainEqual(expect.stringContaining("status=failed%2Csuccess"));
+});
+
 test("an idle auditor says so", async ({ page, api }) => {
   const none = { ...fixture<object>("live/runs-running.json"), runs: [], total: 0 };
   api.answer("/audit/runs.json", { json: none });

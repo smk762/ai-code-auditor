@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clock, finished, HOUR, running, snapshotAge, standingDue, upcoming, WINDOW } from "./live";
+import { clock, finished, finishedStatuses, HOUR, running, snapshotAge, standingDue, upcoming, WINDOW } from "./live";
 
 const NOW = Date.parse("2026-11-20T14:10:00Z");
 const iso = (h: number) => new Date(NOW + h * HOUR).toISOString();
@@ -83,5 +83,26 @@ describe("review fixes", () => {
     expect(clock(iso(-48), NOW)).toContain(String(new Date(iso(-48)).getDate()));
     expect(clock(iso(-48), NOW)).not.toBe(new Date(iso(-48)).toLocaleTimeString(undefined, hm));
     expect(clock("", NOW)).toBe("—");
+  });
+});
+
+describe("pre-merge review fixes", () => {
+  it("lists a job only while its service runs, not for a journal start with no end", () => {
+    const rebooted = unit({ unit: "ai-audit-watchdog", health: "ok", runs: [{ result: "running", started_at: iso(-30), ended_at: "" }] });
+    expect(running([rebooted], [], [], NOW)).toEqual([]);
+  });
+  it("keeps a long run's stage and progress, and flags its age rather than claiming it went quiet", () => {
+    const [r] = running([], [run({ status: "running", started_at: iso(-13), current_stage: "scan", repos_total: 4, repos_completed: 3 })], [], NOW);
+    expect(r?.tone).toBe("critical");
+    expect(r?.note).toBe("repo-audit · at scan · 3 of 4 repos · started 13.0 h ago: it may have stopped without saying so");
+  });
+  it("gives a findings count only for a run that got through", () => {
+    const items = finished([], [run({ run_id: "f", status: "failed", findings: 0 }), run({ run_id: "s", finished_at: iso(-2) })], [], NOW);
+    expect(items.map((i) => i.note)).toEqual(["failed · repo-audit", "success · repo-audit · 3 findings"]);
+  });
+  it("asks for every finished status the facets name, and no filter when there is none", () => {
+    expect(finishedStatuses({ running: 3, success: 9, failed: 1 })).toBe("failed,success");
+    expect(finishedStatuses({ running: 3 })).toBe("");
+    expect(finishedStatuses({})).toBe("");
   });
 });

@@ -27,14 +27,17 @@ const key = (i: Item) => { const t = ms(i.at); return Number.isNaN(t) ? 0 : t; }
 const newestFirst = (a: Item, b: Item) => key(b) - key(a) || a.key.localeCompare(b.key);
 const mins = (s: number | null | undefined) => (s == null ? "" : s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);
 const TONE: Record<string, string> = { success: "ok", failed: "critical", skipped: "" };
+/** A pipeline run that ended with these got through: its findings count means something. */
+const COMPLETED = new Set(["success", "completed", "partial", "partial_success"]);
 
 /** Running now: jobs whose service is up, pipeline runs not finished, packs an agent holds. Newest start first.
- *  `asOf` is when the job list was written: a job running then, in a list older than its usual run, may be done. */
+ *  `asOf` is when the job list was written: a job running then, in a list older than its usual run, may be done.
+ *  A job counts only by its service's state: a journal start with no end (a reboot mid-run) is not a running job. */
 export function running(units: Units, runs: Runs, packs: Packs, now = Date.now(), asOf?: string | null): Item[] {
   const age = now - ms(asOf);
   const jobs = units.flatMap((u): Item[] => {
+    if (u.health !== "running") return [];
     const r = u.runs.find((x) => x.result === "running");
-    if (u.health !== "running" && !r) return [];
     const typical = u.median_s ? `usually takes ${mins(u.median_s)}` : "";
     const old = age > Math.max((u.median_s ?? 0) * 1000, SNAPSHOT_OLD);
     return [{ key: `job:${u.unit}`, kind: "job", what: shortName(u.unit), href: jobUrl(u.unit), at: r?.started_at || u.last_start,
@@ -44,9 +47,11 @@ export function running(units: Units, runs: Runs, packs: Packs, now = Date.now()
   const pipelines = runs.filter((r) => r.status === "running").map((r): Item => {
     const stale = now - ms(r.started_at) > STALE;
     const progress = r.repos_total ? `${r.repos_completed} of ${r.repos_total} repos` : "";
+    // a run records no "last moved", so only its age can be told: it may still be working
     return { key: `run:${r.run_id}`, kind: "run", what: r.run_id, href: runUrl(r.run_id), at: r.started_at ?? "",
-      note: stale ? "still marked running, but nothing for hours: it may have stopped without saying so"
-        : [r.pipeline, r.current_stage && `at ${r.current_stage}`, progress].filter(Boolean).join(" · "), tone: stale ? "critical" : "warn" };
+      note: [r.pipeline, r.current_stage && `at ${r.current_stage}`, progress,
+        stale && `started ${mins((now - ms(r.started_at)) / 1000)} ago: it may have stopped without saying so`].filter(Boolean).join(" · "),
+      tone: stale ? "critical" : "warn" };
   });
   const held = packs.map((p): Item => {
     const stale = now - ms(p.status_updated_at) > STALE;
@@ -86,6 +91,11 @@ export const snapshotAge = (asOf: string | null | undefined, now = Date.now()) =
 /** The standing agents that will run again: they say when in words ("daily at 08:30 UTC"), not as a time. */
 export const standingDue = (agents: Agents) => agents.filter((a) => a.status === "waiting" || a.status === "ok" || a.status === "overdue");
 
+/** The run statuses to ask for when listing finished runs: every one the facets name but "running", so a day of
+ *  runs still marked running can't push finished ones off the page. Empty (no filter) when there are none. */
+export const finishedStatuses = (statuses: Record<string, number>) =>
+  Object.keys(statuses).filter((s) => s !== "running").sort().join(",");
+
 /** Ended within `window`: job runs, pipeline runs and standing agents' runs, newest first. */
 export function finished(units: Units, runs: Runs, agents: Agents, now = Date.now(), window = WINDOW): Item[] {
   const recent = (iso: string | null | undefined) => now - ms(iso) <= window && ms(iso) <= now;
@@ -95,7 +105,7 @@ export function finished(units: Units, runs: Runs, agents: Agents, now = Date.no
   })));
   const pipelines = runs.filter((r) => r.status !== "running" && recent(r.finished_at)).map((r): Item => ({
     key: `run:${r.run_id}`, kind: "run", what: r.run_id, href: runUrl(r.run_id), at: r.finished_at ?? "",
-    note: [r.status, r.pipeline, `${r.findings} findings`].join(" · "), tone: TONE[r.status] ?? (r.status === "partial" ? "warn" : ""),
+    note: [r.status, r.pipeline, COMPLETED.has(r.status) && `${r.findings} findings`].filter(Boolean).join(" · "), tone: TONE[r.status] ?? (r.status === "partial" ? "warn" : ""),
   }));
   const standing = agents.flatMap((a) => a.runs.filter((r) => recent(r.at)).map((r): Item => ({
     key: `agent:${a.id}:${r.at}`, kind: "agent", what: a.id, href: "/ui/timers", at: r.at,
