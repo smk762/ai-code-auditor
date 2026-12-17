@@ -421,9 +421,10 @@ def _review_status(state="FAILURE"):
     return {"__typename": "StatusContext", "context": "pre-merge review", "state": state}
 
 
-def test_a_pr_waiting_only_on_the_pre_merge_review_gets_a_review_on_claude(tmp_path, monkeypatch):
-    """The house rules' review is a Claude Code skill, and a review by the PR's author is anchored on its own view: an
-    outside model's PR, or any PR, gets a separate Claude review session, counted apart from fixes."""
+def test_a_pr_waiting_only_on_the_pre_merge_review_gets_a_review_by_its_author(tmp_path, monkeypatch):
+    """Like works on like (owner, 2026-12-17): a review session runs as the PR's author, counted apart from fixes.
+    An outside model's PR has no unattended review (the fix loop has none) and no interactive agent is a fix-loop
+    agent, so nobody could take it: it goes to a person (needs-human) on first sight, never to another model."""
     out = tmp_path / "out"
     _follow(out, {"u/1": {"model": "gemini/gemini-4-neon"}, "u/2": {}, "u/3": {"reviews": pack_loop.MAX_REVIEWS},
                   "u/4": {}})
@@ -444,9 +445,14 @@ def test_a_pr_waiting_only_on_the_pre_merge_review_gets_a_review_on_claude(tmp_p
 
     res = pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda *_p: 10,
                             view=lambda u: {"state": "OPEN", "statusCheckRollup": views[u]}, fixer=fixer)
-    assert sorted(sessions) == [("u/1", "review", pack_loop.MODEL, 0, 1), ("u/2", "red", pack_loop.MODEL, 1, None)]
+    assert sorted(sessions) == [("u/2", "red", pack_loop.MODEL, 1, None)]
     assert {r.url: r.state for r in res} == {"u/1": "review", "u/2": "red", "u/3": "review", "u/4": "pending"}
-    assert labelled == [("u/3", f"the pre-merge review is still missing after {pack_loop.MAX_REVIEWS} review sessions")]
+    left = next(r for r in res if r.url == "u/1")
+    assert left.action == "needs_human" and "fix-loop:gemini-4-neon" in left.error and "a person" in left.error
+    assert [u for u, _ in labelled] == ["u/1", "u/3"]
+    assert labelled[1][1] == f"the pre-merge review is still missing after {pack_loop.MAX_REVIEWS} review sessions"
+    prs = json.loads((out / "pack_loop" / "prs.json").read_text())
+    assert prs["u/1"]["needs_human"] and "reviews" not in prs["u/1"]  # handed over, no session paid for
 
 
 def test_the_review_session_is_claude_with_the_review_prompt(tmp_path, monkeypatch):
@@ -1035,12 +1041,9 @@ def test_branch_worktree_refuses_to_reset_a_local_branch_ahead_of_origin(tmp_pat
     assert git(co, "rev-parse", "fix/kept").strip() == tip
 
 
-def test_a_review_session_for_an_outside_model_uses_claude(tmp_path, monkeypatch):
-    seen = {}
-
+def test_a_review_session_for_an_outside_model_never_runs_on_another_model(tmp_path, monkeypatch):
     def fake_run(binary, prompt, cwd, **kw):
-        seen["model"] = kw.get("model")
-        return {"is_error": False, "result": "RESULT: reviewed", "total_cost_usd": 0, "num_turns": 1}
+        raise AssertionError("a review of a Grok PR ran on another model")
 
     monkeypatch.setattr(pack_loop, "run_session", fake_run)
     monkeypatch.setattr(pack_loop, "branch_worktree", lambda checkout, branch: tmp_path)
@@ -1048,7 +1051,7 @@ def test_a_review_session_for_an_outside_model_uses_claude(tmp_path, monkeypatch
     out = pack_loop.fix_pr(r, {"branch": "fix/x", "checkout": str(tmp_path), "reviews": 1},
                            {"headRefName": "fix/x"}, binary="claude", budget_usd=1,
                            model="xai/grok-4.7", max_fixes=3)
-    assert seen["model"] == pack_loop.MODEL == out.model
+    assert "fix-loop:grok-4.7" in out.error and not out.session_id
 
 
 def test_a_timed_out_session_takes_its_tool_processes_with_it(tmp_path):
@@ -1694,3 +1697,31 @@ def test_the_ci_pass_starts_no_fix_where_a_scoped_suspension_covers_the_pr(tmp_p
                                               "u/4": "fix"}
     saved = json.loads((out / "pack_loop" / "prs.json").read_text())
     assert saved["u/1"]["fixes"] == 0  # not an attempt
+
+
+def test_a_pr_labelled_needs_human_on_the_forge_gets_no_more_sessions(tmp_path, monkeypatch):
+    """An interactive agent (or a person) labelled it needs-human on the forge: the CI pass reads the labels and
+    starts no paid session on it, however red it is."""
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {}, "u/2": {}})
+    monkeypatch.setattr(pack_loop, "needs_human", lambda *_a: (_ for _ in ()).throw(AssertionError("labelled twice")))
+    red = [_check("FAILURE")]
+    views = {"u/1": {"state": "OPEN", "statusCheckRollup": red, "labels": [{"name": "needs-human"}]},
+             "u/2": {"state": "OPEN", "statusCheckRollup": red, "labels": [{"name": "bug"}]}}
+    sessions = []
+
+    def fixer(r, p, v, **kw):
+        sessions.append(r.url)
+        return r
+
+    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda *_p: 10, view=views.__getitem__,
+                            fixer=fixer)
+    assert sessions == ["u/2"]
+    assert next(r for r in res if r.url == "u/1").action == "needs_human"
+    # the label is read again each pass, not kept: a person who takes it off hands the PR back to the loop
+    assert json.loads((out / "pack_loop" / "prs.json").read_text())["u/1"]["needs_human"] is False
+    views["u/1"]["labels"] = []
+    sessions.clear()
+    pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda *_p: 10, view=views.__getitem__,
+                      fixer=fixer)
+    assert sorted(sessions) == ["u/1", "u/2"]

@@ -75,7 +75,9 @@ A session ends when its PR is open: it doesn't watch CI. The loop's **CI pass** 
 of a run and at its end (waiting up to ``ci_wait_s`` for checks still running, which costs nothing): green is done,
 pending waits for the next pass, and red or conflicting starts one fix session on the PR's branch, with the failure
 log. A PR whose only red check is the house rules' ``pre-merge review`` status, once its other checks are done,
-gets a review session instead (:data:`REVIEW`, always on :data:`MODEL`, at most :data:`MAX_REVIEWS`). After
+gets a review session instead (:data:`REVIEW`, at most :data:`MAX_REVIEWS`). Every session runs as the PR's author
+(like works on like, :mod:`auditor.unblock`), under the PR's lease; a PR no unattended harness can take as its author
+waits for that agent to take it interactively. After
 :data:`MAX_CI_FIXES` fix sessions, or one that says it can't, the PR is labelled ``needs-human`` with a
 comment, as the house rules say. The PRs it follows are kept in ``pack_loop/prs.json``.
 
@@ -127,6 +129,7 @@ from auditor import (
     limits,
     pack_feedback,
     pack_preflight,
+    pr_lease,
     risk,
     rule_hold,
     suspension,
@@ -204,7 +207,7 @@ HARNESS_PATHS = ("*config/prompts.yaml", "*config/guard_seeds.yaml", "*config/au
 # Kinds whose change is a guard across repos: CLAUDE.md wants a person and a harness-change record.
 PERSON_KINDS = frozenset({"class_guard", "rule_fix"})
 PROJECT_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "package.json")
-REPORT_DIR = "pack_loop"
+REPORT_DIR = pr_lease.REPORT_DIR
 PRS_NAME = "prs.json"
 MAX_CI_FIXES = 3
 # A PR whose only red check is the house rules' `pre-merge review` status (auditor/pre_merge_review.py) needs a review,
@@ -279,8 +282,8 @@ REVIEW = """You are running unattended in the review pass of the ai-code-auditor
 decide, act, and finish.
 
 Your working directory is a git worktree of {repo} on branch {branch}: the branch of {pr_url} (pack {pack_id}). Work
-only here. Another agent wrote this PR and you are its reviewer: you didn't write it, so don't take its description's
-word for what it does. Its only red check is the `pre-merge review` status: the house rules require a review of its
+only here. Another session of your model wrote this PR and you are its reviewer: you didn't write it in this session,
+so don't take its description's word for what it does. Its only red check is the `pre-merge review` status: the house rules require a review of its
 head before it merges (it touches a sensitive path, the merge policy or the workflows). This is review session
 {attempt} of at most {max_reviews} for this PR.
 
@@ -460,7 +463,7 @@ class CiResult:
     pack_id: str
     repo: str
     state: str  # green | pending | red | review | conflict | merged | closed | unknown
-    action: str = "none"  # none | fix | review | needs_human | suspended
+    action: str = "none"  # none | fix | review | needs_human | suspended | left (no harness runs as its author) | leased
     started_at: str = ""
     model: str = ""
     agent: str = ""  # the agent the session ran as: its harness and model (trailers.agent_for), the token it was given
@@ -1444,7 +1447,8 @@ def review_only(view: dict[str, Any]) -> bool:
 
 
 def gh_view(url: str) -> dict[str, Any]:
-    out = subprocess.run(["gh", "pr", "view", url, "--json", "state,mergeable,headRefName,statusCheckRollup"],
+    out = subprocess.run(["gh", "pr", "view", url, "--json",
+                          "state,mergeable,headRefName,statusCheckRollup,labels,isDraft"],
                          capture_output=True, **LENIENT_TEXT, timeout=60, check=True).stdout
     return json.loads(out or "{}")
 
@@ -1548,8 +1552,15 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     from the PR branch in the working checkout, fetched on its own, never from the mirror), and only the repo's
     packs are skipped.
 
-    The fix session runs on *model* if given, else on the model that opened the PR (so a tier's cost includes its
-    own CI fixes), else on :data:`MODEL`."""
+    Like works on like (owner, 2026-12-17; :mod:`auditor.unblock`): every session, fix or review, runs as the agent
+    that opened the PR, on its recorded model (else :data:`MODEL`), never another. Where the loop has no unattended
+    harness for that agent in that state (a review of a fix-loop model's PR), no interactive agent can take it
+    either, so it goes to a person (``needs-human``); any other agent without one is left (``action`` ``left``) for
+    its author to take through ``GET /audit/work/unblock``. *model* (``pack-loop --model``) picks the packs' sessions
+    only, never a PR's. Each session holds the PR's lease (:func:`auditor.pr_lease.claim`), the one interactive
+    agents take, so a PR another session holds is passed over (``action`` ``leased``) before anything is written to
+    it. A ``needs-human`` label on the forge stops sessions while it stays on the PR."""
+    del model  # a PR's sessions run as its author, whatever model the run's packs were forced onto
     out = Path(output_dir)
     prs = _load_prs(out)
     live = {u: p for u, p in prs.items() if p.get("state") not in ("merged", "closed") and not p.get("needs_human")}
@@ -1583,43 +1594,75 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
         p = live[url]
         p["state"], p["checked_at"] = state, datetime.now(UTC).isoformat(timespec="seconds")
         r = CiResult(url=url, pack_id=str(p.get("pack_id")), repo=str(p.get("repo")), state=state)
-        if state in ("red", "conflict", "review"):
-            # a review runs on Claude whoever wrote the PR, and counts apart from fixes
+        if any(str((lb or {}).get("name") or "") == "needs-human" for lb in v.get("labels") or []):
+            # a person (or an agent, by the house rules) handed it over on the forge: no paid session while the label
+            # stays. Read again each pass, not kept: a person who takes the label off hands the PR back.
+            r.action = "needs_human"
+        elif state in ("red", "conflict", "review") and (held := pr_lease.leases(out).get(url)):
+            # an interactive session (or another run) holds it: no session, and nothing written to the forge under it
+            r.action, r.error = "leased", f"lease held: {held.get('agent')} holds it until {held.get('until')}"[:500]
+        elif state in ("red", "conflict", "review"):
+            # a review counts apart from fixes; both run as the PR's author (auditor/unblock.py)
             counter, most = ("reviews", MAX_REVIEWS) if state == "review" else ("fixes", max_fixes)
-            want = MODEL if state == "review" else model or str(p.get("model") or "") or MODEL
+            recorded = str(p.get("model") or "") or MODEL
+            author = session_agent(recorded)
+            want, left = pr_lease.unattended_model({"author": author, "model": recorded, "state": state})
             if int(p.get(counter) or 0) >= most:
                 r.action = "needs_human"
                 why = (f"the pre-merge review is still missing after {p.get(counter)} review sessions"
                        if state == "review" else f"still {state} after {p.get(counter)} fix sessions")
                 needs_human(url, Path(str(p.get("checkout"))), why)
                 p["needs_human"] = True
-            elif sus := suspension.covering(
-                    r.repo, classes.get(r.pack_id) or UNCLASSIFIED,
-                    agent_for(want, CLAUDE_CODE_TOOL if state == "review" else harness_for(want)), output_dir=out):
+            elif not want and author.startswith(f"{OUTSIDE_TOOL}:"):
+                # no interactive agent is ever a fix-loop agent, so nobody could take it: left, it would wait forever
+                why = (f"the pack loop has no unattended {'review' if state == 'review' else 'session'} that runs as "
+                       f"{author}, and no interactive agent runs as it either, so a person takes it (or runs the "
+                       "review and posts its marker)")
+                r.action, r.error = "needs_human", why[:500]
+                needs_human(url, Path(str(p.get("checkout"))), why)
+                p["needs_human"] = True
+            elif not want:
+                r.action, r.error = "left", left[:500]
+            elif sus := suspension.covering(r.repo, classes.get(r.pack_id) or UNCLASSIFIED, author, output_dir=out):
                 # the agent fix_pr would run as, in its repo and its pack's class: a suspension there starts nothing
                 r.action, r.error = "suspended", f"autonomy suspended ({sus['id']}): {sus['reason']}"[:500]
             elif (cap := _fix_cap(want, per_pack_usd, room)) is None:
                 r.error = f"budget: no {'review' if state == 'review' else 'fix'} session"
             else:
-                # the repo's one fetch of the run comes first, as for a pack, but a failed one holds no PR: its session
-                # works from the PR branch in the working checkout, which branch_worktree fetches on its own
-                synced(r.repo)
-                p[counter] = int(p.get(counter) or 0) + 1
-                r.model = want
-                _save_prs(out, {**prs, **live})  # the attempt counts before it's paid for, so a crash can't repeat it
                 try:
-                    kw = {} if fixer else {"output_dir": out}
-                    r = (fixer or fix_pr)(r, p, v, binary=binary, budget_usd=cap, model=r.model,
-                                          max_fixes=max_fixes, **kw)
-                except Exception as exc:  # one PR's crash must not end the pass for the others
-                    logger.exception("pack-loop: CI fix session for %s failed", url)
-                    r.action, r.error = "fix", f"{type(exc).__name__}: {exc}"[:500]
-                spent_on = provider_of(r.model or MODEL)
-                paid[spent_on] = paid.get(spent_on, 0.0) + float(r.cost_usd or 0)
-                if r.result_line.startswith("RESULT: cant_fix"):
-                    needs_human(url, Path(str(p.get("checkout"))), r.result_line.removeprefix("RESULT: ")[:500])
-                    p["needs_human"] = True
-                    r.action = "needs_human"
+                    lease = pr_lease.claim(out, url, author)
+                except pr_lease.Held as exc:  # an interactive session (or another run) has it: no second session
+                    r.action, r.error = "leased", f"lease held: {exc}"[:500]
+                except OSError as exc:  # a lease file that can't be written holds this PR only, not the pass
+                    logger.exception("pack-loop: couldn't take the lease on %s", url)
+                    r.error = f"lease: {type(exc).__name__}: {exc}"[:500]
+                else:
+                    try:
+                        # the repo's one fetch of the run comes first, as for a pack, but a failed one holds no PR:
+                        # its session works from the PR branch in the working checkout, which branch_worktree
+                        # fetches on its own
+                        synced(r.repo)
+                        p[counter] = int(p.get(counter) or 0) + 1
+                        r.model = want
+                        _save_prs(out, {**prs, **live})  # the attempt counts before it's paid for: no repeat on a crash
+                        try:
+                            kw = {} if fixer else {"output_dir": out}
+                            r = (fixer or fix_pr)(r, p, v, binary=binary, budget_usd=cap, model=r.model,
+                                                  max_fixes=max_fixes, **kw)
+                        except Exception as exc:  # one PR's crash must not end the pass for the others
+                            logger.exception("pack-loop: CI fix session for %s failed", url)
+                            r.action, r.error = "fix", f"{type(exc).__name__}: {exc}"[:500]
+                    finally:
+                        try:
+                            pr_lease.release(out, url, author, lease["token"])
+                        except OSError:  # the lease expires on its own; the pass goes on
+                            logger.exception("pack-loop: couldn't release the lease on %s", url)
+                    spent_on = provider_of(r.model or MODEL)
+                    paid[spent_on] = paid.get(spent_on, 0.0) + float(r.cost_usd or 0)
+                    if r.result_line.startswith("RESULT: cant_fix"):
+                        needs_human(url, Path(str(p.get("checkout"))), r.result_line.removeprefix("RESULT: ")[:500])
+                        p["needs_human"] = True
+                        r.action = "needs_human"
         results.append(r)
         _save_prs(out, {**prs, **live})
     _save_prs(out, {**prs, **live})
@@ -1649,12 +1692,13 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
     finished = False  # the try block ended, or failed in a way it handles: anything else (Ctrl-C) says nothing of the work
     try:
         branch = plain_branch(str(p.get("branch") or v.get("headRefName") or ""))
-        # The review is a Claude Code skill. ci_pass already asks for MODEL; a direct call
-        # with an outside model must not hand that id to the Claude Code binary.
+        # The review is a Claude Code skill and the fix loop has none; ci_pass leaves such a PR for its author
+        # (auditor/unblock.py). A direct call never swaps in another model: like works on like.
         if r.state == "review" and is_outside(model):
-            model = MODEL
+            r.action = "review"
+            raise ValueError(f"no unattended review session runs as {agent_for(model, harness_for(model))}")
         r.model = model
-        harness = CLAUDE_CODE_TOOL if r.state == "review" else harness_for(model)
+        harness = harness_for(model)
         outside = harness == OUTSIDE_TOOL
         r.billing = "api" if outside else billing_for(r.pack_id)  # the billing of the session that opened the PR
         boxable = not outside and r.billing == "api"
