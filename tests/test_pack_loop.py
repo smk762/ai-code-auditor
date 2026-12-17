@@ -1699,6 +1699,37 @@ def test_the_ci_pass_starts_no_fix_where_a_scoped_suspension_covers_the_pr(tmp_p
     assert saved["u/1"]["fixes"] == 0  # not an attempt
 
 
+def test_two_ci_passes_never_write_back_each_others_counts(tmp_path):
+    """The PR scanner's pass and a nightly run's CI pass run at once: each writes only its own PRs' fields, onto
+    ``prs.json`` as it is then, so neither loses the other's attempt counts or the PRs added meanwhile."""
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    entry = {"repo": "r", "checkout": "/x/r", "model": "claude-haiku-5-5", "fixes": 0, "state": "", "needs_human": False}
+    (out / "pack_loop" / "prs.json").write_text(json.dumps({
+        "u/1": {**entry, "pack_id": "p-1", "branch": "fix/pack-loop-1"},
+        "u/2": {**entry, "pack_id": "p-2", "branch": "fix/pack-loop-2"}}))
+    red = {"state": "OPEN", "statusCheckRollup": [{"name": "t", "status": "COMPLETED", "conclusion": "FAILURE"}]}
+
+    def done(r, p, v, **kw):
+        r.result_line = "RESULT: pushed"
+        return r
+
+    def first(r, p, v, **kw):  # while u/1's session runs, the other pass works u/2 and the loop follows a new PR
+        pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda *_p: 10, view=lambda _u: red,
+                          fixer=done, sync=lambda _r: "", urls=["u/2"])
+        prs = json.loads((out / "pack_loop" / "prs.json").read_text())
+        prs["u/3"] = {**entry, "pack_id": "p-3", "branch": "fix/pack-loop-3"}
+        (out / "pack_loop" / "prs.json").write_text(json.dumps(prs))
+        return done(r, p, v)
+
+    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda *_p: 10, view=lambda _u: red,
+                            fixer=first, sync=lambda _r: "", urls=["u/1"])
+    assert [r.url for r in res] == ["u/1"]
+    prs = json.loads((out / "pack_loop" / "prs.json").read_text())
+    assert (prs["u/1"]["fixes"], prs["u/2"]["fixes"]) == (1, 1) and "u/3" in prs
+    assert prs["u/2"]["state"] == "red" and prs["u/1"]["state"] == "red"
+
+
 def test_a_pr_labelled_needs_human_on_the_forge_gets_no_more_sessions(tmp_path, monkeypatch):
     """An interactive agent (or a person) labelled it needs-human on the forge: the CI pass reads the labels and
     starts no paid session on it, however red it is."""
@@ -1725,3 +1756,93 @@ def test_a_pr_labelled_needs_human_on_the_forge_gets_no_more_sessions(tmp_path, 
     pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda *_p: 10, view=views.__getitem__,
                       fixer=fixer)
     assert sorted(sessions) == ["u/1", "u/2"]
+
+
+def test_one_repos_git_setup_waits_for_another_holder_and_other_repos_dont(tmp_path, monkeypatch):
+    """The PR scanner runs beside the nightly and day loops: their git setup steps in one repo take turns, so two
+    git processes never race for its ref or index lock; another repo's step never waits on it."""
+    import threading
+    import time as _time
+
+    monkeypatch.setattr(pack_loop, "GIT_LOCK_DIR", tmp_path / "locks")
+    events: list[str] = []
+    held = threading.Event()
+
+    def first() -> None:
+        with pack_loop.repo_git_lock(tmp_path / "demo"):
+            events.append("first in")
+            held.set()
+            _time.sleep(0.3)
+            events.append("first out")
+
+    t = threading.Thread(target=first)
+    t.start()
+    held.wait(5)
+    with pack_loop.repo_git_lock(tmp_path / "other"):
+        events.append("other in")  # a different repo: no wait
+    with pack_loop.repo_git_lock(tmp_path / "demo"):
+        events.append("second in")
+    t.join()
+    assert events == ["first in", "other in", "first out", "second in"]
+
+
+def test_an_agent_boxs_clone_fetches_in_the_checkout_under_its_git_lock(tmp_path, monkeypatch):
+    """agent_box.prepare fetches in the working checkout, as make_worktree and branch_worktree do: under the same
+    per-repo lock, so a box session the PR scanner starts never races a loop's fetch there."""
+    import fcntl
+    import hashlib
+
+    monkeypatch.setattr(pack_loop, "GIT_LOCK_DIR", tmp_path / "locks")
+    monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: "acme/demo")
+    monkeypatch.setattr(pack_loop.agent_box, "load_config", lambda: object())
+    monkeypatch.setattr(pack_loop.agent_box, "ensure_infra", lambda *a, **k: None)
+    monkeypatch.setattr(pack_loop.agent_box, "egress_hosts", lambda cfg: [])
+    monkeypatch.setattr(pack_loop.agent_box, "bot_identity", lambda slug: ("bot", "bot@x"))
+    checkout = tmp_path / "demo"
+    lock = tmp_path / "locks" / (hashlib.sha256(str(checkout.resolve()).encode()).hexdigest()[:24] + ".lock")
+    held: list[bool] = []
+
+    def prepare(*_a, **_k):
+        with lock.open("a") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fh, fcntl.LOCK_UN)
+                held.append(False)
+            except BlockingIOError:
+                held.append(True)
+        return "box"
+
+    monkeypatch.setattr(pack_loop.agent_box, "prepare", prepare)
+    pack_loop.make_pr_box("demo", str(checkout), "pack-1", "fix/pack-loop-1")
+    pack_loop.make_box(pack_loop.Pick(id="pack-2", repo="demo", severity="MEDIUM", score=0.5, status="open",
+                                      checkout=str(checkout)))
+    assert held == [True, True]
+
+
+def test_ci_pass_never_reverts_a_pr_marked_merged_by_another_pass(tmp_path):
+    """If another pass records u/2 as merged while this pass works u/1, u/2 gets no session and stays merged."""
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    entry = {"repo": "r", "checkout": "/x/r", "model": "claude-haiku-5-5", "fixes": 0, "state": "", "needs_human": False}
+    (out / "pack_loop" / "prs.json").write_text(json.dumps({
+        "u/1": {**entry, "pack_id": "p-1", "branch": "fix/pack-loop-1"},
+        "u/2": {**entry, "pack_id": "p-2", "branch": "fix/pack-loop-2"}}))
+    red = {"state": "OPEN", "statusCheckRollup": [{"name": "t", "status": "COMPLETED", "conclusion": "FAILURE"}]}
+    merged = {"state": "MERGED", "statusCheckRollup": []}
+    ran: list[str] = []
+
+    def fixer(r, p, v, **kw):
+        ran.append(r.url)
+        if r.url == "u/1":  # while u/1 runs, another pass sees u/2 merged and records it in prs.json
+            pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda *_p: 10,
+                              view=lambda _u: merged, fixer=lambda *a, **k: None, sync=lambda _r: "", urls=["u/2"])
+        r.result_line = "RESULT: pushed"
+        return r
+
+    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda *_p: 10, view=lambda _u: red,
+                            fixer=fixer, sync=lambda _r: "")
+    assert ran == ["u/1"]
+    by_url = {r.url: r for r in res}
+    assert "merged" in by_url["u/2"].error
+    prs = json.loads((out / "pack_loop" / "prs.json").read_text())
+    assert prs["u/2"]["state"] == "merged" and prs["u/2"]["fixes"] == 0

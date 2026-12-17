@@ -45,3 +45,36 @@ agents:
       until: 2026-12-23
       stop_after_failures: 3
       spend_cap_usd: 0
+  pr-scanner:
+    # Not a chat session: ai-audit-pr-scanner.timer runs `ai-audit pr-scanner` every 5 minutes, which records its
+    # passes here itself (auditor/pr_scanner.py) and refuses to start a session once this job is stopped, ended or
+    # expired, or its term spend is over the cap below. Opt-in: until `install_overnight_timers.sh --pr-scanner` runs
+    # on the host, the watchdog reports it overdue; move `started` to the day it is installed.
+    started: 2026-12-17
+    responsibility: Every agent PR that is red, conflicting or waiting on its pre-merge review gets a session, as the
+      agent that opened it, within minutes instead of the next night.
+    operations:
+      look_at: |
+        Each pass: the blocked agent PRs from auditor/unblock.selection (the pack loop's prs.json and the PRs agents
+        registered), never a person's PR or one labelled needs-human. A PR another session holds is passed over. A
+        PR no unattended harness runs as its author for (a fix-loop model's review, a registered PR, an outside
+        model's PR by day) is left for its author, with the reason in the pass's log; never another model. The rest
+        go to the pack loop's CI pass, one session each on the PR's own branch, under the shared per-PR lease.
+      ask_first: Running a session on any model but the PR author's, opening a second PR, merging, or spending past
+        spend.pr_scanner_day_usd.
+    cadence:
+      every_hours: 1
+      when: every 5 minutes, all day (the host's clock); a pass with nothing to do is recorded at most hourly
+      # a pass is recorded when it ends, and one with two sessions (pr_scanner.MAX_SESSIONS) runs up to ~3 hours
+      grace_hours: 3
+    key_result:
+      done_when: The median hours an agent PR stays red, conflicting or unreviewed falls, with no session on another
+        model and no PR worked twice at once; the last run says keep the timer or turn it off.
+      checked_by: harness change hc-20261217-7aed68 (manual:agent_pr_blocked_hours_median, expect better) judged after
+        2026-12-31; reports/pack_loop/ci-*.jsonl and the pr_scanner ledger lane for what it ran and spent.
+    engagement: The scanner messages no one. A failed pass is recorded as failed, and three in a row stop it; the
+      watchdog tells the user when it stops or goes missing.
+    term:
+      until: 2026-12-31
+      stop_after_failures: 3
+      spend_cap_usd: 140

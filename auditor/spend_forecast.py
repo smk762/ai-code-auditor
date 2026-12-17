@@ -61,6 +61,8 @@ JOBS: tuple[Job, ...] = (
     Job("ai-audit-pack-loop", "nightly pack loop", (("pack_loop", "pack-loop sessions"),)),
     # opt-in (install_overnight_timers.sh --day-pack-loop): a host without its timer has no unit in the snapshot
     Job("ai-audit-pack-loop-day", "daytime pack loop", (("pack_loop", "pack-loop sessions"),)),
+    # opt-in (install_overnight_timers.sh --pr-scanner), every 5 minutes under spend.pr_scanner_day_usd
+    Job("ai-audit-pr-scanner", "PR scanner", (("pr_scanner", "PR-scanner sessions"),)),
     Job("ai-audit-rest", "night conductor", (("conductor", "conductor tasks"), ("hunter_loop", "tool-loop hunters"))),
     Job("ai-audit-wiki-refresh", "weekly wiki refresh", (("wiki", "wiki pages"),)),
     Job("ai-audit-hunt-weekly", "weekly Opus bughunt", (("hunter_weekly", "the bughunt"),)),
@@ -81,6 +83,7 @@ ON_SHORT: dict[str, str] = {
     "audit_batch": "the review submits only what fits and leaves the rest for a later night",
     "classes": "the stage is refused mid-run (as on 2026-12-08), leaving new packs unclassified",
     "pack_loop": "the loop stops when the lane is spent",
+    "pr_scanner": "the scanner starts no session that doesn't fit, so blocked PRs wait for the nightly loop",
     "conductor": "each task past the cap fails with the reason",
     "hunter_loop": "each hunter past the cap fails with the reason",
     "wiki": "the refresh builds only the repos that fit and defers the rest to the next week",

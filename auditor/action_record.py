@@ -164,8 +164,9 @@ STATUS_TYPES: dict[str, ActionType] = {
 LANE_TYPES: dict[str, ActionType] = {
     "audit": "scan", "audit_batch": "scan", "wiki": "wiki", "ask": "ask", "classes": "judge", "recurrence": "judge",
     "prose_rules": "judge", "eval": "eval", "fixer_eval": "eval", "hunter_loop": "hunt", "hunter_weekly": "hunt",
-    "conductor": "conductor", "pack_loop": "session",
+    "conductor": "conductor", "pack_loop": "session", "pr_scanner": "session",
 }
+SESSION_LANES = ("pack_loop", "pr_scanner")  # lanes whose rows are a pack-loop session's (the PR scanner runs them too)
 SEVERITY_TIERS: dict[str, Tier] = {sev: t for t, sevs in risk.SEVERITIES.items() for sev in sevs}
 SYSTEM = "system"  # the agent of a ledger row no agent spent: the server's own jobs
 SHARED = "token"  # the shared AI_AUDIT_API_TOKEN (people, the CLI; the host's jobs until AI_AUDIT_JOB_TOKEN is set)
@@ -413,9 +414,9 @@ def _tokens(row: dict[str, Any]) -> tuple[int | None, int | None]:
 
 
 def _ledger_key_sid(key: str | None) -> str:
-    """The session id in a pack-loop row's idempotency key (``pack_loop:<sid>[:<model>]``), or ""."""
+    """The session id in a pack-loop row's idempotency key (``pack_loop:<sid>[:<model>]``, or ``pr_scanner:``), or ""."""
     parts = str(key or "").split(":")
-    return parts[1] if len(parts) >= 2 and parts[0] == "pack_loop" else ""
+    return parts[1] if len(parts) >= 2 and parts[0] in SESSION_LANES else ""
 
 
 def _note_pack(note: str) -> tuple[ActionType, str]:
@@ -497,7 +498,7 @@ def build(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]],
         lin = int(led.get("input_tokens") or 0) + int(led.get("cache_write") or 0) + int(led.get("cache_read") or 0)
         lout = int(led.get("output_tokens") or 0)
         cap = "cost unknown" in str(led.get("note") or "")
-        if lane == "pack_loop":
+        if lane in SESSION_LANES:
             kind, pid = _note_pack(str(led.get("note") or ""))
             s = by_sid.get(_ledger_key_sid(led.get("request_key")))
             if s is None:
@@ -515,7 +516,7 @@ def build(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]],
             continue
         if not inside(at) or at is None:
             continue
-        pid = _note_pack(str(led.get("note") or ""))[1] if lane == "pack_loop" else ""
+        pid = _note_pack(str(led.get("note") or ""))[1] if lane in SESSION_LANES else ""
         model = str(led.get("model") or "")
         out.append(ActionRecord(
             at=_iso(at), id=f"ledger:{led.get('rowid')}", agent=str(led.get("agent") or "") or SYSTEM,

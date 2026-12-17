@@ -5,6 +5,7 @@
 #   bash scripts/install_overnight_timers.sh                                  # the default profile's timers
 #   bash scripts/install_overnight_timers.sh --profile NAME [--at HH:MM] [--no-enable]
 #   bash scripts/install_overnight_timers.sh --day-pack-loop [--no-enable]
+#   bash scripts/install_overnight_timers.sh --pr-scanner [--no-enable]
 #
 # --profile installs only ai-audit-profile@NAME.timer: the nightly repo audit of the audit profile under
 # ~/.config/ai-code-auditor/profiles/NAME (auditor/profile.py). It refuses a profile that doesn't validate, and a
@@ -13,6 +14,10 @@
 #
 # --day-pack-loop installs only ai-audit-pack-loop-day.timer: the pack loop once a day at 15:00 (local), on Claude
 # alone, under its own $5 (the unit's --budget-usd). It spends money every day, so the default install leaves it out.
+#
+# --pr-scanner installs only ai-audit-pr-scanner.timer: every 5 minutes, a session as its author for each blocked
+# agent PR (auditor/pr_scanner.py), under spend.pr_scanner_day_usd. It spends money every day, so the default install
+# leaves it out too.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
@@ -21,25 +26,27 @@ PROFILE=""
 AT="06:30"
 ENABLE=1
 DAY_LOOP=0
+SCANNER=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --profile) PROFILE="${2:?--profile needs a name}"; shift 2 ;;
     --at) AT="${2:?--at needs HH:MM}"; shift 2 ;;
     --no-enable) ENABLE=0; shift ;;
     --day-pack-loop) DAY_LOOP=1; shift ;;
+    --pr-scanner) SCANNER=1; shift ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
-if [[ -n "$PROFILE" && "$DAY_LOOP" == 1 ]]; then
-  echo "--profile and --day-pack-loop are separate installs" >&2
+if (( (${#PROFILE} > 0) + DAY_LOOP + SCANNER > 1 )); then
+  echo "--profile, --day-pack-loop and --pr-scanner are separate installs" >&2
   exit 2
 fi
-if [[ "$DAY_LOOP" == 1 && "$AT" != "06:30" ]]; then
-  echo "--at goes with --profile NAME (the daytime loop's time is its timer's OnCalendar)" >&2
+if [[ ( "$DAY_LOOP" == 1 || "$SCANNER" == 1 ) && "$AT" != "06:30" ]]; then
+  echo "--at goes with --profile NAME (the others' times are their timers' own)" >&2
   exit 2
 fi
-if [[ -z "$PROFILE" && "$DAY_LOOP" == 0 && ( "$AT" != "06:30" || "$ENABLE" == 0 ) ]]; then
-  echo "--at and --no-enable go with --profile NAME or --day-pack-loop" >&2
+if [[ -z "$PROFILE" && "$DAY_LOOP" == 0 && "$SCANNER" == 0 && ( "$AT" != "06:30" || "$ENABLE" == 0 ) ]]; then
+  echo "--at and --no-enable go with --profile NAME, --day-pack-loop or --pr-scanner" >&2
   exit 2
 fi
 mkdir -p "$UNIT_DIR"
@@ -89,6 +96,22 @@ if [[ "$DAY_LOOP" == 1 ]]; then
   else
     echo "Installed ai-audit-pack-loop-day.timer, not enabled:"
     echo "  systemctl --user enable --now ai-audit-pack-loop-day.timer"
+  fi
+  exit 0
+fi
+
+if [[ "$SCANNER" == 1 ]]; then
+  cp -f "$ROOT/contrib/systemd/user/ai-audit-pr-scanner.service" "$UNIT_DIR/"
+  cp -f "$ROOT/contrib/systemd/user/ai-audit-pr-scanner.timer" "$UNIT_DIR/"
+  rewrite_home ai-audit-pr-scanner.service
+  systemctl --user daemon-reload
+  if [[ "$ENABLE" == 1 ]]; then
+    systemctl --user enable --now ai-audit-pr-scanner.timer
+    loginctl enable-linger "$USER" >/dev/null 2>&1 || true
+    systemctl --user list-timers --all | grep ai-audit-pr-scanner || true
+  else
+    echo "Installed ai-audit-pr-scanner.timer, not enabled:"
+    echo "  systemctl --user enable --now ai-audit-pr-scanner.timer"
   fi
   exit 0
 fi

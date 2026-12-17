@@ -688,8 +688,9 @@ def test_every_overnight_timer_and_gpu_window_is_read(tmp_path: Path) -> None:
     timers = {t.stem for t in (ROOT / "contrib/systemd/user").glob("*.timer")} - {"ai-audit-profile@",
                                                                                  "ai-audit-merge-poll",
                                                                                  "ai-audit-watchdog",
-                                                                                 "ai-audit-provider-usage"}
-    assert timers <= {b.name for b in profile.busy_windows()}  # these three run all day, for minutes at most
+                                                                                 "ai-audit-provider-usage",
+                                                                                 "ai-audit-pr-scanner"}
+    assert timers <= {b.name for b in profile.busy_windows()}  # these run all day, a pass at a time
 
 
 @pytest.mark.parametrize("budget", [".nan", ".inf", "-.inf"])

@@ -802,6 +802,13 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="The nightly unit's ExecCondition (auditor/night_start.py): exit 0 and record the start if "
                          "the nightly loop hasn't started yet tonight, else exit 1 so systemd skips the unit")
 
+    ps = sub.add_parser("pr-scanner", help="One pass of the PR scanner (auditor/pr_scanner.py, "
+                        "ai-audit-pr-scanner.timer): a fix or review session, as its author, for each blocked agent PR, "
+                        "under spend.pr_scanner_day_usd; a pass with nothing to do spends nothing")
+    ps.add_argument("--dry-run", action="store_true", help="List what it would work and what it leaves; no session")
+    ps.add_argument("--claude", default="", help="Claude Code binary (default $AI_AUDIT_PACK_LOOP_CLAUDE or claude)")
+    ps.add_argument("--json", action="store_true", help="Print the pass as JSON")
+
     ab = sub.add_parser("agent-box", help="The agent box pack-loop sessions run in (auditor/agent_box.py): setup "
                         "builds the images, network and egress proxy; check also proves what a box can reach and "
                         "mints the agent App's token for a repo (no LLM)")
@@ -1501,6 +1508,24 @@ def _positive_int(value: str) -> int:
     if n < 1:
         raise argparse.ArgumentTypeError("must be at least 1")
     return n
+
+
+def _run_pr_scanner(args, out: str) -> None:
+    from dataclasses import asdict
+
+    from auditor import limits, pack_loop, pr_scanner
+    from conductor.publish import public_base_url
+
+    day = limits.usd("spend.pr_scanner_day_usd")
+    if day is None:
+        print("pr-scanner: skipped: spend.pr_scanner_day_usd is null in config/limits.yaml")
+        return
+    if not args.dry_run and not public_base_url():
+        raise SystemExit("pr-scanner: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")
+    rep = pr_scanner.scan(out, binary=args.claude or pack_loop.default_binary(), day_usd=day,
+                          per_session_usd=limits.number("spend.pack_loop_session_usd"), dry_run=args.dry_run)
+    print(json.dumps({**asdict(rep), "spent": rep.spent}, indent=1, default=str) if args.json
+          else pr_scanner.render(rep))
 
 
 def _claim_night(out: str) -> None:
@@ -3971,6 +3996,8 @@ def main() -> None:
         _run_readiness(args)
     elif args.command == "pack-loop":
         _run_pack_loop(args, _output_dir_default())
+    elif args.command == "pr-scanner":
+        _run_pr_scanner(args, _output_dir_default())
     elif args.command == "feedback-patterns":
         from auditor import pack_feedback
 
