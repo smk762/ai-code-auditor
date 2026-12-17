@@ -188,3 +188,43 @@ def test_only_the_auditor_app_may_record_a_review(monkeypatch):
     assert pmr.review_marker(HEAD, [suffix]) == ""
     own = {"author_association": "NONE", "user": {"login": "audit[bot]", "type": "Bot"}, "body": body}
     assert pmr.review_marker(HEAD, [own]) == "high"
+
+
+def test_ci_trusts_the_app_logins_its_repo_variable_lists(monkeypatch):
+    """#1049: CI has no merge credential, so the merge identity is empty there and an App's marker never counted.
+    The PRE_MERGE_REVIEW_BOTS repo variable names the Apps whose markers count."""
+    monkeypatch.delenv("AI_AUDIT_MERGE_IDENTITY", raising=False)
+    monkeypatch.setattr("auditor.github_auth.merge_identity", lambda: "")
+    body = pmr.MARKER.format(sha=HEAD, level="high") + "\n"
+
+    def by(login: str, kind: str = "Bot") -> dict:
+        return {"author_association": "NONE", "user": {"login": login, "type": kind}, "body": body}
+
+    # unset or empty: no App counts
+    monkeypatch.delenv(pmr.MARKER_BOTS_ENV, raising=False)
+    assert pmr.review_marker(HEAD, [by("argusauditagent[bot]")]) == ""
+    monkeypatch.setenv(pmr.MARKER_BOTS_ENV, " , ")
+    assert pmr.marker_bots() == frozenset()
+    assert pmr.review_marker(HEAD, [by("argusauditagent[bot]")]) == ""
+    # each listed login counts, whatever its case and the list's spacing
+    monkeypatch.setenv(pmr.MARKER_BOTS_ENV, " ArgusAuditAgent[bot] ,audit-merge[bot],")
+    assert pmr.review_marker(HEAD, [by("argusauditagent[bot]")]) == "high"
+    assert pmr.review_marker(HEAD, [by("Audit-Merge[bot]")]) == "high"
+    # any other bot doesn't, nor a user account whose login matches a listed one
+    assert pmr.review_marker(HEAD, [by("github-actions[bot]")]) == ""
+    assert pmr.review_marker(HEAD, [by("coderabbitai[bot]")]) == ""
+    assert pmr.review_marker(HEAD, [by("argusauditagent[bot]", "User")]) == ""
+    assert pmr.review_marker(HEAD, [by("argusauditagent")]) == ""
+
+
+def test_the_merge_identity_still_counts_beside_the_list(monkeypatch):
+    monkeypatch.setenv("AI_AUDIT_MERGE_IDENTITY", "audit[bot]")
+    monkeypatch.setenv(pmr.MARKER_BOTS_ENV, "argusauditagent[bot]")
+    body = pmr.MARKER.format(sha=HEAD, level="xhigh") + "\n"
+    own = {"author_association": "NONE", "user": {"login": "audit[bot]", "type": "Bot"}, "body": body}
+    assert pmr.review_marker(HEAD, [own]) == "xhigh"
+
+
+def test_the_workflow_passes_the_marker_bots_variable():
+    wf = (ROOT / ".github/workflows/pre-merge-review.yml").read_text()
+    assert f"{pmr.MARKER_BOTS_ENV}: ${{{{ vars.{pmr.MARKER_BOTS_ENV} }}}}" in wf

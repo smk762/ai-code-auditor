@@ -5,7 +5,8 @@ A PR into ``dev`` that isn't a bot's *needs* a review when it touches a sensitiv
 feature PR (no ``Pack:`` trailer naming a pack id, and no pr-summary table quoting one), adds
 ``pre_merge_review.min_added_lines`` lines or more
 (``config/limits.yaml``). The body is the author's free text, so a pack id in it waives only the size floor. It *has*
-one when a comment by an owner, member, collaborator or the bot account carries :data:`MARKER` as its own first
+one when a comment by an owner, member, collaborator or one of the auditor's Apps (the merge identity, or a login
+in the ``PRE_MERGE_REVIEW_BOTS`` repo variable, #1049) carries :data:`MARKER` as its own first
 line, naming the PR's current head commit:
 the reviewer posts it after ``/code-review high --fix`` and pushing the fixes: a subagent the authoring session
 hands the PR to, or the pack loop's review pass for its own PRs (house rules §2).
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -40,6 +42,9 @@ MARKER_RE = re.compile(
     r"\A[ \t]*<!-- pre-merge-review head=([0-9a-f]{40}) level=(high|xhigh|max) -->[ \t]*(?:\r?\n|\Z)"
 )
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+# The App logins (``<app-slug>[bot]``, comma-separated) whose markers count, beside the merge identity (#1049). CI
+# sets it from the repo variable of the same name, since it has no merge credential to read the identity from.
+MARKER_BOTS_ENV = "PRE_MERGE_REVIEW_BOTS"
 WORKFLOW_GLOB = ".github/workflows/*"
 # A pack id (the same shape as ``trailers._PACK_RE``) as a ``Pack:`` trailer line, or as the pr-summary table
 # quotes one (``| `pack-…` ``, ``trailers.summary_markdown``). A bare "Audit packs" heading is the PR template
@@ -127,28 +132,38 @@ def exempt_author(user: Any) -> bool:
 
 
 def _author_may_mark(comment: Mapping[str, Any]) -> bool:
-    """This comment's own author may record a review: a trusted association, or the auditor's own app.
+    """This comment's own author may record a review: a trusted association, or one of the auditor's own apps.
 
     GitHub sets ``user.type`` to ``Bot`` (and the login ends with ``[bot]``) on every app account, so the type
-    is not enough: only the merge credential's login counts (``github_auth.merge_identity``, ``<app-slug>[bot]``).
-    A contributor cannot, so their comment never counts, including when a trusted reply merely quotes it."""
+    is not enough: only the merge credential's login (``github_auth.merge_identity``, ``<app-slug>[bot]``) and a
+    ``Bot`` whose login is in :data:`MARKER_BOTS_ENV` count (#1049: CI has no merge credential, so there the list
+    is what names the merge and agent-box Apps). A contributor cannot, so their comment never counts, including
+    when a trusted reply merely quotes it."""
     if str(comment.get("author_association") or "").upper() in TRUSTED_ASSOCIATIONS:
         return True
     user = comment.get("user")
     if not isinstance(user, Mapping):
         return False
+    login = str(user.get("login") or "").strip().lower()
+    if not login:
+        return False
+    if str(user.get("type") or "") == "Bot" and login in marker_bots():
+        return True
     from auditor.github_auth import merge_identity
 
-    ident = merge_identity().strip().lower()
-    login = str(user.get("login") or "").strip().lower()
-    return bool(ident) and login == ident
+    return login == merge_identity().strip().lower()
+
+
+def marker_bots() -> frozenset[str]:
+    """The App logins in :data:`MARKER_BOTS_ENV`, lower-cased; empty when unset."""
+    return frozenset(x.strip().lower() for x in os.getenv(MARKER_BOTS_ENV, "").split(",") if x.strip())
 
 
 def review_marker(head: str, comments: Iterable[Mapping[str, Any]]) -> str:
     """The level of the newest trusted review marker naming *head*, or "".
 
     The marker is checked against the comment that carries it, before that head counts as reviewed: the
-    comment's own author must be trusted (or the bot account), and the marker must be that comment's own
+    comment's own author must be trusted (or one of the auditor's Apps), and the marker must be that comment's own
     first line, not text quoted or buried in it."""
     level = ""
     for c in comments:
