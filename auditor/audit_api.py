@@ -510,6 +510,14 @@ def _check_mutating_auth(
     except agent_tokens.TokenRefused as exc:
         action_log.refuse("token_refused")
         raise HTTPException(status_code=401, detail=str(exc)) from exc
+    if grant is not None and agent_tokens.is_job(grant.agent):
+        # The host's own jobs (#310): logged apart from the shared token, but never an agent, so nothing they
+        # validate or merge is credited to anyone, and no suspension (an agent's) applies.
+        action_log.set_caller(f"job:{grant.agent}", scope=grant.scope, token_sha=grant.sha)
+        if not agent_tokens.allows(grant, method, route):
+            action_log.refuse("scope_denied")
+            raise HTTPException(status_code=403, detail=f"the host jobs' token doesn't allow {method} {route}")
+        return
     if grant is not None:
         action_log.set_caller(f"agent:{grant.agent}", agent=grant.agent, scope=grant.scope, token_sha=grant.sha)
         if not agent_tokens.allows(grant, method, route):
@@ -1696,7 +1704,7 @@ def post_agent_token(body: _TokenIssue) -> JSONResponse:
     return JSONResponse({
         "token": token, "sha256": agent_tokens.digest(token)[:agent_tokens.SHA_SHOWN], "agent": agent,
         "scope": body.scope, "label": body.label.strip(), "suite_var": var, "suite_line": f"{var}={token}",
-        "suite_file": agent_tokens.SUITE_FILE,
+        "suite_file": agent_tokens.suite_file(agent),
         "shown_once": "This is the only time the token is shown: the store keeps its sha256.",
     }, headers=_NO_STORE)
 
@@ -1734,7 +1742,7 @@ def post_agent_token_rotate(sha_prefix: str, body: _TokenRotate | None = None) -
         raise _store_unwritable(exc) from exc
     var = agent_tokens.suite_var(new["agent"], new["scope"])
     return JSONResponse({**new, "token": token, "suite_var": var, "suite_line": f"{var}={token}",
-                         "suite_file": agent_tokens.SUITE_FILE,
+                         "suite_file": agent_tokens.suite_file(new["agent"]),
                          "shown_once": "This is the only time the token is shown: the store keeps its sha256."},
                         headers=_NO_STORE)
 
@@ -2799,6 +2807,8 @@ def _record_attempts(request: _ValidatePatchRequest, response: dict[str, Any],
 
     if request.revalidate:
         return
+    from auditor.agent_tokens import JOB_AGENT
+
     by_id = {str(r.get("pack", {}).get("id") or ""): r for r in results}
     at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     for pid in _request_pack_ids(request):
@@ -2814,7 +2824,9 @@ def _record_attempts(request: _ValidatePatchRequest, response: dict[str, Any],
                 "at": at,
                 "outcome": outcome,
                 # the token's agent when it has one (#270), else what the request says (#231)
-                "agent": action_log.agent() or request.agent or UNKNOWN_AGENT,
+                # the host's jobs (#310) are never an agent, whatever the body says
+                "agent": (JOB_AGENT if action_log.caller().startswith("job:")
+                          else action_log.agent() or request.agent or UNKNOWN_AGENT),
                 "tool": response.get("tool") or "",
                 "base_sha": str(response.get("base_sha") or "")[:12],
                 "evidence": res.get("evidence", {}).get("kind") if isinstance(res.get("evidence"), dict) else "",
@@ -2835,9 +2847,13 @@ def _attribution() -> dict[str, str]:
     if agent:
         return {"agent": agent}
     caller = (action_log.current() or {}).get("caller") or "none"
+    if caller.startswith("job:"):  # the host's own jobs (#310): rightly credit nobody, so no advice to switch
+        return {"agent": "", "caller": caller, "warning": JOB_NO_AGENT_NOTE}
     return {"agent": "", "caller": caller, "warning": NO_AGENT_WARNING}
 
 
+JOB_NO_AGENT_NOTE = ("the host jobs' own token (AI_AUDIT_JOB_TOKEN, #310): it credits no agent by design, so nothing this "
+                     "run proves counts toward any agent's merge trust.")
 NO_AGENT_WARNING = ("this request carried no per-agent token (the shared AI_AUDIT_API_TOKEN, or none), so no agent "
                     "is credited: a validate_patch run made this way never counts toward merge trust and "
                     "/audit/autonomy/decide answers agent \"unknown\" for its PR. Send your own "
@@ -4244,6 +4260,13 @@ def set_agent_pack_status(pack_id: str, request: _PackStatusRequest,
         action_log.refuse("scope_denied")
         raise HTTPException(status_code=403, detail="a work-scoped agent token can't force a status or give an "
                                                     "override_reason; ask a person (admin)")
+    if action_log.caller().startswith("job:") and (request.status != "open" or not request.expect_status):
+        # The host's jobs only release a claim, compare-and-set (pack_loop.Api.release): never take, close or
+        # resolve a pack (#310)
+        action_log.refuse("job_token_claim" if request.status in HOLDING_STATUSES else "job_token_status")
+        raise HTTPException(status_code=403, detail="the host jobs' token only releases a claim (status open, with "
+                                                    "expect_status); it can't take a pack or set "
+                                                    f"{request.status!r}. {SHARED_TOKEN_CLAIM_REFUSED}")
     if request.status in HOLDING_STATUSES and action_log.caller() == "token":
         # Taking a pack is agent work: on the shared token it credits nobody, so the pack's holder, its
         # validate_patch runs and its PR's merge trust would all be "unknown". Refused whatever the flag says.

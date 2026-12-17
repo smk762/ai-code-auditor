@@ -164,7 +164,7 @@ LANE_TYPES: dict[str, ActionType] = {
 }
 SEVERITY_TIERS: dict[str, Tier] = {sev: t for t, sevs in risk.SEVERITIES.items() for sev in sevs}
 SYSTEM = "system"  # the agent of a ledger row no agent spent: the server's own jobs
-SHARED = "token"  # the shared AI_AUDIT_API_TOKEN (people, the CLI, nightly jobs)
+SHARED = "token"  # the shared AI_AUDIT_API_TOKEN (people, the CLI; the host's jobs until AI_AUDIT_JOB_TOKEN is set)
 GROUP_KEYS = ("agent", "model", "tier", "security", "action_type", "repo", "finding_class", "billing", "source",
               "outcome", "error_class", "origin")
 MAX_LIMIT = 5000

@@ -108,7 +108,7 @@ def test_the_attempt_takes_the_tokens_agent() -> None:
     import inspect
 
     src = inspect.getsource(audit_api._record_attempts)
-    assert '"agent": action_log.agent() or request.agent' in src
+    assert 'else action_log.agent() or request.agent' in src  # the job's (#310) aside: test_job_token
 
 
 def test_the_shared_token_stays_admin_and_an_unknown_token_is_refused(api: TestClient) -> None:
