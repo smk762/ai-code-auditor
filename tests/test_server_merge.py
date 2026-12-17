@@ -868,6 +868,22 @@ def test_a_busy_repo_is_read_past_five_pages_and_a_partial_read_says_why() -> No
     merges, err = merge_enforcement.merged_into_dev("owner/demo", Paged(), now - timedelta(days=14))
     assert err == "" and len(merges) == 700
 
+    class Endless:
+        def get(self, path: str) -> tuple[int, object]:
+            page = int(path.rsplit("page=", 1)[1])
+            return 200, _prs(now, *[(page * 100 + i, f"{page:03d}{i:037d}") for i in range(100)])
+
+    merges, err = merge_enforcement.merged_into_dev("owner/demo", Endless(), now - timedelta(days=14))
+    assert len(merges) == merge_enforcement.MAX_PAGES * 100 and "more than" in err
+
+    class Shifted:  # a PR updated between the two reads pushes page 1's last row onto page 2
+        def get(self, path: str) -> tuple[int, object]:
+            first = 0 if path.endswith("page=1") else 99
+            return 200, _prs(now, *[(n, f"{n:040d}") for n in range(first, first + (100 if first == 0 else 10))])
+
+    merges, err = merge_enforcement.merged_into_dev("owner/demo", Shifted(), now - timedelta(days=14))
+    assert err == "" and len({m["merge_sha"] for m in merges}) == len(merges) == 109
+
     rep = {"at": now.isoformat(), "merged": 1, "days": 14, "errors": ["demo"],
            "repos": {"demo": {"error": "closed PRs couldn't be listed (HTTP 404)"}}}
     [check] = watchdog.check_merges(report=rep, now=now.timestamp())
