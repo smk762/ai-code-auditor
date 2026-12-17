@@ -51,6 +51,20 @@ comparisons:
       # Stopped 2026-12-13 (owner: Gemini to MEDIUM and HIGH): 14 of 27 resolved at $0.69 each; the gaps to
       # Sonnet (+39 points) and Grok (+30) already show. Its unworked sample packs fall through.
       - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon, stop: 2026-12-13}
+  # The cheap Gemini models on LOW (owner's go, 2026-12-17): Gemini 3.8 Flash and 3.5 Flash-Lite had one pack each
+  # in outside-low by then (its night runs stop before reaching them), so they get a fixed sample of their own, beside
+  # Haiku on the same repo mix: Haiku is the price to beat (65% at $0.03 a resolve in low-cheap-4way-1). Gemini's
+  # sessions come out of its own night budget, not Anthropic's. Second, so low-cheap-4way-1 keeps its sample; every
+  # other LOW pack falls through as before.
+  - name: low-flash-1
+    tier: LOW
+    start: 2026-12-18
+    sample: samples/low-flash-1.json
+    note: "fixed sample, 40 per arm; read once it is worked; a gap under ~30 points can't show at n=40"
+    arms:
+      - {agent: "claude-code:claude-haiku-5.5", model: claude-haiku-5-5}
+      - {agent: "fix-loop:gemini-3.8-flash", model: gemini/gemini-3.8-flash}            # 0.75 in / 3.75 out per 1M
+      - {agent: "fix-loop:gemini-3.5-flash-lite", model: gemini/gemini-3.5-flash-lite}  # 0.30 in / 2.50 out per 1M
   # HIGH (owner's calls, 2026-12-13 & 2026-12-16): Gemini Neon (10%) and Carbon (25%) take 35% of the HIGH packs
   # that aren't security or sensitive (those, and CRITICAL, stay on Opus); the rest go to Opus. The nightly loop works
   # HIGH first, so these sessions spend Gemini's night budget before outside-medium does.
