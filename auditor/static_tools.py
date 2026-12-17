@@ -1,4 +1,5 @@
-"""The static scanners (bandit, semgrep, the suite rules, workaround comments) a scan runs beside the model.
+"""The static scanners (bandit, semgrep, the suite rules, workaround comments, committed credentials) a scan runs
+beside the model.
 
 A scanner that fails (not installed, timed out, a bad exit, output that isn't JSON) returns no findings, like a
 clean run, so every failure is also recorded where a caller can see it: wrap the call in
@@ -130,7 +131,18 @@ def run_static_checks(repo_name: str, repo_path: str) -> list[Finding]:
     findings.extend(_run_semgrep(repo_name, [repo_path]))
     findings.extend(suite_rules.scan(repo_name, repo_path))  # the argus-ci catalogue, as CI runs it (#55)
     findings.extend(workaround.scan(repo_name, repo_path))  # comments admitting a workaround (#60)
+    findings.extend(_run_secrets(repo_name, repo_path))  # committed credentials (#759)
     return drop_vendored(findings, repo_path)
+
+
+def _run_secrets(repo_name: str, root: str, rel: list[str] | None = None) -> list[Finding]:
+    """``secret_screen.scan``: a detector that can't load is a failed run, so a silent scan closes no pack."""
+    from auditor import secret_screen
+
+    try:
+        return secret_screen.scan(repo_name, root, rel)
+    except secret_screen.ScreenUnavailable as exc:
+        return _failed(secret_screen.SOURCE, repo_name, "detector unavailable", str(exc))
 
 
 def drop_vendored(findings: list[Finding], root: str) -> list[Finding]:
@@ -188,6 +200,7 @@ def run_static_checks_on_files(repo_name: str, file_paths: list[str], *, root: s
         rel = [os.path.relpath(p, root) for p in file_paths]
         findings.extend(suite_rules.scan(repo_name, root, rel))
         findings.extend(workaround.scan(repo_name, root, rel))
+        findings.extend(_run_secrets(repo_name, root, rel))
     return findings
 
 
