@@ -1641,10 +1641,12 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
 
     Like works on like (owner, 2026-12-17; :mod:`auditor.unblock`): every session, fix or review, runs as the agent
     that opened the PR, on its recorded model (else :data:`MODEL`), never another. Where the loop has no unattended
-    harness for that agent in that state (a review of a fix-loop model's PR), the PR is left (``action`` ``left``)
-    for its author to take interactively through ``GET /audit/work/unblock``. *model* (``pack-loop --model``) picks
-    the packs' sessions only, never a PR's. Each session holds the PR's lease (:func:`auditor.pr_lease.claim`), the
-    one interactive agents take, so a PR another session holds is passed over (``action`` ``leased``)."""
+    harness for that agent in that state (a review of a fix-loop model's PR), no interactive agent can take it
+    either, so it goes to a person (``needs-human``); any other agent without one is left (``action`` ``left``) for
+    its author to take through ``GET /audit/work/unblock``. *model* (``pack-loop --model``) picks the packs' sessions
+    only, never a PR's. Each session holds the PR's lease (:func:`auditor.pr_lease.claim`), the one interactive
+    agents take, so a PR another session holds is passed over (``action`` ``leased``) before anything is written to
+    it. A ``needs-human`` label on the forge stops sessions while it stays on the PR."""
     del model  # a PR's sessions run as its author, whatever model the run's packs were forced onto
     out = Path(output_dir)
     prs = _load_prs(out)
@@ -1682,8 +1684,12 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
         p["state"], p["checked_at"] = state, datetime.now(UTC).isoformat(timespec="seconds")
         r = CiResult(url=url, pack_id=str(p.get("pack_id")), repo=str(p.get("repo")), state=state)
         if any(str((lb or {}).get("name") or "") == "needs-human" for lb in v.get("labels") or []):
-            # a person (or an agent, by the house rules) handed it over on the forge: no more paid sessions
-            r.action, p["needs_human"] = "needs_human", True
+            # a person (or an agent, by the house rules) handed it over on the forge: no paid session while the label
+            # stays. Read again each pass, not kept: a person who takes the label off hands the PR back.
+            r.action = "needs_human"
+        elif state in ("red", "conflict", "review") and (held := pr_lease.leases(out).get(url)):
+            # an interactive session (or another run) holds it: no session, and nothing written to the forge under it
+            r.action, r.error = "leased", f"lease held: {held.get('agent')} holds it until {held.get('until')}"[:500]
         elif state in ("red", "conflict", "review"):
             # a review counts apart from fixes; both run as the PR's author (auditor/unblock.py)
             counter, most = ("reviews", MAX_REVIEWS) if state == "review" else ("fixes", max_fixes)
@@ -1698,8 +1704,9 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 p["needs_human"] = True
             elif not want and author.startswith(f"{OUTSIDE_TOOL}:"):
                 # no interactive agent is ever a fix-loop agent, so nobody could take it: left, it would wait forever
-                why = (f"{left}; no interactive agent runs as {author}, so a person takes it (or runs the review and "
-                       "posts its marker)")
+                why = (f"the pack loop has no unattended {'review' if state == 'review' else 'session'} that runs as "
+                       f"{author}, and no interactive agent runs as it either, so a person takes it (or runs the "
+                       "review and posts its marker)")
                 r.action, r.error = "needs_human", why[:500]
                 needs_human(url, Path(str(p.get("checkout"))), why)
                 p["needs_human"] = True
@@ -1715,6 +1722,9 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                     lease = pr_lease.claim(out, url, author)
                 except pr_lease.Held as exc:  # an interactive session (or another run) has it: no second session
                     r.action, r.error = "leased", f"lease held: {exc}"[:500]
+                except OSError as exc:  # a lease file that can't be written holds this PR only, not the pass
+                    logger.exception("pack-loop: couldn't take the lease on %s", url)
+                    r.error = f"lease: {type(exc).__name__}: {exc}"[:500]
                 else:
                     try:
                         # the attempt counts before it's paid for (no repeat on a crash), against prs.json as it is
@@ -1734,7 +1744,10 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                                 logger.exception("pack-loop: CI fix session for %s failed", url)
                                 r.action, r.error = "fix", f"{type(exc).__name__}: {exc}"[:500]
                     finally:
-                        pr_lease.release(out, url, author, lease["token"])
+                        try:
+                            pr_lease.release(out, url, author, lease["token"])
+                        except OSError:  # the lease expires on its own; the pass goes on
+                            logger.exception("pack-loop: couldn't release the lease on %s", url)
                     if not taken:
                         r.error = ("another pass handed it to a person" if p.get("needs_human") else
                                    f"another pass took its last {counter} attempt ({p.get(counter)} of {most})")
@@ -1775,6 +1788,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         # The review is a Claude Code skill and the fix loop has none; ci_pass leaves such a PR for its author
         # (auditor/unblock.py). A direct call never swaps in another model: like works on like.
         if r.state == "review" and is_outside(model):
+            r.action = "review"
             raise ValueError(f"no unattended review session runs as {agent_for(model, harness_for(model))}")
         r.model = model
         harness = harness_for(model)

@@ -12,11 +12,11 @@ const Provider = ({ p }: { p: Errors["providers"][number] }) => (
     {!!p.at_limit && ` · ${int(p.at_limit)} stopped at a limit`}</li>
 );
 
-/** Its own request: this failing leaves the night on the page. */
+/** Its own request: this failing leaves the rest of the pack loop on the page. */
 export function ProviderErrors() {
   const { data, error } = useApi("/audit/night/provider-errors.json", undefined, { poll: 300_000 });
   return (
-    <Card title="Provider errors in the pack loop" hint={<>What the pack loop&apos;s sessions ended in over the last {data?.days ?? 30} days, whichever night is open above. Errors that differ only in ids, paths or numbers count as one. A session that stopped at its own turn or budget limit isn&apos;t an error.</>}>
+    <Card title="Provider errors in the pack loop" hint={<>What the pack loop&apos;s sessions ended in over the last {data?.days ?? 30} days. Errors that differ only in ids, paths or numbers count as one. A session that stopped at its own turn or budget limit isn&apos;t an error.</>}>
       {!data ? <Waiting error={error} /> : (
         <>
           <StaleNote error={error} />

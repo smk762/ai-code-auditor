@@ -1749,7 +1749,13 @@ def test_a_pr_labelled_needs_human_on_the_forge_gets_no_more_sessions(tmp_path, 
                             fixer=fixer)
     assert sessions == ["u/2"]
     assert next(r for r in res if r.url == "u/1").action == "needs_human"
-    assert json.loads((out / "pack_loop" / "prs.json").read_text())["u/1"]["needs_human"] is True
+    # the label is read again each pass, not kept: a person who takes it off hands the PR back to the loop
+    assert json.loads((out / "pack_loop" / "prs.json").read_text())["u/1"]["needs_human"] is False
+    views["u/1"]["labels"] = []
+    sessions.clear()
+    pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda *_p: 10, view=views.__getitem__,
+                      fixer=fixer)
+    assert sorted(sessions) == ["u/1", "u/2"]
 
 
 def test_one_repos_git_setup_waits_for_another_holder_and_other_repos_dont(tmp_path, monkeypatch):

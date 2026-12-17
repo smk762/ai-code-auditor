@@ -70,7 +70,7 @@ function UnlocksPart({ of: u }: { of: Rules["unlocks"] }) {
   const t = u.tokens;
   return (
     <Part id="unlocks" title="What it unlocks">
-      <p className="hint">The conditions a merge must meet are on <AppLink href="/ui/trust/policy/merge-grants#merge-conditions">Merge grants</AppLink>, a tag&apos;s on <AppLink href="/ui/trust/policy/tag-grants#tag-conditions">Tag grants</AppLink>.</p>
+      <p className="hint">The conditions a merge must meet are on <AppLink href="/ui/trust/policy/merge-grants#merge-conditions">Merge grants</AppLink>, a tag&apos;s on <AppLink href="/ui/trust/policy/tag-grants#tag-conditions">Tagging</AppLink>.</p>
       <h3>Ranks</h3>
       <Table heads={["Rank", "Old level", "Permits", "Reached", "Source"]} rows={u.ranks} empty="none"
         cells={(r) => [<><Code>{r.rank}</Code>{r.marks.map((m) => <span key={m}>{" "}<Tag>{m}</Tag></span>)}</>, <Code key="">{r.level}</Code>, r.permits, r.reached, src(r)]} />
@@ -122,7 +122,7 @@ function Overrides({ of: o }: { of: Rules["overrides"] }) {
       <Table id="pins" heads={["Agent", "Tier", "Repo", "Rank", "Reason"]} rows={o.config_overrides.entries} empty="no rank is pinned"
         cells={(r) => [<Code key="">{r.agent}</Code>, <Code key="">{r.tier}</Code>, <Code key="">{r.repo}</Code>, <Code key="">{r.rank}</Code>, r.reason]} />
       <h3>Grants</h3>
-      <p className="hint">A person can let the server merge or tag before a rank is earned: <AppLink href="/ui/trust/policy/merge-grants">Merge grants</AppLink> and <AppLink href="/ui/trust/policy/tag-grants">Tag grants</AppLink>.</p>
+      <p className="hint">A person can let the server merge or tag before a rank is earned: <AppLink href="/ui/trust/policy/merge-grants">Merge grants</AppLink> and <AppLink href="/ui/trust/policy/tag-grants">Tagging</AppLink>.</p>
       <h3>Caps on a change</h3>
       <Table id="caps" heads={["When", "Never above", "Source"]} rows={caps} empty="none" cells={(r) => [r.when, <Code key="">{r.cap}</Code>, src(r)]} />
     </Part>
