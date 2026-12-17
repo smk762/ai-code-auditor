@@ -145,6 +145,26 @@ def test_mark_worked_does_not_stamp_another_process_start(tmp_path) -> None:
     assert rows[-1]["pid"] == os.getpid() and rows[-1].get("worked")
 
 
+def test_mark_worked_stamps_its_own_unit_starts_claim_from_another_process(tmp_path, monkeypatch) -> None:
+    """The unit's ExecCondition (claim) and ExecStart (mark_worked) are two processes of one invocation."""
+    import os
+
+    monkeypatch.setenv("INVOCATION_ID", "inv-1")
+    path = tmp_path / "pack_loop" / night_start.STARTS_NAME
+    path.parent.mkdir(parents=True)
+    claimed = {"at": "2026-12-17T02:00:00+00:00", "pid": os.getpid() + 1, "invocation": "inv-1"}
+    path.write_text(json.dumps(claimed) + "\n", encoding="utf-8")
+    night_start.mark_worked(tmp_path, now=_at(17, 3, 0))
+    rows = night_start.starts(tmp_path)
+    assert len(rows) == 1 and rows[0]["worked"]
+    # another invocation's unworked row stays unworked
+    monkeypatch.setenv("INVOCATION_ID", "inv-2")
+    path.write_text(json.dumps(claimed) + "\n", encoding="utf-8")
+    night_start.mark_worked(tmp_path, now=_at(17, 3, 0))
+    rows = night_start.starts(tmp_path)
+    assert "worked" not in rows[0] and rows[-1]["invocation"] == "inv-2" and rows[-1]["worked"]
+
+
 def test_a_start_that_failed_before_its_work_leaves_the_night_to_the_next(tmp_path) -> None:
     # the early start's ExecStart failed (claude missing, a broken env) before pack-loop got to its work
     assert night_start.claim(tmp_path, now=_at(11, 2, 22), hour=1)[0] is True

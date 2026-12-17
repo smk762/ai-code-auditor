@@ -573,6 +573,11 @@ def test_one_restricting_layer_omitting_the_app_is_not_a_bypass() -> None:
                          "classic_read": True, "classic_apps": ["other-app"]}
     assert merge_enforcement.app_bypass(listed_in_classic, 777, "audit-merge") is False
     assert merge_enforcement.app_bypass(listed_in_ruleset, 777, "audit-merge") is False
+    # a layer that can't be judged is unknown, never "omits it" nor "bypassed"
+    assert merge_enforcement.app_bypass(listed_in_ruleset, 777, "") is None  # the App's slug unread
+    rulesets_unread = {"rulesets_read": False, "ruleset_restricts": True, "ruleset_apps": None,
+                       "classic_read": True, "classic_apps": ["audit-merge"]}
+    assert merge_enforcement.app_bypass(rulesets_unread, 777, "audit-merge") is None
 
 
 def test_classic_restrictions_do_not_bind_admins_unless_enforce_admins_is_on() -> None:

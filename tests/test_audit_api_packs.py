@@ -489,7 +489,9 @@ def test_a_mirror_missing_after_the_review_is_not_a_500(monkeypatch: pytest.Monk
         r = TestClient(audit_api.app).post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/x.py b/x.py\n"})
     except RuntimeError:
         pytest.fail("the review's result was lost to an exception")
-    assert r.status_code == 200 and r.json()["repo"] == "r1" and r.json()["status"] == "audited"
+    # its coverage couldn't be checked without the mirror: not reported as a clean audit
+    assert r.status_code == 200 and r.json()["repo"] == "r1" and r.json()["status"] == "not_audited"
+    assert r.json()["audited"] is False and r.json()["agent_packs"] == []
 
 
 def test_pack_discovery_does_not_leak_the_output_dir(client: TestClient, tmp_path) -> None:

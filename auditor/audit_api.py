@@ -2389,7 +2389,8 @@ def audit_diff(request: _DiffAuditRequest) -> JSONResponse:
     except Exception:
         logger.exception("diff-audit: repo path for %r unavailable after the review", request.repo)
         repo_path = None
-    blind = ""
+    # whether the review was blind can't be told without the mirror: that is not a clean review either (#289)
+    blind = "the mirror couldn't be read after the review, so its coverage couldn't be checked"
     waiting: list[str] = []
     if repo_path is not None:
         try:

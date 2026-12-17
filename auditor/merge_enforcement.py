@@ -420,11 +420,17 @@ def app_bypass(row: dict[str, Any], app_id: int | None, app_slug: str) -> bool |
     unread classic protection could hold it."""
     in_rulesets = app_id is not None and app_id in (row.get("ruleset_apps") or [])
     in_classic = bool(app_slug) and app_slug in (row.get("classic_apps") or [])
-    ruleset_layer = bool(row.get("rulesets_read")) and app_id is not None and bool(row.get("ruleset_restricts"))
-    classic_layer = row.get("classic_read") is True and row.get("classic_apps") is not None
+    ruleset_restricts = bool(row.get("ruleset_restricts"))
+    classic_restricts = row.get("classic_read") is True and row.get("classic_apps") is not None
+    # a layer is judged only where its list was read and the App's id (rulesets) or slug (classic) is known
+    ruleset_layer = ruleset_restricts and bool(row.get("rulesets_read")) and app_id is not None
+    classic_layer = classic_restricts and bool(app_slug)
     if (ruleset_layer and not in_rulesets) or (classic_layer and not in_classic):
         return False
     if in_rulesets or in_classic:
+        # a restricting layer that couldn't be judged may still omit it: unknown, not a bypass
+        if (ruleset_restricts and not ruleset_layer) or (classic_restricts and not classic_layer):
+            return None
         return True
     if not row.get("rulesets_read") or app_id is None:
         return None

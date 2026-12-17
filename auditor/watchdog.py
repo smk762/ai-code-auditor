@@ -483,7 +483,8 @@ def agent_models(now: float) -> list[tuple[str, str]]:
             if r.get("agent") and not r.get("revoked") and (m := model_of_agent(str(r["agent"]))):
                 out.append((f"agent token {r['agent']}", m))
     except Exception as exc:  # noqa: BLE001 — the other sources still count
-        logger.info("prices: token store unreadable: %s", exc)
+        # the class only: a YAML error quotes the line it choked on, and the store is token material
+        logger.info("prices: agent store unreadable: %s", type(exc).__name__)
     since = datetime.fromtimestamp(now - 30 * DAY, timezone.utc).isoformat(timespec="seconds")
     seen: set[str] = set()
     try:

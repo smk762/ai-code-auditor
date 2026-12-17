@@ -538,7 +538,9 @@ def converse(chat: Chat, tools: list[dict[str, Any]], handlers: dict[str, Handle
                     # KeyError: a handler indexing an argument the model left out. ValueError covers
                     # UnicodeDecodeError from a file tool reading bytes that are not text. Either is the
                     # model's to correct, not the end of the session.
-                    text, row["error"] = f"error: bad arguments ({type(exc).__name__})", "bad arguments"
+                    # the text names what was wrong (the missing key, the expected type): the model needs it
+                    text = f"error: bad arguments ({type(exc).__name__}: {str(exc)[:200]})"
+                    row["error"] = "bad arguments"
                 except (OSError, subprocess.SubprocessError) as exc:
                     # a path the filesystem refuses (a file where a directory is needed, a name too long) or a
                     # git call that failed: the model's to work around, not the end of a paid session. The
@@ -638,8 +640,8 @@ def open_pr(worktree: Path, branch: str, title: str, body: str, *, draft: bool, 
                                errors="replace", timeout=60, check=False)
             except subprocess.TimeoutExpired:
                 # the PR exists; losing its URL here would discard the session's only record of it
-                logger.warning("fix loop: label %s on %s was not applied: timed out", label, url)
-                break
+                # adding a label to an issue creates it when missing, so a timed-out create still goes on
+                logger.warning("fix loop: gh %s for label %s on %s timed out", args[0], label, url)
     return url
 
 
