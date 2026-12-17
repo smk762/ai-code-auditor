@@ -370,14 +370,15 @@ def instructions(base_url: str) -> dict[str, Any]:
 def listing(output_dir: str | Path, base_url: str, *, caller: str = "",
             view: Callable[[str], dict[str, Any]] | None = None, now: datetime | None = None) -> dict[str, Any]:
     """The route's answer. For an agent (*caller*): only the blocked PRs it opened, always; an agent never gets the
-    whole list. With no agent (a person's page, the shared token) every blocked PR, read-only: a claim needs the
-    author's own token. Each item comes with its steps; ``others`` counts the ones left out."""
+    whole list, and a caller that doesn't parse as an agent gets none. With no caller (a person's page, the shared
+    token) every blocked PR, read-only: a claim needs the author's own token. Each item comes with its steps;
+    ``others`` counts the ones left out."""
     from auditor.trailers import parse_agent
 
     base = base_url.rstrip("/")
     items = selection(output_dir, view=view, now=now)
     who = parse_agent(caller)
-    mine = bool(who)
-    shown = [i for i in items if may_take(who, i)] if mine else items
+    mine = bool(str(caller or "").strip())  # a caller was named: never the whole list, even one that doesn't parse
+    shown = [i for i in items if who and may_take(who, i)] if mine else items
     return {"agent": who, "mine": mine, "items": [{**i, "steps": steps(base, i)} for i in shown],
             "others": len(items) - len(shown), **instructions(base)}
