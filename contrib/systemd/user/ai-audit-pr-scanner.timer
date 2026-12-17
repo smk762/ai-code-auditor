@@ -1,0 +1,10 @@
+[Unit]
+Description=PR scanner every 5 minutes (opt-in: install_overnight_timers.sh --pr-scanner)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+Persistent=false
+
+[Install]
+WantedBy=timers.target

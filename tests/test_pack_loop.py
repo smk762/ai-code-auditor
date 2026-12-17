@@ -1694,3 +1694,34 @@ def test_the_ci_pass_starts_no_fix_where_a_scoped_suspension_covers_the_pr(tmp_p
                                               "u/4": "fix"}
     saved = json.loads((out / "pack_loop" / "prs.json").read_text())
     assert saved["u/1"]["fixes"] == 0  # not an attempt
+
+
+def test_two_ci_passes_never_write_back_each_others_counts(tmp_path):
+    """The PR scanner's pass and a nightly run's CI pass run at once: each writes only its own PRs' fields, onto
+    ``prs.json`` as it is then, so neither loses the other's attempt counts or the PRs added meanwhile."""
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    entry = {"repo": "r", "checkout": "/x/r", "model": "claude-haiku-5-5", "fixes": 0, "state": "", "needs_human": False}
+    (out / "pack_loop" / "prs.json").write_text(json.dumps({
+        "u/1": {**entry, "pack_id": "p-1", "branch": "fix/pack-loop-1"},
+        "u/2": {**entry, "pack_id": "p-2", "branch": "fix/pack-loop-2"}}))
+    red = {"state": "OPEN", "statusCheckRollup": [{"name": "t", "status": "COMPLETED", "conclusion": "FAILURE"}]}
+
+    def done(r, p, v, **kw):
+        r.result_line = "RESULT: pushed"
+        return r
+
+    def first(r, p, v, **kw):  # while u/1's session runs, the other pass works u/2 and the loop follows a new PR
+        pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda *_p: 10, view=lambda _u: red,
+                          fixer=done, sync=lambda _r: "", urls=["u/2"])
+        prs = json.loads((out / "pack_loop" / "prs.json").read_text())
+        prs["u/3"] = {**entry, "pack_id": "p-3", "branch": "fix/pack-loop-3"}
+        (out / "pack_loop" / "prs.json").write_text(json.dumps(prs))
+        return done(r, p, v)
+
+    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda *_p: 10, view=lambda _u: red,
+                            fixer=first, sync=lambda _r: "", urls=["u/1"])
+    assert [r.url for r in res] == ["u/1"]
+    prs = json.loads((out / "pack_loop" / "prs.json").read_text())
+    assert (prs["u/1"]["fixes"], prs["u/2"]["fixes"]) == (1, 1) and "u/3" in prs
+    assert prs["u/2"]["state"] == "red" and prs["u/1"]["state"] == "red"

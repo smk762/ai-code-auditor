@@ -111,6 +111,7 @@ import urllib.request
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -164,6 +165,19 @@ SHARED_SECRET_VARS = agent_tokens.SHARED_SECRET_VARS
 USAGE_LIMIT = re.compile(r"(?i)usage limit|rate.?limit|limit reached|hit your limit|out of (extra )?usage")
 ANTHROPIC = "anthropic"  # the provider of every Claude Code session (auditor/providers.py)
 LANE = "pack_loop"  # the spend-ledger lane every session is recorded in, so `ai-audit budget` and its cap see it
+# The lane a session's spend is recorded in: LANE, except inside :func:`in_lane` (the PR scanner's, auditor/pr_scanner.py)
+_LANE: ContextVar[str] = ContextVar("pack_loop_lane", default=LANE)
+
+
+@contextmanager
+def in_lane(lane: str) -> Iterator[None]:
+    """Record every session started in the block in the ledger's *lane* instead of :data:`LANE`."""
+    token = _LANE.set(lane)
+    try:
+        yield
+    finally:
+        _LANE.reset(token)
+
 # Security packs go to the most capable model whatever their severity: these classes, autonomy's sensitive
 # areas (auth, secrets, migrations, payments, data deletion) and, for the many unclassified packs, a security word in
 # the title. One definition with trust ranks (auditor/risk.py).
@@ -958,7 +972,7 @@ def session_env(base: dict[str, str] | None = None, *, billing: str = "api", age
 
 
 def record_spend(res: dict[str, Any], model: str, note: str, *, agent: str = "") -> None:
-    """Record a session's cost in the spend ledger's ``pack_loop`` lane (#412).
+    """Record a session's cost in the spend ledger's ``pack_loop`` lane (#412), or the lane :func:`in_lane` set.
 
     One row per model from the JSON's ``modelUsage`` (tokens, cache included, priced by the ledger like every
     other lane), else the session's own ``total_cost_usd`` as one manual row. On a subscription that figure is
@@ -971,6 +985,7 @@ def record_spend(res: dict[str, Any], model: str, note: str, *, agent: str = "")
     from auditor.spend_ledger import get_ledger
 
     agent = agent or agent_for(model, CLAUDE_CODE_TOOL)
+    lane = _LANE.get()
     sid = str(res.get("session_id") or "").strip()
     # the session wrote its cache with the TTL session_env gave it: at 1 hour every write bills at 2x input, not 1.25x
     one_hour = (os.getenv(CACHE_TTL_VAR) or CACHE_TTL) == "1h"
@@ -981,13 +996,13 @@ def record_spend(res: dict[str, Any], model: str, note: str, *, agent: str = "")
         if rows:
             for m, u in rows:
                 written = int(u.get("cacheCreationInputTokens") or 0)
-                led.record(LANE, m, int(u.get("inputTokens") or 0), int(u.get("outputTokens") or 0),
+                led.record(lane, m, int(u.get("inputTokens") or 0), int(u.get("outputTokens") or 0),
                            cache_write=written, cache_write_1h=written if one_hour else 0,
                            cache_read=int(u.get("cacheReadInputTokens") or 0), note=note,
-                           key=f"{LANE}:{sid}:{m}" if sid else None, agent=agent)
+                           key=f"{lane}:{sid}:{m}" if sid else None, agent=agent)
         elif res.get("total_cost_usd"):
-            led.record_manual(LANE, float(res["total_cost_usd"]), note=f"{note} ({model})",
-                              key=f"{LANE}:{sid}" if sid else None, agent=agent)
+            led.record_manual(lane, float(res["total_cost_usd"]), note=f"{note} ({model})",
+                              key=f"{lane}:{sid}" if sid else None, agent=agent)
     except Exception:  # the ledger is accounting: losing a row must not lose the session's result
         logger.exception("could not record pack-loop spend for %s", note)
 
@@ -1139,7 +1154,7 @@ def _unpriced(result: str, *, ran: bool, budget_usd: float, model: str, note: st
     try:
         from auditor.spend_ledger import get_ledger
 
-        get_ledger().record_manual(LANE, usd, note=f"{note} ({model}; cost unknown, {why})",
+        get_ledger().record_manual(_LANE.get(), usd, note=f"{note} ({model}; cost unknown, {why})",
                                    agent=agent or agent_for(model, CLAUDE_CODE_TOOL))
     except Exception:  # accounting only, as in record_spend
         logger.exception("could not record pack-loop spend for %s", note)
@@ -1500,6 +1515,34 @@ def _save_prs(out: Path, prs: dict[str, dict[str, Any]]) -> None:
     atomic_write_text(out / REPORT_DIR / PRS_NAME, json.dumps(prs, indent=1, sort_keys=True))
 
 
+@contextmanager
+def _prs_locked(out: Path) -> Iterator[None]:
+    """``prs.json``'s write lock: a nightly or day run and the PR scanner (auditor/pr_scanner.py) update it at once."""
+    (out / REPORT_DIR).mkdir(parents=True, exist_ok=True)
+    with (out / REPORT_DIR / safe_name(PRS_NAME + ".lock")).open("a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh, fcntl.LOCK_UN)
+
+
+def _update_pr(out: Path, url: str, entry: dict[str, Any], *, bump: str = "",
+               fields: Iterable[str] = ("state", "checked_at", "needs_human")) -> None:
+    """Write *entry*'s *fields* (and one more on its *bump* counter) onto *url*'s line of ``prs.json`` as it is now,
+    under its lock, so a pass that read the file earlier never writes back another pass's counts or PRs. *entry* gets
+    the counter's new value."""
+    with _prs_locked(out):
+        prs = _load_prs(out)
+        cur = prs.setdefault(url, dict(entry))
+        for k in fields:
+            if k in entry:
+                cur[k] = entry[k]
+        if bump:
+            cur[bump] = entry[bump] = int(cur.get(bump) or 0) + 1
+        _save_prs(out, prs)
+
+
 def branch_worktree(checkout: str | Path, branch: str) -> Path:
     """The PR branch's worktree beside *checkout*: the one the pick used, or a new one from ``origin/<branch>``."""
     checkout, branch = Path(checkout), plain_branch(branch)
@@ -1542,8 +1585,10 @@ def needs_human(url: str, cwd: Path, why: str) -> None:
 def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: Callable[..., float],
             wait_s: int = 0, model: str | None = None, view: Callable[[str], dict[str, Any]] = gh_view,
             fixer: Callable[..., CiResult] | None = None, sleep: Callable[[float], None] = time.sleep,
-            max_fixes: int = MAX_CI_FIXES, sync: Callable[[str], str] | None = None) -> list[CiResult]:
-    """Look at every open PR the loop follows; send one fix session to each red or conflicting one.
+            max_fixes: int = MAX_CI_FIXES, sync: Callable[[str], str] | None = None,
+            urls: Iterable[str] | None = None) -> list[CiResult]:
+    """Look at every open PR the loop follows (only *urls* of them, when given); send one fix session to each red or
+    conflicting one.
 
     A PR's session waits for its repo's mirror sync (*sync*, a :class:`MirrorSync`; a new one when None), so the
     repo's one fetch of the run comes first; when that fails the session still runs (owner, 2026-12-13: it works
@@ -1561,7 +1606,9 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     del model  # a PR's sessions run as its author, whatever model the run's packs were forced onto
     out = Path(output_dir)
     prs = _load_prs(out)
-    live = {u: p for u, p in prs.items() if p.get("state") not in ("merged", "closed") and not p.get("needs_human")}
+    only = None if urls is None else set(urls)
+    live = {u: p for u, p in prs.items() if p.get("state") not in ("merged", "closed") and not p.get("needs_human")
+            and (only is None or u in only)}
     states: dict[str, tuple[str, dict[str, Any]]] = {}
     deadline = time.monotonic() + wait_s
     while True:
@@ -1622,9 +1669,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                         # its session works from the PR branch in the working checkout, which branch_worktree
                         # fetches on its own
                         synced(r.repo)
-                        p[counter] = int(p.get(counter) or 0) + 1
                         r.model = want
-                        _save_prs(out, {**prs, **live})  # the attempt counts before it's paid for: no repeat on a crash
+                        _update_pr(out, url, p, bump=counter)  # the attempt counts before it's paid for: no repeat on a crash
                         try:
                             kw = {} if fixer else {"output_dir": out}
                             r = (fixer or fix_pr)(r, p, v, binary=binary, budget_usd=cap, model=r.model,
@@ -1641,8 +1687,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                         p["needs_human"] = True
                         r.action = "needs_human"
         results.append(r)
-        _save_prs(out, {**prs, **live})
-    _save_prs(out, {**prs, **live})
+        _update_pr(out, url, p)
     return results
 
 
@@ -1711,7 +1756,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
 
             res = fix_loop.run_ci_fix(repo=r.repo, pack_id=r.pack_id, worktree=wt, branch=branch, pr_url=r.url,
                                       state=r.state, detail=detail, model=model, agent=r.agent,
-                                      lane=LANE, harness_paths=HARNESS_PATHS, budget_usd=budget_usd,
+                                      lane=_LANE.get(), harness_paths=HARNESS_PATHS, budget_usd=budget_usd,
                                       output_dir=output_dir)
         else:
             # Before the call, as in work_one: a raise after the session starts can leave unpushed commits.

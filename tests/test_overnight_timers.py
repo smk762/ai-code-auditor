@@ -12,7 +12,8 @@ SCRIPT = (ROOT / "scripts" / "install_overnight_timers.sh").read_text(encoding="
 
 
 # Timers the default install leaves out, each installed by its own flag: they spend money a host must opt in to.
-OPT_IN = {"ai-audit-pack-loop-day.timer": "--day-pack-loop"}
+OPT_IN = {"ai-audit-pack-loop-day.timer": ("--day-pack-loop", "DAY_LOOP"),
+          "ai-audit-pr-scanner.timer": ("--pr-scanner", "SCANNER")}
 
 
 def _shipped_timers() -> list[str]:
@@ -42,12 +43,13 @@ def test_every_shipped_timer_is_copied_rewritten_and_enabled() -> None:
 def test_an_opt_in_timer_is_installed_only_by_its_flag() -> None:
     first = SCRIPT.index('cp -f "$ROOT/contrib/systemd/user/ai-audit-rest.service"')  # the default install's start
     default = SCRIPT[first:]
-    for timer, flag in OPT_IN.items():
+    for timer, (flag, var) in OPT_IN.items():
         assert (UNITS / timer).is_file(), timer
         service = timer.replace(".timer", ".service")
         assert timer not in default and service not in default, f"the default install takes {timer}"
         assert f"{flag})" in SCRIPT, f"{flag} is not an option"
-        branch = SCRIPT[SCRIPT.index('if [[ "$DAY_LOOP" == 1 ]]; then\n  cp'):first]
+        start = SCRIPT.index(f'if [[ "${var}" == 1 ]]; then\n  cp')
+        branch = SCRIPT[start:SCRIPT.index("exit 0", start)]
         for needle in (f'contrib/systemd/user/{timer}"', f'contrib/systemd/user/{service}"',
                        f"rewrite_home {service}", f"enable --now {timer}"):
             assert needle in branch, needle
