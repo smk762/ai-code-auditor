@@ -104,6 +104,12 @@ def test_an_agent_is_listed_only_its_own_prs_and_a_person_sees_all(prs: Path) ->
     assert mine["mine"] is True and mine["others"] == 2
 
 
+def test_a_caller_that_does_not_parse_as_an_agent_gets_nothing_not_the_whole_list(prs: Path) -> None:
+    for bogus in ("not-an-agent", "acme/x:y", "nobody:unknown-model"):
+        res = unblock.listing(prs, "https://a", caller=bogus, view=_view(), now=NOW)
+        assert res["items"] == [] and res["mine"] is True and res["others"] == 3
+
+
 def test_the_forge_is_asked_once_a_minute_however_often_the_list_is(prs: Path) -> None:
     asked: list[str] = []
     unblock.selection(prs, view=_view(asked), now=NOW)
