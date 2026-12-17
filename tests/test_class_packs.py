@@ -637,9 +637,32 @@ def test_run_never_overwrites_a_decision_recorded_while_it_proves(tmp_path: Path
             f.write_text(json.dumps(data))
         return inner(*a)
 
-    cp.run(out, runner=runner)
+    got = cp.run(out, runner=runner)
     parent = load_pack(out, "pack-class-silent-failure")
     assert parent["status"] == "claimed" and parent["governance"]["decided_by"] == "person"
     assert parent["governance"]["class_guard"]["r1"]["proof"]["status"] == "proven"
     a = load_pack(out, "a")
     assert a["status"] == "wontfix" and a["governance"]["decided_by"] == "person"
+    assert got["closed"] == [] and got["exceptions"] == [], got  # the run closed nothing, so reports nothing
+
+
+def test_run_keeps_a_proof_off_a_guard_re_recorded_while_it_proves(tmp_path: Path, monkeypatch) -> None:
+    """A guard re-recorded at the same commit (another proof test) during the proof waits for its own proof."""
+    out = tmp_path / "reports"
+    z = zip_mirror(tmp_path, FIXED)
+    child(out, "a", cls="silent_failure", repo="r1", kind="diff_audit", path="app/clips.py", line=1, title=ZIP_TEXT)
+    child(out, "d", cls="silent_failure", repo="r2")
+    cp.emit(out)
+    kw = {"repo": "r1", "commit": z.guard, "fixtures": ["tests/bad.py"], "rule": "ruff:B905"}
+    cp.record_guard(out, "pack-class-silent-failure", proof_test="tests/test_guard.py", **kw)
+    monkeypatch.setattr("auditor.pack_gc.mirror_paths", lambda *_: {"r1": z.path})
+    _rescanned_after_the_guard(monkeypatch)
+    inner = fake_runner({"tests/test_guard.py::test_fires": "passed"}, "failed")
+
+    def runner(*a):
+        cp.record_guard(out, "pack-class-silent-failure", proof_test="tests/test_other_guard.py", **kw)
+        return inner(*a)
+
+    cp.run(out, runner=runner)
+    g = gov(out, "pack-class-silent-failure")["class_guard"]["r1"]
+    assert g["proof_test"] == "tests/test_other_guard.py" and g["proof"]["status"] == "pending", g

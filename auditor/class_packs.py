@@ -667,6 +667,10 @@ def judge_child(child: Any, proof: dict[str, Any], scans: list[Any], mirror: Any
     return "close", f"rule {where} fired before the guard and not on dev{clause}"
 
 
+def _without_proof(rec: dict[str, Any]) -> dict[str, Any]:
+    return {k: val for k, val in rec.items() if k != "proof"}
+
+
 def run(output_dir: str | Path | None = None, *, session=None, mirrors_path: str | Path | None = None,
         runner: ProofRunner | None = None, dry_run: bool = False, public_base_url: str = "") -> dict[str, Any]:
     """Emit class packs, prove recorded guards, close children whose guard holds."""
@@ -729,14 +733,15 @@ def run(output_dir: str | Path | None = None, *, session=None, mirrors_path: str
                 if verdict in ("wait", "unattributed"):
                     (waiting if verdict == "wait" else unattributed).append(item)
                     continue
-                (closed if verdict == "close" else exceptions).append(item)
                 if dry_run:
+                    (closed if verdict == "close" else exceptions).append(item)
                     continue
                 # Locked fresh load → write: a status or exception a person recorded since `views` was read stands.
+                resolved = None
                 with pack_lock(out):
                     cdata = load_pack(out, cid)
                     if not cdata or cdata.get("status") not in ACTIVE:
-                        continue
+                        continue  # moved meanwhile: not closed or excepted by this run, so not reported as such
                     cp = AgentCodingPack.from_dict(cdata, fallback_id=cid)
                     if verdict == "close":
                         cp.apply_status("resolved", f"class_guard ({v.id}): {why}"[:2000])
@@ -745,12 +750,15 @@ def run(output_dir: str | Path | None = None, *, session=None, mirrors_path: str
                                                        "proof": proof.get("repro", []),
                                                        "rule": rec.get("rule"), "reason": why}
                         write_pack(cp, out, preserve_status=False)
-                        refresh_pack_rag(out, cp.to_dict())
+                        resolved = cp.to_dict()
                     elif (cp.governance.get("class_exception") or {}).get("reason") != why:
                         cp.governance["class_exception"] = {"parent": v.id, "reason": why,
                                                             "at": datetime.now(UTC).isoformat()}
                         write_pack(cp, out, preserve_status=False)
                     changed = True
+                (closed if verdict == "close" else exceptions).append(item)
+                if resolved is not None:  # a network call, outside the lock
+                    refresh_pack_rag(out, resolved)
         if dry_run:
             continue
         # Locked load → write, so a guard, exemption or status recorded meanwhile isn't overwritten by a stale copy.
@@ -763,7 +771,9 @@ def run(output_dir: str | Path | None = None, *, session=None, mirrors_path: str
                 merged = False
                 for repo, proof in new_proofs.items():
                     frec = fguards.get(repo)
-                    if isinstance(frec, dict) and frec.get("commit") == guards[repo].get("commit"):
+                    # The same record the proof ran for: a guard re-recorded meanwhile (even at the same commit,
+                    # with another proof test or rule) waits for its own proof.
+                    if isinstance(frec, dict) and _without_proof(frec) == _without_proof(guards[repo]):
                         fguards[repo] = {**frec, "proof": proof}
                         merged = True
                 if merged:
