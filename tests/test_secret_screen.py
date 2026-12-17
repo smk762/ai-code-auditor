@@ -184,6 +184,15 @@ def test_a_percent_encoded_url_password_is_replaced_and_a_printf_slot_is_not() -
     assert secret_screen.screen_text(slots).text == slots
 
 
+def test_a_url_password_holding_sub_delimiters_is_replaced_with_or_without_a_user() -> None:
+    # RFC 3986 lets a password hold ``!$&'()*+,;=`` and ``:`` unencoded; neither detector matched one that did.
+    for pw in ("Xk9p&Q2m+Zr=", "Xk9p!Q2m;Zr", "Xk9p*Q2m,Zr(1)", "Xk9p:Q2m+Zr"):
+        for url in (f"redis://:{pw}@cache:6379/0", f"https://user:{pw}@host/", f"amqp://svc.user:{pw}@mq"):
+            out = secret_screen.screen_text(f'URL = "{url}"\n')
+            assert pw not in out.text and "<secret:url-password>@" in out.text, url
+            assert [h.kind for h in out.hits] == ["url-password"], url
+
+
 def test_a_jwt_followed_by_a_path_or_a_full_stop_is_replaced() -> None:
     for text in (f"https://x/verify/{JWT}/a", f"see {JWT}.x for details", f"token {JWT}."):
         out = secret_screen.screen_text(text)
