@@ -300,12 +300,17 @@ def _find_python_runner(repo_path: Path) -> list[str] | None:
     # python -m pytest
     python_bin = shutil.which("python3") or shutil.which("python")
     if python_bin:
-        result = subprocess.run(
-            [python_bin, "-m", "pytest", "--version"],
-            capture_output=True,
-        )
+        try:
+            # -P: the patch tree is the cwd of the run, and must not be able to shadow pytest.
+            result = subprocess.run(
+                [python_bin, "-P", "-m", "pytest", "--version"],
+                capture_output=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
         if result.returncode == 0:
-            return [python_bin, "-m", "pytest"]
+            return [python_bin, "-P", "-m", "pytest"]
     return None
 
 
@@ -1156,12 +1161,33 @@ def stub_version_files(root: Path) -> list[str]:
     return written
 
 
+_STUB_INSTALLER = "ai-code-auditor-validate\n"
+
+
+def _validator_stub(path: Path) -> bool:
+    """A ``*.dist-info`` this validator wrote. A tree that ships its own (pip's RECORD, or any other
+    INSTALLER) is left alone. A stub from a run before the tag existed is only METADATA and entry points."""
+    if not path.is_dir():
+        return False
+    try:
+        installer = (path / "INSTALLER").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        installer = ""
+    if installer == _STUB_INSTALLER:
+        return True
+    if installer or (path / "RECORD").exists() or (path / "WHEEL").exists():
+        return False
+    return (path / "METADATA").is_file()
+
+
 def _stub_dist_info(root: Path, data: dict) -> str | None:
     """Metadata for *root*'s project, so ``importlib.metadata`` finds it as CI's install would.
 
     The venv never installs the project (tests import the tree through PYTHONPATH), so a test that
     reads its own installed version or entry points failed only here: argus-cortex's health body
-    reported ``0.0.0+unknown``. *root* is on PYTHONPATH, where importlib looks for ``*.dist-info``."""
+    reported ``0.0.0+unknown``. *root* is on PYTHONPATH, where importlib looks for ``*.dist-info``.
+    A stub this validator wrote is rewritten when the project's name, version or entry points change;
+    one the tree ships is left in place."""
     project = _table(data.get("project"))
     name = project.get("name")
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
@@ -1171,15 +1197,30 @@ def _stub_dist_info(root: Path, data: dict) -> str | None:
     if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+!_-]*", version) or ".." in version:
         version = "0.0.0+validate"
     info = root / f"{canonicalize_name(name).replace('-', '_')}-{version}.dist-info"
-    if any(root.glob("*.dist-info")):
-        return None  # the tree ships its own, or an earlier run wrote one
+    found = list(root.glob("*.dist-info"))
+    if any(not _validator_stub(p) for p in found):
+        return None
     groups = {"console_scripts": _table(project.get("scripts")), "gui_scripts": _table(project.get("gui-scripts")),
               **{g: _table(eps) for g, eps in _table(project.get("entry-points")).items()}}
     entry_points = "".join(f"[{g}]\n" + "".join(f"{k} = {v}\n" for k, v in eps.items()) + "\n"
                            for g, eps in groups.items() if eps)
+    metadata = f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
     try:
+        current_ep = (info / "entry_points.txt").read_text(encoding="utf-8") if info.is_dir() else None
+        current_md = (info / "METADATA").read_text(encoding="utf-8") if info.is_dir() else None
+    except (OSError, UnicodeDecodeError):
+        current_ep = current_md = None
+    same = (found == [info] and current_md == metadata
+            and (current_ep or "") == entry_points
+            and (info / "INSTALLER").is_file())
+    if same:
+        return None
+    try:
+        for old in found:
+            shutil.rmtree(old)
         info.mkdir()
-        (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="utf-8")
+        (info / "METADATA").write_text(metadata, encoding="utf-8")
+        (info / "INSTALLER").write_text(_STUB_INSTALLER, encoding="utf-8")
         if entry_points:
             (info / "entry_points.txt").write_text(entry_points, encoding="utf-8")
     except OSError:

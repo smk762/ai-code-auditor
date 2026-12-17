@@ -203,20 +203,31 @@ def checkout_scan_branch(repo: Path, preferred: str = "dev", report: dict[str, s
     if f.returncode != 0 and report is not None:
         report["fetch"] = (f.stderr or f"git fetch exited {f.returncode}").strip()[:300]
     candidates = [preferred, "main", "master"]
+
+    def _checked_out(args: list[str]) -> bool:
+        got = _git(args, repo)
+        if got.returncode == 0:
+            return True
+        if report is not None:
+            report["checkout"] = (got.stderr or f"git checkout exited {got.returncode}").strip()[:300]
+            report["update"] = "checkout-failed"
+        return False
+
     for name in candidates:
         local = name
         remote = f"origin/{name}"
         if _branch_exists(repo, local) or _branch_exists(repo, remote):
             if _branch_exists(repo, remote):
                 if _branch_exists(repo, local):
-                    _git(["checkout", local], repo)
+                    if not _checked_out(["checkout", local]):
+                        continue
                     outcome = _update_local_branch(repo, local, remote)
                     if report is not None:
                         report["update"] = outcome
-                else:
-                    _git(["checkout", "-B", local, remote], repo)
-            else:
-                _git(["checkout", local], repo)
+                elif not _checked_out(["checkout", "-B", local, remote]):
+                    continue
+            elif not _checked_out(["checkout", local]):
+                continue
             return name
     # Stay on current HEAD if nothing matches
     cur = _git(["rev-parse", "--abbrev-ref", "HEAD"], repo)

@@ -1420,7 +1420,7 @@ def _run_agent_box(args) -> None:
 
 def _run_pack_loop(args, out: str) -> None:
     from dataclasses import asdict
-    from datetime import datetime
+    from datetime import datetime, timedelta
     from datetime import time as dtime
 
     from auditor import pack_loop
@@ -1458,7 +1458,10 @@ def _run_pack_loop(args, out: str) -> None:
     deadline = None
     if args.until:
         hh, mm = (int(x) for x in args.until.split(":"))
-        deadline = datetime.combine(datetime.now().date(), dtime(hh, mm)).astimezone()
+        now = datetime.now().astimezone()
+        deadline = datetime.combine(now.date(), dtime(hh, mm)).astimezone()
+        if deadline <= now:  # 06:00 asked for in the evening is tomorrow morning, not earlier today
+            deadline += timedelta(days=1)
     base = public_base_url()
     if not base and not args.dry_run:
         raise SystemExit("pack-loop: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")
@@ -2071,7 +2074,7 @@ def _run_compare(args: argparse.Namespace) -> None:
 def _compare_deadline(args: argparse.Namespace, now=None):
     """``compare run``'s deadline: the run's window from now (``--window-minutes``, or with ``--nightly``
     ``pack_loop.compare_window_minutes``), cut by ``--until``, the night's hard stop. None: no deadline."""
-    from datetime import datetime
+    from datetime import datetime, timedelta
     from datetime import time as dtime
 
     from auditor import comparison_sample
@@ -2080,7 +2083,9 @@ def _compare_deadline(args: argparse.Namespace, now=None):
     until = None
     if args.until:
         hh, mm = (int(x) for x in args.until.split(":"))
-        until = datetime.combine(now.date(), dtime(hh, mm)).astimezone()
+        until = datetime.combine(now.date(), dtime(hh, mm), tzinfo=now.tzinfo)
+        if until <= now:  # the night's hard stop is the next 06:00, including one asked for before midnight
+            until += timedelta(days=1)
     minutes = getattr(args, "window_minutes", None)
     if minutes is None and args.nightly:
         from auditor import limits

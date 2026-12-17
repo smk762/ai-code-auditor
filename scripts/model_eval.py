@@ -877,10 +877,20 @@ def run_retention(client: Any, compare: tuple[str, str], by_name: dict[str, Arm]
             matches[(run, uid)] = r
 
     def rows() -> list[dict[str, Any]]:
+        def scored(uid: str) -> list[tuple[dict[str, Any] | None, dict[str, str]]]:
+            out = []
+            for run in (1, 2):
+                if (run, uid) not in matches:
+                    continue
+                # a failed or unparseable review is not "the arm missed the known issue"
+                if any(not reviews[(run, n, uid)].get("parse_ok") for n in compare):
+                    continue
+                out.append((matches[(run, uid)].get("judgement"), matches[(run, uid)]["labels"]))
+            return out
+
         return [prompt_gate.retention_row(
             uid, {"pack": known[uid].pack, "repo": known[uid].repo, "severity": known[uid].severity},
-            [(matches[(run, uid)].get("judgement"), matches[(run, uid)]["labels"])
-             for run in (1, 2) if (run, uid) in matches], list(compare)) for uid in sorted(units)]
+            scored(uid), list(compare)) for uid in sorted(units)]
 
     redo: list[str] = []
     for run in (1, 2):

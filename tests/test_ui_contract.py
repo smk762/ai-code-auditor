@@ -93,6 +93,36 @@ def test_a_changed_shape_is_caught() -> None:
     assert "valid integer" in _seeded({"n": "1"})
 
 
+def test_json_encodings_of_datetime_uuid_enum_and_tuple_match() -> None:
+    """Parsed JSON has strings and lists. Strict JSON mode accepts those encodings; "3" is still not an int."""
+    from datetime import datetime
+    from enum import Enum
+    from uuid import UUID
+
+    class _Kind(Enum):
+        a = "a"
+
+    class _Rich(Shape):
+        when: datetime
+        uid: UUID
+        kind: _Kind
+        pair: tuple[int, int]
+        n: int
+
+    other = FastAPI()
+
+    @other.get("/rich.json", tags=["ui"], responses=answers(_Rich))
+    def rich() -> JSONResponse:
+        return JSONResponse({"when": "2026-12-17T00:00:00Z", "uid": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+                             "kind": "a", "pair": [1, 2], "n": 3})
+
+    route, = ui_contract.ui_routes(other)
+    body = TestClient(other).get("/rich.json").json()
+    assert ui_contract.mismatch(route, body) == ""
+    body["n"] = "3"
+    assert "valid integer" in ui_contract.mismatch(route, body)
+
+
 def test_every_answer_in_the_suite_is_checked(client: TestClient, memdb, monkeypatch) -> None:
     """The conftest hook: a route whose answer stops matching its model fails the test that read it."""
     from auditor import ui_runs

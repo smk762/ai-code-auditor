@@ -268,6 +268,27 @@ def test_retention_runs_both_arms_reruns_disagreements_and_matches_blind(tmp_pat
     assert "Retention set: 4 units" in (run_dir / "summary.md").read_text()
 
 
+def test_a_failed_arm_review_is_not_scored_as_a_miss(tmp_path: Path, monkeypatch) -> None:
+    mod = _load_eval(monkeypatch)
+    unit = CodeUnit(id="u", repo="r", file_path="u.py", symbol="f", kind="function", language="python",
+                    start_line=1, end_line=2, raw_text="def f():\n    return 1\n")
+    known = pr.Known(pack="pack-u", repo="r", severity="MEDIUM", title="t", description="d", rel_path="u.py",
+                     line=1, symbol="f", base_sha="b" * 40)
+
+    def fake_many(_client, phase, jobs, concurrency=6):
+        if phase.endswith("review"):
+            return {job.key: {"error": "timeout"} for job in jobs}
+        return {job.key: {"text": json.dumps({"known_issue_severity": "MEDIUM", "reason": "r",
+                                              "matching_findings": []})} for job in jobs}
+
+    monkeypatch.setattr(mod, "call_many", fake_many)
+    arms = {n: mod.Arm(n, "claude-haiku-5-5", "low", "v2" if n == INC else "v3") for n in (INC, CAND)}
+    rows, _cost, redo = mod.run_retention(
+        object(), (INC, CAND), arms, [(known, unit)],
+        {("v2", "u"): "p", ("v3", "u"): "p"}, {"u": "code"}, tmp_path, 1)
+    assert redo == 0 and rows[0]["judged"] is False and rows[0]["severity"] == "NONE"
+
+
 def test_retention_needs_compare_and_a_dry_run_calls_nothing(tmp_path: Path, monkeypatch, capsys) -> None:
     mod = _load_eval(monkeypatch)
     monkeypatch.setattr(mod, "ROOT", tmp_path)

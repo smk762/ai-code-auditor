@@ -766,8 +766,11 @@ def file_candidates(path: str, text: str) -> list[Candidate] | None:
     every, code, _bare = got
     us = [u for u in every if u.lines >= MIN_UNIT_LINES]
     # a transition table is module- or class-level: a local named transitions inside a function is just a list
-    tables = {m.group("name"): line for m in _TABLE.finditer(code)
-              if not any(u.start <= (line := code.count("\n", 0, m.start()) + 1) <= u.end for u in every)}
+    tables = {}
+    for m in _TABLE.finditer(code):
+        ln = code.count("\n", 0, m.start()) + 1
+        if not any(u.start <= ln <= u.end for u in every):
+            tables[m.group("name")] = ln
     enums = {next(g for g in m.groups() if g): code.count("\n", 0, m.start()) + 1 for m in _ENUM.finditer(code)}
     out: list[Candidate] = []
     referenced: set[str] = set()

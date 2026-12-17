@@ -88,8 +88,8 @@ def test_failed_checkout_never_resets_the_current_branch(tmp_path: Path) -> None
     _rewrite_upstream(other)
 
     rep: dict[str, str] = {}
-    checkout_scan_branch(mirror, "dev", report=rep)
-    assert rep == {"update": "checkout-failed"}
+    assert checkout_scan_branch(mirror, "dev", report=rep) == "work"  # the branch still checked out, not "dev"
+    assert rep["update"] == "checkout-failed" and "checkout" in rep and rep["checkout"]
     assert _git(mirror, "rev-parse", "HEAD") == work and (mirror / "b.txt").read_text() == "dirty\n"
 
 
