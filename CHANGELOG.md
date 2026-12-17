@@ -1,0 +1,188 @@
+# Changelog
+
+All notable changes to `ai-code-auditor` are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- **Autonomy, trust ranks, and server-side merge & tagging:** Trust ranks (`pr` → `merge` → `tag`),
+  server-side PR merge (`POST /audit/autonomy/merge`, MCP `merge_pr`) backed by a GitHub App token
+  with per-agent token attribution, and server-side tagging (`POST /audit/autonomy/tag`, MCP
+  `tag_repo`) plus nightly auto-tagging under human grants (#558, #562, #586, #609, #610, #1022).
+- **Pre-merge review gate:** Automated pre-merge review workflow and marker check for high-risk or
+  large non-pack PRs (#654).
+- **Standing agents and sandboxed agent-box:** Containerised agent-box runtime, standing agent loop,
+  and automatic CI-fix loop (#925, #957, #969, #978).
+- **Bombadil nightly UI property ingest:** Ingest scheduled GitHub Actions Bombadil runs into
+  findings and agent coding packs with replay commands and leak-check detection (#50, #1031).
+- **PR scanner and diff-audit origin tracking:** Diff-audit origin tracking, PR review pilot, and PR
+  scanner (#620, #622, #1070).
+- **Spend and usage tracking:** Google Cloud BigQuery / Cloud Monitoring usage collectors, day-before
+  spend warnings, per-severity pack-loop caps, and consolidated Spend UI (#561, #569, #581, #1019,
+  #1066).
+- **Secret screening:** In-process `detect-secrets` screening before outbound model requests, stored
+  text screening, and secret-exposure findings (#759, #768, #1057, #1059).
+- **Class guard coverage & suite rules:** Full repo-coverage tracking for class packs (`#771`),
+  suite-rules CI checks, guard seeds, `data_path_join` and `admin_fail_open` classes, and
+  root-example `copied_from` feedback tracking (#773, #776, #784, #790, #918, #1009, #1042).
+- **Evaluation and calibration tooling:** Judge evaluation and replay, fixer quality evaluation,
+  blind classifier settle/recheck pages, introduced-by-agent and recurrence labelling UIs, and
+  harness-change gulf tracking (#644, #662, #677, #683, #730, #743, #820).
+- **Next.js web UI cutover and live view:** Full web UI cutover replacing legacy HTML templates,
+  consolidated Work (merging Packs) and Trust pages, live status view, and one-click agent handoff
+  (#984, #1061, #1065, #1067, #1073).
+
+### Changed
+
+- **Listed models and per-agent work tokens:** Restricted pack claims and validations to listed
+  models with per-agent work-scoped tokens (`AI_AUDIT_AGENT_TOKEN`), plus launcher token checks and
+  validation result reuse (#933, #1012, #1021, #1069).
+- **Host job token authentication:** Added host-job token auth for automated maintenance endpoints
+  (#310, #1058).
+- **Gateway spend caps:** Enforced gateway allowlist and cap guards across uncapped provider call
+  sites (#760, #1054, #1055).
+
+### Fixed
+
+- **Class-pack concurrency and guard proof integrity:** Locked fresh load/write for guard proofs
+  and child status updates, stricter proof-test repro attribution, and collection-error resilience
+  in validation runs (#972, #990, #1011, #1028, #1035).
+- **Honest scan and findings readings:** Preserved last-scanned findings per repo, separated
+  unreviewed files from fixed findings, and prevented Bombadil attachments from masquerading as
+  code scans (#985, #986, #987, #988, #998, #1005).
+- **Node/TS repro and CI-declared dependencies:** Aligned Node repro runs and declared CI test
+  dependencies in `validate_patch` (#839, #1045, #1046).
+
+## [0.3.0] - 2026-12-01
+
+### Added
+
+- **MCP server (`/mcp`):** Exposed the agent coding pack workflow (`packs_bundle`, `pack_set_status`,
+  `validate_patch`, `pr_summary`, `search`, `pack_feedback`) as MCP tools with the same token auth
+  and validation rules (#244).
+- **Work page and findings handoff API:** Added the `/ui/work` page and findings handoff endpoint
+  for picking and handing off open packs (#264, #266).
+- **Public demo and GitHub Pages deploy:** Added a scrubbed public demo mode (`auditor.dragonhound.dev`),
+  public topology view, Open Graph tags, IndexNow pings, and Pages deploy workflow (#188, #209,
+  #211, #228, #238).
+- **Write-time guard hook:** Added Claude Code post-edit guard hook (`ai-audit guard-check`) with
+  `--hook-only` install mode (#205, #208).
+- **Harness telemetry and outcome labelling:** Added pack attempt logging (`Agent:` trailer and
+  per-attempt history), harness change log with activity window, outcome cause classification and
+  labelling UI, repro-fidelity labelling, and Gemini outside judge (#214, #215, #217, #218, #229,
+  #233, #235, #236, #257).
+- **Pinned refs and static guards:** Added CI enforcement pinning every workflow action to a
+  commit SHA and every container image to a digest (`scripts/check_pinned_refs.py`), blind-except
+  guard (`BLE001`), Semgrep and loose-import rules, and `.mjs` scanning (#197, #213, #245, #246).
+- **Validator enhancements:** Added GDAL/PDAL/PROJ geo tools in the validator image, skipped-test
+  evidence checks, Vitest/Node TAP test ID parsing, prompt gate, and provider-cap overflow eval
+  (#183, #184, #221, #237, #255, #256).
+
+### Changed
+
+- **Package version from metadata:** Read the package version from `importlib.metadata` instead of
+  hardcoding it (#276).
+- **Validator environment parity:** Aligned `validate_patch` environment with CI, giving tests their
+  own isolated `HOME` and reading full base failure lists (#187, #193, #195).
+- **Structure scanning:** Included `__init__.py` re-exports in structure analysis and expanded
+  cycle-proposal reads (#182, #194).
+
+### Fixed
+
+- **Validation cache and merge-refresh safety:** Fixed validation cache eviction races, per-run
+  cache touches, read-only mirror handling in merge-refresh, and merge-hook ancestry checks (#191,
+  #279, #284, #286, #287).
+- **Evidence and status-route integrity:** Prevented rescans from wiping recorded evidence, blocked
+  direct `resolved` overrides on the status route without evidence, and fixed lone-pack own-test
+  matching and repro new-API dodges (#202, #232, #234, #253, #275).
+- **Test runners and parser edge cases:** Fixed test IDs containing spaces, Node TAP IDs, Semgrep
+  `HOME` inside the container, and unread files during architecture scans (#181, #196, #198, #201,
+  #206).
+
+## [0.2.1] - 2026-11-24
+
+### Added
+
+- **More specific pack briefs:** Enriched specialist coding pack briefs with sharper context and
+  acceptance criteria (#178).
+
+### Changed
+
+- **Home-relative paths:** Normalized host path handling around home-relative paths (#179).
+
+### Fixed
+
+- **Structure parser Python version:** Fixed Python version selection in the structure parser so
+  newer syntax parses cleanly (#174).
+- **Relative repo paths and pack evidence IDs:** Fixed repo-relative path normalization and pack
+  evidence ID handling (#175, #176).
+- **Conductor budget accounting:** Fixed repair conductor budget enforcement (#177).
+
+## [0.2.0] - 2026-11-24
+
+### Added
+
+- **Trust metrics, evidence bar, and trust-gated autonomy:** Added `auditor/trust_metrics.py`,
+  repro-based evidence validation (`auditor/evidence.py`), commit trailers (`Pack:`, `Evidence:`,
+  `Class:`, `Agent:`), `pr-summary`, trust evals, and trust-gated autonomy checks (#65, #66, #70,
+  #75, #150).
+- **Finding classes and class-guard packs:** Added finding classification, `pack-class-*` guard
+  packs, suite rules, rule-attributed guard closure, seeded guard recall, and `silent_failure`
+  class guards (#72, #74, #76, #122, #126, #132, #133).
+- **Structure scanning and cycle breaking:** Added static module-cycle / private-import structure
+  scanner, structural evidence validation, cycle cut-sets, cycle proposals, and cycle approvals
+  (#156, #157, #160, #161, #169).
+- **Multi-language and multi-pack validation:** Added per-project Python/TypeScript validation,
+  per-project Python interpreter selection via `uv`, multi-pack `pack_ids` validation, `base_ref`
+  validation for already-merged fixes, `ai-audit revalidate`, and test-env readiness checks (#45,
+  #49, #94, #98, #99, #119, #142).
+- **Pack garbage collection and deduplication:** Added pack deduplication, pack GC (including stale
+  `wontfix` cleanup), actionable extraction packs, linchpin scan, workaround detector, and
+  architecture contracts gate (#41, #68, #71, #111, #124, #149, #151).
+- **Web UI and visibility:** Added findings trend chart, pack board columns, repos PRs/issues view,
+  wiki Ask modal, usage summary, status webhook targets, and `argus-iris` GPU lease integration
+  (#34, #46, #69, #90, #118, #125, #129).
+
+### Changed
+
+- **Expanded repo coverage and hygiene:** Added `argus-echo`, `argus-scout`, and `argus-puppet`
+  coverage, rewrote README docs, removed LAN addresses from tracked files, and shared
+  `argus-cortex` hashing/name helpers (#105, #135, #137, #140, #145, #152, #153, #163, #168).
+
+### Fixed
+
+- **Validator sandbox and evidence accuracy:** Fixed fresh base exports, per-pack evidence matching,
+  validator sandbox environment, CI test extras, npm cache isolation, git `HEAD` resolution, and
+  silent-failure guard dodges (#48, #82, #86, #87, #95, #100, #120, #130, #148, #158).
+- **API auth, pack integrity, and reliability:** Completed API auth sweep, fixed atomic pack writes,
+  fast status index updates, LLM circuit breaker, topology timeout reaping, mirror sync on rewritten
+  `dev`, and honest run deltas (#38, #81, #84, #88, #96, #107, #138).
+
+## [0.1.0] - 2026-11-14
+
+### Added
+
+- **Core multi-repo audit engine and pipelines:** Nightly repository audit, ecosystem audit,
+  architecture and semantic analysis, pattern proposals, extraction candidates, agent coding packs,
+  and conductor repair loop (#2, #3, #4).
+- **Web UI and reporting:** FastAPI audit API and initial web UI shell covering runs, findings,
+  repos, packs, pack savings, nightly/architecture summaries, and interactive ecosystem map (#11,
+  #12, #13, #16, #17, #18, #19, #22).
+- **Living wiki and RAG search:** Automated repo wiki generator and viewer, incremental and
+  budget-aware refresh, scrubbed public export and publishing bundle, RAG ingestion and retirement,
+  "Ask this repo", and `ai-audit search` (#20, #21, #23, #24, #25, #26, #27, #29, #30, #31).
+
+### Fixed
+
+- **Initial release stability:** Fixed test database isolation, `argus-core` alias handling, and
+  module-level `Path` import in the RAG client (#14, #15, #32).
+
+[Unreleased]: https://github.com/smk762/ai-code-auditor/compare/v0.3.0...dev
+[0.3.0]: https://github.com/smk762/ai-code-auditor/compare/v0.2.1...v0.3.0
+[0.2.1]: https://github.com/smk762/ai-code-auditor/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/smk762/ai-code-auditor/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/smk762/ai-code-auditor/releases/tag/v0.1.0
