@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { finished, HOUR, running, standingDue, upcoming } from "./live";
+import { clock, finished, HOUR, running, snapshotAge, standingDue, upcoming, WINDOW } from "./live";
 
 const NOW = Date.parse("2026-11-20T14:10:00Z");
 const iso = (h: number) => new Date(NOW + h * HOUR).toISOString();
@@ -51,5 +51,37 @@ describe("just finished", () => {
       [{ id: "release-check", runs: [{ at: iso(-0.5), outcome: "quiet", note: "" }, { at: iso(-50), outcome: "done", note: "" }] }] as never, NOW);
     expect(items.map((i) => [i.kind, i.what, i.tone])).toEqual([["agent", "release-check", "ok"], ["job", "w", "critical"], ["run", "r1", "ok"]]);
     expect(items[1]?.note).toBe("failed · took 30 s · exit 1");
+  });
+});
+
+describe("review fixes", () => {
+  it("marks a job the job list says is running once that list is older than the job's usual run", () => {
+    const merge = unit({ unit: "ai-audit-merge-poll", health: "running", median_s: 60, runs: [{ result: "running", started_at: iso(-1.1) }] });
+    expect(running([merge], [], [], NOW, iso(-1))[0]?.note).toContain("may have finished since");
+    expect(running([merge], [], [], NOW, iso(-0.05))[0]?.note).not.toContain("may have finished"); // 3 min old: fresh
+  });
+  it("keeps a job whose start passed after the job list was written, and drops one that passed before", () => {
+    const items = upcoming([unit({ unit: "ai-audit-a", next_run: iso(-0.5) }), unit({ unit: "ai-audit-b", next_run: iso(-2) })], NOW, WINDOW, iso(-1));
+    expect(items.map((i) => i.what)).toEqual(["a"]);
+    expect(items[0]?.note).toContain("a newer list will say");
+    expect(snapshotAge(iso(-1), NOW)).toBe("60 min");
+    expect(snapshotAge(iso(-0.1), NOW)).toBe("");
+  });
+  it("says when a held pack has not moved for hours", () => {
+    const [p] = running([], [], [{ id: "p", title: "T", repo: "forge", status: "claimed", status_updated_at: iso(-48) }] as never, NOW);
+    expect(p?.tone).toBe("critical");
+    expect(p?.note).toContain("may have stopped");
+  });
+  it("sorts an item with no start time last, the same way every read", () => {
+    const items = running([unit({ unit: "ai-audit-z", health: "running" }), unit({ unit: "ai-audit-y", health: "running", last_start: iso(-1) })],
+      [run({ status: "running", started_at: iso(-2) })], [], NOW);
+    expect(items.map((i) => i.what)).toEqual(["y", "r1", "z"]);
+  });
+  it("gives the day with a start time that is not today", () => {
+    const hm = { hour: "2-digit", minute: "2-digit" } as const;
+    expect(clock(iso(-0.01), NOW)).toBe(new Date(iso(-0.01)).toLocaleTimeString(undefined, hm));
+    expect(clock(iso(-48), NOW)).toContain(String(new Date(iso(-48)).getDate()));
+    expect(clock(iso(-48), NOW)).not.toBe(new Date(iso(-48)).toLocaleTimeString(undefined, hm));
+    expect(clock("", NOW)).toBe("—");
   });
 });

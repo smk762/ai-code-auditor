@@ -17,19 +17,29 @@ export const HOUR = 3_600_000;
 export const WINDOW = 24 * HOUR;
 /** A run still marked running after this long has most likely died without saying so. */
 export const STALE = 12 * HOUR;
+/** The job list (`/audit/timers.json`) is a snapshot `ai-audit timers` writes, about hourly: older than this, the page
+ *  says how old it is where that changes the answer. */
+export const SNAPSHOT_OLD = 15 * 60_000;
 
 const ms = (iso: string | null | undefined) => (iso ? new Date(iso).getTime() : NaN);
+/** For sorting: a missing or unreadable time counts as the oldest, so the order holds from one read to the next. */
+const key = (i: Item) => { const t = ms(i.at); return Number.isNaN(t) ? 0 : t; };
+const newestFirst = (a: Item, b: Item) => key(b) - key(a) || a.key.localeCompare(b.key);
 const mins = (s: number | null | undefined) => (s == null ? "" : s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);
 const TONE: Record<string, string> = { success: "ok", failed: "critical", skipped: "" };
 
-/** Running now: jobs whose service is up, pipeline runs not finished, packs an agent holds. Newest start first. */
-export function running(units: Units, runs: Runs, packs: Packs, now = Date.now()): Item[] {
+/** Running now: jobs whose service is up, pipeline runs not finished, packs an agent holds. Newest start first.
+ *  `asOf` is when the job list was written: a job running then, in a list older than its usual run, may be done. */
+export function running(units: Units, runs: Runs, packs: Packs, now = Date.now(), asOf?: string | null): Item[] {
+  const age = now - ms(asOf);
   const jobs = units.flatMap((u): Item[] => {
     const r = u.runs.find((x) => x.result === "running");
     if (u.health !== "running" && !r) return [];
     const typical = u.median_s ? `usually takes ${mins(u.median_s)}` : "";
+    const old = age > Math.max((u.median_s ?? 0) * 1000, SNAPSHOT_OLD);
     return [{ key: `job:${u.unit}`, kind: "job", what: shortName(u.unit), href: jobUrl(u.unit), at: r?.started_at || u.last_start,
-      note: [u.description, typical].filter(Boolean).join(" · "), tone: "warn" }];
+      note: [old && `running when the job list was written, ${mins(age / 1000)} ago: it may have finished since`, u.description, typical]
+        .filter(Boolean).join(" · "), tone: old ? "" : "warn" }];
   });
   const pipelines = runs.filter((r) => r.status === "running").map((r): Item => {
     const stale = now - ms(r.started_at) > STALE;
@@ -38,19 +48,40 @@ export function running(units: Units, runs: Runs, packs: Packs, now = Date.now()
       note: stale ? "still marked running, but nothing for hours: it may have stopped without saying so"
         : [r.pipeline, r.current_stage && `at ${r.current_stage}`, progress].filter(Boolean).join(" · "), tone: stale ? "critical" : "warn" };
   });
-  const held = packs.map((p): Item => ({ key: `pack:${p.id}`, kind: "pack", what: p.title, href: packUrl(p.id), at: p.status_updated_at ?? "",
-    note: `${p.repo} · ${p.status === "claimed" ? "claimed by an agent" : "in progress"}`, tone: "warn" }));
-  return [...jobs, ...pipelines, ...held].sort((a, b) => ms(b.at) - ms(a.at) || a.key.localeCompare(b.key));
+  const held = packs.map((p): Item => {
+    const stale = now - ms(p.status_updated_at) > STALE;
+    return { key: `pack:${p.id}`, kind: "pack", what: p.title, href: packUrl(p.id), at: p.status_updated_at ?? "",
+      note: [p.repo, p.status === "claimed" ? "claimed by an agent" : "in progress",
+        stale && "not moved for hours: the agent may have stopped without releasing it"].filter(Boolean).join(" · "),
+      tone: stale ? "critical" : "warn" };
+  });
+  return [...jobs, ...pipelines, ...held].sort(newestFirst);
 }
 
-/** Due within `window`: each scheduled job's next start, soonest first. A paused or switched-off job is not due. */
-export function upcoming(units: Units, now = Date.now(), window = WINDOW): Item[] {
+/** Due within `window`: each scheduled job's next start, soonest first. A paused or switched-off job is not due.
+ *  One whose start passed after the job list (`asOf`) was written stays, marked: the list doesn't know its next. */
+export function upcoming(units: Units, now = Date.now(), window = WINDOW, asOf?: string | null): Item[] {
+  const since = ms(asOf);
+  const due = (t: number) => (t > now || t > since) && t - now <= window;
   return units
-    .filter((u) => u.next_run && u.health !== "paused" && u.enabled !== false && ms(u.next_run) > now && ms(u.next_run) - now <= window)
+    .filter((u) => u.next_run && u.health !== "paused" && u.enabled !== false && due(ms(u.next_run)))
     .map((u): Item => ({ key: `job:${u.unit}`, kind: "job", what: shortName(u.unit), href: jobUrl(u.unit), at: u.next_run,
-      note: [u.description, u.median_s ? `usually takes ${mins(u.median_s)}` : ""].filter(Boolean).join(" · "), tone: "" }))
-    .sort((a, b) => ms(a.at) - ms(b.at));
+      note: [ms(u.next_run) <= now && "was due after the job list was written: a newer list will say when it runs again",
+        u.description, u.median_s ? `usually takes ${mins(u.median_s)}` : ""].filter(Boolean).join(" · "), tone: "" }))
+    .sort((a, b) => key(a) - key(b));
 }
+
+/** A start time: the hour, with the day too when it is not today. */
+export function clock(iso: string, now = Date.now()): string {
+  const d = new Date(iso);
+  if (!iso || Number.isNaN(d.getTime())) return "—";
+  const today = d.toDateString() === new Date(now).toDateString();
+  return d.toLocaleString(undefined, { ...(today ? {} : { day: "numeric", month: "short" }), hour: "2-digit", minute: "2-digit" });
+}
+
+/** How old the job list is, when that is old enough to say. */
+export const snapshotAge = (asOf: string | null | undefined, now = Date.now()) =>
+  now - ms(asOf) > SNAPSHOT_OLD ? mins((now - ms(asOf)) / 1000) : "";
 
 /** The standing agents that will run again: they say when in words ("daily at 08:30 UTC"), not as a time. */
 export const standingDue = (agents: Agents) => agents.filter((a) => a.status === "waiting" || a.status === "ok" || a.status === "overdue");
@@ -70,5 +101,5 @@ export function finished(units: Units, runs: Runs, agents: Agents, now = Date.no
     key: `agent:${a.id}:${r.at}`, kind: "agent", what: a.id, href: "/ui/timers", at: r.at,
     note: [r.outcome, r.note].filter(Boolean).join(" · "), tone: r.outcome === "failed" ? "critical" : "ok",
   })));
-  return [...jobs, ...pipelines, ...standing].sort((a, b) => ms(b.at) - ms(a.at) || a.key.localeCompare(b.key));
+  return [...jobs, ...pipelines, ...standing].sort(newestFirst);
 }

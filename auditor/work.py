@@ -477,7 +477,8 @@ def queue(output_dir: str | Path, repo: str = "", *, show: str = "", kind: str =
     ``counts`` (per group) covers the repo, or every repo, whatever the other filters; ``kinds`` and ``classes`` the
     groups shown, so a filter's own choices don't vanish as it is used. ``next_up`` is the matching packs a hand-off
     would take: the most severe that are open or unverified and not blocked on another repo, at most
-    :data:`MAX_HANDOFF`, of the ``open`` there are. A hand-off without a repo takes them per repo."""
+    :data:`MAX_HANDOFF`, of the ``open`` there are. A hand-off without a repo takes them per repo; ``next_up_repos``
+    names each one's repo, for the per-repo cap a page counts before it hands them over."""
     out = Path(output_dir)
     entries = _work_entries(out)
     if layer == "world_model":
@@ -496,6 +497,7 @@ def queue(output_dir: str | Path, repo: str = "", *, show: str = "", kind: str =
     ready = [i["id"] for i in rows if i["status"] in HANDED_OVER and is_work(i["kind"])]
     # blocked ones are dropped before the cap, or they would fill the same places every time
     next_up = list(islice((i for i in ready if not pack_feedback.blocked_on_repo(output_dir, i)), MAX_HANDOFF))
+    up = set(next_up)
     if sort in ("updated", "found"):
         never = datetime.min.replace(tzinfo=UTC)
         key = "status_updated_at" if sort == "updated" else "detected_at"
@@ -504,7 +506,8 @@ def queue(output_dir: str | Path, repo: str = "", *, show: str = "", kind: str =
             "limit": limit, "offset": offset, "counts": dict(Counter(i["group"] for i in items)),
             "kinds": dict(sorted(Counter(i["kind_label"] for i in in_groups).items())),
             "classes": sorted({i["finding_class"] for i in in_groups} - {""}),
-            "open": len(ready), "next_up": next_up, "handoff_max": MAX_HANDOFF}
+            "open": len(ready), "next_up": next_up, "next_up_repos": {i["id"]: i["repo"] for i in rows if i["id"] in up},
+            "handoff_max": MAX_HANDOFF}
 
 
 def history(output_dir: str | Path, repo: str = "") -> dict[str, Any]:

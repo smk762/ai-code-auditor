@@ -411,6 +411,31 @@ test("a filter changed after a save in the panel reads only the new list", async
   expect(after[0]).toContain("severity=HIGH");
 });
 
+test("a filter click that changes nothing keeps a status saved in the panel", async ({ page, api }) => {
+  api.answer("/audit/packs/pack-forge-0000/status", saved("pack-forge-0000", "wontfix"));
+  await page.goto("/ui/work?repo=forge&show=todo&open=pack-forge-0000");
+  await panelOf(page).getByLabel("Status", { exact: true }).selectOption("wontfix");
+  await panelOf(page).getByRole("button", { name: "Save status" }).click();
+  const move = page.getByLabel("Move pack-forge-0000", { exact: true });
+  await expect(move).toHaveValue("wontfix");
+  await page.getByRole("group", { name: "Statuses to show" }).getByRole("button", { name: /To do/ }).click(); // the only one on: stays on
+  await expect(panelOf(page)).toHaveCount(0);
+  await expect(move).toHaveValue("wontfix"); // the list was not read again, so the save still stands over it
+  await expect(page.getByLabel("Select pack-forge-0000")).toBeDisabled();
+});
+
+test("the most severe ticked from off the page count toward their own repo's cap", async ({ page, api }) => {
+  const forge = EVERY.rows.filter((r) => r.repo === "forge" && r.status === "open").slice(0, 20);
+  const offPage = Array.from({ length: 25 }, (_, i) => `pack-f${String(i).padStart(4, "0")}`); // ids that name no repo
+  api.answer("/audit/work/queue.json", { json: { ...EVERY, rows: forge, total: forge.length,
+    next_up: offPage, next_up_repos: Object.fromEntries(offPage.map((id) => [id, "forge"])) } });
+  await page.goto("/ui/work");
+  await page.getByLabel("Select every open pack on this page").check();
+  await page.getByRole("button", { name: `Select the 25 most severe of ${EVERY.open} open` }).click();
+  await expect(page.getByText("the 25 most severe of each repo are handed over")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Copy agent instruction (25)" })).toBeVisible();
+});
+
 test("a pack whose file is gone still opens beside the list, from its row", async ({ page, api }) => {
   api.answer("/audit/packs/pack-forge-0000/detail.json", { status: 404, json: { detail: "Pack 'pack-forge-0000' not found." } });
   await page.goto("/ui/work?repo=forge&open=pack-forge-0000");

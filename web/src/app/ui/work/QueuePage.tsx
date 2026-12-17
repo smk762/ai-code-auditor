@@ -57,12 +57,17 @@ export function QueuePage() {
   const repos = (data ?? last)?.repos ?? [];
 
   // Statuses saved from this page. The rows stay put until the panel closes or the list is read again, so stepping on
-  // to the next pack still works after one leaves the filter.
-  const [moved, setMoved] = useState<Record<string, string>>({});
+  // to the next pack still works after one leaves the filter. They belong to the list they were saved over: a list read
+  // since (another filter's, or this one again) says for itself, and one not read again (a filter click that changes
+  // nothing) keeps them.
+  const [savedOver, setSavedOver] = useState<{ list?: Queue; ids: Record<string, string> }>({ ids: {} });
+  const moved = savedOver.list === shown ? savedOver.ids : {};
+  const setMoved = (f: (m: Record<string, string>) => Record<string, string>) =>
+    setSavedOver((was) => ({ list: shown, ids: f(was.list === shown ? was.ids : {}) }));
   const [moves, setMoves] = useState(0); // moves made in the rows: the open panel reads its pack again after one
   const [busy, setBusy] = useState("");
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
-  const refresh = async () => { await reload(); setMoved({}); };
+  const refresh = reload; // the list read again says for itself, so what was saved over the old one goes
 
   // The ticks stay while filters and pages change, and belong to the repo (or every repo) they were made in: however
   // the address changes repo (the picker, Back, a link), another repo's ticks are never handed over under its name.
@@ -72,8 +77,7 @@ export function QueuePage() {
   const rowStatus = (r: Row) => moved[r.id] ?? r.status;
   const gone = new Set(shown?.rows.filter((r) => !canHandOver(rowStatus(r), r.kind)).map((r) => r.id));
   const selected = new Map([...(ticks.repo === repo ? ticks.ids : [])].filter(([id]) => !gone.has(id)));
-  const repoOf = (id: string) => shown?.rows.find((r) => r.id === id)?.repo
-    ?? (repo || repos.map((r) => r.repo).filter((r) => id.startsWith(`pack-${r}-`)).sort((a, b) => b.length - a.length)[0] || "");
+  const repoOf = (id: string) => shown?.rows.find((r) => r.id === id)?.repo ?? shown?.next_up_repos[id] ?? repo;
   const tick = (ids: string[], on: boolean) => {
     const next = new Map(selected);
     for (const id of ids) if (on) next.set(id, repoOf(id)); else next.delete(id);
@@ -92,7 +96,7 @@ export function QueuePage() {
   const panel = useListPanel("work", shown?.rows.map((r) => r.id), packUrl);
   const closePanel = () => { panel.close(); if (Object.keys(moved).length) void refresh(); };
   // before the address changes: the new list is read anyway, so the old one isn't read again first
-  const leave = () => { panel.close(); setMoved({}); };
+  const leave = () => panel.close();
   const filter = (patch: Partial<typeof FILTERS>) => {
     leave();
     setSaid(null);
