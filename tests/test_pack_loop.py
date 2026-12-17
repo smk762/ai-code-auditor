@@ -42,6 +42,35 @@ def test_most_severe_first_then_score(tmp_path):
     assert [p.id for p in picks] == ["crit", "med-hi", "med-lo", "low"]
 
 
+def test_high_first_then_introduced_then_the_most_recent_before_severity(tmp_path):
+    """CRITICAL and HIGH first; below them a merge's introduced finding, then the most recently seen, whatever its
+    severity: work on the code as it is now, and leave old packs to pack GC as the backlog grows."""
+    out = tmp_path / "out"
+
+    def day(n: int) -> str:
+        return (NOW - timedelta(days=n)).isoformat()
+
+    _index(out, [_e("med-old", detected_at=day(30)), _e("low-new", severity="LOW", detected_at=day(1)),
+                 _e("med-new", detected_at=day(2)), _e("med-undated"),
+                 _e("med-introduced-old", kind="diff_audit", diff_origin="introduced", detected_at=day(40)),
+                 _e("med-pre-new", kind="diff_audit", diff_origin="pre_existing", detected_at=day(0)),
+                 _e("high-old", severity="HIGH", detected_at=day(50)),
+                 _e("high-new", severity="HIGH", kind="diff_audit", diff_origin="pre_existing", detected_at=day(1)),
+                 _e("high-introduced", severity="HIGH", kind="diff_audit", diff_origin="introduced", detected_at=day(9)),
+                 _e("crit", severity="CRITICAL", detected_at=day(60))])
+    picks, _ = _select(out, _checkout(tmp_path))
+    assert [p.id for p in picks] == ["crit", "high-introduced", "high-new", "high-old", "med-introduced-old",
+                                     "med-pre-new", "low-new", "med-new", "med-old", "med-undated"]
+
+
+def test_the_hand_off_lists_packs_in_the_same_order(tmp_path):
+    from auditor import work
+
+    entries = [_e("med-old", detected_at=(NOW - timedelta(days=9)).isoformat()),
+               _e("low-new", severity="LOW", detected_at=NOW.isoformat()), _e("high", severity="HIGH")]
+    assert [e["id"] for e in sorted(entries, key=work.work_order)] == ["high", "low-new", "med-old"]
+
+
 def test_claims_live_stale_and_with_pr(tmp_path):
     out = tmp_path / "out"
     old = (NOW - timedelta(days=8)).isoformat()
