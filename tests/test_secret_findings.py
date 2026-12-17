@@ -2,6 +2,7 @@
 citing its kind, file and line, and never quoting the value (not in the finding, its pack or a log line)."""
 from __future__ import annotations
 
+import base64
 import dataclasses
 import json
 import logging
@@ -57,6 +58,13 @@ def test_explicit_paths_are_scanned_the_same_way_and_never_outside_the_tree(repo
     (tmp_path / "outside.py").write_text(SECRETS_FILE, encoding="utf-8")
     named = secret_screen.scan("demo", str(repo), ["app/settings.py", "tests/test_settings.py", "../outside.py"])
     assert [f.id for f in named] == [f.id for f in whole]
+    # under a symlinked root (the argus-core alias) a named path keeps the id and file_path a walk gives it
+    alias = tmp_path / "alias"
+    alias.symlink_to(repo)
+    walked = secret_screen.scan("demo", str(alias))
+    named = secret_screen.scan("demo", str(alias), ["app/settings.py"])
+    assert [(f.id, f.file_path) for f in named] == [(f.id, f.file_path) for f in walked]
+    assert [f.id for f in walked] == [f.id for f in whole]
 
 
 def test_the_static_pass_reports_them_and_a_missing_detector_is_a_failed_run(
@@ -83,6 +91,20 @@ def test_a_pack_on_one_quotes_the_code_around_it_with_the_value_screened(repo: P
     pack = agent_pack.build_pack_from_finding(finding, repo_path=str(repo), run_id="r1")
     assert "<secret:stripe-key>" in pack.location["code_snippet"]
     assert _leaks(dataclasses.asdict(pack)) == []
+
+
+def test_a_key_above_the_snippet_window_is_never_quoted_in_part(tmp_path: Path) -> None:
+    body = base64.b64encode(bytes(range(256)) * 4).decode()
+    rows = [body[i:i + 64] for i in range(0, len(body), 64)]
+    pem = ["-----BEGIN RSA PRIVATE KEY-----", *rows, "-----END RSA PRIVATE KEY-----"]
+    root = tmp_path / "demo"
+    (root / "app").mkdir(parents=True)
+    (root / "app" / "keys.py").write_text("K = '''\n" + "\n".join(pem + pem) + "\n'''\n", encoding="utf-8")
+    second = secret_screen.scan("demo", str(root))[-1]
+    pack = agent_pack.build_pack_from_finding(second, repo_path=str(root), run_id="r1")
+    snippet = pack.location["code_snippet"]
+    assert "<secret:private-key>" in snippet
+    assert not [r for r in rows if r in snippet]  # the first key's body, cut from its header by the window
 
 
 def test_every_kind_is_mapped_to_secret_exposure() -> None:

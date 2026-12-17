@@ -304,18 +304,19 @@ def _screen(text: str) -> Screened:
     return Screened("".join(out), tuple(hits))
 
 
-def screen_text(text: str) -> Screened:
+def screen_text(text: str, *, cache: bool = True) -> Screened:
     """*text* with every credential replaced by its placeholder, and the hits. Same line count; text with no hit
-    comes back as it was. ScreenUnavailable when the detector can't run."""
+    comes back as it was. ScreenUnavailable when the detector can't run. ``cache=False`` for a whole file read once
+    (the static scan, a pack's snippet): kept out of the cache, it neither stays in memory nor evicts the briefing."""
     if not text:
         return Screened(text, ())
     # The repo briefing and ecosystem overview repeat in every unit's request: screened once, not per unit.
-    return _screen(text)
+    return _screen(text) if cache else _screen.__wrapped__(text)
 
 
-def find(text: str) -> tuple[Hit, ...]:
+def find(text: str, *, cache: bool = True) -> tuple[Hit, ...]:
     """The credentials in *text* (kind and line, no value)."""
-    return screen_text(text).hits
+    return screen_text(text, cache=cache).hits
 
 
 # Keys whose values are protocol fields, not text from a repo: never rewritten. A model's thinking block (its text,
@@ -371,7 +372,6 @@ def placeholders(text: str) -> int:
 
 SOURCE = "secrets"  # a finding's source; its id is ``secrets:<kind>:<path>:<line>``, its class secret_exposure
 TITLE = "Committed credential: "
-MAX_FILE_BYTES = 512_000
 
 
 def kinds() -> tuple[str, ...]:
@@ -423,7 +423,9 @@ def scan(repo_name: str, repo_path: str, rel_paths: list[str] | None = None) -> 
                 and not _is_test_path(rel.as_posix()))
 
     if rel_paths is not None:
-        files = [f for p in rel_paths if wanted(Path(p)) and (f := tree_file(root, p)) is not None]
+        # spelled under *root* as the walk spells them (tree_file's path is resolved: under a symlinked root, such
+        # as the argus-core alias, it would give another id and file_path for the same credential)
+        files = [root / p for p in rel_paths if wanted(Path(p)) and tree_file(root, p) is not None]
     else:
         files = []
         for dirpath, dirnames, filenames in os.walk(root):
@@ -435,14 +437,13 @@ def scan(repo_name: str, repo_path: str, rel_paths: list[str] | None = None) -> 
     out: list[Any] = []
     for path in files:
         try:
-            if path.stat().st_size > MAX_FILE_BYTES:
-                continue
+            # no size cap: the scan sends a file of any size (screened), so any size gets its findings
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        rel = path.relative_to(root).as_posix() if path.is_relative_to(root) else path.name
+        rel = path.relative_to(root).as_posix() if path.is_relative_to(root) else path.as_posix()
         seen: set[tuple[str, int]] = set()
-        for h in find(text):
+        for h in find(text, cache=False):
             if (h.kind, h.line) not in seen:  # two values of one kind on a line are one finding
                 seen.add((h.kind, h.line))
                 out.append(_finding(repo_name, str(path), rel, h.kind, h.line))
