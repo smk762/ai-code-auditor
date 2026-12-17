@@ -135,6 +135,10 @@ def save_note(job: NoteJob, text: str, output_dir: str | Path) -> bool:
         return False
     if not isinstance(note, dict) or not all(k in note for k in NOTE_SCHEMA["required"]):
         return False
+    from auditor import secret_screen
+
+    # model prose about repo code: every string field redacted (#759 task 3)
+    note, _ = secret_screen.screen_stored(note, where=f"wiki note {job.repo}/{job.path}", prose=True)
     note.update(path=job.path, lines=job.text.count("\n") + 1)
     out = notes_dir(output_dir) / job.repo / f"{job.key}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
