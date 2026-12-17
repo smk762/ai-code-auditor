@@ -437,3 +437,17 @@ def test_review_a_cpp_method_inside_a_class_is_read() -> None:
 def test_review_a_go_unnamed_receiver_names_its_type() -> None:
     src = "package fsm\n\nfunc (Machine) Fire(ev int) error {\n\tx := ev\n\t_ = x\n\treturn nil\n}\n"
     assert vt.units(src, "go")[0][0].symbol == "Machine.Fire"
+
+
+def test_round_trips_does_not_dedupe_unrelated_pairs_sharing_start_lines() -> None:
+    us = [
+        vt.Unit("encode_frame", "CodecA", 1, 4),
+        vt.Unit("decode_frame", "CodecA", 5, 8),
+        vt.Unit("encode_packet", "CodecB", 1, 4),
+        vt.Unit("decode_packet", "CodecB", 5, 8),
+    ]
+    pairs = vt.round_trips(us)
+    assert [(ua.symbol, ub.symbol) for ua, ub, _ in pairs] == [
+        ("CodecA.encode_frame", "CodecA.decode_frame"),
+        ("CodecB.encode_packet", "CodecB.decode_packet"),
+    ]
