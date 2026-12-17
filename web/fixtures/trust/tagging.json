@@ -22,7 +22,8 @@
       "came_back": 2,
       "unlabelled": 1,
       "where": {
-       "came_back": "/ui/trust/activity"
+       "came_back": "the trust gates page (/ui/trust/gates#recur, Regressed after a fix)",
+       "unlabelled": "the harm review (/ui/harm-labels), where a person labels them"
       },
       "note": "Not blocking: 2 pack(s) that came back, 1 fix-forward without a label"
      },

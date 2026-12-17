@@ -430,11 +430,35 @@ def test_harm_open_a_came_back_pack_or_an_unlabelled_fix_forward_is_shown_and_ne
     assert d["would_tag"], d
     assert d["facts"]["harm"][kind] == 2 and d["facts"]["harm"]["blocking_kinds"] == ["revert", "harmful"]
     words = {"came_back": "2 pack(s) that came back", "unlabelled": "2 fix-forward(s) waiting for a person's harm label"}
-    where = {"came_back": "/ui/trust", "unlabelled": "/ui/harm-labels"}
+    where = {"came_back": "/ui/trust/gates#recur", "unlabelled": "/ui/harm-labels"}
     assert words[kind] in d["text"] and "Not blocking" in d["text"] and where[kind] in d["text"], d["text"]
     assert "pull/1" not in d["text"], "a count and where to look, not every event"
     o = _tag(world, "nightly")
     assert o.tagged and o.facts["harm"][kind] == 2
+
+
+def test_every_harm_where_path_is_a_current_web_page() -> None:
+    """Every /ui/... path and #fragment in HARM_WHERE names a current page in web/routes.mjs and an anchor on it (#1072)."""
+    web = Path(__file__).resolve().parents[1] / "web"
+    if not web.is_dir():
+        pytest.skip("web/ not present")
+    routes = (web / "routes.mjs").read_text(encoding="utf-8")
+    static = set(re.findall(r'"(/[^"]*)"', routes.split("export const STATIC = [")[1].split("]")[0]))
+    assert len(static) > 20
+    assert set(server_tag.HARM_WHERE) == set(server_tag.SHOWN_HARM)
+    for key, text in server_tag.HARM_WHERE.items():
+        paths = re.findall(r"/ui/[^\s),;\"']+", text)
+        assert paths, f"HARM_WHERE[{key!r}] names no /ui/... path: {text!r}"
+        for full in paths:
+            page, _, frag = full.partition("#")
+            assert page in static, f"HARM_WHERE[{key!r}] points at {full!r}, not a current page in web/routes.mjs"
+            if frag:
+                page_dir = web / "src" / "app" / page.lstrip("/")
+                assert page_dir.is_dir(), f"HARM_WHERE[{key!r}] points at {full!r}, but {page_dir} is missing"
+                sources = "\n".join(p.read_text(encoding="utf-8") for p in sorted(page_dir.rglob("*.tsx")))
+                assert f'id="{frag}"' in sources or f"id='{frag}'" in sources, (
+                    f"HARM_WHERE[{key!r}] anchor #{frag} not found in {page_dir}"
+                )
 
 
 def test_with_no_harm_the_answer_says_nothing_of_it(world) -> None:

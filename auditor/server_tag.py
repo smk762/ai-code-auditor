@@ -371,7 +371,7 @@ def _tag_names(o: Outcome, hub: TagHub, slug: str, prefix: str) -> list[dict[str
 
 BLOCKING_HARM = ("revert", "harmful")  # confirmed harm: the only kinds that refuse a tag (owner, 2026-12-09)
 SHOWN_HARM = ("came_back", "unlabelled")  # counted and shown in the answer, never refusing
-HARM_WHERE = {"came_back": "the trust page (/ui/trust, Regressed after a fix)",
+HARM_WHERE = {"came_back": "the trust gates page (/ui/trust/gates#recur, Regressed after a fix)",
               "unlabelled": "the harm review (/ui/harm-labels), where a person labels them"}
 
 def _trust_report(output_dir: str | Path | None) -> dict[str, Any] | None:
