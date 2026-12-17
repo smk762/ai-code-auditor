@@ -38,15 +38,16 @@ export function AgentsPage() {
           <StaleNote error={error} />
           <Grid>
             <Card title="Spend per agent" span={6} hint={<>{utc(data.windows[w].since)} to {utc(data.windows[w].until)} UTC.{data.sources.spend_usd && <> Counted from {data.sources.spend_usd}.</>}</>}>
-              {!data.ledger_readable ? <p className="err" role="alert">Spend ledger unreadable: spend unknown.</p>
-                : !spent.length ? <Empty>No agent spend recorded in this window.</Empty> : (
-                  <>
+              {!data.ledger_readable ? <p className="err" role="alert">Spend ledger unreadable: spend unknown.</p> : (
+                <>
+                  {!spent.length ? <Empty>No agent spend recorded in this window.</Empty> : (
                     <Bars rows={spent.map((r) => ({ key: r.key, label: <span className="mono">{r.label}</span>, value: r.spend ?? 0, token: tokenOf(r.label), amount: <>{money(r.spend ?? 0)} · {share(r.spend ?? 0, total)}</> }))} />
-                    <p><b>{money(total)}</b> total{!!unattributed && <>, and {money(unattributed)} of pack-loop spend that names no agent</>}</p>
-                  </>
-                )}
+                  )}
+                  {(!!spent.length || !!unattributed) && <p><b>{money(total)}</b> total{!!unattributed && <>, and {money(unattributed)} of pack-loop spend that names no agent</>}</p>}
+                </>
+              )}
             </Card>
-            <Card title="Every agent" span={6} hint="Idle agents too. An agent the ledger has never charged shows not recorded, never $0: its spend may be on a plan or an account the ledger doesn't see.">
+            <Card title="Every agent" span={6} hint="Idle agents too. An agent the ledger has never charged shows not recorded, never $0: its spend may be on a plan or an account the ledger doesn't see. Callers that aren't agents (a shared token, no trailer) are never charged: —.">
               {!data.rows.length ? <Empty>No agents.</Empty> : (
                 <div className="table-wrap"><table>
                   <thead><tr><th>Who</th><th className="num">Spend</th></tr></thead>
@@ -54,7 +55,7 @@ export function AgentsPage() {
                     {rows.map((r) => (
                       <tr key={r.key}>
                         <td>{r.kind === "agent" && <Dot token={tokenOf(r.label)} />}<span className={r.kind === "agent" ? "mono" : undefined}>{r.label}</span></td>
-                        <td className="num">{!data.ledger_readable ? "unknown" : r.spend === null ? <span className="muted">not recorded</span> : money(r.spend)}</td>
+                        <td className="num">{!data.ledger_readable ? "unknown" : r.kind !== "agent" ? <span className="muted" title="The ledger charges agents, never a token or a caller">—</span> : r.spend === null ? <span className="muted">not recorded</span> : money(r.spend)}</td>
                       </tr>
                     ))}
                     {!!unattributed && <tr><td className="muted">pack loop, no agent named (before sessions were attributed)</td><td className="num">{money(unattributed)}</td></tr>}

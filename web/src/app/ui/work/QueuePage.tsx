@@ -52,7 +52,6 @@ export function QueuePage() {
 
   // While another filter's answer is on its way the rows shown stay, dimmed. Another repo's never do.
   const [last, setLast] = useState<Queue>();
-  if (data && data !== last) setLast(data);
   const shown = data ?? (!error && last?.repo === repo ? last : undefined);
   const repos = (data ?? last)?.repos ?? [];
 
@@ -63,6 +62,9 @@ export function QueuePage() {
   const [busy, setBusy] = useState("");
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
   const refresh = async () => { await reload(); setMoved({}); };
+  // A list read again shows the saved statuses itself. Not before: a filter that leaves the query as it was reads
+  // nothing, so the rows keep their moves until an answer comes.
+  if (data && data !== last) { setLast(data); setMoved({}); }
 
   // The ticks stay while filters and pages change, and belong to the repo (or every repo) they were made in: however
   // the address changes repo (the picker, Back, a link), another repo's ticks are never handed over under its name.
@@ -72,8 +74,8 @@ export function QueuePage() {
   const rowStatus = (r: Row) => moved[r.id] ?? r.status;
   const gone = new Set(shown?.rows.filter((r) => !canHandOver(rowStatus(r), r.kind)).map((r) => r.id));
   const selected = new Map([...(ticks.repo === repo ? ticks.ids : [])].filter(([id]) => !gone.has(id)));
-  const repoOf = (id: string) => shown?.rows.find((r) => r.id === id)?.repo
-    ?? (repo || repos.map((r) => r.repo).filter((r) => id.startsWith(`pack-${r}-`)).sort((a, b) => b.length - a.length)[0] || "");
+  // next_up's may be off this page; an id can't be read for its repo (`pack-<finding id>`, a slugged repo name)
+  const repoOf = (id: string) => shown?.rows.find((r) => r.id === id)?.repo ?? shown?.next_up_repos[id] ?? (repo || id);
   const tick = (ids: string[], on: boolean) => {
     const next = new Map(selected);
     for (const id of ids) if (on) next.set(id, repoOf(id)); else next.delete(id);
@@ -91,10 +93,8 @@ export function QueuePage() {
   const { state: hand, handOff, close: closeHand } = useHandoff();
   const panel = useListPanel("work", shown?.rows.map((r) => r.id), packUrl);
   const closePanel = () => { panel.close(); if (Object.keys(moved).length) void refresh(); };
-  // before the address changes: the new list is read anyway, so the old one isn't read again first
-  const leave = () => { panel.close(); setMoved({}); };
   const filter = (patch: Partial<typeof FILTERS>) => {
-    leave();
+    panel.close(); // not closePanel: the old list is not read again first, and a query left as it was keeps its moves
     setSaid(null);
     const preserveShow = patch.show === undefined && legacyShow ? { show: show.join(",") } : {};
     set({ ...preserveShow, ...patch, status: "", cols: "", offset: "" });
@@ -183,7 +183,7 @@ export function QueuePage() {
             {said && <span className={said.ok ? "status ok" : "err"} role="status">{said.text}</span>}
           </div>
         )}
-        {(!hand.got || hand.got.repo === repo) && <HandoffBox state={hand} close={closeHand} />}
+        {hand.repo === repo && <HandoffBox state={hand} close={closeHand} />}
 
         {data && <StaleNote error={error} />}
         {!shown ? <Waiting error={error} /> : !shown.repos.length ? <Empty>No packs yet: the nightly audit writes them.</Empty> : !shown.rows.length ? (
@@ -233,7 +233,7 @@ export function QueuePage() {
             </table>
           </div>
         )}
-        {shown && <Pager offset={offset} limit={LIMIT} total={shown.total} go={(o) => { leave(); set({ offset: String(o) }); window.scrollTo(0, 0); }} />}
+        {shown && <Pager offset={offset} limit={LIMIT} total={shown.total} go={(o) => { panel.close(); set({ offset: String(o) }); window.scrollTo(0, 0); }} />}
       </section>
       <SidePanel panel={{ ...panel, close: closePanel }} label="Pack">
         {(id) => <PackDetail key={moves} id={id} compact gone={<PackPanel id={id} />} onSaved={(pid, s) => {

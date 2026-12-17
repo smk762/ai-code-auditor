@@ -153,6 +153,21 @@ test.describe("budget: burn and scheduled runs", () => {
     await expect(runs).toHaveCount(7);
   });
 
+  test("folded by hand, they still open for a failed read or a link to the runs short of a cap", async ({ page, api }) => {
+    await page.goto("/ui/usage");
+    const head = page.getByRole("button", { name: SCHEDULED });
+    await head.click();
+    await head.click(); // folded by hand: remembered
+    await expect(head).toHaveAttribute("aria-expanded", "false");
+    await page.goto("/ui/usage?show=short"); // the old forecast link's ?show= lands here
+    await expect(scheduled(page).locator("tbody tr")).toHaveCount(7);
+    await head.click(); // and folds again by hand
+    await expect(head).toHaveAttribute("aria-expanded", "false");
+    api.answer("/audit/usage/forecast.json", { status: 500, json: { detail: "no timers snapshot" } });
+    await page.goto("/ui/usage");
+    await expect(page.getByRole("alert").filter({ hasText: "no timers snapshot" })).toBeVisible();
+  });
+
   test("a run with no history is unknown, not one that fits", async ({ page }) => {
     await page.goto("/ui/usage");
     await unfold(page);
@@ -232,6 +247,19 @@ test.describe("by agent", () => {
     await expect(table.filter({ hasText: "cursor:grok-4.7" })).toContainText("not recorded");
     await expect(table.filter({ hasText: "cursor:grok-4.7" })).not.toContainText("$0");
     expect([...new Set(api.calls.map((c) => c.replace(/\?.*$/, "")))]).toEqual(["GET /audit/agents/usage.json"]);
+  });
+
+  test("a caller that isn't an agent is never charged, and spend naming no agent shows with none charged", async ({ page, api }) => {
+    const u = fixture<{ rows: { kind: string; windows: Record<string, { spend_usd: number | null }> }[] }>("agents/usage.json");
+    await page.goto("/ui/usage/agents");
+    const shared = card(page, "Every agent").locator("tbody tr").filter({ hasText: "shared token" });
+    await expect(shared).toContainText("—");
+    await expect(shared).not.toContainText("not recorded");
+    const none = u.rows.map((r) => ({ ...r, windows: Object.fromEntries(Object.entries(r.windows).map(([k, w]) => [k, { ...w, spend_usd: null }])) }));
+    api.answer("/audit/agents/usage.json", { json: { ...u, rows: none } });
+    await page.reload();
+    await expect(card(page, "Spend per agent")).toContainText("No agent spend recorded in this window.");
+    await expect(card(page, "Spend per agent")).toContainText("$1.50 of pack-loop spend that names no agent");
   });
 
   test("an unreadable ledger is unknown spend, not none", async ({ page, api }) => {

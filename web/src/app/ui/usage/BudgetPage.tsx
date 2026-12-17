@@ -192,10 +192,11 @@ function Scheduled() {
   const { state, set } = useUrlState(FILTER);
   const short = data?.runs.filter((r) => r.hits.length) ?? [];
   const rows = state.show === "short" ? short : data?.runs ?? [];
-  // a long list at the page's end, so it starts folded: open when something in it needs reading (a failed read, a problem)
+  // a long list at the page's end, so it starts folded. It opens, even when folded before, when something in it needs
+  // reading (a failed read, a problem) or a link asked for its runs short of a cap.
   const trouble = !!error || !!data?.problems.length;
   return (
-    <FoldCard panel="scheduled" startClosed={!trouble}
+    <FoldCard panel="scheduled" startClosed openWhen={trouble || state.show === "short"}
       title={<>Scheduled runs against the caps, next 7 days{data && !trouble && <span className="muted"> · {int(short.length)} of {int(data.runs.length)} short of a cap</span>}</>}
       hint={<>Each scheduled paid run, what it is expected to cost (the most its recent runs spent, plus {data ? `${data.margin_pct}%` : "a margin"}) and the caps that won&apos;t cover it. The hourly watchdog sends a notice once per run and cap for those due within {data ? `${data.warn_hours_before} hours` : "the warning window"}. When they run: <AppLink href="/ui/timers">timers</AppLink>. Same data: <a href="/audit/usage/forecast.json">JSON</a>.</>}>
       {!data ? <Waiting error={error} /> : (
