@@ -330,7 +330,8 @@ def report(output_dir: str | Path, labels: dict[str, dict[str, str]] | None = No
         "min_sample": MIN_LABELS,
         "labelling_minutes": round(labelling_seconds({p: v for p, v in labels.items() if p in items}) / 60, 1),
     }
-    if len(counted) < MIN_LABELS:
+    if len(counted) < MIN_LABELS or not sampled:
+        # no sampled list (missing or empty) is not a measured share of zero: that would read as "stop"
         return {**out, "status": "insufficient"}
     # share of sampled packs with a missed recurrence = P(the pack has a candidate) x P(same issue | a labelled
     # pair). The first factor is known exactly; the labelled pairs are a random subset (the queue is shuffled), so

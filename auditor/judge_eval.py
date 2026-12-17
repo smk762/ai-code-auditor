@@ -172,7 +172,7 @@ def by_label(rows: Iterable[dict[str, Any]], labels: dict[str, dict[str, str]]) 
     per: dict[str, Counter[str]] = {v: Counter() for v in VERDICTS}
     for r in rows:
         lab = (labels.get(str(r.get("pack"))) or {}).get("label")
-        if lab:
+        if lab in per:  # a label outside VERDICTS (a typo, another casing) is not a verdict
             per[lab][str(r.get("verdict") or "")] += 1
     out: dict[str, dict[str, Any]] = {}
     for lab, got in per.items():

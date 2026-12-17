@@ -180,13 +180,35 @@ def diff_paths(diff: str) -> list[str]:
     return list(dict.fromkeys(p for h, lines in _sections(diff) for p in _paths(h, lines)))
 
 
+def _change_lines(lines: list[str]) -> list[str]:
+    """Mode and rename markers, and every added or removed line inside a hunk.
+
+    ``--- a/file`` and ``+++ b/file`` are headers and are dropped. A hunk line that removes ``-- note`` is
+    written ``--- note``, and one that adds ``++ flag`` is written ``+++ flag``: those are content, kept once
+    the loop is inside a hunk (after an ``@@`` line), not by whether the line starts with the header prefix."""
+    keep: list[str] = []
+    old = new = 0
+    for ln in lines:
+        if ln.startswith(_MARKERS):
+            keep.append(ln)
+        if old > 0 or new > 0:
+            if ln[:1] in "+-" and ln:
+                keep.append(ln)
+            tag = ln[:1]
+            old -= tag in (" ", "-", "")
+            new -= tag in (" ", "+", "")
+            continue
+        if m := _HUNK_RE.match(ln):
+            old, new = int(m.group(1) or 1), int(m.group(2) or 1)
+    return keep
+
+
 def fingerprint(diff: str, *, binary_marker: bool = False) -> str:
     """The change a diff makes, independent of where its hunks sit (see the module docstring). "" for none.
     *binary_marker* reads either way of writing a binary file as one marker (:func:`binary_fingerprint`)."""
     files = []
     for header, lines in _sections(diff):
-        keep = [ln for ln in lines if ln.startswith(_MARKERS)
-                or (ln[:1] in "+-" and ln and not ln.startswith(("+++ ", "--- ")))]
+        keep = _change_lines(lines)
         if binary_marker:
             keep = ["binary" if ln.startswith(_BINARY) else ln for ln in keep]
         files.append("\0".join(["|".join(_paths(header, lines)), *keep]))

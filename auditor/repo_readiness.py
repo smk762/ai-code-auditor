@@ -1359,7 +1359,8 @@ def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path | None
 def summarize(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
     by_level: dict[str, int] = {}
     for r in results.values():
-        k = r["name"]
+        level = r.get("level")
+        k = str(level) if level is not None else "unknown"
         by_level[k] = by_level.get(k, 0) + 1
     return {"repos": len(results), "by_level": by_level,
             "unknown": sorted(n for n, r in results.items() if r.get("level") is None)}

@@ -495,7 +495,7 @@ def _premint(agents: list[str]) -> None:
             agent_tokens.session_token(agent)
         except Exception as exc:  # noqa: BLE001 — the session says so itself when it can't get one
             # the class only: a YAML error from the session store quotes the line it choked on, a raw token
-            logger.warning("compare run: no session token for %s yet: %s", agent, type(exc).__name__)
+            logger.warning("compare run: no session for %s yet: %s", agent, type(exc).__name__)
 
 
 def _lane_summary(agents: list[str], rep: Any) -> dict[str, Any]:

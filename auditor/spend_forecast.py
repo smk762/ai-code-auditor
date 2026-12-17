@@ -118,19 +118,25 @@ def _epoch(iso: str) -> float | None:
 
 
 def occurrences(unit: dict[str, Any], units: dict[str, dict[str, Any]], now: float,
-                horizon_s: float) -> list[tuple[float, float]]:
+                horizon_s: float, _seen: frozenset[str] | None = None) -> list[tuple[float, float]]:
     """(start, timer time) of *unit*'s runs from *now* to *now* + *horizon_s*: its timer's next run and its repeats,
     or for a unit another starts (``started_by``), the starter's runs plus the starter's median duration. The timer
-    time is the calendar's (the starter's, for a started unit): it doesn't move when a median does."""
-    if unit.get("started_by"):
-        starter = units.get(unit["started_by"])
+    time is the calendar's (the starter's, for a started unit): it doesn't move when a median does.
+
+    A disabled or paused unit spends nothing, including one another unit starts. A ``started_by`` name already
+    in the chain is a cycle: that unit contributes no runs instead of recursing until the stack overflows."""
+    if unit.get("enabled") is False or unit.get("paused"):
+        return []  # off, or paused on purpose in config (auditor/timers.py PAUSES): it spends nothing
+    if starter_name := unit.get("started_by"):
+        seen = _seen or frozenset()
+        if starter_name in seen:
+            return []
+        starter = units.get(starter_name)
         if not starter:
             return []
         lag = float(starter.get("median_s") or 0)
-        return [(t + lag, a) for t, a in occurrences(starter, units, now - lag, horizon_s)
+        return [(t + lag, a) for t, a in occurrences(starter, units, now - lag, horizon_s, seen | {starter_name})
                 if now <= t + lag <= now + horizon_s]
-    if unit.get("enabled") is False or unit.get("paused"):
-        return []  # off, or paused on purpose in config (auditor/timers.py PAUSES): it spends nothing
     first = _epoch(unit.get("next_run") or "")
     if first is None:
         return []
@@ -230,8 +236,9 @@ def read_ledger(db: Path, now: float, month_start_ts: float) -> Ledger | None:
     conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
     try:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(spend)")}
-        prof = "profile" if "profile" in cols else "''"
-        raw = [(float(t), str(ln), str(m), float(c), str(p), str(n)) for t, ln, m, c, p, n in conn.execute(
+        prof = "COALESCE(profile,'')" if "profile" in cols else "''"
+        raw = [(float(t), str(ln), str(m), float(c), "" if p is None else str(p), "" if n is None else str(n))
+               for t, ln, m, c, p, n in conn.execute(
             f"SELECT ts, lane, model, cost_usd, {prof}, COALESCE(note,'') FROM spend WHERE ts >= ? AND ts < ?",
             (since, now))]
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}

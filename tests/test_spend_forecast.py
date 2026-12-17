@@ -254,6 +254,38 @@ def test_only_each_jobs_own_past_cost_counts_never_the_accounts_burn(tmp_path: P
     assert not _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap))
 
 
+def test_a_disabled_or_paused_started_unit_forecasts_nothing() -> None:
+    timer = _unit("timer", next_run=NOW + 3600, schedule="*-*-* 01:30:00", median_s=10)
+    units = {"timer": timer}
+    started = {"started_by": "timer", "enabled": False, "median_s": 0}
+    paused = {"started_by": "timer", "paused": True}
+    assert spend_forecast.occurrences(started, units, NOW, DAY) == []
+    assert spend_forecast.occurrences(paused, units, NOW, DAY) == []
+    assert spend_forecast.occurrences(timer, units, NOW, DAY)  # the starter itself still runs
+
+
+def test_a_started_by_cycle_returns_no_runs() -> None:
+    units = {"a": {"started_by": "b"}, "b": {"started_by": "a", "median_s": 1}}
+    try:
+        got = spend_forecast.occurrences(units["a"], units, NOW, DAY)
+    except RecursionError:
+        pytest.fail("a started_by cycle recursed without a bound")
+    assert got == []
+    assert spend_forecast.occurrences({"started_by": "me"}, {"me": {"started_by": "me"}}, NOW, DAY) == []
+
+
+def test_a_null_profile_is_blank_not_the_word_none(tmp_path: Path) -> None:
+    db = tmp_path / "spend.sqlite"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE spend (ts REAL, lane TEXT, model TEXT, cost_usd REAL, profile TEXT, note TEXT)")
+    conn.execute("INSERT INTO spend VALUES (?, 'audit', 'claude', 1.5, NULL, NULL)", (NOW - 10,))
+    conn.commit()
+    conn.close()
+    led = spend_forecast.read_ledger(db, NOW, NOW - DAY)
+    assert led is not None and led.rows[0][4] == "" and led.month_rows[0][4] == ""
+    assert "None" not in led.rows[0]
+
+
 def test_daily_and_weekly_calendars_repeat_and_others_run_once() -> None:
     assert spend_forecast.period_s("*-*-* 01:30:00") == DAY
     assert spend_forecast.period_s("Sun *-*-* 04:30:00") == 7 * DAY

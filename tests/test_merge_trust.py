@@ -147,6 +147,19 @@ def test_a_quoted_path_git_wouldnt_read_the_same_way_is_refused(diff: str) -> No
         merge_trust.diff_paths(diff)
 
 
+def test_a_hunk_line_that_looks_like_a_file_header_stays_in_the_fingerprint() -> None:
+    def diff(hunk: str) -> str:
+        return f"diff --git a/f.lua b/f.lua\n--- a/f.lua\n+++ b/f.lua\n{hunk}"
+
+    dropped = diff("@@ -1 +0,0 @@\n--- note\n")
+    other = diff("@@ -1 +0,0 @@\n--- other\n")
+    added = diff("@@ -0,0 +1 @@\n+++ flag\n")
+    context = diff("@@ -1 +1 @@\n context\n")
+    assert merge_trust.fingerprint(dropped) != merge_trust.fingerprint(context)
+    assert merge_trust.fingerprint(dropped) != merge_trust.fingerprint(other)
+    assert merge_trust.fingerprint(added) != merge_trust.fingerprint(context)
+
+
 def test_a_mode_change_on_another_file_is_another_change() -> None:
     mode = "diff --git a/{0} b/{0}\nold mode 100644\nnew mode 100755\n"
     assert merge_trust.fingerprint(mode.format("run.sh")) != merge_trust.fingerprint(mode.format("deploy.sh"))

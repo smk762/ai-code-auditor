@@ -142,7 +142,8 @@ def test_a_pack_prs_finding_title_in_its_body_still_trips_the_deletion_gate():
     assert pmr.check(_pr(additions=10, body="Renames `delete` to `remove`"), ["auditor/x.py"], [], min_lines=400).ok
 
 
-def test_untrusted_marker_text_cannot_spoof_a_completed_review():
+def test_untrusted_marker_text_cannot_spoof_a_completed_review(monkeypatch):
+    monkeypatch.setenv("AI_AUDIT_MERGE_IDENTITY", "audit[bot]")
     """An unanchored marker matched outsider text inside a trusted comment, and a contributor's own comment.
 
     The marker counts only as that comment's own first line, and only after that comment's own author is a
@@ -175,3 +176,15 @@ def test_untrusted_marker_text_cannot_spoof_a_completed_review():
     assert pmr.check(pr, ["a.py"], [bot], min_lines=400).ok
     # a trusted author's own first line still counts, and is not overridden by an outsider after it
     assert pmr.review_marker(HEAD, [_marker(level="high"), contributor]) == "high"
+
+
+def test_only_the_auditor_app_may_record_a_review(monkeypatch):
+    """Any installed bot used to count: a workflow can echo a marker as github-actions[bot]."""
+    monkeypatch.setenv("AI_AUDIT_MERGE_IDENTITY", "audit[bot]")
+    body = pmr.MARKER.format(sha=HEAD, level="high") + "\n"
+    actions = {"author_association": "NONE", "user": {"login": "github-actions[bot]", "type": "Bot"}, "body": body}
+    suffix = {"author_association": "NONE", "user": {"login": "dependabot[bot]", "type": "User"}, "body": body}
+    assert pmr.review_marker(HEAD, [actions]) == ""
+    assert pmr.review_marker(HEAD, [suffix]) == ""
+    own = {"author_association": "NONE", "user": {"login": "audit[bot]", "type": "Bot"}, "body": body}
+    assert pmr.review_marker(HEAD, [own]) == "high"

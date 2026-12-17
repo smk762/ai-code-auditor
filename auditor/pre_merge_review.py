@@ -127,18 +127,21 @@ def exempt_author(user: Any) -> bool:
 
 
 def _author_may_mark(comment: Mapping[str, Any]) -> bool:
-    """This comment's own author may record a review: a trusted association, or the bot account.
+    """This comment's own author may record a review: a trusted association, or the auditor's own app.
 
-    GitHub sets ``user.type`` to ``Bot`` (and the login ends with ``[bot]``) on the app account. A contributor
-    cannot, so their comment never counts, including when a trusted reply merely quotes it."""
+    GitHub sets ``user.type`` to ``Bot`` (and the login ends with ``[bot]``) on every app account, so the type
+    is not enough: only the merge credential's login counts (``github_auth.merge_identity``, ``<app-slug>[bot]``).
+    A contributor cannot, so their comment never counts, including when a trusted reply merely quotes it."""
     if str(comment.get("author_association") or "").upper() in TRUSTED_ASSOCIATIONS:
         return True
     user = comment.get("user")
     if not isinstance(user, Mapping):
         return False
-    if str(user.get("type") or "") == "Bot":
-        return True
-    return str(user.get("login") or "").endswith("[bot]")
+    from auditor.github_auth import merge_identity
+
+    ident = merge_identity().strip().lower()
+    login = str(user.get("login") or "").strip().lower()
+    return bool(ident) and login == ident
 
 
 def review_marker(head: str, comments: Iterable[Mapping[str, Any]]) -> str:

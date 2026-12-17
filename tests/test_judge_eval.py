@@ -272,6 +272,16 @@ def test_a_persons_checklist_is_read_and_blank_or_unknown_labels_are_left_out() 
     assert labels == {"pack-r-a": {"label": "latent", "repro": "no"}, "pack-r-b": {"label": "real", "repro": "yes"}}
 
 
+def test_a_label_outside_verdicts_is_left_out_of_the_score() -> None:
+    rows = [{"pack": "p", "verdict": "real"}, {"pack": "q", "verdict": "real"}]
+    try:
+        out = judge_eval.by_label(rows, {"p": {"label": "unsure"}, "q": {"label": "real"}})
+    except KeyError:
+        pytest.fail("an unknown label aborted the score")
+    assert out["n"] == 1 and out["per_label"]["real"]["right"] == 1
+    assert "unsure" not in out["per_label"]
+
+
 def test_labelled_cases_are_scored_against_the_person_with_a_confusion_matrix() -> None:
     labels = judge_eval.labels_from_checklist(CHECKLIST)
     rows = [{"set": "real", "pack": "pack-r-a", "verdict": "latent"},

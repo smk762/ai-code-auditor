@@ -96,6 +96,21 @@ def started_tonight(output_dir: str | Path, *, now: datetime | None = None,
     return next((r for r in tonight if r.get("worked")), tonight[-1] if tonight else None)
 
 
+def _invocation() -> dict[str, str]:
+    """systemd's id of this unit start (``INVOCATION_ID``, shared by its ExecCondition and ExecStart); {} outside
+    a unit."""
+    inv = os.getenv("INVOCATION_ID", "").strip()
+    return {"invocation": inv} if inv else {}
+
+
+def _same_start(row: dict[str, Any]) -> bool:
+    """Whether *row* was written by this unit start (its invocation id) or, outside a unit, by this process."""
+    inv = _invocation().get("invocation")
+    if inv:
+        return row.get("invocation") == inv
+    return not row.get("invocation") and row.get("pid") == os.getpid()
+
+
 def claim(output_dir: str | Path, *, now: datetime | None = None,
           hour: int | None = None) -> tuple[bool, dict[str, Any]]:
     """``(True, row)`` when this is the night's first start of the nightly loop (recorded), else ``(False, the
@@ -110,7 +125,7 @@ def claim(output_dir: str | Path, *, now: datetime | None = None,
                 return False, had
             # a start tonight that never reached its work (claude missing, the env broken) doesn't hold the night:
             # the batch review's end starts the loop again
-            row = {"at": now.isoformat(timespec="seconds"), "pid": os.getpid()}
+            row = {"at": now.isoformat(timespec="seconds"), "pid": os.getpid(), **_invocation()}
             keep = [json.dumps(r) for r in _rows(path)][-(KEEP - 1):] + [json.dumps(row)]
             from auditor.fsutil import atomic_write_text
 
@@ -130,10 +145,14 @@ def mark_worked(output_dir: str | Path, *, now: datetime | None = None) -> None:
         fcntl.flock(fh, fcntl.LOCK_EX)
         try:
             rows = _rows(path)
-            if rows and not rows[-1].get("worked"):
+            # only this unit start's own unworked row: stamping the last row would mark a failed earlier start,
+            # or a unit start this hand-run overlapped, as the one that reached its work. The ExecCondition that
+            # wrote that row is another process than this ExecStart, so a unit start is matched by systemd's
+            # invocation id (the same for both), not the pid
+            if rows and not rows[-1].get("worked") and _same_start(rows[-1]):
                 rows[-1]["worked"] = now.isoformat(timespec="seconds")
-            else:  # run by hand, outside the unit: a start of its own
-                rows.append({"at": now.isoformat(timespec="seconds"), "pid": os.getpid(),
+            else:  # another start's row, or a run by hand outside the unit: a start of its own
+                rows.append({"at": now.isoformat(timespec="seconds"), "pid": os.getpid(), **_invocation(),
                              "worked": now.isoformat(timespec="seconds")})
             from auditor.fsutil import atomic_write_text
 

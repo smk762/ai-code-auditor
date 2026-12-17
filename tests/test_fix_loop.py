@@ -700,3 +700,44 @@ def test_a_turn_is_priced_with_the_tools_it_sends(keys) -> None:
     with pytest.raises(fix_loop.OverBudget):
         chat.turn([{"type": "function", "function": {"name": "read_file", "description": "d" * 60_000}}])
     assert provider.bodies == []
+
+
+def test_a_handler_keyerror_stays_in_the_session() -> None:
+    class Chat:
+        turns = 0
+        spent = 0.0
+        budget_usd = 1.0
+        messages = []
+        trace = []
+
+        def turn(self, tools):
+            self.turns += 1
+            if self.turns > 1:
+                return {"tool_calls": []}
+            return {"tool_calls": [{"id": "1", "function": {"name": "read", "arguments": "{}"}}]}
+
+    chat = Chat()
+
+    def boom(args):
+        raise KeyError(args["path"])
+
+    try:
+        end = fix_loop.converse(chat, [], {"read": boom})
+    except KeyError:
+        pytest.fail("a handler KeyError escaped the session")
+    assert end.outcome == "silent"
+    assert chat.messages[0]["content"].startswith("error:")
+
+
+def test_a_label_timeout_still_returns_the_pr_url(monkeypatch, tmp_path: Path) -> None:
+    def run(cmd, **_kw):
+        if cmd[:3] == ["gh", "pr", "create"]:
+            return subprocess.CompletedProcess(cmd, 0, "https://github.com/o/r/pull/9\n", "")
+        raise subprocess.TimeoutExpired(cmd, 60)
+
+    monkeypatch.setattr(fix_loop.subprocess, "run", run)
+    try:
+        url = fix_loop.open_pr(tmp_path, "b", "t", "body", draft=False, label="awaiting-evidence")
+    except subprocess.TimeoutExpired:
+        pytest.fail("the label step's timeout discarded the pull request url")
+    assert url == "https://github.com/o/r/pull/9"

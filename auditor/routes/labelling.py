@@ -117,15 +117,16 @@ def _state(name: str, read: Callable[[], dict[str, Any] | None], missing: str, s
     blank = {"id": name, "total": 0, "answered": 0, "counted": 0, "needed": 0, "generated_at": None}
     try:
         q = read()
+        if q is None:
+            return {**blank, "missing": missing}
+        labels = [it[key] or "" for it in q["items"]]
+        return {"id": name, "total": len(labels), "answered": sum(1 for x in labels if x),
+                "counted": sum(1 for x in labels if x and x not in skips),
+                "needed": q.get("min_sample", len(labels)),
+                "generated_at": q.get("generated_at"), "missing": ""}
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:  # the last two: JSON of another shape
         logger.warning("labelling queue %s unreadable: %s", name, exc)
         return {**blank, "missing": "Could not read this queue: the API's log says why."}
-    if q is None:
-        return {**blank, "missing": missing}
-    labels = [it[key] or "" for it in q["items"]]
-    return {"id": name, "total": len(labels), "answered": sum(1 for x in labels if x),
-            "counted": sum(1 for x in labels if x and x not in skips), "needed": q.get("min_sample", len(labels)),
-            "generated_at": q.get("generated_at"), "missing": ""}
 
 
 @router.get("/audit/labelling.json", responses=answers(Queues))

@@ -534,8 +534,13 @@ def converse(chat: Chat, tools: list[dict[str, Any]], handlers: dict[str, Handle
                         text = got
                 except ToolError as exc:
                     text, row["error"] = f"error: {exc}", str(exc)[:200]
-                except (TypeError, AttributeError) as exc:  # a missing or mistyped argument
-                    text, row["error"] = f"error: bad arguments ({exc})", "bad arguments"
+                except (TypeError, AttributeError, KeyError, ValueError) as exc:
+                    # KeyError: a handler indexing an argument the model left out. ValueError covers
+                    # UnicodeDecodeError from a file tool reading bytes that are not text. Either is the
+                    # model's to correct, not the end of the session.
+                    # the text names what was wrong (the missing key, the expected type): the model needs it
+                    text = f"error: bad arguments ({type(exc).__name__}: {str(exc)[:200]})"
+                    row["error"] = "bad arguments"
                 except (OSError, subprocess.SubprocessError) as exc:
                     # a path the filesystem refuses (a file where a directory is needed, a name too long) or a
                     # git call that failed: the model's to work around, not the end of a paid session. The
@@ -630,8 +635,13 @@ def open_pr(worktree: Path, branch: str, title: str, body: str, *, draft: bool, 
         for args in (["label", "create", label, "--color", "FBCA04", "--force"],
                      ["api", "--method", "POST", f"repos/{{owner}}/{{repo}}/issues/{m.group(1)}/labels",
                       "-f", f"labels[]={label}"]):
-            subprocess.run(["gh", *args], cwd=worktree, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=60, check=False)
+            try:
+                subprocess.run(["gh", *args], cwd=worktree, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=60, check=False)
+            except subprocess.TimeoutExpired:
+                # the PR exists; losing its URL here would discard the session's only record of it
+                # adding a label to an issue creates it when missing, so a timed-out create still goes on
+                logger.warning("fix loop: gh %s for label %s on %s timed out", args[0], label, url)
     return url
 
 

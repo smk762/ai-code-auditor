@@ -564,3 +564,32 @@ def test_a_reinstalled_app_is_looked_up_again_not_held_to_its_old_installation(a
     with pytest.raises(merge_app.MintError) as err:
         tokens.token(SLUG)
     assert err.value.reason == "not_installed"
+
+
+def test_one_restricting_layer_omitting_the_app_is_not_a_bypass() -> None:
+    listed_in_classic = {"rulesets_read": True, "ruleset_restricts": True, "ruleset_apps": [],
+                         "classic_read": True, "classic_apps": ["audit-merge"]}
+    listed_in_ruleset = {"rulesets_read": True, "ruleset_restricts": True, "ruleset_apps": [777],
+                         "classic_read": True, "classic_apps": ["other-app"]}
+    assert merge_enforcement.app_bypass(listed_in_classic, 777, "audit-merge") is False
+    assert merge_enforcement.app_bypass(listed_in_ruleset, 777, "audit-merge") is False
+    # a layer that can't be judged is unknown, never "omits it" nor "bypassed"
+    assert merge_enforcement.app_bypass(listed_in_ruleset, 777, "") is None  # the App's slug unread
+    rulesets_unread = {"rulesets_read": False, "ruleset_restricts": True, "ruleset_apps": None,
+                       "classic_read": True, "classic_apps": ["audit-merge"]}
+    assert merge_enforcement.app_bypass(rulesets_unread, 777, "audit-merge") is None
+
+
+def test_classic_restrictions_do_not_bind_admins_unless_enforce_admins_is_on() -> None:
+    def row(enabled):
+        prot = {"restrictions": {"users": [], "teams": [], "apps": [{"slug": "only-app"}]},
+                "enforce_admins": {"enabled": enabled}}
+        hub = ReadHub({f"/repos/{SLUG}/branches/dev": (200, {"protected": True}),
+                       f"/repos/{SLUG}/rules/branches/dev": (200, []),
+                       f"/repos/{SLUG}/branches/dev/protection": (200, prot)})
+        return merge_enforcement.check_repo("demo", SLUG, hub)
+
+    off = row(False)
+    assert off["person_can_merge"] is True
+    assert any(a["type"] == "Admin" and a["person"] for a in off["bypass"])
+    assert row(True)["person_can_merge"] is False
