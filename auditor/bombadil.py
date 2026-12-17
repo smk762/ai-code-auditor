@@ -59,6 +59,8 @@ MAX_ZIP_BYTES = 512 * 1024 * 1024
 MAX_TRACE_BYTES = 32 * 1024 * 1024
 # Property names reach a shell in the workflow that opens the issue. Same filter here.
 _PROPERTY_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# An npm script name a build step may run: `build:static`, `export-site`. No shell metacharacters.
+_NPM_SCRIPT = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:-]*$")
 _EXPR_DEFAULT = re.compile(r"\|\|\s*'([^']+)'")
 _STATUS_5XX = re.compile(r"\b5\d\d\b")
 _EXCEPTION_NAMES = frozenset({
@@ -235,15 +237,32 @@ def _command(script: str, marker: str) -> str:
     return ""
 
 
+def _npm_step(run: str) -> str:
+    """*run* when it is exactly ``npm ci`` or ``npm run <script>``, else empty.
+
+    Build steps reach an agent's shell through the brief, so the check is on the argv, not a prefix:
+    ``npm run build; curl … | sh`` is refused, not passed through.
+    """
+    if "\n" in run or "\r" in run:
+        return ""
+    try:
+        argv = shlex.split(run)
+    except ValueError:
+        return ""
+    if argv == ["npm", "ci"]:
+        return "npm ci"
+    if len(argv) == 3 and argv[:2] == ["npm", "run"] and _NPM_SCRIPT.match(argv[2]):
+        return shlex.join(argv)
+    return ""
+
+
 def _build_steps(steps: list[Any]) -> list[str]:
     out: list[str] = []
     for step in steps:
         if not isinstance(step, dict):
             continue
-        run = str(step.get("run") or "").strip()
-        if not run or "\n" in run:
-            continue
-        if run == "npm ci" or run.startswith("npm run "):
+        run = _npm_step(str(step.get("run") or "").strip())
+        if run:
             out.append(run)
     return out
 
@@ -317,7 +336,7 @@ def parse_workflow(text: str, filename: str) -> Workflow | None:
     # The trace's upload, not whichever upload (a server log, screenshots) comes last.
     named = [name for name, path in uploads if "bombadil" in f"{name} {path}".lower()]
     artifact = (named or [name for name, _ in uploads] or [DEFAULT_ARTIFACT])[0]
-    build = [_literal(with_.get("build-command") or "")] if with_.get("build-command") else _build_steps(steps)
+    build = [_npm_step(_literal(with_.get("build-command") or ""))] if with_.get("build-command") else _build_steps(steps)
     build = [s for s in build if s]
     if with_.get("build-command") and "npm ci" not in build:
         build = ["npm ci", *build]
