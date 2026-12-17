@@ -6,7 +6,6 @@ import base64
 import dataclasses
 import json
 import logging
-import sys
 from pathlib import Path
 
 import pytest
@@ -32,7 +31,6 @@ def repo(tmp_path: Path) -> Path:
     for skipped in ("tests/test_settings.py", "node_modules/pkg/index.js", "app/settings.yaml"):
         (root / skipped).parent.mkdir(parents=True, exist_ok=True)
         (root / skipped).write_text(SECRETS_FILE, encoding="utf-8")
-    secret_screen._screen.cache_clear()
     return root
 
 
@@ -75,15 +73,14 @@ def test_the_static_pass_reports_them_and_a_missing_detector_is_a_failed_run(
     found = static_tools.run_static_checks_on_files("demo", files, root=str(repo))
     assert {f.source for f in found if f.source == "secrets"} == {"secrets"}
 
-    monkeypatch.setitem(sys.modules, "detect_secrets.core.plugins.util", None)
-    secret_screen._patterns.cache_clear()
-    try:
-        with static_tools.recording_failures() as failures:
-            found = static_tools.run_static_checks_on_files("demo", files, root=str(repo))
-        assert not [f for f in found if f.source == "secrets"]
-        assert any(x.startswith("secrets: detector unavailable") for x in failures)
-    finally:
-        secret_screen._patterns.cache_clear()
+    def unavailable(*a: object, **kw: object) -> list[object]:
+        raise secret_screen.ScreenUnavailable("detect-secrets is not installed")
+
+    monkeypatch.setattr(secret_screen, "scan", unavailable)
+    with static_tools.recording_failures() as failures:
+        found = static_tools.run_static_checks_on_files("demo", files, root=str(repo))
+    assert not [f for f in found if f.source == "secrets"]
+    assert any(x.startswith("secrets: detector unavailable") for x in failures)
 
 
 def test_a_pack_on_one_quotes_the_code_around_it_with_the_value_screened(repo: Path) -> None:
