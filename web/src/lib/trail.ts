@@ -85,6 +85,7 @@ export function useScrollMemory(ready: boolean) {
     const path = location.pathname;
     let frame = 0;
     const save = () => {
+      if (back.current !== false) return; // a restore still pending: don't overwrite the saved position with 0
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         if (location.pathname === path) write(SCROLL(listUrl(path, location.search)), String(Math.round(window.scrollY)));

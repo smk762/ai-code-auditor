@@ -204,7 +204,7 @@ def _texts(value: Any) -> list[str]:
 def _candidate_row(c: dict[str, Any]) -> dict[str, Any]:
     d, pk = c["decision"], c["pack"]
     # a dismissed candidate's old pack still lists its copies, but nobody is working through them
-    tracked = pk["copies"] if pk and d["status"] == "approved" else []
+    tracked = pk["copies"] if pk and d and d.get("status") == "approved" else []
     return {
         "id": c["id"], "title": c["title"] or c["id"], "domain": c["domain"] or "", "priority": c["priority"] or "",
         "score": None if c["score"] is None else float(c["score"]), "copy_risk": c["copy_risk"], "repos": c["repos"],

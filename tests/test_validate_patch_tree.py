@@ -524,6 +524,51 @@ def test_the_project_gets_installed_metadata(tmp_path: Path) -> None:
     assert validator.stub_version_files(odd) == []
 
 
+def test_a_validator_stub_is_rewritten_when_the_version_changes(tmp_path: Path) -> None:
+    import importlib.metadata as md
+
+    _write(tmp_path, {"pyproject.toml": '[project]\nname = "p"\nversion = "1.0.0"\n'})
+    assert validator.stub_version_files(tmp_path) == ["p-1.0.0.dist-info"]
+    _write(tmp_path, {"pyproject.toml": '[project]\nname = "p"\nversion = "2.0.0"\n'
+                                        '[project.scripts]\nrun = "p.cli:main"\n'})
+    assert validator.stub_version_files(tmp_path) == ["p-2.0.0.dist-info"]
+    assert not (tmp_path / "p-1.0.0.dist-info").exists()
+    dist = next(md.distributions(path=[str(tmp_path)]))
+    assert dist.version == "2.0.0"
+    assert ("console_scripts", "run", "p.cli:main") in {(e.group, e.name, e.value) for e in dist.entry_points}
+
+
+def test_a_shipped_dist_info_is_not_replaced(tmp_path: Path) -> None:
+    shipped = tmp_path / "p-9.9.9.dist-info"
+    shipped.mkdir()
+    (shipped / "METADATA").write_text("Metadata-Version: 2.1\nName: p\nVersion: 9.9.9\n", encoding="utf-8")
+    (shipped / "WHEEL").write_text("Wheel-Version: 1.0\n", encoding="utf-8")
+    _write(tmp_path, {"pyproject.toml": '[project]\nname = "p"\nversion = "1.0.0"\n'})
+    assert validator.stub_version_files(tmp_path) == []
+    assert "Version: 9.9.9" in (shipped / "METADATA").read_text(encoding="utf-8")
+
+
+def test_python_m_pytest_does_not_import_a_pytest_from_the_patch_tree(tmp_path: Path, monkeypatch) -> None:
+    import shutil
+
+    from auditor.config import RepoConfig
+
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "p"\nversion = "1"\n', encoding="utf-8")
+    (tmp_path / "pytest.py").write_text("import sys\nprint('shadowed')\nsys.exit(0)\n", encoding="utf-8")
+    real = shutil.which
+
+    def which(cmd: str, *args, **kwargs):
+        if cmd == "pytest":
+            return None
+        if cmd in ("python3", "python"):
+            return sys.executable
+        return real(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(validator.shutil, "which", which)
+    result = validator.validate_repo(RepoConfig(name="p", path=str(tmp_path)), path_override=tmp_path, timeout_s=60)
+    assert "shadowed" not in result.raw_output
+
+
 def test_loose_test_deps_follow_the_modules_beside_the_test(tmp_path: Path) -> None:
     # argus-cull: the test imports make_fixture (beside it), which imports PIL. Pillow was never installed.
     _write(tmp_path, {

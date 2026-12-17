@@ -179,7 +179,7 @@ export function PackDetail({ id, compact = false, onSaved }: { id: string; compa
         <p><button type="button" className="primary" disabled={handoff.busy} onClick={() => void handOff([pack.id])}>Copy agent instruction</button></p>
       )}
       <HandoffBox state={handoff} close={close} />
-      <StatusForm pack={pack} onSaved={(s) => { void reload(); onSaved?.(pack.id, s); }} />
+      <StatusForm key={pack.id} pack={pack} onSaved={(s) => { void reload(); onSaved?.(pack.id, s); }} />
       <details open={!compact}><summary>History ({int(pack.history.length)})</summary><History rows={pack.history} /></details>
     </Card>
   );

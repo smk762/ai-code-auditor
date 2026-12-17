@@ -372,9 +372,11 @@ def test_followups_revert_and_fix_forward_and_window() -> None:
         ("other", at(10), "fix: unrelated #70"),
         ("c" * 40, at(-1), "the PR's own commit"),
     ]
-    # a revert counts at any date (#546); a window, when one is given, still bounds both
+    # a revert counts at any date (#546); a window bounds only the fix-forward
     assert tm.classify_followups(PR, commits) == {"reverts": ["r1", "late"], "fixes": ["f1"]}
-    assert tm.classify_followups(PR, commits, window_days=14) == {"reverts": ["r1"], "fixes": ["f1"]}
+    assert tm.classify_followups(PR, commits, window_days=14) == {"reverts": ["r1", "late"], "fixes": ["f1"]}
+    late_fix = ("f-late", at(24 * 20), "fix: follow-up for #7 after the window")
+    assert tm.classify_followups(PR, [*commits, late_fix], window_days=14)["fixes"] == ["f1"]
 
 
 def test_revert_of_a_revert_counts_once_against_the_original() -> None:
@@ -654,6 +656,19 @@ def test_a_pack_closed_as_obsolete_by_hand_does_not_reopen_in_gcs_name(tmp_path:
     assert (g["closed"], g["reopened"], g["not_gc"]) == (0, 0, {"closed": 1, "reopened": 1})
 
 
+def test_an_earlier_wontfix_duplicate_does_not_dismiss_a_later_rereport() -> None:
+    """A wontfix that predates the resolution shares the title and is not the re-report."""
+    fixed = [("resolved", 10, PYTEST)]
+    packs = [
+        pack("fixed", title="Timeout missing on outbound call", status="resolved", history=fixed),
+        pack("dup", title="Timeout missing on outbound call", detected=1, run="r0", status="wontfix",
+             history=[("wontfix", 1, "duplicate")], duplicate_of="fixed"),
+    ]
+    later = scan("r3", 20, [("app.py", "Timeout missing on outbound call", 10)])
+    m = tm.recurrence_metric(packs, [later])
+    assert (m["regressed"], m["disputed"], m["disputed_rereports"]) == (1, 0, 0)
+
+
 def test_a_rereport_closed_wontfix_is_a_dispute_not_a_regression() -> None:
     """The scanner said it came back and whoever closed the re-report said it didn't: a disagreement."""
     fixed = [("resolved", 2, PYTEST)]
@@ -740,9 +755,58 @@ def test_a_fix_lands_when_dev_first_holds_a_commit_that_names_it(tmp_path: Path)
                           "pack-x-cccccccccc": None, "pack-x-eeeeeeeeee": T0 + timedelta(hours=11)}
     assert got.untraced == {"pack-x-dddddddddd"}  # nothing names it: its unrelated file change is no landing
     assert got.reverted == {"pack-x-eeeeeeeeee": T0 + timedelta(hours=12)}
+    assert h.arrived_via[e] == merge_e and h.arrived_via[merge_e] == merge_e
     # with the file changes, the untraced pack is estimated by its file's next change, and stays untraced
     est = tm.dev_landings(packs, {"x": h}, prs, since=T0, changes={"x": tm.MirrorCommits(tmp_path).path_changes(at(0))})
     assert est.landed["pack-x-dddddddddd"] is not None and est.untraced == {"pack-x-dddddddddd"}
+
+
+def test_a_merge_revert_does_not_take_unrelated_commits_stamped_the_same_second(tmp_path: Path) -> None:
+    git, commit = _repo_at(tmp_path)
+    git("checkout", "-qb", "feature")
+    (tmp_path / "a.py").write_text("a")
+    git("add", "a.py", hours=6)
+    git("commit", "-qm", "fix a\n\nPack: pack-x-aaaaaaaaaa", hours=6)
+    git("checkout", "-q", "dev")
+    (tmp_path / "b.py").write_text("b")  # a different file, so the merge is clean
+    git("add", "b.py", hours=8)
+    git("commit", "-qm", "fix b\n\nPack: pack-x-bbbbbbbbbb", hours=8)  # same committer second as the merge
+    merge = (git("merge", "-q", "--no-ff", "-m", "Merge feature", "feature", hours=8), git("rev-parse", "HEAD"))[1]
+    commit(f"Revert \"Merge feature\"\n\nThis reverts commit {merge}.", 9)
+
+    h = tm.dev_history(tmp_path)
+    assert h is not None
+    packs = [pack(f"pack-x-{c * 10}", path="/m/x/app.py", status="resolved", history=[("resolved", 5, PYTEST)])
+             for c in "ab"]
+    got = tm.dev_landings(packs, {"x": h}, since=T0)
+    assert got.reverted == {"pack-x-aaaaaaaaaa": T0 + timedelta(hours=9)}
+    assert h.arrived_via[merge] == merge
+
+
+def test_reverting_a_nested_merge_does_not_take_the_outer_merge(tmp_path: Path) -> None:
+    git, commit = _repo_at(tmp_path)
+    git("checkout", "-qb", "feature-a")
+    (tmp_path / "a.py").write_text("a")
+    git("add", "a.py", hours=2)
+    git("commit", "-qm", "fix a\n\nPack: pack-x-aaaaaaaaaa", hours=2)
+    git("checkout", "-qb", "feature-b", "dev")
+    (tmp_path / "b.py").write_text("b")
+    git("add", "b.py", hours=3)
+    git("commit", "-qm", "fix b\n\nPack: pack-x-bbbbbbbbbb", hours=3)
+    git("checkout", "-q", "feature-a")
+    nested = (git("merge", "-q", "--no-ff", "-m", "Merge feature-b", "feature-b", hours=4),
+              git("rev-parse", "HEAD"))[1]
+    git("checkout", "-q", "dev")
+    outer = (git("merge", "-q", "--no-ff", "-m", "Merge feature-a", "feature-a", hours=8),
+             git("rev-parse", "HEAD"))[1]
+    commit(f"Revert \"Merge feature-b\"\n\nThis reverts commit {nested}.", 9)
+
+    h = tm.dev_history(tmp_path)
+    assert h is not None and h.arrived_via[nested] == outer
+    packs = [pack(f"pack-x-{c * 10}", path="/m/x/app.py", status="resolved", history=[("resolved", 1, PYTEST)])
+             for c in "ab"]
+    got = tm.dev_landings(packs, {"x": h}, since=T0)
+    assert got.reverted == {"pack-x-bbbbbbbbbb": T0 + timedelta(hours=9)}
 
 
 def test_a_return_after_the_fix_was_reverted_is_reverted_not_regressed() -> None:

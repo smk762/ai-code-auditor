@@ -21,8 +21,12 @@ const STATE = { left: "still there", gone: "gone", unknown: "could not be read" 
 /** One candidate: what is duplicated, the decision on it, and the form to make or change that decision. */
 export function CandidateDetail({ id, onChanged, next }: { id: string; onChanged?: () => void; next?: (() => void) | undefined }) {
   const { data, error, reload } = useApi("/audit/extraction/{candidate_id}", { path: { candidate_id: id } }, { skip: !id });
-  const [editing, setEditing] = useState(false);
-  const [gone, setGone] = useState(false);
+  const [editingFor, setEditingFor] = useState<string | null>(null);
+  const [goneFor, setGoneFor] = useState<string | null>(null);
+  const editing = editingFor === id;
+  const gone = goneFor === id;
+  const setEditing = (on: boolean) => setEditingFor(on ? id : null);
+  const setGone = (on: boolean) => setGoneFor(on ? id : null);
   const { busy, error: failed, said, save, refuse } = useSave();
   const handoff = useHandoff();
   if (!data) return <Waiting error={error} />;

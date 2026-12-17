@@ -46,10 +46,6 @@ PAGE_SURFACE: dict[str, tuple[str, ...]] = {
 _HASH_LANGS = {"py", "sh", "bash", "yaml", "yml", "toml", "cfg", "ini", "txt", "rb", "dockerfile"}
 _SLASH_LANGS = {"js", "jsx", "ts", "tsx", "mjs", "cjs", "go", "rs", "java", "c", "h", "cpp", "css", "scss"}
 _HASH_COMMENT = re.compile(r"(^|\s)#.*$")
-_SLASH_COMMENT = re.compile(r"(^|\s)//.*$")
-# a block comment opens only at a line's start or after whitespace: "dist/*" or "/api/*" in a string is code
-_INLINE_BLOCK = re.compile(r"(?:^|(?<=\s))/\*.*?\*/")
-_BLOCK_OPEN = re.compile(r"(?:^|(?<=\s))/\*")
 # JSDoc lines (" * text") are inside the "/** ... */" block, so the open block blanks them; a line that only
 # starts with "*" outside one is code: "    * rate" continues a product, "*p = 1" is a dereference
 # languages whose indentation is structure: a statement moved into or out of a block changes what it does
@@ -65,17 +61,49 @@ def _lang(path: str) -> str:
     return "dockerfile" if name == "dockerfile" else name.rsplit(".", 1)[-1] if "." in name else ""
 
 
+def _slash_code(line: str, in_block: bool) -> tuple[str, bool]:
+    """Code on *line*, and whether a block comment stays open. ``/*`` inside a string or after ``//`` is not a
+    comment, and neither is one that isn't at the start of the line or after whitespace (``dist/*`` is a glob)."""
+    if in_block:
+        end = line.find("*/")
+        if end == -1:
+            return "", True
+        line = line[end + 2:]
+    out: list[str] = []
+    i, n, quote = 0, len(line), ""
+    while i < n:
+        c = line[i]
+        if quote:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(line[i + 1])
+                i += 2
+                continue
+            if c == quote:
+                quote = ""
+            i += 1
+            continue
+        if c in "\"'":
+            quote, i = c, i + 1
+            out.append(c)
+            continue
+        if line.startswith("//", i):
+            break
+        if line.startswith("/*", i) and (i == 0 or line[i - 1].isspace()):
+            end = line.find("*/", i + 2)
+            if end == -1:
+                return "".join(out), True
+            i = end + 2
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out), False
+
+
 def normalize_line(line: str, lang: str, in_block: bool = False) -> tuple[str, bool]:
     """(the line without comments and whitespace, whether a ``/* */`` comment is still open after it)."""
     if lang in _SLASH_LANGS:
-        if in_block:
-            if "*/" not in line:
-                return "", True
-            line, in_block = line.split("*/", 1)[1], False
-        line = _INLINE_BLOCK.sub("", line)
-        if m := _BLOCK_OPEN.search(line):
-            line, in_block = line[:m.start()], True
-        line = _SLASH_COMMENT.sub("", line)
+        line, in_block = _slash_code(line, in_block)
     elif lang in _HASH_LANGS:
         line = _HASH_COMMENT.sub("", line)
     return _WS.sub("", line), in_block

@@ -7,6 +7,7 @@ its route names: the tests run it on every answer a tagged route gives (``tests/
 """
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from fastapi import FastAPI
@@ -47,7 +48,9 @@ def mismatch(route: APIRoute, body: Any) -> str:
     if model is None:
         return f"{route.path} names no response model"
     try:
-        TypeAdapter(model).validate_python(body, strict=True)
+        # JSON mode: an ISO string is a datetime, and "3" is still not an int. Strict Python mode
+        # would require real datetime/UUID/Enum objects that parsed JSON never has.
+        TypeAdapter(model).validate_json(json.dumps(body), strict=True)
     except ValidationError as exc:
         lines = [f"  {'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors(include_input=False)[:12]]
         return f"{route.path} doesn't match {getattr(model, '__name__', model)} ({exc.error_count()} differences):\n" + "\n".join(lines)
