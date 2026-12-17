@@ -390,6 +390,11 @@ SOURCE = "secrets"  # a finding's source; its id is ``secrets:<kind>:<path>:<lin
 TITLE = "Committed credential: "
 
 
+def from_scan(source: str) -> bool:
+    """Whether a finding's *source* is this scan's (its pack's snippet is quoted screened)."""
+    return source == SOURCE
+
+
 def kinds() -> tuple[str, ...]:
     """Every kind a hit can have (config/finding_classes.yaml maps each to ``secret_exposure``)."""
     return tuple(sorted({"private-key", *PLUGINS.values(), *(k for k, _ in BUILTIN)}))
@@ -419,24 +424,24 @@ def _finding(repo_name: str, path: str, rel: str, kind: str, line: int) -> Any:
 
 def scan(repo_name: str, repo_path: str, rel_paths: list[str] | None = None) -> list[Any]:
     """One finding per committed credential (kind, file and line; never the value) in the files the scan sends to
-    a model: the source files :mod:`auditor.repo_scanner` reads, or just *rel_paths*. Test files are left out, as
-    bandit's are (``static_tools._is_test_path``): their credentials are decoys. ScreenUnavailable when the
-    detector can't run. Reads only."""
+    a model: the source files :mod:`auditor.repo_scanner` reads, or just *rel_paths*. Test files in any language the
+    scan sends are left out (``callers.is_test_path``, and Go's ``_test.go``): their credentials are decoys.
+    ScreenUnavailable when the detector can't run. Reads only."""
     import os
     from pathlib import Path
 
     from argus_cortex import fs
 
+    from auditor.callers import is_test_path
     from auditor.repo_scanner import IGNORE_DIRS, SOURCE_EXTENSIONS
     from auditor.safe_paths import tree_file
-    from auditor.static_tools import _is_test_path
 
     root = Path(repo_path)
     _patterns()  # fail before walking the tree
 
     def wanted(rel: Path) -> bool:
         return (rel.suffix in SOURCE_EXTENSIONS and not any(p in IGNORE_DIRS for p in rel.parts[:-1])
-                and not _is_test_path(rel.as_posix()))
+                and not is_test_path(rel.as_posix()) and not rel.name.endswith("_test.go"))
 
     if rel_paths is not None:
         # spelled under *root* as the walk spells them (tree_file's path is resolved: under a symlinked root, such

@@ -563,7 +563,7 @@ def build_pack_from_finding(
         finding_id=finding.id,
     )
     have_root = root is not None and root.exists()
-    screened = finding.source == secret_screen.SOURCE  # the pack quotes the code around the value, never it
+    screened = secret_screen.from_scan(finding.source)  # the pack quotes the code around the value, never it
     tool, cmds = suggest_test_commands(root, finding.file_path) if root and have_root else ("skipped", [])
     if code_root:
         code_file = finding.file_path

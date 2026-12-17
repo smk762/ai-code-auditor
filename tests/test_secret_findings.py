@@ -6,14 +6,13 @@ import base64
 import dataclasses
 import json
 import logging
-import sys
 from pathlib import Path
 
 import pytest
 import yaml
 
 from auditor import agent_pack, finding_class, secret_screen, static_tools
-from tests.test_secret_screen import DECOYS, ORDINARY, SECRETS_FILE
+from tests.test_secret_screen import DECOYS, ORDINARY, SECRETS_FILE, no_detector  # noqa: F401 (a fixture)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -29,10 +28,10 @@ def repo(tmp_path: Path) -> Path:
     (root / "app").mkdir(parents=True)
     (root / "app" / "settings.py").write_text(SECRETS_FILE, encoding="utf-8")
     (root / "app" / "plain.py").write_text(ORDINARY, encoding="utf-8")
-    for skipped in ("tests/test_settings.py", "node_modules/pkg/index.js", "app/settings.yaml"):
+    for skipped in ("tests/test_settings.py", "web/src/api.test.ts", "web/__tests__/api.js", "pkg/keys_test.go",
+                    "node_modules/pkg/index.js", "app/settings.yaml"):
         (root / skipped).parent.mkdir(parents=True, exist_ok=True)
         (root / skipped).write_text(SECRETS_FILE, encoding="utf-8")
-    secret_screen._screen.cache_clear()
     return root
 
 
@@ -68,22 +67,18 @@ def test_explicit_paths_are_scanned_the_same_way_and_never_outside_the_tree(repo
 
 
 def test_the_static_pass_reports_them_and_a_missing_detector_is_a_failed_run(
-        repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        repo: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
     monkeypatch.setattr(static_tools, "_run_bandit", lambda *a, **kw: [])
     monkeypatch.setattr(static_tools, "_run_semgrep", lambda *a, **kw: [])
     files = [str(repo / "app" / "settings.py")]
     found = static_tools.run_static_checks_on_files("demo", files, root=str(repo))
     assert {f.source for f in found if f.source == "secrets"} == {"secrets"}
 
-    monkeypatch.setitem(sys.modules, "detect_secrets.core.plugins.util", None)
-    secret_screen._patterns.cache_clear()
-    try:
-        with static_tools.recording_failures() as failures:
-            found = static_tools.run_static_checks_on_files("demo", files, root=str(repo))
-        assert not [f for f in found if f.source == "secrets"]
-        assert any(x.startswith("secrets: detector unavailable") for x in failures)
-    finally:
-        secret_screen._patterns.cache_clear()
+    request.getfixturevalue("no_detector")  # the real scan, with detect-secrets gone
+    with static_tools.recording_failures() as failures:
+        found = static_tools.run_static_checks_on_files("demo", files, root=str(repo))
+    assert not [f for f in found if f.source == "secrets"]
+    assert any(x.startswith("secrets: detector unavailable") for x in failures)
 
 
 def test_a_pack_on_one_quotes_the_code_around_it_with_the_value_screened(repo: Path) -> None:

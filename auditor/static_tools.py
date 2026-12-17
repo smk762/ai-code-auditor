@@ -30,6 +30,7 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from auditor import rule_fixes
+from auditor.repo_paths import is_test_path as _is_test_path
 from auditor.contracts import Finding
 
 logger = logging.getLogger(__name__)
@@ -233,19 +234,6 @@ def bandit_left_out() -> dict[str, str]:
     """Each test :data:`BANDIT_LEFT_OUT` lists that :func:`bandit_tests` doesn't run, with its reason."""
     running = set(bandit_tests().split(","))
     return {t: why for t, why in BANDIT_LEFT_OUT.items() if t not in running}
-
-
-def _is_test_path(path: str, root: str | None = None) -> bool:
-    """A test file: hard-coded passwords and SQL strings in fixtures are the test's data, not a finding.
-
-    Only the path inside the repo counts: with *root*, an absolute *path* is read relative to it, so a checkout
-    that sits under a ``tests`` directory doesn't make every file in it a test."""
-    if root and os.path.isabs(path):
-        path = os.path.relpath(path, os.path.abspath(root))
-    parts = Path(path).parts
-    name = parts[-1] if parts else ""
-    return (any(p in ("tests", "test") for p in parts[:-1]) or name.startswith("test_")
-            or name.endswith("_test.py") or name == "conftest.py")
 
 
 def _run_bandit(repo_name: str, target_args: list[str], *, root: str | None = None) -> list[Finding]:

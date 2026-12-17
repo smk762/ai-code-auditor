@@ -6,6 +6,7 @@ which tied packs and the suite rules into one import cycle with everything trust
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Iterable
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
@@ -96,3 +97,16 @@ def mirror_paths(mirrors_path: str | Path | None = None) -> dict[str, Path]:
     except Exception:  # any other failure is still no mirrors to walk, with its traceback
         logger.warning("no mirrors: the mirrors config failed to load", exc_info=True)
     return {}
+
+
+def is_test_path(path: str, root: str | None = None) -> bool:
+    """A test file: hard-coded passwords and SQL strings in fixtures are the test's data, not a finding.
+
+    Only the path inside the repo counts: with *root*, an absolute *path* is read relative to it, so a checkout
+    that sits under a ``tests`` directory doesn't make every file in it a test."""
+    if root and os.path.isabs(path):
+        path = os.path.relpath(path, os.path.abspath(root))
+    parts = Path(path).parts
+    name = parts[-1] if parts else ""
+    return (any(p in ("tests", "test") for p in parts[:-1]) or name.startswith("test_")
+            or name.endswith("_test.py") or name == "conftest.py")
