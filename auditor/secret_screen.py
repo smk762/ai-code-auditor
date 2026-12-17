@@ -408,16 +408,16 @@ def _finding(repo_name: str, path: str, rel: str, kind: str, line: int) -> Any:
 
 def scan(repo_name: str, repo_path: str, rel_paths: list[str] | None = None) -> list[Any]:
     """One finding per committed credential (kind, file and line; never the value) in the files the scan sends to
-    a model: the source files :mod:`auditor.repo_scanner` reads, or just *rel_paths*. Test files are left out, as
-    bandit's are (``repo_paths.is_test_path``): their credentials are decoys. ScreenUnavailable when the
-    detector can't run. Reads only."""
+    a model: the source files :mod:`auditor.repo_scanner` reads, or just *rel_paths*. Test files in any language the
+    scan sends are left out (``callers.is_test_path``, and Go's ``_test.go``): their credentials are decoys.
+    ScreenUnavailable when the detector can't run. Reads only."""
     import os
     from pathlib import Path
 
     from argus_cortex import fs
 
+    from auditor.callers import is_test_path
     from auditor.repo_scanner import IGNORE_DIRS, SOURCE_EXTENSIONS
-    from auditor.repo_paths import is_test_path
     from auditor.safe_paths import tree_file
 
     root = Path(repo_path)
@@ -425,7 +425,7 @@ def scan(repo_name: str, repo_path: str, rel_paths: list[str] | None = None) -> 
 
     def wanted(rel: Path) -> bool:
         return (rel.suffix in SOURCE_EXTENSIONS and not any(p in IGNORE_DIRS for p in rel.parts[:-1])
-                and not is_test_path(rel.as_posix()))
+                and not is_test_path(rel.as_posix()) and not rel.name.endswith("_test.go"))
 
     if rel_paths is not None:
         # spelled under *root* as the walk spells them (tree_file's path is resolved: under a symlinked root, such
