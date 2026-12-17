@@ -62,6 +62,12 @@ function Attention({ d }: { d: Data }) {
   );
 }
 
+// What the two headline counts are, since they differ by an order of magnitude and are easy to read as the same thing.
+const FINDING_INFO = "A finding is one problem a scan reported in a repo's code. This counts the newest run that stored " +
+  "findings: a report, not work.";
+const PACK_INFO = "A pack is one unit of agent work, usually made from one finding: a brief saying what to change and what " +
+  "proves the fix. Packs build up across every scan until closed, so there are more of them than findings in one run.";
+
 function Tiles({ d }: { d: Data }) {
   const { last_run: run, findings: f, packs: p, spend: s, prs } = d;
   const st = p?.status_counts ?? {};
@@ -69,13 +75,13 @@ function Tiles({ d }: { d: Data }) {
     <Grid label="Headline numbers">
       <Kpi label="Last run" value={run ? <a href={runUrl(run.run_id)}><RunStatus value={run.status} /></a> : "—"}
         note={run ? `${run.pipeline} · ${ago(run.started_at)} · ${duration(run.duration_ms)}` : "no runs recorded"} />
-      <Kpi label="Findings" value={f ? <AppLink href="/ui/findings">{int(f.total)}</AppLink> : "—"}
+      <Kpi label="Findings" info={FINDING_INFO} value={f ? <AppLink href="/ui/findings">{int(f.total)}</AppLink> : "—"}
         note={f ? (
           <>
             <AppLink href={findingsUrl({ severity: "CRITICAL" })}>{int(f.by_severity.CRITICAL)} critical</AppLink> · <AppLink href={findingsUrl({ severity: "HIGH" })}>{int(f.by_severity.HIGH)} high</AppLink> · {f.pipeline} {ago(f.started_at)}
           </>
         ) : "no run has findings stored yet"} />
-      <Kpi label="Open packs" value={p ? <AppLink href="/ui/work">{int(st.open)}</AppLink> : "—"}
+      <Kpi label="Open packs" info={PACK_INFO} value={p ? <AppLink href="/ui/work">{int(st.open)}</AppLink> : "—"}
         note={p ? `${int((st.claimed ?? 0) + (st.in_progress ?? 0))} claimed or in progress · ${int(p.total)} total` : "pack index unavailable"} />
       <Kpi label="Open pull requests" value={prs ? <AppLink href={prsUrl()}>{int(prs.open)}</AppLink> : "—"}
         note={prs ? <><AppLink href={prsUrl({ state: "ready" })}>{int(prs.ready)} ready</AppLink> · <AppLink href={prsUrl({ state: "blocked" })}>{int(prs.blocked)} blocked</AppLink> · {ago(prs.generated_at)}</> : "not read from GitHub yet"} />

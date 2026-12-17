@@ -94,6 +94,8 @@ def upsert_repo_run(run_id: str, repo_name: str, status: str, attempts: int = 1,
 
 
 def store_findings(run_id: str, findings: list[Finding]) -> None:
+    from auditor import secret_screen
+
     with db_session() as session:
         session.execute(delete(FindingRecord).where(FindingRecord.run_id == run_id))
         for finding in findings:
@@ -105,7 +107,7 @@ def store_findings(run_id: str, findings: list[Finding]) -> None:
                     line=finding.line,
                     finding_type=finding.type,
                     severity=finding.severity,
-                    title=finding.title,
+                    title=secret_screen.redact(finding.title, where=f"stored finding {finding.id}"),
                     source=finding.source,
                     created_at=utcnow(),
                 )

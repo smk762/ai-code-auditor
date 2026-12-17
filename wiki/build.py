@@ -17,6 +17,7 @@ from typing import Any
 
 from argus_cortex.timestamps import utc_now_iso
 
+from auditor import secret_screen
 from auditor.fsutil import atomic_write_text
 from auditor.repo_resolver import RESOLVE_ERRORS, resolve_scan_root
 from auditor.spend_ledger import BudgetExceeded, get_ledger
@@ -307,7 +308,8 @@ def _write_repo(name: str, c: dict[str, Any], checked: dict, report: BuildReport
         # re-applied later without paying for the model calls again. The public tree
         # gets only the citation-checked page: the raw draft and the dropped claim
         # strings are internal.
-        raw_text = r.text or ""
+        # model prose, served and exported: a credential that slipped past the request screen stops here (#759)
+        raw_text = secret_screen.redact(r.text or "", where=f"wiki {name}/{page}")
         if not public:
             raw_dir = wiki_dir(out) / "_raw" / name
             raw_dir.mkdir(parents=True, exist_ok=True)
