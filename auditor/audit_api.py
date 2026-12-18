@@ -2261,7 +2261,7 @@ def schedule_merge_refresh(request: _MergeRefreshRequest) -> JSONResponse:
     between runs. Pass ``force=true`` to skip the per-repo quiet window; it never overrides
     ``AI_AUDIT_MERGE_HOOK_ENABLED=0``.
     """
-    from auditor.merge_hook import MergeEvent, get_scheduler, merge_hook_enabled
+    from auditor.merge_hook import MergeEvent, merge_hook_enabled
 
     if not merge_hook_enabled():
         raise HTTPException(status_code=503, detail="Merge hook disabled (AI_AUDIT_MERGE_HOOK_ENABLED=0)")
@@ -2297,7 +2297,6 @@ async def github_merge_webhook(
     (``POST /audit/merge`` is the token-authenticated way to schedule a refresh).
     """
     from auditor.merge_hook import (
-        get_scheduler,
         merge_hook_enabled,
         merge_webhook_secret,
         parse_github_push_event,
