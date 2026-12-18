@@ -254,6 +254,34 @@ def test_an_image_built_from_older_box_files_is_rebuilt_or_refused(tmp_path):
     assert ["rm", "-f", cfg.proxy] in d.calls  # a proxy from the old image is replaced too
 
 
+def test_editing_a_nested_box_file_marks_images_stale(tmp_path, monkeypatch):
+    docker_dir = tmp_path / "docker"
+    nested = docker_dir / "scripts" / "helper.sh"
+    nested.parent.mkdir(parents=True)
+    (docker_dir / "Dockerfile").write_text("FROM scratch\n")
+    nested.write_text("echo v1\n")
+    monkeypatch.setattr(agent_box, "DOCKER_DIR", docker_dir)
+
+    before = agent_box.image_source()
+    nested.write_text("echo v2\n")
+    after = agent_box.image_source()
+    assert after != before
+
+    cfg = dataclasses.replace(CFG, root=str(tmp_path / "box"))
+    net = {"Internal": True, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
+    with pytest.raises(agent_box.BoxRefused, match="older docker/agent-box files"):
+        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network=net, src=before), build=False)
+    d = FakeDocker(network=net, src=before)
+    agent_box.ensure_infra(cfg, ["github.com"], run=d)
+    builds = [c for c in d.calls if c[0] == "build"]
+    assert len(builds) == 2 and all(f"{agent_box.LABEL}.src={after}" in b for b in builds)
+
+    moved = docker_dir / "other" / "helper.sh"
+    moved.parent.mkdir()
+    nested.rename(moved)
+    assert agent_box.image_source() != after
+
+
 def test_the_box_writes_temp_files_to_its_scratch_tmpfs_not_tmp(tmp_path):
     box = agent_box.Box(name="n", dir=tmp_path / "n", branch="b", slug="o/r")
     env = agent_box.box_env(CFG, gh_token="t", agent_token="a", api_key="k", base_url="https://h")
