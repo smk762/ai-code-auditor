@@ -103,12 +103,30 @@ def test_changes_record_the_tokens_agent_never_the_requests(api: TestClient, tmp
     assert action_log.read()[-1]["caller"] == "agent:claude-code:claude-opus-5.5"
 
 
-def test_the_attempt_takes_the_tokens_agent() -> None:
-    """validate_patch's attempt record reads action_log.agent() before the request's own claim."""
-    import inspect
+def test_the_attempt_takes_the_tokens_agent(tmp_path: Path, monkeypatch) -> None:
+    """validate_patch's attempt record reads action_log.agent() before the request's own claim.
 
-    src = inspect.getsource(audit_api._record_attempts)
-    assert 'else action_log.agent() or request.agent' in src  # the job's (#310) aside: test_job_token
+    The body's ``agent`` is the caller's claim. A per-agent token's agent wins; with none (the shared
+    token), the claim is what is kept. The job token's case is test_job_token.
+    """
+    from tests.test_agent_pack import PATCH, _validate_setup
+
+    out = _validate_setup(tmp_path, monkeypatch, passed=False)
+    write_pack(_mk_pack("pack-fixme"), out)
+    rebuild_index(out)
+    client = TestClient(audit_api.app)
+    tok = agent_tokens.add("claude-code:claude-opus-5.5", "work")
+    body = {"repo": "argus-cortex", "patch": PATCH, "pack_id": "pack-fixme", "agent": "cursor"}
+    r = client.post("/audit/validate_patch", headers=_h(tok), json=body)
+    assert r.status_code == 200, r.text
+    [attempt] = load_pack(out, "pack-fixme")["verification"]["attempts"]
+    assert attempt["agent"] == "claude-code:claude-opus-5.5"
+    assert "cursor" not in str(attempt)
+
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
+    r = client.post("/audit/validate_patch", headers=_h(SHARED), json={**body, "agent": "codex"})
+    assert r.status_code == 200, r.text
+    assert load_pack(out, "pack-fixme")["verification"]["attempts"][-1]["agent"] == "codex"
 
 
 def test_the_shared_token_stays_admin_and_an_unknown_token_is_refused(api: TestClient) -> None:
