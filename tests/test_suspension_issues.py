@@ -76,6 +76,32 @@ def test_the_issue_closes_with_the_run_that_lifted_it(tmp_path: Path) -> None:
     assert suspension_issues.sync(tmp_path, github=(SLUG, gh))["closed"] == []  # once
 
 
+def test_a_failed_close_is_retried_without_a_second_lift_comment(tmp_path: Path) -> None:
+    """A PATCH that fails must not leave a lift comment for the next nightly run to repeat."""
+    gh = FakeGitHub()
+    suspension.suspend(reason="", by="auto:rules.fixtures", gates=["rules.fixtures"], output_dir=tmp_path,
+                       now=datetime.now(UTC) - timedelta(hours=5))
+    suspension_issues.sync(tmp_path, gates_report=_red("rules.fixtures"), github=(SLUG, gh))
+    green = {"at": datetime.now(UTC).isoformat(),
+             "gates": [{"id": "rules.fixtures", "status": "pass", "op": ">=", "threshold": 1.0}]}
+    assert suspension.auto_resume(green, output_dir=tmp_path)[0]
+    failed = {"n": 0}
+
+    def flaky(method: str, path: str, body: Any = None) -> Any:
+        if method == "PATCH" and isinstance(body, dict) and body.get("state") == "closed" and not failed["n"]:
+            failed["n"] = 1
+            raise RuntimeError("github 500")
+        return gh(method, path, body)
+
+    first = suspension_issues.sync(tmp_path, github=(SLUG, flaky))
+    assert first["closed"] == [] and first["errors"] and "RuntimeError" in first["errors"][0]
+    assert gh.issues[0]["state"] == "open"
+    again = suspension_issues.sync(tmp_path, github=(SLUG, flaky))
+    assert again["closed"] == ["#1"] and again["errors"] == []
+    assert gh.issues[0]["state"] == "closed"
+    assert len([text for _, text in gh.comments if text.startswith("Lifted ")]) == 1
+
+
 def test_the_lifted_comment_screens_the_reason_before_it_leaves_the_host(tmp_path: Path) -> None:
     gh = FakeGitHub()
     sus = suspension.suspend(reason="", by="auto:rules.fixtures", gates=["rules.fixtures"], output_dir=tmp_path,

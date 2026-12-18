@@ -139,9 +139,11 @@ def sync(output_dir: str | Path, *, gates_report: dict[str, Any] | None = None,
 
             text = (f"Lifted {r.get('at')} by `{r.get('by')}`: {r.get('reason')} (gates evaluated "
                     f"{r.get('gates_at')}).")
+            # Close first. A lift comment posted before a failed PATCH survives, the issue stays
+            # open, and the next run posts the note again.
+            call("PATCH", f"/repos/{slug}/issues/{n}", {"state": "closed", "state_reason": "completed"})
             call("POST", f"/repos/{slug}/issues/{n}/comments",  # leaves the host (#759 task 3), as the open path
                  {"body": secret_screen.redact(text, where=f"suspension issue {sus_id}")})
-            call("PATCH", f"/repos/{slug}/issues/{n}", {"state": "closed", "state_reason": "completed"})
             done["closed"].append(f"#{n}")
         except Exception as exc:  # one issue failing never stops the others; reported and logged
             logger.exception("closing suspension issue #%s failed", n)
