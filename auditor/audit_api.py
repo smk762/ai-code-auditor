@@ -2235,7 +2235,7 @@ class _MergeRefreshRequest(BaseModel):
 
 
 
-def _merge_scheduler() -> Any:
+def merge_scheduler() -> Any:
     """This process's merge-hook scheduler, running pack GC after each audited merge (``pack_gc.after_merge``)."""
     from auditor import pack_gc
     from auditor.merge_hook import get_scheduler
@@ -2277,7 +2277,7 @@ def schedule_merge_refresh(request: _MergeRefreshRequest) -> JSONResponse:
         force=bool(request.force),
         sync_mirror=bool(request.sync_mirror),
     )
-    result = _merge_scheduler().enqueue(event)
+    result = merge_scheduler().enqueue(event)
     if not result.get("accepted"):
         raise HTTPException(status_code=400, detail=result.get("reason") or "rejected")
     return JSONResponse(result, status_code=202)
@@ -2336,7 +2336,7 @@ async def github_merge_webhook(
             }
         )
 
-    result = _merge_scheduler().enqueue(event)
+    result = merge_scheduler().enqueue(event)
     return JSONResponse(result, status_code=202 if result.get("accepted") else 200)
 
 

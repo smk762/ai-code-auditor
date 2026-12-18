@@ -180,7 +180,7 @@ def test_an_audited_merge_runs_its_after_audit_step_and_an_unaudited_one_does_no
 def test_the_api_scheduler_runs_pack_gc_after_each_audited_merge() -> None:
     from auditor import audit_api, pack_gc
 
-    assert audit_api._merge_scheduler().after_audit is pack_gc.after_merge
+    assert audit_api.merge_scheduler().after_audit is pack_gc.after_merge
 
 
 def test_a_fetch_within_the_ttl_is_redone_for_a_newer_merge(world, monkeypatch: pytest.MonkeyPatch) -> None:
