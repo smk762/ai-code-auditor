@@ -764,7 +764,10 @@ def fix_for(error: str) -> str:
     if "more than" in e and "closed prs" in e:
         return ("raise MAX_PAGES in auditor/merge_enforcement.py (a merge-policy file, so a person merges the PR); "
                 "the merges past it aren't checked until then")
-    if any(f"http {c}" in e for c in ("401", "403", "404")):
+    if "http 403" in e:  # GitHub answers a rate limit with 403 too, so it may be neither the token nor the repo
+        return ("a 403 is GitHub's rate limit or a read token (GITHUB_TOKEN in the API's .env) without access to the "
+                "repo: if the next nightly run fails the same way, give the token read access and rebuild audit-api")
+    if any(f"http {c}" in e for c in ("401", "404")):
         return ("give the read token (GITHUB_TOKEN in the API's .env) read access to the repo, or replace it if it "
                 "expired, then rebuild audit-api; the next nightly run reads it again")
     return "a GitHub error or timeout: the next nightly run retries; if it repeats, check the token and GitHub's status"
@@ -774,12 +777,24 @@ def unread(rep: Mapping[str, Any] | None) -> list[dict[str, str]]:
     """The repos the last reconciliation couldn't read every merge into dev of: each with its error and its fix."""
     if not rep:
         return []
-    repos = rep.get("repos") or {}
+    raw_repos, raw_names = rep.get("repos"), rep.get("errors")
+    repos: Mapping[str, Any] = raw_repos if isinstance(raw_repos, Mapping) else {}
+    names: list[Any] = raw_names if isinstance(raw_names, list) else [raw_names] if raw_names else []
     out = []
-    for name in rep.get("errors") or []:
-        err = str((repos.get(name) or {}).get("error") or "no reason recorded")[:160]
+    for name in names:
+        row = repos.get(str(name))
+        err = str((row.get("error") if isinstance(row, Mapping) else None) or "no reason recorded")[:160]
         out.append({"repo": str(name), "error": err, "fix": fix_for(err)})
     return out
+
+
+def fixes_text(bad: list[dict[str, str]]) -> str:
+    """What to do about :func:`unread`'s repos, one sentence per fix, each naming the repos it is for."""
+    by_fix: dict[str, list[str]] = {}
+    for u in bad:
+        by_fix.setdefault(u["fix"], []).append(u["repo"])
+    return " ".join(f"For {', '.join(r[:3])}" + (f" and {len(r) - 3} more" if len(r) > 3 else "") + f": {fix}."
+                    for fix, r in by_fix.items())
 
 
 def load_reconciliation(output_dir: str | Path | None = None) -> dict[str, Any] | None:

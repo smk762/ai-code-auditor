@@ -894,6 +894,12 @@ def test_a_busy_repo_is_read_past_five_pages_and_a_partial_read_says_why() -> No
     [check] = watchdog.check_merges(report=rep, now=now.timestamp())
     assert "MAX_PAGES" in check.next_step and "read token" not in check.next_step
 
+    assert "rate limit" in merge_enforcement.fix_for("closed PRs couldn't be listed (HTTP 403)")
+    malformed = {"errors": "demo", "repos": {"demo": "not a row"}}
+    assert merge_enforcement.unread(malformed) == [
+        {"repo": "demo", "error": "no reason recorded", "fix": merge_enforcement.fix_for("no reason recorded")}]
+    assert merge_enforcement.unread({"errors": ["demo"], "repos": ["not", "a", "mapping"]})[0]["repo"] == "demo"
+
 
 def test_with_no_merge_identity_configured_everything_is_a_persons_or_unattributed_and_nothing_alerts(
         world, monkeypatch) -> None:

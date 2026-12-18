@@ -695,9 +695,8 @@ def check_merges(*, report: dict[str, Any] | None = None, now: float | None = No
                          alert_key="other:" + ",".join(sorted(str(u.get("merge_sha"))[:12] for u in other))))
     if bad := merge_enforcement.unread(rep):
         why = "; ".join(f"{u['repo']}: {u['error']}" for u in bad[:8]) + (f"; {len(bad) - 8} more" if len(bad) > 8 else "")
-        fixes = list(dict.fromkeys(u["fix"] for u in bad))
         out.append(Check("merges:unread", "warn", f"the reconciliation couldn't read every merge into dev ({why})",
-                         "; ".join(fixes)))
+                         merge_enforcement.fixes_text(bad)))
     if not out:
         share = rep.get("share_by_route")
         out.append(Check("merges", "ok", f"{rep.get('merged', 0)} merge(s) into dev in {rep.get('days')} days, "

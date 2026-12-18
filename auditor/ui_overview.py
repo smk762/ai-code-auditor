@@ -98,15 +98,33 @@ def _merges_unread(out: Path) -> list[dict[str, str]]:
     from auditor import merge_enforcement
 
     # Read here, not through load_reconciliation, which takes a corrupt report for none: that would read as all clear.
-    return merge_enforcement.unread(_read(out / merge_enforcement.REPORT_NAME))
+    rep = _read(out / merge_enforcement.REPORT_NAME)
+    bad = merge_enforcement.unread(rep)
+    at = _when(str((rep or {}).get("at") or ""))
+    if bad and (at is None or (datetime.now(UTC) - at).total_seconds() > 2 * 86400):
+        # the watchdog calls this report stale (merges:stale): say how old the partial read is, not that it's current
+        when = at.date().isoformat() if at else "an unknown time"
+        bad = [{**u, "as_of": when} for u in bad]
+    return bad
+
+
+def _when(stamp: str) -> datetime | None:
+    try:
+        dt = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
 def _unread_text(bad: list[dict[str, str]]) -> str:
     """The partial read as the Overview says it: which repos, why, and what to do."""
+    from auditor.merge_enforcement import fixes_text
+
     repos = "; ".join(f"{u['repo']} ({u['error']})" for u in bad[:3]) + (f"; {len(bad) - 3} more" if len(bad) > 3 else "")
-    fixes = list(dict.fromkeys(u["fix"] for u in bad))
+    stale = (f" This is from the reconciliation of {bad[0]['as_of']}, the last one written: it hasn't run since."
+             if bad[0].get("as_of") else "")
     return (f"The merge check couldn't read every merge into dev for {_n(len(bad), 'repo', 'repos')}, so merges there "
-            f"went unchecked: {repos}. To fix: {'; '.join(fixes)}")
+            f"went unchecked: {repos}.{stale} {fixes_text(bad)}")
 
 
 def _attention(d: dict[str, Any], jobs: list[str], high: Counter,

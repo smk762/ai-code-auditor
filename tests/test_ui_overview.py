@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -90,13 +91,22 @@ def test_a_suspension_is_the_first_thing_the_overview_says(out: Path) -> None:
 
 def test_a_partial_merge_check_is_listed_with_its_fix(out: Path) -> None:
     """2026-12-17: ~120 merges into dev went unchecked, and only the watchdog report said so."""
-    _write(out, "merge_reconciliation.json", {"errors": ["ai-code-auditor", "argus-echo"], "repos": {
+    _write(out, "merge_reconciliation.json", {"at": datetime.now(UTC).isoformat(), "errors": ["ai-code-auditor", "argus-echo"], "repos": {
         "ai-code-auditor": {"error": "more than 500 closed PRs updated in the window: the oldest weren't read"},
         "argus-echo": {"error": "closed PRs couldn't be listed (HTTP 404)"}}})
     [item] = ui_overview.overview_data(out)["attention"]
     assert (item["kind"], item["level"]) == ("merges_unread", "warn")
     assert item["text"].startswith("The merge check couldn't read every merge into dev for 2 repos")
     assert "ai-code-auditor (more than 500" in item["text"] and "MAX_PAGES" in item["text"] and "read token" in item["text"]
+    assert "For ai-code-auditor: raise MAX_PAGES" in item["text"] and "For argus-echo: give the read token" in item["text"]
+    assert "hasn't run since" not in item["text"]
+
+
+def test_a_partial_merge_check_from_a_stale_reconciliation_says_how_old_it_is(out: Path) -> None:
+    _write(out, "merge_reconciliation.json", {"at": "2026-01-01T00:00:00+00:00", "errors": ["argus-echo"],
+                                              "repos": {"argus-echo": {"error": "closed PRs couldn't be listed (HTTP 404)"}}})
+    [item] = ui_overview.overview_data(out)["attention"]
+    assert item["kind"] == "merges_unread" and "reconciliation of 2026-01-01" in item["text"]
 
 
 def test_an_unreadable_merge_check_is_an_error_not_all_clear(out: Path) -> None:
