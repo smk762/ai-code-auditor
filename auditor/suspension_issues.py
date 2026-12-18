@@ -12,6 +12,7 @@ made (``ai-audit autonomy suspend``) gets no issue: that person already knows wh
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -27,9 +28,18 @@ TITLE_MARK = "Autonomy suspended"
 Call = Callable[..., Any]  # (method, path, body=None) -> the decoded JSON reply
 
 
+_SUS_ID_RE = re.compile(r"\((sus-[0-9a-f]+)\)")
+
+
 def _title(sus: dict[str, Any]) -> str:
     gates = ", ".join(sus.get("gates") or []) or "a zero-tolerance gate"
     return f"{TITLE_MARK} ({sus['id']}): {gates} failed"
+
+
+def _suspension_id(title: Any) -> str | None:
+    """Extract the suspension id from an issue title built by :func:`_title`."""
+    m = _SUS_ID_RE.search(str(title or ""))
+    return m.group(1) if m else None
 
 
 def _pct(v: Any) -> str:
@@ -103,7 +113,7 @@ def sync(output_dir: str | Path, *, gates_report: dict[str, Any] | None = None,
     issues = _ours(call, slug)
 
     def find(sus_id: str) -> dict[str, Any] | None:
-        return next((i for i in issues if f"({sus_id})" in str(i.get("title", ""))), None)
+        return next((i for i in issues if _suspension_id(i.get("title")) == sus_id), None)
 
     live = [s for s in suspension.active(output_dir)
             if s["id"] != suspension.UNREADABLE and str(s.get("by", "")).startswith("auto:")]
@@ -130,8 +140,8 @@ def sync(output_dir: str | Path, *, gates_report: dict[str, Any] | None = None,
     held = {s["id"] for s in suspension.active(output_dir)}
     lifted = suspension.resumed(output_dir)
     for issue in issues:
-        sus_id = str(issue.get("title", "")).split("(", 1)[-1].split(")", 1)[0]
-        if issue.get("state") != "open" or sus_id in held or sus_id not in lifted:
+        sus_id = _suspension_id(issue.get("title"))
+        if issue.get("state") != "open" or not sus_id or sus_id in held or sus_id not in lifted:
             continue
         r, n = lifted[sus_id], issue["number"]
         try:
