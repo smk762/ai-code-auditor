@@ -313,7 +313,8 @@ def nightly_covers(path: str, repo_root: str | Path | None = None, *, repo: str 
     """Whether the nightly scanner reads this file at all (its silence about others means nothing).
 
     Pass *repo_root* (or *repo*) when *path* may be absolute so directories above the repo root
-    (e.g. ``/srv/build/<repo>/...``) are not matched against ``IGNORE_DIRS``.
+    (e.g. ``/srv/build/<repo>/...``) are not matched against ``IGNORE_DIRS``. A path outside
+    *repo_root* with no *repo* name is not covered: those ancestors are not matched either.
     """
     from auditor.repo_scanner import IGNORE_DIRS, SOURCE_EXTENSIONS
 
@@ -324,7 +325,11 @@ def nightly_covers(path: str, repo_root: str | Path | None = None, *, repo: str 
         try:
             parts = p.relative_to(repo_root).parts
         except ValueError:
-            parts = Path(rel_path(repo, path)).parts if repo else p.parts
+            # Outside the root. Without a repo name, absolute parts would match an ancestor
+            # (``build``, ``venv``) against IGNORE_DIRS. Not covered, and not matched.
+            if not repo:
+                return False
+            parts = Path(rel_path(repo, path)).parts
     elif repo:
         parts = Path(rel_path(repo, path)).parts
     else:

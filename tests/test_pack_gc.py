@@ -207,6 +207,18 @@ def test_nightly_covers_ignores_ancestor_dirs_outside_repo_root() -> None:
                                       repo="ai-code-auditor")
 
 
+def test_nightly_covers_outside_repo_root_without_repo_does_not_match_ancestors() -> None:
+    """A path not under repo_root, and no repo name, is not covered.
+
+    ``relative_to`` raises. Absolute parts used to decide: ``/tmp/.../app.py`` looked covered,
+    while ``/srv/build/.../app.py`` looked ignored because of the ancestor ``build``. Ancestors
+    are not matched; both are not covered.
+    """
+    assert not pack_gc.nightly_covers("/tmp/workspace/src/app.py", repo_root="/var/mirrors/unrelated")
+    assert not pack_gc.nightly_covers("/srv/build/ai-code-auditor/auditor/pack_gc.py",
+                                      repo_root="/var/mirrors/unrelated")
+
+
 def test_diff_audit_ttl_and_ask_never_expires() -> None:
     m = {"x": FakeMirror({"app/calc.py": CODE})}
     old = NOW + timedelta(days=40)
