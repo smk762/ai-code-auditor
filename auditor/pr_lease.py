@@ -74,11 +74,19 @@ def locked(file: Path) -> Iterator[None]:
 
 
 def read_map(file: Path) -> dict[str, dict[str, Any]]:
+    """Read a JSON object mapping keys to dict entries. A missing file is ``{}``; unreadable or corrupt
+    files, non-object JSON, and non-object entries raise so callers never overwrite state with ``{}``."""
     try:
-        data = json.loads(read_text_lenient(file))
-    except (OSError, ValueError):
+        text = read_text_lenient(file)
+    except FileNotFoundError:
         return {}
-    return {str(k): v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError(f"{file}: expected JSON object, got {type(data).__name__}")
+    bad = [k for k, v in data.items() if not isinstance(v, dict)]
+    if bad:
+        raise ValueError(f"{file}: expected object entry for {bad[0]!r}")
+    return {str(k): v for k, v in data.items()}
 
 
 def _live(lease: Mapping[str, Any] | None, now: datetime) -> bool:

@@ -230,6 +230,14 @@ def _fresh(cached: Mapping[str, Any], prs: Mapping[str, Any], now: datetime, max
     return max_age_s > 0 and (now - at).total_seconds() < max_age_s and set(prs) <= rows
 
 
+def _read_cache(file: Path) -> dict[str, dict[str, Any]]:
+    try:
+        return read_map(file)
+    except ValueError as exc:
+        logger.warning("unblock: corrupt cache %s; refreshing: %s", file, exc)
+        return {}
+
+
 def _states(output_dir: Path, prs: dict[str, dict[str, Any]], view: Callable[[str], dict[str, Any]],
             now: datetime, max_age_s: int) -> dict[str, dict[str, Any]]:
     """``{url: {state, branch, fork, agents}}``, from the cache when it is fresh and covers every PR, else from the
@@ -238,11 +246,11 @@ def _states(output_dir: Path, prs: dict[str, dict[str, Any]], view: Callable[[st
     from auditor.pack_loop import REPORT_DIR
 
     file = output_dir / REPORT_DIR / CACHE_NAME
-    cached = read_map(file)
+    cached = _read_cache(file)
     if _fresh(cached, prs, now, max_age_s):
         return {u: v for u, v in cached.items() if u != "_meta"}
     with locked(file):
-        cached = read_map(file)
+        cached = _read_cache(file)
         if _fresh(cached, prs, now, max_age_s):
             return {u: v for u, v in cached.items() if u != "_meta"}
         rows = {url: _row(v) for url, v in _views(sorted(prs), view).items()}
