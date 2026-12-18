@@ -381,6 +381,27 @@ def test_the_forge_is_read_through_the_api_when_there_is_a_token(monkeypatch) ->
     assert unblock.state_of(unblock.gh_view(_url(9))) == "merged"
 
 
+def test_a_fresh_cache_still_records_a_merged_registered_pr(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-04622f9ac8: DONE is retried when the cache was written and the DONE write was not."""
+    out = tmp_path / "out"
+    d = out / pack_loop.REPORT_DIR
+    d.mkdir(parents=True)
+    url = _url(9)
+    (d / unblock.CACHE_NAME).write_text(json.dumps({
+        "_meta": {"at": NOW.isoformat(timespec="seconds")},
+        url: {"state": "merged", "branch": "fix/x", "fork": False, "agents": []},
+    }))
+    prs = {url: {"repo": "demo", "number": 9, "author": GROK, "model": "", "source": "registered"}}
+
+    def view(_url: str) -> dict:
+        raise AssertionError("a fresh cache must not ask the forge")
+
+    rows = unblock._states(out, prs, view, NOW, 3600)
+    assert rows[url]["state"] == "merged"
+    done = json.loads((d / unblock.DONE_NAME).read_text())
+    assert done[url] == {"state": "merged"}
+
+
 def test_the_steps_start_from_origin_and_record_a_review_after_the_push() -> None:
     item = {"repo": "demo", "number": 3, "url": _url(3), "branch": "fix/x", "state": "review"}
     s = unblock.steps("https://a", item)

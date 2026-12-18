@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -242,6 +243,112 @@ def test_recover_cleans_up_after_a_dead_run(tmp_path, monkeypatch):
     done = pack_loop.recover(tmp_path / "out", FakeApi("http://x", "t"), {"r": co})
     assert done == ["r: fix/pack-loop-r-dead"] and released == [("pack-r-dead", "claimed")]
     assert not (tmp_path / "r-pl-r-dead").exists() and (tmp_path / "r-pl-r-busy").exists()
+
+
+def _origin_checkout(tmp_path: Path):
+    """A clone whose origin/dev is one empty commit, and a helper that runs git in it."""
+    import subprocess
+
+    def git(cwd, *args):
+        return subprocess.run(["git", "-C", str(cwd), "-c", "user.email=t@t", "-c", "user.name=t", *args],
+                              check=True, capture_output=True, text=True).stdout
+
+    origin, co = tmp_path / "origin.git", tmp_path / "r"
+    git(tmp_path, "init", "-q", "--bare", "-b", "dev", str(origin))
+    git(tmp_path, "clone", "-q", str(origin), str(co))
+    git(co, "commit", "-q", "--allow-empty", "-m", "init")
+    git(co, "push", "-q", "origin", "HEAD:dev")
+    git(co, "fetch", "-q", "origin")
+    return co, git
+
+
+def test_an_empty_worktree_is_removed_with_its_branch(tmp_path):
+    co, git = _origin_checkout(tmp_path)
+    branch = "fix/pack-loop-empty"
+    wt = tmp_path / "wt"
+    git(co, "worktree", "add", "-q", str(wt), "-b", branch, "origin/dev")
+    assert pack_loop.remove_if_empty(co, wt, branch) is True
+    assert not wt.exists()
+    with pytest.raises(subprocess.CalledProcessError):
+        git(co, "rev-parse", "--verify", f"refs/heads/{branch}")
+
+
+def test_a_worktree_with_a_commit_is_kept(tmp_path):
+    co, git = _origin_checkout(tmp_path)
+    branch = "fix/pack-loop-kept"
+    wt = tmp_path / "wt"
+    git(co, "worktree", "add", "-q", str(wt), "-b", branch, "origin/dev")
+    git(wt, "commit", "-q", "--allow-empty", "-m", "the fix")
+    assert pack_loop.remove_if_empty(co, wt, branch) is False
+    assert wt.exists() and git(co, "rev-parse", "--verify", f"refs/heads/{branch}").strip()
+
+
+def test_a_commit_landing_after_the_empty_check_is_not_deleted(tmp_path, monkeypatch):
+    """pack-ai-code-auditor-4fd11ce4b4: the delete must fail when the branch moved."""
+    co, git = _origin_checkout(tmp_path)
+    branch = "fix/pack-loop-race"
+    wt = tmp_path / "wt"
+    git(co, "worktree", "add", "-q", str(wt), "-b", branch, "origin/dev")
+    real = pack_loop._git
+    raced = {}
+
+    def wrapped(cwd, *args):
+        if args[:2] == ("update-ref", "-d") and "sha" not in raced:
+            tree = real(co, "rev-parse", f"{args[3]}^{{tree}}").strip()
+            raced["sha"] = real(co, "commit-tree", tree, "-m", "landed after the check").strip()
+            real(co, "update-ref", args[2], raced["sha"])
+        return real(cwd, *args)
+
+    monkeypatch.setattr(pack_loop, "_git", wrapped)
+    assert pack_loop.remove_if_empty(co, wt, branch) is False
+    assert git(co, "rev-parse", f"refs/heads/{branch}").strip() == raced["sha"]
+
+
+def test_an_empty_branch_with_no_worktree_is_dropped(tmp_path):
+    co, git = _origin_checkout(tmp_path)
+    git(co, "branch", "leftover", "origin/dev")
+    pack_loop._drop_empty_branch(co, "leftover")
+    with pytest.raises(subprocess.CalledProcessError):
+        git(co, "rev-parse", "--verify", "refs/heads/leftover")
+
+
+def test_a_branch_with_commits_is_not_dropped(tmp_path):
+    co, git = _origin_checkout(tmp_path)
+    git(co, "branch", "kept", "origin/dev")
+    git(co, "commit", "-q", "--allow-empty", "-m", "on kept")
+    # commit landed on the current branch (dev), not on kept. Point kept at it.
+    tip = git(co, "rev-parse", "HEAD").strip()
+    git(co, "update-ref", "refs/heads/kept", tip)
+    git(co, "reset", "-q", "--hard", "origin/dev")
+    pack_loop._drop_empty_branch(co, "kept")
+    assert git(co, "rev-parse", "refs/heads/kept").strip() == tip
+
+
+def test_a_checked_out_empty_branch_is_not_dropped(tmp_path):
+    co, git = _origin_checkout(tmp_path)
+    wt = tmp_path / "wt"
+    git(co, "worktree", "add", "-q", str(wt), "-b", "checked", "origin/dev")
+    pack_loop._drop_empty_branch(co, "checked")
+    assert git(co, "rev-parse", "--verify", "refs/heads/checked").strip()
+
+
+def test_a_commit_landing_before_the_empty_branch_delete_is_kept(tmp_path, monkeypatch):
+    """pack-ai-code-auditor-03b1a1b95f: update-ref -d refuses a ref that moved."""
+    co, git = _origin_checkout(tmp_path)
+    git(co, "branch", "race", "origin/dev")
+    real = pack_loop._git
+    raced = {}
+
+    def wrapped(cwd, *args):
+        if args[:2] == ("update-ref", "-d") and "sha" not in raced:
+            tree = real(co, "rev-parse", f"{args[3]}^{{tree}}").strip()
+            raced["sha"] = real(co, "commit-tree", tree, "-m", "landed").strip()
+            real(co, "update-ref", args[2], raced["sha"])
+        return real(cwd, *args)
+
+    monkeypatch.setattr(pack_loop, "_git", wrapped)
+    pack_loop._drop_empty_branch(co, "race")
+    assert git(co, "rev-parse", "refs/heads/race").strip() == raced["sha"]
 
 
 def test_no_index_is_an_error_not_an_empty_queue(tmp_path):

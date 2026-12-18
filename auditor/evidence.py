@@ -483,10 +483,22 @@ def _names_only(src: str) -> set[str]:
     return words
 
 
+class VocabularyIncomplete(Exception):
+    """``code_vocabulary`` stopped at ``_VOCAB_FILE_CAP`` before it had read the tree.
+
+    The set it would have returned is missing identifiers from files it never opened. Callers that treat
+    "not in the set" as "not in the tree" must not use a partial result: a name in an unread file would look new.
+    """
+
+
 def code_vocabulary(root: Path, *, js: bool = False) -> set[str]:
     """Every identifier in *root*'s non-test Python (TS/JS with *js*), plus its module and directory names.
     Test files are left out: the patch's tests are copied onto the dev tree, so they would make any name they
-    use look old. Python counts names only, so a word in a comment or a string isn't "already used" (#283)."""
+    use look old. Python counts names only, so a word in a comment or a string isn't "already used" (#283).
+
+    Raises :class:`VocabularyIncomplete` once more than :data:`_VOCAB_FILE_CAP` eligible files are seen, instead
+    of returning the identifiers collected so far. A partial set would make a name defined only in a later file
+    look unused."""
     words: set[str] = set()
     root = root.resolve()
     suffixes, ident = (_JS_SOURCE_SUFFIXES, _JS_IDENT_RE) if js else ((".py",), _IDENT_RE)
@@ -500,7 +512,7 @@ def code_vocabulary(root: Path, *, js: bool = False) -> set[str]:
                 continue
             n += 1
             if n > _VOCAB_FILE_CAP:
-                return words
+                raise VocabularyIncomplete(str(root))
             words.update(PurePosixPath(rel).parts[:-1])
             words.add(name.split(".", 1)[0])
             try:
@@ -543,7 +555,11 @@ def new_api_failures(messages: dict[str, str], patched_root: Path, dev_root: Pat
             if patched_has and not on_dev:
                 out[tid] = name
     if rest:
-        dev_words, patched_words = code_vocabulary(dev_root, js=js), code_vocabulary(patched_root, js=js)
+        try:
+            dev_words, patched_words = code_vocabulary(dev_root, js=js), code_vocabulary(patched_root, js=js)
+        except VocabularyIncomplete:
+            # A capped walk is not a proof the name is absent. Leave these as real failures.
+            return out
         out.update({tid: name for tid, name in rest.items() if name in patched_words and name not in dev_words})
     return out
 

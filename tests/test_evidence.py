@@ -694,6 +694,25 @@ def test_a_vitest_missing_name_dev_already_uses_is_still_a_repro(tmp_path: Path,
     assert res.repro == ["web/src/calc.test.ts::t"] and res.new_api == {}
 
 
+def test_a_capped_vocabulary_does_not_excuse_a_name_it_never_read(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-043061fbee: a name past the file cap is not "new" just because the walk stopped."""
+    real_walk = evidence.os.walk
+
+    def ordered(root, *args, **kwargs):
+        for dirpath, dirnames, filenames in real_walk(root, *args, **kwargs):
+            yield dirpath, sorted(dirnames), sorted(filenames)
+
+    monkeypatch.setattr(evidence.os, "walk", ordered)
+    monkeypatch.setattr(evidence, "_VOCAB_FILE_CAP", 1)
+    dev, patched = tmp_path / "dev", tmp_path / "patched"
+    _write(dev, {"a_first.py": "x = 1\n", "z_late.py": "def frobnicate():\n    return 1\n"})
+    _write(patched, {"m.py": "def frobnicate():\n    return 1\n"})
+    msgs = {"t.py::test_n": "NameError: name 'frobnicate' is not defined"}
+    assert evidence.new_api_failures(msgs, patched, dev) == {}
+    with pytest.raises(evidence.VocabularyIncomplete):
+        evidence.code_vocabulary(dev)
+
+
 def test_js_vocabulary_leaves_out_tests_and_dependencies(tmp_path: Path) -> None:
     _write(tmp_path, {"src/calc.ts": "export const add = 1\n", "src/calc.test.ts": "import { inTest } from './x'\n",
                       "src/__tests__/h.ts": "const inTestDir = 1\n", "node_modules/dep/index.js": "var inDep\n",

@@ -54,7 +54,10 @@ Where a worktree that isn't yours to use has that branch checked out, review in 
 `git push origin HEAD:<branch>`, and remove it when done. Don't cut a new local branch there: it has no PR, so the stop
 hook would ask you to open one. If the push is refused because the branch moved, fetch, merge `origin/<branch>`, read
 what came in, and push again; never force it. The session that opened the PR pulls the fixes before it commits again.
-Then record the review on the new head; the `pre-merge review` status stays red until you do:
+Record the marker only for a head you examined and did not write. If you pushed fix commits, do not record the marker
+on that new head: those commits have not been reviewed. Leave them for a second reviewer (a fresh context, not the
+session that wrote the fixes) and record the marker only on the head that second pass examined. The `pre-merge review`
+status stays red until a marker names a reviewed head:
 
 ```bash
 gh pr comment <pr> --body "<!-- pre-merge-review head=$(gh pr view <pr> --json headRefOid -q .headRefOid) level=high -->

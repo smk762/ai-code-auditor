@@ -7,6 +7,8 @@ from concurrent.futures import Future, ThreadPoolExecutor, as_completed, wait
 from pathlib import Path
 from typing import Callable
 
+from argus_cortex.fs import safe_join, safe_name
+
 from conductor import hunter_loop
 from conductor.llm import completion, load_conductor_models
 from conductor.missions import WorkerResult, WorkerTask, parse_worker_json, system_for
@@ -143,7 +145,7 @@ def _result_of(fut: Future[WorkerResult], task: WorkerTask) -> WorkerResult:
 def write_worker_handoff(task: WorkerTask, result: WorkerResult, out_dir: Path) -> Path:
     """The task's hand-off JSON; a tool-loop result's transcript (#210) goes beside the result, not in it."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"{task.id}.json"
+    path = safe_join(out_dir, f"{safe_name(task.id, label='task id')}.json", label="worker handoff")
     import json
 
     payload: dict = {"task": {"id": task.id, "mission": task.mission, "title": task.title}, "result": result.to_dict()}
