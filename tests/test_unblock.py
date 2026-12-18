@@ -381,6 +381,25 @@ def test_the_forge_is_read_through_the_api_when_there_is_a_token(monkeypatch) ->
     assert unblock.state_of(unblock.gh_view(_url(9))) == "merged"
 
 
+def test_a_string_number_cannot_leave_the_claim_path_segment(tmp_path: Path, monkeypatch) -> None:
+    # GET /audit/work/unblock serves listing(), which puts item["number"] in the claim curl.
+    # A slash, question mark or hash must stay inside that one segment, as repo already does.
+    number = "5/../../audit/cycles?x=1#frag"
+    encoded = "5%2F..%2F..%2Faudit%2Fcycles%3Fx%3D1%23frag"
+    url = "https://github.com/acme/demo/pull/5"
+    monkeypatch.setattr(unblock, "tracked", lambda _out: {
+        url: {"repo": "demo", "number": number, "author": GROK, "model": "m", "source": "pack_loop"}})
+    listed = unblock.listing(tmp_path, "https://audit.example", view=lambda _u: {**_red(), "headRefName": "fix/x"},
+                             now=NOW)
+    told = listed["items"][0]["steps"][0]
+    assert f"/audit/work/unblock/demo/{encoded}/claim" in told
+    assert "/audit/cycles" not in told and "?x=1" not in told and "#frag" not in told
+    plain = unblock.steps("https://audit.example", {
+        "repo": "demo", "number": 3, "url": url, "branch": "fix/x", "state": "red"})[0]
+    assert "/audit/work/unblock/demo/3/claim" in plain
+    assert "/audit/work/unblock/<repo>/<number>/claim" in unblock.steps("https://audit.example")[0]
+
+
 def test_the_steps_start_from_origin_and_record_a_review_after_the_push() -> None:
     item = {"repo": "demo", "number": 3, "url": _url(3), "branch": "fix/x", "state": "review"}
     s = unblock.steps("https://a", item)

@@ -294,7 +294,9 @@ def selection(output_dir: str | Path, *, view: Callable[[str], dict[str, Any]] |
 # ── the instructions ─────────────────────────────────────────────────────────
 
 def _claim_path(repo: str, number: int | str) -> str:
-    return f"/audit/work/unblock/{quote(str(repo), safe='<>')}/{number}"
+    # number is int | str (the instructions pass "<number>"): quote it like repo, or a
+    # "/", "?" or "#" in it rewrites the claim path or query an agent is told to curl.
+    return f"/audit/work/unblock/{quote(str(repo), safe='<>')}/{quote(str(number), safe='<>')}"
 
 
 def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
