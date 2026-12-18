@@ -109,7 +109,7 @@ from typing import Any
 from auditor import vendored
 from auditor.fsutil import atomic_write_text
 from auditor.repo_paths import excluded as path_matches
-from auditor.repo_paths import mirror_paths
+from auditor.repo_paths import mirror_paths, rel_path
 from auditor.trust_metrics import (
     PackView,
     Scan,
@@ -309,12 +309,27 @@ def code_still_there(core: list[str], current: list[str]) -> bool:
     return any(cur[i:i + n] == core for i in range(len(cur) - n + 1))
 
 
-def nightly_covers(path: str) -> bool:
-    """Whether the nightly scanner reads this file at all (its silence about others means nothing)."""
+def nightly_covers(path: str, repo_root: str | Path | None = None, *, repo: str = "") -> bool:
+    """Whether the nightly scanner reads this file at all (its silence about others means nothing).
+
+    Pass *repo_root* (or *repo*) when *path* may be absolute so directories above the repo root
+    (e.g. ``/srv/build/<repo>/...``) are not matched against ``IGNORE_DIRS``.
+    """
     from auditor.repo_scanner import IGNORE_DIRS, SOURCE_EXTENSIONS
 
-    parts = Path(path).parts
-    return Path(path).suffix in SOURCE_EXTENSIONS and not any(part in IGNORE_DIRS for part in parts)
+    p = Path(path)
+    if p.suffix not in SOURCE_EXTENSIONS:
+        return False
+    if repo_root:
+        try:
+            parts = p.relative_to(repo_root).parts
+        except ValueError:
+            parts = Path(rel_path(repo, path)).parts if repo else p.parts
+    elif repo:
+        parts = Path(rel_path(repo, path)).parts
+    else:
+        parts = p.parts
+    return not any(part in IGNORE_DIRS for part in parts)
 
 
 def _reported(p: PackView, scan: Scan) -> bool:
@@ -400,7 +415,7 @@ def _code_changed(p: PackView, seq: list[Scan], m: Mirror | None) -> str:
     current = m.lines(p.path)
     if current is None or code_still_there(core, current):
         return ""
-    if not nightly_covers(p.path):
+    if not nightly_covers(p.path, repo_root=m.path, repo=p.repo):
         return f"the cited lines around L{p.line} are gone from {m.ref} (a file the nightly scan doesn't read)"
     later = [s for s in seq if s.at > seen and s.covers(p.path)]
     if later and not any(_reported(p, s) for s in later):

@@ -976,3 +976,21 @@ def test_the_world_model_is_not_counted_as_open_packs(tmp_path: Path):
     write_pack(_mk_pack("pack-one"), tmp_path)
     idx = rebuild_index(tmp_path)
     assert idx["status_counts"] == {"open": 1} and idx["count"] == 2
+
+
+def test_a_re_report_refreshes_detected_at_but_keeps_when_it_was_first_made(tmp_path) -> None:
+    """validate_patch asks whether a fix was on dev before the finding was first made, not last re-reported."""
+    from auditor.agent_pack import emit_packs_from_findings, load_pack
+    from auditor.contracts import Finding
+
+    def emit(at: str) -> str:
+        f = Finding(id="llm:x:1", type="bug", severity="HIGH", repo="r", file_path="src/x.py", line=3, title="t",
+                    description="d", evidence="e", recommendation="r", source="llm", detected_at=at)
+        [p] = emit_packs_from_findings([f], output_dir=str(tmp_path), kind="nightly", run_id="run-1")
+        return p.work_item_id
+
+    pid = emit("2026-12-01T00:00:00+00:00")
+    assert emit("2026-12-10T00:00:00+00:00") == pid
+    assert emit("2026-12-12T00:00:00+00:00") == pid
+    prov = load_pack(str(tmp_path), pid)["provenance"]
+    assert prov["detected_at"].startswith("2026-12-12") and prov["first_detected_at"].startswith("2026-12-01")

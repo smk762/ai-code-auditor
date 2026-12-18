@@ -196,6 +196,17 @@ def test_code_changed_in_a_file_the_scanner_never_reads() -> None:
     assert not pack_gc.nightly_covers("web/node_modules/x/index.js")
 
 
+def test_nightly_covers_ignores_ancestor_dirs_outside_repo_root() -> None:
+    assert pack_gc.nightly_covers("/srv/build/ai-code-auditor/auditor/pack_gc.py",
+                                  repo_root="/srv/build/ai-code-auditor")
+    assert not pack_gc.nightly_covers("/srv/build/ai-code-auditor/dist/bundle.js",
+                                      repo_root="/srv/build/ai-code-auditor")
+    assert pack_gc.nightly_covers("/srv/build/ai-code-auditor/auditor/pack_gc.py",
+                                  repo="ai-code-auditor")
+    assert not pack_gc.nightly_covers("/srv/build/ai-code-auditor/build/gen.py",
+                                      repo="ai-code-auditor")
+
+
 def test_diff_audit_ttl_and_ask_never_expires() -> None:
     m = {"x": FakeMirror({"app/calc.py": CODE})}
     old = NOW + timedelta(days=40)

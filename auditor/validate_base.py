@@ -287,6 +287,61 @@ def pin_base(tip: BaseRef, base_ref: str, repo_path: Path) -> BaseRef:
                    fetch_error=tip.fetch_error)
 
 
+def already_on_dev(tip: BaseRef, patch: str, when: str) -> dict[str, str] | None:
+    """Whether dev already held *patch* at *when* (an ISO time): the last first-parent commit of *tip* at or before
+    then, with the whole patch applying to it in reverse. ``{"commit", "at"}`` when it did, else None.
+
+    A pinned ``base_ref`` lets an agent prove a fix that already merged (#91). When that fix was already on dev
+    before the pack's finding was first reported, the finding was wrong when it was made, and the pack is not
+    a bug the agent fixed. Test files are left out of the check (the agent may add its own), and a patch with
+    nothing else claims nothing. A fix that differs from what merged doesn't reverse-apply, so it reads as not
+    there: the check can only miss, never claim a fix the code doesn't hold. Never raises."""
+    if tip.git_dir is None or not tip.sha or not when or not patch.strip():
+        return None
+    import tempfile
+
+    from auditor.change_kinds import is_test_file
+    from auditor.diff_parser import parse_diff
+
+    # Only the fix has to have been there: a test the agent adds to prove it is new, wherever the fix came from.
+    paths = {f.new_path or f.old_path for f in parse_diff(patch)} - {""}
+    tests = sorted(p for p in paths if is_test_file(p))
+    if not paths - set(tests):
+        return None  # a test-only patch claims no fix
+    from datetime import datetime, timedelta
+
+    try:
+        # A commit in the report's own second can't be told apart from one just after it: only earlier ones count.
+        at = datetime.fromisoformat(when)
+        cutoff = f"@{int((at - timedelta(seconds=1)).timestamp())}" if at.tzinfo else ""
+    except ValueError:
+        return None
+    if not cutoff:  # a time with no zone can't be placed
+        return None
+    try:
+        r = _git("rev-list", "-1", "--first-parent", f"--before={cutoff}", tip.sha, git_dir=tip.git_dir)
+        commit = r.stdout.strip() if r.returncode == 0 else ""
+        if not commit:
+            return None
+        with tempfile.TemporaryDirectory(prefix="already-on-dev-") as tmp:
+            env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+            if _git("read-tree", commit, git_dir=tip.git_dir, env=env).returncode != 0:
+                return None
+            (Path(tmp) / "fix.patch").write_text(patch, encoding="utf-8")
+            args = ["apply", "--cached", "--check", "--reverse"]
+            if tip.prefix:
+                args.append(f"--directory={tip.prefix}")
+            for t in tests:
+                args += [f"--exclude={t}", *([f"--exclude={tip.prefix.rstrip('/')}/{t}"] if tip.prefix else [])]
+            if _git(*args, str(Path(tmp) / "fix.patch"), git_dir=tip.git_dir, env=env).returncode != 0:
+                return None
+        committed = _git("show", "-s", "--format=%cI", commit, git_dir=tip.git_dir).stdout.strip()
+        return {"commit": commit, "at": committed}
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.info("already_on_dev: %s", exc)
+        return None
+
+
 def staleness(base: BaseRef, tip: str) -> dict[str, Any]:
     """Compare *base* with *tip*, the ``dev`` tip merge-poll last saw on GitHub (``""`` when it has none).
 
@@ -452,4 +507,4 @@ def attach_head(base: BaseRef, dest: Path) -> str:
         return ""
 
 
-__all__ = ["BaseRef", "BaseRefError", "attach_head", "cache_root", "export_tree", "pin_base", "resolve_base", "staleness"]
+__all__ = ["BaseRef", "BaseRefError", "already_on_dev", "attach_head", "cache_root", "export_tree", "pin_base", "resolve_base", "staleness"]

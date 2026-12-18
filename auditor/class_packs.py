@@ -142,7 +142,12 @@ def _instance_line(c: dict[str, Any]) -> str:
 def _is_code(c: dict[str, Any]) -> bool:
     from auditor.pack_gc import nightly_covers
 
-    return nightly_covers(str((c.get("location") or {}).get("file_path") or ""))
+    repo = c.get("repo") or {}
+    return nightly_covers(
+        str((c.get("location") or {}).get("file_path") or ""),
+        repo_root=str(repo.get("path") or "") or None,
+        repo=str(repo.get("name") or ""),
+    )
 
 
 def build(cls: str, children: list[dict[str, Any]], prev: dict[str, Any] | None = None, *,
@@ -658,7 +663,7 @@ def judge_child(child: Any, proof: dict[str, Any], scans: list[Any], mirror: Any
     merged = _ts(proof.get("merged_at") or "")
     after = [s for s in scans if merged and s.at > merged]
     clause = ""
-    if nightly_covers(child.path):
+    if nightly_covers(child.path, repo_root=mirror.path, repo=child.repo):
         if not after:
             return "wait", "no nightly scan since the guard merged"
         if _reported(child, after[-1]):
