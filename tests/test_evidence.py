@@ -969,6 +969,49 @@ def test_endpoint_validates_a_merged_fix_at_an_older_base(mono) -> None:
     assert ev["repro"]["base"] == {"svc/tests/test_calc.py::test_add": "failed"}
 
 
+def test_a_fix_already_on_dev_when_the_finding_was_made_closes_it_obsolete_not_resolved(mono, monkeypatch) -> None:
+    """2026-12-17: findings re-reported weeks after their fix merged were "resolved" by replaying the old fix at its
+    parent. That proves the old fix, not this finding: the pack is closed obsolete, and no resolve is credited.
+    (A fix merged after the report still resolves: test_endpoint_validates_a_merged_fix_at_an_older_base.)"""
+    from auditor.agent_pack import load_pack
+
+    repo = Path(mono["out"]).parent / "mono"
+    before = _head(repo)
+    (repo / "svc/app/calc.py").write_text((repo / "svc/app/calc.py").read_text().replace("a - b  # bug", "a + b"))
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2020-01-01T00:00:00+00:00")  # merged long before the finding
+    _git(repo, "commit", "-qam", "fix merged long ago")
+    monkeypatch.delenv("GIT_COMMITTER_DATE")
+
+    # the agent's own new test with the old fix: only the fix has to have been on dev
+    body = _post(patch=FIX + NEW_TEST, pack_id=mono["pack"], base_ref=before)
+    assert body["patch_applied"] and body["passed"], body
+    assert body["pack"]["status"] == "obsolete", body["pack"]
+    data = load_pack(mono["out"], mono["pack"])
+    assert data["status"] == "obsolete" and data["status_note"].startswith("already fixed before it was reported")
+    hit = data["verification"]["evidence"]["fixed_before_report"]
+    assert hit["commit"] == _head(repo) and hit["reported_at"]
+
+
+def test_already_on_dev_reads_only_the_fix_and_only_commits_before_the_report(tmp_path: Path) -> None:
+    from auditor.validate_base import already_on_dev, resolve_base
+
+    repo = tmp_path / "r"
+    _write(repo, {"svc/app/calc.py": BASE_FILES["svc/app/calc.py"]})
+    _git(repo, "init", "-q")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "init")
+    (repo / "svc/app/calc.py").write_text((repo / "svc/app/calc.py").read_text().replace("a - b  # bug", "a + b"))
+    _git(repo, "commit", "-qam", "fix")
+    tip = resolve_base(repo)
+    when = "2090-01-01T00:00:00+00:00"
+    assert already_on_dev(tip, FIX + NEW_TEST, when)["commit"] == tip.sha
+    assert already_on_dev(tip, NEW_TEST, when) is None                       # a test alone claims no fix
+    other = FIX.replace("+    return a + b", "+    return b + a")
+    assert already_on_dev(tip, other, when) is None                          # a different fix isn't the one on dev
+    assert already_on_dev(tip, FIX, "2000-01-01T00:00:00+00:00") is None     # nothing on dev that early
+    assert already_on_dev(tip, FIX, "not a time") is None
+
+
 def test_endpoint_refuses_a_base_ref_off_dev(mono) -> None:
     repo = Path(mono["out"]).parent / "mono"
     _git(repo, "checkout", "-qb", "side")

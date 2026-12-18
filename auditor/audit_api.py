@@ -2669,6 +2669,7 @@ def _judge_evidence(
     pack_id: str | None = None, repro_cache: dict[str, Any] | None = None, multi: bool = False,
     structure_scans: Any = None, tests: dict[str, Any] | None = None,
     reland_scan: Callable[[], tuple[list[dict[str, Any]], str]] | None = None,
+    already_on_dev: Callable[[str], dict[str, str] | None] | None = None,
 ) -> dict[str, Any]:
     """Run the evidence bar (#58) for a passing patch and set the pack resolved or unverified.
     *repro_cache* shares one repro run between the packs of a multi-pack request: the patch's
@@ -2739,7 +2740,16 @@ def _judge_evidence(
     if request.revalidate:
         return _upgrade_evidence(request, pack, d, tool=tool, pack_id=pid)
     status = d.status
-    if d.status == "resolved":
+    before = _fixed_before_report(pack, already_on_dev) if d.status == "resolved" and request.base_ref else None
+    if before is not None:
+        # The fix was on dev before the finding was first made: the finding was wrong when it was made, and
+        # replaying the old fix proves that fix, not this pack. Closed as obsolete, never a resolve.
+        status = "obsolete"
+        d.evidence["fixed_before_report"] = before
+        note = (f"already fixed before it was reported: dev held this fix at {before['commit'][:12]} "
+                f"({before['at']}), before the finding was first made ({before['reported_at']}); "
+                f"validate_patch proved it on base {request.base_ref.strip()} (repo={request.repo}, tool={tool})")
+    elif d.status == "resolved":
         note = f"validate_patch passed (repo={request.repo}, tool={tool}, evidence={d.kind})"
     else:
         note = f"validate_patch passed, unverified (repo={request.repo}, tool={tool}): {d.reason}"
@@ -2762,6 +2772,26 @@ def _judge_evidence(
     if d.kind == "waiver" and out.get("updated") and out.get("status") == "resolved":
         out["follow_up"] = evidence.WAIVER_FOLLOW_UP
     return {"pack": out, "evidence": evidence.for_response(d.evidence)}
+
+
+def _first_reported(pack: dict[str, Any]) -> str:
+    """When the pack's finding was first made: the earliest of its first-detected time, its detected time (refreshed
+    by a re-report) and its first status change. "" when it carries none."""
+    prov = pack.get("provenance") if isinstance(pack.get("provenance"), dict) else {}
+    hist = pack.get("status_history") if isinstance(pack.get("status_history"), list) else []
+    times = [str(t) for t in (prov.get("first_detected_at"), prov.get("detected_at"),
+                              *(h.get("at") for h in hist[:1] if isinstance(h, dict))) if t]
+    return min(times) if times else ""
+
+
+def _fixed_before_report(pack: dict[str, Any],
+                         already_on_dev: Callable[[str], dict[str, str] | None] | None) -> dict[str, str] | None:
+    """Where dev already held the validated fix when the pack's finding was first made, or None."""
+    when = _first_reported(pack)
+    if already_on_dev is None or not when:
+        return None
+    hit = already_on_dev(when)
+    return {**hit, "reported_at": when} if hit else None
 
 
 def _is_test_path(path: str) -> bool:
@@ -3049,10 +3079,11 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         # A clean committed tree, never the live checkout: whatever is uncommitted there (an
         # agent's work in progress) must neither leak into the result nor make the patch clash.
         # The dev tip is fetched first (bounded, TTL-cached), since mirrors only sync nightly.
-        from auditor.validate_base import BaseRefError, pin_base, resolve_base
+        from auditor.validate_base import BaseRefError, already_on_dev, pin_base, resolve_base
 
         with action_log.phase("base"):
             base = resolve_base(Path(repo_path), output_dir=cfg.output_dir)
+            dev_tip = base
             if request.base_ref:
                 try:
                     base = pin_base(base, request.base_ref.strip(), Path(repo_path))
@@ -3277,6 +3308,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                     timeout_s=timeout_s, pack_id=pid, repro_cache=repro_cache, multi=len(pack_ids) > 1,
                     structure_scans=_structure_scans, tests=val_result.tests,
                     reland_scan=lambda: _reland_scan(request.patch, base),
+                    already_on_dev=lambda when: already_on_dev(dev_tip, request.patch, when),
                 )
             results.append(res)
         if pack_ids:
