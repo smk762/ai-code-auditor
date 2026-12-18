@@ -356,6 +356,10 @@ def model_unhealthy(output_dir: str | Path, *, notify: Callable[[dict[str, Any]]
     return reason
 
 
+# (output_dir, repo, *, mirror, git_dir, sha) -> a summary; see run_merge_refresh
+AfterAudit = Callable[..., dict[str, Any]]
+
+
 def run_merge_refresh(
     event: MergeEvent,
     *,
@@ -365,8 +369,13 @@ def run_merge_refresh(
     pending: dict[str, Any] | None = None,
     last_audited: str = "",
     progress: dict[str, Any] | None = None,
+    after_audit: AfterAudit | None = None,
 ) -> dict[str, Any]:
     """Diff-audit one repo's merge range and emit packs (+ optional RAG).
+
+    *after_audit* runs once the merge is audited, and its answer is the result's ``pack_gc``: the API and the CLI
+    pass :func:`auditor.pack_gc.after_merge`, so a pack the merge fixed by the way closes now rather than at the
+    nightly GC. It is passed in, not imported: pack GC reads the trust metrics, which reach this module.
 
     The mirror is never written (#285): in the audit-api container it is mounted read-only, and only the
     nightly ``rest-run`` syncs it on the host. Instead the merge branch is fetched into the cache repo
@@ -681,7 +690,8 @@ def run_merge_refresh(
                                  "findings": findings_count, "findings_by_origin": by_origin,
                                  "introduced_by_severity": introduced_sev,
                                  "pre_existing_report_rows": report_rows, **pr_credit})
-        gc = gc_after_merge(out, repo_cfg.name, mirror=Path(mirror), git_dir=git_dir, sha=after or base.sha)
+        if after_audit is not None:
+            gc = after_audit(out, repo_cfg.name, mirror=Path(mirror), git_dir=git_dir, sha=after or base.sha)
     return {
         "repo": repo_cfg.name,
         "ok": not not_audited,
@@ -711,21 +721,6 @@ def run_merge_refresh(
         "pack_gc": gc,
         "finished_at": datetime.now(timezone.utc).isoformat(),
     }
-
-
-def gc_after_merge(output_dir: str | Path, repo: str, *, mirror: Path, git_dir: Path | None,
-                   sha: str) -> dict[str, Any]:
-    """Pack GC for *repo* once its merge is audited: a pack the merge fixed by the way (its cited lines or file gone
-    from dev) closes now, not at the next nightly GC. It reads the merged commit *sha* in *git_dir* (the validate
-    cache the merge was fetched into; the read-only mirror only gets it at the nightly sync). The same rules and
-    holds as the nightly pass (:mod:`auditor.pack_gc`), its report in ``pack_gc_merge.json``; never raises, and
-    ``AI_AUDIT_PACK_GC=0`` turns both off."""
-    from auditor import pack_gc
-
-    if git_dir is None or not sha:  # nothing fetched to read: the nightly pass sees it after the sync
-        return {"skipped": "no fetched merge to read"}
-    return pack_gc.run_quietly(output_dir, repo=repo, report_name=pack_gc.MERGE_REPORT_NAME,
-                               mirror_overrides={repo: pack_gc.Mirror(mirror, git_dir=git_dir, ref=sha)})
 
 
 MERGE_AUDITS_LOG = "merge_audits.jsonl"
@@ -879,6 +874,8 @@ class MergeHookScheduler:
         self._last_finished: float = 0.0
         # The retry state (#288); None is merge_state.merge_poll_state_path(), the file the poll keeps.
         self.state_path: Path | None = None
+        # Run after each audited merge (run_merge_refresh's after_audit); the API sets pack GC's.
+        self.after_audit: AfterAudit | None = None
 
     def status(self) -> dict[str, Any]:
         from auditor import merge_state
@@ -1045,7 +1042,8 @@ class MergeHookScheduler:
                 self._statuses[repo] = st
 
             try:
-                result = refresh_and_record(event, state_path=self.state_path, sync_mirror=event.sync_mirror)
+                result = refresh_and_record(event, state_path=self.state_path, sync_mirror=event.sync_mirror,
+                                            after_audit=self.after_audit)
                 with self._lock:
                     ok = result.get("ok", True) is not False
                     waiting = not ok and bool(result.get("pending_batch"))

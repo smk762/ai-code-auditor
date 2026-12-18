@@ -775,6 +775,18 @@ def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: b
     return report
 
 
+def after_merge(output_dir: str | Path, repo: str, *, mirror: Path, git_dir: Path | None, sha: str) -> dict[str, Any]:
+    """GC for *repo* once its merge is audited (``merge_hook.run_merge_refresh``'s ``after_audit``): a pack the merge
+    fixed by the way (its cited lines or file gone from dev) closes now, not at the next nightly GC. It reads the
+    merged commit *sha* in *git_dir* (the validate cache the merge was fetched into; the read-only mirror only gets
+    it at the nightly sync, #285). The nightly pass's rules and holds; its report in ``pack_gc_merge.json``; never
+    raises, and ``AI_AUDIT_PACK_GC=0`` turns both off."""
+    if git_dir is None or not sha:  # nothing fetched to read: the nightly pass sees it after the sync
+        return {"skipped": "no fetched merge to read"}
+    return run_quietly(output_dir, repo=repo, report_name=MERGE_REPORT_NAME,
+                       mirror_overrides={repo: Mirror(mirror, git_dir=git_dir, ref=sha)})
+
+
 def run_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
     """Pipeline tail: never fail the caller over housekeeping."""
     if not enabled():

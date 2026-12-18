@@ -3773,6 +3773,8 @@ def main() -> None:
                 raise SystemExit(f"schedule failed: audit API unreachable ({exc.reason})") from exc
             print(json.dumps(body) if args.json else json.dumps(body, indent=2))
         elif args.now:
+            from auditor import pack_gc
+
             # Through the retry state (#288): starts at the last audited merge, and a failure stays pending.
             result = refresh_and_record(
                 MergeEvent(
@@ -3784,12 +3786,16 @@ def main() -> None:
                 ),
                 sync_mirror=not args.no_sync,
                 ingest_rag=False if args.no_rag else None,
+                after_audit=pack_gc.after_merge,
             )
             print(json.dumps(result, indent=2))
         else:
             # Default: enqueue into this process's debounced scheduler and wait for
             # it to drain — its timer/worker are daemon threads that die on exit.
+            from auditor import pack_gc
+
             sched = get_scheduler()
+            sched.after_audit = pack_gc.after_merge
             queued = sched.enqueue(
                 MergeEvent(
                     repo=args.repo,

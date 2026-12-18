@@ -2234,6 +2234,16 @@ class _MergeRefreshRequest(BaseModel):
     sync_mirror: bool = True
 
 
+
+def _merge_scheduler() -> Any:
+    """This process's merge-hook scheduler, running pack GC after each audited merge (``pack_gc.after_merge``)."""
+    from auditor import pack_gc
+    from auditor.merge_hook import get_scheduler
+
+    sched = get_scheduler()
+    sched.after_audit = pack_gc.after_merge
+    return sched
+
 @app.get("/audit/merge")
 def merge_hook_status() -> JSONResponse:
     """Pending / running / recent lightweight merge-to-dev refreshes."""
@@ -2267,7 +2277,7 @@ def schedule_merge_refresh(request: _MergeRefreshRequest) -> JSONResponse:
         force=bool(request.force),
         sync_mirror=bool(request.sync_mirror),
     )
-    result = get_scheduler().enqueue(event)
+    result = _merge_scheduler().enqueue(event)
     if not result.get("accepted"):
         raise HTTPException(status_code=400, detail=result.get("reason") or "rejected")
     return JSONResponse(result, status_code=202)
@@ -2326,7 +2336,7 @@ async def github_merge_webhook(
             }
         )
 
-    result = get_scheduler().enqueue(event)
+    result = _merge_scheduler().enqueue(event)
     return JSONResponse(result, status_code=202 if result.get("accepted") else 200)
 
 
