@@ -76,10 +76,18 @@ def test_the_flag_changes_no_status_headline_or_gate(monkeypatch) -> None:
     before = [(p.id, p.status, dict(p.evidence), list(p.history)) for p in packs]
     now = tm.datetime(2026, 11, 29, tzinfo=tm.UTC)
     flagged = tm.compute(packs, [], None, None, now=now)
-    monkeypatch.setattr(ru, "report", lambda *a, **k: {"total": 999, "items": []})
+    calls: list[tuple[tuple, dict]] = []
+
+    def fake_report(*args, **kwargs):
+        calls.append((args, kwargs))
+        return {"total": 999, "items": []}
+
+    monkeypatch.setattr(ru, "report", fake_report)
     other = tm.compute(packs, [], None, None, now=now)
     assert [(p.id, p.status, dict(p.evidence), list(p.history)) for p in packs] == before
     assert flagged["runtime_unchecked"]["total"] == 1
+    assert len(calls) == 1
+    assert other["runtime_unchecked"]["total"] == 999
     strip = lambda r: {k: v for k, v in r.items() if k != "runtime_unchecked"}
     assert strip(flagged) == strip(other)  # headline, by_scope and every metric the gates read are unchanged
     assert "runtime_unchecked" not in flagged["headline"]
