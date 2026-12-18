@@ -120,3 +120,19 @@ def test_a_stub_for_another_repo_is_audited(tmp_path: Path, monkeypatch) -> None
     _write(root, {pa.RULE_RELPATH.as_posix(): pa.render_rule("argus-other")})
     assert _audited(root, _diff(root), monkeypatch) == [pa.RULE_RELPATH.as_posix()]
 
+
+@pytest.mark.parametrize("where", ["between paragraphs", "after the block"])
+def test_a_blank_line_outside_the_separator_is_audited(tmp_path: Path, monkeypatch, where: str) -> None:
+    """A blank line in the repo's own prose is not the installer's separator and must still be audited."""
+    section = pa.render_agents_section(REPO)
+    if where == "between paragraphs":
+        before = PROSE + "\n" + section
+        prose = PROSE.replace("How we work here.\n\n## Testing\n", "How we work here.\n\n\n## Testing\n")
+        after = prose + "\n" + section
+    else:
+        before = PROSE + "\n" + section + "\n## More\n\nTail.\n"
+        after = PROSE + "\n" + section + "\n## More\n\n\nTail.\n"
+    root = _repo(tmp_path, {"AGENTS.md": before})
+    _write(root, {"AGENTS.md": after})
+    assert _audited(root, _diff(root), monkeypatch) == ["AGENTS.md"]
+
