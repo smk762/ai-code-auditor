@@ -637,6 +637,22 @@ def test_gc_is_refused_when_no_auth_is_configured(live, monkeypatch) -> None:
     assert load_pack(live["out"], live["gone"])["status"] == "open"
 
 
+def test_a_report_name_that_leaves_the_output_dir_is_refused(tmp_path: Path, memdb, monkeypatch) -> None:
+    """``run``'s report_name is a caller argument joined under the output dir and written. A name that
+    climbs out (what POST /audit/packs/gc, the CLI and the nightly/merge jobs call ``run`` with, if a
+    caller ever passes one) must be refused before the write, not created beside the output dir."""
+    from argus_cortex.fs import PathRefused
+
+    out = tmp_path / "reports"
+    out.mkdir()
+    escaped = tmp_path / "escaped.json"
+    monkeypatch.setattr(pack_gc, "mirror_paths", lambda *_a, **_k: {})
+    with pytest.raises(PathRefused):
+        pack_gc.run(out, report_name="../escaped.json")
+    assert not escaped.exists()
+    assert not list(out.glob("*.json"))
+
+
 def test_run_quietly_toggle_and_errors(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("AI_AUDIT_PACK_GC", "0")
     assert "skipped" in pack_gc.run_quietly(tmp_path)

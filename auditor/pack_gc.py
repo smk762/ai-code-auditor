@@ -106,6 +106,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import safe_join
+
 from auditor import vendored
 from auditor.fsutil import atomic_write_text
 from auditor.repo_paths import excluded as path_matches
@@ -786,7 +788,8 @@ def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: b
         "closures": [asdict(c) for c in p["closures"]],
     }
     if not dry_run:
-        atomic_write_text(out / report_name, json.dumps(report, indent=1))
+        # report_name is a caller argument: refuse a name that leaves the output dir
+        atomic_write_text(safe_join(out, report_name, label="report name"), json.dumps(report, indent=1))
     return report
 
 
