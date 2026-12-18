@@ -45,6 +45,7 @@ import os
 import re
 import urllib.error
 import urllib.request
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
@@ -635,7 +636,9 @@ CATEGORY_MEANING = {
                   "log is a person's or unattributed: listed, never an alert",
 }
 ALERTS = (IDENTITY_UNLOGGED, OTHER, UNREAD)
-MAX_LOOKUPS = 150  # single-PR reads per repo per run, for merged_by
+# Single-PR reads per repo per run, for merged_by. 250 (2026-12-18, was 150): reading 20 pages finds ~170 merges
+# the cache lacks on ai-code-auditor, and a merge left unread shows as one outside the route until the next night.
+MAX_LOOKUPS = 250
 # Who merged each merge commit, as read before (#638). A merged PR's merged_by never changes, so a night reads only
 # the merges it hasn't seen: re-reading 14 days of them (1,355 on 2026-12-10) took 70 minutes and held up the pack
 # loop. An unread one isn't kept, so the next night tries it again. Entries older than the window are dropped.
@@ -753,6 +756,30 @@ def reconcile_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[s
         return {"error": str(exc)[:300]}
     return {"merged": rep["merged"], "by_route": rep["by_route"], "flagged": len(rep["flagged"]),
             "errors": rep["errors"], "lookups": rep["lookups"]}
+
+
+def fix_for(error: str) -> str:
+    """What to do about one repo's partial read, from its recorded error."""
+    e = error.lower()
+    if "more than" in e and "closed prs" in e:
+        return ("raise MAX_PAGES in auditor/merge_enforcement.py (a merge-policy file, so a person merges the PR); "
+                "the merges past it aren't checked until then")
+    if any(f"http {c}" in e for c in ("401", "403", "404")):
+        return ("give the read token (GITHUB_TOKEN in the API's .env) read access to the repo, or replace it if it "
+                "expired, then rebuild audit-api; the next nightly run reads it again")
+    return "a GitHub error or timeout: the next nightly run retries; if it repeats, check the token and GitHub's status"
+
+
+def unread(rep: Mapping[str, Any] | None) -> list[dict[str, str]]:
+    """The repos the last reconciliation couldn't read every merge into dev of: each with its error and its fix."""
+    if not rep:
+        return []
+    repos = rep.get("repos") or {}
+    out = []
+    for name in rep.get("errors") or []:
+        err = str((repos.get(name) or {}).get("error") or "no reason recorded")[:160]
+        out.append({"repo": str(name), "error": err, "fix": fix_for(err)})
+    return out
 
 
 def load_reconciliation(output_dir: str | Path | None = None) -> dict[str, Any] | None:

@@ -86,3 +86,20 @@ def test_a_suspension_is_the_first_thing_the_overview_says(out: Path) -> None:
     assert (first["kind"], first["level"]) == ("suspended", "critical")
     assert sus["id"] in first["text"] and "every agent's PRs are held" in first["text"]
     assert "lifts by itself the night evidence.seeded_recall passes" in first["text"] and "overdue since" in first["text"]
+
+
+def test_a_partial_merge_check_is_listed_with_its_fix(out: Path) -> None:
+    """2026-12-17: ~120 merges into dev went unchecked, and only the watchdog report said so."""
+    _write(out, "merge_reconciliation.json", {"errors": ["ai-code-auditor", "argus-echo"], "repos": {
+        "ai-code-auditor": {"error": "more than 500 closed PRs updated in the window: the oldest weren't read"},
+        "argus-echo": {"error": "closed PRs couldn't be listed (HTTP 404)"}}})
+    [item] = ui_overview.overview_data(out)["attention"]
+    assert (item["kind"], item["level"]) == ("merges_unread", "warn")
+    assert item["text"].startswith("The merge check couldn't read every merge into dev for 2 repos")
+    assert "ai-code-auditor (more than 500" in item["text"] and "MAX_PAGES" in item["text"] and "read token" in item["text"]
+
+
+def test_an_unreadable_merge_check_is_an_error_not_all_clear(out: Path) -> None:
+    (out / "merge_reconciliation.json").write_text("{half", encoding="utf-8")
+    d = ui_overview.overview_data(out)
+    assert d["attention"] == [] and [e.split(":")[0] for e in d["errors"]] == ["merge check"]

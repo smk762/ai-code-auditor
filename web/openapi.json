@@ -1613,7 +1613,8 @@
               "prs_blocked",
               "decisions",
               "packs_high",
-              "packs_unverified"
+              "packs_unverified",
+              "merges_unread"
             ],
             "title": "Kind",
             "type": "string"

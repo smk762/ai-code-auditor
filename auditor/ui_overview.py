@@ -1,8 +1,9 @@
 """The Overview page's data: the headline numbers (``ui.summary_data``) plus what needs a person's attention.
 
 Everything here is read from what other jobs already wrote, so the page can poll it: the pack index, the hourly PR
-report, the timers snapshot and the newest rest session's record. A source that isn't there yet adds nothing; one that
-can't be read is listed in ``errors``, so "nothing needs attention" is never said over missing data.
+report, the timers snapshot, the newest rest session's record and the nightly merge reconciliation. A source that
+isn't there yet adds nothing; one that can't be read is listed in ``errors``, so "nothing needs attention" is never
+said over missing data.
 """
 from __future__ import annotations
 
@@ -92,8 +93,25 @@ def _suspended_text(s: dict[str, Any]) -> str:
             + (f"overdue since {due}" if late else f"due {due}"))
 
 
+def _merges_unread(out: Path) -> list[dict[str, str]]:
+    """The repos the nightly merge reconciliation couldn't read every merge into dev of, each with its fix."""
+    from auditor import merge_enforcement
+
+    # Read here, not through load_reconciliation, which takes a corrupt report for none: that would read as all clear.
+    return merge_enforcement.unread(_read(out / merge_enforcement.REPORT_NAME))
+
+
+def _unread_text(bad: list[dict[str, str]]) -> str:
+    """The partial read as the Overview says it: which repos, why, and what to do."""
+    repos = "; ".join(f"{u['repo']} ({u['error']})" for u in bad[:3]) + (f"; {len(bad) - 3} more" if len(bad) > 3 else "")
+    fixes = list(dict.fromkeys(u["fix"] for u in bad))
+    return (f"The merge check couldn't read every merge into dev for {_n(len(bad), 'repo', 'repos')}, so merges there "
+            f"went unchecked: {repos}. To fix: {'; '.join(fixes)}")
+
+
 def _attention(d: dict[str, Any], jobs: list[str], high: Counter,
-               held: list[dict[str, Any]] | None = None) -> list[dict[str, str]]:
+               held: list[dict[str, Any]] | None = None,
+               unread: list[dict[str, str]] | None = None) -> list[dict[str, str]]:
     """What to look at, worst first. Each ``kind`` is a page to go to."""
     out: list[dict[str, str]] = []
 
@@ -122,6 +140,8 @@ def _attention(d: dict[str, Any], jobs: list[str], high: Counter,
             f"{_n(high.total(), 'open pack is', 'open packs are')} critical or high")
     if night and night["decisions_needed"]:
         add("decisions", "warn", _n(night["decisions_needed"], "decision waits", "decisions wait") + " for you from the last night")
+    if unread:
+        add("merges_unread", "warn", _unread_text(unread))
     if prs and prs["blocked"]:
         add("prs_blocked", "warn", f"{_n(prs['blocked'], 'pull request is', 'pull requests are')} blocked")
     if packs and (n := packs["status_counts"].get("unverified", 0)):
@@ -138,5 +158,6 @@ def overview_data(output_dir: str | Path) -> dict[str, Any]:
     jobs: list[str] = section("jobs", lambda: _failed_jobs(out), [], errors, page="summary")
     high: Counter = section("open packs", lambda: _open_high(out), Counter(), errors, page="summary")
     held: list[dict[str, Any]] = section("suspensions", lambda: _suspensions(out), [], errors, page="summary")
-    d["attention"] = _attention(d, jobs, high, held)
+    unread: list[dict[str, str]] = section("merge check", lambda: _merges_unread(out), [], errors, page="summary")
+    d["attention"] = _attention(d, jobs, high, held, unread)
     return d
