@@ -207,6 +207,22 @@ def test_a_branch_name_that_isnt_shell_safe_is_never_listed(prs: Path) -> None:
     assert "evil" not in text and "ProxyCommand" not in text
 
 
+def test_a_registered_record_with_no_pr_is_skipped_and_does_not_abort_tracked(tmp_path: Path, monkeypatch) -> None:
+    """A registration record with no ``pr``, or a pr that is not positive, is skipped. It must not KeyError and
+    drop every later record: ``tracked`` used to parse ``rec.get("pr") or 0`` for the URL, then index ``rec["pr"]``."""
+    monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: SLUG if repo == "demo" else "")
+    monkeypatch.setattr(opened_prs, "records", lambda out: [
+        {"agent": OPUS, "repo": "demo"},
+        {"agent": OPUS, "repo": "demo", "pr": 0},
+        {"agent": OPUS, "repo": "demo", "pr": -4},
+        {"agent": OPUS, "repo": "demo", "pr": 9},
+    ])
+    got = unblock.tracked(tmp_path)
+    assert list(got) == [_url(9)]
+    assert got[_url(9)]["number"] == 9 and got[_url(9)]["author"] == OPUS
+    assert got[_url(9)]["source"] == "registered" and got[_url(9)]["repo"] == "demo"
+
+
 def test_a_registered_pr_seen_merged_is_never_read_again(prs: Path) -> None:
     asked: list[str] = []
     merged = {**VIEWS, 3: {"state": "MERGED", "statusCheckRollup": []}}
