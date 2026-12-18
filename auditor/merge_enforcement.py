@@ -57,7 +57,9 @@ REPORT_NAME = "merge_reconciliation.json"
 CHECK_NAME = "merge_enforcement.json"
 BRANCH = "dev"
 DAYS = 14
-MAX_PAGES = 5
+# Pages of 100 closed PRs read per repo. 2026-12-18: ai-code-auditor had 627 closed into dev in 14 days (the pack
+# loop's PRs), past the old 5, so ~120 of its merges went unreconciled. 20 leaves three times that.
+MAX_PAGES = 20
 API = "https://api.github.com"
 RESTRICTED, OPEN, UNKNOWN = "restricted", "open", "unknown"
 
@@ -599,6 +601,7 @@ def _when(v: Any) -> datetime | None:
 def merged_into_dev(slug: str, hub: ReadHub, since: datetime) -> tuple[list[dict[str, Any]], str]:
     """PRs merged into ``dev`` since *since*: ``[{pr, url, merge_sha, merged_at}]``, and an error ("" for none)."""
     out: list[dict[str, Any]] = []
+    shas: set[str] = set()  # a PR updated mid-read moves to the top and pushes a row already read onto the next page
     for page in range(1, MAX_PAGES + 1):
         code, got = hub.get(f"/repos/{slug}/pulls?state=closed&base={BRANCH}&sort=updated&direction=desc"
                             f"&per_page=100&page={page}")
@@ -608,7 +611,8 @@ def merged_into_dev(slug: str, hub: ReadHub, since: datetime) -> tuple[list[dict
             if not isinstance(p, dict):
                 continue
             merged = _when(p.get("merged_at"))
-            if merged and merged >= since and p.get("merge_commit_sha"):
+            if merged and merged >= since and p.get("merge_commit_sha") and str(p["merge_commit_sha"]) not in shas:
+                shas.add(str(p["merge_commit_sha"]))
                 out.append({"pr": p.get("number"), "url": p.get("html_url"),
                             "merge_sha": str(p["merge_commit_sha"]), "merged_at": merged.isoformat()})
         last = _when(got[-1].get("updated_at")) if got and isinstance(got[-1], dict) else None

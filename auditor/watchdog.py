@@ -694,8 +694,12 @@ def check_merges(*, report: dict[str, Any] | None = None, now: float | None = No
                          "reports/merge_reconciliation.json",
                          alert_key="other:" + ",".join(sorted(str(u.get("merge_sha"))[:12] for u in other))))
     if rep.get("errors"):
-        out.append(Check("merges:unread", "warn", f"the reconciliation couldn't read {', '.join(rep['errors'])}",
-                         "A 404 is a read token that can't see the repo"))
+        repos = rep.get("repos") or {}
+        why = "; ".join(f"{n}: {str((repos.get(n) or {}).get('error') or 'no reason recorded')[:160]}"
+                        for n in rep["errors"][:8]) + (f"; {len(rep['errors']) - 8} more" if len(rep["errors"]) > 8 else "")
+        out.append(Check("merges:unread", "warn", f"the reconciliation couldn't read every merge into dev ({why})",
+                         "An HTTP 404 is a read token that can't see the repo; more closed PRs than it reads is "
+                         "MAX_PAGES in auditor/merge_enforcement.py"))
     if not out:
         share = rep.get("share_by_route")
         out.append(Check("merges", "ok", f"{rep.get('merged', 0)} merge(s) into dev in {rep.get('days')} days, "
