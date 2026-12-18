@@ -703,9 +703,13 @@ def test_a_capped_vocabulary_does_not_excuse_a_name_it_never_read(tmp_path: Path
             yield dirpath, sorted(dirnames), sorted(filenames)
 
     monkeypatch.setattr(evidence.os, "walk", ordered)
-    monkeypatch.setattr(evidence, "_VOCAB_FILE_CAP", 1)
     dev, patched = tmp_path / "dev", tmp_path / "patched"
-    _write(dev, {"a_first.py": "x = 1\n", "z_late.py": "def frobnicate():\n    return 1\n"})
+    # One more source file than code_vocabulary's cap (5000). Sorted, the name lives only in the file
+    # the walk never opens.
+    dev.mkdir()
+    for i in range(5000):
+        (dev / f"{i:04d}.py").write_text("x = 1\n", encoding="utf-8")
+    (dev / "z_late.py").write_text("def frobnicate():\n    return 1\n", encoding="utf-8")
     _write(patched, {"m.py": "def frobnicate():\n    return 1\n"})
     msgs = {"t.py::test_n": "NameError: name 'frobnicate' is not defined"}
     assert evidence.new_api_failures(msgs, patched, dev) == {}

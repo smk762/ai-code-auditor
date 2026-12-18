@@ -29782,7 +29782,7 @@
     },
     "/audit/standing-agents/{agent_id}/handoff": {
       "get": {
-        "description": "One run's instructions for a recurring agent job: what its schedule fetches, and what the timers page copies a\nline fetching. Read-only, no auth; a stopped or ended job's say not to run.",
+        "description": "One run's instructions for a recurring agent job: what its schedule fetches, and what the timers page copies a\nline fetching. Read-only, no auth; a stopped or ended job's say not to run.\n\nThe fetch URL is the configured public base, or a path on this host when that is unset. The request's Host\nheader is never copied into the prompt: this route has no auth, and that header is the caller's.",
         "operationId": "get_standing_agent_handoff_audit_standing_agents__agent_id__handoff_get",
         "parameters": [
           {

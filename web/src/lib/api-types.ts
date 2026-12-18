@@ -1315,6 +1315,9 @@ export interface paths {
          * Get Standing Agent Handoff
          * @description One run's instructions for a recurring agent job: what its schedule fetches, and what the timers page copies a
          *     line fetching. Read-only, no auth; a stopped or ended job's say not to run.
+         *
+         *     The fetch URL is the configured public base, or a path on this host when that is unset. The request's Host
+         *     header is never copied into the prompt: this route has no auth, and that header is the caller's.
          */
         get: operations["get_standing_agent_handoff_audit_standing_agents__agent_id__handoff_get"];
         put?: never;

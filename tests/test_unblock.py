@@ -381,23 +381,23 @@ def test_the_forge_is_read_through_the_api_when_there_is_a_token(monkeypatch) ->
     assert unblock.state_of(unblock.gh_view(_url(9))) == "merged"
 
 
-def test_a_fresh_cache_still_records_a_merged_registered_pr(tmp_path: Path) -> None:
+def test_a_fresh_cache_still_records_a_merged_registered_pr(tmp_path: Path, monkeypatch) -> None:
     """pack-ai-code-auditor-04622f9ac8: DONE is retried when the cache was written and the DONE write was not."""
+    monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: SLUG if repo == "demo" else "")
     out = tmp_path / "out"
+    opened_prs.register(out, agent=GROK, repo="demo", pr=9, head="ab" * 20, pack_backed=False)
+    url = unblock.pr_url("demo", 9)
     d = out / pack_loop.REPORT_DIR
     d.mkdir(parents=True)
-    url = _url(9)
     (d / unblock.CACHE_NAME).write_text(json.dumps({
         "_meta": {"at": NOW.isoformat(timespec="seconds")},
         url: {"state": "merged", "branch": "fix/x", "fork": False, "agents": []},
     }))
-    prs = {url: {"repo": "demo", "number": 9, "author": GROK, "model": "", "source": "registered"}}
 
     def view(_url: str) -> dict:
         raise AssertionError("a fresh cache must not ask the forge")
 
-    rows = unblock._states(out, prs, view, NOW, 3600)
-    assert rows[url]["state"] == "merged"
+    unblock.selection(out, view=view, now=NOW)
     done = json.loads((d / unblock.DONE_NAME).read_text())
     assert done[url] == {"state": "merged"}
 
