@@ -708,3 +708,27 @@ def test_run_does_not_close_children_if_guard_changes_or_is_removed_before_closu
             assert guards["r1"]["proof"]["status"] == "pending"
         else:
             assert "r1" not in guards
+
+
+def test_emit_ranks_code_under_ignored_ancestor_dir_ahead_of_docs(tmp_path: Path) -> None:
+    d = packs_dir(tmp_path)
+    d.mkdir(parents=True, exist_ok=True)
+    for pid, repo_cfg, fp, sev in (
+        ("code-with-root", {"name": "r1", "path": "/srv/build/checkout"}, "/srv/build/checkout/app/a.py", "LOW"),
+        ("code-by-name", {"name": "r2"}, "/srv/dist/r2/app/b.py", "LOW"),
+        ("doc-high", {"name": "r3"}, "docs/guide.md", "HIGH"),
+    ):
+        (d / f"{pid}.yaml").write_text(json.dumps({
+            "work_item_id": pid, "kind": "nightly", "status": "open",
+            "priority": {"severity": sev, "score": 0.9 if sev == "HIGH" else 0.2},
+            "repo": repo_cfg,
+            "location": {"file_path": fp, "line": 10, "code_snippet": ""},
+            "narrative": {"title": f"{pid} lets the caller pick the URL"},
+            "governance": {"finding_class": {"id": "ssrf", "guard": "helper"}},
+        }))
+    cp.emit(tmp_path)
+    parent = load_pack(tmp_path, "pack-class-ssrf")
+    assert parent is not None
+    ranked = json.loads(parent["location"]["evidence"])
+    assert ranked.index("code-with-root") < ranked.index("doc-high")
+    assert ranked.index("code-by-name") < ranked.index("doc-high")
