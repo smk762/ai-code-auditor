@@ -51,6 +51,20 @@ def test_a_profile_refuses_to_load_when_the_suite_list_cant_be_read(
         au.load_config(p.dir / "autonomy.yaml")
 
 
+@pytest.mark.parametrize("suite", ["", "null\n", "[]\n", '""\n', "0\n", "false\n"],
+                         ids=["empty", "null", "empty_list", "empty_string", "zero", "false"])
+def test_a_profile_refuses_to_load_when_the_suite_file_is_empty_or_falsy_non_mapping(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, suite: str) -> None:
+    suite_path = tmp_path / "suite" / "autonomy.yaml"
+    suite_path.parent.mkdir()
+    suite_path.write_text(suite, encoding="utf-8")
+    monkeypatch.setattr(au, "CONFIG_PATH", str(suite_path))
+    p = activate(monkeypatch, make_profile(tmp_path))
+    (p.dir / "autonomy.yaml").write_text("default: pr\nceiling: pr\n")
+    with pytest.raises(ValueError, match="sensitive"):
+        au.load_config()
+
+
 def test_a_profile_still_loads_with_a_readable_suite_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     suite_path = tmp_path / "suite.yaml"
     suite_path.write_text("sensitive:\n  classes: [secret_exposure]\n  paths: ['*auth*']\n")
