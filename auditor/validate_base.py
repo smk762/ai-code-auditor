@@ -335,8 +335,8 @@ def already_on_dev(tip: BaseRef, patch: str, when: str) -> dict[str, str] | None
                 args += [f"--exclude={t}", *([f"--exclude={tip.prefix.rstrip('/')}/{t}"] if tip.prefix else [])]
             if _git(*args, str(Path(tmp) / "fix.patch"), git_dir=tip.git_dir, env=env).returncode != 0:
                 return None
-        at = _git("show", "-s", "--format=%cI", commit, git_dir=tip.git_dir).stdout.strip()
-        return {"commit": commit, "at": at}
+        committed = _git("show", "-s", "--format=%cI", commit, git_dir=tip.git_dir).stdout.strip()
+        return {"commit": commit, "at": committed}
     except (OSError, subprocess.SubprocessError) as exc:
         logger.info("already_on_dev: %s", exc)
         return None
