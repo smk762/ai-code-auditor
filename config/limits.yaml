@@ -31,8 +31,9 @@ spend:
     openrouter_usd: 0   # OpenRouter
   # USD a budget month per lane, counting every provider's spend in it (a profile's lane spend is counted apart).
   lanes:
-    pack_loop_usd: 150      # the nightly pack loop's headless sessions (#412), API-billed ones only; was 60,
-                            # raised 2026-12-10; kept for the rest of December, re-evaluated in January (#501)
+    pack_loop_usd: 250      # the nightly pack loop's headless sessions (#412), API-billed ones only; was 60,
+                            # 150 from 2026-12-10, 250 from 2026-12-18 for a large Grok run after the Grok plan
+                            # moved to Ultra; kept for the rest of December, re-evaluated in January (#501)
     audit_usd: 30           # merge/sync audits, and the PR-time diff audit (#617). Default 15
     audit_batch_usd: 200    # the nightly Opus batch review. Default 100
     conductor_usd: 80       # the night conductor's tasks
@@ -51,9 +52,9 @@ spend:
   # Default null. An outside provider's sessions also count toward its monthly cap under providers: above.
   pack_loop_night_usd:
     anthropic: 10   # Claude Code sessions
-    xai: 25         # Grok fix-loop sessions (auditor/fix_loop.py); the month cap under providers: still binds. Was 5,
-                    # raised 2026-12-10 (Grok's LOW share is 50%); kept for the rest of December, re-evaluated in
-                    # January (#501)
+    xai: 50         # Grok fix-loop sessions (auditor/fix_loop.py); the month cap under providers: still binds. Was 5,
+                    # 25 from 2026-12-10 (Grok's LOW share is 50%), 50 from 2026-12-18 (Grok plan now Ultra); kept
+                    # for the rest of December, re-evaluated in January (#501)
     gemini: 20      # Gemini fix-loop sessions: raised 2026-12-16 from 5 for 25% Carbon/Hydrogen/Flash shares
     openai: null    # no OpenAI model takes packs
   # USD of Anthropic's night budget above that `ai-audit compare run --nightly` (a comparison's fixed sample, run by
