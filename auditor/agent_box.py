@@ -212,8 +212,8 @@ def egress_digest(hosts: list[str], subnet: str, src: str = "") -> str:
 def image_source() -> str:
     """A hash of ``docker/agent-box/``: an image labelled with another one was built from older files."""
     h = hashlib.sha256()
-    for f in sorted(p for p in DOCKER_DIR.iterdir() if p.is_file()):
-        h.update(f.name.encode() + b"\0" + f.read_bytes() + b"\0")
+    for rel, f in sorted((p.relative_to(DOCKER_DIR).as_posix(), p) for p in DOCKER_DIR.rglob("*") if p.is_file()):
+        h.update(rel.encode() + b"\0" + f.read_bytes() + b"\0")
     return h.hexdigest()[:16]
 
 
