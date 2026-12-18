@@ -15,7 +15,8 @@ can't resolve before any money is spent:
 * a pack tonight's revalidate has reserved (``revalidate.reserved``): the loop starts beside the pipeline's tail
   (:mod:`auditor.night_start`), and revalidate re-checks that pack's merged fix through validate_patch.
 
-What is left is ordered by severity, then score: the order the work hand-off uses (:mod:`auditor.work`).
+What is left is in work order (:func:`auditor.work.work_order`, which the hand-off uses too): CRITICAL, then HIGH,
+then the rest; within each, a merge's introduced findings first, then the most recently seen.
 
 **Pre-flight** (:mod:`auditor.pack_preflight`): just before a pick's session, a free check against the repo's
 mirror that its finding can still hold on ``dev`` (its file or cited lines gone in a change since it was last seen,
@@ -591,6 +592,7 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
 
     revalidating = reserved(out, now=now)  # tonight's revalidate batch (auditor/night_start.py): left to it
     picks: list[Pick] = []
+    order: dict[str, tuple[Any, ...]] = {}  # work.work_order of each pick's index entry
     skipped: list[dict[str, str]] = []
 
     def skip(e: dict[str, Any], why: str) -> None:
@@ -651,10 +653,11 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
                           kind=str(e.get("kind") or ""),
                           outside_failed=_attempts_failed(load_pack(out, pid) or {}, outside=True)
                           or outside_sessions[pid]))
-    picks.sort(key=lambda p: (work._SEV_RANK.get(p.severity, 5), -p.score, p.id))
+        order[pid] = work.work_order(e)
+    picks.sort(key=lambda p: order[p.id])
     if ids:  # a chosen sample runs in the order given, so a run cut short still covers what it was chosen for
-        order = {pid: i for i, pid in enumerate(ids)}
-        picks.sort(key=lambda p: order.get(p.id, len(order)))
+        given = {pid: i for i, pid in enumerate(ids)}
+        picks.sort(key=lambda p: given.get(p.id, len(given)))
     return picks, skipped
 
 

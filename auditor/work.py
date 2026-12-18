@@ -62,6 +62,25 @@ HANDED_OVER = ("open", "unverified")  # the statuses a hand-off takes
 CLOSED_GROUPS = ("resolved", "wontfix", "duplicate", "obsolete")
 GROUPS = (*SNAPSHOT_GROUPS, *CLOSED_GROUPS)  # every group a pack can be in, as the page's filter names them
 _SEV_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
+# Worked first, in severity order; below them recency outranks severity (see work_order).
+FIRST_SEVERITIES = ("CRITICAL", "HIGH")
+
+
+def work_order(e: dict[str, Any]) -> tuple[Any, ...]:
+    """The order packs are worked in (the pack loop, ``packs_next`` and the hand-off), for an index entry.
+
+    CRITICAL, then HIGH, then the rest. Within each: a diff audit's finding on a line the merge introduced before
+    any other (pre-existing code, a nightly scan's), then the most recently seen (``detected_at``, refreshed by every
+    re-report), then severity, then score. Since 2026-12-12 an introduced finding ended in a PR in 67% of sessions,
+    a pre-existing one in 43%, and the findings already fixed before they were reported were all pre-existing. Recent
+    first keeps the work on the code as it is now, and leaves older packs to pack GC while the backlog grows."""
+    sev = str(e.get("severity") or "").upper()
+    rank = _SEV_RANK.get(sev, 5)
+    seen = _ts(e.get("detected_at"))
+    return (rank if sev in FIRST_SEVERITIES else len(FIRST_SEVERITIES),
+            0 if e.get("diff_origin") == "introduced" else 1,
+            -seen.timestamp() if seen else 0.0,  # no date: after every dated pack
+            rank, -float(e.get("score") or 0), str(e.get("id") or ""))
 
 
 def kind_label(kind: str) -> str:
@@ -319,8 +338,8 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
                                               f"{str(blocked.get('message') or '')[:160]}"})
         else:
             packs.append(e)
-    packs.sort(key=lambda e: (_SEV_RANK.get(str(e.get("severity") or "").upper(), 5), -float(e.get("score") or 0)))
-    # The cap after the sort, so the most severe go first however the ids were ordered.
+    packs.sort(key=work_order)
+    # The cap after the sort, so the first in work order go first however the ids were ordered.
     skipped += [{"id": e.get("id"), "why": f"over the {MAX_HANDOFF}-pack cap: hand it over in the next batch"}
                 for e in packs[MAX_HANDOFF:]]
     packs = packs[:MAX_HANDOFF]
