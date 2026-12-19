@@ -86,13 +86,11 @@ def _url_passwords(value: str) -> set[str]:
 def _own_secrets() -> list[str]:
     """The values a session on this host could have seen: the audit tokens, the providers' keys, every other
     variable named as a credential and the passwords in URL variables (a session inherits them:
-    ``pack_loop.session_env``), each also as a JSON string spells it. Longest first, so one that contains another is
-    replaced whole."""
+    ``pack_loop.session_env``). Longest first, so one that contains another is replaced whole."""
     names = {*(n for n in os.environ if _SECRET_VAR.search(n)), *agent_tokens.SHARED_SECRET_VARS, agent_tokens.ENV_VAR,
              *(v for p in PROVIDERS for v in (p.key_env, p.own_env) if v)}
     values = {os.environ.get(n, "").strip() for n in names} | set(agent_tokens.session_secrets())
     values.update(*(_url_passwords(v) for v in os.environ.values()))
-    values |= {json.dumps(v, ensure_ascii=False)[1:-1] for v in values}
     return sorted((v for v in values if len(v) >= 8), key=len, reverse=True)
 
 
@@ -135,9 +133,7 @@ def _write(output_dir: str | Path, session: str, suffix: str, lines: Iterable[st
     name = f"{safe_name(session, label='session')}{suffix}"
     path = Path(output_dir) / "pack_loop" / ARCHIVE_DIR / name
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    # half a surrogate pair (a cut emoji, a file name that isn't UTF-8) has no UTF-8 form: written as JSON's own \udXXX
-    data = "".join(f"{ln}\n" for ln in lines).encode("utf-8", "backslashreplace")
-    write_atomic(path, gzip.compress(data), mode=0o600)
+    write_atomic(path, gzip.compress("".join(f"{ln}\n" for ln in lines).encode("utf-8")), mode=0o600)
     return name
 
 
