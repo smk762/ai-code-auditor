@@ -389,6 +389,23 @@ def test_a_module_level_transition_table_with_no_function_is_kept() -> None:
     assert cands is not None and [c.symbol for c in cands] == ["transitions"]
 
 
+def test_a_table_read_only_by_a_constructor_is_not_an_orphan() -> None:
+    # long enough to be skipped inside the candidate loop, and too short to enter that loop at all
+    bodies = (
+        "TRANSITIONS = {\n    'idle': 'run',\n}\n\n"
+        "class Machine:\n    def __init__(self, start):\n"
+        "        self.state = TRANSITIONS.get(start, 'idle')\n"
+        "        self.ready = True\n",
+        "TRANSITIONS = {\n    'idle': 'run',\n}\n\n"
+        "class Machine:\n    def __init__(self):\n        self.state = TRANSITIONS['idle']\n",
+    )
+    for body in bodies:
+        assert "TRANSITIONS" not in _symbols("core/machine.py", body)
+        assert "Machine.__init__" not in _symbols("core/machine.py", body)
+        report = vt.assess(DictTree({"core/machine.py": body}))
+        assert report["candidates"] == 0 and report["targets"] == []
+
+
 def test_review_a_local_list_named_transitions_is_no_table() -> None:
     src = ("def log_all(events):\n    transitions = []\n    for e in events:\n        transitions.append(e)\n"
            "    return transitions\n")
