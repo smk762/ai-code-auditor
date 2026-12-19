@@ -442,3 +442,11 @@ def no_detector(monkeypatch: pytest.MonkeyPatch):
     secret_screen._patterns.cache_clear()
     yield
     secret_screen._patterns.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_transcript_catch_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pack-loop run starts by copying transcripts from the real home's agent boxes and Claude Code projects."""
+    from auditor import session_transcripts
+
+    monkeypatch.setattr(session_transcripts, "catch_up", lambda *_a, **_k: 0)
