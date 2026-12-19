@@ -615,23 +615,27 @@ def round_trips(us: list[Unit]) -> list[tuple[Unit, Unit, int]]:
     out: list[tuple[Unit, Unit, int]] = []
     seen: set[frozenset[int]] = set()
     for a_verb, b_verb, weight in ROUND_TRIP_PAIRS:
-        # (owner, the name with the verb taken out) -> verb -> the unit: encode_frame and decode_frame meet
-        halves: dict[tuple[str, tuple[str, ...]], dict[str, Unit]] = {}
+        # (owner, the name with the verb taken out) -> verb -> units: encode_frame and decode_frame meet.
+        # Several units can share a shape and a verb (overloads, or the same name twice); each must be able to pair.
+        halves: dict[tuple[str, tuple[str, ...]], dict[str, list[Unit]]] = {}
         for u in us:
             words = _name_words(u.name)
             for verb in (a_verb, b_verb):
                 if verb in words:
                     i = words.index(verb)
                     shape = (u.owner, tuple(words[:i] + ["*"] + words[i + 1:]))
-                    halves.setdefault(shape, {}).setdefault(verb, u)
+                    bucket = halves.setdefault(shape, {}).setdefault(verb, [])
+                    if not any(kept is u for kept in bucket):
+                        bucket.append(u)
         for pair in halves.values():
-            ua, ub = pair.get(a_verb), pair.get(b_verb)
-            if ua is None or ub is None or ua is ub or ua.lines + ub.lines < _MIN_PAIR_LINES:
-                continue
-            ids = frozenset((id(ua), id(ub)))
-            if ids not in seen:
-                seen.add(ids)
-                out.append((ua, ub, weight))
+            for ua in pair.get(a_verb, ()):
+                for ub in pair.get(b_verb, ()):
+                    if ua is ub or ua.lines + ub.lines < _MIN_PAIR_LINES:
+                        continue
+                    ids = frozenset((id(ua), id(ub)))
+                    if ids not in seen:
+                        seen.add(ids)
+                        out.append((ua, ub, weight))
     return out
 
 

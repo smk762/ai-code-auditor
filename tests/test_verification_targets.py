@@ -451,3 +451,38 @@ def test_round_trips_does_not_dedupe_unrelated_pairs_sharing_start_lines() -> No
         ("CodecA.encode_frame", "CodecA.decode_frame"),
         ("CodecB.encode_packet", "CodecB.decode_packet"),
     ]
+
+
+def test_round_trips_pairs_every_unit_of_the_same_shape_and_verb() -> None:
+    """Same owner and name twice (an overload, or two classes) must each pair, not only the first unit seen."""
+    src = (
+        "class Codec:\n"
+        "    def encode_frame(self, data):\n"
+        "        out = bytes(data)\n"
+        "        return out\n"
+        "\n"
+        "    def encode_frame(self, data):\n"
+        "        out = list(data)\n"
+        "        return out\n"
+        "\n"
+        "    def decode_frame(self, raw):\n"
+        "        out = bytes(raw)\n"
+        "        return out\n"
+        "\n"
+        "    def decode_frame(self, raw):\n"
+        "        out = list(raw)\n"
+        "        return out\n"
+    )
+    cands = vt.file_candidates("wire/codec.py", src)
+    assert cands is not None
+    pairs = [c for c in cands if any(s.signal == "round_trip_pair" for s in c.signals)]
+    assert [(c.line, c.symbol) for c in pairs] == [
+        (2, "Codec.encode_frame / Codec.decode_frame"),
+        (2, "Codec.encode_frame / Codec.decode_frame"),
+        (6, "Codec.encode_frame / Codec.decode_frame"),
+        (6, "Codec.encode_frame / Codec.decode_frame"),
+    ]
+    # a unit object listed twice is still one half: the pair is not emitted again
+    encode = vt.Unit("encode_packet", "Wire", 1, 4)
+    decode = vt.Unit("decode_packet", "Wire", 5, 8)
+    assert [(ua.start, ub.start) for ua, ub, _ in vt.round_trips([encode, decode, encode])] == [(1, 5)]
