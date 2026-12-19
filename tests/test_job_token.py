@@ -3,6 +3,7 @@ send ``AI_AUDIT_JOB_TOKEN`` instead of the shared token. It is no agent (never c
 never takes a pack, and never reaches an agent session."""
 from __future__ import annotations
 
+import ast
 import json
 import logging
 import re
@@ -166,6 +167,40 @@ def test_merge_poll_sends_the_job_token_and_a_persons_merge_refresh_the_shared_o
 
 
 _SHARED_READ = re.compile(r"""(getenv\(|environ\.get\(|environ\[)\s*["']AI_AUDIT_API_TOKEN["']""")
+_MERGE_POLL_HEADER = re.compile(r"""args\.command\s*==\s*(['"])merge-poll\1""")
+_NEXT_BRANCH = re.compile(r"\n[ \t]*(?:elif\b|else\s*:)")
+
+
+def _is_merge_poll_test(test: ast.AST) -> bool:
+    return (isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.ops[0], ast.Eq)
+            and len(test.comparators) == 1 and isinstance(test.comparators[0], ast.Constant)
+            and test.comparators[0].value == "merge-poll"
+            and isinstance(test.left, ast.Attribute) and test.left.attr == "command"
+            and isinstance(test.left.value, ast.Name) and test.left.value.id == "args")
+
+
+def _merge_poll_block(text: str) -> str:
+    """Body of the merge-poll command branch.
+
+    ``str.index("elif args.command")`` raises ValueError when that branch is last or is followed by
+    ``else:``. Parse the branch when the text is a module; otherwise cut at the next ``elif``/``else``
+    and, if neither exists, use the rest of the text. A missing branch is an assertion, not ValueError.
+    """
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        tree = None
+    if tree is not None:
+        lines = text.splitlines(keepends=True)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.If) and node.body and _is_merge_poll_test(node.test):
+                start, end = node.body[0].lineno - 1, node.body[-1].end_lineno
+                return "".join(lines[start:end])
+    match = _MERGE_POLL_HEADER.search(text)
+    assert match, 'no merge-poll branch (expected args.command == "merge-poll")'
+    rest = text[match.end():]
+    nxt = _NEXT_BRANCH.search(rest)
+    return rest[:nxt.start()] if nxt else rest
 
 
 def test_the_hosts_jobs_never_read_the_shared_token_themselves() -> None:
@@ -176,9 +211,37 @@ def test_the_hosts_jobs_never_read_the_shared_token_themselves() -> None:
     text = (ROOT / "cli.py").read_text(encoding="utf-8")
     apis = re.findall(r"pack_loop\.Api\(([^)]*\))", text)
     assert apis and all("job_token()" in a for a in apis), apis
-    poll = text[text.index('args.command == "merge-poll"'):]
-    poll = poll[:poll.index("elif args.command")]
-    assert "_post_merge_refresh(" in poll and "job=True" in poll
+    poll = _merge_poll_block(text)
+    assert "_post_merge_refresh(" in poll, "merge-poll block should call _post_merge_refresh"
+    assert "job=True" in poll, "merge-poll block should pass the job token"
+
+
+def test_merge_poll_block_does_not_raise_when_no_following_elif() -> None:
+    """Last branch, ``else:``, or a nested ``elif`` must yield the merge-poll body, not ValueError."""
+    body = "    _post_merge_refresh(job=True)\n"
+    header = 'elif args.command == "merge-poll":\n'
+    # Not a module, so ast cannot parse it: the text fallback must not require a following elif.
+    last = _merge_poll_block(header + body)
+    assert "_post_merge_refresh(" in last and "job=True" in last
+    after_else = _merge_poll_block(header + body + "else:\n    missing = True\n")
+    assert "job=True" in after_else and "missing" not in after_else
+    module = (
+        "def main(args):\n"
+        "    if args.command == \"merge-poll\":\n"
+        "        note = \"elif args.command\"\n"
+        "        if False:\n"
+        "            pass\n"
+        "        elif args.command == \"nope\":\n"
+        "            skipped = True\n"
+        "        _post_merge_refresh(job=True)\n"
+    )
+    parsed = _merge_poll_block(module)
+    assert "job=True" in parsed and "skipped" in parsed
+    cut = _merge_poll_block(module + "    else:\n        missing = True\n")
+    assert "job=True" in cut and "missing" not in cut
+    later = _merge_poll_block(
+        module + "    elif args.command == \"later\":\n        _post_merge_refresh(job=False)\n")
+    assert "job=True" in later and "job=False" not in later
 
 
 def test_an_agent_session_never_gets_the_job_token(tmp_path: Path, monkeypatch) -> None:
