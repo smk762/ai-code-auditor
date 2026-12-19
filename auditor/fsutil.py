@@ -31,10 +31,11 @@ def _open_mode() -> int:
     return 0o644
 
 
-# Files whose directory entry this process has fsynced. Keyed by identity, not by "existed before
-# this call": a creating call can write and fsync the bytes and then fail before the directory fsync,
-# and the next successful append must still make the name durable.
-_dir_synced: set[tuple[int, int]] = set()
+# Files whose directory entry this process has fsynced. Keyed by path and identity, not by "existed
+# before this call": a creating call can write and fsync the bytes and then fail before the directory
+# fsync, and the next successful append must still make the name durable. The path is part of the key
+# so a recycled inode at another path (a different file) is not treated as already synced.
+_dir_synced: set[tuple[str, int, int]] = set()
 
 
 def append_line(path: str | Path, line: str, encoding: str = "utf-8") -> None:
@@ -56,12 +57,13 @@ def append_line(path: str | Path, line: str, encoding: str = "utf-8") -> None:
         os.fsync(fh.fileno())
         st = os.fstat(fh.fileno())
         # end == 0: this open created the file, or it was still empty. Either way the name may not be durable.
-        if not end or (st.st_dev, st.st_ino) not in _dir_synced:
+        synced = (str(path), st.st_dev, st.st_ino)
+        if not end or synced not in _dir_synced:
             # Imported here: this module is imported under `python -S`, without site-packages (see atomic_write_text).
             from argus_cortex.fs import fsync_dir
 
             fsync_dir(path.parent)
-            _dir_synced.add((st.st_dev, st.st_ino))
+            _dir_synced.add(synced)
 
 
 def host_path(path: str) -> str:

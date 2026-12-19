@@ -75,7 +75,6 @@ def test_a_directory_fsync_that_failed_is_retried_on_the_next_append(tmp_path: P
         real(directory)
 
     monkeypatch.setattr(cortex_fs, "fsync_dir", flaky)
-    fsutil._dir_synced.clear()  # a reused inode from an earlier test must not skip this retry
     log = tmp_path / "h.jsonl"
     try:
         fsutil.append_line(log, '{"a": 1}')
