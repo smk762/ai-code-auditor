@@ -41,7 +41,9 @@ change still short of its sample at ``CEILING`` is recorded as ``insufficient`` 
 
 A metric is a gate id from ``trust_eval.json`` (its good direction comes from the gate's ``op``, its sample
 and minimum from the gate) or ``manual:<name>`` for something measured offline, such as a model eval, that is
-observed by hand. The nightly gates step observes due gate metrics. A verdict is ``insufficient`` whenever
+observed by hand, unless this host's logs give it (:mod:`auditor.harness_metrics`): then the nightly step judges it
+too, on the window from the change to its judge date, but only where the same formula reproduces the baseline the
+change was recorded with. The nightly gates step observes due gate metrics. A verdict is ``insufficient`` whenever
 either side is below its minimum sample or unmeasured, so a thin sample never reads as confirming a change.
 Nothing here moves a status, a gate or an autonomy level.
 """
@@ -56,6 +58,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from auditor import harness_metrics
 from auditor.gate_reports import GATE_REPORTS
 
 logger = logging.getLogger(__name__)
@@ -302,6 +305,11 @@ def add(output_dir: str | Path | None, *, component: str, change: str, rationale
         if better not in ("up", "down"):
             raise HarnessChangeError("a manual metric needs --better up or down")
         reading = {k: (before or {}).get(k) for k in ("value", "n", "min_n")}
+        name = metric.removeprefix(MANUAL)
+        if reading["value"] is None and name in harness_metrics.METRICS:
+            if better != harness_metrics.METRICS[name].better:
+                raise HarnessChangeError(f"{metric} is better {harness_metrics.METRICS[name].better}")
+            reading = harness_metrics.now_reading(harness_metrics.Logs(out), name, now or datetime.now(UTC))
     else:
         gate = _gates(out).get(metric)
         if gate is None:
@@ -401,20 +409,70 @@ def observe(output_dir: str | Path | None, change_id: str, *, after: dict[str, A
     return row
 
 
+def unjudgeable(change: dict[str, Any], *, due: bool = False) -> str:
+    """Why no later reading can give *change* a verdict (its baseline lacks a part :func:`verdict` needs), or "".
+    A computed metric needs only the value, until it is *due*: one the nightly then left has a formula of its own."""
+    metric, before = str(change.get("metric")), change.get("before") or {}
+    if not metric.startswith(MANUAL):
+        return ""
+    if not due and metric.removeprefix(MANUAL) in harness_metrics.METRICS and before.get("value") is not None:
+        return ""
+    missing = [flag for key, flag in (("value", "--before"), ("n", "--n"), ("min_n", "--min-n"))
+               if before.get(key) is None]
+    return f"recorded without {', '.join(missing)}" if missing else ""
+
+
+def _observe_computed(out: Path, change: dict[str, Any], changes: list[dict[str, Any]], logs: harness_metrics.Logs,
+                      *, now: datetime) -> str:
+    """Judge a due manual change from the logs: ``observed``, ``accruing`` (too few rows yet) or ``manual``."""
+    name = change["metric"].removeprefix(MANUAL)
+    at, judge = _at(change["at"]), _at(change["judge_after"])
+    if name not in harness_metrics.METRICS or at is None or judge is None:
+        return "manual"
+    before = change.get("before") or {}
+    base = harness_metrics.baseline(logs, name, at, before.get("value"))
+    if base is None:
+        return "manual"
+    min_n = before.get("min_n") or harness_metrics.METRICS[name].min_n
+    # the same days whenever it is judged; past them only while the sample is short
+    after = harness_metrics.read(logs, name, at, judge)
+    if after["n"] < min_n:
+        after = harness_metrics.read(logs, name, at, min(now, max(judge, at + CEILING)))
+        if after["n"] < min_n and now < at + CEILING:
+            return "accruing"
+    before = {"value": before["value"], "n": base["n"], "min_n": min_n}
+    after = {**after, "min_n": min_n, "since": at.isoformat()}
+    row = {"type": "observation", "change_id": change["id"], "at": now.isoformat(), "window": "manual",
+           "source": "computed", "after": after, "before": before, "final": True,
+           "verdict": verdict({**change, "before": before}, after)}
+    # the verdict is the metric's, not this change's alone, when others were judged on the same metric and days
+    also = [c["id"] for c in changes if c["id"] != change["id"] and c["metric"] == change["metric"]
+            and (_at(c["at"]) or now) < judge and (_at(c["judge_after"]) or now) > at]
+    if also:
+        row["also_judged"] = also
+    _append(out, row)
+    return "observed"
+
+
 def observe_due(output_dir: str | Path | None = None, *, now: datetime | None = None) -> dict[str, int]:
     """Nightly: observe each gate metric past its judge date that has no decisive verdict yet.
 
     A counted or point change is observed once, when its "after" side is ready (the sample since the change
     reaches the gate's minimum, or a measurement post-dates it), or at ``CEILING`` as ``insufficient``; that
     observation is final. A rolling one still insufficient is tried again after ``RETRY_INSUFFICIENT``.
-    Manual metrics are left to whoever measures them."""
+    A manual metric the logs give is judged once (:func:`_observe_computed`); the rest are left to whoever
+    measures them."""
     out, now = _out(output_dir), now or datetime.now(UTC)
     counts = {"observed": 0, "not_due": 0, "decided": 0, "waiting": 0, "accruing": 0, "manual": 0}
     events: list[dict[str, Any]] | None = None
-    for c in load(out):
+    changes, logs = load(out), harness_metrics.Logs(out)
+    for c in changes:
         kind = window(c["metric"])
         if kind == "manual":
-            counts["manual"] += 1
+            if (_at(c["judge_after"]) or now) > now or c["observations"]:
+                counts["manual"] += 1
+            else:
+                counts[_observe_computed(out, c, changes, logs, now=now)] += 1
             continue
         if (_at(c["judge_after"]) or now) > now:
             counts["not_due"] += 1
@@ -473,6 +531,7 @@ def report(output_dir: str | Path | None = None, *, now: datetime | None = None)
                      "observations": len(c["observations"]), "window": kind,
                      "give_up_after": (start + CEILING).isoformat() if kind in ("since_change", "point") else None,
                      "due": (_at(c["judge_after"]) or now) <= now,
+                     "unjudgeable": "" if last else unjudgeable(c, due=(_at(c["judge_after"]) or now) <= now),
                      "spend": cost, "spend_lines": c["spend_lines"], **gain_of(c, last, cost)})
     return {"changes": rows[::-1], "counts": counts, "by_gulf": by_gulf,
             "spend": {"usd": round(spent, 4), "changes_priced": len(rows) - unknown, "changes_unknown": unknown}}

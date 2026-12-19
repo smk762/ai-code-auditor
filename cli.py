@@ -561,7 +561,8 @@ def _build_parser() -> argparse.ArgumentParser:
                           "and the model still slips: examples, a guard or a check)")
     hca.add_argument("--judge-days", type=int, default=None, help="Judge no sooner than this many days (default: 3 for a counted or point gate, 14 for a rolling one)")
     hca.add_argument("--better", choices=["up", "down"], default="", help="Manual metric: which way is good")
-    hca.add_argument("--before", type=float, default=None, help="Manual metric: its value now")
+    hca.add_argument("--before", type=float, default=None, help="Manual metric: its value now (omit it for a metric in "
+                     "auditor/harness_metrics.py: it is computed)")
     hca.add_argument("--n", type=int, default=None, help="Manual metric: sample behind --before")
     hca.add_argument("--min-n", type=int, default=None, help="Manual metric: smallest sample that counts")
     hca.add_argument("--spend-lane", default="", metavar="LANE[,LANE]",
@@ -587,6 +588,8 @@ def _build_parser() -> argparse.ArgumentParser:
     hco.add_argument("--min-n", type=int, default=None, help="Manual metric: smallest sample that counts")
     hcl = hc_sub.add_parser("list", help="Every change with its latest verdict")
     hcl.add_argument("--json", action="store_true", help="Print the report as JSON")
+    hcl.add_argument("--due", action="store_true",
+                     help="Only changes past their judge date with no verdict, and why each has none")
 
     at = sub.add_parser("agent-token", help="Per-agent API tokens (#270, #512): add, revoke, rotate, list (the file "
                         "keeps hashes only; same as /ui/agents/tokens)")
@@ -2663,6 +2666,8 @@ def _run_harness_change(args: argparse.Namespace) -> None:
             cost = hc.spend_of({**row, "spend_lines": []})
             print(f"{row['id']}: {row['metric']} expected {row['expect']}, judged after {row['judge_after'][:10]}; "
                   f"spend {_usd_or_unknown(cost['usd'])}")
+            if why := hc.unjudgeable(row):
+                print(f"warning: {row['id']} can never get a verdict: {why}. Add it again with them.", file=sys.stderr)
             return
         if args.hc_command == "spend":
             row = hc.add_spend(out, args.id, usd=args.usd, note=args.note)
@@ -2677,8 +2682,16 @@ def _run_harness_change(args: argparse.Namespace) -> None:
     except hc.HarnessChangeError as exc:
         raise SystemExit(f"harness-change: {exc}") from exc
     rep = hc.report(out)
+    if args.due:
+        rep["changes"] = [c for c in rep["changes"] if c["due"] and c["state"] == "waiting"]
     if args.json:
         print(json.dumps(rep, indent=2))
+        return
+    if args.due:
+        for c in rep["changes"]:
+            why = c["unjudgeable"] or ("observe it by hand" if c["window"] == "manual" else "waits for its gate")
+            print(f"  {c['judge_after'][:10]} {c['id']}  {c['metric']}  {why}")
+        print(f"{len(rep['changes'])} due with no verdict")
         return
     print(", ".join(f"{n} {k}" for k, n in rep["counts"].items()))
     for gulf, states in rep["by_gulf"].items():
