@@ -66,7 +66,7 @@ spend:
   # USD cap of one pack-loop session (its --max-budget-usd): 1.5x the dearest session of the 2026-12-05 cost test.
   pack_loop_session_usd: 3
   # USD one day (the host's clock) of the PR scanner (`ai-audit pr-scanner`, ai-audit-pr-scanner.timer every 5
-  # minutes) may spend on Claude fix and review sessions of blocked agent PRs, each capped at pack_loop_session_usd;
+  # minutes) may spend on fix and review sessions of blocked agent PRs, every provider's together, each capped at pack_loop_session_usd;
   # it starts none that doesn't fit. Priced from 2026-12-11..17's CI sessions (reports/pack_loop/ci-*.jsonl): $8.33
   # of Claude API spend in 7 days, $1.19 a day, $3.06 the dearest; the scanner works the same PRs under the same attempt
   # caps, only sooner, so $10 leaves room for a burst. null: the scanner starts no session.

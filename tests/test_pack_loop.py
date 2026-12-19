@@ -1082,6 +1082,73 @@ def test_branch_worktree_refuses_to_reset_a_local_branch_ahead_of_origin(tmp_pat
     assert git(co, "rev-parse", "fix/kept").strip() == tip
 
 
+@pytest.mark.parametrize("source", ["registered", ""])
+def test_a_registered_prs_worktree_goes_when_its_session_ends(tmp_path, monkeypatch, source):
+    """Nothing else removes it: it has no branch for the stranded sweep to match to a merged PR."""
+    import subprocess
+
+    from auditor import fix_loop
+
+    def git(cwd, *a):
+        return subprocess.run(["git", "-C", str(cwd), "-c", "user.email=t@t", "-c", "user.name=t", *a], check=True,
+                              capture_output=True, text=True).stdout
+
+    origin, co = tmp_path / "origin.git", tmp_path / "r"
+    git(tmp_path, "init", "-q", "--bare", "-b", "dev", str(origin))
+    git(tmp_path, "clone", "-q", str(origin), str(co))
+    git(co, "commit", "-q", "--allow-empty", "-m", "init")
+    git(co, "push", "-q", "origin", "HEAD:refs/heads/feat/x")
+    used = []
+
+    def run_ci_fix(*, worktree, **kw):
+        used.append(worktree)
+        (worktree / "left").write_text("x")
+        raise ValueError("boom")
+
+    monkeypatch.setattr(fix_loop, "run_ci_fix", run_ci_fix)
+    r = pack_loop.fix_pr(pack_loop.CiResult(url="u", pack_id="p", repo="r", state="conflict"),
+                         {"branch": "feat/x", "checkout": str(co), "fixes": 1, "source": source}, {}, binary="claude",
+                         budget_usd=1, model=GROK, max_fixes=3)
+    assert "boom" in r.error and used[0].exists() == (source == "")
+    assert str(used[0]) in git(co, "worktree", "list") or source
+
+
+@pytest.mark.parametrize("detached", [True, False])
+def test_a_merge_a_killed_session_left_started_never_blocks_the_next_one(tmp_path, detached):
+    import subprocess
+
+    def git(cwd, *a, check=True):
+        return subprocess.run(["git", "-C", str(cwd), "-c", "user.email=t@t", "-c", "user.name=t", *a], check=check,
+                              capture_output=True, text=True).stdout
+
+    origin, co = tmp_path / "origin.git", tmp_path / "r"
+    git(tmp_path, "init", "-q", "--bare", "-b", "dev", str(origin))
+    git(tmp_path, "clone", "-q", str(origin), str(co))
+
+    def commit(text: str, *to: str) -> None:
+        (co / "f").write_text(text)
+        git(co, "add", "f")
+        git(co, "commit", "-q", "-m", text)
+        git(co, "push", "-q", "origin", *to)
+
+    commit("base", "HEAD:dev")
+    git(co, "checkout", "-q", "--detach")
+    commit("pr", "HEAD:refs/heads/feat/x")
+    git(co, "checkout", "-q", "--detach", "HEAD~1")
+    commit("dev", "HEAD:dev")
+    wt = pack_loop.branch_worktree(co, "feat/x", detached=detached)
+    git(wt, "merge", "origin/dev", check=False)
+    (wt / "stray").write_text("half done")
+    git(wt, "add", "-A")
+    assert pack_loop.branch_worktree(co, "feat/x", detached=detached) == wt
+    assert (wt / "f").read_text() == "pr" and not git(wt, "status", "--porcelain", "-uno").strip()
+    if detached:
+        assert not (wt / "stray").exists()
+        git(wt, "checkout", "-q", "-b", "someones")
+        with pytest.raises(RuntimeError, match="is on a branch"):
+            pack_loop.branch_worktree(co, "feat/x", detached=True)
+
+
 def test_a_review_session_for_an_outside_model_never_runs_on_another_model(tmp_path, monkeypatch):
     def fake_run(binary, prompt, cwd, **kw):
         raise AssertionError("a review of a Grok PR ran on another model")

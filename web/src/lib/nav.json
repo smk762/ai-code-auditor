@@ -10,7 +10,8 @@
       ] },
       { "href": "/ui/prs", "label": "Pull requests", "icon": "git-pull-request", "children": [
         { "href": "/ui/prs", "label": "Open" },
-        { "href": "/ui/prs/agents", "label": "Agent PRs" }
+        { "href": "/ui/prs/agents", "label": "Agent PRs" },
+        { "href": "/ui/prs/fixes", "label": "Fixes" }
       ] },
       { "href": "/ui/wiki", "label": "Wiki", "icon": "book-open" }
     ] },

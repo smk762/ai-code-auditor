@@ -112,6 +112,7 @@ POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + messa
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
 GET  /audit/house-rules               Agent house rules: worktree, PR, CI, conflicts, merge, release (markdown)
 GET  /audit/prs/opened.json           PRs an agent registered opening, newest first (info only; no merge trust)
+GET  /audit/prs/fixes.json            Sessions sent to blocked agent PRs, and whether each unblocked its PR (?days=&agent=&outcome=)
 GET  /audit/prs/opened/handoff        The instruction the pull requests page copies (?repo=&pr=[&format=text])
 POST /audit/prs/opened                Record which agent opened a PR (its own token; open against dev; no merge trust)
 GET  /audit/agent-flow?repo=<name>    The pack flow for one repo (markdown): what each repo's AGENTS.md stub fetches

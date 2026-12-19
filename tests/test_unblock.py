@@ -180,8 +180,15 @@ def test_the_loop_runs_a_session_only_as_the_author_and_never_another_model() ->
     assert model == "" and "interactively" in why
     assert pr_lease.unattended_model({"author": "fix-loop:grok-4.7", "model": "xai/grok-4.7", "state": "red"}) == (
         "xai/grok-4.7", "")
-    model, why = pr_lease.unattended_model({"author": GROK, "model": "", "state": "conflict"})
-    assert model == "" and GROK in why  # a person's IDE agent: no unattended harness runs as it
+    # Grok in Cursor is Grok over the API (owner, 2026-12-19): the fix loop works its PRs, but has no review session
+    assert pr_lease.unattended_model({"author": GROK, "model": "", "state": "conflict"}) == ("xai/grok-4.7", "")
+    assert pr_lease.unattended_model({"author": GROK, "model": "xai/grok-4.7", "state": "red"}) == ("xai/grok-4.7", "")
+    model, why = pr_lease.unattended_model({"author": GROK, "model": "", "state": "review"})
+    assert model == "" and GROK in why
+    assert pr_lease.unattended_model({"author": GROK, "model": "claude-opus-5-5", "state": "red"})[0] == ""
+    other = "antigravity:gemini-4-neon"  # an IDE agent nobody has said is the same one: no harness runs as it
+    model, why = pr_lease.unattended_model({"author": other, "model": "", "state": "red"})
+    assert model == "" and other in why
 
 
 def test_a_registered_pr_counts_only_when_its_commits_name_the_agent_and_never_from_a_fork(prs: Path) -> None:

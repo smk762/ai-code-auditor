@@ -176,6 +176,33 @@ test.describe("Pull requests", () => {
   });
 });
 
+test.describe("PR fixes", () => {
+  test("say whether each session unblocked its PR, and why a blocked one has no session", async ({ page }) => {
+    await page.clock.setFixedTime(new Date("2026-01-10T12:00:00Z"));
+    await page.goto("/ui/prs/fixes");
+    const rows = page.locator("#fixes tbody tr");
+    await expect(rows).toHaveCount(4);
+    await expect(rows.nth(0)).toContainText("waiting for CI");
+    await expect(rows.nth(1)).toContainText("merge conflict");
+    await expect(rows.nth(1)).toContainText("unblocked");
+    await expect(rows.nth(1).getByRole("link")).toHaveAttribute("href", "https://github.com/acme/lantern/pull/210");
+    await expect(rows.nth(2)).toContainText("still blocked");
+    await expect(rows.nth(3)).toContainText("plan"); // a plan-billed session is no money spent
+    await expect(page.locator("#agents tbody tr").nth(0)).toContainText("50% (1/2)");
+    await expect(page.locator("#waiting")).toContainText("harbour#77");
+  });
+
+  test("filter by agent and result, in the address", async ({ page }) => {
+    await page.goto("/ui/prs/fixes");
+    const asked = page.waitForRequest((r) => r.url().includes("/audit/prs/fixes.json") && r.url().includes("outcome=still_blocked"));
+    await page.getByLabel("Result").selectOption("still_blocked");
+    await asked;
+    await expect(page).toHaveURL(/outcome=still_blocked/);
+    await page.getByLabel("Agent").selectOption("fix-loop:grok-4.7");
+    await expect(page).toHaveURL(/agent=fix-loop/);
+  });
+});
+
 test.describe("Agent PRs", () => {
   const card = (page: import("@playwright/test").Page, title: string) =>
     page.locator("#agent-prs section.card").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
