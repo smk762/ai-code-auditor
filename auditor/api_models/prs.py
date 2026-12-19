@@ -92,12 +92,13 @@ class BotPass(Shape):
     looked_at: int
     stopped: str
     held: int
+    merged: list[str]
     waiting: list[WaitingPr]
 
 
 class CleanupBot(Shape):
     bot: str
-    works: Literal["conflict", "red", "review"]
+    works: Literal["conflict", "red", "review", "green"]
     enabled: bool
     status: str
     why: str

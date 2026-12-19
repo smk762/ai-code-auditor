@@ -75,7 +75,7 @@ class Bot:
     session that ends without changing the PR (a usage limit, a refused box, a crash) would spend them all in fifteen
     minutes. *max_sessions* is what one pass starts, at up to 90 minutes each, so it ends inside the unit's timeout."""
     name: str
-    state: str  # the block it works (unblock.STATES)
+    state: str  # what it works: a block (unblock.STATES), or green
     enabled: bool = True
     retry: timedelta = timedelta(minutes=30)
     max_sessions: int = 2
@@ -91,7 +91,8 @@ class Bot:
         return pr_fixes.scanner_status(self.name)
 
 
-BOTS = {"conflict_resolution_bot": "conflict", "red_ci_bot": "red", "review_bot": "review"}
+SESSION_BOTS = {"conflict_resolution_bot": "conflict", "red_ci_bot": "red", "review_bot": "review"}  # run by scan()
+BOTS = {**SESSION_BOTS, "merge_bot": "green"}  # merge_bot runs no session: auditor/merge_bot.py
 
 
 def bot(name: str, path: Path | None = None) -> Bot:
@@ -123,6 +124,8 @@ class Pass:
     requested_by: str = ""  # who asked for this pass to skip the retry wait
     finished_at: str = ""
     looked_at: int = 0  # PRs blocked the bot's way
+    merged: list[str] = field(default_factory=list)  # merge_bot: the PRs the server merged for it
+    asked: dict[str, str] = field(default_factory=dict)  # merge_bot: PR → when the server was last asked about it
     todo: list[str] = field(default_factory=list)  # PRs a session was started for (or, dry run, would be)
     left: dict[str, str] = field(default_factory=dict)  # PR → why no session runs as its author here
     leased: list[str] = field(default_factory=list)  # PRs another session holds
@@ -156,7 +159,7 @@ def month_left() -> float:
     return get_ledger().remaining(LANE)
 
 
-def _write_status(out: Path, rep: Pass) -> None:
+def write_status(out: Path, rep: Pass) -> None:
     d = out / pack_loop.REPORT_DIR
     d.mkdir(parents=True, exist_ok=True)
     body = {**asdict(rep), "spent": rep.spent}
@@ -175,7 +178,7 @@ def _failure_reason(rep: Pass) -> str:
     return ""
 
 
-def _record(out: Path, rep: Pass, who: Bot, *, now: datetime, failed: str = "") -> None:
+def record_pass(out: Path, rep: Pass, who: Bot, *, now: datetime, failed: str = "") -> None:
     """The pass as one run of its standing agent: every pass that started a session or failed, and the quiet ones at
     most every :data:`QUIET_EVERY`, so the watchdog sees the timer stop."""
     try:
@@ -185,11 +188,11 @@ def _record(out: Path, rep: Pass, who: Bot, *, now: datetime, failed: str = "") 
             return
         rows = standing_agents.runs(agent, out)
         # a quiet pass after a failed one is always recorded: it is what breaks the run of failures that stops the job
-        if not failed and not rep.ci and rows and rows[-1]["outcome"] != "failed" \
+        if not failed and not rep.ci and not rep.merged and rows and rows[-1]["outcome"] != "failed" \
                 and now - rows[-1]["at"] < QUIET_EVERY:
             return
         note = failed or (f"{len(rep.ci)} PR(s): " + ", ".join(f"{r.url} {r.action}" for r in rep.ci) if rep.ci
-                          else rep.stopped)
+                          else "merged " + ", ".join(rep.merged) if rep.merged else rep.stopped)
         standing_agents.record(who.agent_id, out, outcome="failed" if failed else "quiet", note=note,
                                cost_usd=rep.spent, now=now)
     except (KeyError, ValueError, OSError) as exc:  # not started yet, or stopped: the pass's own log still says
@@ -200,7 +203,7 @@ def scan(output_dir: str | Path, who: Bot, *, binary: str, day_usd: float, per_s
          view: Callable[[str], dict[str, Any]] | None = None, ci: Callable[..., list[pack_loop.CiResult]] | None = None,
          spent: Callable[[datetime], float | None] = spent_today, month: Callable[[], float] = month_left,
          preflight: Callable[[str], str] | None = None, now: datetime | None = None) -> Pass:
-    """One pass of bot *who*: pick the agent PRs blocked its way that a session can work as their author, and run :func:`pack_loop.ci_pass`
+    """One pass of session bot *who* (:data:`SESSION_BOTS`): pick the agent PRs blocked its way that a session can work as their author, and run :func:`pack_loop.ci_pass`
     on them under the day's cap. *view*, *ci*, *spent*, *month* and *preflight* are for tests."""
     out = Path(output_dir)
     now = now or datetime.now(UTC)
@@ -213,14 +216,14 @@ def scan(output_dir: str | Path, who: Bot, *, binary: str, day_usd: float, per_s
         logger.exception("%s: the pass failed", who.name)
         rep.stopped = f"{type(exc).__name__}: {exc}"[:500]
         if not dry_run:
-            _record(out, rep, who, now=now, failed=rep.stopped)
+            record_pass(out, rep, who, now=now, failed=rep.stopped)
         raise
     finally:
         rep.finished_at = datetime.now(UTC).isoformat(timespec="seconds")
         if not dry_run:
-            _write_status(out, rep)
+            write_status(out, rep)
     if not dry_run:
-        _record(out, rep, who, now=now, failed=_failure_reason(rep))
+        record_pass(out, rep, who, now=now, failed=_failure_reason(rep))
     return rep
 
 
@@ -307,7 +310,7 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
         return
     term_left = agent.spend_cap_usd - st.spent_usd
     if not dry_run:  # used up by this pass even when it finds nothing: an ask is for the next pass, not a later one
-        rep.requested_by = _take_request(out, who.name)
+        rep.requested_by = take_request(out, who.name)
 
     label_only: list[str] = []  # PRs the CI pass hands to a person, with no session and no spend
     sessions: list[str] = []
@@ -470,7 +473,7 @@ def request(output_dir: str | Path, name: str, by: str, *, now: datetime | None 
     return row
 
 
-def _take_request(out: Path, name: str) -> str:
+def take_request(out: Path, name: str) -> str:
     """Who asked for this pass, the ask used up; "" when nobody did."""
     file = out / pack_loop.REPORT_DIR / REQUESTS
     if name not in pr_lease.read_map(file):

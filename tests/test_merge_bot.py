@@ -1,0 +1,259 @@
+"""merge_bot (auditor/merge_bot.py): asks the server's merge route for green pack-loop PRs, and decides nothing itself."""
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from auditor import merge_bot, opened_prs, pr_lease, pr_scanner, standing_agents
+
+GROK, CURSOR = "fix-loop:grok-4.7", "cursor:grok-4.7"
+NOW = datetime(2026, 12, 20, 12, tzinfo=UTC)
+WHO = pr_scanner.Bot("merge_bot", "green", retry=timedelta(minutes=15))
+GREEN = {"state": "OPEN", "headRefName": "fix/x", "statusCheckRollup": [
+    {"name": "pytest", "status": "COMPLETED", "conclusion": "SUCCESS"}]}
+RED = {**GREEN, "statusCheckRollup": [{"name": "pytest", "status": "COMPLETED", "conclusion": "FAILURE"}]}
+YES = {"would_merge": True, "agent": GROK, "reasons": []}
+
+
+def _url(n: int, repo: str = "demo") -> str:
+    return f"https://github.com/acme/{repo}/pull/{n}"
+
+
+@pytest.fixture
+def out(tmp_path: Path, monkeypatch) -> Path:
+    monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: f"acme/{repo}")
+    (tmp_path / "pack_loop").mkdir()
+    return tmp_path
+
+
+def _follow(out: Path, *prs: tuple[int, str]) -> None:
+    (out / "pack_loop" / "prs.json").write_text(json.dumps({_url(n, repo): {
+        "pack_id": f"p-{n}", "repo": repo, "checkout": "/x", "branch": "fix/x", "model": "xai/grok-4.7", "fixes": 0,
+        "state": "", "needs_human": False} for n, repo in prs}))
+
+
+class Server:
+    """The audit API: what decide answers per PR, and every merge it was asked for."""
+
+    def __init__(self, routes: dict[int, dict], merged: bool = True, refused: tuple[int, ...] = ()) -> None:
+        self.routes, self.merged, self.refused, self.decided, self.asked = routes, merged, refused, [], []
+
+    def __call__(self, method: str, path: str, body: dict | None, agent: str) -> dict:
+        if method == "GET":
+            n = int(path.rsplit("pr=", 1)[1])
+            assert path.startswith("/audit/autonomy/decide?") and not agent  # decide takes no token
+            self.decided.append(n)
+            return {"may_merge": True, "route": self.routes[n]}
+        assert path == "/audit/autonomy/merge" and body
+        self.asked.append((body["repo"], body["pr"], agent))
+        if body["pr"] in self.refused or not self.merged:
+            return {"merged": False, "outcome": "refused", "reasons": ["CI is pending on the head"]}
+        return {"merged": True, "outcome": "merged", "reasons": []}
+
+
+def _never(*_a, **_k):
+    raise AssertionError("the server was asked")
+
+
+def _run(out: Path, ask, views: dict[str, dict] | None = None, **kw) -> pr_scanner.Pass:
+    return merge_bot.run(out, kw.pop("who", WHO), ask=ask, view=lambda u: (views or {}).get(u, GREEN),
+                         **{"now": NOW, **kw})
+
+
+def test_it_asks_for_a_merge_only_where_the_server_says_yes_and_as_the_prs_own_agent(out: Path) -> None:
+    _follow(out, (1, "a"), (2, "b"), (3, "c"), (4, "d"))
+    no = {"would_merge": False, "agent": GROK, "reasons": ["rank pr for LOW, not merge"]}
+    server = Server({1: YES, 2: no, 3: {**YES, "agent": "claude-code:claude-opus-5.5"}})
+    rep = _run(out, server, {_url(4, "d"): RED})
+    assert server.asked == [("a", 1, GROK)] and rep.merged == [_url(1, "a")]
+    assert server.decided == [1, 2, 3]  # a red PR isn't even asked about
+    assert "rank pr for LOW" in rep.left[_url(2, "b")] and "not its author" in rep.left[_url(3, "c")]
+    assert pr_lease.leases(out) == {}
+    last = {b["bot"]: b for b in pr_scanner.status(out, now=NOW)}["merge_bot"]["last_pass"]
+    assert last["merged"] == [_url(1, "a")] and len(last["waiting"]) == 2
+    assert "merged " + _url(1, "a") in standing_agents.runs(standing_agents.get("merge-bot"), out)[-1]["note"]
+
+
+@pytest.mark.parametrize("route", [None, {}, {"would_merge": "true", "agent": GROK}, {"would_merge": 1, "agent": GROK},
+                                   {"would_merge": True, "agent": None}])
+def test_an_answer_that_isnt_a_plain_yes_for_the_author_merges_nothing(out: Path, route) -> None:
+    _follow(out, (1, "a"))
+    server = Server({1: route})
+    assert _run(out, server).merged == [] and server.asked == []
+
+
+def test_a_pr_someone_opened_interactively_is_theirs_to_ask_for(out: Path) -> None:
+    opened_prs.register(out, agent=CURSOR, repo="demo", pr=5, head="ab" * 20, pack_backed=False)
+    signed = {**GREEN, "commits": [{"messageHeadline": "x", "messageBody": f"Agent: {CURSOR}"}]}
+    assert "interactively" in _run(out, _never, {_url(5): signed}).left[_url(5)]
+    # also once the scanner worked it: no token is minted for an agent this host doesn't launch
+    (out / "pack_loop" / "prs.json").write_text(json.dumps({_url(5): {
+        "repo": "demo", "model": "xai/grok-4.7", "author": CURSOR, "source": "registered", "state": "green"}}))
+    rep = _run(out, _never, {_url(5): signed}, now=NOW + timedelta(minutes=5))
+    assert "interactively" in rep.left[_url(5)]
+
+
+def test_one_merge_per_repo_a_pass_and_a_held_pr_is_passed_over(out: Path) -> None:
+    _follow(out, (1, "a"), (2, "a"), (3, "b"))
+    pr_lease.claim(out, _url(3, "b"), GROK, now=NOW)
+    server = Server({1: YES, 2: YES, 3: YES})
+    rep = _run(out, server)
+    assert server.asked == [("a", 1, GROK)] and _url(2, "a") in rep.later and rep.leased == [_url(3, "b")]
+
+
+def test_a_refused_merge_doesnt_hold_back_the_repos_next_pr(out: Path) -> None:
+    _follow(out, *((n, "a") for n in range(1, 6)))
+    server = Server(dict.fromkeys(range(1, 6), YES), refused=(1, 2, 3))
+    rep = _run(out, server)
+    assert rep.merged == [_url(4, "a")] and [n for _, n, _ in server.asked] == [1, 2, 3, 4]
+    assert "just moved" in rep.later[_url(5, "a")]
+
+
+def test_a_merge_the_route_cant_settle_counts_as_a_move(out: Path) -> None:
+    _follow(out, (1, "a"), (2, "a"))
+
+    def ask(method: str, *_a) -> dict:
+        return {"route": YES} if method == "GET" else {"merged": False, "outcome": "error", "reasons": ["unknown"]}
+
+    assert _url(2, "a") in _run(out, ask).later
+
+
+def test_a_refused_pr_keeps_its_reason_and_is_asked_about_again_only_after_the_wait(out: Path) -> None:
+    _follow(out, (1, "a"))
+    server = Server({1: YES}, merged=False)
+    assert "CI is pending" in _run(out, server).left[_url(1, "a")]
+    rep = _run(out, _never, now=NOW + timedelta(minutes=10))
+    assert "CI is pending" in rep.left[_url(1, "a")]
+    pr_scanner.request(out, "merge_bot", "a person")  # an ask for its next pass skips the wait
+    assert _run(out, server, now=NOW + timedelta(minutes=12)).requested_by == "a person" and len(server.asked) == 2
+    server.merged = True
+    assert _run(out, server, now=NOW + timedelta(minutes=30)).merged == [_url(1, "a")]
+
+
+def test_off_suspended_or_dry_it_merges_nothing(out: Path, monkeypatch) -> None:
+    _follow(out, (1, "a"))
+    off = pr_scanner.Bot("merge_bot", "green", enabled=False)
+    assert "is off" in _run(out, _never, who=off).stopped
+    server = Server({1: YES})
+    assert _run(out, server, dry_run=True).todo == [_url(1, "a")] and server.asked == []
+    monkeypatch.setattr("auditor.suspension.covering", lambda *a, **k: {"id": "s1", "reason": "kill switch"})
+    assert "suspended" in _run(out, _never).stopped
+
+
+def test_a_server_that_never_answers_is_a_failed_pass_and_frees_the_lease(out: Path) -> None:
+    _follow(out, (1, "a"), (2, "a"))
+
+    def broken(method: str, *_a) -> dict:
+        if method == "GET":
+            return {"route": YES}
+        raise merge_bot.Unanswered("timed out")
+
+    rep = _run(out, broken)
+    assert "timed out" in rep.left[_url(1, "a")] and rep.merged == []
+    assert _url(2, "a") in rep.later  # the first may have merged: its repo waits
+    assert pr_lease.leases(out) == {}
+    assert standing_agents.runs(standing_agents.get("merge-bot"), out)[-1]["outcome"] == "failed"
+
+
+def _runs(out: Path) -> list[str]:
+    return [r["outcome"] for r in standing_agents.runs(standing_agents.get("merge-bot"), out)]
+
+
+def test_a_server_that_stays_silent_stops_the_bot_though_passes_between_asks_are_idle(out: Path) -> None:
+    _follow(out, (1, "a"))
+
+    def silent(*_a) -> dict:
+        raise merge_bot.Unanswered("timed out")
+
+    for minutes in range(0, 35, 5):  # the timer's every five minutes, the PR's wait of fifteen
+        _run(out, silent, now=NOW + timedelta(minutes=minutes))
+    assert _runs(out) == ["failed"] * 3
+    assert "stopped" in _run(out, _never, now=NOW + timedelta(minutes=50)).stopped
+
+
+def test_merges_that_never_get_an_answer_fail_the_pass_though_decide_answers(out: Path) -> None:
+    _follow(out, (1, "a"), (2, "b"))
+
+    def ask(method: str, path: str, *_a) -> dict:
+        if method == "POST":
+            raise merge_bot.Unanswered("POST /audit/autonomy/merge answered 401")
+        return {"route": YES if path.endswith("pr=1") else {"would_merge": False, "reasons": ["rank pr"]}}
+
+    _run(out, ask)
+    assert _runs(out) == ["failed"]
+
+
+def test_one_prs_broken_read_doesnt_end_the_pass(out: Path) -> None:
+    import yaml
+
+    _follow(out, (1, "a"), (2, "b"))
+    server = Server({1: YES, 2: YES})
+
+    def ask(method: str, path: str, body: dict | None, agent: str) -> dict:
+        if method == "POST" and body and body["pr"] == 1:
+            raise yaml.YAMLError("the token store can't be read")
+        return server(method, path, body, agent)
+
+    assert _run(out, ask).merged == [_url(2, "b")]
+
+
+def test_a_pass_that_ran_long_leaves_the_rest_for_the_next(out: Path, monkeypatch) -> None:
+    _follow(out, (1, "a"))
+    monkeypatch.setattr(merge_bot, "START_WITHIN_S", -1)
+    assert "too long" in _run(out, _never).later[_url(1, "a")]
+
+
+def test_the_prs_a_long_pass_left_come_first_in_the_next(out: Path, monkeypatch) -> None:
+    _follow(out, (1, "a"), (2, "b"), (3, "c"))
+    clock = [0.0]
+    monkeypatch.setattr(merge_bot.time, "monotonic", lambda: clock[0])
+    asked: list[str] = []
+
+    def slow(_method: str, path: str, *_a) -> dict:
+        asked.append(path[-1])
+        clock[0] += merge_bot.START_WITHIN_S * 0.6
+        return {"route": {"would_merge": False, "reasons": ["rank pr"]}}
+
+    for minutes in (0, 25):
+        _run(out, slow, now=NOW + timedelta(minutes=minutes))
+    assert asked == ["1", "2", "3", "1"]
+
+
+def test_an_answer_cut_off_part_way_is_no_answer(monkeypatch) -> None:
+    import http.client
+
+    def urlopen(_req, timeout):
+        raise http.client.IncompleteRead(b"{")
+
+    monkeypatch.setattr("auditor.http_open.urlopen", urlopen)
+    with pytest.raises(merge_bot.Unanswered):
+        merge_bot.api("http://audit.example")("GET", "/x", None, "")
+
+
+def test_the_api_client_sends_the_agents_own_token_only_where_asked_and_reads_a_refusal(monkeypatch) -> None:
+    import io
+    import urllib.error
+
+    sent: list = []
+
+    class Answer(io.BytesIO):
+        pass
+
+    def urlopen(req, timeout):
+        sent.append(req)
+        if req.get_method() == "POST":
+            raise urllib.error.HTTPError(req.full_url, 409, "no", {}, io.BytesIO(b'{"detail": {"merged": false, "reasons": ["r"]}}'))
+        return Answer(b'{"route": {}}')
+
+    monkeypatch.setattr("auditor.http_open.urlopen", urlopen)
+    monkeypatch.setattr("auditor.agent_tokens.session_token", lambda agent: f"tok-{agent}")
+    call = merge_bot.api("http://audit.example")
+    assert call("GET", "/x", None, "") == {"route": {}}
+    assert call("POST", "/y", {"a": 1}, GROK) == {"merged": False, "reasons": ["r"]}
+    assert [r.get_header("X-api-token") for r in sent] == [None, f"tok-{GROK}"]
+    assert sent[0].get_header("X-audit-origin") == "merge-bot"
+    with pytest.raises(ValueError):
+        merge_bot.api("file:///etc")

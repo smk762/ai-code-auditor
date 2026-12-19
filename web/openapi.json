@@ -2089,6 +2089,13 @@
             "title": "Looked At",
             "type": "integer"
           },
+          "merged": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Merged",
+            "type": "array"
+          },
           "started_at": {
             "title": "Started At",
             "type": "string"
@@ -2110,6 +2117,7 @@
           "looked_at",
           "stopped",
           "held",
+          "merged",
           "waiting"
         ],
         "title": "BotPass",
@@ -3381,7 +3389,8 @@
             "enum": [
               "conflict",
               "red",
-              "review"
+              "review",
+              "green"
             ],
             "title": "Works",
             "type": "string"

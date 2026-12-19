@@ -32,20 +32,20 @@ function Result({ of: f }: { of: Fix }) {
 }
 
 const BOT: Record<Fixes["bots"][number]["works"], string> = {
-  conflict: "Conflict resolution bot", red: "Red CI bot", review: "Review bot",
+  conflict: "Conflict resolution bot", red: "Red CI bot", review: "Review bot", green: "Merge bot",
 };
 
 function Crew({ of: bots }: { of: Fixes["bots"] }) {
   const waiting = bots.flatMap((b) => (b.last_pass?.waiting ?? []).map((w) => ({ ...w, bot: BOT[b.works] })));
   return (
-    <Card title="Cleanup crew" hint="Each bot looks every 5 minutes and works one kind of blocked PR, on the model that opened it.">
-      <Table id="crew" heads={["Bot", "State", "Last pass", { num: "Blocked PRs" }, "Started nothing because"]} rows={bots} keyOf={(b) => b.bot}
+    <Card title="Cleanup crew" hint="Each bot looks every 5 minutes and works one kind of agent PR. The merge bot asks the server for each green PR; the server decides.">
+      <Table id="crew" heads={["Bot", "State", "Last pass", { num: "PRs" }, "Started nothing because"]} rows={bots} keyOf={(b) => b.bot}
         empty="No bots." cells={(b) => [BOT[b.works], <Tag key="" tone={b.status === "ok" ? "ok" : b.enabled ? "warn" : ""} title={b.why}>{b.status === "ok" ? "on" : b.status}</Tag>,
           b.last_pass ? <span key="" className="nowrap" title={b.last_pass.started_at}>{ago(b.last_pass.started_at)}</span> : "not yet",
-          b.last_pass ? `${int(b.last_pass.looked_at)}${b.last_pass.held ? ` (${int(b.last_pass.held)} held)` : ""}` : "—",
+          b.last_pass ? `${int(b.last_pass.looked_at)}${b.last_pass.held ? ` (${int(b.last_pass.held)} held)` : ""}${b.last_pass.merged.length ? ` (${int(b.last_pass.merged.length)} merged)` : ""}` : "—",
           <span key="" className="long">{b.last_pass?.stopped || b.why || "—"}</span>]} />
-      <Table id="waiting" heads={["PR", "Bot", "Why it has no session"]} rows={waiting} keyOf={(w) => `${w.bot} ${w.url}`}
-        empty="No blocked PR is waiting." cells={(w) => [<PrLink key="" url={w.url} />, w.bot, <span key="" className="long">{w.why}</span>]} />
+      <Table id="waiting" heads={["PR", "Bot", "Why it waits"]} rows={waiting} keyOf={(w) => `${w.bot} ${w.url}`}
+        empty="No PR is waiting." cells={(w) => [<PrLink key="" url={w.url} />, w.bot, <span key="" className="long">{w.why}</span>]} />
     </Card>
   );
 }

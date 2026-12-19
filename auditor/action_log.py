@@ -69,7 +69,7 @@ READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 ORIGIN_HEADER = "X-Audit-Origin"
 SESSION_HEADER = "X-Audit-Session"
 # What this repo's own clients send as their origin. Another client may send any label: it is a claim either way.
-ORIGINS = ("cli", "pack-loop", "revalidate", "awaiting-evidence", "mcp")
+ORIGINS = ("cli", "pack-loop", "revalidate", "awaiting-evidence", "mcp", "merge-bot")
 LABEL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,79}\Z")
 _UA_RE = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,39}")
 DETAIL_KEYS_MAX = 40

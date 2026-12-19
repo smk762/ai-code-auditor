@@ -191,9 +191,11 @@ test.describe("PR fixes", () => {
     await expect(page.locator("#agents tbody tr").nth(0)).toContainText("50% (1/2)");
     await expect(page.locator("#waiting")).toContainText("harbour#77");
     const bots = page.locator("#crew tbody tr");
-    await expect(bots).toHaveCount(3);
+    await expect(bots).toHaveCount(4);
     await expect(bots.nth(1)).toContainText("Red CI bot");
     await expect(bots.nth(2)).toContainText("off");
+    await expect(bots.nth(3)).toContainText("2 (1 merged)");
+    await expect(page.locator("#waiting")).toContainText("rank pr for MEDIUM");
   });
 
   test("filter by agent and result, in the address", async ({ page }) => {

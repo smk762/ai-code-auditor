@@ -30,7 +30,7 @@ import json
 import logging
 import re
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
@@ -317,18 +317,19 @@ def _authored(p: Mapping[str, Any], st: Mapping[str, Any]) -> bool:
 
 
 def selection(output_dir: str | Path, *, view: Callable[[str], dict[str, Any]] | None = None,
-              now: datetime | None = None, max_age_s: int = CACHE_S) -> list[dict[str, Any]]:
-    """The blocked agent PRs, oldest-numbered first within a repo: each with its state, author, the agent that
+              now: datetime | None = None, max_age_s: int = CACHE_S,
+              states: Sequence[str] = STATES) -> list[dict[str, Any]]:
+    """The blocked agent PRs (or those in *states*: merge_bot's are ``green``), oldest-numbered first within a repo: each with its state, author, the agent that
     should take it and why, and its live lease (or None)."""
     out = Path(output_dir)
     now = now or datetime.now(UTC)
     prs = tracked(out)
-    states = _states(out, prs, view or gh_view, now, max_age_s)
+    shown = _states(out, prs, view or gh_view, now, max_age_s)
     held = leases(out, now=now)
     items = []
     for url, p in prs.items():
-        st = states.get(url) or {}
-        if st.get("state") not in STATES or not _authored(p, st):
+        st = shown.get(url) or {}
+        if st.get("state") not in states or not _authored(p, st):
             continue
         items.append({"url": url, "repo": p["repo"], "number": p["number"], "state": st["state"],
                       "branch": st.get("branch") or "", "author": p["author"], "source": p["source"],

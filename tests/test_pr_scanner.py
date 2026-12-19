@@ -460,7 +460,7 @@ def test_one_bots_failure_or_a_long_pass_is_contained_when_all_run_in_turn(out: 
     args = argparse.Namespace(bot="", dry_run=True, claude="", json=False)
     with pytest.raises(SystemExit, match="conflict_resolution_bot: RuntimeError: boom"):
         cli._run_pr_scanner(args, str(out))
-    assert ran == list(pr_scanner.BOTS) and "review_bot" in capsys.readouterr().out
+    assert ran == list(pr_scanner.SESSION_BOTS) and "review_bot" in capsys.readouterr().out
     ran.clear()
     monkeypatch.setattr(pr_scanner, "START_WITHIN_S", -1)  # too late to start any
     cli._run_pr_scanner(args, str(out))
@@ -472,7 +472,7 @@ def test_a_bot_switched_off_reads_nothing_and_a_bad_switch_is_refused(out: Path,
     forge = Forge({1: RED})
     off = pr_scanner.Bot("red_ci_bot", "red", enabled=False)
     assert "is off" in _scan(out, forge, off, ci=_never).stopped and forge.asked == []
-    for name in pr_scanner.BOTS:
+    for name in pr_scanner.SESSION_BOTS:
         assert standing_agents.get(pr_scanner.bot(name).agent_id)  # the shipped settings are whole
     bad = tmp_path / "crew.yaml"
     for text in ("bots: {}", "bots: {red_ci_bot: {enabled: 'no', retry_minutes: 30, max_sessions: 2}}",

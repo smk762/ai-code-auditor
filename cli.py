@@ -811,6 +811,10 @@ def _build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--claude", default="", help="Claude Code binary (default $AI_AUDIT_PACK_LOOP_CLAUDE or claude)")
     ps.add_argument("--json", action="store_true", help="Print the pass as JSON")
 
+    mb = sub.add_parser("merge-bot", help="One pass of merge_bot (auditor/merge_bot.py): ask the server to merge each "
+                        "green pack-loop PR it says its agent may merge (no LLM)")
+    mb.add_argument("--dry-run", action="store_true", help="Say what it would ask for; merge nothing")
+
     ab = sub.add_parser("agent-box", help="The agent box pack-loop sessions run in (auditor/agent_box.py): setup "
                         "builds the images, network and egress proxy; check also proves what a box can reach and "
                         "mints the agent App's token for a repo (no LLM)")
@@ -1527,7 +1531,7 @@ def _run_pr_scanner(args, out: str) -> None:
     if not args.dry_run and not public_base_url():
         raise SystemExit("pr-scanner: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")
     reps, failed, began = [], [], time.monotonic()
-    for name in ([args.bot] if args.bot else pr_scanner.BOTS):
+    for name in ([args.bot] if args.bot else pr_scanner.SESSION_BOTS):
         if time.monotonic() - began > pr_scanner.START_WITHIN_S:
             print(f"pr-scanner: {name} waits for the next pass: this one has run too long to start it", file=sys.stderr)
             continue
@@ -1544,6 +1548,16 @@ def _run_pr_scanner(args, out: str) -> None:
           else "\n".join(pr_scanner.render(r) for r in reps))
     if failed:
         raise SystemExit("pr-scanner: " + "; ".join(failed))
+
+
+def _run_merge_bot(args, out: str) -> None:
+    from auditor import merge_bot, pr_scanner
+    from conductor.publish import public_base_url
+
+    if not (base := public_base_url()):
+        raise SystemExit("merge-bot: AI_AUDIT_PUBLIC_BASE_URL is unset; it asks the audit API")
+    rep = merge_bot.run(out, pr_scanner.bot(merge_bot.NAME), ask=merge_bot.api(base), dry_run=args.dry_run)
+    print(merge_bot.render(rep, dry_run=args.dry_run))
 
 
 def _claim_night(out: str) -> None:
@@ -4020,6 +4034,8 @@ def main() -> None:
         _run_readiness(args)
     elif args.command == "pack-loop":
         _run_pack_loop(args, _output_dir_default())
+    elif args.command == "merge-bot":
+        _run_merge_bot(args, _output_dir_default())
     elif args.command == "pr-scanner":
         _run_pr_scanner(args, _output_dir_default())
     elif args.command == "feedback-patterns":

@@ -134,3 +134,27 @@ agents:
       until: 2026-12-31
       stop_after_failures: 3
       spend_cap_usd: 50
+  merge-bot:
+    # Not a chat session either: `ai-audit merge-bot` every 5 minutes (auditor/merge_bot.py). It runs no model.
+    started: 2026-12-19
+    responsibility: A green pack-loop PR its agent may merge is merged within minutes, instead of waiting for a person.
+    operations:
+      look_at: |
+        Each pass: the green PRs in the pack loop's prs.json. For each, GET /audit/autonomy/decide; where it says the
+        merge route would merge the PR, POST /audit/autonomy/merge as the PR's own agent. Every other green PR is left
+        with the server's reason.
+      ask_first: Any merge the server's route doesn't make, or any change to a rank, a grant or the merge policy.
+    cadence:
+      every_hours: 1
+      when: every 5 minutes, all day (the host's clock); a pass that merges nothing is recorded at most hourly
+      grace_hours: 2
+    key_result:
+      done_when: Green PRs an agent may merge no longer wait for a person, and none it merged is reverted; the last run
+        says keep the timer or turn it off.
+      checked_by: server_merges.jsonl and the nightly merge reconciliation; the trust report's harm record per agent.
+    engagement: The bot messages no one. A failed pass is recorded as failed, and three in a row stop it; the
+      watchdog tells the user when it stops or goes missing.
+    term:
+      until: 2027-01-31
+      stop_after_failures: 3
+      spend_cap_usd: 0
