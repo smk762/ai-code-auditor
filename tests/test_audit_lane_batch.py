@@ -472,3 +472,26 @@ def test_a_send_that_made_no_batch_frees_its_hold(env: Path, kind: str) -> None:
     with pytest.raises(br.BatchNotSent):
         br.submit_queue(c, q)
     assert get_ledger().reserved("audit") == 0
+
+
+def test_a_failed_hold_move_keeps_the_original_reservation(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """pack-ai-code-auditor-0f78bc40e2: if re-reserving under the batch id fails, the original send hold must stay."""
+    sdk = _SDK()
+    c = _client(sdk)
+    q = c.batch_queue = br.audit_queue(c)
+    c.analyze_code(_unit(), "/m/r")
+    ledger = get_ledger()
+    real_reserve = ledger.reserve
+    calls = 0
+
+    def fail_second(*args: Any, **kwargs: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("sqlite busy")
+        real_reserve(*args, **kwargs)
+
+    monkeypatch.setattr(ledger, "reserve", fail_second)
+    bid = br.submit_queue(c, q)
+    assert bid == "msgbatch_1" and calls == 2
+    assert ledger.reserved("audit") > 0

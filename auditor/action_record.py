@@ -546,11 +546,14 @@ def build(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]],
             success: bool | None = bool(row.get("status_after") == "resolved" or row.get("pr_url"))
         else:
             outcome = word or (str(row.get("action") or "") or None)
-            success = not err and word in ("pushed", "rerun")
+            success = not err and word in ("pushed", "rerun", "reviewed")
             err = err or (word if word == "cant_fix" else None)
+        facts = _pack_facts(s.pack_id or None, index, security or {})
+        if facts["repo"] is None and s.kind == "ci_fix":  # a registered PR has no pack to name its repo
+            facts["repo"] = str(row.get("repo") or "") or None
         out.append(ActionRecord(
             at=_iso(s.start), id=f"{s.kind}:{s.sid or _iso(s.start)}", agent=s.agent or SYSTEM, model=s.model or None,
-            action_type=s.kind, **_pack_facts(s.pack_id or None, index, security or {}), outcome=outcome,
+            action_type=s.kind, **facts, outcome=outcome,
             success=success, error_class=err, tokens_in=tin, tokens_out=tout, usd=cost, cost_basis=basis,
             billing=s.billing if s.billing in BILLINGS else "unknown",
             duration_ms=round(float(row.get("duration_s") or 0) * 1000) or None, request_id=None,

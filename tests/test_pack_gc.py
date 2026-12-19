@@ -207,6 +207,18 @@ def test_nightly_covers_ignores_ancestor_dirs_outside_repo_root() -> None:
                                       repo="ai-code-auditor")
 
 
+def test_nightly_covers_outside_repo_root_without_repo_does_not_match_ancestors() -> None:
+    """A path not under repo_root, and no repo name, is not covered.
+
+    ``relative_to`` raises. Absolute parts used to decide: ``/tmp/.../app.py`` looked covered,
+    while ``/srv/build/.../app.py`` looked ignored because of the ancestor ``build``. Ancestors
+    are not matched; both are not covered.
+    """
+    assert not pack_gc.nightly_covers("/tmp/workspace/src/app.py", repo_root="/var/mirrors/unrelated")
+    assert not pack_gc.nightly_covers("/srv/build/ai-code-auditor/auditor/pack_gc.py",
+                                      repo_root="/var/mirrors/unrelated")
+
+
 def test_diff_audit_ttl_and_ask_never_expires() -> None:
     m = {"x": FakeMirror({"app/calc.py": CODE})}
     old = NOW + timedelta(days=40)
@@ -635,6 +647,22 @@ def test_gc_is_refused_when_no_auth_is_configured(live, monkeypatch) -> None:
     r = TestClient(app).post("/audit/packs/gc?dry_run=0")
     assert r.status_code == 401 and "AI_AUDIT_API_TOKEN" in r.json()["detail"]
     assert load_pack(live["out"], live["gone"])["status"] == "open"
+
+
+def test_a_report_name_that_leaves_the_output_dir_is_refused(tmp_path: Path, memdb, monkeypatch) -> None:
+    """``run``'s report_name is a caller argument joined under the output dir and written. A name that
+    climbs out (what POST /audit/packs/gc, the CLI and the nightly/merge jobs call ``run`` with, if a
+    caller ever passes one) must be refused before the write, not created beside the output dir."""
+    from argus_cortex.fs import PathRefused
+
+    out = tmp_path / "reports"
+    out.mkdir()
+    escaped = tmp_path / "escaped.json"
+    monkeypatch.setattr(pack_gc, "mirror_paths", lambda *_a, **_k: {})
+    with pytest.raises(PathRefused):
+        pack_gc.run(out, report_name="../escaped.json")
+    assert not escaped.exists()
+    assert not list(out.glob("*.json"))
 
 
 def test_run_quietly_toggle_and_errors(tmp_path: Path, monkeypatch) -> None:

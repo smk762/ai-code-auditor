@@ -592,16 +592,135 @@ def test_a_conflict_is_merged_without_a_model_when_it_merges_cleanly(tree: Path,
     res = _ci(tree, tmp_path, provider, "conflict")
     assert res["result"] == "RESULT: pushed dev merged cleanly" and provider.bodies == []
     assert (tree / "other.txt").exists() and res["total_cost_usd"] == 0.0
-    # a real conflict is a person's: the merge is aborted and the branch is as it was
+
+
+def _conflicting(tree: Path) -> str:
+    """The branch and dev change the same line; the branch's head."""
+    (tree / "pkg" / "m.py").write_text("def pages(n, size):\n    return -(-n // size)\n")
+    _git(tree, "commit", "-q", "-am", "fix")
+    _git(tree, "push", "-q", "-u", "origin", "fix/pack-loop-p1")
     _git(tree, "checkout", "-q", "dev")
     (tree / "pkg" / "m.py").write_text("def pages(n, size):\n    return (n + size - 1) // size\n")
-    _git(tree, "commit", "-q", "-am", "dev fixes it another way")
+    _git(tree, "commit", "-q", "-am", "dev moves")
     _git(tree, "push", "-q", "origin", "dev")
     _git(tree, "checkout", "-q", "fix/pack-loop-p1")
-    head = _git(tree, "rev-parse", "HEAD")
+    return _git(tree, "rev-parse", "HEAD").strip()
+
+
+def test_a_real_conflict_is_resolved_by_the_model_and_pushed_as_a_merge(tree: Path, tmp_path: Path, keys,
+                                                                        outside_models_allowed) -> None:
+    head = _conflicting(tree)
+    provider = Provider([_call("done", summary="kept both")],  # refused: the markers are still there
+                        [_call("write_file", path="pkg/m.py",
+                               content="def pages(n, size):\n    return (n + size - 1) // size  # rounds up\n")],
+                        [_call("done", summary="Took dev's form; it rounds up as the PR's does.")])
+    # an interactive agent's PR: the session works at the branch's tip with no local branch
+    _git(tree, "checkout", "-q", "--detach")
     res = _ci(tree, tmp_path, provider, "conflict")
-    assert res["result"].startswith("RESULT: cant_fix") and provider.bodies == []
-    assert _git(tree, "rev-parse", "HEAD") == head and not _git(tree, "status", "--porcelain").strip()
+    assert res["result"].startswith("RESULT: pushed Took dev's form") and not res["is_error"]
+    assert "conflict markers are left in pkg/m.py" in provider.bodies[1]["body"]
+    assert "<<<<<<< " not in (tree / "pkg" / "m.py").read_text()
+    parents = _git(tree, "log", "-1", "--format=%P").split()
+    assert parents == [head, _git(tree, "rev-parse", "origin/dev").strip()]  # a merge commit, both sides kept
+    assert "Agent: fix-loop:grok-4.7" in _git(tree, "log", "-1", "--format=%B")
+    _git(tree, "fetch", "-q", "origin")
+    assert _git(tree, "rev-parse", "HEAD") == _git(tree, "rev-parse", "origin/fix/pack-loop-p1")
+
+
+def test_a_divider_left_behind_is_refused_and_a_headings_underline_is_not(tree: Path, tmp_path: Path, keys,
+                                                                          outside_models_allowed) -> None:
+    _conflicting(tree)
+    both = '"""\nM pages\n=======\n"""\nA = 1\n%sB = 2\n'
+    provider = Provider([_call("write_file", path="pkg/m.py", content=both % "=======\n")],
+                        [_call("done", summary="kept both")],
+                        [_call("write_file", path="pkg/m.py", content=both % "")],
+                        [_call("done", summary="Kept both.")])
+    (tree / "pkg" / "m.py").write_text(both % "" + "C = 3\n")
+    _git(tree, "commit", "-q", "-am", "a heading underlined with seven signs")
+    res = _ci(tree, tmp_path, provider, "conflict")
+    assert "conflict markers are left in pkg/m.py" in provider.bodies[2]["body"]
+    assert res["result"].startswith("RESULT: pushed Kept both.")
+
+
+def test_a_conflict_resolved_to_the_branchs_own_side_is_still_a_merge_to_push(tree: Path, tmp_path: Path, keys,
+                                                                             outside_models_allowed) -> None:
+    head = _conflicting(tree)
+    provider = Provider([_call("write_file", path="pkg/m.py",
+                               content="def pages(n, size):\n    return -(-n // size)\n")],
+                        [_call("done", summary="The PR's form already does what dev's does.")])
+    res = _ci(tree, tmp_path, provider, "conflict")
+    assert res["result"].startswith("RESULT: pushed")
+    assert _git(tree, "log", "-1", "--format=%P").split() == [head, _git(tree, "rev-parse", "origin/dev").strip()]
+
+
+@pytest.mark.parametrize("state", ["red", "conflict", "clean merge"])
+def test_a_push_that_is_refused_leaves_no_commit_behind(tree: Path, tmp_path: Path, keys, outside_models_allowed,
+                                                        state: str) -> None:
+    """The author pushed meanwhile: a commit kept here would make every later session refuse the worktree."""
+    head = _conflicting(tree)
+    if state == "clean merge":
+        (tree / "pkg" / "m.py").write_text("def pages(n, size):\n    return (n + size - 1) // size\n")
+        _git(tree, "commit", "-q", "-am", "as dev has it")
+        head = _git(tree, "rev-parse", "HEAD").strip()
+    hook = tmp_path / "origin.git" / "hooks" / "pre-receive"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    provider = Provider([_call("write_file", path="pkg/m.py", content="def pages(n, size):\n    return 1\n")],
+                        [_call("done", summary="x")])
+    res = _ci(tree, tmp_path, provider, state.replace("clean merge", "conflict"))
+    assert res["is_error"] and (provider.bodies == []) == (state == "clean merge")
+    assert _git(tree, "rev-parse", "HEAD").strip() == head and not _git(tree, "status", "--porcelain").strip()
+
+
+def test_a_merge_that_stops_without_a_conflict_is_not_left_started(tree: Path, tmp_path: Path, keys,
+                                                                   monkeypatch) -> None:
+    head = _conflicting(tree)
+    real = fix_loop._git
+
+    def git(cwd, *args, **kw):
+        if "origin/dev" in args and "merge" in args:
+            with pytest.raises(subprocess.CalledProcessError):
+                real(cwd, *args, **kw)
+            raise subprocess.TimeoutExpired("git merge", 300)  # killed once the merge was under way
+        return real(cwd, *args, **kw)
+
+    monkeypatch.setattr(fix_loop, "_git", git)
+    res = _ci(tree, tmp_path, Provider(), "conflict")
+    assert "TimeoutExpired" in res["result"] and not (tree / ".git" / "MERGE_HEAD").exists()
+    assert _git(tree, "rev-parse", "HEAD").strip() == head
+
+
+def test_a_conflict_nobody_resolves_leaves_the_branch_as_it_was(tree: Path, tmp_path: Path, keys,
+                                                                outside_models_allowed) -> None:
+    head = _conflicting(tree)
+    res = _ci(tree, tmp_path, Provider([_call("cant_fix", reason="the sides disagree")]), "conflict")
+    assert res["result"] == "RESULT: cant_fix the sides disagree"
+    assert _git(tree, "rev-parse", "HEAD").strip() == head and not _git(tree, "status", "--porcelain").strip()
+    assert not (tree / ".git" / "MERGE_HEAD").exists()
+
+
+def test_a_conflict_with_a_deleted_file_or_a_refused_model_starts_no_session(tree: Path, tmp_path: Path, keys) -> None:
+    head = _conflicting(tree)
+    res = _ci(tree, tmp_path, Provider(), "conflict")  # this repo hasn't opted in to outside models
+    assert "OutsideModelRefused" in res["result"] and _git(tree, "rev-parse", "HEAD").strip() == head and not _git(tree, "status", "--porcelain").strip()
+    _git(tree, "reset", "-q", "--hard", "HEAD~1")
+    head = _conflicting_deleted(tree)
+    provider = Provider()
+    res = _ci(tree, tmp_path, provider, "conflict")
+    assert res["result"].startswith("RESULT: cant_fix") and "deleted" in res["result"] and provider.bodies == []
+    assert _git(tree, "rev-parse", "HEAD").strip() == head and not _git(tree, "status", "--porcelain").strip()
+
+
+def _conflicting_deleted(tree: Path) -> str:
+    (tree / "pkg" / "m.py").write_text("def pages(n, size):\n    return -(-n // size)\n")
+    _git(tree, "commit", "-q", "-am", "fix")
+    _git(tree, "checkout", "-q", "dev")
+    _git(tree, "rm", "-q", "pkg/m.py")
+    _git(tree, "commit", "-q", "-m", "dev deletes it")
+    _git(tree, "push", "-q", "origin", "dev")
+    _git(tree, "checkout", "-q", "fix/pack-loop-p1")
+    return _git(tree, "rev-parse", "HEAD").strip()
 
 
 def test_scope_is_checked_by_the_real_rule(monkeypatch) -> None:

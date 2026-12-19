@@ -260,4 +260,4 @@ def handoff(base_url: str, repo: str, pr: int) -> dict[str, Any]:
     ])
     return {"repo": repo, "pr": pr, "prompt": prompt, "url": url,
             "instruction": "Fetch your instructions from the ai-code-auditor and follow them: "
-                           f"curl -s '{url}&format=text'"}
+                           f"curl -s \"{url}&format=text\""}

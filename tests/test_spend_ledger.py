@@ -318,3 +318,26 @@ def test_a_paid_call_the_ledger_cant_record_stops_later_calls(ledger_env: Path, 
         led.check("hunt")
     with pytest.raises(BudgetExceeded):  # the next turn is refused before it is sent
         llm.tool_turn(client, model="claude-opus-5-5", system="s", messages=[], tools=[], lane="hunt")
+
+
+def test_reserve_does_not_credit_held_usd_from_another_lane_or_provider(ledger_env: Path, set_limits) -> None:
+    """pack-ai-code-auditor-0f461f291f: replacing a key must credit only the caps its old hold occupied."""
+    set_limits({
+        "spend.total_usd": 10.0,
+        "spend.lanes.wiki_usd": 5.0,
+        "spend.lanes.audit_usd": 1.0,
+        "spend.lanes.classes_usd": 5.0,
+        "spend.providers.xai_usd": 0.5,
+    })
+    led = SpendLedger(ledger_env)
+    # Cross-lane: key held in wiki ($1.50) must not inflate audit's $1.00 lane cap
+    led.reserve("wiki", {"k1": 1.50})
+    with pytest.raises(BudgetExceeded):
+        led.reserve("audit", {"k1": 1.50})
+    # Same-lane replacement still fits without double-counting
+    led.reserve("wiki", {"k1": 4.50})
+    assert led.reserved("wiki") == pytest.approx(4.50)
+    # Cross-provider: key held under anthropic ($1.00) must not inflate xai's $0.50 provider cap
+    led.reserve("classes", {"k2": 1.00}, model="claude-haiku-5-5")
+    with pytest.raises(BudgetExceeded):
+        led.reserve("classes", {"k2": 0.80}, model="grok-4.7")

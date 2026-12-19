@@ -34,6 +34,13 @@ _warned_unset = False
 _warned_plain = False
 
 
+def agent_api_base() -> str:
+    """The API base for text an agent runs: the configured public base, else ``$AI_AUDIT_PUBLIC_BASE_URL`` for the
+    reader's own shell to fill in (so a curl double-quotes its URL). Never the request's Host: these routes take no
+    auth, and that header is the caller's."""
+    return public_base_url() or f"${PUBLIC_BASE_URL_ENV}"
+
+
 def public_base_url() -> str:
     """The audit API's public base from ``AI_AUDIT_PUBLIC_BASE_URL``, or ``""`` when it is unset.
 

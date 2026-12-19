@@ -6,5 +6,6 @@
   "report.json": "/audit/reports/nightly_repo_report.md/view.json",
   "mcp.json": "/audit/mcp.json",
   "opened.json": "/audit/prs/opened.json",
+  "fixes.json": "/audit/prs/fixes.json",
   "handoff.json": "/audit/prs/opened/handoff?repo=lantern&pr=210"
 }

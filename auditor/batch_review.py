@@ -475,11 +475,10 @@ def submit_queue(llm: LLMClient, queue: BatchQueue) -> str | None:
                              "(batch_review._harvest) or its spend goes unrecorded", bid, exc)
             else:
                 time.sleep(1)
-    try:  # the holds move to the batch's own keys, which its harvest releases
-        ledger.release(list(held))
+    try:  # the holds move atomically to the batch's own keys, which its harvest releases
         ledger.reserve(AUDIT_LANE, {_hold_key(bid, k): v for k, v in usd.items()}, model=llm.model,
-                       ttl_s=BATCH_STALE_S + 3600)
-    except Exception as exc:  # the batch is sent; its replies are still recorded at harvest
+                       ttl_s=BATCH_STALE_S + 3600, replace=list(held))
+    except Exception as exc:  # the batch is sent; the original send-token holds stay until harvest or expiry
         logger.warning("audit batch %s: hold not moved to its id: %s", bid, exc, exc_info=True)
     for k in queue.items:
         queue.wait_on(k, bid)

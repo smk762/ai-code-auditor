@@ -232,11 +232,16 @@ def _is_bombadil_job(job: dict[str, Any]) -> bool:
     return False
 
 
+# Cut at a shell operator. A bare split on '>' turns `2>&1` into a stray `2` argument,
+# because the '&' is already past the cut and never gets a chance to act.
+_SHELL_CUT = re.compile(r"\s*(\d*>>?&?\d*|\||&&?|;)")
+
+
 def _command(script: str, marker: str) -> str:
     for line in script.splitlines():
         stripped = line.strip()
         if marker in stripped and stripped.startswith(("node ", "npm ")):
-            return stripped.split("|", 1)[0].split(">", 1)[0].split("&", 1)[0].strip()
+            return _SHELL_CUT.split(stripped, maxsplit=1)[0].strip()
     return ""
 
 

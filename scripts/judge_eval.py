@@ -65,6 +65,20 @@ def replay(sample: Path, mirrors: dict[str, Path]) -> tuple[list, list]:
         out[row["set"]].append((k, unit))
     return out[judge_eval.REAL], out[judge_eval.FALSE]
 
+
+def _case_ids(rows: list) -> list[tuple]:
+    """Identity of each case in a sample.json list: set, pack and unit, in recorded order.
+
+    A resumed run judges these ids again. Anything that is not an object is not a case, so a resume
+    that cannot name them is refused rather than treated as the same sample."""
+    ids = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("sample.json case is not an object")
+        ids.append((row.get("set"), row.get("pack"), row.get("unit")))
+    return ids
+
+
 def main() -> int:
     try:
         return _main()
@@ -121,11 +135,13 @@ def _main() -> int:
     me.MODE, me.BATCH_ROOT = me.eval_mode(args.sync), ROOT / "reports"
     run_args = {k: getattr(args, k) for k in ("n_real", "n_false", "seed", "mirror", "exclude", "packs_dir")}
     out = me.open_run(ROOT / "reports" / "judge_eval", "je", args.resume, run_args) if args.resume else None
+    resuming = out is not None
     packs_dir = Path(args.packs_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or ROOT / "reports")
     mirrors = {r.name: resolve_repo_path(r) for r in load_ecosystem_config().repos if r.enabled}
     from auditor.repro_fidelity import load_labels
 
-    if out is not None:
+    rows = None
+    if resuming:
         sample_path = out / "sample.json"
         try:
             rows = json.loads(sample_path.read_text(encoding="utf-8"))
@@ -137,7 +153,7 @@ def _main() -> int:
     if args.replay:
         real, false = replay(Path(args.replay), mirrors)
         real_skipped, false_pool, pool_skipped, false_skipped = Counter(), false, Counter(), Counter()
-    elif out is not None:
+    elif resuming:
         real, false = replay(out / "sample.json", mirrors)
         real_skipped, false_pool, pool_skipped, false_skipped = Counter(), false, Counter(), Counter()
     else:
@@ -149,6 +165,18 @@ def _main() -> int:
         false_pool, pool_skipped = judge_eval.known_false(packs_dir, mirrors)
         false_pool = [k for k in false_pool if k.pack not in held_out]
         false, false_skipped = prompt_retention.sample(false_pool, args.n_false, args.seed, mirrors)
+    if resuming:
+        # The recorded sample is the source of truth for which cases were already paid for. Replay cuts
+        # those units again; it must not replace sample.json with a freshly built list.
+        rebuilt = judge_eval.sample_rows(real, judge_eval.REAL) + judge_eval.sample_rows(false, judge_eval.FALSE)
+        try:
+            same_cases = _case_ids(rows) == _case_ids(rebuilt)
+        except ValueError as exc:
+            raise me.ResumeRefused(f"--resume {args.resume}: sample.json is not a case list ({exc}); "
+                                   "start a new run instead") from exc
+        if not same_cases:
+            raise me.ResumeRefused(f"--resume {args.resume}: replayed cases do not match the recorded "
+                                   "sample.json; start a new run instead")
     print(f"known real: {len(real)} sampled" + (f"; skipped {dict(real_skipped)}" if real_skipped else ""))
     print(f"known false: {len(false_pool)} eligible, {len(false)} sampled"
           + (f"; skipped {dict(pool_skipped + false_skipped)}" if pool_skipped or false_skipped else ""))
@@ -168,9 +196,10 @@ def _main() -> int:
                         repo_briefing=briefings[k.repo])
         context = llm.build_prompt(u, repo_path=str(mirrors[k.repo]), instructions="")
         prompts.append(me.judge_prompt(context, [judge_eval.finding(k)], mirror=args.mirror))
-    me.write_sample(out / "sample.json", json.dumps(
-        judge_eval.sample_rows(real, judge_eval.REAL) + judge_eval.sample_rows(false, judge_eval.FALSE),
-        indent=1, default=str))
+    if not resuming:
+        me.write_sample(out / "sample.json", json.dumps(
+            judge_eval.sample_rows(real, judge_eval.REAL) + judge_eval.sample_rows(false, judge_eval.FALSE),
+            indent=1, default=str))
 
     rate_in, rate_out = me.PRICES[me.JUDGE.model]
     turns = me.MIRROR_TURNS_EST if args.mirror else 1  # each extra turn re-reads the prompt (cached) and ~3k tokens

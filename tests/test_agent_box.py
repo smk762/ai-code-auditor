@@ -282,6 +282,32 @@ def test_editing_a_nested_box_file_marks_images_stale(tmp_path, monkeypatch):
     assert agent_box.image_source() != after
 
 
+def test_nul_in_box_file_content_cannot_hash_as_another_file_set(tmp_path, monkeypatch):
+    """A file whose bytes embed another path must not hash as that other set.
+
+    ``image_source`` labels the images ``_ensure_infra`` treats as current. NUL framing hashed
+    ``a.txt`` containing ``hi\0b.txt\0zz`` the same as ``a.txt=hi`` plus ``b.txt=zz``, so a changed
+    ``docker/agent-box`` tree could pass the staleness check.
+    """
+    original = tmp_path / "original"
+    original.mkdir()
+    (original / "a.txt").write_bytes(b"hi")
+    (original / "b.txt").write_bytes(b"zz")
+    spliced = tmp_path / "spliced"
+    spliced.mkdir()
+    (spliced / "a.txt").write_bytes(b"hi\0b.txt\0zz")
+
+    monkeypatch.setattr(agent_box, "DOCKER_DIR", original)
+    labelled = agent_box.image_source()
+    monkeypatch.setattr(agent_box, "DOCKER_DIR", spliced)
+    assert agent_box.image_source() != labelled
+
+    cfg = dataclasses.replace(CFG, root=str(tmp_path / "box"))
+    net = {"Internal": True, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
+    with pytest.raises(agent_box.BoxRefused, match="older docker/agent-box files"):
+        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network=net, src=labelled), build=False)
+
+
 def test_the_box_writes_temp_files_to_its_scratch_tmpfs_not_tmp(tmp_path):
     box = agent_box.Box(name="n", dir=tmp_path / "n", branch="b", slug="o/r")
     env = agent_box.box_env(CFG, gh_token="t", agent_token="a", api_key="k", base_url="https://h")

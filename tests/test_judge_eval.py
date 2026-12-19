@@ -485,3 +485,56 @@ def test_resume_rebuilds_cases_from_sample_json_even_when_packs_changed(tmp_path
 
     (run / "sample.json").unlink()
     assert mod.main() == 2  # ResumeRefused when sample.json is missing
+
+
+def test_resume_keeps_the_recorded_sample_instead_of_rewriting_it(tmp_path: Path, monkeypatch, capsys) -> None:
+    """--resume re-judges the recorded cases and leaves sample.json as the interrupted run wrote it.
+
+    A freshly built case list drops fields the record kept and is formatted differently. Rewriting the file
+    (or refusing because the text differs) breaks the resume contract: the recorded sample is the source of
+    truth. A replay whose case ids are not those rows is refused, and still does not replace the file.
+    """
+    from auditor.contracts import CodeUnit
+
+    mod = _script(monkeypatch)
+    unit = CodeUnit(id="r:a.py:f", repo="r", file_path=str(tmp_path / "a.py"), language="python", symbol="f",
+                    kind="function", start_line=1, end_line=2, raw_text="def f():\n    return 1\n", ast_features={})
+    known = judge_eval.Known(pack="pack-r-1", repo="r", severity="MEDIUM", title="t", description="d",
+                              rel_path="a.py", line=1, symbol="f", base_sha="abc")
+    me = mod._model_eval()
+    run_args = {"n_real": 40, "n_false": 40, "seed": 42, "mirror": False, "exclude": [], "packs_dir": ""}
+    run = me.open_run(tmp_path / "reports" / "judge_eval", "je", "", run_args)
+    recorded = [{"set": "real", **dataclasses.asdict(known), "unit": unit.id,
+                 "note": "kept from the interrupted run"}]
+    original = json.dumps(recorded)  # compact, and a field sample_rows does not emit
+    sample_path = run / "sample.json"
+    sample_path.write_text(original, encoding="utf-8")
+
+    monkeypatch.setattr(mod, "ROOT", tmp_path)
+    monkeypatch.setattr(mod, "build_repo_briefing", lambda *a, **k: "")
+    monkeypatch.setattr(mod, "resolve_repo_path", lambda r: tmp_path)
+    monkeypatch.setattr(mod, "load_ecosystem_config",
+                        lambda: type("E", (), {"repos": [type("R", (), {"name": "r", "enabled": True})()]})())
+    monkeypatch.setattr(mod.prompt_retention, "cut_unit", lambda known, mirror: (unit, ""))
+    monkeypatch.delenv("AI_AUDIT_EVAL_SYNC", raising=False)
+    monkeypatch.delenv("AI_AUDIT_OUTPUT_DIR", raising=False)
+
+    class _LLM:
+        def __init__(self, *a, **k):
+            pass
+
+        def build_prompt(self, *a, **k):
+            return "context"
+
+    monkeypatch.setattr(mod, "LLMClient", _LLM)
+    monkeypatch.setattr(sys, "argv", ["judge_eval.py", "--dry-run", "--resume", str(run)])
+    assert mod.main() == 0
+    assert sample_path.read_text(encoding="utf-8") == original
+
+    other = tmp_path / "other-sample.json"
+    other.write_text(json.dumps([{"set": "real", **dataclasses.asdict(dataclasses.replace(known, pack="pack-other")),
+                                  "unit": unit.id}]), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["judge_eval.py", "--dry-run", "--resume", str(run), "--replay", str(other)])
+    assert mod.main() == 2
+    assert "do not match" in capsys.readouterr().err
+    assert sample_path.read_text(encoding="utf-8") == original
