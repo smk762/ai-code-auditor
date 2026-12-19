@@ -166,8 +166,11 @@ def _brief(wf: Workflow, *, artifact_url: str, replay: str) -> str:
 
 
 def _literal(value: Any) -> str:
-    """A workflow scalar, or the default inside ``${{ … || '45m' }}``. An unresolved expression is empty."""
-    text = str(value or "").strip()
+    """A workflow scalar, or the default inside ``${{ … || '45m' }}``. An unresolved expression is empty.
+
+    ``None`` is empty. ``0`` and ``False`` keep their text.
+    """
+    text = "" if value is None else str(value).strip()
     if not text.startswith("${{"):
         return text
     found = _EXPR_DEFAULT.search(text)
@@ -293,24 +296,28 @@ def parse_workflow(text: str, filename: str) -> Workflow | None:
     with_ = _as_dict(bombadil.get("with"))
     defaults = _as_dict(bombadil.get("defaults"))
     run_defaults = _as_dict(defaults.get("run"))
-    workdir = _safe_rel(_literal(run_defaults.get("working-directory") or with_.get("working-directory") or ""))
+    # First set directory. ``or`` would drop a configured 0 or False.
+    wd_raw = run_defaults.get("working-directory")
+    if wd_raw is None or wd_raw == "":
+        wd_raw = with_.get("working-directory")
+    workdir = _safe_rel(_literal(wd_raw))
     steps = _as_list(bombadil.get("steps"))
-    spec_raw = _literal(with_.get("specification") or "")
+    spec_raw = _literal(with_.get("specification"))
     if not spec_raw:
         for step in steps:
             if isinstance(step, dict) and "bombadil-action" in str(step.get("uses") or ""):
                 step_with = _as_dict(step.get("with"))
-                spec_raw = _literal(step_with.get("specification") or "")
+                spec_raw = _literal(step_with.get("specification"))
                 if not workdir:
-                    workdir = _safe_rel(_literal(run_defaults.get("working-directory") or ""))
-                origin = _literal(step_with.get("origin") or "") or DEFAULT_ORIGIN
-                time_limit = _literal(step_with.get("time-limit") or "")
+                    workdir = _safe_rel(_literal(run_defaults.get("working-directory")))
+                origin = _literal(step_with.get("origin")) or DEFAULT_ORIGIN
+                time_limit = _literal(step_with.get("time-limit"))
                 break
         else:
-            origin, time_limit = DEFAULT_ORIGIN, _literal(with_.get("time-limit") or "")
+            origin, time_limit = DEFAULT_ORIGIN, _literal(with_.get("time-limit"))
     else:
-        origin = _literal(with_.get("origin") or "") or DEFAULT_ORIGIN
-        time_limit = _literal(with_.get("time-limit") or "")
+        origin = _literal(with_.get("origin")) or DEFAULT_ORIGIN
+        time_limit = _literal(with_.get("time-limit"))
     spec = _join_workdir(workdir, spec_raw) if spec_raw else _join_workdir(workdir, "bombadil/spec.ts")
     uploads: list[tuple[str, str]] = []
     serve = ""
@@ -322,25 +329,25 @@ def parse_workflow(text: str, filename: str) -> Workflow | None:
         if "upload-artifact" in uses and step_with.get("name"):
             uploads.append((str(step_with["name"]), str(step_with.get("path") or "")))
         if "bombadil-action" in uses:
-            step_origin = _literal(step_with.get("origin") or "")
+            step_origin = _literal(step_with.get("origin"))
             if step_origin:
                 origin = step_origin
-            step_limit = _literal(step_with.get("time-limit") or "")
+            step_limit = _literal(step_with.get("time-limit"))
             if step_limit:
                 time_limit = step_limit
             if not spec_raw:
-                spec = _join_workdir(workdir, _literal(step_with.get("specification") or "") or "bombadil/spec.ts")
+                spec = _join_workdir(workdir, _literal(step_with.get("specification")) or "bombadil/spec.ts")
         found = _command(str(step.get("run") or ""), "server")
         if found.startswith("node "):
             serve = found
     # The trace's upload, not whichever upload (a server log, screenshots) comes last.
     named = [name for name, path in uploads if "bombadil" in f"{name} {path}".lower()]
     artifact = (named or [name for name, _ in uploads] or [DEFAULT_ARTIFACT])[0]
-    build = [_npm_step(_literal(with_.get("build-command") or ""))] if with_.get("build-command") else _build_steps(steps)
+    build = [_npm_step(_literal(with_.get("build-command")))] if with_.get("build-command") else _build_steps(steps)
     build = [s for s in build if s]
     if with_.get("build-command") and "npm ci" not in build:
         build = ["npm ci", *build]
-    serve_dir = _literal(with_.get("serve-dir") or "")
+    serve_dir = _literal(with_.get("serve-dir"))
     if not serve and serve_dir:
         serve = f"serve {serve_dir} on {origin}"
     leak_command = ""
@@ -350,7 +357,7 @@ def parse_workflow(text: str, filename: str) -> Workflow | None:
     leak_steps = _as_list(leak.get("steps"))
     leak_defaults = _as_dict(leak.get("defaults"))
     leak_run = _as_dict(leak_defaults.get("run"))
-    leak_wd = _safe_rel(_literal(leak_run.get("working-directory") or "")) or workdir
+    leak_wd = _safe_rel(_literal(leak_run.get("working-directory"))) or workdir
     for step in leak_steps:
         if not isinstance(step, dict):
             continue
