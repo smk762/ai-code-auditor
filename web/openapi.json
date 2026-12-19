@@ -2081,6 +2081,13 @@
       "BotPass": {
         "additionalProperties": false,
         "properties": {
+          "closable": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Closable",
+            "type": "array"
+          },
           "held": {
             "title": "Held",
             "type": "integer"
@@ -2118,6 +2125,7 @@
           "stopped",
           "held",
           "merged",
+          "closable",
           "waiting"
         ],
         "title": "BotPass",
@@ -3390,7 +3398,8 @@
               "conflict",
               "red",
               "review",
-              "green"
+              "green",
+              "issues"
             ],
             "title": "Works",
             "type": "string"

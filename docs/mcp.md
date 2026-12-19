@@ -52,7 +52,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `cleanup_status()`
 
-**Read-only.** The cleanup crew's bots, which run every 5 minutes on the host: conflict_resolution_bot, red_ci_bot, review_bot and merge_bot (which asks the server to merge green PRs). Each with whether it is on, its standing, its last pass, and why it left each PR it left.
+**Read-only.** The cleanup crew's bots on the host. Every 5 minutes: conflict_resolution_bot, red_ci_bot, review_bot and merge_bot (which asks the server to merge green PRs). Daily: issues_audit_bot (which open issues look fixed or stale). Each with whether it is on, its standing, its last pass, and why it left each PR it left.
 
 ### `merge_decide(repo, pr)`
 
@@ -100,7 +100,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `cleanup_run(bot)`
 
-**Changes state (needs the token).** Ask for one bot's next pass, within 5 minutes, to skip its retry wait (between two sessions on a PR, or two asks for its merge). It starts nothing itself: the bot's switch, the day cap, the leases and each PR's number of attempts still hold.
+**Changes state (needs the token).** Ask for one bot's next pass (within 5 minutes; issues_audit_bot's is daily) to skip its wait: between two sessions on a PR, two asks for its merge, or for enough merged PRs. It starts nothing itself: the bot's switch, the day cap, the leases and each PR's number of attempts still hold.
 
 ### `merge_pr(repo, pr)`
 

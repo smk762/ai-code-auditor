@@ -16,7 +16,7 @@
 # alone, under its own $5 (the unit's --budget-usd). It spends money every day, so the default install leaves it out.
 #
 # --cleanup-crew installs only the cleanup crew's timers: every 5 minutes, a session as its author for each blocked
-# agent PR (auditor/pr_scanner.py), under spend.pr_scanner_day_usd. It spends money every day, so the default install
+# agent PR (auditor/pr_scanner.py), under spend.pr_scanner_day_usd, and once a day a look at the open issues (auditor/issues_audit.py). It spends money every day, so the default install
 # leaves it out too.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -109,10 +109,13 @@ if [[ "$CREW" == 1 ]]; then
   cp -f "$ROOT/contrib/systemd/user/ai-audit-merge-bot.service" "$UNIT_DIR/"
   cp -f "$ROOT/contrib/systemd/user/ai-audit-review-bot.timer" "$UNIT_DIR/"
   cp -f "$ROOT/contrib/systemd/user/ai-audit-merge-bot.timer" "$UNIT_DIR/"
+  cp -f "$ROOT/contrib/systemd/user/ai-audit-issues-audit-bot.service" "$UNIT_DIR/"
+  cp -f "$ROOT/contrib/systemd/user/ai-audit-issues-audit-bot.timer" "$UNIT_DIR/"
   rewrite_home ai-audit-conflict-resolution-bot.service
   rewrite_home ai-audit-red-ci-bot.service
   rewrite_home ai-audit-review-bot.service
   rewrite_home ai-audit-merge-bot.service
+  rewrite_home ai-audit-issues-audit-bot.service
   systemctl --user daemon-reload
   if [[ "$ENABLE" == 1 ]]; then
     # the one timer these three replace: its unit runs all three bots in turn. A pass it has running goes on to its end.
@@ -124,11 +127,12 @@ if [[ "$CREW" == 1 ]]; then
     systemctl --user enable --now ai-audit-red-ci-bot.timer
     systemctl --user enable --now ai-audit-review-bot.timer
     systemctl --user enable --now ai-audit-merge-bot.timer
+    systemctl --user enable --now ai-audit-issues-audit-bot.timer
     loginctl enable-linger "$USER" >/dev/null 2>&1 || true
-    systemctl --user list-timers --all | grep -E 'ai-audit-(conflict-resolution|red-ci|review|merge)-bot' || true
+    systemctl --user list-timers --all | grep -E 'ai-audit-(conflict-resolution|red-ci|review|merge|issues-audit)-bot' || true
   else
     echo "Installed the cleanup crew's timers, not enabled:"
-    echo "  systemctl --user enable --now ai-audit-conflict-resolution-bot.timer ai-audit-red-ci-bot.timer ai-audit-review-bot.timer ai-audit-merge-bot.timer"
+    echo "  systemctl --user enable --now ai-audit-conflict-resolution-bot.timer ai-audit-red-ci-bot.timer ai-audit-review-bot.timer ai-audit-merge-bot.timer ai-audit-issues-audit-bot.timer"
   fi
   exit 0
 fi

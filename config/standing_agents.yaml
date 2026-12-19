@@ -158,3 +158,28 @@ agents:
       until: 2027-01-31
       stop_after_failures: 3
       spend_cap_usd: 0
+  issues-audit-bot:
+    # Not a chat session either: `ai-audit issues-audit`, daily (auditor/issues_audit.py), one Sonnet call per issue read.
+    started: 2026-12-19
+    responsibility: An open issue that merged work already fixed, or that no longer applies, is labelled closable with
+      the PR or commit that shows it, so the open issues are what is left to do.
+    operations:
+      look_at: |
+        Each run, once 10 PRs have merged into dev since the last: the open issues of this repo that changed, that a
+        newly merged PR mentions, whose files changed on dev, or that weren't read for a week. Comment on and label the
+        ones fixed or stale, and comment on what is left of a partly done one.
+      ask_first: Closing an issue, or any other label or edit to one.
+    cadence:
+      every_hours: 24
+      when: daily at 08:45 (the host's clock); a run skipped for too few merged PRs is recorded too
+      grace_hours: 6
+    key_result:
+      done_when: Of the issues it labelled closable, at least 9 in 10 were closed and none was reopened as wrong; the last
+        run says keep the timer or turn it off.
+      checked_by: The closable label's issues on GitHub, closed or with the label taken off.
+    engagement: It comments on an issue only when its verdict or the evidence is new. A failed run is recorded as failed,
+      and three in a row stop it; the watchdog tells the user when it stops or goes missing.
+    term:
+      until: 2027-01-31
+      stop_after_failures: 3
+      spend_cap_usd: 25

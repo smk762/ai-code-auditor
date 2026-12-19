@@ -2804,6 +2804,8 @@ export interface components {
         };
         /** BotPass */
         BotPass: {
+            /** Closable */
+            closable: string[];
             /** Held */
             held: number;
             /** Looked At */
@@ -3199,7 +3201,7 @@ export interface components {
              * Works
              * @enum {string}
              */
-            works: "conflict" | "red" | "review" | "green";
+            works: "conflict" | "red" | "review" | "green" | "issues";
         };
         /** CleanupStatus */
         CleanupStatus: {

@@ -77,7 +77,7 @@ WORDS = Kind(False, 0.0, shape="words")     # a list of names (check ids, …), 
 LANE_DEFAULTS: dict[str, float] = {
     "pack_loop": 60.0, "audit": 15.0, "audit_batch": 100.0, "conductor": 80.0, "wiki": 30.0, "classes": 5.0,
     "prose_rules": 2.0, "fixer_eval": 50.0, "hunter_loop": 15.0, "hunter_weekly": 15.0, "recurrence": 0.0,
-    "pr_scanner": 60.0,
+    "pr_scanner": 60.0, "issues_audit": 25.0,
 }
 PROVIDER_DEFAULT = 10.0
 
@@ -91,6 +91,8 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "spend.pack_loop_session_usd": (Kind(False, 0.0, lo_open=True), 3.0),
     # the most one day of the PR scanner (auditor/pr_scanner.py) may spend, every provider's sessions together; None: no session
     "spend.pr_scanner_day_usd": (USD, 10.0),
+    # the most one run of issues_audit_bot (auditor/issues_audit.py) may spend; None: it reads no issue
+    "spend.issues_audit_run_usd": (USD, 3.0),
     # the most a night's `ai-audit compare run --nightly` (a comparison's fixed sample) may spend on Claude sessions,
     # out of spend.pack_loop_night_usd.anthropic, which the nightly loop then has that much less of; None: none
     "spend.compare_night_usd": (USD, None),

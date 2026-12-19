@@ -815,6 +815,12 @@ def _build_parser() -> argparse.ArgumentParser:
                         "green pack-loop PR it says its agent may merge (no LLM)")
     mb.add_argument("--dry-run", action="store_true", help="Say what it would ask for; merge nothing")
 
+    ia = sub.add_parser("issues-audit", help="One run of issues_audit_bot (auditor/issues_audit.py): say which open issues "
+                        "of this repo merged work already fixed or made stale, under spend.issues_audit_run_usd; --dry-run "
+                        "prices it, free")
+    ia.add_argument("--dry-run", action="store_true", help="Say which issues it would read and the price; no model call")
+    ia.add_argument("--list-only", action="store_true", help="Ask the model, and print the verdicts without posting any")
+
     ab = sub.add_parser("agent-box", help="The agent box pack-loop sessions run in (auditor/agent_box.py): setup "
                         "builds the images, network and egress proxy; check also proves what a box can reach and "
                         "mints the agent App's token for a repo (no LLM)")
@@ -1560,6 +1566,20 @@ def _run_merge_bot(args, out: str) -> None:
         raise SystemExit("merge-bot: AI_AUDIT_PUBLIC_BASE_URL is unset; it asks the audit API")
     rep = merge_bot.run(out, pr_scanner.bot(merge_bot.NAME), ask=merge_bot.api(base), dry_run=args.dry_run)
     print(merge_bot.render(rep, dry_run=args.dry_run))
+
+
+def _run_issues_audit(args, out: str) -> None:
+    from auditor import issues_audit, pr_scanner
+    from auditor.repo_paths import mirror_paths
+
+    github, mirror = issues_audit.github(), mirror_paths().get(issues_audit.REPO)
+    if github is None or mirror is None:
+        raise SystemExit(f"issues-audit: {issues_audit.REPO} has no GitHub mirror in the mirrors config, or no GitHub token")
+    rep = issues_audit.run(out, pr_scanner.bot(issues_audit.NAME), issues_audit.settings(), slug=github[0],
+                           call=github[1], dev=issues_audit.Dev(mirror), dry_run=args.dry_run, list_only=args.list_only)
+    print(issues_audit.render(rep, dry_run=args.dry_run))
+    if rep.failed:
+        raise SystemExit(f"issues-audit: {rep.failed}")
 
 
 def _claim_night(out: str) -> None:
@@ -4038,6 +4058,8 @@ def main() -> None:
         _run_pack_loop(args, _output_dir_default())
     elif args.command == "merge-bot":
         _run_merge_bot(args, _output_dir_default())
+    elif args.command == "issues-audit":
+        _run_issues_audit(args, _output_dir_default())
     elif args.command == "pr-scanner":
         _run_pr_scanner(args, _output_dir_default())
     elif args.command == "feedback-patterns":

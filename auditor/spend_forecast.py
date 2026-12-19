@@ -73,6 +73,7 @@ JOBS: tuple[Job, ...] = (
     # opt-in (install_overnight_timers.sh --cleanup-crew), every 5 minutes under spend.pr_scanner_day_usd. The crew's
     # three bots share the lane and the day cap, so one of them stands for it here: three would count it three times
     Job("ai-audit-red-ci-bot", "cleanup crew", (("pr_scanner", "the cleanup crew's sessions"),)),
+    Job("ai-audit-issues-audit-bot", "issues audit", (("issues_audit", "reading the open issues"),)),  # opt-in, as the crew
     Job("ai-audit-rest", "night conductor", (("conductor", "conductor tasks"), ("hunter_loop", "tool-loop hunters"))),
     Job("ai-audit-wiki-refresh", "weekly wiki refresh", (("wiki", "wiki pages"),)),
     Job("ai-audit-hunt-weekly", "weekly Opus bughunt", (("hunter_weekly", "the bughunt"),)),
@@ -96,6 +97,7 @@ ON_SHORT: dict[str, str] = {
     "classes": "the stage is refused mid-run (as on 2026-12-08), leaving new packs unclassified",
     "pack_loop": "the loop stops when the lane is spent",
     "pr_scanner": "the cleanup crew starts no session that doesn't fit, so blocked PRs wait for the nightly loop",
+    "issues_audit": "the issues that don't fit wait for a later run",
     "conductor": "each task past the cap fails with the reason",
     "hunter_loop": "each hunter past the cap fails with the reason",
     "wiki": "the refresh builds only the repos that fit and defers the rest to the next week",

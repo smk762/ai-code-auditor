@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **issues_audit_bot:** a daily look at this repo's open issues, once 10 PRs have merged since the last. It comments on
+  the ones already fixed or stale with the evidence, and labels them `closable`. It closes nothing.
 - **Triage page:** `/ui/work/triage` (`GET /audit/work/triage`, MCP `triage_list`) lists, per repo, the tasks most worth
   a daytime session: urgent packs, files with many open packs, and what the nightly loop leaves to a person.
 - **Claude running out before morning:** the watchdog sends one notice when Anthropic's recorded credit or monthly
