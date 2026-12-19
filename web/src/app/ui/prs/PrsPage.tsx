@@ -133,6 +133,7 @@ export function PrsPage() {
         <>
           <StaleNote error={error} />
           {!!d.errors.length && <p className="err" role="alert">Not read: {d.errors.map((e) => `${e.repo} (${e.error})`).join("; ")}</p>}
+          {!!d.issues_unread?.length && <p className="muted">Issues not read in {d.issues_unread.join(", ")}: the GitHub token needs read access to issues there. Their pull requests are listed, but an issue there that holds up other work is not.</p>}
           <p className="spoken">{d.spoken || "No open pull requests."}</p>
           <Grid>
             <Linchpins d={d} repo={f.repo} open={open} />
