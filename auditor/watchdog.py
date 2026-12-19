@@ -156,9 +156,9 @@ def check_models(*, scan_probe: Callable[[], tuple[bool, str, str]] | None = Non
 # ── lanes ───────────────────────────────────────────────────────────────────
 
 # Lanes that run in campaigns (an eval, a one-off labelling pass), so a quiet day after one is expected; and the PR
-# scanner's, which spends only while an agent PR is blocked (a quiet day is it working; its standing agent's record
-# shows the timer alive).
-DEFAULT_QUIET_IGNORE = "eval,fixer_eval,recurrence,prose_rules,ask,pr_scanner"
+# scanner's, which spends only while an agent PR is blocked, and the issues audit's, which waits for merged PRs (a
+# quiet day is each working; its standing agent's record shows the timer alive).
+DEFAULT_QUIET_IGNORE = "eval,fixer_eval,recurrence,prose_rules,ask,pr_scanner,issues_audit"
 
 
 @dataclass(slots=True)

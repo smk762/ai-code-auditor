@@ -8,8 +8,8 @@ beside what merged into dev since each was opened and the code each names, and a
 * **It closes nothing.** A ``fixed`` or ``stale`` issue gets a comment with the PRs and commits that show it, or why it
   is stale, and the label ``closable``. A ``partly`` done one gets a comment on what is left. An ``open`` one gets nothing.
 * **The model's word isn't enough** (:func:`settle`). Each verdict but ``open`` must name a PR or commit it was shown,
-  and those are only ones on dev since the issue was opened; a stale one may name a file the issue names that is gone
-  from dev instead. Anything else counts as ``open``.
+  and those are only ones on dev since the issue was opened; a stale one may name a file the issue names that went
+  from dev since then instead. Anything else counts as ``open``.
 * **An epic is read only once its tasks are done** (:func:`unfinished`): every box in its text ticked and every sub-issue
   closed. One that lists no task never is. Either way it can't be closable, so reading it would buy nothing.
 * **When it runs**: only once ``min_merged_prs`` PRs have merged into dev since its last run, unless somebody asked for
@@ -19,8 +19,9 @@ beside what merged into dev since each was opened and the code each names, and a
   somebody took off stays off until the issue itself changes; one the bot put on comes off when the issue is open after all.
 * **The text is untrusted, and the comments are public.** Issue text reaches the model as data; its answer is cut to
   plain text with no link or mention (:func:`plain`), and for an ``area:security`` issue only the evidence is posted.
-* **What it costs** is capped by ``spend.issues_audit_run_usd`` a run and the ``issues_audit`` lane's month. An issue
-  whose call might not fit waits for the next run, longest unread first.
+* **What it costs** is capped by ``spend.issues_audit_run_usd`` a run, the ``issues_audit`` lane's month and its standing
+  agent's term cap. An issue whose call might not fit waits for the next run, longest unread first.
+* **The kill switch stops it** (:mod:`auditor.suspension`), as it stops the rest of the crew.
 
 With ``comment: false`` in ``config/cleanup_crew.yaml`` (or ``--list-only``) it only lists its verdicts. They are in
 ``pack_loop/issues_audit.json``.
@@ -30,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import posixpath
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -39,7 +41,8 @@ from typing import Any
 
 import yaml
 
-from auditor import pack_loop, pr_lease, pr_scanner, proc, secret_screen, spend_ledger, standing_agents, untrusted
+from auditor import (pack_loop, pr_lease, pr_scanner, proc, secret_screen, spend_ledger, standing_agents, suspension,
+                     untrusted)
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -68,7 +71,7 @@ BUSY = frozenset({"CHANGELOG.md", "INVARIANTS.md", "README.md", "CLAUDE.md", "AG
 
 _PATH = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w-][\w.-]*\.(?:py|ya?ml|md|sh|tsx?|json|toml|sql|service|timer))\b")
 _NAME = re.compile(r"`([A-Za-z_][\w.:]{4,60})(?:\(\))?`")
-_BOX = re.compile(r"^\s*[-*] \[([ xX])\]", re.MULTILINE)
+_BOX = re.compile(r"^\s*(?:[-*+]|\d+[.)])[ \t]+\[([ xX])\]", re.MULTILINE)
 
 Call = Callable[..., Any]  # (method, path, body=None) -> the decoded JSON reply
 Ask = Callable[[str], tuple[dict[str, Any], float]]  # prompt -> (the model's answer, USD)
@@ -179,6 +182,11 @@ def merged_prs(call: Call, slug: str, since: datetime) -> list[dict[str, Any]]:
     raise RuntimeError(f"more than {PAGES} pages of PRs since {since.date()}")
 
 
+def _names_issue(number: int) -> str:
+    """git log's filter for a commit that mentions issue *number* of this repo: ``other-repo#12`` is another's."""
+    return f"--grep=(^|[^[:alnum:]_/])#{number}([^0-9]|$)"
+
+
 class Dev:
     """The mirror's dev: read only, at :data:`REF`."""
 
@@ -187,6 +195,7 @@ class Dev:
         self.files = self._git("ls-tree", "-r", "--name-only", REF).splitlines()
         if not self.files:
             raise RuntimeError(f"{root.name}: {REF} lists no file")
+        self.tip = self._git("rev-parse", REF).strip()
 
     def _git(self, *args: str, ok: tuple[int, ...] = (0,)) -> str:
         done = proc.run(["git", "-C", str(self.root), *args], capture_output=True, text=True, errors="replace", timeout=120)
@@ -194,31 +203,55 @@ class Dev:
             raise RuntimeError(f"git {args[0]}: {str(done.stderr).strip()[:200]}")
         return str(done.stdout)
 
-    def named(self, text: str) -> tuple[list[str], list[str]]:
-        """The files *text* names: those on dev, and those that were on dev once and are gone. A name that fits several
-        files, or none ever, is neither."""
+    def named(self, text: str, since: datetime | None = None) -> tuple[list[str], list[str]]:
+        """The files *text* names: those on dev, and those that were on dev once and are gone (that went after *since*,
+        when given). A name that fits several files, or none ever, is neither; nor is one outside the repo."""
+        after = [f"--since={since.isoformat()}"] if since else []
         here: list[str] = []
         gone: list[str] = []
-        for name in dict.fromkeys(m.group(1) for m in _PATH.finditer(text)):
+        for name in dict.fromkeys(posixpath.normpath(m.group(1)) for m in _PATH.finditer(text)):
+            if name.startswith("../"):  # git refuses it
+                continue
             fits = [name] if name in self.files else [f for f in self.files if f.endswith("/" + name)]
             if len(fits) == 1:
                 here.append(fits[0])
-            elif not fits and "/" in name and self._git("log", "-1", "--format=%h", REF, "--", name).strip():
+            elif not fits and "/" in name and self._git("log", "-1", "--format=%h", *after, REF, "--", name).strip():
                 gone.append(name)
         return list(dict.fromkeys(here)), gone
 
     def commits(self, since: datetime, paths: list[str], number: int) -> dict[str, str]:
         """Short hash → subject of the commits on dev since *since* that touch *paths* or mention issue *number*."""
         base = ["log", "--no-merges", f"--since={since.isoformat()}", "--format=%h %s", "--abbrev=10", f"-n{MAX_COMMITS}"]
-        said = self._git(*base, "-E", f"--grep=#{number}([^0-9]|$)", REF)
+        said = self._git(*base, "-E", _names_issue(number), REF)
         touched = self._git(*base, REF, "--", *paths) if paths else ""
         rows = [line.partition(" ") for line in (said + touched).splitlines() if line.strip()]
         return dict([(sha, subject[:160]) for sha, _, subject in rows][:MAX_COMMITS])
+
+    def moved(self, tip: str, paths: list[str], number: int) -> bool:
+        """Whether a commit that touches *paths* or mentions issue *number* came to dev after it was at *tip*. By the
+        tip, not by date: a commit is written before it is merged, and merged before the mirror has it."""
+        if not tip or self._git("cat-file", "-t", tip, ok=(0, 128)).strip() != "commit":
+            return True  # unknown, or a commit the mirror no longer has
+        base = ["log", "-1", "--no-merges", "--format=%h"]
+        span = f"{tip}..{REF}"
+        return bool(self._git(*base, "-E", _names_issue(number), span).strip()
+                    or (paths and self._git(*base, span, "--", *paths).strip()))
+
+    def _places(self, name: str) -> tuple[str, list[str]]:
+        """How dev spells *name*, and where: ``Class.method`` is written so only where it is called, if there."""
+        tail = name.rpartition(".")[2]
+        for spelled in dict.fromkeys((name, f"def {tail}", tail) if tail != name and len(tail) > 2 else (name,)):
+            hits = self._git("grep", "-nF", "--max-count=2", "-e", spelled, REF, "--", ":!*.json", ":!*.lock", ok=(0, 1))
+            if hits:
+                return spelled, [line.removeprefix(REF + ":")[:200] for line in hits.splitlines()[:5]]
+        return name, []
 
     def code(self, paths: list[str], names: list[str]) -> str:
         """What the issue names, as it is on dev: each file around the *names* it holds (its start when it holds none),
         then where else the names appear."""
         parts, room = [], MAX_CODE
+        places = {name: self._places(name) for name in names[:12]}
+        names = [places[n][0] if n in places else n for n in names]
         for path in paths:
             if room <= 0:
                 parts.append(f"(not shown: {path})")
@@ -226,10 +259,9 @@ class Dev:
             text = _around(self._git("show", f"{REF}:{path}"), names)[:min(MAX_FILE, room)]
             room -= len(text)
             parts.append(f"== {path}\n{text}")
-        for name in names[:12]:
-            hits = self._git("grep", "-nF", "--max-count=2", "-e", name, REF, "--", ":!*.json", ":!*.lock", ok=(0, 1))
-            rows = [line.removeprefix(REF + ":")[:200] for line in hits.splitlines()[:5]]
-            parts.append(f"== where {name} appears: " + ("\n" + "\n".join(rows) if rows else "nowhere on dev"))
+        for name, (spelled, rows) in places.items():
+            as_is = "" if spelled == name else f", as `{spelled}`"
+            parts.append(f"== where {name} appears{as_is}: " + ("\n" + "\n".join(rows) if rows else "nowhere on dev"))
         return "\n\n".join(parts)
 
 
@@ -269,6 +301,12 @@ def _people(comments: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [c for c in comments if c.get("author_association") in TRUSTED and MARK not in str(c.get("body") or "")]
 
 
+def identifiers(text: str) -> list[str]:
+    """The names *text* has in backticks, each without its trailing colon, module or line number."""
+    parts = (m.group(1).rstrip(":.").split(":")[-1] for m in _NAME.finditer(text) if not _PATH.fullmatch(m.group(1)))
+    return list(dict.fromkeys(n for n in parts if re.match(r"[A-Za-z_]", n) and len(n) > 2))
+
+
 def _mentions(pr: dict[str, Any], number: int) -> bool:
     return bool(re.search(rf"(?<![\w/])#{number}(?!\d)", f"{pr.get('title')}\n{pr.get('body') or ''}"))
 
@@ -286,9 +324,8 @@ def build(issue: dict[str, Any], comments: list[dict[str, Any]], prs: list[dict[
     case.prs = {f"#{p['number']}": p for p in prs
                 if _when(p["merged_at"]) > opened and _mentions(p, case.number)}
     case.prs = dict(list(case.prs.items())[:MAX_PRS])
-    case.paths, case.gone = dev.named(text)
+    case.paths, case.gone = dev.named(text, opened)
     case.commits = dev.commits(opened, [p for p in case.paths if p not in BUSY] + case.gone, case.number)
-    names = list(dict.fromkeys(m.group(1).split(":")[-1] for m in _NAME.finditer(text) if not _PATH.fullmatch(m.group(1))))
     pr_text = "\n\n".join(f"{ref} {p['title']} (merged {p['merged_at'][:10]})\n{str(p.get('body') or '')[:MAX_PR]}"
                           for ref, p in case.prs.items())
     commits = "\n".join(f"{sha} {subject}" for sha, subject in case.commits.items())
@@ -297,8 +334,8 @@ def build(issue: dict[str, Any], comments: list[dict[str, Any]], prs: list[dict[
         ("Comments by this repo's people, oldest first", said[-MAX_COMMENTS:]),
         ("Merged PRs that mention it", pr_text),
         ("Commits on dev since it was opened, to the files it names or mentioning it", commits),
-        ("Files it names that are gone from dev", "\n".join(case.gone)),
-        ("The code it names, on dev now", dev.code(case.paths, names)),
+        ("Files it names that went from dev since it was opened", "\n".join(case.gone)),
+        ("The code it names, on dev now", dev.code(case.paths, identifiers(text))),
     )
     case.prompt = PROMPT.format(note=untrusted.NOTE) + "".join(
         f"\n## {title}\n{untrusted.block(body) if body.strip() else '(none)'}\n" for title, body in sections)
@@ -321,8 +358,9 @@ def unfinished(issue: dict[str, Any]) -> str:
 def plain(text: str, limit: int = 700) -> str:
     """The model's text as one line of prose: no link, mention, HTML or image it could have been talked into."""
     text = re.sub(r"\w+://\S+|www\.\S+", "(link removed)", " ".join(str(text).split()))
-    text = text.replace("@", "").replace("<", "&lt;")
+    text = text.replace("@", "").replace("&", "&amp;").replace("<", "&lt;")  # &: "&#64;name" would be a mention
     text = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", text)
+    text = text.replace("](", "] (")  # a link the line above can't read, as one with brackets in its text
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
@@ -409,16 +447,16 @@ def _due(issue: dict[str, Any], sha: str, was: dict[str, Any], prs: list[dict[st
     if any(_when(p["merged_at"]) > read and _mentions(p, int(issue["number"])) for p in prs):
         return True
     paths = [p for p in was.get("paths") or [] if p not in BUSY]
-    return bool(paths and dev.commits(read, paths, int(issue["number"])))
+    return dev.moved(str(was.get("dev") or ""), paths, int(issue["number"]))
 
 
-def _publish(call: Call, slug: str, case: Case, row: dict[str, Any], was: dict[str, Any],
-             comments: list[dict[str, Any]]) -> None:
+def _publish(call: Call, slug: str, case: Case, row: dict[str, Any], comments: list[dict[str, Any]]) -> None:
     """Comment and label as the verdict says, where that says something new. *row* keeps what was done as it is done,
-    so a call that fails part way is picked up from there."""
+    so a call that fails part way is picked up from there. ``labelled`` is the issue's text (its sha) the bot's label was
+    last right for, or "": a label gone while the text is still that one was taken off by somebody."""
     at = f"/repos/{slug}/issues/{case.number}"
     on, closable = LABEL in _labels(case.issue), row["verdict"] in CLOSABLE
-    if row["labelled"] and not on and closable and was.get("sha") == case.sha:
+    if row["labelled"] == case.sha and not on and closable:
         row.update(posted=True, note="somebody took the label off, so it stays off")
         return
     if row["verdict"] != "open" and _news(row, comments):
@@ -426,21 +464,25 @@ def _publish(call: Call, slug: str, case: Case, row: dict[str, Any], was: dict[s
         row["said"] = {"verdict": row["verdict"], "shown": [*case.prs, *case.commits, *case.gone]}
     if closable and not on:
         call("POST", f"{at}/labels", {"labels": [LABEL]})
-        row["labelled"] = True
+        row["labelled"] = case.sha
+    elif closable and row["labelled"]:
+        row["labelled"] = case.sha
     elif row["verdict"] in ("partly", "open") and row["labelled"] and on:
         call("DELETE", f"{at}/labels/{LABEL}")
-        row["labelled"] = False
+        row["labelled"] = ""
     row["posted"] = True
 
 
 def _news(row: dict[str, Any], comments: list[dict[str, Any]]) -> bool:
     """Whether the verdict is another than the last one said, or rests on something merged since it was."""
-    if said := row["said"]:
-        return bool(said["verdict"] != row["verdict"] or set(row["evidence"]) - set(said["shown"]))
-    # no record of a comment, yet there may be one: the state was lost, or the run died right after posting it
     ours = [str(c.get("body") or "") for c in comments
             if c.get("author_association") in TRUSTED and MARK in str(c.get("body") or "")]
-    return not (ours and SAYS[row["verdict"]] in ours[-1])
+    same = bool(ours and SAYS[row["verdict"]] in ours[-1])
+    if said := row["said"]:
+        if same and set(row["evidence"]) <= set(re.findall(r"[^\s,`]+", ours[-1])):
+            return False  # posted, though the call that posted it failed and so isn't in the record
+        return bool(said["verdict"] != row["verdict"] or set(row["evidence"]) - set(said["shown"]))
+    return not same  # no record of a comment, yet there may be one: the state was lost, or the run died right after it
 
 
 def _ensure_label(call: Call, slug: str) -> None:
@@ -508,7 +550,11 @@ def _run(out: Path, rep: Report, who: pr_scanner.Bot, cfg: Settings, *, slug: st
     if not who.enabled:
         rep.stopped = f"{NAME} is off in config/cleanup_crew.yaml"
         return
-    st = standing_agents.state(standing_agents.get(who.agent_id), out, now=now)
+    if halted := suspension.covering(output_dir=out):
+        rep.stopped = f"autonomy suspended ({halted['id']}): {halted['reason']}"
+        return
+    agent = standing_agents.get(who.agent_id)
+    st = standing_agents.state(agent, out, now=now)
     if st.status in ("stopped", "ended", "expired", "waiting"):
         rep.stopped = f"standing agent {who.agent_id} is {st.status}: {st.why}"
         return
@@ -536,7 +582,7 @@ def _run(out: Path, rep: Report, who: pr_scanner.Bot, cfg: Settings, *, slug: st
     was_all: dict[str, dict[str, Any]] = state["issues"]
     if rep.posting:
         _ensure_label(call, slug)
-    room = min(cfg.run_usd, month())
+    room = min(cfg.run_usd, month(), agent.spend_cap_usd - st.spent_usd)
     for issue in sorted(issues, key=lambda i: str((was_all.get(str(i["number"])) or {}).get("at") or "")):
         n = int(issue["number"])
         was = was_all.get(str(n)) or {}
@@ -560,12 +606,12 @@ def _run(out: Path, rep: Report, who: pr_scanner.Bot, cfg: Settings, *, slug: st
             if answer.get("error"):
                 rep.errors[n] = str(answer["error"])
                 continue
-            row |= {**settle(case, answer), "sha": case.sha, "at": now.isoformat(timespec="seconds"), "paths": case.paths,
-                    "posted": False, "labelled": bool(was.get("labelled")), "said": was.get("said") or {}}
+            row |= {**settle(case, answer), "sha": case.sha, "dev": dev.tip, "at": now.isoformat(timespec="seconds"),
+                    "paths": case.paths, "posted": False, "labelled": was.get("labelled") or "", "said": was.get("said") or {}}
             rep.rows.append(row)
             try:
                 if rep.posting:
-                    _publish(call, slug, case, row, was, comments)
+                    _publish(call, slug, case, row, comments)
             finally:
                 was_all[str(n)] = row
                 _write_state(out, state)
@@ -578,8 +624,10 @@ def _run(out: Path, rep: Report, who: pr_scanner.Bot, cfg: Settings, *, slug: st
             rep.errors[n] = f"{type(exc).__name__}: {exc}"[:300]
     if not dry_run and (rep.rows or not rep.errors):
         numbers = {str(i["number"]) for i in issues}
-        state["issues"] = {k: v for k, v in was_all.items() if k in numbers}
-        state["last_run_at"] = now.isoformat(timespec="seconds")
+        # one not read now (parked, closed, an epic again) may be back: what was said and labelled on it is kept
+        state["issues"] = {k: v for k, v in was_all.items() if k in numbers or v.get("said") or v.get("labelled")}
+        if rep.posting or not cfg.comment:  # a look with --list-only doesn't put off the run that posts
+            state["last_run_at"] = now.isoformat(timespec="seconds")
         _write_state(out, state)
 
 

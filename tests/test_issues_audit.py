@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from auditor import issues_audit as ia
-from auditor import pr_scanner, standing_agents
+from auditor import pr_scanner, standing_agents, suspension
 
 NOW = datetime(2026, 12, 20, 0, 45, tzinfo=UTC)
 WHO = pr_scanner.Bot(ia.NAME, "issues", retry=timedelta(minutes=1200))
@@ -173,7 +173,7 @@ def test_it_waits_for_enough_merged_prs_unless_asked(out: Path, root: Path) -> N
 
 
 def test_an_issue_is_read_again_only_when_something_changed(out: Path, root: Path) -> None:
-    asked = WHO.__class__(ia.NAME, "issues", retry=timedelta(0))
+    asked = pr_scanner.Bot(ia.NAME, "issues", retry=timedelta(0))
     cfg = ia.Settings(CFG.model, True, 0, CFG.recheck, 3.0)
     hub = Hub([_issue(1), _issue(2, "words only")], [])
     _run(out, hub, root, Model())
@@ -309,3 +309,116 @@ def test_the_shipped_settings_are_whole_and_bad_ones_are_refused(tmp_path: Path)
 def test_a_gone_file_is_one_that_was_there(root: Path) -> None:
     dev = ia.Dev(root)
     assert dev.named("see widget.py, pkg/old.py, pkg/never.py and https://x.example/a/pkg.py") == (["pkg/widget.py"], ["pkg/old.py"])
+
+
+def test_a_label_taken_off_comes_back_once_the_issue_changed_and_was_then_fixed(out: Path, root: Path) -> None:
+    who = pr_scanner.Bot(ia.NAME, "issues", retry=timedelta(0))
+    cfg = ia.Settings(CFG.model, True, 0, timedelta(days=1), 3.0)
+    hub = Hub([_issue(1)], [_pr(50, "Fixes #1")])
+    _run(out, hub, root, Model(n1=("fixed", ["#50"])), cfg=cfg, who=who)
+    hub.issues[1]["labels"] = []
+    hub.say(1, "Not done: the total is still wrong.")
+    _run(out, hub, root, Model(), cfg=cfg, who=who, now=NOW + timedelta(days=2))  # open, as the person says
+    hub.prs.append(_pr(51, "Fixes #1 for good", "2026-12-23T00:00:00Z"))
+    _run(out, hub, root, Model(n1=("fixed", ["#51"])), cfg=cfg, who=who, now=NOW + timedelta(days=4))
+    assert hub.labels(1) == {"closable"} and "#51" in hub.comments[1][-1]["body"]
+
+
+def test_a_label_taken_off_after_the_issue_changed_under_it_stays_off(out: Path, root: Path) -> None:
+    who = pr_scanner.Bot(ia.NAME, "issues", retry=timedelta(0))
+    cfg = ia.Settings(CFG.model, True, 0, timedelta(days=1), 3.0)
+    hub, fixed = Hub([_issue(1)], [_pr(50, "Fixes #1")]), Model(n1=("fixed", ["#50"]))
+    _run(out, hub, root, fixed, cfg=cfg, who=who)
+    hub.issues[1]["body"] += " Reworded."
+    _run(out, hub, root, fixed, cfg=cfg, who=who, now=NOW + timedelta(days=2))
+    hub.issues[1]["labels"] = []
+    _run(out, hub, root, fixed, cfg=cfg, who=who, now=NOW + timedelta(days=4))
+    assert hub.labels(1) == set()
+
+
+def test_a_commit_written_before_the_read_and_merged_after_it_is_a_change(out: Path, root: Path) -> None:
+    who = pr_scanner.Bot(ia.NAME, "issues", retry=timedelta(0))
+    cfg = ia.Settings(CFG.model, True, 0, CFG.recheck, 3.0)
+    hub = Hub([_issue(1)], [])
+    _run(out, hub, root, Model(), cfg=cfg, who=who)
+    (root / "pkg/widget.py").write_text("def widget_total():\n    return 2\n")
+    _commit(root, "count again", "2026-12-19T00:00:00+00:00")
+    assert [r["number"] for r in _run(out, hub, root, Model(), cfg=cfg, who=who, now=NOW + timedelta(days=1)).rows] == [1]
+
+
+def test_a_path_is_read_as_the_repo_has_it_and_one_gone_before_the_issue_is_no_evidence(root: Path) -> None:
+    dev = ia.Dev(root)
+    assert dev.named("./pkg/widget.py, ../other/pkg/widget.md and @../other/SUITE.md") == (["pkg/widget.py"], [])
+    assert dev.named("pkg/old.py", datetime(2026, 12, 1, tzinfo=UTC)) == ([], ["pkg/old.py"])
+    assert dev.named("pkg/old.py", datetime(2026, 12, 10, tzinfo=UTC)) == ([], [])
+
+
+def test_a_name_is_looked_up_without_its_colon_or_its_class(root: Path) -> None:
+    assert ia.identifiers("`enabled:` `widget::` `mod::total` `limits:12` `pkg/a.py`") == ["enabled", "widget", "total"]
+    code = ia.Dev(root).code(["pkg/widget.py"], ["Widget.widget_total", "Widget.never"])
+    assert "where Widget.widget_total appears, as `def widget_total`: \npkg/widget.py:1:" in code
+    assert "where Widget.never appears: nowhere on dev" in code
+
+
+def test_no_link_or_mention_gets_round_the_cleaning() -> None:
+    assert "](" not in ia.plain("see [a [b] c](//evil.example/x)")
+    assert ia.plain("&#64;smk") == "&amp;#64;smk"
+
+
+def test_a_numbered_task_counts_as_a_task() -> None:
+    assert "1 of this epic's 2 tasks" in ia.unfinished(_issue(1, "- [x] a\n1. [ ] b", ("epic",)))
+
+
+def test_the_kill_switch_and_the_terms_cap_hold(out: Path, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hub = Hub([_issue(1)], [])
+    cap = standing_agents.get("issues-audit-bot").spend_cap_usd
+    standing_agents.record("issues-audit-bot", out, outcome="quiet", cost_usd=cap - 0.001, now=NOW - timedelta(hours=1))
+    assert _run(out, hub, root, _never).later == [1]
+    monkeypatch.setattr(suspension, "covering", lambda **_kw: {"id": "s1", "reason": "a broken checker"})
+    assert "autonomy suspended (s1)" in _run(out, hub, root, _never).stopped
+
+
+def test_a_comment_posted_by_a_call_that_failed_is_not_posted_again(
+        out: Path, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hub = Hub([_issue(1)], [_pr(50, "Part of #1")])
+    _run(out, hub, root, Model(n1=("partly", ["#50"])))
+    hub.prs.append(_pr(51, "Fixes #1", "2026-12-21T00:00:00Z"))
+    real = hub.call
+
+    def lost(method: str, path: str, body: Any = None) -> Any:
+        got = real(method, path, body)
+        if method == "POST" and path.endswith("issues/1/comments"):
+            raise TimeoutError("no answer")
+        return got
+
+    for call, day in ((lost, 2), (real, 3)):
+        monkeypatch.setattr(hub, "call", call)
+        pr_scanner.request(out, ia.NAME, "smk")
+        _run(out, hub, root, Model(n1=("fixed", ["#51"])), now=NOW + timedelta(days=day))
+    assert len(hub.comments[1]) == 2 and hub.labels(1) == {"closable"}
+
+
+def test_another_repos_issue_of_the_same_number_is_not_this_one(root: Path) -> None:
+    for n, said in enumerate(("as in other-repo#12", "acme/other#12 too", "for #12", "(#12)", "#123")):
+        (root / "pkg/widget.py").write_text(f"x = {n}\n")
+        _commit(root, said, "2026-12-06T00:00:00+00:00")
+    got = ia.Dev(root).commits(datetime(2026, 12, 1, tzinfo=UTC), [], 12)
+    assert sorted(got.values()) == ["(#12)", "for #12"]
+
+
+def test_a_label_taken_off_stays_off_after_the_issue_was_parked(out: Path, root: Path) -> None:
+    who = pr_scanner.Bot(ia.NAME, "issues", retry=timedelta(0))
+    cfg = ia.Settings(CFG.model, True, 0, timedelta(days=1), 3.0)
+    hub, fixed = Hub([_issue(1), _issue(2)], [_pr(50, "Fixes #1")]), Model(n1=("fixed", ["#50"]))
+    for day, labels in ((0, []), (2, [{"name": "parked"}]), (4, [])):  # taken off, and parked for a while
+        hub.issues[1]["labels"] = labels
+        _run(out, hub, root, fixed, cfg=cfg, who=who, now=NOW + timedelta(days=day))
+    assert hub.labels(1) == set() and len(hub.comments[1]) == 1
+
+
+def test_a_look_without_posting_does_not_put_off_the_run_that_posts(out: Path, root: Path) -> None:
+    hub, fixed = Hub([_issue(1)], [_pr(50, "Fixes #1")]), Model(n1=("fixed", ["#50"]))
+    _run(out, hub, root, fixed, list_only=True)
+    assert hub.wrote == []
+    _run(out, hub, root, fixed, now=NOW + timedelta(hours=1))
+    assert hub.labels(1) == {"closable"}

@@ -103,6 +103,12 @@ def test_campaign_lanes_and_lanes_active_on_too_few_days_are_not_flagged(tmp_pat
     assert [c.status for c in watchdog.check_lanes(ledger_path=db, now=T0 + 8 * DAY)] == ["ok"]
 
 
+def test_a_cleanup_crew_lane_with_nothing_to_do_is_not_flagged(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("AI_AUDIT_WATCHDOG_QUIET_IGNORE", raising=False)
+    db = _ledger(tmp_path, [(T0 + d * DAY, lane) for d in range(5) for lane in ("pr_scanner", "issues_audit")])
+    assert [c.status for c in watchdog.check_lanes(ledger_path=db, now=T0 + 7 * DAY)] == ["ok"]
+
+
 def test_another_profiles_spend_does_not_count(tmp_path: Path, monkeypatch) -> None:
     db = _ledger(tmp_path, [(T0 + d * DAY, "audit") for d in range(5)])
     conn = sqlite3.connect(db)
