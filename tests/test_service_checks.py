@@ -186,9 +186,15 @@ def test_a_webhook_the_sender_would_skip_is_down(monkeypatch) -> None:
 
 
 def test_a_bad_embedder_setting_is_its_own_failure_and_the_rest_are_still_probed(monkeypatch) -> None:
+    """A bad embedder setting fails only that probe. Services registered before it (the database) and after it
+    (a webhook the sender would skip) are still probed, and their results are not the embedder's."""
     monkeypatch.setenv("AI_AUDIT_FINDING_EMBEDDER", "olama")
+    monkeypatch.delenv("SCOUT_TOKEN", raising=False)
+    monkeypatch.setenv("AI_AUDIT_STATUS_WEBHOOKS", '[{"name": "scout", "url": "https://h.example/x", "token_env": "SCOUT_TOKEN"}]')
     deps = {d.id: d for d in service_checks.dependencies()}
-    assert "database" in deps and "olama" in deps["embedder"].probe()
+    database, embedder, webhook = deps["database"].probe(), deps["embedder"].probe(), deps["webhook-scout"].probe()
+    assert database == "" and "olama" in embedder and "olama" not in database
+    assert "SCOUT_TOKEN is unset" in webhook and "olama" not in webhook and "settings can't be read" not in webhook
 
 
 def test_a_redirect_is_followed_to_the_service_but_not_for_a_webhook(monkeypatch) -> None:
