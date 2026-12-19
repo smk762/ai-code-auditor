@@ -1505,7 +1505,9 @@ def _run_pack_loop(args, out: str) -> None:
                         budget_usd=args.budget_usd, per_pack_usd=args.per_pack_usd, deadline=deadline,
                         stale_days=args.stale_days, severities=args.severity or None, repos=args.repo or None,
                         ids=[i for i in args.ids.split(",") if i.strip()] or None, dry_run=args.dry_run,
-                        ci_only=args.ci_only, model=args.model or None)
+                        ci_only=args.ci_only, model=args.model or None,
+                        parallel=_limits.count("pack_loop.night_sessions") if args.nightly else 1,
+                        per_provider=_limits.count("pack_loop.night_sessions_per_provider") if args.nightly else 1)
     print(json.dumps({**asdict(rep), "spent": rep.spent}, indent=1, default=str) if args.json else pack_loop.render(rep))
     if not args.dry_run and (rep.outcomes or rep.ci):  # the API serves these files: show tonight's sessions
         from auditor.usage_store import refresh_quietly

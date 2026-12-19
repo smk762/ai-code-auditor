@@ -563,16 +563,18 @@ def build(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]],
 
     def session_of(caller_agent: str, token_sha: str, at: datetime | None, pids: list[str]) -> _Session | None:
         """The pack-loop session that made a request: same agent, inside its window, and the session's token
-        (or, on a run log line from before the token's prefix was kept, the session's pack)."""
+        (or, on a run log line from before the token's prefix was kept, the session's pack). Sessions of one agent
+        that overlap (``pack_loop.night_sessions``) share its token: then the one whose pack the request names."""
+        first: _Session | None = None
         for s in sessions:
             if s.agent != caller_agent or not s.holds(at):
                 continue
-            if s.token_sha and token_sha:
-                if s.token_sha == token_sha:
+            mine = s.pack_id in pids
+            if (s.token_sha == token_sha) if s.token_sha and token_sha else mine:
+                if mine:
                     return s
-            elif s.pack_id in pids:
-                return s
-        return None
+                first = first or s
+        return first
 
     for r in actions:
         if r.get("method") == "CLI" or str(r.get("route") or "") in SKIP_ROUTES:

@@ -101,6 +101,9 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     **{f"pack_loop.night_packs_per_severity.{p.id}": (COUNT0, 20) for p in MAKERS},
     "pack_loop.night_start_hour": (Kind(True, 0, 23), 1),
     "pack_loop.compare_window_minutes": (COUNT, 150),
+    # sessions the nightly loop runs at once, and how many of them one provider may have
+    "pack_loop.night_sessions": (COUNT, 1),
+    "pack_loop.night_sessions_per_provider": (COUNT, 1),
     "validate.max_concurrent": (COUNT, 3),
     "validate.cache_max_gb": (Kind(False, 0.0, lo_open=True), 8.0),
     "validate.cache_max_age_days": (DAYS, 7.0),
