@@ -11,16 +11,18 @@ bot of the cleanup crew (:mod:`auditor.pr_scanner`) looks at the agent PRs that 
   because the route merges only for the agent it credits. So it asks only for a PR in the loop's ``prs.json`` whose
   author is an agent this host launches (:data:`HOSTED`) and is the one the server credits. An interactive agent asks
   for its own PRs. Its requests carry the origin ``merge-bot``, so the action log tells them from a session's.
-* **One merge per repo a pass**, since a merge moves dev under the repo's other PRs, and none of a PR another session
-  holds the lease on. A PR the server refused is asked about again after ``retry_minutes``; until then its reason
-  stands in the status the PR fixes page shows.
+* **One merge per repo a pass**, since a merge moves dev under the repo's other PRs (a refused one moves nothing, so
+  the repo's next PR is asked about), and none of a PR another session holds the lease on. A PR the server refused is
+  asked about again after ``retry_minutes``; until then its reason stands in the status the PR fixes page shows.
 
 It runs no model and costs nothing. Every merge or refusal of the route is in ``server_merges.jsonl``, as ever.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import logging
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -28,6 +30,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 from auditor import (action_log, agent_tokens, http_open, pack_loop, pr_fixes, pr_lease, pr_scanner, standing_agents,
                      suspension, unblock)
@@ -39,6 +43,10 @@ logger = logging.getLogger(__name__)
 NAME = "merge_bot"
 HOSTED = (CLAUDE_CODE_TOOL, pack_loop.OUTSIDE_TOOL)  # the harnesses whose sessions this host launches
 TIMEOUT_S = 180
+# A pass asks about no further PR after this, so the last one's two calls (TIMEOUT_S each) still end inside the unit's
+# TimeoutStartSec (30min), which would kill the pass with nothing recorded and its lease left behind.
+START_WITHIN_S = 1200
+NO_ANSWER = "no answer from the server"  # how the reason of a PR the server didn't answer about starts
 # (method, path, body, the agent to ask as or "") → the answer's JSON
 Api = Callable[[str, str, dict[str, Any] | None, str], dict[str, Any]]
 
@@ -68,7 +76,7 @@ def api(base: str) -> Api:
                 got = json.loads(exc.read().decode("utf-8", "replace")).get("detail")
             except (ValueError, AttributeError) as bad:
                 raise Unanswered("the merge route's refusal can't be read") from bad
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, http.client.HTTPException) as exc:  # the last: an answer cut off part way
             raise Unanswered(f"{method} {path.split('?')[0]}: {type(exc).__name__}") from exc
         if not isinstance(got, dict):
             raise Unanswered(f"{method} {path.split('?')[0]} answered no object")
@@ -98,35 +106,37 @@ def _why(answer: dict[str, Any]) -> str:
     return ("the server won't merge it: " + "; ".join(reasons) if reasons else "the server gave no reason")[:500]
 
 
-def _one(rep: pr_scanner.Pass, item: dict[str, Any], *, ask: Api, out: Path, dry_run: bool) -> None:
-    """Ask about one PR, and for its merge where the server says it would."""
+def _one(rep: pr_scanner.Pass, item: dict[str, Any], *, ask: Api, out: Path, dry_run: bool) -> bool:
+    """Ask about one PR, and for its merge where the server says it would. Whether that moved the repo's dev, or may
+    have (a dry run: would have)."""
     url, repo, number = item["url"], item["repo"], int(item["number"])
     author = parse_agent(str(item["author"]))
     route = ask("GET", "/audit/autonomy/decide?" + urllib.parse.urlencode({"repo": repo, "pr": number}), None,
                 "").get("route")
     if not isinstance(route, dict) or route.get("would_merge") is not True:
         rep.left[url] = _why(route if isinstance(route, dict) else {})
-        return
+        return False
     if not author or parse_agent(str(route.get("agent") or "")) != author:
         rep.left[url] = f"the server credits {route.get('agent') or 'no agent'} with it, not its author {author}"
-        return
+        return False
     rep.todo.append(url)
     if dry_run:
-        return
+        return True
     try:
         lease = pr_lease.claim(out, url, author)
     except pr_lease.Held:
         rep.todo.remove(url)
         rep.leased.append(url)
-        return
+        return False
     try:
         got = ask("POST", "/audit/autonomy/merge", {"repo": repo, "pr": number}, author)
     finally:
         pr_lease.release(out, url, author, lease["token"])
     if got.get("merged") is True:
         rep.merged.append(url)
-    else:
-        rep.left[url] = _why(got)
+        return True
+    rep.left[url] = _why(got)
+    return got.get("outcome") != "refused"  # "error": the route doesn't know whether it merged
 
 
 def run(output_dir: str | Path, who: pr_scanner.Bot, *, ask: Api, dry_run: bool = False,
@@ -146,13 +156,22 @@ def run(output_dir: str | Path, who: pr_scanner.Bot, *, ask: Api, dry_run: bool 
         rep.finished_at = datetime.now(UTC).isoformat(timespec="seconds")
         if not dry_run:
             pr_scanner.write_status(out, rep)
-            pr_scanner.record_pass(out, rep, who, now=now, failed=failed)
+            if failed or not _still_unanswered(rep):
+                pr_scanner.record_pass(out, rep, who, now=now, failed=failed)
     return rep
+
+
+def _still_unanswered(rep: pr_scanner.Pass) -> bool:
+    """Whether the pass asked nothing because PRs the server gave no answer about wait for their next ask. It says
+    nothing about the server, so it isn't recorded: a quiet run would break the run of failures that stops the bot."""
+    return (not rep.stopped and rep.started_at not in rep.asked.values()
+            and any(why.startswith(NO_ANSWER) for why in rep.left.values()))
 
 
 def _run(out: Path, rep: pr_scanner.Pass, who: pr_scanner.Bot, *, ask: Api, dry_run: bool,
          view: Callable[[str], dict[str, Any]] | None, now: datetime) -> str:
     """The pass; why it counts as failed, or ``""``."""
+    began = time.monotonic()
     before = _before(out)
     rep.asked = dict(before.get("asked") or {})  # kept through a pass that stops early
     if not who.enabled:
@@ -174,7 +193,8 @@ def _run(out: Path, rep: pr_scanner.Pass, who: pr_scanner.Bot, *, ask: Api, dry_
     rep.asked = {i["url"]: rep.asked[i["url"]] for i in green if i["url"] in rep.asked}
     said = before.get("left") or {}
     moved: set[str] = set()  # repos whose dev this pass moved, or may have
-    errors: list[str] = []
+    errors: dict[str, str] = {}
+    asked = 0
     for item in green:
         url = item["url"]
         if item.get("lease"):
@@ -185,19 +205,27 @@ def _run(out: Path, rep: pr_scanner.Pass, who: pr_scanner.Bot, *, ask: Api, dry_
             rep.later[url] = f"one merge per repo a pass: dev of {item['repo']} just moved"
         elif not rep.requested_by and _recently(rep.asked.get(url), who, now):
             rep.left[url] = str(said.get(url) or "asked a short while ago; the server is asked again later")
+        elif time.monotonic() - began > START_WITHIN_S:
+            rep.later[url] = "this pass has run too long to ask about it: the next pass does"
         else:
+            asked += 1
             if not dry_run:
-                rep.asked[url] = now.isoformat(timespec="seconds")
+                rep.asked[url] = rep.started_at
             try:
-                _one(rep, item, ask=ask, out=out, dry_run=dry_run)
-            except (Unanswered, OSError, ValueError, agent_tokens.TokenRefused) as exc:
-                rep.left[url] = f"no answer from the server: {exc}"[:300]
-                errors.append(rep.left[url])
+                may_have_moved = _one(rep, item, ask=ask, out=out, dry_run=dry_run)
+            except (Unanswered, OSError, ValueError, yaml.YAMLError, agent_tokens.TokenRefused) as exc:
+                may_have_moved = url in rep.todo  # the merge was asked for, and may have gone through
+                rep.left[url] = f"{NO_ANSWER}: {exc}"[:300]
+                errors[url] = rep.left[url]
                 logger.warning("%s: %s: %s", who.name, url, exc)
-            if url in rep.todo:
+            if may_have_moved:
                 moved.add(item["repo"])
-    asked = sum(1 for u in rep.asked if rep.asked[u] == now.isoformat(timespec="seconds"))
-    return f"all {len(errors)} PR(s) asked about got no answer: {errors[-1]}"[:500] if errors and len(errors) == asked else ""
+    if errors and len(errors) == asked:
+        return f"all {asked} PR(s) asked about got no answer: {list(errors.values())[-1]}"[:500]
+    # decide answers without a token, so a token the merge route refuses shows only here
+    if rep.todo and all(u in errors for u in rep.todo):
+        return f"all {len(rep.todo)} merge(s) asked for got no answer: {errors[rep.todo[-1]]}"[:500]
+    return ""
 
 
 def render(rep: pr_scanner.Pass, *, dry_run: bool = False) -> str:

@@ -38,8 +38,8 @@ def _follow(out: Path, *prs: tuple[int, str]) -> None:
 class Server:
     """The audit API: what decide answers per PR, and every merge it was asked for."""
 
-    def __init__(self, routes: dict[int, dict], merged: bool = True) -> None:
-        self.routes, self.merged, self.decided, self.asked = routes, merged, [], []
+    def __init__(self, routes: dict[int, dict], merged: bool = True, refused: tuple[int, ...] = ()) -> None:
+        self.routes, self.merged, self.refused, self.decided, self.asked = routes, merged, refused, [], []
 
     def __call__(self, method: str, path: str, body: dict | None, agent: str) -> dict:
         if method == "GET":
@@ -49,7 +49,9 @@ class Server:
             return {"may_merge": True, "route": self.routes[n]}
         assert path == "/audit/autonomy/merge" and body
         self.asked.append((body["repo"], body["pr"], agent))
-        return {"merged": self.merged, "reasons": [] if self.merged else ["CI is pending on the head"]}
+        if body["pr"] in self.refused or not self.merged:
+            return {"merged": False, "outcome": "refused", "reasons": ["CI is pending on the head"]}
+        return {"merged": True, "outcome": "merged", "reasons": []}
 
 
 def _never(*_a, **_k):
@@ -102,6 +104,23 @@ def test_one_merge_per_repo_a_pass_and_a_held_pr_is_passed_over(out: Path) -> No
     assert server.asked == [("a", 1, GROK)] and _url(2, "a") in rep.later and rep.leased == [_url(3, "b")]
 
 
+def test_a_refused_merge_doesnt_hold_back_the_repos_next_pr(out: Path) -> None:
+    _follow(out, *((n, "a") for n in range(1, 6)))
+    server = Server(dict.fromkeys(range(1, 6), YES), refused=(1, 2, 3))
+    rep = _run(out, server)
+    assert rep.merged == [_url(4, "a")] and [n for _, n, _ in server.asked] == [1, 2, 3, 4]
+    assert "just moved" in rep.later[_url(5, "a")]
+
+
+def test_a_merge_the_route_cant_settle_counts_as_a_move(out: Path) -> None:
+    _follow(out, (1, "a"), (2, "a"))
+
+    def ask(method: str, *_a) -> dict:
+        return {"route": YES} if method == "GET" else {"merged": False, "outcome": "error", "reasons": ["unknown"]}
+
+    assert _url(2, "a") in _run(out, ask).later
+
+
 def test_a_refused_pr_keeps_its_reason_and_is_asked_about_again_only_after_the_wait(out: Path) -> None:
     _follow(out, (1, "a"))
     server = Server({1: YES}, merged=False)
@@ -137,6 +156,65 @@ def test_a_server_that_never_answers_is_a_failed_pass_and_frees_the_lease(out: P
     assert _url(2, "a") in rep.later  # the first may have merged: its repo waits
     assert pr_lease.leases(out) == {}
     assert standing_agents.runs(standing_agents.get("merge-bot"), out)[-1]["outcome"] == "failed"
+
+
+def _runs(out: Path) -> list[str]:
+    return [r["outcome"] for r in standing_agents.runs(standing_agents.get("merge-bot"), out)]
+
+
+def test_a_server_that_stays_silent_stops_the_bot_though_passes_between_asks_are_idle(out: Path) -> None:
+    _follow(out, (1, "a"))
+
+    def silent(*_a) -> dict:
+        raise merge_bot.Unanswered("timed out")
+
+    for minutes in range(0, 35, 5):  # the timer's every five minutes, the PR's wait of fifteen
+        _run(out, silent, now=NOW + timedelta(minutes=minutes))
+    assert _runs(out) == ["failed"] * 3
+    assert "stopped" in _run(out, _never, now=NOW + timedelta(minutes=50)).stopped
+
+
+def test_merges_that_never_get_an_answer_fail_the_pass_though_decide_answers(out: Path) -> None:
+    _follow(out, (1, "a"), (2, "b"))
+
+    def ask(method: str, path: str, *_a) -> dict:
+        if method == "POST":
+            raise merge_bot.Unanswered("POST /audit/autonomy/merge answered 401")
+        return {"route": YES if path.endswith("pr=1") else {"would_merge": False, "reasons": ["rank pr"]}}
+
+    _run(out, ask)
+    assert _runs(out) == ["failed"]
+
+
+def test_one_prs_broken_read_doesnt_end_the_pass(out: Path) -> None:
+    import yaml
+
+    _follow(out, (1, "a"), (2, "b"))
+    server = Server({1: YES, 2: YES})
+
+    def ask(method: str, path: str, body: dict | None, agent: str) -> dict:
+        if method == "POST" and body and body["pr"] == 1:
+            raise yaml.YAMLError("the token store can't be read")
+        return server(method, path, body, agent)
+
+    assert _run(out, ask).merged == [_url(2, "b")]
+
+
+def test_a_pass_that_ran_long_leaves_the_rest_for_the_next(out: Path, monkeypatch) -> None:
+    _follow(out, (1, "a"))
+    monkeypatch.setattr(merge_bot, "START_WITHIN_S", -1)
+    assert "too long" in _run(out, _never).later[_url(1, "a")]
+
+
+def test_an_answer_cut_off_part_way_is_no_answer(monkeypatch) -> None:
+    import http.client
+
+    def urlopen(_req, timeout):
+        raise http.client.IncompleteRead(b"{")
+
+    monkeypatch.setattr("auditor.http_open.urlopen", urlopen)
+    with pytest.raises(merge_bot.Unanswered):
+        merge_bot.api("http://audit.example")("GET", "/x", None, "")
 
 
 def test_the_api_client_sends_the_agents_own_token_only_where_asked_and_reads_a_refusal(monkeypatch) -> None:
