@@ -20,8 +20,8 @@ spend:
   # USD a budget month per outside provider (auditor/providers.py), each counted on its own, not in total_usd.
   providers:
     gemini_usd: 100  # Google Gemini; was 30, raised 2026-12-16 for Carbon/Hydrogen/Flash comparison arms
-    xai_usd: 110     # xAI (Grok); was 30, raised 2026-12-10; kept for the rest of December,
-                     # re-evaluated in January (#501)
+    xai_usd: 250     # xAI (Grok), at list price: the API draws on the Grok plan's weekly limit first, so this bounds
+                     # usage, not the bill; was 110 from 2026-12-10, 250 from 2026-12-19; re-evaluated in January (#501)
     openai_usd: 10   # OpenAI
     # Hosted platforms (#571): a model they serve is their spend, whoever made it (vertex_ai/claude-… is Vertex's,
     # not Anthropic's). 0 refuses every call: none is used today. Default 0.
@@ -31,9 +31,10 @@ spend:
     openrouter_usd: 0   # OpenRouter
   # USD a budget month per lane, counting every provider's spend in it (a profile's lane spend is counted apart).
   lanes:
-    pack_loop_usd: 250      # the nightly pack loop's headless sessions (#412), API-billed ones only; was 60,
+    pack_loop_usd: 450      # the nightly pack loop's headless sessions (#412), API-billed ones only; was 60,
                             # 150 from 2026-12-10, 250 from 2026-12-18 for a large Grok run after the Grok plan
-                            # moved to Ultra; kept for the rest of December, re-evaluated in January (#501)
+                            # moved to Ultra, 450 from 2026-12-19 with three sessions at once; re-evaluated in
+                            # January (#501)
     audit_usd: 30           # merge/sync audits, and the PR-time diff audit (#617). Default 15
     audit_batch_usd: 200    # the nightly Opus batch review. Default 100
     conductor_usd: 80       # the night conductor's tasks

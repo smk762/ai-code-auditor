@@ -410,6 +410,7 @@ class LLMClient:
                     retries=3,
                     base_delay_s=1.0,
                     retry_if=_transient,
+                    what=f"{self.provider} generate",
                 )
             self.breaker.success()
             return text
