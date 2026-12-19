@@ -109,6 +109,12 @@ def test_a_paused_running_or_hand_started_job_and_the_watchdog_itself_are_not_al
     assert list(got) == ["jobs"] and got["jobs"]["status"] == "ok"
 
 
+def test_a_snapshot_entry_without_a_unit_name_is_skipped_not_a_crash(tmp_path: Path) -> None:
+    got = _jobs(tmp_path, {"health": "fail", "state": "inactive", "runs": []}, _unit("batch-review", health="fail",
+                                                                                    result="exit-code"))
+    assert list(got) == ["jobs:ai-audit-batch-review"]
+
+
 def test_an_old_snapshot_is_a_failure_not_all_clear(tmp_path: Path) -> None:
     assert _jobs(tmp_path, _unit("fine"), at=NOW - timedelta(hours=4))["jobs:snapshot"]["status"] == "fail"
 

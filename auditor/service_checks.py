@@ -300,7 +300,7 @@ def check_jobs(output_dir: str | Path, *, now: datetime | None = None) -> list[d
     if at is None or (now - at).total_seconds() > SNAPSHOT_STALE_S:
         return [{"name": "jobs:snapshot", "status": "fail", "next_step": step, "alert_key": "stale",
                  "detail": f"the timers snapshot is from {snap.get('generated_at')}, so no job was checked"}]
-    units = [u for u in snap.get("units") or [] if u.get("unit") != WATCHDOG_UNIT]
+    units = [u for u in snap.get("units") or [] if u.get("unit") and u.get("unit") != WATCHDOG_UNIT]
     out: list[dict[str, Any]] = []
     for u in units:
         if problem := _job_problem(u, now):
