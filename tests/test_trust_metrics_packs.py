@@ -183,7 +183,10 @@ def test_refresh_keeps_previous_report_when_side_output_or_history_fails(
     elif failing == "fidelity_queue":
         monkeypatch.setattr(repro_fidelity, "write_queue", boom)
 
-    with pytest.raises(OSError):
+    # Match the injected failure, not any OSError. History is a directory, so append
+    # raises IsADirectoryError rather than the boom message used by the other cases.
+    expected = "Is a directory" if failing == "history" else f"{failing} failed"
+    with pytest.raises(OSError, match=expected):
         tm.refresh(tmp_path)
     assert tm.load_report(tmp_path) == prev
     if failing != "history":
