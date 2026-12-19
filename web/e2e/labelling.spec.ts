@@ -287,7 +287,16 @@ test.describe("what a labeller must not see", () => {
 });
 
 test.describe("class relabel", () => {
+  /** Keep/move tests drive a still-waiting first row. The fixture's saved relabel is the v9 decision. */
+  function withFirstWaiting() {
+    const body = fixture<{ items: { relabel: string }[] }>("labelling/class-relabel.json");
+    const first = body.items[0];
+    if (first) first.relabel = "";
+    return body;
+  }
+
   test("keeps the current label with 1, and never shows the superseded one", async ({ page, api }) => {
+    api.answer("/audit/class-relabel.json", { json: withFirstWaiting() });
     api.answer("/audit/class-relabel", { json: { id: "x", relabel: "unhandled_error" } });
     await page.goto("/ui/class-relabel");
     await expect(choice(page, "Keep unhandled_error")).toBeVisible();
@@ -298,6 +307,7 @@ test.describe("class relabel", () => {
   });
 
   test("stepping through the other classes saves nothing until one is used", async ({ page, api }) => {
+    api.answer("/audit/class-relabel.json", { json: withFirstWaiting() });
     api.answer("/audit/class-relabel", { json: { id: "x", relabel: "resource_leak" } });
     await page.goto("/ui/class-relabel");
     await page.getByLabel("Another class").selectOption("race_condition");
