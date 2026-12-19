@@ -37,7 +37,7 @@ semgrep and bandit). It names the rule and lists every pack judged a false posit
 that already has its pack gets the new pack id added to it, never a second pack, and its status is left as it is,
 a closed one included (agent feedback never changes a pack's status, :mod:`auditor.pack_feedback`; a person reopens a closed one).
 Changing a rule or an exclusion is a guard change that needs a person and a ``harness-change`` record, so the
-unattended loop never picks this kind (``pack_loop.PERSON_KINDS``).
+unattended loop never picks this kind (``person_packs.PERSON_KINDS``).
 """
 from __future__ import annotations
 

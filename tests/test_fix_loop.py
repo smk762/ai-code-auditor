@@ -675,20 +675,31 @@ def test_a_push_that_is_refused_leaves_no_commit_behind(tree: Path, tmp_path: Pa
 
 def test_a_merge_that_stops_without_a_conflict_is_not_left_started(tree: Path, tmp_path: Path, keys,
                                                                    monkeypatch) -> None:
-    head = _conflicting(tree)
+    """Killed after MERGE_HEAD is written, with no unmerged paths: not left started."""
+    _git(tree, "checkout", "-q", "dev")
+    (tree / "other.txt").write_text("new on dev\n")
+    _git(tree, "add", "-A")
+    _git(tree, "commit", "-q", "-m", "dev moves")
+    _git(tree, "push", "-q", "origin", "dev")
+    _git(tree, "checkout", "-q", "fix/pack-loop-p1")
+    (tree / "pkg" / "m.py").write_text("def pages(n, size):\n    return -(-n // size)\n")
+    _git(tree, "commit", "-q", "-am", "fix")
+    head = _git(tree, "rev-parse", "HEAD").strip()
     real = fix_loop._git
 
     def git(cwd, *args, **kw):
         if "origin/dev" in args and "merge" in args:
-            with pytest.raises(subprocess.CalledProcessError):
-                real(cwd, *args, **kw)
+            # a clean merge, stopped once it has started: MERGE_HEAD written, nothing unmerged
+            real(cwd, "-c", "merge.conflictStyle=merge", "merge", "-q", "--no-commit", "--no-edit", "origin/dev")
+            assert (cwd / ".git" / "MERGE_HEAD").is_file() and not real(cwd, "ls-files", "-u").strip()
             raise subprocess.TimeoutExpired("git merge", 300)  # killed once the merge was under way
         return real(cwd, *args, **kw)
 
     monkeypatch.setattr(fix_loop, "_git", git)
     res = _ci(tree, tmp_path, Provider(), "conflict")
     assert "TimeoutExpired" in res["result"] and not (tree / ".git" / "MERGE_HEAD").exists()
-    assert _git(tree, "rev-parse", "HEAD").strip() == head
+    assert _git(tree, "rev-parse", "HEAD").strip() == head and not (tree / "other.txt").exists()
+    assert not _git(tree, "status", "--porcelain").strip()
 
 
 def test_a_conflict_nobody_resolves_leaves_the_branch_as_it_was(tree: Path, tmp_path: Path, keys,

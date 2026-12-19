@@ -36,6 +36,7 @@ from urllib.parse import quote
 
 from auditor import agent_tokens, pack_feedback, trailers, untrusted
 from auditor.fsutil import atomic_write_text
+from auditor.person_packs import person_only
 from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
@@ -360,6 +361,15 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
     notes = [KIND_NOTES[k] for k in kinds if k in KIND_NOTES]
     if notes:
         lines += ["", "By kind:", *[f"- {t}" for t in notes]]
+    held: dict[str, list[str]] = {}
+    for e in packs:
+        if why := person_only(e):
+            held.setdefault(why, []).append(str(e.get("id")))
+    if held:
+        lines += ["", "Needs a person first. Before you claim any of these packs, tell the user what you would change and "
+                  "get their agreement; with nobody to ask, leave them. Record each such change with `ai-audit "
+                  "harness-change add` (why, the metric that judges it, better or hold):",
+                  *[f"- {', '.join(ids_)}: {why}" for why, ids_ in held.items()]]
     rows = []
     for e in packs:
         # repo-relative: the agent works in its own checkout, and a host path names this machine's layout

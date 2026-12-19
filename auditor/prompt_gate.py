@@ -268,7 +268,8 @@ def latest(output_dir: str | Path | None = None) -> dict[str, Any] | None:
 
 
 # what the run recorded besides the verdict, kept when the verdict is decided again
-KEPT = ("first_run_medium_recall", "first_run_medium_known", "prompts", "reruns", "retention_reruns")
+KEPT = ("first_run_medium_recall", "first_run_medium_known", "prompts", "reruns", "retention_reruns",
+        "self_judged")
 
 
 def main(argv: list[str] | None = None) -> int:

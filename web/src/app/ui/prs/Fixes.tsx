@@ -55,7 +55,8 @@ export function FixesPage() {
   const { state, set } = useUrlState(START);
   const offset = Math.max(0, Number(state.offset) || 0);
   const days = [7, 30, 90].includes(Number(state.days)) ? Number(state.days) : 30;
-  const outcome = state.outcome in OUTCOME ? (state.outcome as Outcome) : "";
+  // `in` is true for inherited keys (constructor, toString, __proto__), so a ?outcome= of one of those would be sent.
+  const outcome = Object.hasOwn(OUTCOME, state.outcome) ? (state.outcome as Outcome) : "";
   const { data: d, error } = useApi("/audit/prs/fixes.json", { query: { days, agent: state.agent, outcome, limit: LIMIT, offset } });
   return (
     <div className="trust" id="pr-fixes">

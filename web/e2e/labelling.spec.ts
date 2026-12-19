@@ -302,7 +302,7 @@ test.describe("class relabel", () => {
     await expect(choice(page, "Keep unhandled_error")).toBeVisible();
     await expect(item(page)).not.toContainText("missing_validation");
     await page.keyboard.press("1");
-    await expect(item(page)).toContainText("Progress is printed");
+    await expect(answer(page).getByRole("status")).toContainText("Every item has a label.");
     expect(api.sent).toEqual([{ id: "pack-harbour-0000000081", label: "unhandled_error" }]);
   });
 
@@ -316,7 +316,7 @@ test.describe("class relabel", () => {
     expect(api.sent).toEqual([]);
     await answer(page).getByRole("button", { name: "Use it" }).click();
     await expect.poll(() => api.sent).toEqual([{ id: "pack-harbour-0000000081", label: "resource_leak" }]);
-    await expect(page.getByText("2 of 3 done (1 moved)")).toBeVisible();
+    await expect(page.getByText("3 of 3 done (2 moved)")).toBeVisible();
   });
 
   test("a double click on the last waiting row's other class doesn't take the label off again", async ({ page, api }) => {

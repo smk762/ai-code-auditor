@@ -14,7 +14,9 @@ export const shortName = (unit: string) => unit.replace("ai-audit-", "");
 /** "in 3 h 20 min": how long until a run, finer than the shared until(), or how long ago one that has passed was. */
 export function untilRun(iso: string, now = Date.now()): string {
   if (!iso) return "—";
-  const s = Math.round((new Date(iso).getTime() - now) / 1000);
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return "—";
+  const s = Math.round((t - now) / 1000);
   if (s < 0) return ago(iso, now);
   if (s < 3600) return `in ${Math.max(1, Math.floor(s / 60))} min`;
   if (s < 86400) return `in ${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;

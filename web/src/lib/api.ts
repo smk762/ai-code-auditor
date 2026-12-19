@@ -52,7 +52,11 @@ function reason(body: string): string {
 async function fetchJson<T>(url: string, init: RequestInit): Promise<T> {
   const r = await fetch(url, init);
   if (!r.ok) throw new ApiError(r.status, `${r.status} ${reason(await r.text())}`.trim());
-  return r.json() as Promise<T>;
+  // 204 and any other empty 2xx (DELETE /audit/runs/{run_id}) already succeeded. Parsing them throws, so the page reports a failure and may retry.
+  if (r.status === 204) return undefined as T;
+  const text = await r.text();
+  if (!text) return undefined as T;
+  return JSON.parse(text) as T;
 }
 
 export function get<P extends PathsWith<"get">>(path: P, params?: Params<P>, init: RequestInit = {}): Promise<Json<P>> {

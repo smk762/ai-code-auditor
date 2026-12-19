@@ -79,6 +79,18 @@ function Trend({ points }: { points: Point[] }) {
 
 const SORT = { sort: "saving_vs_targeted", dir: "desc" };
 
+/** A saving below zero is a bar of its own colour, grown from the right — not an empty track like 0%. */
+function SavingBar({ saving }: { saving: number | null | undefined }) {
+  const v = saving ?? 0;
+  const sign = v < 0 ? "neg" : v > 0 ? "pos" : "zero";
+  return (
+    <div className="bar" data-sign={sign}>
+      <div className="track"><div className={sign === "neg" ? "fill neg" : "fill"} style={{ width: `${Math.min(100, Math.abs(v) * 100)}%` }} /></div>
+      <span>{pct(saving)}</span>
+    </div>
+  );
+}
+
 function Repos({ repos }: { repos: Report["repos"] }) {
   const { state, set } = useUrlState(SORT);
   const key = (state.sort in SORTS ? state.sort : SORT.sort) as SortKey;
@@ -98,7 +110,7 @@ function Repos({ repos }: { repos: Report["repos"] }) {
             <td><AppLink href={findingsUrl({ repo: r.repo })}>{r.repo}</AppLink>
               {!!r.broken_imports.length && <div className="status warn">⚠ {plural(r.broken_imports.length, "broken import")}: <span className="mono">{r.broken_imports.join(", ")}</span></div>}</td>
             <td className="num">{tok(r.bundle_tokens)}</td><td className="num">{tok(r.targeted_tokens)}</td><td className="num">{tok(r.source_tokens)}</td><td className="num">{tok(r.orientation_tokens)}</td>
-            <td><div className="bar"><div className="track"><div className="fill" style={{ width: `${Math.max(0, (r.saving_vs_targeted ?? 0) * 100)}%` }} /></div><span>{pct(r.saving_vs_targeted)}</span></div></td>
+            <td><SavingBar saving={r.saving_vs_targeted} /></td>
             <td className="num">{pct(r.saving_vs_source)}</td>
             <td className="num">{int(r.specialists_in_bundle)} <span className="muted">/ {int(r.specialist_candidates)}</span></td>
           </tr>

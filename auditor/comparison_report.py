@@ -83,7 +83,8 @@ def excluded(e: dict[str, Any], cfg: Any = None) -> str:
     """Why the pack in index entry *e* is never split, or "": what isn't pack-loop work, and what the tiers rule
     sends to Opus first (CRITICAL, an unknown severity, a security or sensitive pack)."""
     from auditor import limits, risk, work
-    from auditor.pack_loop import PERSON_KINDS, TIER_MODEL, security_reason
+    from auditor.pack_loop import TIER_MODEL, security_reason
+    from auditor.person_packs import PERSON_KINDS
 
     kind = str(e.get("kind") or "")
     if not work.is_work(kind):

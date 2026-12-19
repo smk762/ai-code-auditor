@@ -812,7 +812,7 @@
   {
    "name": "conductor · security:harbour",
    "lane": "conductor",
-   "cost": 1.656,
+   "cost": 2.524,
    "calls": 14,
    "input_tokens": 259000,
    "output_tokens": 31000
@@ -851,8 +851,8 @@
   },
   {
    "name": "Other (5)",
-   "lane": "other",
-   "cost": 2.4797,
+   "lane": "audit",
+   "cost": 1.6117,
    "calls": 85,
    "input_tokens": 14094000,
    "output_tokens": 448000

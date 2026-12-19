@@ -191,7 +191,7 @@ class OpenWork(Shape):
 
 class RepoGithub(Shape):
     prs: OpenWork
-    issues: OpenWork
+    issues: OpenWork | None  # None: the GitHub token may not read this repo's issues (unknown, not zero)
 
 
 class RepoCard(Shape):
@@ -444,6 +444,7 @@ class PrReport(Shape):
     issues: list[OpenIssue]
     edges: list[Edge]
     errors: list[RepoError]
+    issues_unread: list[str] | None = None  # repos whose PRs were read but not their issues; absent in an older report
     spoken: str
     labels: LabelRun | None = None  # only when the P0 label is switched on
 

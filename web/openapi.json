@@ -15178,6 +15178,20 @@
             "title": "Issues",
             "type": "array"
           },
+          "issues_unread": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Issues Unread"
+          },
           "labels": {
             "anyOf": [
               {
@@ -17221,7 +17235,14 @@
         "additionalProperties": false,
         "properties": {
           "issues": {
-            "$ref": "#/components/schemas/OpenWork"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpenWork"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "prs": {
             "$ref": "#/components/schemas/OpenWork"
@@ -22535,6 +22556,13 @@
             "title": "Repo",
             "type": "string"
           },
+          "reported": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Reported",
+            "type": "object"
+          },
           "severity": {
             "title": "Severity",
             "type": "string"
@@ -22562,6 +22590,7 @@
           "by_severity",
           "packs",
           "ids",
+          "reported",
           "url"
         ],
         "title": "TriageTask",
