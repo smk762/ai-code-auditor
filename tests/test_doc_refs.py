@@ -190,6 +190,17 @@ def test_every_agent_doc_is_read_and_fixture_or_vendored_ones_are_not() -> None:
     assert {r["doc"] for r in got["dead"]} == set(got["docs"])
 
 
+def test_a_scripts_table_that_is_not_a_mapping_does_not_abort_the_audit() -> None:
+    """project.scripts that isn't a table (an int, a list of tables) must not raise out of scripts()."""
+    doc = "See `auditor/work.py` and `auditor/gone.py`.\n"
+    for body in ("scripts = 1\n", 'scripts = [{name = "demo"}]\n'):
+        tree = DictTree({**REPO, "pyproject.toml": f'[project]\nname = "demo"\n{body}', "AGENTS.md": doc})
+        assert dr.Index(tree).scripts() == frozenset()
+        got = dr.assess(tree, "demo", Mirrors())
+        assert [r["text"] for r in got["dead"]] == ["auditor/gone.py"], body
+        assert rr.check_doc_refs(tree, Ctx("demo", Mirrors(), None)).status == FAIL
+
+
 def test_the_check_fails_on_a_dead_reference_passes_without_one_and_is_unknown_when_a_doc_cant_be_read() -> None:
     ctx = Ctx("demo", Mirrors(), None)
     r = rr.check_doc_refs(DictTree({**REPO, "AGENTS.md": "x\n\nSee `auditor/gone.py` and `auditor/work.py`.\n"}), ctx)
