@@ -265,7 +265,9 @@ def _job_problem(u: dict[str, Any], now: datetime) -> tuple[str, str, str] | Non
             last = {}
         at = str(last.get("started_at") or u.get("last_start") or "")
         why = str(last.get("detail") or u.get("result") or "failed")
-        code = "" if running else f", exit {u.get('exit_status') or '?'}"  # while it runs, systemd's is this run's
+        es = u.get('exit_status')
+        shown = '?' if es is None else es
+        code = "" if running else f", exit {shown}"  # while it runs, systemd's is this run's
         return (f"its last run failed ({why}{code})" + (f", started {at}" if at else "")
                 + (", and it is running again now" if running else ""),
                 f"journalctl --user -u {name}.service -n 100, fix the cause, then systemctl --user start {name}.service",

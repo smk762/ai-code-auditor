@@ -206,6 +206,11 @@ def test_a_redirect_is_followed_to_the_service_but_not_for_a_webhook(monkeypatch
     assert asked == [True, False]
 
 
+def test_a_failed_job_renders_exit_status_zero_explicitly(tmp_path: Path) -> None:
+    stopped = _jobs(tmp_path, _unit("merge-poll", health="fail", exit_status=0, runs=[{"result": "failed"}]))["jobs:ai-audit-merge-poll"]
+    assert ", exit 0" in stopped["detail"]
+
+
 def test_a_failed_job_that_is_running_again_has_not_cleared(tmp_path: Path) -> None:
     """merge-poll starts on the hour, as the watchdog does: seen mid-run every time, its failures were never said."""
     failed = {"result": "failed", "detail": "exit-code", "started_at": "2026-12-19T11:00:00+00:00"}
