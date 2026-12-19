@@ -69,6 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Pull requests page:** a private repo whose issues the GitHub token may not read no longer loses its pull requests
+  too. The page names such repos in one sentence, and their issue count on the repos page shows as unknown.
 - **Class-pack concurrency and guard proof integrity:** Locked fresh load/write for guard proofs
   and child status updates, stricter proof-test repro attribution, and collection-error resilience
   in validation runs (#972, #990, #1011, #1028, #1035).
