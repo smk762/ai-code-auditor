@@ -129,6 +129,9 @@ main:focus { outline: none; }
 }
 @media (prefers-reduced-motion: reduce) { .sidebar, .sidebar svg { transition: none !important; } }
 
+.alert-bar { display: flex; align-items: flex-start; gap: 8px; margin: -6px 0 16px; padding: 8px 12px; font-size: 13px; border: 1px solid var(--critical); border-radius: 6px; background: var(--surface-2); overflow-wrap: anywhere; }
+.alert-bar svg { flex: none; margin-top: 2px; color: var(--critical); }
+.alert-bar a { margin-left: auto; white-space: nowrap; }
 .subnav { display: flex; gap: 2px; margin: -6px 0 18px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
 .subnav a { padding: 7px 12px; font-size: 13px; color: var(--text-secondary); text-decoration: none; white-space: nowrap; border-bottom: 2px solid transparent; margin-bottom: -1px; }
 .subnav a:hover { color: var(--text-primary); }

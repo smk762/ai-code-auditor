@@ -315,10 +315,19 @@ OPT_IN: dict[str, str] = {
 }
 
 
+# The cleanup crew, opt-in too, but installed as a set: only a host that never installed a timer opted out of it. One
+# that is installed and off is a fault to report.
+CREW = ("ai-audit-conflict-resolution-bot", "ai-audit-red-ci-bot", "ai-audit-review-bot", "ai-audit-merge-bot")
+CREW_OPT_IN = ("opt-in, not installed here: the crew spends its own budget every day "
+               "(scripts/install_overnight_timers.sh --cleanup-crew)")
+
+
 def opted_out(unit: str, timer: dict[str, str] | None) -> str | None:
     """Why an opt-in job's timer is off on purpose, or None: its timer is enabled, or the job isn't opt-in."""
     if unit in OPT_IN and timer is not None and timer.get("UnitFileState") != "enabled":
         return OPT_IN[unit]
+    if unit in CREW and timer is not None and not timer.get("UnitFileState"):  # systemd knows no such unit
+        return CREW_OPT_IN
     return None
 
 
@@ -333,19 +342,26 @@ def paused(unit: str) -> str | None:
         return None
 
 
+def last_finished(recent: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The newest run that did its work or failed at it: not one still running, nor a start an ``ExecCondition``
+    skipped, which says nothing of the run before it."""
+    return next((r for r in recent if r["result"] not in ("running", "skipped")), None)
+
+
 def health(svc: dict[str, str], timer: dict[str, str] | None, recent: list[dict[str, Any]],
            paused_why: str | None = None) -> str:
     """ok, running, fail (the last run failed), paused (on purpose, in config) or warn (the timer is off, or never
     ran in the window)."""
     if svc.get("ActiveState") in ("activating", "active", "deactivating", "reloading"):
         return "running"
-    last = next((r for r in recent if r["result"] != "running"), None)
+    last = last_finished(recent)
+    # exec-condition: a start skipped on purpose (the pack loop's second one of a night), which isn't a failed run
     if (last and last["result"] == "failed") or svc.get("ActiveState") == "failed" \
-            or svc.get("Result", "success") not in ("success", ""):
+            or svc.get("Result", "success") not in ("success", "exec-condition", ""):
         return "fail"
     if paused_why:
         return "paused"
-    if timer is not None and (timer.get("UnitFileState") != "enabled" or last is None):
+    if timer is not None and (timer.get("UnitFileState") != "enabled" or all(r["result"] == "running" for r in recent)):
         return "warn"  # off, or on but it never fired in the window (a stale OnCalendar, a stopped timer)
     return "ok"
 
@@ -363,6 +379,10 @@ def collect(output_dir: str | Path, *, runner: Runner = _run, unit_dir: Path = U
             continue
         has_timer = timer_file.is_file() or name.startswith("ai-audit-profile@")
         timer = _show(f"{name}.timer", TIMER_PROPS, runner) if has_timer else None
+        if timer and timer.get("UnitFileState") == "enabled" and not times.get(name, ("", ""))[1] \
+                and svc.get("ActiveState") == "inactive":
+            # a running job's timer has no next run, and this one ended since the list was read: read it again
+            times = timer_times(runner)
         recent = runs(name, runner)
         started_by, started_when = ("", "") if timer else _started_by(name, unit_dir)
         ended = [r for r in recent if r.get("duration_s") is not None and r["result"] == "success"]

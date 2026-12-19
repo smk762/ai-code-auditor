@@ -6,6 +6,7 @@ import { Card, Empty, Grid, Kpi, PageHead, StaleNote, Waiting } from "@/componen
 import { useApi } from "@/lib/api";
 import { ago, duration, int } from "@/lib/format";
 import { olderThan } from "../night/age";
+import { Down } from "./Down";
 import { StandingAgents } from "./StandingAgents";
 import { HEALTH, jobUrl, nextUnit, resultTone, shortName, sitePath, type Snapshot, type Unit, untilRun } from "./timers";
 
@@ -108,6 +109,7 @@ export function TimersPage() {
   return (
     <div className="timers">
       <PageHead title="Timers" sub={data && <>The host&apos;s ai-audit timers and jobs · snapshot from {ago(data.generated_at)} (refreshed hourly by the watchdog, or <span className="mono">ai-audit timers</span>) · <a href="/audit/timers.json">JSON</a></>} />
+      <Down />
       {!data ? (error.startsWith("404") ? <Empty>No snapshot yet: the hourly watchdog writes it, or run <code>ai-audit timers</code> on the host.</Empty> : <Waiting error={error} />) : (
         <>
           <StaleNote error={error} />

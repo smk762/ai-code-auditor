@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 from auditor.api_models import answers
 from auditor.api_models.ops import (
+    Alerts,
     Night,
     NightClassCoverage,
     ProviderErrors,
@@ -61,6 +62,18 @@ def get_timers(out_dir: str = Depends(output_dir)) -> JSONResponse:
         return JSONResponse(json.loads((Path(out_dir) / REPORT_NAME).read_text(encoding="utf-8")))
     except (OSError, ValueError):
         raise HTTPException(status_code=404, detail="no timers snapshot yet (ai-audit timers writes it)") from None
+
+
+@router.get("/audit/alerts.json", responses=answers(Alerts))
+def get_alerts(out_dir: str = Depends(output_dir)) -> JSONResponse:
+    """Services, jobs and checks the hourly watchdog last found down or failing, worst first, each with what it affects
+    and the next step (``auditor/alerts.py``). Read-only, no auth."""
+    from auditor.alerts import open_alerts
+
+    try:
+        return JSONResponse(open_alerts(out_dir))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(status_code=500, detail=f"the watchdog's report can't be read: {exc}") from exc
 
 
 @router.get("/audit/standing-agents.json", responses=answers(StandingAgents))

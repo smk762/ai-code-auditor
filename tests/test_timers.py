@@ -94,6 +94,14 @@ def test_an_enabled_timer_that_never_ran_in_the_window_warns() -> None:
     assert timers.health(svc, None, []) == "ok"  # no timer: started by another unit, which owns the schedule
 
 
+def test_a_start_skipped_on_purpose_is_not_a_failure_and_hides_none() -> None:
+    """The batch review's end starts the pack loop again; its ExecCondition skips that, and systemd's result says so."""
+    svc, skip = {"ActiveState": "inactive", "Result": "exec-condition"}, {"result": "skipped"}
+    assert timers.health(svc, None, [skip, {"result": "success"}]) == "ok"
+    assert timers.health(svc, None, [skip, {"result": "failed"}]) == "fail"
+    assert timers.health(svc, {"UnitFileState": "enabled"}, [skip]) == "ok"  # its timer fires
+
+
 def test_a_job_s_stats_come_from_its_report_and_a_broken_one_is_left_blank(tmp_path: Path) -> None:
     (tmp_path / "watchdog.json").write_text(json.dumps({"ran_at": "t", "checks": [
         {"name": "a", "status": "ok"}, {"name": "canary", "status": "fail"}]}))
@@ -161,6 +169,30 @@ def test_an_opt_in_job_left_off_reads_paused_and_once_enabled_is_checked_like_an
         assert u["health"] == "paused" and "--day-pack-loop" in u["paused"]
     assert unit({"UnitFileState": "enabled"})["health"] == "warn"  # enabled but never ran: a look, as for any timer
     assert timers.opted_out("ai-audit-rest", {"UnitFileState": "disabled"}) is None  # not opt-in: off is a fault
+
+
+def test_a_cleanup_crew_never_installed_reads_paused_and_one_switched_off_is_a_fault() -> None:
+    for bot in timers.CREW:
+        assert (timers.UNIT_DIR / f"{bot}.timer").is_file()
+        assert "--cleanup-crew" in timers.opted_out(bot, {"UnitFileState": ""})
+        assert timers.opted_out(bot, {"UnitFileState": "disabled"}) is None
+
+
+def test_a_job_that_ended_while_the_snapshot_was_read_still_has_its_next_run(tmp_path: Path) -> None:
+    """systemd lists no next run while the job runs; read then, it looked like a timer that won't fire."""
+    run = _runner({"ai-audit-batch.service": {"ActiveState": "inactive", "Result": "success"},
+                   "ai-audit-batch.timer": {"UnitFileState": "enabled"}}, {})
+    lists: list[int] = []
+
+    def running_at_first(cmd: list[str]) -> str:
+        if cmd[:3] == ["systemctl", "--user", "list-timers"]:
+            lists.append(1)
+            if len(lists) == 1:
+                return json.dumps([{"unit": "ai-audit-batch.timer", "last": T0, "next": 0}])
+        return run(cmd)
+
+    units = timers.collect(tmp_path, runner=running_at_first, unit_dir=_units(tmp_path))["units"]
+    assert next(u for u in units if u["unit"] == "ai-audit-batch")["next_run"] == "2026-12-03T17:53:20+00:00"
 
 
 def test_the_spend_forecast_expects_nothing_from_a_paused_job() -> None:

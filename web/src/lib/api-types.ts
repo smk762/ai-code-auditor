@@ -134,6 +134,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/alerts.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Alerts
+         * @description Services, jobs and checks the hourly watchdog last found down or failing, worst first, each with what it affects
+         *     and the next step (``auditor/alerts.py``). Read-only, no auth.
+         */
+        get: operations["get_alerts_audit_alerts_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/architecture/patterns.json": {
         parameters: {
             query?: never;
@@ -2528,6 +2549,39 @@ export interface components {
             /** Right */
             right: number;
         };
+        /** Alert */
+        Alert: {
+            /** Affects */
+            affects: string[];
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "watchdog" | "service" | "job" | "check";
+            /**
+             * Level
+             * @enum {string}
+             */
+            level: "critical" | "warn";
+            /** Name */
+            name: string;
+            /** Next Step */
+            next_step: string;
+            /** Since */
+            since: string;
+            /** Text */
+            text: string;
+        };
+        /**
+         * Alerts
+         * @description What the hourly watchdog last found down or failing. ``ran_at`` is null before its first run.
+         */
+        Alerts: {
+            /** Alerts */
+            alerts: components["schemas"]["Alert"][];
+            /** Ran At */
+            ran_at: string | null;
+        };
         /** AreaRecurrence */
         AreaRecurrence: {
             /** Any */
@@ -2695,7 +2749,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "suspended" | "run" | "spend" | "jobs" | "prs_p0" | "prs_blocked" | "decisions" | "packs_high" | "packs_unverified" | "merges_unread";
+            kind: "suspended" | "run" | "spend" | "jobs" | "prs_p0" | "prs_blocked" | "decisions" | "packs_high" | "packs_unverified" | "merges_unread" | "alert";
             /**
              * Level
              * @enum {string}
@@ -10632,6 +10686,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentUsage"];
+                };
+            };
+        };
+    };
+    get_alerts_audit_alerts_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Alerts"];
                 };
             };
         };

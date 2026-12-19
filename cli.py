@@ -830,9 +830,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     wd = sub.add_parser("watchdog", help="Early warning (#364): model checks, quiet spend lanes, stuck merge retries, "
                         "unreadable repos, a scanner canary, provider spend that stops, jumps or nears its cap, and "
-                        "unpriced models or price changes (#501), here and in the API container; alerts once (no LLM)")
+                        "unpriced models or price changes (#501), services and timers that are down, here and in the API container; alerts once (no LLM)")
     wd.add_argument("--only", default="",
-                    help="Comma-separated checks to run (model,lanes,retries,poll,canary,spend,prices)")
+                    help="Comma-separated checks to run (model,lanes,retries,poll,canary,spend,prices,services,jobs,...)")
     wd.add_argument("--json", action="store_true", help="Print the checks as JSON")
     wd.add_argument("--no-alert", action="store_true", help="Report only; send no webhook")
     wd.add_argument("--no-container", action="store_true", help="Skip the checks inside the API container")
@@ -1623,7 +1623,7 @@ def _run_watchdog(args, out: str) -> None:
             print(f"watchdog: timers snapshot not written: {exc}", file=sys.stderr)
     checks = watchdog.run_checks(only, container=container)
     if not args.no_alert:
-        watchdog.write_report(checks, out)
+        watchdog.write_report(checks, out, partial=bool(args.only))
         watchdog.alert(checks, out)
     print(json.dumps({"checks": [asdict(c) for c in checks]}, indent=1) if args.json else watchdog.render(checks))
     if any(c.status == "fail" for c in checks):

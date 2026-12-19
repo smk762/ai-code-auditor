@@ -1,7 +1,7 @@
 """The Overview page's data: the headline numbers (``ui.summary_data``) plus what needs a person's attention.
 
 Everything here is read from what other jobs already wrote, so the page can poll it: the pack index, the hourly PR
-report, the timers snapshot, the newest rest session's record and the nightly merge reconciliation. A source that
+report, the timers snapshot, the watchdog's failures (``auditor/alerts.py``), the newest rest session's record and the nightly merge reconciliation. A source that
 isn't there yet adds nothing; one that can't be read is listed in ``errors``, so "nothing needs attention" is never
 said over missing data.
 """
@@ -52,8 +52,24 @@ def _night(out: Path) -> dict[str, Any] | None:
 
 
 def _failed_jobs(out: Path) -> list[str]:
+    """The jobs whose last run failed. Not the watchdog: it exits 1 when it finds something, and what it found is listed."""
+    from auditor.service_checks import WATCHDOG_UNIT
+
     snap = _read(out / "timers.json") or {}
-    return [str(u["unit"]) for u in snap.get("units") or [] if u.get("health") == "fail"]
+    return [str(u["unit"]) for u in snap.get("units") or [] if u.get("health") == "fail" and u["unit"] != WATCHDOG_UNIT]
+
+
+def _alert_text(a: dict[str, Any]) -> str:
+    hit = f". Affects {', '.join(a['affects'])}" if a["affects"] else ""
+    return f"{a['text']}{hit}" + (f". Next: {a['next_step']}" if a["next_step"] else "")
+
+
+def _alerts(out: Path, failed: list[str]) -> list[dict[str, Any]]:
+    """The watchdog's failures this page doesn't already list from their own source."""
+    from auditor.alerts import open_alerts
+
+    said = {f"jobs:{u}" for u in failed}
+    return [a for a in open_alerts(out)["alerts"] if a["name"] not in said and not a["name"].startswith("suspension:")]
 
 
 def _open_high(out: Path) -> Counter:
@@ -135,7 +151,8 @@ def _unread_text(bad: list[dict[str, str]]) -> str:
 
 def _attention(d: dict[str, Any], jobs: list[str], high: Counter,
                held: list[dict[str, Any]] | None = None,
-               unread: list[dict[str, str]] | None = None) -> list[dict[str, str]]:
+               unread: list[dict[str, str]] | None = None,
+               alerts: list[dict[str, Any]] | None = None) -> list[dict[str, str]]:
     """What to look at, worst first. Each ``kind`` is a page to go to."""
     out: list[dict[str, str]] = []
 
@@ -144,6 +161,9 @@ def _attention(d: dict[str, Any], jobs: list[str], high: Counter,
 
     for s in held or []:  # first: while one holds, no agent PR opens, whatever else the page says
         add("suspended", "critical", _suspended_text(s))
+
+    for a in alerts or []:
+        add("alert", a["level"], _alert_text(a))
 
     run, spend, prs, night, packs = (d[k] for k in ("last_run", "spend", "prs", "night", "packs"))
     if run and run["status"] in BAD_RUN:
@@ -183,5 +203,6 @@ def overview_data(output_dir: str | Path) -> dict[str, Any]:
     high: Counter = section("open packs", lambda: _open_high(out), Counter(), errors, page="summary")
     held: list[dict[str, Any]] = section("suspensions", lambda: _suspensions(out), [], errors, page="summary")
     unread: list[dict[str, str]] = section("merge check", lambda: _merges_unread(out), [], errors, page="summary")
-    d["attention"] = _attention(d, jobs, high, held, unread)
+    alerts: list[dict[str, Any]] = section("watchdog", lambda: _alerts(out, jobs), [], errors, page="summary")
+    d["attention"] = _attention(d, jobs, high, held, unread, alerts)
     return d

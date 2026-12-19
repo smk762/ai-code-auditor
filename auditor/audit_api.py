@@ -129,6 +129,7 @@ POST /audit/autonomy/tag              The server tags a repo nightly, rc or rele
 GET  /audit/autonomy/tag-grants.json  Live tag grants: a person's standing permission per repo and level
 POST /audit/autonomy/tag-grants       Record a tag grant (a person only: no agent token, admin included)
 POST /audit/autonomy/tag-grants/{id}/revoke  End a live tag grant (a person only)
+GET  /audit/alerts.json               What is down or failing now: services, jobs, checks, what each affects, the next step
 GET  /audit/watchdog.json             The last early-warning run (#364): each check, ok/warn/fail, why and the next step
 GET  /audit/validate/circuits.json    The timeout circuit: (repo, base commit)s whose validate_patch runs keep timing out
 POST /audit/validate/circuits/clear   A person (no agent token) closes a repo's timeout circuits
