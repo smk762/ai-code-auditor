@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Triage page:** `/ui/work/triage` (`GET /audit/work/triage`, MCP `triage_list`) lists, per repo, the tasks most worth
   a daytime session: urgent packs, files with many open packs, and what the nightly loop leaves to a person.
+- **Claude running out before morning:** the watchdog sends one notice when Anthropic's recorded credit or monthly
+  total won't cover what is due by 08:00, with about when it runs out, and a weekly one when no recent credit balance
+  is recorded. Retried provider errors (a 429, a 5xx) are now logged.
 - **Pack loop, three at a time:** the nightly loop runs `pack_loop.night_sessions` sessions at once (3), at most
   `pack_loop.night_sessions_per_provider` (2) on one provider, so Grok and Gemini work side by side. The batch review
   now starts at 00:45 (was 01:30), which gives the loop 45 more minutes.

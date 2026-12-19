@@ -27,6 +27,8 @@ each only logged a warning. So these checks look for a signal that should be the
   night conductor, the weekly wiki refresh and bughunt) due within ``spend.warn_hours_before`` whose expected cost
   (the most its recent runs spent, plus ``spend.warn_margin_pct``) a cap it draws on won't cover: its lane's, its
   provider's monthly total, or recorded credit (``auditor/spend_forecast.py``). A notice, once per run and cap.
+  Also one notice a morning when Claude's credit or monthly total won't last until 08:00 local, with about when it
+  runs out, and a weekly one when no recent credit reading is recorded (nothing can warn without it).
 - ``circuits``: an open timeout circuit (``auditor/validate_circuit.py``): a repo whose tests timed out
   ``validate.timeout_breaker_runs`` times in a row on one base commit, so validate_patch refuses it there.
 - ``merges`` (#546 task 5): the nightly merge reconciliation (``auditor/merge_enforcement.py``). A merge into dev
