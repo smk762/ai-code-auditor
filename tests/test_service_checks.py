@@ -222,19 +222,30 @@ def test_both_checks_run_hourly() -> None:
     assert {"services", "jobs"} <= set(watchdog.CHECKS) and {"services", "jobs"} <= set(watchdog.RUNNERS)
 
 
-def test_since_is_when_it_was_first_found_and_starts_again_after_a_recovery(tmp_path: Path) -> None:
+def test_since_is_when_it_was_first_found_and_starts_again_after_a_recovery(tmp_path: Path, monkeypatch) -> None:
     def since() -> str:
         return json.loads((tmp_path / "watchdog.json").read_text())["checks"][0]["since"]
 
+    now = [NOW]
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now[0] if tz is None else now[0].astimezone(tz)
+
+    monkeypatch.setattr(watchdog, "datetime", _Clock)
     down, up = watchdog.Check("services:x", "fail", "down"), watchdog.Check("services:x", "ok", "up")
     _report(tmp_path, down)
     first = since()
+    now[0] += timedelta(hours=1)
     _report(tmp_path, down)
     assert first and since() == first
+    now[0] += timedelta(hours=1)
     _report(tmp_path, up)
     assert since() == ""
+    now[0] += timedelta(hours=1)
     _report(tmp_path, down)
-    assert since() > first
+    assert since() == now[0].isoformat() and datetime.fromisoformat(since()) > datetime.fromisoformat(first)
 
 
 def test_every_failure_is_an_alert_and_services_come_before_other_checks(tmp_path: Path) -> None:
