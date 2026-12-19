@@ -9,6 +9,7 @@ from auditor import ui_night
 from conductor.briefing import build_briefing
 from conductor.publish import md_passes_tts_rules
 from conductor.scanner_failures import (
+    describe,
     previous_night_errors,
     repeated_scanners,
     scanner_keys,
@@ -42,6 +43,13 @@ def test_scanner_keys_name_each_scanner_and_keep_unknown_errors_apart() -> None:
     odd, other = scanner_keys("r: disk full"), scanner_keys("r: something else broke")
     assert odd == scanner_keys("other-repo: disk full") and odd != other
     assert all(k.startswith("unidentified:") for k in odd | other)
+
+
+def test_joining_no_failing_scanners_is_empty_not_an_index_error() -> None:
+    """describe([]) used to call _join([]), which indexed bits[-1] and raised IndexError."""
+    assert describe([], []) == " failed two nights running"
+    assert describe(["semgrep"], []) == "semgrep failed two nights running"
+    assert describe(["semgrep", "gitleaks"], []) == "semgrep and gitleaks failed two nights running"
 
 
 def test_one_night_is_a_notice() -> None:

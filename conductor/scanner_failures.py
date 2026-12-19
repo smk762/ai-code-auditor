@@ -91,6 +91,8 @@ def describe(repeated: list[str], errors: list[str]) -> str:
 
 
 def _join(bits: list[str]) -> str:
+    if not bits:
+        return ""
     return bits[0] if len(bits) == 1 else ", ".join(bits[:-1]) + " and " + bits[-1]
 
 
