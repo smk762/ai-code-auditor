@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Were fixes corrected before they merged?** `ai-audit trust fixes` shows, per agent, how many pack fixes merged as
+  first committed and validated, how many were changed before that, and who those count against today. Information only.
 - **Self-judging warning in model evals:** a run where the judge is the same model family as an arm says so before it
   spends, in its summary and in `prompt_gate.json`.
 - **issues_audit_bot:** a daily look at this repo's open issues, once 10 PRs have merged since the last. It comments on

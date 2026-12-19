@@ -952,11 +952,13 @@ def _build_parser() -> argparse.ArgumentParser:
     tr.add_argument("--cached", action="store_true", help="Show the last report instead of recomputing")
     tr.add_argument("--history", action="store_true", help="Show the recorded trend instead")
     tr.add_argument("--github", action="store_true", help="Re-list agent PRs from GitHub (needs GITHUB_TOKEN)")
-    tr.add_argument("view", nargs="?", choices=["status", "recompute"],
+    tr.add_argument("view", nargs="?", choices=["status", "recompute", "fixes"],
                     help="status: where each agent stands per tier (rank and why, the run toward the next, what "
                          "broke the last, unlocks, cost beside it), as GET /audit/trust/ranks.json and /ui/trust. "
                          "recompute: the trust metrics, cost efficiency, comparisons, ranks and action record, as "
-                         "the batch review's tail computes them; no model call. Exits 1 when a step fails (#641)")
+                         "the batch review's tail computes them; no model call. Exits 1 when a step fails (#641). "
+                         "fixes: per agent, how many fixes merged as first validated and how many were "
+                         "corrected first, as of the last trust refresh; information only (#713)")
     tr.add_argument("--agent", default="", help="status: only this agent")
     tr.add_argument("--tier", default="", choices=["", "LOW", "MEDIUM", "HIGH"], help="status: only this tier")
     tr.add_argument("--all", action="store_true", help="status: every agent × tier cell, those with no history too")
@@ -3946,6 +3948,11 @@ def main() -> None:
             # what the next tag would do reads GitHub, per granted repo and level: only where a tag grant is live
             forecast = trust_status.tag_forecast(cfg.output_dir) if doc["tagging"]["grants"] else None
             print("\n".join(trust_status.text(doc, only_history=not args.all, forecast=forecast)))
+    elif args.command == "trust" and args.view == "fixes":
+        from auditor import fix_records
+
+        fixes = fix_records.load(cfg.output_dir)
+        print(json.dumps(fixes, indent=2) if args.json else fix_records.render(fixes))
     elif args.command == "trust" and args.view == "recompute":
         from auditor import trust_recompute
 
