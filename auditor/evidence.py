@@ -491,14 +491,17 @@ class VocabularyIncomplete(Exception):
     """
 
 
-def code_vocabulary(root: Path, *, js: bool = False) -> set[str]:
+def code_vocabulary(root: Path, *, js: bool = False, only: set[str] | None = None) -> set[str]:
     """Every identifier in *root*'s non-test Python (TS/JS with *js*), plus its module and directory names.
     Test files are left out: the patch's tests are copied onto the dev tree, so they would make any name they
     use look old. Python counts names only, so a word in a comment or a string isn't "already used" (#283).
 
     Raises :class:`VocabularyIncomplete` once more than :data:`_VOCAB_FILE_CAP` eligible files are seen, instead
     of returning the identifiers collected so far. A partial set would make a name defined only in a later file
-    look unused."""
+    look unused.
+
+    With *only*, the answer is which of those names the tree uses. That reads every file, with no cap: a file that
+    holds none of the names as text is not tokenized, and the walk ends once all of them are found."""
     words: set[str] = set()
     root = root.resolve()
     suffixes, ident = (_JS_SOURCE_SUFFIXES, _JS_IDENT_RE) if js else ((".py",), _IDENT_RE)
@@ -511,7 +514,7 @@ def code_vocabulary(root: Path, *, js: bool = False) -> set[str]:
             if not name.endswith(suffixes) or is_test_file(rel):
                 continue
             n += 1
-            if n > _VOCAB_FILE_CAP:
+            if only is None and n > _VOCAB_FILE_CAP:
                 raise VocabularyIncomplete(str(root))
             words.update(PurePosixPath(rel).parts[:-1])
             words.add(name.split(".", 1)[0])
@@ -519,8 +522,11 @@ def code_vocabulary(root: Path, *, js: bool = False) -> set[str]:
                 text = (Path(dirpath) / name).read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            words.update(ident.findall(text) if js else _names_only(text))
-    return words
+            if only is None or any(w in text for w in only - words):
+                words.update(ident.findall(text) if js else _names_only(text))
+            if only is not None and only <= words:
+                return set(only)
+    return words if only is None else words & only
 
 
 def new_api_failures(messages: dict[str, str], patched_root: Path, dev_root: Path, *,
@@ -558,8 +564,12 @@ def new_api_failures(messages: dict[str, str], patched_root: Path, dev_root: Pat
         try:
             dev_words, patched_words = code_vocabulary(dev_root, js=js), code_vocabulary(patched_root, js=js)
         except VocabularyIncomplete:
-            # A capped walk is not a proof the name is absent. Leave these as real failures.
-            return out
+            # A capped walk proves nothing either way: calling the names new would excuse one dev uses in an unread
+            # file, and calling the failures real would count a test of the patch's own API as a repro. Look the
+            # names themselves up in the whole tree.
+            names = set(rest.values())
+            dev_words = code_vocabulary(dev_root, js=js, only=names)
+            patched_words = code_vocabulary(patched_root, js=js, only=names)
         out.update({tid: name for tid, name in rest.items() if name in patched_words and name not in dev_words})
     return out
 

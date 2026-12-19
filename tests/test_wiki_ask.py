@@ -10,7 +10,8 @@ from wiki import ask
 
 def test_a_wiki_slug_cannot_read_a_page_outside_the_repo_dir(tmp_path: Path, monkeypatch) -> None:
     """pack-ai-code-auditor-0237fa9d2c: a slug joined under the wiki dir stays there."""
-    leaked = tmp_path / "outside.md"
+    leaked = tmp_path / "out" / "wiki" / "outside.md"  # what `<wiki dir>/../outside.md` names
+    leaked.parent.mkdir(parents=True)
     leaked.write_text("LEAKED", encoding="utf-8")
     monkeypatch.setattr(ask.notes_mod, "load_notes", lambda *_a, **_k: {})
     monkeypatch.setattr(ask.pages_mod, "repo_context", lambda *_a, **_k: "ctx")
@@ -33,7 +34,7 @@ def test_a_wiki_slug_cannot_read_a_page_outside_the_repo_dir(tmp_path: Path, mon
 
     monkeypatch.setattr("auditor.llm_client.LLMClient", _Client)
     wiki = tmp_path / "out" / "wiki" / "r"
-    wiki.mkdir(parents=True)
+    wiki.mkdir()
     (wiki / "overview.md").write_text("the overview", encoding="utf-8")
 
     ask.ask(tmp_path / "out", "r", "what is the overview")

@@ -21,8 +21,11 @@ def test_the_handoff_url_ignores_the_request_host(tmp_path: Path, monkeypatch) -
     assert "attacker.example" not in body["instruction"]
     assert "testserver" not in body["instruction"]
     assert body["url"].startswith("/audit/standing-agents/job/handoff")
+    # a bare path is nothing curl can fetch: the line takes the API's address from the reader's environment
+    assert f'curl -fsS "$AI_AUDIT_PUBLIC_BASE_URL{body["url"]}"' in body["instruction"]
 
     monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "https://audit.example")
     body = client.get("/audit/standing-agents/job/handoff", headers={"Host": "attacker.example"}).json()
     assert body["url"].startswith("https://audit.example/audit/standing-agents/job/handoff")
+    assert f"curl -fsS '{body['url']}'" in body["instruction"]
     assert "attacker.example" not in body["instruction"]

@@ -408,7 +408,11 @@ def test_the_steps_start_from_origin_and_record_a_review_after_the_push() -> Non
     assert "git worktree add -B fix/x ../demo-pr3 origin/fix/x" in s[1]
     assert "pre-merge-review" not in s[2] and "pre-merge-review" in s[4] and s[4].index("push") < s[4].index("record")
     assert "pre-merge-review" not in " ".join(unblock.steps("https://a", {**item, "state": "red"}))
-    assert "`mine` is false" in unblock.instructions("https://a")["prompt"]
+    assert "pre-merge-review head=$(git rev-parse HEAD) " in s[4]  # the commit reviewed, not the PR's latest
+    text = unblock.instructions("https://a")["prompt"]
+    assert "`mine` is false" in text
+    # a PR the session pushed review fixes to stays on its list: without this it reviews its own fixes next
+    assert "those wait for a second reviewer, so don't take them again" in text
 
 
 def test_a_direct_review_call_for_an_outside_model_reports_a_review() -> None:

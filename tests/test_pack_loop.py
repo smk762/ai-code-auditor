@@ -310,6 +310,9 @@ def test_a_commit_landing_after_the_empty_check_is_not_deleted(tmp_path, monkeyp
     monkeypatch.setattr(pack_loop, "_git", wrapped)
     assert pack_loop.remove_if_empty(co, wt, branch) is False
     assert git(co, "rev-parse", f"refs/heads/{branch}").strip() == raced["sha"]
+    # the worktree is back too: the stranded sweep and recover() find the commit only through it
+    assert git(wt, "rev-parse", "HEAD").strip() == raced["sha"]
+    assert git(wt, "symbolic-ref", "--short", "HEAD").strip() == branch
 
 
 def test_an_empty_branch_with_no_worktree_is_dropped(tmp_path):
@@ -621,7 +624,8 @@ def test_the_review_session_is_claude_with_the_review_prompt(tmp_path, monkeypat
                          model=pack_loop.MODEL, max_fixes=3)
     assert r.action == "review" and r.result_line.startswith("RESULT: reviewed")
     assert "/code-review high --fix https://github.com/o/r/pull/7" in seen["prompt"]  # the PR as its target
-    assert "pre-merge-review head=" in seen["prompt"]
+    # the reviewed worktree's commit, not whatever the PR's head is by the time the comment is posted
+    assert "pre-merge-review head=$(git rev-parse HEAD) " in seen["prompt"]
     assert "https://github.com/o/r/pull/7" in seen["prompt"] and seen["note"] == "review:p"
 
 

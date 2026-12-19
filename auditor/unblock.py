@@ -340,11 +340,13 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
               "`; elsewhere read `gh pr diff " + url + "` file by file for bugs, missed cases and broken house rules). "
               "Re-check each finding's severity against the code, fix what stays MEDIUM or above on the branch, and "
               "leave LOWs to the nightly scan. The marker, below, covers only a head you did not write.")
-    marker = (f"if you changed nothing, record the review on that head: `gh pr comment {url} --body "
-              f"\"<!-- pre-merge-review head=$(gh pr view {url} --json headRefOid -q .headRefOid) level=high --> "
+    marker = (f"if you changed nothing, record the review on the head you reviewed, from its worktree: "
+              f"`gh pr comment {url} --body \"<!-- pre-merge-review head=$(git rev-parse HEAD) level=high --> "
               "<one line: the findings, which you fixed, which you left>\"`, with no exploit detail in that line "
               "(the PR may be public). If you pushed fix commits, do not record the marker on that new head: a "
-              "second reviewer, not the session that wrote the fixes, reviews those commits and records it.")
+              "second reviewer, not the session that wrote the fixes, reviews those commits and records it. Hand it "
+              "to a subagent with a fresh context, or leave it to a later session: if this PR comes back on your "
+              "list, pass over it.")
     work_step = {"red": fix, "conflict": conflict, "review": review}.get(state, " ".join(
         [f"Do what its state asks. {fix}", conflict, review]))
     # the marker names the head it reviewed, so it comes after the push: a push after it would leave it stale
@@ -384,9 +386,10 @@ def instructions(base_url: str) -> dict[str, Any]:
         "another session holds. If the answer's `mine` is false, your request carried no agent token and the list "
         "is everyone's: stop and say so.",
         *[f"{i}. {s}" for i, s in enumerate(steps(base), start=2)],
-        f"{len(steps(base)) + 2}. Then the next item, from step 1, until the list is empty.",
+        f"{len(steps(base)) + 2}. Then the next item, from step 1, until the list holds nothing but PRs you pushed "
+        "review fixes to: those wait for a second reviewer, so don't take them again.",
         "",
-        "Stop when the list is empty, when a claim answers 401 or names another agent in `attribution`, or after two "
+        "Stop when nothing else is left on the list, when a claim answers 401 or names another agent in `attribution`, or after two "
         "PRs in a row you couldn't move. End with a tally: pushed, reviewed, labelled needs-human (URLs).",
         "",
         untrusted.NOTE,
