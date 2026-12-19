@@ -149,10 +149,32 @@ def test_trust_metrics_switched_off_fails_the_recompute(local: Path, monkeypatch
     assert "trust_metrics" in rep["failed"] and "AI_AUDIT_TRUST_METRICS" in rep["steps"]["trust_metrics"]["error"]
 
 
+_MODEL_CLIENTS = ("llm_client", "outside_models", "anthropic", "fix_loop", "pack_loop", "conductor")
+
+
+def _model_clients_in(src: str) -> list[str]:
+    """Forbidden model-client names anywhere in *src*.
+
+    The whole text is checked. ``src.split('\"\"\"', 2)[2]`` dropped every line above the first
+    triple-quoted string, so an import written there never reached the assertion, and raised
+    IndexError when the file had fewer than two such quotes — a broken check, not a clean module.
+    """
+    return [name for name in _MODEL_CLIENTS if name in src]
+
+
 def test_the_recompute_imports_no_model_client() -> None:
     src = (ROOT / "auditor/trust_recompute.py").read_text()
-    for name in ("llm_client", "outside_models", "anthropic", "fix_loop", "pack_loop", "conductor"):
-        assert name not in src.split('"""', 2)[2], name
+    assert _model_clients_in(src) == []
+
+
+def test_the_import_guard_sees_a_forbidden_import_above_the_docstring() -> None:
+    """An import above the module docstring is still an import; a file with no docstring is still checked."""
+    for name in _MODEL_CLIENTS:
+        above = f'import {name}\n"""recompute, no model call"""\n\nx = 1\n'
+        assert name in _model_clients_in(above), name
+    # fewer than two """ used to raise IndexError, so the check could not say the module was clean
+    assert _model_clients_in("x = 1\n") == []
+    assert _model_clients_in('from auditor import outside_models\n"""doc"""\n') == ["outside_models"]
 
 
 def test_no_model_fails_loudly_when_conductor_guard_target_is_missing() -> None:
