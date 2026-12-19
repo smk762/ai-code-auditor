@@ -78,8 +78,12 @@ def test_env_gap_only_when_the_scripts_own_command_is_missing(tmp_path: Path) ->
     assert cause(tmp_path, "typecheck", "sh: 1: tsc: not found\n")
     assert cause(tmp_path, "test", "bash: line 1: vitest: command not found\n")
     assert cause(tmp_path, "test", "env: node: No such file or directory\n")
+    # GNU env on a UTF-8 locale quotes the missing command with U+2018/U+2019, not ASCII quotes.
+    assert cause(tmp_path, "test", "/usr/bin/env: ‘node’: No such file or directory\n")
+    assert cause(tmp_path, "test", "env: ‘node’: No such file or directory\n")
     assert not cause(tmp_path, "test", " FAIL src/a.test.ts\nsh: 1: helper-tool: not found\n")
     assert not cause(tmp_path, "test", "Error: Cannot find module 'x'\nsh: 1: tsc: not found\n")
+    assert not cause(tmp_path, "test", " FAIL src/a.test.ts\n  spawn failed: env: node: No such file or directory\n")
 
 
 def test_symlinked_manifest_is_never_followed(tmp_path: Path, monkeypatch) -> None:  # e2c5a85d21

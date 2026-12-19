@@ -65,7 +65,7 @@ _VITEST_FAIL_RE = re.compile(r"^\s*FAIL\s+(?P<id>\S.*?)\s*$", re.MULTILINE)
 # into every run: argus-realms' arena tests failed every patch as "new test errors" that were only timings.
 _TAP_FAIL_RE = re.compile(r"^\s*not ok \d+ (?:- )?(?P<id>.*?)\s*$", re.MULTILINE)
 _TIMING_RE = re.compile(r"\b\d+(?:\.\d+)?\s?m?s\b")
-_ENV_GAP_RE = re.compile(r"(sh: \d+: \S+: not found|command not found|(?:\S*/)?env: [\"']?node[\"']?: No such file)")
+_ENV_GAP_RE = re.compile(r"(sh: \d+: \S+: not found|command not found|(?:\S*/)?env: .?node.?: No such file)")
 
 
 @dataclass
@@ -552,7 +552,7 @@ def _against_base(script: str, args: list[str], root: Path, tree: Path, base_tre
 def _env_gap_is_the_cause(root: Path, script: str, output: str) -> bool:
     """True when *script* couldn't start here: node itself is missing, or the command the script
     runs first isn't installed. A missing command reported from inside a running check is not."""
-    if re.search(r"(^|\n)(?:\S*/)?env: [\"']?node[\"']?: No such file", output):
+    if re.search(r"(^|\n)(?:\S*/)?env: .?node.?: No such file", output):
         return True
     cmd = _scripts(root).get(script) or ""
     first = next((t for t in cmd.split() if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t)), "")
