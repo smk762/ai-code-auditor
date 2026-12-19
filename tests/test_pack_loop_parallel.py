@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from auditor import comparison_sample, pack_loop
+from auditor import pack_loop
 
 GROK, HELIUM, SONNET = "xai/grok-4.7", "gemini/gemini-helium", pack_loop.SONNET
 MODELS = {"x": GROK, "g": HELIUM, "c": SONNET}  # by a pack id's first letter
@@ -58,8 +58,8 @@ def loop(tmp_path: Path, monkeypatch):
                  for i in ids]
         monkeypatch.setattr(pack_loop, "select", lambda *_a, **_k: (picks, []))
         monkeypatch.setattr(pack_loop, "route", lambda p: pack_loop.Route(MODELS[p.id[0]], "t", "", "cmp"))
-        monkeypatch.setattr(comparison_sample, "premint", lambda agents: None)
-        monkeypatch.setattr(comparison_sample, "reserving", lambda w: w)
+        monkeypatch.setattr(pack_loop, "premint", lambda agents: None)
+        monkeypatch.setattr(pack_loop, "reserving", lambda w: w)
         args = {"limit": None, "budget_usd": 100, "per_pack_usd": 3, "provider_budgets": {"xai": 50, "gemini": 50},
                 "parallel": 3, "per_provider": 2, "month_left": lambda: 100.0, "holds": lambda *_a: "",
                 "sync": lambda _r: "", "ci": lambda *_a, **_k: [], "recover_map": {}} | kw
@@ -88,8 +88,8 @@ def test_one_at_a_time_is_the_default_and_keeps_the_order(loop):
 
 def test_two_packs_on_one_file_never_run_together(loop):
     w = Sessions()
-    rep = loop(["x1", "g1", "c1"], w, files={"x1": "same.py", "g1": "same.py", "c1": "other.py"})
-    assert len(rep.outcomes) == 3 and all(f.count("same.py") <= 1 for f in w.files) and w.peak == 2
+    rep = loop(["x1", "g1", "c1"], w, files={"x1": "same.py", "g1": "/host/r/same.py", "c1": "other.py"})
+    assert len(rep.outcomes) == 3 and all(sum(x.endswith("same.py") for x in f) <= 1 for f in w.files) and w.peak == 2
 
 
 def test_a_running_sessions_whole_cap_counts_as_spent(loop):
@@ -121,18 +121,25 @@ def test_a_month_hold_refused_beside_a_running_session_is_tried_again(loop):
 
 
 def test_a_fetch_that_lost_a_ref_to_another_sessions_push_is_tried_once_more(tmp_path, monkeypatch):
-    calls = []
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                       check=True, capture_output=True)
 
-    def git(_cwd, *args):
-        calls.append(args[0])
-        if calls == ["fetch"]:
-            raise subprocess.CalledProcessError(1, "git fetch", stderr="cannot lock ref")
-        return ""
+    git("init", "-q", "-b", "dev", "origin")
+    git("-C", "origin", "commit", "-q", "--allow-empty", "-m", "base")
+    git("clone", "-q", "origin", "r")
+    real, fetches = subprocess.run, []
 
-    monkeypatch.setattr(pack_loop, "_git", git)
-    monkeypatch.setattr(pack_loop, "_drop_empty_branch", lambda *_a: None)
-    assert pack_loop._make_worktree(tmp_path / "r", "pack-r-1")[1] == "fix/pack-loop-r-1"
-    assert calls == ["fetch", "fetch", "worktree"]
+    def run(cmd, *args, **kw):
+        if "fetch" in cmd:
+            fetches.append(cmd)
+            if len(fetches) == 1:
+                raise subprocess.CalledProcessError(1, cmd, stderr="cannot lock ref")
+        return real(cmd, *args, **kw)
+
+    monkeypatch.setattr(pack_loop.subprocess, "run", run)
+    path, branch = pack_loop.make_worktree(tmp_path / "r", "pack-r-1")
+    assert path.is_dir() and branch == "fix/pack-loop-r-1" and len(fetches) == 2
 
 
 def test_the_severity_cap_and_the_run_limit_count_running_sessions(loop):

@@ -112,7 +112,7 @@ import urllib.request
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar, copy_context
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -2074,6 +2074,51 @@ class NotStarted(Exception):
         self.code, self.why = code, why
 
 
+def _ledger_hold(usd: float) -> Any:
+    from auditor.spend_ledger import get_ledger
+
+    return get_ledger().hold(LANE, usd)
+
+
+def reserving(worker: Callable[..., Any], hold: Callable[[float], Any] | None = None) -> Callable[..., Any]:
+    """*worker*, with a Claude session's dollar cap reserved in the spend ledger's ``pack_loop`` lane while it runs.
+
+    Alone, the loop checks the month's ledger lane (``month_left``), then starts the session, and nothing else spends
+    in between. With lanes side by side, the fix-loop lanes spend in the same ledger lane during a Claude session,
+    so that check alone could let the month pass its cap by what they spent meanwhile. Each fix-loop turn reserves
+    its own worst case (``fix_loop``: ``ledger.hold``), atomically, and sees this reservation; a Claude session whose
+    cap doesn't fit ends the Claude lane's night (``month_budget``) before anything is spent. A plan-billed session
+    isn't money and reserves nothing."""
+    from auditor.spend_ledger import BudgetExceeded
+
+    def work(pick: Any, *, budget_usd: float, model: str | None = None, **kw: Any) -> Any:
+        if provider_of(model or route(pick).model) != ANTHROPIC or billing_for(pick.id) == "plan":
+            return worker(pick, budget_usd=budget_usd, model=model, **kw)
+        with ExitStack() as stack:
+            try:
+                stack.enter_context((hold or _ledger_hold)(budget_usd))
+            except BudgetExceeded as exc:
+                raise NotStarted("month_budget", f"budget: the next session's ${budget_usd:.2f} cap doesn't fit "
+                                                 f"what the month has left ({exc})"[:300]) from None
+            return worker(pick, budget_usd=budget_usd, model=model, **kw)
+
+    return work
+
+
+def premint(agents: list[str]) -> None:
+    """Each arm's session token, before the lanes start. ``agent_tokens.session_token`` reads, mints and writes the
+    session store without a lock, so two lanes minting at once would lose one's entry (an extra live token, never a
+    wrong one). A stored token is reused while it has a day left (30-day tokens), so none is minted during the run."""
+    from auditor import agent_tokens
+
+    for agent in agents:
+        try:
+            agent_tokens.session_token(agent)
+        except (ValueError, OSError, yaml.YAMLError) as exc:  # the session says so itself when it can't get one
+            # the class only: a YAML error from the session store quotes the line it choked on, a raw token
+            logger.warning("pack-loop: no session for %s yet: %s", agent, type(exc).__name__)
+
+
 @dataclass(frozen=True)
 class _Flight:
     """A session :func:`run` starts: its pick and route, its (provider, severity), its agent and its dollar cap."""
@@ -2248,7 +2293,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 return _SKIP  # this provider has had its share of this severity tonight: on to the next
             mine = in_flight(provider)
             if len(mine) >= per_provider or any(
-                    pick.file_path and (f.pick.repo, f.pick.file_path) == (pick.repo, pick.file_path)
+                    pick.file_path and f.pick.repo == pick.repo  # a stored path is absolute or repo-relative
+                    and work._rel(f.pick.repo, f.pick.file_path) == work._rel(pick.repo, pick.file_path)
                     for f in flying.values()):
                 return _WAIT  # two sessions on one file would conflict with each other's PR
             if cap is not None and worked[slot] + sum(f.slot == slot for f in mine) >= cap:
@@ -2377,16 +2423,14 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 if pool is None:
                     settle(got, start)
                 else:
-                    comparison_sample.premint([got.agent])  # here, one at a time: the session store has no lock
+                    premint([got.agent])  # here, one at a time: the session store has no lock
                     flying[pool.submit(copy_context().run, start)] = got
                 return True
 
         session = worker
         pool = None
         if parallel > 1:
-            from auditor import comparison_sample
-
-            session = comparison_sample.reserving(worker)  # a Claude session's cap, held in the month's lane
+            session = reserving(worker)  # a Claude session's cap, held in the month's lane
             pool = ThreadPoolExecutor(max_workers=parallel, thread_name_prefix="pack-loop")
         try:
             while True:
@@ -2401,8 +2445,10 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 pool.shutdown(wait=True)
                 for fut in list(flying):
                     f = flying.pop(fut)
-                    with suppress(Exception):  # the first error is the one raised
+                    try:
                         settle(f, fut.result)
+                    except Exception:  # the first error is the one raised
+                        logger.exception("pack-loop: the session on %s failed as the run stopped", f.pick.id)
             reached.difference_update(p.id for p, _ in waiting)
             close = getattr(dealt, "close", None)
             if close is not None:
