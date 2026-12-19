@@ -267,3 +267,11 @@ def test_a_blank_agent_is_refused_never_every_agent(blank: str) -> None:
         agent_tokens.revoke(agent=blank)
     for t in toks:
         agent_tokens.resolve(t)  # still live
+
+
+def test_suite_token_vars_covers_every_listed_model() -> None:
+    """pack-ai-code-auditor-0b514ea726: SUITE_TOKEN_VARS is derived from LISTED_MODELS and suite_var keeps Claude matching scoped."""
+    assert agent_tokens.SUITE_TOKEN_VARS == tuple(var for _, _, var in agent_tokens.LISTED_MODELS)
+    for _, aid, var in agent_tokens.LISTED_MODELS:
+        assert agent_tokens.suite_var(aid, "work") == var, aid
+    assert agent_tokens.suite_var("claude-code:claude-7", "work") == "AUDIT_WORK_CLAUDE_CODE_CLAUDE_7"
