@@ -946,3 +946,23 @@ def test_a_review_that_stops_fails_to_push_or_cant_see_a_line_records_nothing(tr
     assert said == [] and res["is_error"] and "did not push" in res["result"]
     assert _git(tree, "rev-parse", "HEAD").strip() == head and not _git(tree, "status", "--porcelain")
 
+
+def test_a_review_shows_a_change_gitattributes_would_hide(tree: Path, tmp_path: Path, keys, outside_models_allowed) -> None:
+    (tree / ".gitattributes").write_text("*.py -diff\n")
+    _git(tree, "add", "-A")
+    _pr(tree)
+    provider = Provider([_call("read_diff", path="pkg/m.py"), _call("read_diff", path=".gitattributes")],
+                        [_call("reviewed", summary="", findings=[])])
+    res, said = _review(tree, tmp_path, provider)
+    assert "+    return n // size + 1" in json.dumps(provider.bodies[1]["body"]) and len(said) == 1 and not res["is_error"]
+
+
+def test_a_review_never_pushes_what_a_killed_session_left(tree: Path, tmp_path: Path, keys, outside_models_allowed) -> None:
+    head = _pr(tree)
+    (tree / "pkg" / "m.py").write_text("left = 1\n")
+    (tree / "stray.py").write_text("left = 2\n")
+    _git(tree, "add", "-A")
+    res, said = _review(tree, tmp_path, Provider([_call("read_diff", path="pkg/m.py")],
+                                                 [_call("reviewed", summary="", findings=[])]))
+    assert res["result"].startswith("RESULT: reviewed 0 findings") and f"head={head} " in said[0]
+    assert not _git(tree, "status", "--porcelain")

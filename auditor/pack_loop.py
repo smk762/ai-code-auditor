@@ -1896,7 +1896,9 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
             args: dict[str, Any] = {
                 "repo": r.repo, "pack_id": r.pack_id, "worktree": wt, "branch": branch, "pr_url": r.url, "model": model,
                 "agent": r.agent, "lane": _LANE.get(), "harness_paths": HARNESS_PATHS, "budget_usd": budget_usd,
-                "output_dir": output_dir}
+                "output_dir": output_dir,
+                # three bots may fetch dev in one checkout at once, and a lost ref lock would cost the PR an attempt
+                "fetch_lock": repo_git_lock(Path(str(p.get("checkout"))))}
             res = (fix_loop.run_review(**args) if r.state == "review"
                    else fix_loop.run_ci_fix(**args, state=r.state, detail=detail))
         else:

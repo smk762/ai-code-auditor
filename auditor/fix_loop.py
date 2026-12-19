@@ -939,7 +939,8 @@ def _unresolvable(worktree: Path, harness_paths: tuple[str, ...]) -> tuple[list[
 def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: str, state: str, detail: str,
                model: str, agent: str, lane: str, budget_usd: float, harness_paths: tuple[str, ...] = (),
                output_dir: str | Path | None = None, post: Callable[..., Any] | None = None,
-               push: bool = True) -> dict[str, Any]:
+               push: bool = True,
+               fetch_lock: contextlib.AbstractContextManager[Any] | None = None) -> dict[str, Any]:
     """One fix session on a PR this loop's *model* opened. A conflict with dev is merged here when it merges
     cleanly (no model call); when it doesn't, the model resolves the conflicted files in the started merge, and the
     loop commits it once no marker is left. Red CI is a chat with the same read and write tools. The last line is ``RESULT: pushed|cant_fix``, then why."""
@@ -961,7 +962,8 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
 
     if state == "conflict":
         try:
-            _git(worktree, "fetch", "-q", "origin", "dev")
+            with fetch_lock or contextlib.nullcontext():
+                _git(worktree, "fetch", "-q", "origin", "dev")
             try:
                 # the two-sided markers the prompt describes, whatever the host's git config says
                 _git(worktree, "-c", "merge.conflictStyle=merge", "merge", "-q", "--no-edit", "origin/dev",
@@ -1063,9 +1065,13 @@ class _Diff:
         if start is not None and (not isinstance(start, int) or isinstance(start, bool) or start < 1):
             raise ToolError("start must be a line number from 1")
         first = start or 1
-        lines = _git(self.root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", self.base, self.head, "--",
-                     f":(literal){path}").splitlines()
-        if first > max(len(lines), 1):
+        # --text: without it a .gitattributes in the PR (``*.py -diff``) turns a file's changes into "Binary files
+        # differ", which the model would have read to the end
+        lines = _git(self.root, "diff", "--text", "--no-ext-diff", "--no-textconv", "--no-renames", self.base,
+                     self.head, "--", f":(literal){path}").splitlines()
+        if not lines:  # a changed file always has a diff: git didn't find it by this name (one that isn't UTF-8)
+            raise ToolError(f"the diff of {path} can't be shown, so it can't be reviewed: call cant_fix")
+        if first > len(lines):
             raise ToolError(f"the diff of {path} has {len(lines)} lines")
         shown: list[str] = []
         size = 0
@@ -1106,18 +1112,22 @@ def post_comment(worktree: Path, pr_url: str, body: str) -> None:
 
 def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: str, model: str, agent: str, lane: str,
                budget_usd: float, harness_paths: tuple[str, ...] = (), output_dir: str | Path | None = None,
-               post: Callable[..., Any] | None = None,
-               comment: Callable[[Path, str, str], None] = post_comment) -> dict[str, Any]:
+               post: Callable[..., Any] | None = None, comment: Callable[[Path, str, str], None] = post_comment,
+               fetch_lock: contextlib.AbstractContextManager[Any] | None = None) -> dict[str, Any]:
     """The pre-merge review of a PR this *model* opened: a chat that reads the diff, fixes what is MEDIUM or above, and
     ends with its findings. The loop, not the model, pushes the fixes and then records the review on the commit it
     pushed (``pre_merge_review.MARKER``). It records none while part of the diff was never shown, or a MEDIUM or above
     is left. The comment holds counts only: the model's words about a bug don't go on a public PR. The last line is
-    ``RESULT: reviewed|cant_fix``, then why."""
+    ``RESULT: reviewed|cant_fix``, then why. *fetch_lock* is held for the fetch of dev (``pack_loop.repo_git_lock``)."""
     from auditor.pre_merge_review import MARKER
 
     try:
         token, session = _start(model, repo, agent)  # first: a repo that hasn't opted in is refused before any work
-        _git(worktree, "fetch", "-q", "origin", "dev")
+        with fetch_lock or contextlib.nullcontext():
+            _git(worktree, "fetch", "-q", "origin", "dev")
+        # edits a killed session left are in no diff the model is shown, and would be pushed as reviewed
+        _git(worktree, "reset", "-q", "--hard", "HEAD")
+        _git(worktree, "clean", "-q", "-fd")
         diff = _Diff(worktree)
         wt = Worktree(worktree, harness_paths=harness_paths)
     except (model_scope.OutsideModelRefused, subprocess.SubprocessError, OSError, ValueError,

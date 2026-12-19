@@ -1513,6 +1513,7 @@ def _positive_int(value: str) -> int:
 
 
 def _run_pr_scanner(args, out: str) -> None:
+    import time
     from dataclasses import asdict
 
     from auditor import limits, pack_loop, pr_scanner
@@ -1524,11 +1525,23 @@ def _run_pr_scanner(args, out: str) -> None:
         return
     if not args.dry_run and not public_base_url():
         raise SystemExit("pr-scanner: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")
-    reps = [pr_scanner.scan(out, pr_scanner.bot(name), binary=args.claude or pack_loop.default_binary(), day_usd=day,
-                            per_session_usd=limits.number("spend.pack_loop_session_usd"), dry_run=args.dry_run)
-            for name in ([args.bot] if args.bot else pr_scanner.BOTS)]
+    reps, failed, began = [], [], time.monotonic()
+    for name in ([args.bot] if args.bot else pr_scanner.BOTS):
+        if time.monotonic() - began > pr_scanner.START_WITHIN_S:
+            print(f"pr-scanner: {name} waits for the next pass: this one has run too long to start it", file=sys.stderr)
+            continue
+        try:
+            reps.append(pr_scanner.scan(
+                out, pr_scanner.bot(name), binary=args.claude or pack_loop.default_binary(), day_usd=day,
+                per_session_usd=limits.number("spend.pack_loop_session_usd"), dry_run=args.dry_run))
+        except Exception as exc:  # noqa: BLE001 — one bot's failure must not stop the others; the exit code says it
+            if args.bot:
+                raise
+            failed.append(f"{name}: {type(exc).__name__}: {exc}"[:300])
     print(json.dumps([{**asdict(r), "spent": r.spent} for r in reps], indent=1, default=str) if args.json
           else "\n".join(pr_scanner.render(r) for r in reps))
+    if failed:
+        raise SystemExit("pr-scanner: " + "; ".join(failed))
 
 
 def _claim_night(out: str) -> None:

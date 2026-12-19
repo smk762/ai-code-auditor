@@ -42,6 +42,7 @@ import json
 import logging
 import shutil
 import subprocess
+import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
@@ -61,6 +62,10 @@ LANE = "pr_scanner"  # the spend-ledger lane its sessions are recorded in
 CONFIG = Path(__file__).resolve().parents[1] / "config" / "cleanup_crew.yaml"
 REQUESTS = "cleanup_requests.json"  # bot → who asked for its next pass, and when, in pack_loop/
 HOLDS = "cleanup_holds.json"  # session → what it may still spend, in pack_loop/
+HOLDS_UNREADABLE = f"pack_loop/{HOLDS} can't be read, so what other bots' sessions may spend is unknown"
+# A pass of every bot in turn (no --bot) starts none later than this, so the last one's two sessions (90 minutes each)
+# still end inside the unit's TimeoutStartSec (4h), which would kill them.
+START_WITHIN_S = 3600
 QUIET_EVERY = timedelta(minutes=50)  # a pass that did nothing is recorded at most this often
 
 
@@ -161,6 +166,8 @@ def _write_status(out: Path, rep: Pass) -> None:
 def _failure_reason(rep: Pass) -> str:
     """Why a completed pass counts as ``failed`` for the standing agent's stop counter, or ``""``."""
     if rep.spent_today_usd is None and "spend ledger can't be read" in rep.stopped:
+        return rep.stopped
+    if rep.stopped == HOLDS_UNREADABLE:  # nothing repairs the file, so a quiet record would hide it from the watchdog
         return rep.stopped
     attempted = [r for r in rep.ci if r.action in ("fix", "review")]
     if attempted and all(r.error for r in attempted):
@@ -299,6 +306,8 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
         rep.stopped = f"standing agent {who.agent_id} is {st.status}: {st.why}"
         return
     term_left = agent.spend_cap_usd - st.spent_usd
+    if not dry_run:  # used up by this pass even when it finds nothing: an ask is for the next pass, not a later one
+        rep.requested_by = _take_request(out, who.name)
 
     label_only: list[str] = []  # PRs the CI pass hands to a person, with no session and no spend
     sessions: list[str] = []
@@ -332,8 +341,6 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
         logger.info("%s: left %s: %s", who.name, url, why)
     if sessions:
         prs = pack_loop._load_prs(out)
-        if not dry_run:
-            rep.requested_by = _take_request(out, who.name)
         for url in [] if rep.requested_by else list(sessions):
             entry = prs.get(url, {})
             # an entry from before the attempts were kept per kind has only the last one's time
@@ -361,7 +368,7 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
         if rep.spent_today_usd is None:  # an unreadable ledger never reads as $0
             rep.stopped = "the spend ledger can't be read, so the day's spend is unknown"
         elif (held := _held(out, now)) is None:
-            rep.stopped = "pack_loop/cleanup_holds.json can't be read, so what other bots' sessions may spend is unknown"
+            rep.stopped = HOLDS_UNREADABLE
         elif (room := min(day_usd - rep.spent_today_usd - held, month() - held, term_left)) < pack_loop.CLAUDE_MIN_FIX_USD:
             rep.stopped = (f"budget: ${max(room, 0):.2f} left (spend.pr_scanner_day_usd ${day_usd:.2f}, "
                            f"${rep.spent_today_usd:.2f} spent today, ${held:.2f} held by running sessions), under one session's "
@@ -379,11 +386,11 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
     # One CI pass per PR: ci_pass counts what it spent per provider, and the day's room is one for all of them.
     for batch in ([label_only] if label_only else []) + [[u] for u in sessions if u in rep.todo]:
         def fits(held: float, batch: list[str] = batch) -> float:
-            """What this session may spend, the day read again: another bot may have spent or held some of it since
-            this pass began."""
+            """What this session may spend, the day and the month read again: another bot may have spent or held some
+            of either since this pass began."""
             if batch is label_only or (today := spent(now)) is None:
                 return 0.0
-            return min(per_session_usd, room - rep.spent, day_usd - today - held)
+            return min(per_session_usd, room - rep.spent, day_usd - today - held, month() - held)
 
         with _hold(out, batch[0], fits) as here:
 
@@ -427,10 +434,13 @@ def _held(out: Path, now: datetime) -> float | None:
 
 
 @contextmanager
-def _hold(out: Path, key: str, room: Callable[[float], float]) -> Iterator[float]:
-    """Hold for session *key* what ``room(held by others)`` gives, for as long as the block runs: read and written
-    under one lock, so two bots never take the same dollars. A killed pass's hold ends with the PR's lease."""
+def _hold(out: Path, url: str, room: Callable[[float], float]) -> Iterator[float]:
+    """Hold for a session on *url* what ``room(held by others)`` gives, for as long as the block runs: read and
+    written under one lock, so two bots never take the same dollars. A killed pass's hold ends with the PR's lease.
+    Each hold has its own key: two bots can reach one PR at once, and the one its lease turns away must not replace
+    or drop the hold of the one at work."""
     file = out / pack_loop.REPORT_DIR / HOLDS
+    key = f"{url} {uuid.uuid4().hex}"
     with pr_lease.locked(file):
         at = datetime.now(UTC)
         held = _held(out, at)

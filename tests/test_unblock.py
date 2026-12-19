@@ -462,6 +462,7 @@ def test_an_outside_models_review_runs_in_the_fix_loop_on_that_model(tmp_path: P
                          model="gemini/gemini-4-neon", max_fixes=3)
     assert r.action == "review" and r.result_line.startswith("RESULT: reviewed") and not r.error
     assert (seen["model"], seen["agent"], seen["pr_url"]) == ("gemini/gemini-4-neon", "fix-loop:gemini-4-neon", _url(3))
+    assert hasattr(seen["fetch_lock"], "__enter__")  # its fetch of dev runs under the checkout's git lock
 
 
 def test_claim_urls_encode_brackets_and_drop_dot_segment_repos(prs: Path, monkeypatch) -> None:

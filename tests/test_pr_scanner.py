@@ -394,6 +394,79 @@ def test_bots_running_at_once_cant_each_spend_the_same_day(out: Path) -> None:
     assert "can't be read" in _scan(out, forge, ci=_never, now=NOW + timedelta(hours=2)).stopped  # never as nothing held
 
 
+def test_a_bot_turned_away_from_a_pr_never_drops_the_hold_of_the_one_at_work(out: Path) -> None:
+    _follow(out, {1: "claude-haiku-5-5"})
+    forge, holds = Forge({1: RED}), out / "pack_loop" / pr_scanner.HOLDS
+
+    def held() -> list[float]:
+        return sorted(h["usd"] for h in json.loads(holds.read_text()).values())
+
+    seen: list[list[float]] = []
+
+    def second(*_a, **_kw):  # it picked the PR before the first took the lease, so its CI pass starts nothing
+        seen.append(held())
+        return []
+
+    def first(*_a, **_kw):
+        _scan(out, forge, ci=second)
+        seen.append(held())
+        return []
+
+    _scan(out, forge, ci=first)
+    assert seen == [[3.0, 3.0], [3.0]] and held() == []
+
+
+def test_the_month_is_read_again_before_each_session(out: Path) -> None:
+    _follow(out, {1: "claude-haiku-5-5"})
+    left = iter([4.0, 1.5])  # another bot spent $2.50 of the month since this pass began
+    caps: list[float] = []
+
+    def fixer(r, p, v, *, budget_usd, **kw):
+        caps.append(budget_usd)
+        return r
+
+    _scan(out, Forge({1: RED}), ci=_ci(fixer), month=lambda: next(left))
+    assert caps == [1.5]
+
+
+def test_unreadable_holds_count_as_a_failed_pass(out: Path) -> None:
+    _follow(out, {1: "claude-haiku-5-5"})
+    (out / "pack_loop" / pr_scanner.HOLDS).write_text("not json")
+    assert _scan(out, Forge({1: RED}), ci=_never).stopped == pr_scanner.HOLDS_UNREADABLE
+    assert [r["outcome"] for r in standing_agents.runs(standing_agents.get(RED_CI.agent_id), out)] == ["failed"]
+
+
+def test_an_ask_is_used_up_by_the_next_pass_even_when_it_finds_nothing(out: Path) -> None:
+    _follow(out, {1: "claude-haiku-5-5"})
+    pr_scanner.request(out, "red_ci_bot", OPUS)
+    assert _scan(out, Forge({1: GREEN}), ci=_never).requested_by == OPUS
+    assert pr_scanner.status(out)[1]["requested_by"] == ""
+
+
+def test_one_bots_failure_or_a_long_pass_is_contained_when_all_run_in_turn(out: Path, monkeypatch, capsys) -> None:
+    import argparse
+
+    import cli
+
+    ran: list[str] = []
+
+    def scan(_out, who, **_kw):
+        ran.append(who.name)
+        if who.name == "conflict_resolution_bot":
+            raise RuntimeError("boom")
+        return pr_scanner.Pass(started_at="now", bot=who.name)
+
+    monkeypatch.setattr(pr_scanner, "scan", scan)
+    args = argparse.Namespace(bot="", dry_run=True, claude="", json=False)
+    with pytest.raises(SystemExit, match="conflict_resolution_bot: RuntimeError: boom"):
+        cli._run_pr_scanner(args, str(out))
+    assert ran == list(pr_scanner.BOTS) and "review_bot" in capsys.readouterr().out
+    ran.clear()
+    monkeypatch.setattr(pr_scanner, "START_WITHIN_S", -1)  # too late to start any
+    cli._run_pr_scanner(args, str(out))
+    assert ran == []
+
+
 def test_a_bot_switched_off_reads_nothing_and_a_bad_switch_is_refused(out: Path, tmp_path: Path) -> None:
     _follow(out, {1: "claude-haiku-5-5"})
     forge = Forge({1: RED})
