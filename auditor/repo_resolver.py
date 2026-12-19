@@ -29,8 +29,8 @@ RESOLVE_ERRORS: tuple[type[Exception], ...] = (OSError, ValueError, RuntimeError
 # A cache directory name: one path segment, so ``cache_root / name`` stays inside the cache, and
 # starting with a letter or digit, so it is never ``.``/``..`` or (with a cache path of ``.``) an option.
 _SAFE_REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-# The userinfo of a URL (``https://user:token@host``), masked in error text.
-_URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s]+@")
+# The userinfo of a URL (``https://user:token@host``), masked in error text, including ``@`` or ``/`` in passwords.
+_URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)(?:[^\s/'\"<>`]+|[^\s:/'\"<>`]+:(?!\d+/)[^\s'\"<>`]+)@")
 
 
 def head_commit(repo_path: Path) -> dict[str, str]:

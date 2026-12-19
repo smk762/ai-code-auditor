@@ -216,3 +216,16 @@ def test_a_diff_audit_never_scans_an_excluded_file(tmp_path: Path, monkeypatch) 
     assert static_tools.run_static_checks_on_files("argus-ci", [str(root / FIXTURE)], root=str(root),
                                                    exclude=_argus_ci().exclude) == []
     assert all(str(root / FIXTURE) not in files for files in ran), ran  # every scanner stub returns []: check the calls
+
+
+def test_excluded_normalizes_dotdot_segments_and_rejects_escaping_paths() -> None:
+    """pack-ai-code-auditor-19ed2be90c: unnormalized '..' segments must not bypass exclude patterns, and
+    paths escaping above the repo root or absolute paths must be treated as excluded."""
+    patterns = ("suite-rules/fixtures/**",)
+    assert excluded("suite-rules/../suite-rules/fixtures/x.py", patterns) is True
+    assert excluded("a/../suite-rules/fixtures/sub/y.py", patterns) is True
+    assert excluded("../secret.py", patterns) is True
+    assert excluded("..", patterns) is True
+    assert excluded("/etc/passwd", patterns) is True
+    assert excluded("suite-rules/../suite-rules/check.py", patterns) is False
+    assert excluded("/etc/passwd", ()) is False
