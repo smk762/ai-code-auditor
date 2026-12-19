@@ -8,6 +8,9 @@ Claude sessions only. So a formula may judge a change only when it gives the cha
 7 or 14 days before it, to within :data:`TOLERANCE` (:func:`baseline`). Any other change stays a person's to observe.
 A change recorded without a baseline gets the formula's value at that moment (``harness_changes.add``), so it
 can be judged later.
+
+Only rates, costs and percentiles over rows belong here. A count per night doesn't: a window that ends during a night
+counts an unfinished one as whole, so a steady loop reads as a falling one.
 """
 from __future__ import annotations
 
@@ -54,18 +57,11 @@ class Logs:
     out: Path
     _kept: dict[str, list[tuple[datetime, Row]]] = field(default_factory=dict)
 
-    def picks(self, since: datetime, until: datetime) -> list[Row]:
-        """Every pick the pack loop logged: the sessions, and those skipped or refused before one ran (not a CI fix)."""
-        if "picks" not in self._kept:
-            self._kept["picks"] = [(at, r) for f in sorted((self.out / "pack_loop").glob("[0-9]*.jsonl"))
-                                   for at, r in _rows(f, "started_at")]
-        return [r for at, r in self._kept["picks"] if since <= at < until]
-
     def sessions(self, since: datetime, until: datetime) -> list[Row]:
         """Pack sessions that ran."""
         if "sessions" not in self._kept:
-            self.picks(since, since)
-            self._kept["sessions"] = [(at, r) for at, r in self._kept["picks"] if _ran(r)]
+            self._kept["sessions"] = [(at, r) for f in sorted((self.out / "pack_loop").glob("[0-9]*.jsonl"))
+                                      for at, r in _rows(f, "started_at") if _ran(r)]
         return [r for at, r in self._kept["sessions"] if since <= at < until]
 
     def validations(self, since: datetime, until: datetime) -> list[Row]:
@@ -118,13 +114,6 @@ def _usd_per_resolve(rows: list[Row], _since: datetime, _until: datetime) -> Rea
     return (_usd(paid) / n if n else None), n
 
 
-def _per_night(rows: list[Row], since: datetime, _until: datetime) -> Reading:
-    """Days of 24 hours from *since*, not dates: a window that opens at noon touches one date more than it has days,
-    which would dilute a short window more than a long one. A day whose every pick was refused counts, with none."""
-    nights = {(at - since) // timedelta(days=1) for r in rows if (at := _time(r["started_at"])) is not None}
-    return (sum(_ran(r) and _resolved(r) for r in rows) / len(nights) if nights else None), len(nights)
-
-
 def _p95_s(rows: list[Row], _since: datetime, _until: datetime) -> Reading:
     ms = sorted(float(r.get("ms") or 0) for r in rows if r.get("status") == 200)
     return (ms[int(0.95 * (len(ms) - 1))] / 1000 if ms else None), len(ms)
@@ -145,7 +134,6 @@ class Metric:
 
 
 _RESOLVE_USD = Metric("sessions", "down", 30, "API spend per pack resolved; n is resolved packs", _usd_per_resolve)
-_NIGHT = Metric("picks", "up", 5, "packs resolved per 24 hours the loop ran in; n is those days", _per_night)
 METRICS: dict[str, Metric] = {
     "pack_loop_resolve_rate": Metric("sessions", "up", 30, "share of all pack sessions that end resolved",
                                      lambda r, _s, _u: _share(r, _resolved)),
@@ -154,8 +142,6 @@ METRICS: dict[str, Metric] = {
     "pack_loop_usd_per_session": Metric("sessions", "down", 10, "API spend per API-billed session", _usd_per_session),
     "pack_loop_usd_per_resolve": _RESOLVE_USD,
     "pack_loop_usd_per_resolved_pack": _RESOLVE_USD,
-    "pack_loop_resolved_per_night": _NIGHT,
-    "resolved_packs_per_night": _NIGHT,
     "validate_patch_p95_s": Metric("validations", "down", 300, "95th percentile of answered runs, seconds", _p95_s),
     "validate_patch_429_and_422_share": Metric("validations", "down", 300, "share of requests refused 429 or 422",
                                                lambda r, _s, _u: _share(r, lambda x: x.get("status") in (422, 429))),

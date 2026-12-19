@@ -152,18 +152,6 @@ def test_a_session_that_timed_out_counts_as_one_that_failed(tmp_path: Path) -> N
     assert hm.read(logs, "pack_loop_usd_per_resolve", T0, T0 + DAY) == {"value": 2.0, "n": 2}
 
 
-def test_packs_per_night_is_over_the_windows_own_days(tmp_path: Path) -> None:
-    noon = T0 + DAY / 2
-    for d in range(7):  # the same work every day, morning and evening: a window from noon touches eight dates
-        _sessions(tmp_path, noon + d * DAY + DAY / 4, 5, 5)
-        _sessions(tmp_path, noon + d * DAY + DAY * 3 / 4, 5, 5)
-    logs = hm.Logs(tmp_path)
-    for days in (2, 7):
-        assert hm.read(logs, "resolved_packs_per_night", noon, noon + days * DAY) == {"value": 10.0, "n": days}
-    _sessions(tmp_path, noon + 7 * DAY, 3, 0, session_id="", error="BoxRefused: old image", cost_usd=0)
-    assert hm.read(hm.Logs(tmp_path), "resolved_packs_per_night", noon, noon + 8 * DAY) == {"value": 8.75, "n": 8}
-
-
 def test_a_reading_by_hand_that_decides_nothing_leaves_it_to_the_logs(tmp_path: Path) -> None:
     _sessions(tmp_path, T0 - 3 * DAY, 40, 20)
     _sessions(tmp_path, T0 + DAY, 40, 30)
@@ -194,3 +182,10 @@ def test_validator_metrics_read_the_action_log(tmp_path: Path) -> None:
     logs = hm.Logs(tmp_path)
     assert hm.read(logs, "validate_patch_p95_s", T0, T0 + DAY) == {"value": 95.0, "n": 100}
     assert hm.read(logs, "validate_patch_429_and_422_share", T0, T0 + DAY) == {"value": 0.5, "n": 200}
+
+
+def test_a_count_per_night_stays_a_persons_to_read(tmp_path: Path) -> None:
+    """A window ending during a night counts an unfinished one as whole: a steady loop read as a falling one."""
+    _sessions(tmp_path, T0 - 3 * DAY, 40, 20)
+    _add(tmp_path, metric="manual:pack_loop_resolved_per_night", before={"value": 20.0, "n": 7, "min_n": 1})
+    assert hc.observe_due(tmp_path, now=T0 + 20 * DAY)["manual"] == 1
