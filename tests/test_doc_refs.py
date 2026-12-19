@@ -335,6 +335,20 @@ def test_a_subcommand_named_by_its_function_resolves() -> None:
     assert _dead("Run `demo gone`.", files=click) == ["demo gone"]
 
 
+def test_a_route_without_a_method_prefix_resolves_instead_of_raising(monkeypatch) -> None:
+    # assess forwards a route ref's text straight to the resolver. A bare path has no method token; indexing
+    # the split used to raise IndexError instead of judging the path.
+    def extract(doc: str, text: str, scripts: frozenset[str] = frozenset()) -> list[dr.Ref]:
+        return [dr.Ref(doc, 1, dr.ROUTE, "/audit/agent-flow"),
+                dr.Ref(doc, 2, dr.ROUTE, "/audit/packs/{pack_id}/guard?x=1"),
+                dr.Ref(doc, 3, dr.ROUTE, "/audit/cycles")]
+
+    monkeypatch.setattr(dr, "extract", extract)
+    got = dr.assess(DictTree({**REPO, "AGENTS.md": "routes\n"}), "demo", Mirrors())
+    assert got["unread"] == [] and got["judged"] == 3
+    assert [r["text"] for r in got["dead"]] == ["/audit/cycles"]
+
+
 def test_a_route_under_a_router_prefix_or_with_an_example_value_resolves() -> None:
     mounted = {"auditor/api.py": 'router = APIRouter(prefix="/audit")\n@router.get("/agent-flow")\ndef f(): ...\n'
                                  'URL = "/audit/x"\n'}

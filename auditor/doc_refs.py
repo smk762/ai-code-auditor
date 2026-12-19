@@ -463,9 +463,15 @@ def _resolve_symbol(ref: Ref, idx: Index, ctx: Run) -> bool | None:
 
 
 def _route_literal(route: str) -> str:
-    """The route's path up to its first parameter, whole segments only."""
+    """The route's path up to its first parameter, whole segments only.
+
+    ``METHOD /path`` drops the method. A path with no method token is used whole, so a bare path does not
+    raise.
+    """
+    parts = route.split(" ", 1)
+    path = parts[1] if len(parts) > 1 else parts[0]
     out = []
-    for seg in route.split(" ", 1)[1].split("?")[0].strip("/").split("/"):
+    for seg in path.split("?")[0].strip("/").split("/"):
         if any(c in seg for c in "{<:>}"):
             break
         out.append(seg)
