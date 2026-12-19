@@ -112,6 +112,31 @@ def test_the_report_counts_per_agent_and_prices_only_money_spent(out: Path) -> N
     assert page["total"] == 1 and page["fixes"][0]["number"] == 3 and page["totals"]["sessions"] == 3
 
 
+def test_a_pr_the_log_stopped_following_is_not_blocked_forever(out: Path) -> None:
+    """unblock.tracked leaves out a loop PR once prs.json has it merged, closed or handed to a person, so its last
+    logged state stays the block."""
+    prs = out / "pack_loop" / "prs.json"
+    for entry, cleared, still in (({"state": "red"}, 3, 1), ({"state": "red", "needs_human": True}, 3, 0),
+                                  ({"state": "red", "needs_human": True, "source": "registered"}, 3, 1),
+                                  ({"state": "closed"}, 3, 0),
+                                  ({"state": "merged", "checked_at": _m(210).isoformat()}, 4, 0)):
+        prs.write_text(json.dumps({URL.format(2): entry}))
+        got = pr_fixes.report(out, now=NOW)["blocked"]
+        assert (got["cleared"], got["open"]) == (cleared, still), entry
+    assert got["hours_median"] == 1.5  # 2h, 3h, 20 min and 1h
+
+
+def test_a_clean_merge_that_left_the_pr_blocked_is_waste_too(out: Path) -> None:
+    """It ran no model, so its line has no session id to join on."""
+    run = _run(_m(60), url=URL.format(2), state="conflict", line="RESULT: pushed dev merged cleanly", session_id="")
+    (out / "pack_loop" / "ci-2026-12-20.jsonl").write_text(json.dumps(run) + "\n")
+    recs, _ = action_record.build(actions=[], packs=[], loop_runs=[], ci_runs=action_record.load_ci_runs(out),
+                                  ledger=None, index={}, since=T0, until=NOW)
+    work, _ = cost_efficiency.collect(recs, loop_runs=[], index={}, feedback={},
+                                      pr_outcomes=pr_fixes.outcomes(out, now=NOW))
+    assert [(w.bucket, w.cause) for w in work] == [("nothing", "the PR stayed blocked")]
+
+
 def test_trust_gets_the_clear_rate_per_agent_and_no_cost(out: Path) -> None:
     got = pr_fixes.trust(out, now=NOW)
     assert got["cleared_rate"] == round(2 / 3, 4) and got["by_agent"][OPUS]["cleared_rate"] == 0.5

@@ -1630,6 +1630,16 @@ def _detached_worktree(checkout: Path, branch: str) -> Path:
     return path
 
 
+def _drop_detached(checkout: Path, path: Path) -> None:
+    """Remove a session's detached worktree: what it did is on the PR's branch or was undone, and the stranded sweep's
+    prune (auditor/stranded.py) finds a merged PR by the worktree's branch, which this one has none of."""
+    try:
+        with repo_git_lock(checkout):
+            _git(checkout, "worktree", "remove", "--force", str(path))
+    except (subprocess.SubprocessError, OSError) as exc:  # the next session on the PR reuses it
+        logger.warning("pack-loop: couldn't remove %s: %s", path, exc)
+
+
 def _branch_worktree(checkout: Path, branch: str) -> Path:
     path = checkout.parent / f"{checkout.name}-pl-{branch.removeprefix(BRANCH_PREFIX)}"
     _git(checkout, "fetch", "-q", "origin", branch)
@@ -1828,6 +1838,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
     r.started_at = datetime.now(UTC).isoformat(timespec="seconds")
     t0 = time.monotonic()
     box: agent_box.Box | None = None
+    detached: Path | None = None  # a registered PR's worktree, removed when the session ends
     ran = False  # a session ran in the box: only then can it hold work worth keeping
     finished = False  # the try block ended, or failed in a way it handles: anything else (Ctrl-C) says nothing of the work
     try:
@@ -1856,6 +1867,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         else:
             wt = branch_worktree(str(p.get("checkout")), branch, **(
                 {"detached": True} if p.get("source") == "registered" else {}))
+            detached = wt if p.get("source") == "registered" else None
         logs_cwd = Path(str(p.get("checkout"))) if box is not None else wt  # gh on the host, never in the clone
         if r.state == "review":
             r.action = "review"
@@ -1912,6 +1924,8 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
             r.error += f"; agent box kept at {box.dir} ({agent_box.KEPT_HOW})"
         elif box is not None:  # its work is on the PR branch on GitHub; the clone is never read again
             agent_box.discard(box)
+        if detached is not None:
+            _drop_detached(Path(str(p.get("checkout"))), detached)
     r.duration_s = round(time.monotonic() - t0, 1)
     return r
 

@@ -206,8 +206,10 @@ def sessions(output_dir: str | Path, *, now: datetime | None = None, lines: dict
 
 
 def outcomes(output_dir: str | Path, *, now: datetime | None = None) -> dict[str, str]:
-    """``{session id: outcome}``, for the cost report."""
-    return {s["session_id"]: s["outcome"] for s in sessions(output_dir, now=now) if s["session_id"]}
+    """``{session id: outcome}``, for the cost report. A merge with dev that needed no model has no session id: its
+    key is when it started, as the action record writes it."""
+    return {s["session_id"] or at.astimezone(UTC).isoformat(timespec="seconds"): s["outcome"]
+            for s in sessions(output_dir, now=now) if (at := _at(s["started_at"])) is not None}
 
 
 # ── the summaries ────────────────────────────────────────────────────────────
@@ -263,7 +265,18 @@ def report(output_dir: str | Path, *, days: int = DAYS, agent: str = "", outcome
     lines = timelines(out)
     rows = _since(sessions(out, now=now, lines=lines), since)
     worked = {r["url"] for r in rows}
-    spans = [(u, a, b) for u, line in lines.items() for a, b in episodes(line, now) if b is None or b >= since]
+    prs = _json(out / REPORT_DIR / PRS_NAME)
+    spans = []
+    for u, line in lines.items():
+        for a, b in episodes(line, now):
+            pr = prs.get(u) or {}
+            if b is None and pr.get("state") == "merged":  # the loop's pass saw the merge, so the log never did
+                b = max(_at(pr.get("checked_at")) or a, a)
+            elif b is None and (pr.get("state") == "closed" or (
+                    pr.get("needs_human") and pr.get("source") != "registered")):
+                continue  # closed, or handed to a person: no longer read (unblock.tracked), so not known to be blocked
+            if b is None or b >= since:
+                spans.append((u, a, b))
     shown = [r for r in rows if (not agent or r["agent"] == agent) and (not outcome or r["outcome"] == outcome)]
     agents = []
     for a in sorted({r["agent"] for r in rows}):

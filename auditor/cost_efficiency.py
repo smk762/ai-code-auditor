@@ -371,7 +371,7 @@ def collect(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index:
                                     "ledger_usd": usd, "run_log_usd": round(run_usd, 6)})
                 usd, basis = round(run_usd, 6), "run_log"
         else:
-            bucket, cause = classify_ci(r, (pr_outcomes or {}).get(r.session_id or "", ""))
+            bucket, cause = classify_ci(r, (pr_outcomes or {}).get(r.session_id or r.at, ""))
         w = Work(kind=r.action_type, id=r.id, at=_at(r), agent=r.agent, model=r.model, tier=r.tier,
                  repo=str((index.get(r.pack_id or "") or {}).get("repo") or "") or r.repo,
                  pack_id=r.pack_id, bucket=bucket, cause=cause, billing=r.billing, usd=usd, cost_basis=basis,
