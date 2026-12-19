@@ -37,8 +37,19 @@ export const policy = (hashes) => [
 /** @param {string} html @returns {string} html with the policy ahead of any script. */
 export function withCsp(html) {
   if (html.includes('http-equiv="Content-Security-Policy"')) throw new Error("page already has a CSP <meta>");
-  const anchor = /<meta charset=[^>]*>/i.exec(html) ?? /<head[^>]*>/i.exec(html);
-  if (!anchor) throw new Error("no <head> to put the CSP in");
+  // `<head[^>]*>` also matches `<header>` / `<headroom>`; require the end of the tag name.
+  const head = /<head(\s[^>]*)?>/i.exec(html);
+  if (!head) throw new Error("no <head> to put the CSP in");
+  const charset = /<meta charset=[^>]*>/i.exec(html);
+  let anchor = head;
+  if (charset) {
+    const headEnd = head.index + head[0].length;
+    // A CSP <meta> after another element does not govern earlier scripts. Whitespace is not an element.
+    if (charset.index < headEnd || html.slice(headEnd, charset.index).trim() !== "") {
+      throw new Error("charset meta is not the first element in <head>");
+    }
+    anchor = charset;
+  }
   const end = anchor.index + anchor[0].length;
   return `${html.slice(0, end)}<meta http-equiv="Content-Security-Policy" content="${policy(inlineScriptHashes(html))}"/>${html.slice(end)}`;
 }
