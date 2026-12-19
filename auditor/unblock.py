@@ -13,7 +13,8 @@ An agent PR is blocked when its CI is red, it conflicts with ``dev``, or its onl
   canonical agent ids the way suspensions compare them (:func:`may_take`). An agent's list holds only its own PRs,
   and a claim by any other agent is refused. Unattended, the pack loop runs a session only as the author
   (:func:`auditor.pr_lease.unattended_model`), never as another model. A PR an IDE agent opened and registered waits
-  for that agent to take it interactively; a fix-loop model's PR that waits on its review goes to a person
+  for that agent to take it interactively, unless the fix loop runs the same model (``pr_lease.SAME_MODEL``: Grok 4.7
+  in Cursor), when the PR scanner takes it on after half an hour blocked; a fix-loop model's PR that waits on its review goes to a person
   (``needs-human``), since no interactive agent runs as a fix-loop agent.
 * :func:`auditor.pr_lease.claim` and ``release`` are the per-PR lease (``pack_loop/pr_leases.json``): compare-and-set under a file
   lock, so two agents told the same PR can't both hold it. A lease nobody releases expires after ``pr_lease.LEASE_S``.
@@ -38,7 +39,7 @@ from typing import Any
 from urllib.parse import quote
 
 
-from auditor import untrusted, work
+from auditor import pr_fixes, untrusted, work
 from auditor.pr_lease import leases, locked, read_map
 from auditor.fsutil import atomic_write_text
 
@@ -92,20 +93,26 @@ def tracked(output_dir: str | Path) -> dict[str, dict[str, Any]]:
     done = read_map(out / pack_loop.REPORT_DIR / DONE_NAME)
     got: dict[str, dict[str, Any]] = {}
     for url, p in pack_loop._load_prs(out).items():
-        if p.get("state") in ("merged", "closed") or p.get("needs_human") or not _PR_URL.match(str(url)):
+        if (p.get("state") in ("merged", "closed") or p.get("needs_human")
+                or not _PR_URL.match(str(url)) or url in done):
             continue
         model = str(p.get("model") or "") or pack_loop.MODEL
-        got[url] = {"repo": str(p.get("repo") or ""), "number": _number(url), "author": session_agent(model),
-                    "model": model, "source": "pack_loop"}
+        # one the scanner took on (pr_scanner.adopt) keeps the author and source it was registered with
+        got[url] = {"repo": str(p.get("repo") or ""), "number": _number(url),
+                    "author": str(p.get("author") or "") or session_agent(model), "model": model,
+                    "source": str(p.get("source") or "") or "pack_loop"}
     for rec in opened_prs.records(out):
         agent = parse_agent(str(rec.get("agent") or ""))
         try:
-            url = pr_url(str(rec.get("repo") or ""), int(rec.get("pr") or 0))
+            number = int(rec.get("pr") or 0)
+            url = pr_url(str(rec.get("repo") or ""), number)
         except (TypeError, ValueError):
             continue
-        if not agent or not url or url in got or url in done:
+        # A missing or non-positive pr is not a PR. Re-indexing rec["pr"] KeyErrors when the key is absent
+        # and aborts the whole call, so one malformed registration must be skipped, not fatal.
+        if not agent or number < 1 or not url or url in got or url in done:
             continue
-        got[url] = {"repo": str(rec.get("repo")), "number": int(rec["pr"]), "author": agent, "model": "",
+        got[url] = {"repo": str(rec.get("repo")), "number": number, "author": agent, "model": "",
                     "source": "registered"}
     return got
 
@@ -263,9 +270,10 @@ def _record_done(output_dir: Path, ended: Mapping[str, str]) -> None:
 def _states(output_dir: Path, prs: dict[str, dict[str, Any]], view: Callable[[str], dict[str, Any]],
             now: datetime, max_age_s: int) -> dict[str, dict[str, Any]]:
     """``{url: {state, branch, fork, agents}}``, from the cache when it is fresh and covers every PR, else from the
-    forge. One refresh at a time (a file lock): a caller that waited for another's refresh uses its answer, so pages
-    and agents polling at once ask the forge once. A registered PR seen merged or closed goes in ``DONE_NAME``,
-    including when the cache was already fresh and an earlier DONE write never landed."""
+    forge. Each change of state is logged (:func:`pr_fixes.note_states`). One refresh at a time (a file lock): a
+    caller that waited for another's refresh uses its answer, so pages and agents polling at once ask the forge once.
+    A registered PR seen merged or closed goes in ``DONE_NAME``, including when the cache was already fresh and an
+    earlier DONE write never landed."""
     from auditor.pack_loop import REPORT_DIR
 
     file = output_dir / REPORT_DIR / CACHE_NAME
@@ -283,6 +291,7 @@ def _states(output_dir: Path, prs: dict[str, dict[str, Any]], view: Callable[[st
         _record_done(output_dir, _ended_registered(rows, prs))
         atomic_write_text(file, json.dumps({"_meta": {"at": now.isoformat(timespec="seconds")}, **rows}, indent=1,
                                            sort_keys=True))
+        pr_fixes.note_states(output_dir, rows, now)
     return rows
 
 
@@ -390,7 +399,7 @@ def instructions(base_url: str) -> dict[str, Any]:
         "",
         work.api_note(base) + " unblock_list and unblock_claim are the MCP tools for the list and the claim.",
         "",
-        f"1. List what you may take: MCP unblock_list(), or curl -s '{url}' {work.AUTH_HEADER}. With your agent "
+        f"1. List what you may take: MCP unblock_list(), or curl -s \"{url}\" {work.AUTH_HEADER}. With your agent "
         "token it answers `items`: the blocked PRs you opened yourself (like works on like: their fixes and reviews "
         "are yours alone), each with its state, its `lease`, and its own `steps`. Pass over an item whose `lease` "
         "another session holds. If the answer's `mine` is false, your request carried no agent token and the list "
@@ -405,7 +414,7 @@ def instructions(base_url: str) -> dict[str, Any]:
         untrusted.NOTE,
     ]
     return {"prompt": "\n".join(lines), "url": url,
-            "instruction": f"Fetch your instructions from the ai-code-auditor and follow them: curl -s '{url}?format=text'"}
+            "instruction": f"Fetch your instructions from the ai-code-auditor and follow them: curl -s \"{url}?format=text\""}
 
 
 def listing(output_dir: str | Path, base_url: str, *, caller: str = "",

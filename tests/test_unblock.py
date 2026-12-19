@@ -180,8 +180,15 @@ def test_the_loop_runs_a_session_only_as_the_author_and_never_another_model() ->
     assert model == "" and "interactively" in why
     assert pr_lease.unattended_model({"author": "fix-loop:grok-4.7", "model": "xai/grok-4.7", "state": "red"}) == (
         "xai/grok-4.7", "")
-    model, why = pr_lease.unattended_model({"author": GROK, "model": "", "state": "conflict"})
-    assert model == "" and GROK in why  # a person's IDE agent: no unattended harness runs as it
+    # Grok in Cursor is Grok over the API (owner, 2026-12-19): the fix loop works its PRs, but has no review session
+    assert pr_lease.unattended_model({"author": GROK, "model": "", "state": "conflict"}) == ("xai/grok-4.7", "")
+    assert pr_lease.unattended_model({"author": GROK, "model": "xai/grok-4.7", "state": "red"}) == ("xai/grok-4.7", "")
+    model, why = pr_lease.unattended_model({"author": GROK, "model": "", "state": "review"})
+    assert model == "" and GROK in why
+    assert pr_lease.unattended_model({"author": GROK, "model": "claude-opus-5-5", "state": "red"})[0] == ""
+    other = "antigravity:gemini-4-neon"  # an IDE agent nobody has said is the same one: no harness runs as it
+    model, why = pr_lease.unattended_model({"author": other, "model": "", "state": "red"})
+    assert model == "" and other in why
 
 
 def test_a_registered_pr_counts_only_when_its_commits_name_the_agent_and_never_from_a_fork(prs: Path) -> None:
@@ -221,6 +228,22 @@ def test_a_branch_name_that_isnt_shell_safe_is_never_listed(prs: Path) -> None:
     assert "evil" not in text and "ProxyCommand" not in text
 
 
+def test_a_registered_record_with_no_pr_is_skipped_and_does_not_abort_tracked(tmp_path: Path, monkeypatch) -> None:
+    """A registration record with no ``pr``, or a pr that is not positive, is skipped. It must not KeyError and
+    drop every later record: ``tracked`` used to parse ``rec.get("pr") or 0`` for the URL, then index ``rec["pr"]``."""
+    monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: SLUG if repo == "demo" else "")
+    monkeypatch.setattr(opened_prs, "records", lambda out: [
+        {"agent": OPUS, "repo": "demo"},
+        {"agent": OPUS, "repo": "demo", "pr": 0},
+        {"agent": OPUS, "repo": "demo", "pr": -4},
+        {"agent": OPUS, "repo": "demo", "pr": 9},
+    ])
+    got = unblock.tracked(tmp_path)
+    assert list(got) == [_url(9)]
+    assert got[_url(9)]["number"] == 9 and got[_url(9)]["author"] == OPUS
+    assert got[_url(9)]["source"] == "registered" and got[_url(9)]["repo"] == "demo"
+
+
 def test_a_registered_pr_seen_merged_is_never_read_again(prs: Path) -> None:
     asked: list[str] = []
     merged = {**VIEWS, 3: {"state": "MERGED", "statusCheckRollup": []}}
@@ -234,6 +257,31 @@ def test_a_registered_pr_seen_merged_is_never_read_again(prs: Path) -> None:
     asked.clear()
     unblock.selection(prs, view=view, now=NOW + timedelta(seconds=unblock.CACHE_S + 1))
     assert asked and _url(3) not in asked
+
+
+def test_a_pack_loop_pr_in_unblock_done_is_never_tracked_or_read(prs: Path) -> None:
+    """A PR recorded in unblock_done.json stays excluded even when pack_loop/prs.json has no terminal state."""
+    opened_prs.register(prs, agent=OPUS, repo="demo", pr=11, head="ab" * 20, pack_backed=False)
+    asked: list[str] = []
+    views = {**VIEWS, 11: {"state": "MERGED", "statusCheckRollup": []}}
+
+    def view(u: str) -> dict:
+        asked.append(u)
+        return views[int(u.rsplit("/", 1)[1])]
+
+    unblock.selection(prs, view=view, now=NOW)
+    assert _url(11) in asked
+    prs_file = prs / pack_loop.REPORT_DIR / pack_loop.PRS_NAME
+    entries = json.loads(prs_file.read_text(encoding="utf-8"))
+    entries[_url(11)] = {"pack_id": "p-11", "repo": "demo", "checkout": "/x/demo", "branch": "fix/pack-loop-11",
+                         "model": "claude-opus-5-5", "fixes": 0, "state": "", "needs_human": False}
+    prs_file.write_text(json.dumps(entries), encoding="utf-8")
+    views[11] = {**_red(), "headRefName": "fix/pack-loop-11"}
+    asked.clear()
+    items = unblock.selection(prs, view=view, now=NOW + timedelta(seconds=unblock.CACHE_S + 1))
+    assert asked and _url(11) not in asked
+    assert 11 not in {i["number"] for i in items}
+    assert _url(11) not in unblock.tracked(prs)
 
 
 # ── the route, the MCP tools and the page ────────────────────────────────────
@@ -256,7 +304,7 @@ def test_the_route_filters_to_the_callers_agent_and_serves_one_text(prs: Path, m
         t = c.get("/audit/work/unblock", params={"format": "text"})
         assert t.headers["content-type"].startswith("text/plain") and t.text == j["prompt"]
         assert j["prompt"] == unblock.instructions("https://audit.example")["prompt"]
-        assert j["instruction"].endswith(f"curl -s '{j['url']}?format=text'")  # the line the page copies
+        assert j["instruction"].endswith(f"curl -s \"{j['url']}?format=text\"")  # the line the page copies
 
         err, text = _call(c, "unblock_list", token=opus)
         listed = json.loads(text)

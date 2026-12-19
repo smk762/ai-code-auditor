@@ -66,6 +66,18 @@ def test_any_change_in_the_key_is_a_miss(tmp_path, change) -> None:
     assert _kept(tmp_path, **change).get() is None
 
 
+def test_a_lone_surrogate_in_the_repr_fallback_still_digests(tmp_path) -> None:
+    """json.dumps rejects a non-string key, so the cache key falls back to repr. A lone surrogate
+    outside the surrogateescape range must not abort the request."""
+
+    class Lone:
+        def __repr__(self) -> str:
+            return "\ud800"
+
+    got = _kept(tmp_path, repo_cfg={Lone(): "mono"})
+    assert len(got.key) == 64 and got.key != _kept(tmp_path).key
+
+
 def test_a_change_in_the_validator_its_isolation_or_ci_python_is_a_miss(tmp_path, monkeypatch) -> None:
     assert _kept(tmp_path).put(_passed(), [_env()])
     real = validate_result_cache.validator_version

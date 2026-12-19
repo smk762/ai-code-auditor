@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **PR fixes page and tracking:** `/ui/prs/fixes` (`GET /audit/prs/fixes.json`) shows each session sent to a blocked
+  agent PR and whether it unblocked it. The result feeds the cost report and the trust report's history.
+- **PR scanner covers Grok and Gemini:** fix-loop PRs, and registered Cursor Grok PRs blocked for 30 minutes, under the
+  same day cap. The fix loop now resolves text merge conflicts with `dev`.
 - **Autonomy, trust ranks, and server-side merge & tagging:** Trust ranks (`pr` → `merge` → `tag`),
   server-side PR merge (`POST /audit/autonomy/merge`, MCP `merge_pr`) backed by a GitHub App token
   with per-agent token attribution, and server-side tagging (`POST /audit/autonomy/tag`, MCP

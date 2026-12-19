@@ -155,10 +155,8 @@ def _seg(value: str) -> str:
 
 
 async def _call(ctx: Context, method: str, path: str, *, params: dict[str, Any] | None = None,
-                body: dict[str, Any] | None = None, timeout_s: float = CALL_TIMEOUT_S,
-                base_url: str = "http://audit-api") -> httpx.Response:
-    """Call the route in-process. *base_url* is the base the route sees as its own: a route that writes a URL into
-    its answer (the clear-packs text) is called on the base the client reached this server on."""
+                body: dict[str, Any] | None = None, timeout_s: float = CALL_TIMEOUT_S) -> httpx.Response:
+    """Call the route in-process."""
     if _State.app is None:
         raise RuntimeError("mcp_server.mount() was never called")
     headers: dict[str, str] = {}
@@ -170,7 +168,7 @@ async def _call(ctx: Context, method: str, path: str, *, params: dict[str, Any] 
     params = {k: v for k, v in (params or {}).items() if v not in (None, "")}
     transport = httpx.ASGITransport(app=_State.app)
     # ASGITransport calls the app in-process and enforces none of httpx's timeouts, so the deadline is ours
-    async with httpx.AsyncClient(transport=transport, base_url=base_url) as client:
+    async with httpx.AsyncClient(transport=transport, base_url="http://audit-api") as client:
         try:
             resp = await asyncio.wait_for(client.request(method, path, params=params, json=body, headers=headers),
                                           timeout=timeout_s)
@@ -291,9 +289,7 @@ async def unblock_list(ctx: Context) -> dict[str, Any]:
     """The PRs you opened that are blocked: red CI, a conflict with dev, or waiting only on the pre-merge review.
     Like works on like: an agent sees and takes only its own PRs, fixes and reviews alike. Each item has its state,
     its lease, and its steps; prompt is the whole procedure. Claim one with unblock_claim before working on it."""
-    request = ctx.request_context.request
-    base = str(request.base_url).rstrip("/") if request is not None else "http://audit-api"
-    return (await _call(ctx, "GET", "/audit/work/unblock", base_url=base)).json()
+    return (await _call(ctx, "GET", "/audit/work/unblock")).json()
 
 
 @_tool("write")
@@ -391,14 +387,12 @@ async def clear_packs_prompt(
     count: Annotated[str, Field(description="packs to take; all or empty: until none is left")] = "",
     repo: Annotated[str, Field(description="the repo; empty: the one your checkout is of")] = "",
 ) -> str:
-    """The text of GET /audit/work/clear-packs, fetched on the base this client reached the server on.
+    """The text of GET /audit/work/clear-packs, fetched in-process.
 
     Errors leave as ``MCPError``: mcp 2.x replaces any other exception a prompt raises with "Error rendering
     prompt", which would hide the usage text a bad argument is answered with."""
-    request = ctx.request_context.request
-    base = str(request.base_url).rstrip("/") if request is not None else "http://audit-api"
     try:
-        return (await _call(ctx, "GET", "/audit/work/clear-packs", base_url=base, params={
+        return (await _call(ctx, "GET", "/audit/work/clear-packs", params={
             "severity": severity, "count": count, "repo": repo, "format": "text"})).text
     except ModelFacingError as exc:
         raise MCPError(INVALID_PARAMS, str(exc)) from None

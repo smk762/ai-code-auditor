@@ -119,7 +119,6 @@ SHARED_SECRET_VARS = ("AI_AUDIT_API_TOKEN", "AI_AUDIT_AUTH_CODE", "AI_AUDIT_AUTH
 # with it is credited to that model. Every surface that hands agents the loop says this.
 SUITE_FILE = "/etc/argus/suite.env"  # the host-wide copy; a person's own comes first
 USER_SUITE_FILE = '"${XDG_CONFIG_HOME:-$HOME/.config}/argus/suite.env"'  # as the shell command names it
-SUITE_TOKEN_VARS = ("AUDIT_WORK_OPUS", "AUDIT_WORK_SONNET", "AUDIT_WORK_HAIKU", "AUDIT_WORK_FABLE")
 # The models that may work packs: what each is, its agent id, and the suite file line that holds its token
 # (suite_var of the id; a test holds them equal). An agent running as any other model stops and asks the user to
 # switch; it never asks for a token of its own (a Cursor session on cursor:composer did, since nothing named which
@@ -134,6 +133,7 @@ LISTED_MODELS: tuple[tuple[str, str, str], ...] = (
     ("Gemini 4 Carbon in Antigravity", "antigravity:gemini-4-carbon", "AUDIT_WORK_ANTIGRAVITY_GEMINI_4_CARBON"),
     ("Gemini 4 Hydrogen in Antigravity", "antigravity:gemini-4-hydrogen", "AUDIT_WORK_ANTIGRAVITY_GEMINI_4_HYDROGEN"),
 )
+SUITE_TOKEN_VARS: tuple[str, ...] = tuple(var for _, _, var in LISTED_MODELS)
 SUITE_OTHER_EXAMPLE = "AUDIT_WORK_CURSOR_GROK_4_7"  # a non-Claude line, so a Grok session finds its own name
 SUITE_OTHER_NOTE = ("the listed models, each with its agent id and line: "
                     + "; ".join(f"{name} ({aid}): {var}" for name, aid, var in LISTED_MODELS))
@@ -595,8 +595,8 @@ def suite_var(agent: str, scope: str) -> str:
         return JOB_ENV_VAR
     tool, _, model = agent.partition(":")
     if tool == "claude-code" and scope == "work":
-        for var in SUITE_TOKEN_VARS:
-            if var.rsplit("_", 1)[1].lower() in model:
+        for _, aid, var in LISTED_MODELS:
+            if aid.startswith("claude-code:") and var.rsplit("_", 1)[1].lower() in model:
                 return var
     words = [scope, tool, model] if model else [scope, tool]
     return "AUDIT_" + re.sub(r"[^A-Z0-9]+", "_", "_".join(words).upper()).strip("_")

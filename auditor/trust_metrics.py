@@ -1239,7 +1239,14 @@ def pack_commit_metric(commits_by_repo: dict[str, list[dict[str, Any]]], merged_
             if ids and not c["message"].lstrip().lower().startswith("revert"):
                 commits_seen += 1
                 for i in ids:
-                    fixes.setdefault(i, {"repo": repo, "sha": c["sha"], "at": c["date"]})
+                    cand = {"repo": repo, "sha": c["sha"], "at": c["date"]}
+                    prev = fixes.get(i)
+                    if prev is None:
+                        fixes[i] = cand
+                    else:
+                        cand_ts, prev_ts = _parse_ts(cand["at"]), _parse_ts(prev["at"])
+                        if cand_ts is not None and (prev_ts is None or cand_ts < prev_ts):
+                            fixes[i] = cand
         for c in commits:
             for target in re.findall(r"This reverts commit ([0-9a-f]{7,40})", c["message"]):
                 t = next((x for s, x in by_sha.items() if s.startswith(target)), None)
@@ -1851,10 +1858,11 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
             fidelity_labels: dict[str, str] | None = None,
             attribution: dict[str, dict[str, Any]] | None = None,
             merge_audits: list[dict[str, Any]] | None = None,
-            came_back_out: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+            came_back_out: dict[str, dict[str, Any]] | None = None,
+            pr_fixes: dict[str, Any] | None = None) -> dict[str, Any]:
     """The report. *attribution* is :func:`attribute`'s by PR url; without it every PR is ``unknown``.
     *merge_audits* is :func:`load_merge_audits`'s rows; without them ``introduced`` counts no merges.
-    *came_back_out* gets :func:`recurrence_metric`'s *came_back*."""
+    *came_back_out* gets :func:`recurrence_metric`'s *came_back*. *pr_fixes* is :func:`auditor.pr_fixes.trust`'s block."""
     from auditor import outcome_causes, repro_fidelity, runtime_unchecked
 
     now = now or datetime.now(UTC)
@@ -1890,6 +1898,8 @@ def compute(packs: list[PackView], scans: list[Scan], prs: list[dict[str, Any]] 
         "repro_fidelity": repro_fidelity.report(packs, labels=fidelity_labels),
         # waived because the behaviour needs the running system (#252): a report, outside the headline and every gate
         "runtime_unchecked": runtime_unchecked.report(packs),
+        # whether sessions on blocked agent PRs unblocked them, per agent: a report, outside every rank and gate
+        "pr_fixes": pr_fixes,
         "inputs": {
             "packs": len(packs), "finding_packs": sum(p.is_finding for p in packs),
             "status_counts": dict(Counter(p.status for p in packs)),
@@ -1929,6 +1939,8 @@ def headline(report: dict[str, Any]) -> dict[str, Any]:
         "trailer_packs": (report.get("pack_commits") or {}).get("packs"),
         "open_finding_packs": report["inputs"].get("open_finding_packs"),
         "introduced_medium_plus_per_merge": (report.get("introduced") or {}).get("medium_plus_per_merge"),
+        "pr_fix_cleared_rate": (report.get("pr_fixes") or {}).get("cleared_rate"),
+        "pr_fixes_judged": (report.get("pr_fixes") or {}).get("judged"),
     }
 
 
@@ -2034,7 +2046,14 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
     from auditor import repro_fidelity
     from auditor.outcome_causes import load_labels
 
-    report = compute(packs, scans, prs, git_log, now=now, pack_commits=pc, landed=landed,
+    from auditor import pr_fixes as fixes
+
+    try:
+        fixed = fixes.trust(out, now=now_)
+    except Exception as exc:  # one block of the report, never the report
+        logger.warning("PR fix metric failed: %s", exc, exc_info=True)
+        fixed = None
+    report = compute(packs, scans, prs, git_log, pr_fixes=fixed, now=now, pack_commits=pc, landed=landed,
                      outcome_labels=load_labels(), outcome_items=outcome_items,
                      fidelity_labels=repro_fidelity.load_labels(), attribution=attribution,
                      merge_audits=load_merge_audits(out), came_back_out=came_back_out)

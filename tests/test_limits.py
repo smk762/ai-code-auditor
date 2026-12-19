@@ -77,6 +77,15 @@ def test_a_missing_file_gives_the_code_defaults_never_uncapped(tmp_path: Path, m
     assert "absent.yaml" in caplog.text
 
 
+def test_an_unreadable_limits_file_fails_closed(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-107e0858fe: an existing path that cannot be read (non-FileNotFoundError OSError) must raise."""
+    unreadable = tmp_path / "limits.yaml"
+    unreadable.mkdir()  # IsADirectoryError is an OSError on every uid (including root in containers)
+    monkeypatch.setattr(limits, "SHARED", unreadable)
+    with pytest.raises(limits.LimitsError, match="can't read"):
+        limits.load()
+
+
 def test_a_missing_key_takes_its_default_and_null_means_uncapped(tmp_path: Path, monkeypatch) -> None:
     _write(tmp_path, "spend:\n  total_usd: null\n  lanes:\n    audit_usd: 2.5\n", monkeypatch)
     caps = SpendLedger(tmp_path / "spend.db").caps()

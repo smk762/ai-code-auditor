@@ -837,3 +837,16 @@ def test_a_dropped_connection_is_retried_then_raised() -> None:
     tries.clear()
     with pytest.raises(OSError):
         tm._search_page(lambda *_a: (_ for _ in ()).throw(OSError("down")), "q", None, sleep=lambda _s: None)
+
+
+def test_pack_commit_metric_uses_earliest_fix_regardless_of_order() -> None:
+    """pack-ai-code-auditor-0fa1f82da2: git log yields newest-first, so first fix must pick the earliest timestamp."""
+    now = T0 + timedelta(days=30)
+    newer = {"sha": "b" * 40, "date": (now - timedelta(days=2)).isoformat(),
+             "message": "follow-up\n\nPack: pack-x-1111111111"}
+    older = {"sha": "a" * 40, "date": (now - timedelta(days=20)).isoformat(),
+             "message": "initial fix\n\nPack: pack-x-1111111111"}
+    res = tm.pack_commit_metric({"r": [newer, older]}, lambda _r, _c: [], now=now, window_days=14)
+    assert res["packs"] == 1 and res["mature"] == 1
+    cross = tm.pack_commit_metric({"r2": [newer], "r1": [older]}, lambda _r, _c: [], now=now, window_days=14)
+    assert cross["packs"] == 1 and cross["mature"] == 1

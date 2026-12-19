@@ -87,10 +87,16 @@ def _suspended_text(s: dict[str, Any]) -> str:
     since, due = str(s.get("at") or "")[:10], str(s.get("due") or "")[:10]
     late = bool(due) and due < datetime.now(UTC).date().isoformat()
     gates = list(s.get("gates") or [])
-    how = (f"lifts by itself the night {', '.join(gates)} {'passes' if len(gates) == 1 else 'pass'}"
-           if str(s.get("by", "")).startswith("auto:") else "waits for a person to lift it")
-    return (f"Autonomy suspended since {since} ({s['id']}): {what}. {s.get('reason')}. It {how}, "
-            + (f"overdue since {due}" if late else f"due {due}"))
+    if str(s.get("by", "")).startswith("auto:"):
+        # an empty gate list must not render as "the night  pass"
+        how = (f"lifts by itself the night {', '.join(gates)} {'passes' if len(gates) == 1 else 'pass'}"
+               if gates else "lifts by itself")
+    else:
+        # no due is indefinite: "until a person lifts it", not a dangling "due "
+        how = "waits for a person to lift it" if due else "waits until a person lifts it"
+    due_clause = (f"overdue since {due}" if late else f"due {due}") if due else ""
+    return (f"Autonomy suspended since {since} ({s['id']}): {what}. {s.get('reason')}. It {how}"
+            + (f", {due_clause}" if due_clause else ""))
 
 
 def _merges_unread(out: Path) -> list[dict[str, str]]:

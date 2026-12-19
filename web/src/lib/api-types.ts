@@ -1010,6 +1010,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/prs/fixes.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Pr Fixes
+         * @description The fix and review sessions on red, conflicting and unreviewed agent PRs, newest first, each with what became of
+         *     the PR; the totals and rates per agent over *days* (the filters narrow only ``fixes``); and the PR scanner's last
+         *     pass. Read-only, no auth, no forge call.
+         */
+        get: operations["get_pr_fixes_audit_prs_fixes_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/prs/opened.json": {
         parameters: {
             query?: never;
@@ -2271,6 +2293,39 @@ export interface components {
             /** Usd Per Success Interval */
             usd_per_success_interval: (number | null)[] | null;
         };
+        /** AgentFixes */
+        AgentFixes: {
+            /** Agent */
+            agent: string;
+            /** Blocked Hours Median */
+            blocked_hours_median: number | null;
+            /** Cleared */
+            cleared: number;
+            /** Cleared Rate */
+            cleared_rate: number | null;
+            /** Closed */
+            closed: number;
+            /** Failed */
+            failed: number;
+            /** Handed Over */
+            handed_over: number;
+            /** Judged */
+            judged: number;
+            /** Prs */
+            prs: number;
+            /** Sessions */
+            sessions: number;
+            /** Still Blocked */
+            still_blocked: number;
+            /** Unknown */
+            unknown: number;
+            /** Usd */
+            usd: number;
+            /** Usd Per Cleared */
+            usd_per_cleared: number | null;
+            /** Waiting */
+            waiting: number;
+        };
         /** AgentPr */
         AgentPr: {
             /** Agent */
@@ -2692,6 +2747,17 @@ export interface components {
             projects: string[];
             /** Service */
             service: string;
+        };
+        /** BlockedStretches */
+        BlockedStretches: {
+            /** Cleared */
+            cleared: number;
+            /** Cleared Without Session */
+            cleared_without_session: number;
+            /** Hours Median */
+            hours_median: number | null;
+            /** Open */
+            open: number;
         };
         /** Boundary */
         Boundary: {
@@ -4151,6 +4217,35 @@ export interface components {
             waived_n: number;
             /** Waived Rate */
             waived_rate: number | null;
+        };
+        /** FixTally */
+        FixTally: {
+            /** Cleared */
+            cleared: number;
+            /** Cleared Rate */
+            cleared_rate: number | null;
+            /** Closed */
+            closed: number;
+            /** Failed */
+            failed: number;
+            /** Handed Over */
+            handed_over: number;
+            /** Judged */
+            judged: number;
+            /** Prs */
+            prs: number;
+            /** Sessions */
+            sessions: number;
+            /** Still Blocked */
+            still_blocked: number;
+            /** Unknown */
+            unknown: number;
+            /** Usd */
+            usd: number;
+            /** Usd Per Cleared */
+            usd_per_cleared: number | null;
+            /** Waiting */
+            waiting: number;
         };
         /** FlowEdge */
         FlowEdge: {
@@ -6488,6 +6583,69 @@ export interface components {
             /** Verb */
             verb: string;
         };
+        /** PrFix */
+        PrFix: {
+            /** Agent */
+            agent: string;
+            /** Author */
+            author: string;
+            /** Billing */
+            billing: string;
+            /** Blocked Hours */
+            blocked_hours: number | null;
+            /** Cleared At */
+            cleared_at: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "fix" | "review";
+            /** Minutes */
+            minutes: number;
+            /** Number */
+            number: number;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "cleared" | "still_blocked" | "handed_over" | "failed" | "closed" | "waiting" | "unknown";
+            /** Pr State */
+            pr_state: string;
+            /** Repo */
+            repo: string;
+            /** Result */
+            result: string;
+            /** Session Id */
+            session_id: string;
+            /** Started At */
+            started_at: string;
+            /** Url */
+            url: string;
+            /** Usd */
+            usd: number;
+            /** Was */
+            was: string;
+        };
+        /** PrFixes */
+        PrFixes: {
+            /** Agents */
+            agents: components["schemas"]["AgentFixes"][];
+            blocked: components["schemas"]["BlockedStretches"];
+            /** Days */
+            days: number;
+            /** Fixes */
+            fixes: components["schemas"]["PrFix"][];
+            /** Generated At */
+            generated_at: string;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            scanner: components["schemas"]["ScannerPass"] | null;
+            /** Total */
+            total: number;
+            totals: components["schemas"]["FixTally"];
+        };
         /** PrLease */
         PrLease: {
             /** Agent */
@@ -7919,6 +8077,19 @@ export interface components {
             source_tokens: number;
             /** Targeted Tokens */
             targeted_tokens: number;
+        };
+        /** ScannerPass */
+        ScannerPass: {
+            /** Held */
+            held: number;
+            /** Looked At */
+            looked_at: number;
+            /** Started At */
+            started_at: string;
+            /** Stopped */
+            stopped: string;
+            /** Waiting */
+            waiting: components["schemas"]["WaitingPr"][];
         };
         /** ScopeRule */
         ScopeRule: {
@@ -9380,6 +9551,13 @@ export interface components {
             /** Page */
             page: string;
         };
+        /** WaitingPr */
+        WaitingPr: {
+            /** Url */
+            url: string;
+            /** Why */
+            why: string;
+        };
         /** Waste */
         Waste: {
             /** By Cause */
@@ -10055,6 +10233,10 @@ export interface components {
             open_finding_packs?: number | null;
             /** Pack Revert Rate */
             pack_revert_rate?: number | null;
+            /** Pr Fix Cleared Rate */
+            pr_fix_cleared_rate?: number | null;
+            /** Pr Fixes Judged */
+            pr_fixes_judged?: number | null;
             /** Recurrence Observed */
             recurrence_observed?: number | null;
             /** Recurrence Rate */
@@ -11687,6 +11869,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PrReport"];
+                };
+            };
+        };
+    };
+    get_pr_fixes_audit_prs_fixes_json_get: {
+        parameters: {
+            query?: {
+                days?: number;
+                /** @description the agent the session ran as; omit: every agent */
+                agent?: string;
+                outcome?: ("cleared" | "still_blocked" | "handed_over" | "failed" | "closed" | "waiting" | "unknown") | "";
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PrFixes"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
