@@ -146,7 +146,7 @@
   ]
  },
  "delta": {
-  "new": 21,
+  "new": 24,
   "fixed": 4,
   "not_reviewed": 0,
   "reworded": 2,
@@ -220,7 +220,7 @@
    "title": "Error from the parser is swallowed",
    "source": "llm",
    "pack": null,
-   "is_new": false
+   "is_new": true
   },
   {
    "id": 107,
@@ -288,7 +288,7 @@
     "status": "in_progress",
     "kind": "nightly"
    },
-   "is_new": false
+   "is_new": true
   },
   {
    "id": 111,
@@ -356,7 +356,7 @@
     "status": "claimed",
     "kind": "nightly"
    },
-   "is_new": false
+   "is_new": true
   }
  ],
  "trend": {
