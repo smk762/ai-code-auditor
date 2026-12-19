@@ -446,8 +446,9 @@ _LOOP = {"python": re.compile(r"^[ \t]*(?:async\s+)?(?:for|while)\b", re.MULTILI
 _SLEEP = re.compile(r"\b(?:sleep|setTimeout|Sleep|delay|wait_exponential|jitter)\w*\s*[(!:]|\bsleep\b|\bbackoff\b",
                     re.IGNORECASE)
 _IDENT = re.compile(r"\b[A-Za-z_]\w*\b")
-# Each is matched against the words of an identifier (snake_case and camelCase split), never a substring: "currency"
-# is not in "concurrency", "lease" is not in "release", "tax" is not in "syntax", "ttl" is not in "settle".
+# Each is matched against the words of an identifier (snake_case and camelCase split), never a substring.
+# The substrings are present and rejected because matching is token-based: "currency" is in "concurrency",
+# "lease" is in "release", "tax" is in "syntax", "ttl" is in "settle".
 RETRY_WORDS = frozenset({"retry", "retries", "retrying", "retried", "attempt", "attempts", "backoff", "tries"})
 CONC_WORDS = frozenset({"idempotent", "idempotency", "idempotence", "lease", "leases", "leased", "fencing", "cas",
                         "setnx"})
