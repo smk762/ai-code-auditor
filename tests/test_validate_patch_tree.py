@@ -620,6 +620,31 @@ def test_loose_test_deps_follow_the_modules_beside_the_test(tmp_path: Path) -> N
     assert validator.loose_test_deps(tmp_path, ["scripts/test_make.py"]) == ["pillow", "numpy"]
 
 
+def test_loose_test_deps_follow_root_modules_and_packages(tmp_path: Path) -> None:
+    # Sibling ``mod.py`` was the only local hit. A root module (pytest puts the root on sys.path),
+    # a package (``mod/__init__.py``, beside the test or at the root) and a package path
+    # (``auditor.x``) were never scanned, so their third-party imports were never installed.
+    # A root ``yaml.py`` is that module, not PyYAML.
+    _write(tmp_path, {
+        ".git/HEAD": "",
+        "scripts/test_scan.py": (
+            "import rootmod\n"
+            "import helper\n"
+            "import tools\n"
+            "from auditor.x import run\n"
+            "import yaml\n"
+        ),
+        "rootmod.py": "import httpx\n",
+        "scripts/helper/__init__.py": "import numpy\n",
+        "tools/__init__.py": "import requests\n",
+        "auditor/__init__.py": "import toml\n",
+        "auditor/x.py": "from PIL import Image\n",
+        "yaml.py": "VALUE = 1\n",
+    })
+    assert validator.loose_test_deps(tmp_path, ["scripts/test_scan.py"]) == [
+        "pillow", "toml", "requests", "numpy", "httpx"]
+
+
 # argus-ci's shape (#839): a root that is a project only by its tests/ dir, with a check.py and a test_check.py
 # importing it by that name in each tool's directory, and a sample project's test among its fixtures.
 TESTS_ONLY = {
