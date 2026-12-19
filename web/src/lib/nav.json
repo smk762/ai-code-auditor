@@ -18,6 +18,7 @@
     { "label": "Agents", "items": [
       { "href": "/ui/work", "label": "Work", "icon": "list-checks", "children": [
         { "href": "/ui/work", "label": "Packs", "also": ["/ui/packs"] },
+        { "href": "/ui/work/triage", "label": "Triage" },
         { "href": "/ui/work/pack-loop", "label": "Pack loop" },
         { "href": "/ui/work/history", "label": "History" }
       ] },

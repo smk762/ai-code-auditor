@@ -585,6 +585,15 @@ def _harness_path(entry: dict[str, Any]) -> bool:
     return bool(path) and any(fnmatch.fnmatch(path, g) for g in HARNESS_PATHS)
 
 
+def person_only(entry: dict[str, Any]) -> str:
+    """Why only a person may change what this pack asks for, or "": the loop never takes such a pack."""
+    if str(entry.get("kind") or "") in PERSON_KINDS:
+        return "a class guard or rule fix: a guard or scanner-rule change needs a harness-change record and a person"
+    if _harness_path(entry):
+        return "a harness file (prompt, guard, seed, evidence, autonomy, loop control): needs a person and a harness-change"
+    return ""
+
+
 def checkouts() -> dict[str, Path]:
     from auditor import stranded
 
@@ -644,8 +653,8 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
         if checkout is None:
             skip(e, f"no working checkout ~/{repo}")
             continue
-        if str(e.get("kind") or "") in PERSON_KINDS:
-            skip(e, "a class guard or rule fix: a guard or scanner-rule change needs a harness-change record and a person")
+        if why := person_only(e):
+            skip(e, why)
             continue
         if str(e.get("kind") or "") == "readiness" and not ids and not interactive and not limits.flag("readiness.pack_loop_eligible"):
             skip(e, "a readiness pack: it edits the repo's CI, so a person or an interactive agent picks it "
@@ -653,9 +662,6 @@ def select(output_dir: str | Path, *, now: datetime | None = None, stale_days: i
             continue
         if not _validatable(Path(checkout), repo, str(e.get("file_path") or "")):
             skip(e, "no Python or TS/JS project: validate_patch can't isolate its tests")
-            continue
-        if _harness_path(e):
-            skip(e, "a harness file (prompt, guard, seed, evidence, autonomy, loop control): needs a person and a harness-change")
             continue
         blocking = [f for f in pack_feedback.for_pack(out, pid) if f.get("category") in BLOCKING_FEEDBACK]
         if blocking:

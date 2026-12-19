@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **issues_audit_bot:** a daily look at this repo's open issues, once 10 PRs have merged since the last. It comments on
   the ones already fixed or stale with the evidence, and labels them `closable`. It closes nothing.
+- **Triage page:** `/ui/work/triage` (`GET /audit/work/triage`, MCP `triage_list`) lists, per repo, the tasks most worth
+  a daytime session: urgent packs, files with many open packs, and what the nightly loop leaves to a person.
 - **Claude running out before morning:** the watchdog sends one notice when Anthropic's recorded credit or monthly
   total won't cover what is due by 08:00, with about when it runs out, and a weekly one when no recent credit balance
   is recorded. Retried provider errors (a 429, a 5xx) are now logged.
@@ -55,6 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **validate_patch runs a suite in parallel** where the repo's own CI does (`pytest -n`), on `validate.test_workers`
+  (6) workers. This repo's suite took under 5 minutes in the API container, against a median of 11.
 - **Listed models and per-agent work tokens:** Restricted pack claims and validations to listed
   models with per-agent work-scoped tokens (`AI_AUDIT_AGENT_TOKEN`), plus launcher token checks and
   validation result reuse (#933, #1012, #1021, #1069).

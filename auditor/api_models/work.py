@@ -88,6 +88,41 @@ class ClearPacks(Shape):
     instruction: str
 
 
+TaskKind = Literal["urgent", "file", "person"]
+
+
+class TriageRepo(Shape):
+    repo: str
+    urgent: int
+    file: int
+    person: int
+
+
+class TriageTask(Shape):
+    kind: TaskKind
+    repo: str
+    path: str
+    title: str
+    why: str
+    severity: str
+    by_severity: dict[str, int]
+    packs: int
+    ids: list[str]
+    url: str
+
+
+class Triage(Shape):
+    repo: str
+    kind: str
+    tasks: list[TriageTask]
+    total: int
+    limit: int
+    offset: int
+    counts: dict[TaskKind, int]
+    min_file_packs: int
+    repos: list[TriageRepo]
+
+
 class PrLease(Shape):
     agent: str
     at: str

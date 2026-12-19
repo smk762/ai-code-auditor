@@ -411,7 +411,12 @@ def handoff_many(output_dir: str | Path, ids: list[str], *, base_url: str) -> di
             "url": live[0]["url"] if len(live) == 1 else "", "instruction": instruction, "parts": parts}
 
 
-def _work_entries(out: Path) -> list[dict[str, Any]]:
+def repo_path(e: dict[str, Any]) -> str:
+    """An index entry's file, repo-relative; "" when it has none."""
+    return _rel(str(e["repo"]), str(e.get("file_path") or "")) if e.get("file_path") else ""
+
+
+def work_entries(out: Path) -> list[dict[str, Any]]:
     return [e for e in _index_entries(out) if e.get("repo") and is_work(str(e.get("kind") or ""))]
 
 
@@ -433,7 +438,7 @@ def _item(e: dict[str, Any]) -> dict[str, Any]:
         "id": e.get("id"), "title": e.get("title") or e.get("id"), "kind": kind, "kind_label": kind_label(kind),
         "severity": str(e.get("severity") or "").upper(), "score": e.get("score"), "status": status,
         "group": group, "status_updated_at": e.get("status_updated_at"),
-        "path": _rel(e["repo"], str(e.get("file_path") or "")) if e.get("file_path") else "",
+        "path": repo_path(e),
         "line": e.get("line") or 0, "draft_pr_url": e.get("draft_pr_url") or "",
         "finding_class": e.get("finding_class") or "", "class_parent": e.get("class_parent") or "",
         "class_exception": bool(e.get("class_exception")), "repo": e["repo"], "detected_at": e.get("detected_at"),
@@ -452,7 +457,7 @@ def work_data(output_dir: str | Path, repo: str = "") -> dict[str, Any]:
 
     Without *repo*, only the repo list with each repo's open-work counts, for the picker."""
     out = Path(output_dir)
-    entries = _work_entries(out)
+    entries = work_entries(out)
     trend = _load_trend(out)
     res: dict[str, Any] = {"repos": _repos(entries), "repo": repo, "trend_at": trend.get("generated_at")}
     if not repo:
@@ -499,7 +504,7 @@ def queue(output_dir: str | Path, repo: str = "", *, show: str = "", kind: str =
     :data:`MAX_HANDOFF`, of the ``open`` there are; ``next_up_repos`` names each one's repo, which its id may not (a
     page ticking them off-page can't read it from its rows). A hand-off without a repo takes them per repo."""
     out = Path(output_dir)
-    entries = _work_entries(out)
+    entries = work_entries(out)
     if layer == "world_model":
         listed = [e for e in _index_entries(out) if e.get("repo") and not is_work(str(e.get("kind") or ""))]
     elif layer in ("", "specialist"):
@@ -533,13 +538,13 @@ def history(output_dir: str | Path, repo: str = "") -> dict[str, Any]:
     out = Path(output_dir)
     trend = _load_trend(out)
     t = (trend.get("repos") or {}).get(repo) or {}
-    return {"repos": _repos(_work_entries(out)), "repo": repo, "trend_at": trend.get("generated_at"),
+    return {"repos": _repos(work_entries(out)), "repo": repo, "trend_at": trend.get("generated_at"),
             "closed": t.get("closed") or [], "backlog": t.get("backlog") or []}
 
 
 def pack_row(output_dir: str | Path, pack_id: str) -> dict[str, Any] | None:
     """One pack's row and its repo, whatever page of the list it is on; None when no work pack has that id."""
-    for e in _work_entries(Path(output_dir)):
+    for e in work_entries(Path(output_dir)):
         if e.get("id") == pack_id:
             return _item(e)
     return None
