@@ -206,3 +206,27 @@ def test_analyst_reads_without_jwt_are_refused_when_auth_is_on(monkeypatch, run)
             cli._run_diff_audit(repo_name="r")
         else:
             cli._run_ask("q")
+
+
+def test_post_merge_refresh_caps_oversized_response(monkeypatch) -> None:
+    """pack-ai-code-auditor-1746b7f689: _post_merge_refresh must bound bytes read from /audit/merge."""
+    from auditor import http_open
+
+    huge = b'{"ok": true, "pad": "' + b"a" * (10 * 1024 * 1024 + 64) + b'"}'
+    seen_args: list[int | None] = []
+
+    class _HugeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n: int | None = None) -> bytes:
+            seen_args.append(n)
+            return huge if n is None or n < 0 else huge[:n]
+
+    monkeypatch.setattr(http_open, "urlopen", lambda req, timeout=30: _HugeResp())
+    with pytest.raises(ValueError, match="exceeded"):
+        cli._post_merge_refresh("http://127.0.0.1:8765", {"repo": "r"})
+    assert seen_args and seen_args[0] is not None and seen_args[0] > 0

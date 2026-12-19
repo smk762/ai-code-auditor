@@ -979,3 +979,28 @@ def test_a_review_never_pushes_what_a_killed_session_left(tree: Path, tmp_path: 
                                                  [_call("reviewed", summary="", findings=[])]))
     assert res["result"].startswith("RESULT: reviewed 0 findings") and f"head={head} " in said[0]
     assert not _git(tree, "status", "--porcelain")
+
+
+def test_api_open_caps_oversized_response(monkeypatch) -> None:
+    """pack-ai-code-auditor-192064ee7c: Api._open must bound bytes read from the audit API."""
+    from auditor import http_open
+
+    huge = b'{"ok": true, "pad": "' + b"a" * (16 * 1024 * 1024 + 64) + b'"}'
+    seen_args: list[int | None] = []
+
+    class _HugeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n: int | None = None) -> bytes:
+            seen_args.append(n)
+            return huge if n is None or n < 0 else huge[:n]
+
+    monkeypatch.setattr(http_open, "urlopen", lambda req, timeout=60: _HugeResp())
+    api = fix_loop.AgentApi("https://audit.example", "aat_tok", "sess-1")
+    with pytest.raises(ValueError, match="exceeded"):
+        api._open("GET", "/audit/packs/p1/brief", None)
+    assert seen_args and seen_args[0] is not None and seen_args[0] > 0

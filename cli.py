@@ -3324,8 +3324,12 @@ def _post_merge_refresh(api_base: str, payload: dict, *, job: bool = False) -> d
     from auditor import http_open
 
     # the base comes from a flag or the environment: http_open refuses file:/ftp:/data: URLs
+    max_bytes = 10 * 1024 * 1024
     with http_open.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+        raw = resp.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ValueError(f"/audit/merge response exceeded {max_bytes} bytes")
+    return json.loads(raw.decode("utf-8"))
 
 
 def _budget(args: argparse.Namespace) -> None:

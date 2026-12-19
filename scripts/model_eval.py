@@ -51,6 +51,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import logging
 import os
 import random
 import re
@@ -626,6 +627,11 @@ def call_with_mirror(client: anthropic.Anthropic, arm: Arm, content: str, reader
             except ToolError as exc:
                 results.append({"type": "tool_result", "tool_use_id": b.id, "content": str(exc), "is_error": True})
                 total["trajectory"].append({"turn": turn, "tool": b.name, "input": b.input, "error": str(exc)})
+            except Exception as exc:
+                logging.getLogger(__name__).warning("judge tool %s failed: %s", b.name, exc, exc_info=True)
+                err = f"{type(exc).__name__}: {exc}"
+                results.append({"type": "tool_result", "tool_use_id": b.id, "content": err, "is_error": True})
+                total["trajectory"].append({"turn": turn, "tool": b.name, "input": b.input, "error": err})
         messages.append({"role": "user", "content": results})
     return {**total, "error": "no answer within the turn limit", "latency_s": round(time.time() - t0, 2)}
 

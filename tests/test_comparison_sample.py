@@ -383,3 +383,27 @@ def test_a_stopped_arm_leaves_a_running_sample_without_moving_a_pack(tmp_path, m
     s = comparison_report.sample(tmp_path, NAME, 3, now=NOW)
     assert {a["agent"]: a["packs"] for a in s["arms"]} == {HAIKU: [], SONNET: doc["arms"][SONNET]}
     assert set(clear_packs.awaiting_sample(tmp_path)) == set(doc["arms"][SONNET])
+
+
+def test_plan_never_marks_an_opus_tier_route_runnable_even_if_it_names_the_comparison(
+    tmp_path: Path, monkeypatch, set_comparisons,
+) -> None:
+    """pack-ai-code-auditor-191a83a0f9: the tiers rule (r.tier == 'opus') must win even if route() returns
+    r.comparison == name."""
+    set_comparisons(OPEN)
+    _queue(tmp_path, monkeypatch, {"big": 40, "mid": 40})
+    doc = comparison_sample.draw(tmp_path, NAME, 2, now=NOW)
+    _write_sample(set_comparisons, doc)
+    target = doc["arms"][HAIKU][0]
+    real_route = pack_loop.route
+
+    def fake_route(p: pack_loop.Pick):
+        if p.id == target:
+            return pack_loop.Route(pack_loop.MODEL, "opus", "security: secret_exposure", NAME)
+        return real_route(p)
+
+    monkeypatch.setattr(pack_loop, "route", fake_route)
+    pl = comparison_sample.plan(tmp_path, NAME, now=NOW)
+    assert target not in pl["runnable"]
+    assert target not in pl["arms"][HAIKU]["runnable"]
+    assert any("Opus" in why for why in pl["arms"][HAIKU]["never"])
