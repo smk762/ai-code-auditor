@@ -396,6 +396,13 @@ def transcript(box: Box, session_id: str) -> Path | None:
     return None
 
 
+def only_transcript(box: Box) -> Path | None:
+    """The box's one transcript, for a session that ended without giving its id (a timeout); None when it has none
+    or several. The same checks as :func:`transcript`."""
+    ids = {p.stem for p in (box.state / "projects").glob("*/*.jsonl")}
+    return transcript(box, ids.pop()) if len(ids) == 1 else None
+
+
 PR_CLOCK_SKEW = timedelta(minutes=5)  # GitHub's clock against the host's
 
 

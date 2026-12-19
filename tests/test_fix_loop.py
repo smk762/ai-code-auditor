@@ -1,6 +1,7 @@
 """The fix loop (auditor/fix_loop.py): an outside model's pack-loop session, with tools and no shell."""
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import subprocess
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import agent_tokens, fix_loop, model_scope
+from auditor import agent_tokens, fix_loop, model_scope, session_archive
 from conductor.hunter_tools import ToolError
 
 GROK = "xai/grok-4.7"
@@ -234,6 +235,8 @@ def test_no_secret_reaches_the_model_or_the_trace(tree: Path, tmp_path: Path, ke
     assert trace and all(b["auth"] == f"Bearer {KEY}" for b in provider.bodies)  # the key goes in the header only
     for secret in (KEY, SHARED, made["token"]):
         assert secret not in sent and secret not in trace and secret not in json.dumps(res)
+    kept = gzip.decompress((tmp_path / "out" / "pack_loop" / "transcripts" / res["transcript"]).read_bytes()).decode()
+    assert not any(secret in kept for secret in (KEY, SHARED, made["token"]))
     assert all(b["url"] == fix_loop.ENDPOINTS["xai"] for b in provider.bodies)
     tools = {t["function"]["name"] for t in json.loads(provider.bodies[0]["body"])["tools"]}
     assert tools == {"list_dir", "grep", "read_file", "write_file", "replace_in_file", "validate", "give_up"}
@@ -1004,3 +1007,27 @@ def test_api_open_caps_oversized_response(monkeypatch) -> None:
     with pytest.raises(ValueError, match="exceeded"):
         api._open("GET", "/audit/packs/p1/brief", None)
     assert seen_args and seen_args[0] is not None and seen_args[0] > 0
+
+
+def test_a_fix_loop_session_keeps_what_a_replay_needs(tree, tmp_path, keys, outside_models_allowed) -> None:
+    provider = Provider(FIX, VALIDATE)
+    res, _ = _run(tree, provider, Api(RESOLVED), tmp_path)
+    kept = json.loads(gzip.decompress(
+        (tmp_path / "out" / "pack_loop" / "transcripts" / res["transcript"]).read_bytes()))
+    last = json.loads(provider.bodies[-1]["body"])
+    assert kept["messages"][:len(last["messages"])] == last["messages"] and kept["tools"] == last["tools"]
+    assert kept["max_tokens"] == last["max_tokens"] and kept["harness_commit"] == session_archive.harness_commit()
+    assert res["prompt_sha"] == kept["prompt_sha"] != ""
+
+
+def test_the_model_the_provider_names_is_recorded(tree, tmp_path, keys, outside_models_allowed) -> None:
+    inner = Provider(FIX, VALIDATE)
+
+    def post(url, **kw):
+        resp = inner(url, **kw)
+        body = {**resp.json(), "model": "grok-4.7-0101"}
+        resp.json = lambda: body
+        return resp
+
+    res, _ = _run(tree, post, Api(RESOLVED), tmp_path)
+    assert res["served_models"] == ["grok-4.7-0101"]

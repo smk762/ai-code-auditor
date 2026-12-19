@@ -89,7 +89,8 @@ with minutes, go on its line, and a breach of the rules is listed there (``breac
 Every pick appends one line to ``pack_loop/<date>.jsonl`` in the output dir: the pack, the session's cost, turns
 and duration, what it ran, the pack's status after, and the PR, with the session token's sha256 prefix and its token
 use (:func:`session_tokens`), so the action record (:mod:`auditor.action_record`) can join the session to its
-requests and price it. Each CI fix session appends one line to ``pack_loop/ci-<date>.jsonl``. Nothing here resolves a
+requests and price it. The line also names the prompt version, this code's commit, the models that answered and the
+kept conversation (:mod:`auditor.session_archive`), so a session can be replayed. Each CI fix session appends one line to ``pack_loop/ci-<date>.jsonl``. Nothing here resolves a
 pack: only ``validate_patch`` does.
 """
 from __future__ import annotations
@@ -135,6 +136,7 @@ from auditor import (
     pr_lease,
     risk,
     rule_hold,
+    session_archive,
     suspension,
     untrusted,
     work,
@@ -462,6 +464,10 @@ class Outcome:
     tokens: dict[str, int] = field(default_factory=dict)  # session_tokens(): what it used, on any billing
     tools: dict[str, Any] = field(default_factory=dict)
     breaches: list[str] = field(default_factory=list)
+    prompt_sha: str = ""      # the version of the prompt template it ran on (session_archive.prompt_sha)
+    harness_commit: str = ""  # the commit of this code (session_archive.harness_commit)
+    served_models: list[str] = field(default_factory=list)  # the models that answered, as the provider names them
+    transcript: str = ""      # its kept conversation, in pack_loop/transcripts/ (auditor/session_archive.py)
     preflight: str = ""  # why the pre-flight skipped this pick without a session (pack_preflight); "" when it ran
 
     @property
@@ -517,6 +523,10 @@ class CiResult:
     tokens: dict[str, int] = field(default_factory=dict)
     tools: dict[str, Any] = field(default_factory=dict)
     breaches: list[str] = field(default_factory=list)
+    prompt_sha: str = ""      # the version of the prompt template it ran on (session_archive.prompt_sha)
+    harness_commit: str = ""  # the commit of this code (session_archive.harness_commit)
+    served_models: list[str] = field(default_factory=list)  # the models that answered, as the provider names them
+    transcript: str = ""      # its kept conversation, in pack_loop/transcripts/ (auditor/session_archive.py)
     bot: str = ""  # the cleanup crew's bot that started it (auditor/pr_scanner.py), "" for the loop's own CI pass
 
 
@@ -1361,6 +1371,18 @@ def transcript_path(session_id: str, home: Path | None = None) -> Path | None:
     return hits[0] if hits else None
 
 
+def _session_transcript(box: agent_box.Box | None, session_id: str) -> Path | None:
+    """The transcript of a session that has ended, in its box or on the host."""
+    if box is None:
+        return transcript_path(session_id)
+    return agent_box.transcript(box, session_id) if session_id else agent_box.only_transcript(box)
+
+
+def _model_usage(res: dict[str, Any]) -> dict[str, Any]:
+    usage = res.get("modelUsage")
+    return usage if isinstance(usage, dict) else {}
+
+
 def session_metrics(path: Path | None) -> tuple[dict[str, Any], list[str]]:
     """Counts and minutes of each kind of command the session ran, and each breach of :data:`TEST_RULES`."""
     counts: dict[str, int] = {}
@@ -1421,6 +1443,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     o = Outcome(pick=pick, started_at=datetime.now(UTC).isoformat(timespec="seconds"), model=r.model,
                 agent=agent_for(r.model, harness), tier=r.tier,
                 route_why=r.why, effort="" if outside else EFFORT, comparison=r.comparison, billing="api" if outside else billing_for(pick.id))
+    o.harness_commit = session_archive.harness_commit()
     t0 = time.monotonic()
     box: agent_box.Box | None = None
     box_ran = False  # the boxed session started: a clone it may have committed to
@@ -1456,6 +1479,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                 str(hand.get("prompt") or "")
             if box is not None:
                 prompt = BOX_NOTE.format(branch=branch) + prompt
+            o.prompt_sha = session_archive.prompt_sha(BOX_NOTE if box is not None else "", PREAMBLE)
             # Before the call: a raise after the session starts (the client dies once it has committed)
             # must not discard the clone. box_refused means the session never started.
             box_ran = box is not None
@@ -1474,10 +1498,14 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         o.token_sha = str(res.get("token_sha") or "")
         if outside:  # the fix loop counts its own tokens and validations: there is no Claude Code transcript
             o.tokens, o.tools = dict(res.get("tokens") or {}), dict(res.get("tools") or {})
+            o.prompt_sha, o.transcript = str(res.get("prompt_sha") or ""), str(res.get("transcript") or "")
+            o.served_models = list(res.get("served_models") or [])
         else:
             o.tokens = session_tokens(res)
-            path = agent_box.transcript(box, o.session_id) if box is not None else transcript_path(o.session_id)
+            path = _session_transcript(box, o.session_id)
             o.tools, o.breaches = session_metrics(path)
+            o.served_models = sorted(_model_usage(res))
+            o.transcript = session_archive.save_transcript(output_dir, path)
         o.result_line = _result_line(res.get("result") or "")
         if o.is_error:
             o.error = str(res.get("result") or "")[:500]
@@ -1905,6 +1933,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
     """One session on the PR's branch to clear its red CI or conflict, or to review it: Claude Code for a Claude model,
     the fix loop (:func:`fix_loop.run_ci_fix`, :func:`fix_loop.run_review`) for an outside one."""
     r.action = "fix"
+    r.harness_commit = session_archive.harness_commit()
     r.started_at = datetime.now(UTC).isoformat(timespec="seconds")
     t0 = time.monotonic()
     box: agent_box.Box | None = None
@@ -1963,6 +1992,8 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
                    else fix_loop.run_ci_fix(**args, state=r.state, detail=detail))
         else:
             # Before the call, as in work_one: a raise after the session starts can leave unpushed commits.
+            r.prompt_sha = session_archive.prompt_sha(BOX_NOTE if box is not None else "",
+                                                      REVIEW if r.state == "review" else CI_FIX)
             ran = box is not None
             res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=model,
                               note=f"{'review' if r.state == 'review' else 'ci-fix'}:{r.pack_id}", billing=r.billing,
@@ -1977,10 +2008,14 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         r.token_sha = str(res.get("token_sha") or "")
         if outside:
             r.tokens, r.tools = dict(res.get("tokens") or {}), dict(res.get("tools") or {})
+            r.prompt_sha, r.transcript = str(res.get("prompt_sha") or ""), str(res.get("transcript") or "")
+            r.served_models = list(res.get("served_models") or [])
         else:
             r.tokens = session_tokens(res)
-            path = agent_box.transcript(box, r.session_id) if box is not None else transcript_path(r.session_id)
+            path = _session_transcript(box, r.session_id)
             r.tools, r.breaches = session_metrics(path)
+            r.served_models = sorted(_model_usage(res))
+            r.transcript = session_archive.save_transcript(output_dir, path)
         if res.get("is_error"):
             r.error = str(res.get("result") or "")[:500]
         finished = True

@@ -32,7 +32,8 @@ it merges cleanly, and resolved by the model when it doesn't. :func:`run_review`
 same model opened: the loop records it on the PR only once the model has read the whole diff.
 
 Each session's trace (turns, tool calls, sizes, usage: facts, no file text) is written to
-``<output>/pack_loop/fix_loop/<session id>.json``.
+``<output>/pack_loop/fix_loop/<session id>.json``. The conversation itself, screened, is kept apart for replay
+(:mod:`auditor.session_archive`).
 """
 from __future__ import annotations
 
@@ -55,8 +56,8 @@ from typing import Any
 
 from argus_cortex.fs import PathRefused, safe_name
 
-from auditor import (action_log, agent_tokens, http_open, model_scope, pack_feedback, secret_screen, trailers,
-                     untrusted)
+from auditor import (action_log, agent_tokens, http_open, model_scope, pack_feedback, secret_screen, session_archive,
+                     trailers, untrusted)
 from auditor.fsutil import atomic_write_text
 from auditor.outside_models import ENDPOINTS
 from auditor.providers import BY_ID, api_key, billed_tokens, cached_tokens, key_var, provider_of
@@ -430,6 +431,10 @@ class Chat:
     last_prompt_tokens: int = 0
     chars_at_bill: int = 0  # message characters when the provider last billed a prompt
     trace: list[dict[str, Any]] = field(default_factory=list)
+    tools: list[dict[str, Any]] = field(default_factory=list)  # what the session was offered (converse)
+    prompt_sha: str = ""    # the version of its system prompt and tools (session_archive.prompt_sha)
+    served: list[str] = field(default_factory=list)  # the model names the provider said answered, in order seen
+    archived: str = ""      # the kept conversation's file name (session_archive.save_chat)
 
     def _size(self) -> int:
         return sum(len(json.dumps(m, ensure_ascii=False)) for m in self.messages)
@@ -476,6 +481,9 @@ class Chat:
             data = with_retries(call, retries=3, base_delay_s=10.0, retry_if=_transient,
                                 what=f"{self.model} turn {self.turns}")
             usage = data.get("usage") or {}
+            served = str(data.get("model") or "")[:100]
+            if served and served not in self.served:
+                self.served.append(served)
             prompt, tout = billed_tokens(usage)
             # every turn resends the conversation, and the provider reads most of it from its cache: that part
             # bills at the cache rate, as on the invoice (the turn's worst case above assumes no cache at all).
@@ -561,6 +569,9 @@ def _limits(chat: Chat, tools: list[dict[str, Any]]) -> str:
 def converse(chat: Chat, tools: list[dict[str, Any]], handlers: dict[str, Handler]) -> End:
     """Run turns until a handler ends the session, or a cap does: ``budget``, ``turns``, ``tool_bytes``,
     ``silent`` (the model stopped calling tools) or ``error``."""
+    chat.tools = tools
+    chat.prompt_sha = session_archive.prompt_sha(str(chat.messages[0].get("content") or "") if chat.messages else "",
+                                                 json.dumps(tools, sort_keys=True))
     tool_bytes = nudges = 0
     while chat.turns < MAX_TURNS:
         try:
@@ -661,12 +672,18 @@ def _result(chat: Chat | None, *, token: str, session: str, line: str, error: st
             "session_id": session, "token_sha": agent_tokens.digest(token)[:agent_tokens.SHA_SHOWN] if token else "",
             "tokens": {"in": chat.tokens_in, "out": chat.tokens_out, "cache_read": chat.tokens_cached,
                        "cache_write": 0} if chat else {},
+            **({"prompt_sha": chat.prompt_sha, "served_models": list(chat.served), "transcript": chat.archived}
+               if chat else {}),
             "tools": {"counts": {"validate": validates}} if validates else {}}
 
 
 def _write_trace(output_dir: str | Path | None, session: str, chat: Chat, **facts: Any) -> None:
     if output_dir is None:
         return
+    chat.archived = session_archive.save_chat(output_dir, session, {
+        **facts, "model": chat.model, "agent": chat.agent, "served_models": chat.served, "prompt_sha": chat.prompt_sha,
+        "harness_commit": session_archive.harness_commit(), "max_tokens": MAX_OUTPUT_TOKENS, "tools": chat.tools,
+        "messages": chat.messages}) if chat.messages else ""
     try:
         path = Path(output_dir) / "pack_loop" / TRACE_DIR / f"{safe_name(session, label='session')}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
