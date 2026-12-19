@@ -157,7 +157,8 @@
         "stopped": "",
         "held": 0,
         "waiting": [],
-        "merged": []
+        "merged": [],
+        "closable": []
       }
     },
     {
@@ -178,7 +179,8 @@
             "why": "a registered PR: its author takes it at GET /audit/work/unblock"
           }
         ],
-        "merged": []
+        "merged": [],
+        "closable": []
       }
     },
     {
@@ -210,7 +212,27 @@
             "url": "https://github.com/acme/lantern/pull/215",
             "why": "the server won't merge it: decide answers rank pr for MEDIUM, not merge"
           }
-        ]
+        ],
+        "closable": []
+      }
+    },
+    {
+      "bot": "issues_audit_bot",
+      "works": "issues",
+      "enabled": true,
+      "status": "ok",
+      "why": "",
+      "requested_by": "",
+      "last_pass": {
+        "started_at": "2026-01-10T02:30:00+00:00",
+        "looked_at": 9,
+        "stopped": "",
+        "held": 0,
+        "merged": [],
+        "closable": [
+          "https://github.com/acme/lantern/issues/31"
+        ],
+        "waiting": []
       }
     }
   ]

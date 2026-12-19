@@ -92,7 +92,8 @@ class Bot:
 
 
 SESSION_BOTS = {"conflict_resolution_bot": "conflict", "red_ci_bot": "red", "review_bot": "review"}  # run by scan()
-BOTS = {**SESSION_BOTS, "merge_bot": "green"}  # merge_bot runs no session: auditor/merge_bot.py
+# these two run no session: auditor/merge_bot.py, auditor/issues_audit.py
+BOTS = {**SESSION_BOTS, "merge_bot": "green", "issues_audit_bot": "issues"}
 
 
 def bot(name: str, path: Path | None = None) -> Bot:
@@ -125,6 +126,7 @@ class Pass:
     finished_at: str = ""
     looked_at: int = 0  # PRs blocked the bot's way
     merged: list[str] = field(default_factory=list)  # merge_bot: the PRs the server merged for it
+    closable: list[str] = field(default_factory=list)  # issues_audit_bot: the issues it found fixed or stale
     asked: dict[str, str] = field(default_factory=dict)  # merge_bot: PR → when the server was last asked about it
     todo: list[str] = field(default_factory=list)  # PRs a session was started for (or, dry run, would be)
     left: dict[str, str] = field(default_factory=dict)  # PR → why no session runs as its author here

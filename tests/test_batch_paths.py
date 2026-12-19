@@ -73,6 +73,7 @@ SYNC_CALLERS: dict[str, str] = {
                                                "(batch_review.audit_queue); sync only where a caller waits (POST "
                                                "/audit/diff by default, the diff-audit CLI) or a batch already "
                                                "tried the unit",
+    "auditor/issues_audit.py::asker.ask": FOLLOW_UP + " (about $0.50 for every open issue, 2026-12-19)",
     "auditor/repo_auditor.py::run_repo_audit": FOLLOW_UP + " (repo-run without --batch; with --batch it reads the "
                                                          "cache audit_batch filled)",
     "pipelines/nightly_repo_audit.py::run": FOLLOW_UP + " (as run_repo_audit)",
