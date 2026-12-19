@@ -245,3 +245,69 @@ def test_refresh_makes_the_history_row_durable_before_trust_json_is_replaced(
     tm.refresh(tmp_path)
     # a power loss after the rename must not keep the new trust.json and lose its headline row
     assert events[:2] == ["history-fsync", "report"]
+
+
+def test_refresh_rolls_back_history_when_report_replace_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """pack-ai-code-auditor-164e185382: a failed trust.json replace must not leave an uncommitted headline row."""
+    prev = {"generated_at": "2026-11-01T00:00:00+00:00", "headline": {"at": "2026-11-01"}, "marker": "previous"}
+    (tmp_path / tm.REPORT_NAME).write_text(json.dumps(prev), encoding="utf-8")
+    (tmp_path / tm.HISTORY_NAME).write_text(json.dumps(prev["headline"]) + "\n", encoding="utf-8")
+
+    def fake_build(out, **kw):
+        return {"generated_at": "2026-11-02T00:00:00+00:00", "headline": {"at": "2026-11-02"}, "marker": "new"}
+
+    real_atomic = tm.atomic_write_text
+
+    def fail_report(path, text, *args, **kwargs):
+        if Path(path).name == tm.REPORT_NAME:
+            raise OSError("disk full replacing trust.json")
+        return real_atomic(path, text, *args, **kwargs)
+
+    monkeypatch.setattr(tm, "build", fake_build)
+    monkeypatch.setattr(tm, "atomic_write_text", fail_report)
+    with pytest.raises(OSError, match="disk full"):
+        tm.refresh(tmp_path)
+    assert tm.load_report(tmp_path) == prev
+    assert tm.load_history(tmp_path) == [prev["headline"]]
+
+
+def test_refresh_removes_new_history_file_when_first_report_replace_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If no history existed yet and trust.json replace fails, no orphan history file is left behind."""
+    monkeypatch.setattr(
+        tm, "build",
+        lambda out, **kw: {"generated_at": "2026-11-02T00:00:00+00:00", "headline": {"at": "2026-11-02"}},
+    )
+    real_atomic = tm.atomic_write_text
+
+    def fail_report(path, text, *args, **kwargs):
+        if Path(path).name == tm.REPORT_NAME:
+            raise OSError("replace failed")
+        return real_atomic(path, text, *args, **kwargs)
+
+    monkeypatch.setattr(tm, "atomic_write_text", fail_report)
+    with pytest.raises(OSError, match="replace failed"):
+        tm.refresh(tmp_path)
+    assert not (tmp_path / tm.HISTORY_NAME).exists()
+    assert tm.load_report(tmp_path) is None
+
+
+def test_refresh_history_append_is_idempotent_on_retry_with_same_timestamp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A retry for the same generated_at (e.g. after a crash right after history fsync) does not duplicate the row."""
+    fixed_at = "2026-11-02T00:00:00+00:00"
+    monkeypatch.setattr(
+        tm, "build",
+        lambda out, **kw: {"generated_at": fixed_at, "headline": {"at": fixed_at, "false_resolve_rate": 0.0}},
+    )
+    # Simulate a crash that persisted the history row before trust.json was replaced
+    (tmp_path / tm.HISTORY_NAME).write_text(
+        json.dumps({"at": fixed_at, "false_resolve_rate": 0.0}) + "\n", encoding="utf-8",
+    )
+    tm.refresh(tmp_path)
+    assert tm.load_history(tmp_path) == [{"at": fixed_at, "false_resolve_rate": 0.0}]
+    assert tm.load_report(tmp_path)["generated_at"] == fixed_at
