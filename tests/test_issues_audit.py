@@ -306,6 +306,18 @@ def test_the_shipped_settings_are_whole_and_bad_ones_are_refused(tmp_path: Path)
             ia.settings(bad)
 
 
+def test_a_crew_config_that_is_not_this_bots_mapping_is_a_value_error(tmp_path: Path) -> None:
+    """settings() documents ValueError for a bad crew file. A missing bots section, a missing bot, or a level that
+    is not a mapping used to raise KeyError, TypeError or AttributeError instead."""
+    bad = tmp_path / "crew.yaml"
+    for text in ("", "[]", "42", "just a string", "other: 1", "bots: {}", "bots: []", "bots: null",
+                 "bots: {other: {model: x}}", f"bots:\n  {ia.NAME}:\n", f"bots:\n  {ia.NAME}: []\n",
+                 f"bots:\n  {ia.NAME}: just-text\n"):
+        bad.write_text(text)
+        with pytest.raises(ValueError, match=ia.NAME):
+            ia.settings(bad)
+
+
 def test_a_gone_file_is_one_that_was_there(root: Path) -> None:
     dev = ia.Dev(root)
     assert dev.named("see widget.py, pkg/old.py, pkg/never.py and https://x.example/a/pkg.py") == (["pkg/widget.py"], ["pkg/old.py"])
