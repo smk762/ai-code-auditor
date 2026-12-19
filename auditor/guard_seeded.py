@@ -428,11 +428,14 @@ def _through_symlink(root: Path, rel: str) -> bool:
 
 
 def _rule_skips_site(seed: Seed, clean: Path, site: str, rule: dict[str, Any], rule_runner: Any) -> bool | None:
-    """Whether the rule leaves *site* out by its path: the same planted text, under a neutral path, is a hit.
-    None when the rule can't run, which is never "no hits"."""
+    """Whether the rule leaves *site* out by its path: no hit under *site*, and a hit under a neutral path.
+    None when the rule can't run on either path, which is never "no hits"."""
     planted_src, first, last = plant((clean / site).read_text(encoding="utf-8"), seed)
-    hits = rule_runner(planted_src, _NEUTRAL_PATH, rule)
-    return None if hits is None else any(first <= h.line <= last for h in hits)
+    real_hits = rule_runner(planted_src, site, rule)
+    neutral_hits = rule_runner(planted_src, _NEUTRAL_PATH, rule)
+    if real_hits is None or neutral_hits is None:
+        return None
+    return not any(first <= h.line <= last for h in real_hits) and any(first <= h.line <= last for h in neutral_hits)
 
 
 def _check_seed(seed: Seed, clean: Path, work: Path, site: str, tests: list[str], rule: dict[str, Any] | None,

@@ -37,7 +37,9 @@ def load_decisions(path: str | Path, key: str = "decisions") -> dict[str, dict[s
     except FileNotFoundError:
         return {}
     data = json.loads(text) if text.strip() else {}
-    found = data.get(key) if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        raise ValueError(f"{p}: top-level JSON must be an object")  # noqa: TRY004 — bad data, not a bad call
+    found = data.get(key)
     if found is None:
         return {}
     if not isinstance(found, dict):

@@ -266,6 +266,9 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
                     stats.already_cached += 1
                     continue
                 seen.add(key)
+                if len(unit.raw_text) > max_chars:
+                    stats.skipped_oversize += 1
+                    continue
                 if resolved in churn:
                     first = prior.get(state_key, now)
                     if now - first < MAX_DEFER_DAYS * 86400:
@@ -276,9 +279,6 @@ def prefetch_reviews(repos: list[RepoConfig], *, poll_s: int = 60, max_wait_s: i
                         continue
                     overdue.setdefault(state_key, first)
                     overdue_units.setdefault(state_key, set()).add(key)
-                if len(unit.raw_text) > max_chars:
-                    stats.skipped_oversize += 1
-                    continue
                 # 1-hour breakpoints: batch requests run in parallel and in no set order, so a
                 # 5-minute entry can expire before the rest of the repo reaches it.
                 blocks = llm.build_prompt_blocks(unit, repo_path=str(root), ttl="1h")

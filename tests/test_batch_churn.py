@@ -176,3 +176,31 @@ def test_an_overdue_file_the_budget_cuts_keeps_its_first_date(
     stats = br.prefetch_reviews(repos, poll_s=0)
     assert stats.submitted == 1
     assert json.loads(state_path.read_text()) == {}
+
+
+def test_oversize_unit_does_not_keep_overdue_churn_state_forever(
+        repo: Path, cache_env: Path, monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
+    """pack-ai-code-auditor-17b5008975: an oversize unit in an overdue churning file is never submitted, so
+    it must not keep the file's entry in DEFER_STATE once its reviewable units are handled."""
+    monkeypatch.setenv("AI_AUDIT_LLM_PROVIDER", "anthropic")
+    monkeypatch.setenv("AI_AUDIT_LLM_MODEL", "claude-haiku-5-5")
+    set_limits({"scan.max_unit_chars": 50})
+    f = repo / "noisy.py"
+    small = CodeUnit(id="small", repo="r", file_path=str(f), symbol="small", kind="function", language="python",
+                     start_line=1, end_line=1, raw_text="x = 1\n")
+    huge = CodeUnit(id="huge", repo="r", file_path=str(f), symbol="huge", kind="function", language="python",
+                    start_line=2, end_line=10, raw_text="y = '" + "a" * 100 + "'\n")
+    monkeypatch.setattr(br, "resolve_scan_root", lambda r: repo)
+    monkeypatch.setattr(br, "scan_repo", lambda r: [str(f)])
+    monkeypatch.setattr(br, "extract_code_units", lambda name, p: [small, huge])
+    monkeypatch.setattr(br, "build_repo_briefing", lambda name, root: "")
+    fake = _FakeBatches("[]")
+    import anthropic
+
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: SimpleNamespace(messages=SimpleNamespace(batches=fake)))
+    state_path = cache_env.with_name(br.DEFER_STATE)
+    key = f"r::{f.resolve()}"
+    state_path.write_text(json.dumps({key: time.time() - br.MAX_DEFER_DAYS * 86400 - 60}))
+    stats = br.prefetch_reviews([RepoConfig(name="r", path=str(repo))], poll_s=0)
+    assert stats.submitted == 1 and stats.skipped_oversize == 1
+    assert json.loads(state_path.read_text()) == {}

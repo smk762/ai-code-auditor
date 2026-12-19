@@ -125,8 +125,8 @@ def test_revalidate_and_awaiting_evidence_send_the_job_token(monkeypatch) -> Non
         def __exit__(self, *a):
             return False
 
-        def read(self):
-            return b"{}"
+        def read(self, n: int = -1):
+            return b"{}" if n is None or n < 0 else b"{}"[:n]
 
     def urlopen(req, timeout=None):
         sent.append(req.get_header("X-api-token"))
@@ -154,8 +154,9 @@ def test_merge_poll_sends_the_job_token_and_a_persons_merge_refresh_the_shared_o
         def __exit__(self, *a):
             return False
 
-        def read(self):
-            return json.dumps({"ok": True}).encode()
+        def read(self, n: int = -1):
+            data = json.dumps({"ok": True}).encode()
+            return data if n is None or n < 0 else data[:n]
 
     def urlopen(req, timeout=None):
         sent.append(req.get_header("X-api-token"))

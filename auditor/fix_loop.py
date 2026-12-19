@@ -347,6 +347,8 @@ class AgentApi:
         self.headers = {"Content-Type": "application/json", "X-API-Token": token,
                         **action_log.origin_headers("pack-loop", session)}
 
+    MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+
     def _open(self, method: str, path: str, body: dict[str, Any] | None, timeout: float | None = None) -> bytes:
         data = json.dumps(body).encode() if body is not None else None
         url = self.base + path
@@ -354,7 +356,10 @@ class AgentApi:
             raise ValueError(f"the audit API base must be http(s), not {self.base[:40]!r}")
         req = urllib.request.Request(url, data=data, method=method, headers=self.headers)
         with http_open.urlopen(req, timeout=timeout or self.timeout) as r:
-            return r.read()
+            raw = r.read(self.MAX_RESPONSE_BYTES + 1)
+        if len(raw) > self.MAX_RESPONSE_BYTES:
+            raise ValueError(f"audit API response from {path} exceeded {self.MAX_RESPONSE_BYTES} bytes")
+        return raw
 
     def brief(self, pack_id: str) -> str:
         return self._open("GET", f"/audit/packs/{urllib.parse.quote(pack_id)}/brief", None).decode("utf-8", "replace")

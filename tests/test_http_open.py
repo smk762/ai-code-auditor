@@ -13,8 +13,8 @@ class _Resp:
     def __init__(self, body: bytes = b"{}") -> None:
         self.body = body
 
-    def read(self) -> bytes:
-        return self.body
+    def read(self, n: int = -1) -> bytes:
+        return self.body if n is None or n < 0 else self.body[:n]
 
     def __enter__(self) -> _Resp:
         return self

@@ -219,7 +219,10 @@ def build(repo_names: list[str] | None, output_dir: str | Path, *, mode: str = "
     for name, c in ctx.items():
         c["verify"] = {}
         for page, dcid in c["drafts"].items():
-            d = drafts[dcid]
+            d = drafts.get(dcid)
+            if d is None:
+                report.repos[name].pages_failed[page] = "draft: missing result"
+                continue
             if not d.ok:
                 report.repos[name].pages_failed[page] = f"draft: {d.error or d.stop_reason}"
                 continue

@@ -275,3 +275,24 @@ def test_another_defect_that_fails_the_same_way_is_not_a_guard(monkeypatch) -> N
     assert "another defect that fails first or the same way" in text and "would happen anyway" in text
     assert "Follow the input back to where it is produced" in text and "repo argument" in text
     assert "anything its wire format carries" in text and "none of those is contrived" in text  # case 19
+
+
+def test_call_with_mirror_handles_unexpected_reader_exceptions_as_tool_errors(tmp_path, monkeypatch, set_limits) -> None:
+    """pack-ai-code-auditor-1902f3ad10: a non-ToolError exception from reader.call must produce an is_error
+    tool_result and preserve trajectory/spend rather than aborting call_with_mirror."""
+    monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "spend.db"))
+    set_limits({"spend.total_usd": 100})
+    me = _load(monkeypatch)
+
+    class _ExplodingReader:
+        sibling_names: tuple[str, ...] = ()
+
+        def call(self, name, inp):
+            raise OSError("disk read failed")
+
+    client, calls = _client([_tool_turn(("read_file", {"path": "guard.py"})), _answer()])
+    r = me.call_with_mirror(client, me.JUDGE, "judge this", _ExplodingReader(), 16000, me.JUDGE_SCHEMA)
+    assert r["text"] == ANSWER and r["turns"] == 2 and r["tool_calls"] == 1
+    assert "OSError: disk read failed" in r["trajectory"][0]["error"]
+    results = calls[1]["messages"][-1]["content"]
+    assert results[0]["is_error"] is True and "OSError: disk read failed" in results[0]["content"]

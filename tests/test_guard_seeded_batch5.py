@@ -100,3 +100,35 @@ def test_one_malformed_class_pack_never_aborts_the_scan(tmp_path: Path) -> None:
                                                                                     "r2": proven}}})
     got = [(p, c, r) for p, c, r, _ in gs.proven_guards(tmp_path)]
     assert got == [("pack-class-a", "a", "r1"), ("pack-class-c", "c", "r2")]
+
+
+def test_rule_skips_site_runs_both_site_and_neutral_paths(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-1a329b7257: a rule that hits on every path is not skipping site, and a None
+    result on the real path must return None rather than True."""
+    clean = tmp_path / "clean"
+    (clean / "pkg").mkdir(parents=True)
+    (clean / "pkg" / "a.py").write_text(CLEAN_SRC, encoding="utf-8")
+    _, first, _ = gs.plant(CLEAN_SRC, SEED)
+    hit = [SimpleNamespace(line=first, code="R1")]
+
+    # Fires on every path -> not a path skip
+    seen: list[str] = []
+
+    def always_hits(src: str, path: str, rule: dict):
+        seen.append(path)
+        return hit
+
+    assert gs._rule_skips_site(SEED, clean, "pkg/a.py", {"id": "r"}, always_hits) is False
+    assert "pkg/a.py" in seen and gs._NEUTRAL_PATH in seen
+
+    # Fails on the real path -> None
+    def real_none(src: str, path: str, rule: dict):
+        return None if path == "pkg/a.py" else hit
+
+    assert gs._rule_skips_site(SEED, clean, "pkg/a.py", {"id": "r"}, real_none) is None
+
+    # Misses on the real path, hits on neutral -> True
+    def skips_real(src: str, path: str, rule: dict):
+        return [] if path == "pkg/a.py" else hit
+
+    assert gs._rule_skips_site(SEED, clean, "pkg/a.py", {"id": "r"}, skips_real) is True

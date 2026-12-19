@@ -205,9 +205,10 @@ def plan(output_dir: str | Path, name: str, *, now: datetime | None = None,
             why = f"the comparison starts {c.start}"
         else:
             r = route(p)
-            if r.comparison == name:
+            mine = next((part for part in r.why.split("; ") if part.startswith(f"{name}:")), "")
+            if r.comparison == name and r.tier != "opus":
                 why = ""
-            elif mine := next((part for part in r.why.split("; ") if part.startswith(f"{name}:")), ""):
+            elif mine and r.comparison != name:
                 why = "its arm is held: " + mine.split("held: ", 1)[-1]  # e.g. the provider's key isn't in this env
                 # one fix-loop session a pack: that arm can't have it again; a stopped arm takes nothing new
                 never = "already failed" in why or "the arm stopped on" in why
