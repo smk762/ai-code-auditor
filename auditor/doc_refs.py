@@ -278,7 +278,11 @@ class Index:
             if self.tree.has("pyproject.toml"):
                 try:
                     data = tomllib.loads(self.tree.text("pyproject.toml"))
-                    names = set((data.get("project") or {}).get("scripts") or {})
+                    # A scanned manifest is data: project.scripts may be an int or a list, and set()
+                    # then raises TypeError (not AttributeError) and would abort the audit.
+                    project = data.get("project") if isinstance(data, dict) else None
+                    raw = project.get("scripts") if isinstance(project, dict) else None
+                    names = set(raw) if isinstance(raw, dict) else set()
                 except (Unreadable, tomllib.TOMLDecodeError, AttributeError):
                     names = set()
             self._scripts = frozenset(names)
