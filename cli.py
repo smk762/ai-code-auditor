@@ -2652,6 +2652,7 @@ def _run_embeddings(args: argparse.Namespace) -> None:
 
 def _run_harness_change(args: argparse.Namespace) -> None:
     from auditor import harness_changes as hc
+    from auditor import harness_metrics
 
     out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
     try:
@@ -2666,8 +2667,9 @@ def _run_harness_change(args: argparse.Namespace) -> None:
             cost = hc.spend_of({**row, "spend_lines": []})
             print(f"{row['id']}: {row['metric']} expected {row['expect']}, judged after {row['judge_after'][:10]}; "
                   f"spend {_usd_or_unknown(cost['usd'])}")
-            if why := hc.unjudgeable(row):
-                print(f"warning: {row['id']} can never get a verdict: {why}. Add it again with them.", file=sys.stderr)
+            if why := hc.unjudgeable(row, harness_metrics.Logs(Path(out))):
+                print(f"warning: {row['id']} can never get a verdict: {why}. Add it again with a usable baseline.",
+                      file=sys.stderr)
             return
         if args.hc_command == "spend":
             row = hc.add_spend(out, args.id, usd=args.usd, note=args.note)

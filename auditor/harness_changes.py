@@ -263,7 +263,8 @@ def gain_of(change: dict[str, Any], last: dict[str, Any] | None, spend: dict[str
     """The observed effect (after minus before, in the metric's units), the gain (that, signed so positive is
     the metric's good way) and ``usd_per_unit`` of gain: only with a known spend, a positive gain and a
     verdict that isn't ``insufficient``."""
-    before = (change.get("before") or {}).get("value")
+    # a computed observation carries the baseline it was judged against: the same formula as its "after"
+    before = ((last or {}).get("before") or change.get("before") or {}).get("value")
     after = ((last or {}).get("after") or {}).get("value")
     effect = gain = per_unit = None
     if isinstance(before, int | float) and isinstance(after, int | float):
@@ -306,10 +307,15 @@ def add(output_dir: str | Path | None, *, component: str, change: str, rationale
             raise HarnessChangeError("a manual metric needs --better up or down")
         reading = {k: (before or {}).get(k) for k in ("value", "n", "min_n")}
         name = metric.removeprefix(MANUAL)
-        if reading["value"] is None and name in harness_metrics.METRICS:
+        if name in harness_metrics.METRICS:
+            # checked with a typed-in baseline too: the nightly judges that one as well
             if better != harness_metrics.METRICS[name].better:
                 raise HarnessChangeError(f"{metric} is better {harness_metrics.METRICS[name].better}")
-            reading = harness_metrics.now_reading(harness_metrics.Logs(out), name, now or datetime.now(UTC))
+            if reading["value"] is None:
+                min_n = reading["min_n"]
+                reading = harness_metrics.now_reading(harness_metrics.Logs(out), name, now or datetime.now(UTC))
+                if min_n is not None:
+                    reading["min_n"] = min_n
     else:
         gate = _gates(out).get(metric)
         if gate is None:
@@ -409,17 +415,33 @@ def observe(output_dir: str | Path | None, change_id: str, *, after: dict[str, A
     return row
 
 
-def unjudgeable(change: dict[str, Any], *, due: bool = False) -> str:
-    """Why no later reading can give *change* a verdict (its baseline lacks a part :func:`verdict` needs), or "".
-    A computed metric needs only the value, until it is *due*: one the nightly then left has a formula of its own."""
-    metric, before = str(change.get("metric")), change.get("before") or {}
-    if not metric.startswith(MANUAL):
+def _computed_baseline(change: dict[str, Any], logs: harness_metrics.Logs) -> dict[str, Any] | None:
+    """The baseline the logs give *change* (``value``, ``n``, ``min_n``), or None when the nightly can't judge it."""
+    name, at = str(change.get("metric")).removeprefix(MANUAL), _at(change.get("at"))
+    if name not in harness_metrics.METRICS or at is None:
+        return None
+    before = change.get("before") or {}
+    min_n = before.get("min_n") or harness_metrics.METRICS[name].min_n
+    base = harness_metrics.baseline(logs, name, at, before.get("value"), min_n)
+    return None if base is None else {"value": base["value"], "n": base["n"], "min_n": min_n}
+
+
+def unjudgeable(change: dict[str, Any], logs: harness_metrics.Logs) -> str:
+    """Why every later reading of *change* must be ``insufficient`` (its baseline lacks a part :func:`verdict` needs,
+    or is below its own minimum sample), or "". Where the *logs* reproduce its value, they give the rest."""
+    if not str(change.get("metric")).startswith(MANUAL):
         return ""
-    if not due and metric.removeprefix(MANUAL) in harness_metrics.METRICS and before.get("value") is not None:
-        return ""
+    before = change.get("before") or {}
     missing = [flag for key, flag in (("value", "--before"), ("n", "--n"), ("min_n", "--min-n"))
                if before.get(key) is None]
-    return f"recorded without {', '.join(missing)}" if missing else ""
+    if not missing and before["n"] >= before["min_n"]:
+        return ""
+    if (base := _computed_baseline(change, logs)) is not None:
+        missing, before = [], base
+    if missing:
+        return f"recorded without {', '.join(missing)}"
+    return f"its baseline sample, {before['n']}, is below its minimum, {before['min_n']}" \
+        if before["n"] < before["min_n"] else ""
 
 
 def _observe_computed(out: Path, change: dict[str, Any], changes: list[dict[str, Any]], logs: harness_metrics.Logs,
@@ -427,27 +449,27 @@ def _observe_computed(out: Path, change: dict[str, Any], changes: list[dict[str,
     """Judge a due manual change from the logs: ``observed``, ``accruing`` (too few rows yet) or ``manual``."""
     name = change["metric"].removeprefix(MANUAL)
     at, judge = _at(change["at"]), _at(change["judge_after"])
-    if name not in harness_metrics.METRICS or at is None or judge is None:
+    # the formula's own baseline, not the recorded value it reproduces to within a tolerance: that gap isn't an effect
+    before = _computed_baseline(change, logs)
+    if before is None or at is None or judge is None:
         return "manual"
-    before = change.get("before") or {}
-    base = harness_metrics.baseline(logs, name, at, before.get("value"))
-    if base is None:
-        return "manual"
-    min_n = before.get("min_n") or harness_metrics.METRICS[name].min_n
+    min_n, until = before["min_n"], judge
     # the same days whenever it is judged; past them only while the sample is short
-    after = harness_metrics.read(logs, name, at, judge)
+    after = harness_metrics.read(logs, name, at, until)
     if after["n"] < min_n:
-        after = harness_metrics.read(logs, name, at, min(now, max(judge, at + CEILING)))
+        until = min(now, max(judge, at + CEILING))
+        after = harness_metrics.read(logs, name, at, until)
         if after["n"] < min_n and now < at + CEILING:
             return "accruing"
-    before = {"value": before["value"], "n": base["n"], "min_n": min_n}
     after = {**after, "min_n": min_n, "since": at.isoformat()}
     row = {"type": "observation", "change_id": change["id"], "at": now.isoformat(), "window": "manual",
            "source": "computed", "after": after, "before": before, "final": True,
            "verdict": verdict({**change, "before": before}, after)}
     # the verdict is the metric's, not this change's alone, when others were judged on the same metric and days
-    also = [c["id"] for c in changes if c["id"] != change["id"] and c["metric"] == change["metric"]
-            and (_at(c["at"]) or now) < judge and (_at(c["judge_after"]) or now) > at]
+    # (two names can be one formula)
+    also = [c["id"] for c in changes if c["id"] != change["id"]
+            and harness_metrics.METRICS.get(c["metric"].removeprefix(MANUAL)) is harness_metrics.METRICS[name]
+            and (_at(c["at"]) or now) < until and (_at(c["judge_after"]) or now) > at]
     if also:
         row["also_judged"] = also
     _append(out, row)
@@ -513,6 +535,7 @@ def report(output_dir: str | Path | None = None, *, now: datetime | None = None)
     rows, counts = [], {"waiting": 0, "as_expected": 0, "no_change": 0, "contrary": 0, "insufficient": 0}
     by_gulf: dict[str, dict[str, int]] = {}
     spent, unknown = 0.0, 0
+    logs = harness_metrics.Logs(_out(output_dir))  # read only for a waiting change with an unusable baseline
     for c in load(output_dir):
         last = c["observations"][-1] if c["observations"] else None
         state = last["verdict"] if last else "waiting"
@@ -531,7 +554,7 @@ def report(output_dir: str | Path | None = None, *, now: datetime | None = None)
                      "observations": len(c["observations"]), "window": kind,
                      "give_up_after": (start + CEILING).isoformat() if kind in ("since_change", "point") else None,
                      "due": (_at(c["judge_after"]) or now) <= now,
-                     "unjudgeable": "" if last else unjudgeable(c, due=(_at(c["judge_after"]) or now) <= now),
+                     "unjudgeable": "" if last else unjudgeable(c, logs),
                      "spend": cost, "spend_lines": c["spend_lines"], **gain_of(c, last, cost)})
     return {"changes": rows[::-1], "counts": counts, "by_gulf": by_gulf,
             "spend": {"usd": round(spent, 4), "changes_priced": len(rows) - unknown, "changes_unknown": unknown}}

@@ -161,13 +161,17 @@ def now_reading(logs: Logs, name: str, at: datetime) -> dict[str, Any]:
     return {"value": None, "n": None, "min_n": m.min_n}
 
 
-def baseline(logs: Logs, name: str, at: datetime, recorded: Any) -> dict[str, Any] | None:
+def baseline(logs: Logs, name: str, at: datetime, recorded: Any, min_n: int = 0) -> dict[str, Any] | None:
     """The reading before *at* that reproduces the *recorded* value, or None: then this formula isn't the one the
-    change was recorded with, or the log doesn't reach back, and it may not judge it."""
+    change was recorded with, or the log doesn't reach back, and it may not judge it. When both windows do, the first
+    with *min_n* rows, else the longer one: a thin week never hides a fortnight that is enough."""
     if not isinstance(recorded, int | float) or isinstance(recorded, bool):
         return None
+    found = None
     for days in BASELINE_DAYS:
         got = read(logs, name, at - timedelta(days=days), at)
         if got["value"] is not None and abs(got["value"] - recorded) <= TOLERANCE * abs(recorded):
-            return {**got, "days": days}
-    return None
+            found = {**got, "days": days}
+            if got["n"] >= min_n:
+                break
+    return found

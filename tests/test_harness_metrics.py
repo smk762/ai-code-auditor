@@ -73,19 +73,63 @@ def test_changes_judged_on_the_same_days_name_each_other(tmp_path: Path) -> None
     assert _last(tmp_path)["change_id"] == b["id"] and _last(tmp_path)["also_judged"] == [a["id"]]
 
 
+def test_changes_are_named_across_a_metrics_two_names_and_a_longer_window(tmp_path: Path) -> None:
+    _sessions(tmp_path, T0 - 3 * DAY, 40, 20)
+    _sessions(tmp_path, T0 + DAY, 5, 5)
+    _sessions(tmp_path, T0 + 12 * DAY, 40, 30)
+    usd = {"better": "down", "before": {"value": 1.0, "n": 20, "min_n": 20}}
+    a = _add(tmp_path, metric="manual:pack_loop_usd_per_resolve", **usd)
+    b = _add(tmp_path, metric="manual:pack_loop_usd_per_resolved_pack", now=T0 + 10 * DAY, **usd)
+    assert hc.observe_due(tmp_path, now=T0 + 14 * DAY)["observed"] == 1  # a, on days that run past its judge date
+    assert _last(tmp_path)["change_id"] == a["id"] and _last(tmp_path)["also_judged"] == [b["id"]]
+
+
 def test_a_new_change_gets_its_baseline_from_the_logs(tmp_path: Path) -> None:
     _sessions(tmp_path, T0 - 14 * DAY, 10, 0)
     _sessions(tmp_path, T0 - 3 * DAY, 30, 20)
     row = _add(tmp_path, before=None)
-    assert row["before"] == {"value": 0.5, "n": 40, "min_n": 30} and not hc.unjudgeable(row)
+    assert row["before"] == {"value": 0.5, "n": 40, "min_n": 30} and not hc.unjudgeable(row, hm.Logs(tmp_path))
+    assert _add(tmp_path, before={"value": None, "n": None, "min_n": 60})["before"]["min_n"] == 60  # theirs is kept
     with pytest.raises(hc.HarnessChangeError, match="better up"):
         _add(tmp_path, before=None, better="down")
+    with pytest.raises(hc.HarnessChangeError, match="better up"):  # the nightly would judge this one upside down
+        _add(tmp_path, better="down")
 
 
 def test_a_change_with_no_usable_baseline_is_named(tmp_path: Path) -> None:
     _add(tmp_path, metric="manual:something_else", before={"value": 3.0, "n": 12})
     [c] = hc.report(tmp_path, now=T0)["changes"]
     assert c["unjudgeable"] == "recorded without --min-n"
+    _add(tmp_path, metric="manual:something_else", before={"value": 3.0, "n": 12, "min_n": 30})
+    assert "12, is below its minimum, 30" in hc.report(tmp_path, now=T0)["changes"][0]["unjudgeable"]
+
+
+def test_a_change_the_logs_can_still_judge_is_never_called_unjudgeable(tmp_path: Path) -> None:
+    _sessions(tmp_path, T0 - 3 * DAY, 40, 20)
+    _sessions(tmp_path, T0 + DAY, 5, 5)
+    _add(tmp_path, before={"value": 0.5})
+    _add(tmp_path, before={"value": 0.9})  # another formula's: the nightly leaves it, and nothing says its sample
+    assert hc.observe_due(tmp_path, now=T0 + 8 * DAY)["accruing"] == 1
+    other, ours = hc.report(tmp_path, now=T0 + 8 * DAY)["changes"]
+    assert ours["due"] and (ours["unjudgeable"], other["unjudgeable"]) == ("", "recorded without --n, --min-n")
+
+
+def test_a_verdict_compares_the_formulas_own_readings(tmp_path: Path) -> None:
+    _sessions(tmp_path, T0 - 3 * DAY, 100, 48)
+    _sessions(tmp_path, T0 + DAY, 100, 49)
+    _add(tmp_path, before={"value": 0.5, "n": 40, "min_n": 30})
+    hc.observe_due(tmp_path, now=T0 + 8 * DAY)
+    [c] = hc.report(tmp_path, now=T0 + 8 * DAY)["changes"]
+    assert (c["state"], c["latest"]["before"]["value"], c["observed_effect"]) == ("as_expected", 0.48, 0.01)
+
+
+def test_a_thin_week_never_hides_a_fortnight_that_is_enough(tmp_path: Path) -> None:
+    _sessions(tmp_path, T0 - 10 * DAY, 40, 20)
+    _sessions(tmp_path, T0 - 3 * DAY, 10, 5)
+    _sessions(tmp_path, T0 + DAY, 40, 30)
+    _add(tmp_path)
+    hc.observe_due(tmp_path, now=T0 + 8 * DAY)
+    assert (_last(tmp_path)["before"]["n"], _last(tmp_path)["verdict"]) == (50, "as_expected")
 
 
 def test_plan_sessions_and_preflight_skips_cost_nothing(tmp_path: Path) -> None:
