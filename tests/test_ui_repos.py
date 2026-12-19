@@ -73,6 +73,16 @@ def test_board_filters_and_column_cap(packs: Path) -> None:
     assert capped["total"] == 6
 
 
+def test_board_negative_per_column_is_empty_not_a_tail_drop(packs: Path) -> None:
+    """A negative cap must not use Python's ``[:-n]`` and drop the last n cards."""
+    board = ui_repos.packs_board(packs, per_column=-1)
+    cols = {c["status"]: c for c in board["columns"]}
+    assert cols["open"]["total"] == 5 and cols["open"]["packs"] == []
+    assert cols["claimed"]["total"] == 1 and cols["claimed"]["packs"] == []
+    assert board["total"] == 6
+    assert board["filters"]["per_column"] == 0
+
+
 def test_board_without_index_is_empty(tmp_path: Path) -> None:
     b = ui_repos.packs_board(tmp_path)
     assert b["total"] == 0 and all(c["total"] == 0 for c in b["columns"])
