@@ -7,7 +7,6 @@ import json
 import os
 import stat
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -126,11 +125,16 @@ def test_a_killed_runs_box_is_swept_only_after_its_conversation_is_kept(tmp_path
     os.utime(box.dir, (1, 1))
     cfg = dataclasses.replace(agent_box.load_config(), root=str(tmp_path / "boxes"))
     out = tmp_path / "out"
-    monkeypatch.setattr(pack_loop.work, "_index_entries", lambda _o: [{"id": "pack-x"}])
+    (out / "agent_packs").mkdir(parents=True)
+    (out / "agent_packs" / "INDEX.json").write_text(json.dumps({"packs": [{"id": "pack-x"}]}))
+    (tmp_path / "bin").mkdir()
+    docker = tmp_path / "bin" / "docker"  # a docker that lists no container and removes none
+    docker.write_text("#!/bin/sh\nexit 0\n")
+    docker.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{docker.parent}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(pack_loop, "select", lambda *_a, **_k: ([], {}))
     monkeypatch.setattr(agent_box, "load_config", lambda *_a: cfg)
     monkeypatch.setattr(agent_box, "wanted", lambda *_a: True)
-    monkeypatch.setattr(agent_box, "_docker", lambda *_a, **_k: SimpleNamespace(stdout=""))
     pack_loop.run(out, api=None, binary="claude", limit=0, budget_usd=0, per_pack_usd=0, recover_map={},
                   ci=lambda *_a, **_k: [], month_left=lambda: 0.0)
     assert not box.dir.exists()
