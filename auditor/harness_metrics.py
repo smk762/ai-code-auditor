@@ -54,12 +54,18 @@ class Logs:
     out: Path
     _kept: dict[str, list[tuple[datetime, Row]]] = field(default_factory=dict)
 
+    def picks(self, since: datetime, until: datetime) -> list[Row]:
+        """Every pick the pack loop logged: the sessions, and those skipped or refused before one ran (not a CI fix)."""
+        if "picks" not in self._kept:
+            self._kept["picks"] = [(at, r) for f in sorted((self.out / "pack_loop").glob("[0-9]*.jsonl"))
+                                   for at, r in _rows(f, "started_at")]
+        return [r for at, r in self._kept["picks"] if since <= at < until]
+
     def sessions(self, since: datetime, until: datetime) -> list[Row]:
-        """Pack sessions that ran (not a pick the pre-flight skipped, nor a CI fix)."""
+        """Pack sessions that ran."""
         if "sessions" not in self._kept:
-            self._kept["sessions"] = [
-                (at, r) for f in sorted((self.out / "pack_loop").glob("[0-9]*.jsonl")) for at, r in _rows(f, "started_at")
-                if r.get("session_id") and not r.get("preflight")]
+            self.picks(since, since)
+            self._kept["sessions"] = [(at, r) for at, r in self._kept["picks"] if _ran(r)]
         return [r for at, r in self._kept["sessions"] if since <= at < until]
 
     def validations(self, since: datetime, until: datetime) -> list[Row]:
@@ -83,6 +89,15 @@ def _share(rows: list[Row], test: Callable[[Row], bool]) -> Reading:
     return (sum(map(test, rows)) / len(rows) if rows else None), len(rows)
 
 
+def _ran(r: Row) -> bool:
+    """Whether a session ran for this pick. One that timed out, or whose output didn't parse, has no id: it failed all
+    the same, and an API-billed one is charged at its cap (``pack_loop._unpriced``)."""
+    if r.get("preflight"):
+        return False
+    return bool(r.get("session_id") or r.get("is_error") and (
+        r.get("cost_usd") or str(r.get("error") or "").startswith("session timed out")))
+
+
 def _resolved(r: Row) -> bool:
     return r.get("status_after") == "resolved"
 
@@ -92,29 +107,32 @@ def _usd(rows: list[Row]) -> float:
     return sum(float(r.get("cost_usd") or 0) for r in rows if r.get("billing") != "plan")
 
 
-def _usd_per_session(rows: list[Row], _days: float) -> Reading:
+def _usd_per_session(rows: list[Row], _since: datetime, _until: datetime) -> Reading:
     paid = [r for r in rows if r.get("billing") != "plan"]
     return (_usd(paid) / len(paid) if paid else None), len(paid)
 
 
-def _usd_per_resolve(rows: list[Row], _days: float) -> Reading:
+def _usd_per_resolve(rows: list[Row], _since: datetime, _until: datetime) -> Reading:
     paid = [r for r in rows if r.get("billing") != "plan"]
     n = sum(map(_resolved, paid))
     return (_usd(paid) / n if n else None), n
 
 
-def _per_night(rows: list[Row], _days: float) -> Reading:
-    nights = {str(r["started_at"])[:10] for r in rows}
-    return (sum(map(_resolved, rows)) / len(nights) if nights else None), len(nights)
+def _per_night(rows: list[Row], since: datetime, _until: datetime) -> Reading:
+    """Days of 24 hours from *since*, not dates: a window that opens at noon touches one date more than it has days,
+    which would dilute a short window more than a long one. A day whose every pick was refused counts, with none."""
+    nights = {(at - since) // timedelta(days=1) for r in rows if (at := _time(r["started_at"])) is not None}
+    return (sum(_ran(r) and _resolved(r) for r in rows) / len(nights) if nights else None), len(nights)
 
 
-def _p95_s(rows: list[Row], _days: float) -> Reading:
+def _p95_s(rows: list[Row], _since: datetime, _until: datetime) -> Reading:
     ms = sorted(float(r.get("ms") or 0) for r in rows if r.get("status") == 200)
     return (ms[int(0.95 * (len(ms) - 1))] / 1000 if ms else None), len(ms)
 
 
-def _hours_per_week(rows: list[Row], days: float) -> Reading:
-    return (sum(float(r.get("ms") or 0) for r in rows) / 3.6e6 / (days / 7) if rows and days else None), len(rows)
+def _hours_per_week(rows: list[Row], since: datetime, until: datetime) -> Reading:
+    weeks = (until - since) / timedelta(days=7)
+    return (sum(float(r.get("ms") or 0) for r in rows) / 3.6e6 / weeks if rows and weeks else None), len(rows)
 
 
 @dataclass(frozen=True)
@@ -123,16 +141,16 @@ class Metric:
     better: str
     min_n: int
     what: str
-    read: Callable[[list[Row], float], Reading]
+    read: Callable[[list[Row], datetime, datetime], Reading]  # the rows of a window, its start and its end
 
 
 _RESOLVE_USD = Metric("sessions", "down", 30, "API spend per pack resolved; n is resolved packs", _usd_per_resolve)
-_NIGHT = Metric("sessions", "up", 5, "packs resolved per UTC day the loop ran; n is days", _per_night)
+_NIGHT = Metric("picks", "up", 5, "packs resolved per 24 hours the loop ran in; n is those days", _per_night)
 METRICS: dict[str, Metric] = {
     "pack_loop_resolve_rate": Metric("sessions", "up", 30, "share of all pack sessions that end resolved",
-                                     lambda r, _d: _share(r, _resolved)),
+                                     lambda r, _s, _u: _share(r, _resolved)),
     "pack_loop_hit_rate": Metric("sessions", "up", 30, "share of all pack sessions that are a hit (the run log's)",
-                                 lambda r, _d: _share(r, lambda x: bool(x.get("hit")))),
+                                 lambda r, _s, _u: _share(r, lambda x: bool(x.get("hit")))),
     "pack_loop_usd_per_session": Metric("sessions", "down", 10, "API spend per API-billed session", _usd_per_session),
     "pack_loop_usd_per_resolve": _RESOLVE_USD,
     "pack_loop_usd_per_resolved_pack": _RESOLVE_USD,
@@ -140,7 +158,7 @@ METRICS: dict[str, Metric] = {
     "resolved_packs_per_night": _NIGHT,
     "validate_patch_p95_s": Metric("validations", "down", 300, "95th percentile of answered runs, seconds", _p95_s),
     "validate_patch_429_and_422_share": Metric("validations", "down", 300, "share of requests refused 429 or 422",
-                                               lambda r, _d: _share(r, lambda x: x.get("status") in (422, 429))),
+                                               lambda r, _s, _u: _share(r, lambda x: x.get("status") in (422, 429))),
     "validate_patch_hours_per_week": Metric("validations", "down", 500, "hours of validate_patch a week",
                                             _hours_per_week),
 }
@@ -148,7 +166,7 @@ METRICS: dict[str, Metric] = {
 
 def read(logs: Logs, name: str, since: datetime, until: datetime) -> dict[str, Any]:
     m = METRICS[name]
-    value, n = m.read(getattr(logs, m.kind)(since, until), (until - since).total_seconds() / 86400)
+    value, n = m.read(getattr(logs, m.kind)(since, until), since, until)
     return {"value": None if value is None else round(value, 4), "n": n}
 
 

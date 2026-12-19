@@ -415,7 +415,7 @@ def observe(output_dir: str | Path | None, change_id: str, *, after: dict[str, A
     return row
 
 
-def _computed_baseline(change: dict[str, Any], logs: harness_metrics.Logs) -> dict[str, Any] | None:
+def computed_baseline(change: dict[str, Any], logs: harness_metrics.Logs) -> dict[str, Any] | None:
     """The baseline the logs give *change* (``value``, ``n``, ``min_n``), or None when the nightly can't judge it."""
     name, at = str(change.get("metric")).removeprefix(MANUAL), _at(change.get("at"))
     if name not in harness_metrics.METRICS or at is None:
@@ -436,7 +436,7 @@ def unjudgeable(change: dict[str, Any], logs: harness_metrics.Logs) -> str:
                if before.get(key) is None]
     if not missing and before["n"] >= before["min_n"]:
         return ""
-    if (base := _computed_baseline(change, logs)) is not None:
+    if (base := computed_baseline(change, logs)) is not None:
         missing, before = [], base
     if missing:
         return f"recorded without {', '.join(missing)}"
@@ -450,7 +450,7 @@ def _observe_computed(out: Path, change: dict[str, Any], changes: list[dict[str,
     name = change["metric"].removeprefix(MANUAL)
     at, judge = _at(change["at"]), _at(change["judge_after"])
     # the formula's own baseline, not the recorded value it reproduces to within a tolerance: that gap isn't an effect
-    before = _computed_baseline(change, logs)
+    before = computed_baseline(change, logs)
     if before is None or at is None or judge is None:
         return "manual"
     min_n, until = before["min_n"], judge
@@ -491,7 +491,9 @@ def observe_due(output_dir: str | Path | None = None, *, now: datetime | None = 
     for c in changes:
         kind = window(c["metric"])
         if kind == "manual":
-            if (_at(c["judge_after"]) or now) > now or c["observations"]:
+            # a reading by hand that decided nothing doesn't stop the logs from deciding
+            if (_at(c["judge_after"]) or now) > now or any(
+                    o.get("verdict") != "insufficient" or o.get("final") for o in c["observations"]):
                 counts["manual"] += 1
             else:
                 counts[_observe_computed(out, c, changes, logs, now=now)] += 1

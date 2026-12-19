@@ -141,6 +141,51 @@ def test_plan_sessions_and_preflight_skips_cost_nothing(tmp_path: Path) -> None:
     assert hm.read(logs, "pack_loop_resolve_rate", T0, T0 + DAY)["n"] == 7
 
 
+def test_a_session_that_timed_out_counts_as_one_that_failed(tmp_path: Path) -> None:
+    _sessions(tmp_path, T0, 2, 2)
+    _sessions(tmp_path, T0, 1, 0, session_id="", is_error=True, error="session timed out after 5400s", cost_usd=3)
+    _sessions(tmp_path, T0, 1, 0, session_id="", is_error=True, error="session timed out after 5400s", cost_usd=0,
+              billing="plan")
+    _sessions(tmp_path, T0, 4, 0, session_id="", error="BoxRefused: old image", cost_usd=0)  # nothing ran
+    logs = hm.Logs(tmp_path)
+    assert hm.read(logs, "pack_loop_resolve_rate", T0, T0 + DAY) == {"value": 0.5, "n": 4}
+    assert hm.read(logs, "pack_loop_usd_per_resolve", T0, T0 + DAY) == {"value": 2.0, "n": 2}
+
+
+def test_packs_per_night_is_over_the_windows_own_days(tmp_path: Path) -> None:
+    noon = T0 + DAY / 2
+    for d in range(7):  # the same work every day, morning and evening: a window from noon touches eight dates
+        _sessions(tmp_path, noon + d * DAY + DAY / 4, 5, 5)
+        _sessions(tmp_path, noon + d * DAY + DAY * 3 / 4, 5, 5)
+    logs = hm.Logs(tmp_path)
+    for days in (2, 7):
+        assert hm.read(logs, "resolved_packs_per_night", noon, noon + days * DAY) == {"value": 10.0, "n": days}
+    _sessions(tmp_path, noon + 7 * DAY, 3, 0, session_id="", error="BoxRefused: old image", cost_usd=0)
+    assert hm.read(hm.Logs(tmp_path), "resolved_packs_per_night", noon, noon + 8 * DAY) == {"value": 8.75, "n": 8}
+
+
+def test_a_reading_by_hand_that_decides_nothing_leaves_it_to_the_logs(tmp_path: Path) -> None:
+    _sessions(tmp_path, T0 - 3 * DAY, 40, 20)
+    _sessions(tmp_path, T0 + DAY, 40, 30)
+    thin, decided = _add(tmp_path), _add(tmp_path, change="y")
+    for c, n in ((thin, 5), (decided, 40)):
+        hc.observe(tmp_path, c["id"], after={"value": 0.75, "n": n, "min_n": 30}, now=T0 + 2 * DAY)
+    assert hc.observe_due(tmp_path, now=T0 + 8 * DAY)["observed"] == 1
+    assert (_last(tmp_path)["change_id"], _last(tmp_path)["verdict"]) == (thin["id"], "as_expected")
+
+
+def test_the_due_list_leaves_a_change_the_logs_judge_to_the_nightly(tmp_path: Path, monkeypatch, capsys) -> None:
+    import cli
+
+    _sessions(tmp_path, T0 - 3 * DAY, 40, 20)
+    _add(tmp_path, judge_days=0)
+    _add(tmp_path, judge_days=0, metric="manual:something_else")
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    cli._run_harness_change(cli._build_parser().parse_args(["harness-change", "list", "--due"]))
+    other, ours, total = capsys.readouterr().out.splitlines()
+    assert "observe it by hand" in other and "the nightly judges it" in ours and total == "2 due with no verdict"
+
+
 def test_validator_metrics_read_the_action_log(tmp_path: Path) -> None:
     rows = [{"at": T0.isoformat(), "route": "/audit/validate_patch", "status": 200, "ms": i * 1000} for i in range(1, 101)]
     rows += [{"at": T0.isoformat(), "route": "/audit/validate_patch", "status": 429, "ms": 1}] * 100

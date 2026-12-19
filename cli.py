@@ -2690,8 +2690,11 @@ def _run_harness_change(args: argparse.Namespace) -> None:
         print(json.dumps(rep, indent=2))
         return
     if args.due:
+        logs = harness_metrics.Logs(Path(out))
         for c in rep["changes"]:
-            why = c["unjudgeable"] or ("observe it by hand" if c["window"] == "manual" else "waits for its gate")
+            why = c["unjudgeable"] or ("waits for its gate" if c["window"] != "manual" else
+                                       "observe it by hand" if hc.computed_baseline(c, logs) is None else
+                                       "the nightly judges it from the logs once there are enough")
             print(f"  {c['judge_after'][:10]} {c['id']}  {c['metric']}  {why}")
         print(f"{len(rep['changes'])} due with no verdict")
         return
