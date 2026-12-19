@@ -397,6 +397,21 @@ def test_wanted_follows_the_env_then_the_config():
     assert agent_box.load_config().enabled  # a person turned it on (2026-12-16); turning it off is a person's commit too
 
 
+def test_a_quoted_false_does_not_enable_the_box(tmp_path):
+    """The box config is operator YAML. A quoted enabled value stays a string; bool("false") is True."""
+    path = tmp_path / "agent_box.yaml"
+    path.write_text('enabled: "false"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="enabled must be a boolean"):
+        agent_box.load_config(path)
+    path.write_text('enabled: "no"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="enabled must be a boolean"):
+        agent_box.load_config(path)
+    path.write_text("enabled: false\n", encoding="utf-8")
+    assert agent_box.load_config(path).enabled is False
+    path.write_text("enabled: true\n", encoding="utf-8")
+    assert agent_box.load_config(path).enabled is True
+
+
 # ── the pack loop's boxed session ────────────────────────────────────────────
 
 def test_a_boxed_session_never_makes_a_worktree_or_runs_git_in_the_clone(tmp_path, monkeypatch):
