@@ -1239,7 +1239,14 @@ def pack_commit_metric(commits_by_repo: dict[str, list[dict[str, Any]]], merged_
             if ids and not c["message"].lstrip().lower().startswith("revert"):
                 commits_seen += 1
                 for i in ids:
-                    fixes.setdefault(i, {"repo": repo, "sha": c["sha"], "at": c["date"]})
+                    cand = {"repo": repo, "sha": c["sha"], "at": c["date"]}
+                    prev = fixes.get(i)
+                    if prev is None:
+                        fixes[i] = cand
+                    else:
+                        cand_ts, prev_ts = _parse_ts(cand["at"]), _parse_ts(prev["at"])
+                        if cand_ts is not None and (prev_ts is None or cand_ts < prev_ts):
+                            fixes[i] = cand
         for c in commits:
             for target in re.findall(r"This reverts commit ([0-9a-f]{7,40})", c["message"]):
                 t = next((x for s, x in by_sha.items() if s.startswith(target)), None)
