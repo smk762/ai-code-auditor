@@ -26,8 +26,8 @@ turns each shortfall due within ``spend.warn_hours_before`` into a notice (a war
 - **Before morning**: Anthropic's credit and monthly total are also checked as one figure against everything due
   before the next :data:`MORNING_HOUR` local time: the runs above, plus the lanes no timed run sizes
   (:data:`UNSCHEDULED`, :data:`FREQUENT` and any no job names) at the median of their last 7 days. One notice per
-  morning, with about when it runs out (:func:`before_morning`). Credit is only known from a recorded reading, so no reading, or one
-  older than :data:`READING_STALE_DAYS`, is a weekly notice of its own.
+  morning, with about when it runs out (:func:`before_morning`). Credit is only known from a recorded reading, so no
+  reading, or one older than :data:`READING_STALE_DAYS`, is a weekly notice of its own.
 - **Margin**: the expected cost times ``1 + spend.warn_margin_pct / 100``.
 
 Read-only: the ledger opens ``mode=ro``, nothing calls a model, and nothing here runs a job's ``--dry-run``.
