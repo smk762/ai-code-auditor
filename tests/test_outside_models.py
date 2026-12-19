@@ -266,6 +266,24 @@ def test_a_paid_outside_call_holds_its_worst_case_until_recorded(monkeypatch, tm
     assert get_ledger().reserved("classes") == 0
 
 
+def test_a_timed_out_paid_attempt_is_charged_its_worst_case(monkeypatch, tmp_path) -> None:
+    """A read timeout may still be billed: the ledger gets the worst case for it, and the retry's real usage."""
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setattr("auditor.retry.time.sleep", lambda s: None)
+
+    class Flaky(FakePost):
+        def __call__(self, *a, **k):
+            if not self.calls:
+                self.calls.append({})
+                raise requests.ReadTimeout("slow")
+            return super().__call__(*a, **k)
+
+    c = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=Flaky())
+    assert c.complete("S", "U", max_tokens=8000) == "answer"
+    rows = get_ledger().rows_since(0)
+    assert sorted((r[4], r[5]) for r in rows) == [(0, 8000), (1000, 100)]
+
+
 def test_an_unreadable_cache_reads_as_empty(monkeypatch, tmp_path) -> None:
     """pack fd580aa2b1: a corrupt cache file must not make every client construction raise."""
     monkeypatch.setenv("GEMINI_API_KEY", "k")
