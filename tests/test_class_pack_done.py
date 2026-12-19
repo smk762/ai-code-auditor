@@ -49,6 +49,20 @@ def prove(out: Path, *repos: str, status: str = "proven") -> None:
     write_pack(AgentCodingPack.from_dict(data, fallback_id=PID), out, preserve_status=False)
 
 
+def recorded_open_findings(out: Path) -> dict[str, int]:
+    """Open findings per repo, read from the child packs the class pack lists (the store the nightly counts)."""
+    gov = load_pack(out, PID)["governance"]
+    counts: dict[str, int] = {}
+    for cid in gov.get("children") or []:
+        child_pack = load_pack(out, cid)
+        if child_pack is None or child_pack.get("status", "open") not in cp.ACTIVE:
+            continue
+        repo = str((child_pack.get("repo") or {}).get("name") or "")
+        if repo or not child_pack:  # a readable child with no repo is not a repo, same as the nightly
+            counts[repo] = counts.get(repo, 0) + 1
+    return counts
+
+
 def nightly(out: Path, monkeypatch) -> dict:
     monkeypatch.setattr("auditor.pack_gc.mirror_paths", lambda *_: {})
     monkeypatch.setattr(cp, "_scans_by_repo", lambda *_: {})
@@ -58,7 +72,9 @@ def nightly(out: Path, monkeypatch) -> dict:
 def test_a_guard_in_one_of_three_repos_records_progress_and_does_not_resolve(tmp_path: Path, monkeypatch) -> None:
     three_repos(tmp_path)
     prove(tmp_path, "r1")
-    c = cp.coverage(load_pack(tmp_path, PID)["governance"], {"r1": 2, "r2": 1, "r3": 1})
+    counts = recorded_open_findings(tmp_path)
+    assert counts == {"r1": 2, "r2": 1, "r3": 1}
+    c = cp.coverage(load_pack(tmp_path, PID)["governance"], counts)
     assert (c["covered"], c["remaining"], c["done"]) == (["r1"], ["r2", "r3"], False)
     assert c["repos"]["r1"]["helper_import"] is None  # the field waits for a reference helper (#771 task 3)
 
@@ -98,7 +114,10 @@ def test_a_recorded_exemption_counts_as_covered(tmp_path: Path, monkeypatch) -> 
     with pytest.raises(ValueError, match="no open findings"):
         cp.record_exemption(tmp_path, PID, repo="r9", reason="r9 has none of these findings at all")
     cp.record_exemption(tmp_path, PID, repo="r3", reason="r3 is being retired this month; its findings go with it")
-    c = cp.coverage(load_pack(tmp_path, PID)["governance"], {"r1": 2, "r2": 1, "r3": 1})
+    data = load_pack(tmp_path, PID)
+    counts = recorded_open_findings(tmp_path)
+    assert counts == {"r1": 2, "r2": 1, "r3": 1}
+    c = cp.coverage(data["governance"], counts)
     assert c["done"] and c["repos"]["r3"]["exempt"].startswith("r3 is being retired")
     nightly(tmp_path, monkeypatch)
     assert load_pack(tmp_path, PID)["status"] == "resolved"
