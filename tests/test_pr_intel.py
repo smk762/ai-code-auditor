@@ -190,29 +190,32 @@ def test_fetch_retries_while_mergeable_unknown():
 
 
 def test_fetch_pages_every_open_pr_and_issue() -> None:
-    # pack-ai-code-auditor-13a871544a: first: 50 / first: 100 silently dropped the rest
+    # pack-ai-code-auditor-13a871544a: first: 50 / first: 100 silently dropped the rest.
+    # Issue pages are keyed on issueAfter, not prAfter: the second issue appears only for cursor i1.
     calls = []
+
+    def _issue(number: int, title: str) -> dict:
+        return {"number": number, "title": title, "url": "u", "body": "",
+                "createdAt": NOW.isoformat(), "updatedAt": NOW.isoformat(),
+                "labels": {"nodes": []}, "blockedBy": {"nodes": []}, "blocking": {"nodes": []}}
 
     def gql(query, variables):
         calls.append(variables)
-        if variables.get("prAfter") == "c1":
-            return {"repository": {"defaultBranchRef": {"name": "dev"},
-                                   "pullRequests": {"pageInfo": {"hasNextPage": False, "endCursor": None},
-                                                    "nodes": [_node(2, "MERGEABLE")]},
-                                   "issues": {"pageInfo": {"hasNextPage": False}, "nodes": []}}}
+        second_pr = variables.get("prAfter") == "c1"
+        second_issue = variables.get("issueAfter") == "i1"
         return {"repository": {"defaultBranchRef": {"name": "dev"},
-                               "pullRequests": {"pageInfo": {"hasNextPage": True, "endCursor": "c1"},
-                                                "nodes": [_node(1, "MERGEABLE")]},
-                               "issues": {"pageInfo": {"hasNextPage": True, "endCursor": "i1"},
-                                          "nodes": [{"number": 9, "title": "i", "url": "u", "body": "",
-                                                     "createdAt": NOW.isoformat(), "updatedAt": NOW.isoformat(),
-                                                     "labels": {"nodes": []},
-                                                     "blockedBy": {"nodes": []}, "blocking": {"nodes": []}}]}}}
+                               "pullRequests": {"pageInfo": {"hasNextPage": not second_pr,
+                                                             "endCursor": None if second_pr else "c1"},
+                                                "nodes": [_node(2 if second_pr else 1, "MERGEABLE")]},
+                               "issues": {"pageInfo": {"hasNextPage": not second_issue,
+                                                       "endCursor": None if second_issue else "i1"},
+                                          "nodes": [_issue(10, "page-two") if second_issue else _issue(9, "i")]}}}
 
     prs, issues = pr_intel.fetch_repo(gql, "r", "smk762/r", retry_wait_s=0)
     assert [p.number for p in prs] == [1, 2]
-    assert len(issues) == 1
+    assert [i.number for i in issues] == [9, 10]
     assert any(c.get("prAfter") == "c1" for c in calls)
+    assert any(c.get("issueAfter") == "i1" for c in calls)
 
 
 def test_partial_graphql_errors_are_not_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
