@@ -487,7 +487,7 @@ def _under_way(units: dict[str, dict[str, Any]], due: list[Due], led: Ledger, no
 
 def _still_to_spend(b: Basis, d: Due, cap: str) -> float:
     """USD of *d*'s expected cost, with the margin, that *cap* hasn't already paid: all of it, or for a run under way
-    what its lanes haven't spent since it started (nor hold, which a monthly total's ``left`` already leaves out)."""
+    what its lanes haven't spent since it started."""
     from auditor.provider_credit import account_of
 
     account = cap.split(":", 1)[1]
@@ -496,9 +496,6 @@ def _still_to_spend(b: Basis, d: Due, cap: str) -> float:
         return usd
     gone = sum(c for ts, ln, m, c, p in b.led.rows
                if ts >= d.started and ln in d.est and p == b.profile and account_of(m) == account)
-    if cap.startswith("account:"):
-        gone += sum(v for (ln, pv, pf), v in b.led.reserved.items() if ln in d.est and pf == b.profile
-                    and (pv if pv in limits.OUTSIDE_PROVIDERS else "anthropic") == account)
     return max(0.0, usd - gone)
 
 
@@ -525,24 +522,28 @@ def _daily_rate(b: Basis, account: str) -> float:
 
 def before_morning(b: Basis, cap: str) -> dict[str, Any]:
     """Whether *cap* (an ``account:`` or ``credit:`` key of ``b.caps``) lasts to the next morning: what is due by
-    then with the margin, and about when it runs out (``out_at``, None when it lasts)."""
+    then with the margin, and about when it runs out (``out_at``, None when it lasts).
+
+    Live reservations aren't taken off a monthly total here (a credit balance never has them off): a session's hold is
+    its worst case and comes and goes within the hour, and each return would send the same morning's notice again."""
     account = cap.split(":", 1)[1]
     c = b.caps[cap]
+    left = c.left if c.cap is None else c.cap - c.spent
     morning = end = _next_morning(b.now)
     if c.reset is not None:  # what is spent after the budget month turns is the next month's
         end = min(end, datetime(c.reset.year, c.reset.month, c.reset.day).timestamp())
     rate = _daily_rate(b, account) * (1 + b.margin) / DAY
     runs = [(d, _still_to_spend(b, d, cap)) for d in b.due if d.at < end and d.job.unit not in FREQUENT]
-    out_at, during, spent = (b.now if c.left <= 0 else None), "", 0.0
+    out_at, during, spent = (b.now if left <= 0 else None), "", 0.0
     for d, usd in [*runs, (None, 0.0)]:
         at = d.at if d else end
-        if out_at is None and rate and spent + rate * (at - b.now) > c.left:
-            out_at = b.now + (c.left - spent) / rate  # between runs
-        if out_at is None and d and spent + usd + rate * (at - b.now) > c.left:
+        if out_at is None and rate and spent + rate * (at - b.now) > left:
+            out_at = b.now + (left - spent) / rate  # between runs
+        if out_at is None and d and spent + usd + rate * (at - b.now) > left:
             out_at, during = at, d.job.label
         spent += usd
     other = rate * (end - b.now)
-    return {"morning": morning, "left": c.left, "need": spent + other, "other": other, "out_at": out_at,
+    return {"morning": morning, "left": left, "need": spent + other, "other": other, "out_at": out_at,
             "during": during, "runs": [(d.job.label, usd) for d, usd in runs if usd > 0],
             "no_history": sorted({d.job.label for d, _ in runs if any(e.usd is None for e in d.est.values())})}
 

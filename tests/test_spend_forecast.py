@@ -286,6 +286,27 @@ def test_a_night_under_way_still_counts_what_it_has_left_to_spend(tmp_path: Path
     assert "forecast:morning:credit:anthropic" not in warns()
 
 
+def test_a_sessions_hold_coming_and_going_never_resends_the_mornings_notice(tmp_path: Path, lim, utc) -> None:
+    lim(total_usd=17)  # $8 of it spent: $9 left for the review's $8, and $6 while a session holds $3
+    kw = _night(tmp_path, [BATCH_8], 100.0)
+    sent: list[str] = []
+    for i in range(6):
+        now = EVENING + i * 3600
+        conn = sqlite3.connect(kw["ledger_path"])
+        conn.execute("DELETE FROM reservation")
+        if i % 2 == 0:
+            conn.execute("INSERT INTO reservation (key, lane, provider, usd, expires_at, profile) "
+                         "VALUES ('k', 'pr_scanner', 'anthropic', 3.0, ?, '')", (now + 1800,))
+        conn.commit()
+        conn.close()
+        checks = watchdog.check_forecast(**{**kw, "now": now})
+        sent += [n for n in watchdog.alert(checks, tmp_path, notify=lambda _: None, now=now)["notices"]
+                 if n.startswith("forecast:morning:")]
+    assert sent == []
+    lim(total_usd=15)  # $7 left for $8, hold or no hold
+    assert "$7.00 is left" in _warns(watchdog.check_forecast(**kw))["forecast:morning:spend.total_usd"].detail
+
+
 def test_another_profiles_runs_count_toward_the_morning(tmp_path: Path, lim, utc) -> None:
     kw = _night(tmp_path, [BATCH_8], 10.0)
     conn = sqlite3.connect(kw["ledger_path"])
