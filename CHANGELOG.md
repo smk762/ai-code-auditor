@@ -9,10 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Self-judging warning in model evals:** a run where the judge is the same model family as an arm says so before it
+  spends, in its summary and in `prompt_gate.json`.
 - **issues_audit_bot:** a daily look at this repo's open issues, once 10 PRs have merged since the last. It comments on
   the ones already fixed or stale with the evidence, and labels them `closable`. It closes nothing.
 - **Triage page:** `/ui/work/triage` (`GET /audit/work/triage`, MCP `triage_list`) lists, per repo, the tasks most worth
   a daytime session: urgent packs, files with many open packs, and what the nightly loop leaves to a person.
+  Urgent ones come in the order the loop works packs, a task says what agents already reported on its packs, and the
+  hand-off names the packs that need a person's agreement first.
 - **Claude running out before morning:** the watchdog sends one notice when Anthropic's recorded credit or monthly
   total won't cover what is due by 08:00, with about when it runs out, and a weekly one when no recent credit balance
   is recorded. Retried provider errors (a 429, a 5xx) are now logged.
@@ -69,6 +73,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Pull requests page:** a private repo whose issues the GitHub token may not read no longer loses its pull requests
+  too. The page names such repos in one sentence, and their issue count on the repos page shows as unknown.
 - **Class-pack concurrency and guard proof integrity:** Locked fresh load/write for guard proofs
   and child status updates, stricter proof-test repro attribution, and collection-error resilience
   in validation runs (#972, #990, #1011, #1028, #1035).

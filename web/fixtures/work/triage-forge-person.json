@@ -18,6 +18,7 @@
         "pack-forge-0040",
         "pack-forge-0041"
       ],
+      "reported": {},
       "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0040,pack-forge-0041&format=text"
     }
   ],

@@ -59,6 +59,7 @@ export function FindingsLine({ r }: { r: Repo }) {
 export function GithubLine({ r, kind }: { r: Repo; kind: "prs" | "issues" }) {
   if (!r.github) return none("not read from GitHub yet");
   const w = r.github[kind];
+  if (!w) return none("the GitHub token can't read them");
   return (
     <>
       <ExtLink href={r.github_url ? `${r.github_url}/${kind === "prs" ? "pulls" : "issues"}` : null}>{int(w.open)} open</ExtLink>

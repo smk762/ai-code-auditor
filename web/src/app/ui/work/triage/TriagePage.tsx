@@ -20,6 +20,10 @@ const KINDS: readonly (readonly [Kind, string, string])[] = [
   ["person", "Needs a person", "the nightly loop may not change these, so they wait for you"],
 ];
 const NAME = Object.fromEntries(KINDS.map(([k, label]) => [k, label])) as Record<Kind, string>;
+// what agents reported on a pack that keeps the nightly loop off it (pack_feedback.CATEGORY_HINTS)
+const REPORTED: Record<string, string> = {
+  false_positive: "the finding is wrong", too_big: "too big for one pull request", blocked_by_env: "can't be tested here",
+};
 const isKind = (k: string): k is Kind => k in NAME;
 
 export function TriagePage() {
@@ -65,7 +69,10 @@ export function TriagePage() {
                   <td>{t.severity ? <Severity value={t.severity} /> : "—"}</td>
                   <td className="title"><TaskName task={t} />
                     <div className="muted mono">{t.repo}{t.path && t.packs === 1 && <> · {t.path}</>}</div>
-                    {t.why && <div className="muted">{t.why}</div>}</td>
+                    {t.why && <div className="muted">{t.why}</div>}
+                    {Object.entries(t.reported).map(([c, n]) => (
+                      <div key={c} className="muted">An agent reported: {REPORTED[c] ?? c}{t.packs > 1 && ` (${plural(n, "pack")})`}</div>
+                    ))}</td>
                   <td className="wide">{NAME[t.kind]}</td>
                   <td className="num" title={Object.entries(t.by_severity).map(([s, n]) => `${n} ${s.toLowerCase()}`).join(", ")}>{int(t.packs)}</td>
                   <td className="nowrap"><button type="button" className="secondary" disabled={hand.busy}

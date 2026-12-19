@@ -7,6 +7,7 @@ d of it.* Tracked in epic #333; this page covers #335 (the table, the embedder, 
 **Status: evidence, not a verdict.** Semantic matches are shown, not counted. They change no pack status,
 no `recurrence_rate`, no dedupe and no autonomy level until a labelled precision gate (#336) passes.
 `test_finding_embeddings::test_no_status_metric_or_autonomy_path_reads_a_semantic_match` holds that line.
+One exception reaches agents, as advice only: [the brief trial](#the-brief-trial).
 
 ## Why
 
@@ -256,6 +257,17 @@ baseline over all history before the trial is 24/210 (11.4%). The arms already d
 treatment (note 9/97, control 15/113), so each arm is judged on its change from its own baseline. At about a 10%
 rate, detecting a halving needs roughly 400 resolved area recurrences per arm. Expect a direction after about a
 month and a firm answer later. Recorded as a harness change.
+
+**A deliberate exception to "evidence, not a verdict".** The flag's cutoff (0.14) was chosen on the same labels it was
+scored on, so its precision on newly flagged packs isn't known yet. The trial still puts it in front of agents, so a
+wrong flag can cost a fix session some searching or widen its patch. The owner accepted that on 2026-12-19, within
+these limits:
+
+- It is advice in a brief. It moves no status, metric, dedupe or autonomy level.
+- It is judged on 2027-01-04 (`hc-20261205-835897`). Whether the section stays is decided then, on the trial's outcome
+  and on the cutoff's precision on fresh, blind labels if there are any by then.
+- Packs in the note arm count in the trust metrics like any other. If the section changes how well fixes hold, those
+  metrics include the change, so don't read a shift in them during the trial as the agent's alone.
 
 ## Moving a Postgres onto pgvector
 

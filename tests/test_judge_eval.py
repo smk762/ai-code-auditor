@@ -538,3 +538,64 @@ def test_resume_keeps_the_recorded_sample_instead_of_rewriting_it(tmp_path: Path
     assert mod.main() == 2
     assert "do not match" in capsys.readouterr().err
     assert sample_path.read_text(encoding="utf-8") == original
+
+
+def test_resume_refuses_a_sample_case_that_cannot_be_named(tmp_path: Path, monkeypatch, capsys) -> None:
+    """--resume loads sample.json and names each case by set, pack and unit.
+
+    A row missing one of those, or holding a non-string, used to become (None, None, None), so two
+    unnamed samples compared equal and a resumed run could skip cases it had not judged. Replay still
+    builds a case whose pack is null (Known does not check types); the refusal is _case_ids.
+    """
+    from auditor.contracts import CodeUnit
+
+    mod = _script(monkeypatch)
+    unit = CodeUnit(id="r:a.py:f", repo="r", file_path=str(tmp_path / "a.py"), language="python", symbol="f",
+                    kind="function", start_line=1, end_line=2, raw_text="def f():\n    return 1\n", ast_features={})
+    known = judge_eval.Known(pack="pack-r-1", repo="r", severity="MEDIUM", title="t", description="d",
+                              rel_path="a.py", line=1, symbol="f", base_sha="abc")
+    me = mod._model_eval()
+    run_args = {"n_real": 40, "n_false": 40, "seed": 42, "mirror": False, "exclude": [], "packs_dir": ""}
+    run = me.open_run(tmp_path / "reports" / "judge_eval", "je", "", run_args)
+    row = {"set": "real", **dataclasses.asdict(known), "unit": unit.id, "pack": None}
+    original = json.dumps([row])
+    sample_path = run / "sample.json"
+    sample_path.write_text(original, encoding="utf-8")
+
+    monkeypatch.setattr(mod, "ROOT", tmp_path)
+    monkeypatch.setattr(mod, "build_repo_briefing", lambda *a, **k: "")
+    monkeypatch.setattr(mod, "resolve_repo_path", lambda r: tmp_path)
+    monkeypatch.setattr(mod, "load_ecosystem_config",
+                        lambda: type("E", (), {"repos": [type("R", (), {"name": "r", "enabled": True})()]})())
+    monkeypatch.setattr(mod.prompt_retention, "cut_unit", lambda known, mirror: (unit, ""))
+    monkeypatch.delenv("AI_AUDIT_EVAL_SYNC", raising=False)
+    monkeypatch.delenv("AI_AUDIT_OUTPUT_DIR", raising=False)
+
+    class _LLM:
+        def __init__(self, *a, **k):
+            pass
+
+        def build_prompt(self, *a, **k):
+            return "context"
+
+    monkeypatch.setattr(mod, "LLMClient", _LLM)
+    monkeypatch.setattr(sys, "argv", ["judge_eval.py", "--dry-run", "--resume", str(run)])
+    assert mod.main() == 2
+    assert "not a case list" in capsys.readouterr().err
+    assert sample_path.read_text(encoding="utf-8") == original
+
+    with pytest.raises(ValueError, match="set, pack and unit"):
+        mod._case_ids([{"pack": "p", "unit": "u"}])
+    with pytest.raises(ValueError, match="set, pack and unit"):
+        mod._case_ids([{"set": "real", "unit": "u"}])
+    with pytest.raises(ValueError, match="set, pack and unit"):
+        mod._case_ids([{"set": "real", "pack": "p"}])
+    with pytest.raises(ValueError, match="set, pack and unit"):
+        mod._case_ids([{"set": 1, "pack": "p", "unit": "u"}])
+    with pytest.raises(ValueError, match="set, pack and unit"):
+        mod._case_ids([{"set": "real", "pack": ["p"], "unit": "u"}])
+    with pytest.raises(ValueError, match="set, pack and unit"):
+        mod._case_ids([{"set": "real", "pack": "p", "unit": None}])
+    assert mod._case_ids([{"set": "real", "pack": "p", "unit": "u"}]) == [("real", "p", "u")]
+    with pytest.raises(ValueError, match="not an object"):
+        mod._case_ids(["not-a-case"])

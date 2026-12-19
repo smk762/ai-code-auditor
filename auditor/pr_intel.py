@@ -60,7 +60,7 @@ BLOCKER_ORDER = (
 ACTIONABLE = {"dep_closed", "wrong_base", "conflict", "ci_failing", "behind", "changes_requested"}
 
 _PR_QUERY = """
-query($owner: String!, $name: String!, $prAfter: String, $issueAfter: String) {
+query($owner: String!, $name: String!, $prAfter: String, $issueAfter: String, $withIssues: Boolean!) {
   repository(owner: $owner, name: $name) {
     defaultBranchRef { name }
     pullRequests(states: OPEN, first: 50, after: $prAfter, orderBy: {field: UPDATED_AT, direction: DESC}) {
@@ -80,7 +80,8 @@ query($owner: String!, $name: String!, $prAfter: String, $issueAfter: String) {
         } } } }
       }
     }
-    issues(states: OPEN, first: 100, after: $issueAfter, orderBy: {field: UPDATED_AT, direction: DESC}) {
+    issues(states: OPEN, first: 100, after: $issueAfter, orderBy: {field: UPDATED_AT, direction: DESC})
+        @include(if: $withIssues) {
       pageInfo { hasNextPage endCursor }
       nodes {
         number title url body createdAt updatedAt
@@ -110,6 +111,22 @@ query($owner: String!, $name: String!, $number: Int!) {
 GraphQL = Callable[[str, dict[str, Any]], dict[str, Any]]
 
 
+class GraphQLError(RuntimeError):
+    """GitHub answered with errors. The text is their messages, for a person; ``errors`` is what GitHub sent."""
+
+    def __init__(self, errors: Any) -> None:
+        self.errors = [e for e in errors if isinstance(e, dict)] if isinstance(errors, list) else []
+        said = list(dict.fromkeys(str(e["message"]) for e in self.errors if e.get("message")))
+        super().__init__(("; ".join(said) or str(errors))[:400])
+
+    @property
+    def only_issues_refused(self) -> bool:
+        """Every error is the token not being allowed to read the repo's issues (a private repo, and a fine-grained
+        token without the Issues permission); the rest of the repo reads fine without them."""
+        return bool(self.errors) and all(
+            e.get("type") == "FORBIDDEN" and e.get("path") == ["repository", "issues"] for e in self.errors)
+
+
 def github_graphql(token: str, *, timeout_s: float = 30.0) -> GraphQL:
     def call(query: str, variables: dict[str, Any]) -> dict[str, Any]:
         req = urllib.request.Request(
@@ -125,7 +142,7 @@ def github_graphql(token: str, *, timeout_s: float = 30.0) -> GraphQL:
         with http_open.urlopen(req, timeout=timeout_s) as resp:
             payload = json.loads(resp.read().decode())
         if payload.get("errors"):
-            raise RuntimeError(str(payload["errors"])[:400])
+            raise GraphQLError(payload["errors"])
         return payload.get("data") or {}
 
     return call
@@ -196,33 +213,43 @@ def _node_to_intel(repo: str, slug: str, default_branch: str, n: dict[str, Any])
 
 def fetch_repo(
     gql: GraphQL, repo: str, slug: str, *, retries: int = 2, retry_wait_s: float = 3.0
-) -> tuple[list[PrIntel], list[Any]]:
-    """Open PRs and open issues for one repo. GitHub computes ``mergeable`` lazily and
+) -> tuple[list[PrIntel], list[Any] | None]:
+    """Open PRs and open issues for one repo; None for the issues when the token may not read them. GitHub computes ``mergeable`` lazily and
     answers UNKNOWN on the first ask, so re-query while any PR is still UNKNOWN."""
     owner, name = slug.split("/", 1)
     prs: list[PrIntel] = []
-    issue_nodes: list[Any] = []
+    issue_nodes: list[Any] | None = []
     for attempt in range(retries + 1):
         prs, issue_nodes, _default_branch = _fetch_repo_pages(gql, repo, slug, owner, name)
         if attempt == retries or not any(p.mergeable == "UNKNOWN" for p in prs):
             break
         time.sleep(retry_wait_s)
-    issues = [linchpin.issue_from_node(repo, slug, n) for n in issue_nodes]
-    return prs, issues
+    if issue_nodes is None:
+        return prs, None
+    return prs, [linchpin.issue_from_node(repo, slug, n) for n in issue_nodes]
 
 
 def _fetch_repo_pages(
     gql: GraphQL, repo: str, slug: str, owner: str, name: str,
-) -> tuple[list[PrIntel], list[Any], str]:
-    """Every open PR and issue, following GraphQL ``pageInfo`` until both connections end."""
+) -> tuple[list[PrIntel], list[Any] | None, str]:
+    """Every open PR and issue, following GraphQL ``pageInfo`` until both connections end. A token that may not read
+    the issues still gets every PR, with None for the issues."""
     pr_nodes: list[Any] = []
     issue_nodes: list[Any] = []
     default_branch = "dev"
     pr_after: str | None = None
     issue_after: str | None = None
     pr_done = issue_done = False
+    with_issues = True
     while not (pr_done and issue_done):
-        data = gql(_PR_QUERY, {"owner": owner, "name": name, "prAfter": pr_after, "issueAfter": issue_after})
+        try:
+            data = gql(_PR_QUERY, {"owner": owner, "name": name, "prAfter": pr_after, "issueAfter": issue_after,
+                                   "withIssues": with_issues})
+        except GraphQLError as exc:
+            if not (with_issues and exc.only_issues_refused):
+                raise
+            with_issues, issue_done = False, True
+            continue
         repo_data = data.get("repository") or {}
         default_branch = str((repo_data.get("defaultBranchRef") or {}).get("name") or default_branch)
         pulls = repo_data.get("pullRequests") or {}
@@ -247,7 +274,7 @@ def _fetch_repo_pages(
         if not pulls.get("pageInfo") and not issues.get("pageInfo"):
             break
     prs = [_node_to_intel(repo, slug, default_branch, n) for n in pr_nodes]
-    return prs, issue_nodes, default_branch
+    return prs, issue_nodes if with_issues else None, default_branch
 
 
 def fetch_repo_prs(
@@ -539,11 +566,15 @@ def build_report(
     prs: list[PrIntel] = []
     issues: list[Any] = []
     errors: list[dict[str, str]] = []
+    issues_unread: list[str] = []  # the PRs were read, the issues refused
     for name, slug in targets:
         try:
             got_prs, got_issues = fetch_repo(gql, name, slug, retry_wait_s=retry_wait_s)
             prs.extend(got_prs)
-            issues.extend(got_issues)
+            if got_issues is None:
+                issues_unread.append(name)
+            else:
+                issues.extend(got_issues)
         except (urllib.error.URLError, RuntimeError, ValueError, OSError) as exc:
             logger.warning("pr intel failed for %s: %s", slug, exc)
             errors.append({"repo": name, "error": str(exc)[:300]})
@@ -584,6 +615,7 @@ def build_report(
         "issues": scan["issues"],
         "edges": scan["edges"],
         "errors": errors,
+        "issues_unread": issues_unread,
     }
     report["spoken"] = spoken_summary(report)
     return report

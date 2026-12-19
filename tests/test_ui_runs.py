@@ -156,9 +156,11 @@ def test_findings_matrix_prev_counts_baseline_for_scanned_repos(history) -> None
 def test_findings_history_carries_each_repo_forward(history) -> None:
     h = ui_runs.findings_data("x-2")["history"]
     assert [p["run_id"] for p in h] == ["x-1", "y-1", "x-2"]  # failed and finding-less runs skipped
-    assert h[0]["by_repo"] == {"x": {"HIGH": 1, "CRITICAL": 1}}
-    assert h[1]["by_repo"] == {"x": {"HIGH": 1, "CRITICAL": 1}, "y": {"HIGH": 1}}  # x carried
-    assert h[2]["by_repo"] == {"x": {"HIGH": 2, "LOW": 1}, "y": {"HIGH": 1}}
+    assert h[0]["by_repo"] == {"x": {"CRITICAL": 1, "HIGH": 1, "MEDIUM": 0, "LOW": 0, "INFO": 0}}
+    assert h[1]["by_repo"] == {"x": {"CRITICAL": 1, "HIGH": 1, "MEDIUM": 0, "LOW": 0, "INFO": 0},
+                               "y": {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 0, "LOW": 0, "INFO": 0}}  # x carried
+    assert h[2]["by_repo"] == {"x": {"CRITICAL": 0, "HIGH": 2, "MEDIUM": 0, "LOW": 1, "INFO": 0},
+                               "y": {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 0, "LOW": 0, "INFO": 0}}
     assert h[2]["scanned_repos"] == ["x"]
     assert [p["new_repos"] for p in h] == [[], ["y"], []]  # y joins the chart at y-1
     # history stops at the run being viewed
@@ -173,7 +175,7 @@ def test_findings_history_drops_a_scanned_repo_with_no_findings(memdb) -> None:
         _run(s, "r-2", hours_ago=1, repos=("x", "y"))
         _finding(s, "r-2", "a")
     h = ui_runs.findings_data("r-2")["history"]
-    assert h[-1]["by_repo"] == {"x": {"HIGH": 1}}
+    assert h[-1]["by_repo"] == {"x": {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 0, "LOW": 0, "INFO": 0}}
 
 def test_findings_delta_names_repos_the_baseline_never_scanned(memdb) -> None:
     with memdb() as s:

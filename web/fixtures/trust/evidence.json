@@ -85,14 +85,7 @@
   "precision": {
    "n": 12,
    "min_sample": 50,
-   "status": "insufficient",
-   "overall": 0.75,
-   "by_cause": {
-    "environment": {
-     "n": 8,
-     "precision": 0.875
-    }
-   }
+   "status": "insufficient"
   },
   "examples": {
    "environment": [

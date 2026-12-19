@@ -77,8 +77,8 @@ _READS_THE_SUITE_ON_PURPOSE = {
     "auditor/autonomy.py": "CONFIG_PATH is the default's path, passed to config_path; and the suite's irreversible floor",
     "auditor/git_ops.py": "scan_source_paths protects the suite's mirrors and the profile's",
     "scripts/build_example_reports.py": "writes a throwaway workspace's own config",
-    "auditor/pack_loop.py": "HARNESS_PATHS are globs on a pack's file in a scanned repo, so the loop skips packs that "
-                            "change the harness; it reads nothing",
+    "auditor/person_packs.py": "HARNESS_PATHS are globs on a pack's file in a scanned repo, so the loop skips packs that "
+                               "change the harness; it reads nothing",
 }
 
 

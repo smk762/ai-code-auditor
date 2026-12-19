@@ -217,9 +217,9 @@ async def triage_list(ctx: Context, repo: str = "", kind: Literal["", "urgent", 
                       limit: int = 10) -> dict[str, Any]:
     """The tasks most worth an interactive session in repo (omit: every repo), best first. kind: urgent (one CRITICAL
     or HIGH pack), file (a file with many open packs, worth one PR), person (a change the nightly loop may not make).
-    Any task with a why, urgent ones included, needs a person and a harness-change record, which the hand-off doesn't
-    say: agree it with the user first. Each task has its pack ids; about describes the tasks by number. To pick one
-    up, call work_handoff with its ids and repo and follow the prompt. This claims nothing."""
+    Any task with a why, urgent ones included, needs a person and a harness-change record: agree it with the user
+    first. reported counts a task's packs an agent already called false_positive, too_big or blocked_by_env: read the
+    brief's feedback before taking one. Each task has its pack ids; about describes the tasks by number. To pick one up, call work_handoff with its ids and repo and follow the prompt. This claims nothing."""
     got = (await _call(ctx, "GET", "/audit/work/triage", params={"repo": repo, "kind": kind, "limit": limit})).json()
     # paths and titles are the scanned repos' text: they leave the tasks and go in one untrusted block
     about = "\n".join(f"{n}. {' '.join(t.pop('path').split())} | {' '.join(t.pop('title').split())}"

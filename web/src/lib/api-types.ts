@@ -6816,6 +6816,8 @@ export interface components {
             generated_at: string;
             /** Issues */
             issues: components["schemas"]["OpenIssue"][];
+            /** Issues Unread */
+            issues_unread?: string[] | null;
             labels?: components["schemas"]["LabelRun"] | null;
             /** Linchpins */
             linchpins: components["schemas"]["Linchpin"][];
@@ -7440,7 +7442,7 @@ export interface components {
         };
         /** RepoGithub */
         RepoGithub: {
-            issues: components["schemas"]["OpenWork"];
+            issues: components["schemas"]["OpenWork"] | null;
             prs: components["schemas"]["OpenWork"];
         };
         /** RepoGuard */
@@ -9156,6 +9158,10 @@ export interface components {
             path: string;
             /** Repo */
             repo: string;
+            /** Reported */
+            reported: {
+                [key: string]: number;
+            };
             /** Severity */
             severity: string;
             /** Title */

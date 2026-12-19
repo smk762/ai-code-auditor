@@ -10,8 +10,9 @@ import { readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// External means it has `src` itself: `data-src` and the like don't count.
-const INLINE_SCRIPT = /<script\b(?![^>]*(?<![\w-])src\s*=)[^>]*>([\s\S]*?)<\/script>/gi;
+// External means a bare `src` attribute. `data-src` does not count, and neither does `src=` inside a quoted
+// value — walk attributes as units so a value is never scanned as a name (a `>` in a value is not the tag end).
+const INLINE_SCRIPT = /<script\b(?:\s+(?!src\s*=)[\w:-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*\s*>([\s\S]*?)<\/script>/gi;
 
 /** @param {string} html @returns {string[]} */
 export function inlineScriptHashes(html) {

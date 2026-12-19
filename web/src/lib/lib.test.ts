@@ -96,4 +96,18 @@ describe("the page's security policy", () => {
     expect(() => withCsp(`<html><head>${open}>a()</${"script"}><meta charset="utf-8"></head></html>`)).toThrow(/first element/);
     expect(() => withCsp(`<html><head><title>x</title><meta charset="utf-8"></head></html>`)).toThrow(/first element/);
   });
+  it("hashes an inline script when src= sits only inside another attribute", () => {
+    const open = "<" + "script";
+    const close = `</${"script"}>`;
+    const page = (inner: string) => withCsp(`<html><head><meta charset="utf-8"/>${inner}</head></html>`);
+    const hashOf = (inner: string) => page(inner).match(/'sha256-[A-Za-z0-9+/=]+'/)?.[0];
+    const plain = hashOf(`${open}>a()${close}`);
+    expect(plain).toBeTruthy();
+    // Quoted values are units: `src=` or `>` inside them is not an external script or the end of the tag.
+    expect(hashOf(`${open} title="src=x">a()${close}`)).toBe(plain);
+    expect(hashOf(`${open} title='src="y"' data-src="z">a()${close}`)).toBe(plain);
+    expect(hashOf(`${open} title="a>b">a()${close}`)).toBe(plain);
+    // A real src attribute is still external, so its body is left out of the policy.
+    expect(page(`${open} title="src=x" src="/x.js">a()${close}`)).toMatch(/script-src 'self';/);
+  });
 });
