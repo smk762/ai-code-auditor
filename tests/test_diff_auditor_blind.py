@@ -42,3 +42,39 @@ def test_a_reviewed_unit_is_still_an_audit(tmp_path: Path) -> None:
 
 def test_static_failures_default_to_none() -> None:
     assert _result([]).static_failures == []
+
+
+def test_a_new_binary_file_is_not_read_as_code_and_does_not_leave_the_merge_unaudited(tmp_path: Path, monkeypatch) -> None:
+    """dragonhound-site, 2026-12-18: a new .mp4 went to the model as 2.6 million characters of code, failed on every
+    retry, and the merge's other 62 files gave no packs."""
+    import subprocess
+
+    from auditor import diff_auditor
+    from auditor.config import RepoConfig
+    from auditor.llm_client import LLMClient
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                              check=True, capture_output=True, text=True).stdout
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    (tmp_path / "teaser.mp4").write_bytes(b"\x00\x00\x00\x20ftypisom" + b"frame data\n" * 50)
+    (tmp_path / "a.py").write_text("def f():\n    return 1\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "add")
+    sent: list[str] = []
+    monkeypatch.setattr(LLMClient, "analyze_code", lambda self, unit, repo_path="": sent.append(Path(unit.file_path).name) or [])
+    monkeypatch.setattr(diff_auditor, "run_static_checks_on_files", lambda *a, **k: [])
+    res = diff_auditor.run_diff_audit(RepoConfig(name="r", path=str(tmp_path), provider="local"),
+                                      git("diff", "HEAD~1", "HEAD"))
+    assert set(sent) == {"a.py"}
+    assert blind_reason(res, tmp_path) == ""
+
+
+def test_a_text_file_still_reads_the_same(tmp_path: Path) -> None:
+    from auditor.chunker import extract_code_units, units_from_text
+
+    f = tmp_path / "a.py"
+    f.write_bytes("def f():\r\n    return 'é'\r\n".encode() + b"# \xff\n")
+    assert extract_code_units("r", f) == units_from_text("r", f, f.read_text(encoding="utf-8", errors="ignore")) != []
