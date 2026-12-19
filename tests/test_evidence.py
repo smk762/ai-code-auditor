@@ -718,12 +718,11 @@ def test_a_capped_vocabulary_does_not_excuse_a_name_it_never_read(tmp_path: Path
 
 
 @pytest.mark.parametrize("js", [False, True])
-def test_a_name_the_patch_adds_is_still_new_past_the_vocabulary_cap(tmp_path: Path, monkeypatch, js: bool) -> None:
+def test_a_name_the_patch_adds_is_still_new_past_the_vocabulary_cap(tmp_path: Path, js: bool) -> None:
     """In a tree over the cap, a test of the patch's own API must not count as a repro."""
-    monkeypatch.setattr(evidence, "_VOCAB_FILE_CAP", 2)
     dev, patched = tmp_path / "dev", tmp_path / "patched"
     ext = "ts" if js else "py"
-    files = {f"f{i}.{ext}": "x = 1\n" for i in range(5)}
+    files = {f"f{i}.{ext}": "x = 1\n" for i in range(5001)}  # one past the cap
     # in a comment only: Python counts names, so this is not a use of it
     _write(dev, files if js else {**files, "g.py": "# frobnicate comes later\n"})
     _write(patched, {**files, f"z_new.{ext}": "export const frobnicate = 1\n" if js else "def frobnicate(): ...\n"})
