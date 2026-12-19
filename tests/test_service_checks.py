@@ -286,3 +286,25 @@ def test_an_outside_providers_key_is_probed_without_a_paid_call_and_a_dead_one_i
     reply.status_code = 401
     why = probe_provider_key("xai")
     assert "401" in why and "k-secret" not in why
+
+
+class _Reply:
+    status_code = 200
+
+    def __init__(self, body: str):
+        self._body = body
+
+    def json(self):
+        return json.loads(self._body)
+
+
+@pytest.mark.parametrize("body", ["<html>portal</html>", "[]", '"x"', '{"resources": []}'])
+def test_github_check_survives_a_malformed_200(monkeypatch, body):
+    import auditor.github_auth as ga
+
+    monkeypatch.setattr(ga, "github_token", lambda: "t")
+    monkeypatch.setattr(service_checks.requests, "get", lambda *a, **k: _Reply(body))
+    probe = next(d for d in service_checks.dependencies() if d.id == "github").probe
+    out = probe()
+    assert isinstance(out, str)
+    assert ("not JSON" in out or "not an object" in out) if body != '{"resources": []}' else out == ""
