@@ -1428,6 +1428,19 @@ def test_a_word_only_in_dev_comments_or_strings_is_not_already_used(tmp_path: Pa
     assert evidence.new_api_failures(msgs, patched, dev) == {"t.py::test_n": "frobnicate"}
 
 
+def test_an_owner_past_the_vocabulary_cap_still_decides(tmp_path: Path, monkeypatch) -> None:
+    """With f() left out of the sources, "timeout" used elsewhere on dev would make the patch's keyword look old."""
+    real_walk = evidence.os.walk
+    monkeypatch.setattr(evidence.os, "walk", lambda root, *a, **k: (
+        (d, sorted(dirs), sorted(files)) for d, dirs, files in real_walk(root, *a, **k)))
+    dev, patched = tmp_path / "dev", tmp_path / "patched"
+    files = {f"{i:04d}.py": "timeout = 1\n" for i in range(5000)}
+    _write(dev, {**files, "z.py": "def f(x):\n    return x\n"})
+    _write(patched, {**files, "z.py": "def f(x, timeout=None):\n    return x\n"})
+    msgs = {"t::n": "TypeError: f() got an unexpected keyword argument 'timeout'"}
+    assert evidence.new_api_failures(msgs, patched, dev) == {"t::n": "timeout"}
+
+
 def test_an_owner_outside_the_code_falls_back_to_the_vocabulary(tmp_path: Path) -> None:
     """'dict' is no class of the repo's: the owner can't decide, so the old whole-code rule does."""
     patched, dev = _owner_trees(tmp_path, "x = {}\n", "x = {}\n\ndef setup(d):\n    d.setup = 1\n")

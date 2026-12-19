@@ -958,6 +958,16 @@ def _make_worktree(checkout: Path, pack_id: str) -> tuple[Path, str]:
     return path, branch
 
 
+def _delete_branch_at(checkout: str | Path, branch: str, sha: str) -> None:
+    """Delete *branch* only while it still points at *sha*; raises when it has moved. ``update-ref`` leaves the branch's
+    ``.git/config`` section, which ``branch -D`` would take, so that goes too."""
+    _git(checkout, "update-ref", "-d", f"refs/heads/{branch}", sha)
+    try:
+        _git(checkout, "config", "--local", "--remove-section", f"branch.{branch}")
+    except subprocess.SubprocessError:
+        pass  # it has none: the branch never had an upstream
+
+
 def _drop_empty_branch(checkout: Path, branch: str) -> None:
     """Delete *branch* if it exists, has no commits past ``origin/dev`` and no worktree has it checked out.
 
@@ -970,7 +980,7 @@ def _drop_empty_branch(checkout: Path, branch: str) -> None:
             return
         if f"\nbranch {ref}\n" in f"\n{_git(checkout, 'worktree', 'list', '--porcelain')}\n":
             return  # a worktree has it checked out: deleting the ref would strand that checkout
-        _git(checkout, "update-ref", "-d", ref, sha)
+        _delete_branch_at(checkout, branch, sha)
     except (subprocess.SubprocessError, OSError):
         pass  # no such branch, or it moved, or it's checked out: nothing to drop
 
@@ -1234,10 +1244,15 @@ def remove_if_empty(checkout: str | Path, worktree: Path, branch: str) -> bool:
                 return False
             _git(checkout, "worktree", "remove", str(worktree))
             try:
-                _git(checkout, "update-ref", "-d", f"refs/heads/{branch}", head)
+                _delete_branch_at(checkout, branch, head)
             except subprocess.SubprocessError:
-                logger.warning("pack-loop: %s moved while its worktree was being removed; keeping both", branch)
-                _git(checkout, "worktree", "add", "-q", str(worktree), branch)
+                try:
+                    _git(checkout, "worktree", "add", "-q", str(worktree), branch)
+                except (subprocess.SubprocessError, OSError):
+                    logger.exception("pack-loop: %s moved while its worktree was being removed, and the worktree "
+                                     "couldn't be put back: its commit is on the branch only", branch)
+                    return False
+                logger.warning("pack-loop: %s moved while its worktree was being removed; kept both", branch)
                 return False
         return True
     except (subprocess.SubprocessError, OSError):

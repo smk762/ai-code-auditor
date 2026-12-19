@@ -353,7 +353,8 @@ _ATTR_OWNER_RE = re.compile(r"^AttributeError: '(\w+)' object has no attribute '
 
 
 def _py_sources(root: Path) -> list[tuple[str, str]]:
-    """``(relative path, source)`` of *root*'s non-test Python, as :func:`code_vocabulary` walks it."""
+    """``(relative path, source)`` of *root*'s non-test Python, as :func:`code_vocabulary` walks it but with no
+    file cap: an owner defined in a file left out would read as not defined, or as lacking the name."""
     out: list[tuple[str, str]] = []
     root = root.resolve()
     for dirpath, dirnames, filenames in os.walk(root):
@@ -363,8 +364,6 @@ def _py_sources(root: Path) -> list[tuple[str, str]]:
             rel = (rel_dir / name).as_posix()
             if not name.endswith(".py") or is_test_file(rel):
                 continue
-            if len(out) >= _VOCAB_FILE_CAP:
-                return out
             try:
                 out.append((rel, (Path(dirpath) / name).read_text(encoding="utf-8", errors="replace")))
             except OSError:
