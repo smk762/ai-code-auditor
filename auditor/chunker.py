@@ -11,8 +11,18 @@ def _hash_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+BINARY_SNIFF_BYTES = 8000
+
+
 def extract_code_units(repo_name: str, file_path: Path) -> list[CodeUnit]:
-    return units_from_text(repo_name, file_path, file_path.read_text(encoding="utf-8", errors="ignore"))
+    """The file's units, or none for a binary file (a NUL in its first 8,000 bytes, git's own test). A diff audit takes
+    every new file whole: a new video was once sent as millions of characters of "code", which failed on every retry and
+    left its whole merge unaudited, and new images were reviewed as text."""
+    data = file_path.read_bytes()
+    if b"\x00" in data[:BINARY_SNIFF_BYTES]:
+        return []
+    text = data.decode("utf-8", errors="ignore").replace("\r\n", "\n").replace("\r", "\n")  # as read_text reads it
+    return units_from_text(repo_name, file_path, text)
 
 
 def units_from_text(repo_name: str, file_path: Path, text: str) -> list[CodeUnit]:
