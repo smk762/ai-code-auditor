@@ -225,6 +225,21 @@ def test_a_lost_record_does_not_say_it_again(out: Path, root: Path) -> None:
     assert len(hub.comments[1]) == 1
 
 
+def test_a_quoted_verdict_in_the_last_comment_is_not_the_one_said(out: Path, root: Path) -> None:
+    """A SAYS label quoted later in the body is not the verdict line, so a changed verdict is said again."""
+    hub = Hub([_issue(1)], [_pr(50, "Fixes #1")])
+    hub.say(1, (
+        f"{ia.MARK}\n"
+        f"{ia.SAYS['stale']} The widget count it asks for is gone.\n\n"
+        "Shown by: #50\n\n"
+        f"Earlier pass: {ia.SAYS['fixed']}\n\n"
+        "An automated check by `issues_audit_bot`, which closes nothing."
+    ))
+    _run(out, hub, root, Model(n1=("fixed", ["#50"])))
+    assert len(hub.comments[1]) == 2
+    assert hub.comments[1][-1]["body"].splitlines()[1].startswith(ia.SAYS["fixed"])
+
+
 def test_a_label_call_that_fails_is_made_next_time_without_a_second_comment(
         out: Path, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     hub = Hub([_issue(1)], [_pr(50, "Fixes #1")])
