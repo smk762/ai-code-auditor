@@ -150,6 +150,28 @@ def test_a_granted_unit_shows_the_grant_its_expiry_and_what_it_adds(tmp_path: Pa
     assert _cell(trust_status.build(tmp_path, cfg=c, now=NOW), OTHER, "HIGH")["badges"]["grants"]
 
 
+def test_cli_text_shows_a_granted_unit_that_has_no_history() -> None:
+    # pack-ai-code-auditor-16a5b1a65a: only_history hid a grant, pin or suspension with an empty history
+    doc = {
+        "policy": {"ceiling": "pr", "earn": {"LOW": 3},
+                   "effectiveness": {"tolerance": {"LOW": 0.1}, "min_sample": 1}},
+        "units": [{
+            "unit": "cursor:grok-4.7/LOW", "rank": "pr", "history": False, "reason": "granted",
+            "badges": {"provisional": False, "pinned": False, "suspended": False,
+                       "grants": [{"id": "g1", "by": "a person", "expires": "2026-12-31", "repos": ["a"]}]},
+            "run": {"run": 0, "n": 3, "maturing": {"count": 0, "oldest_matures_at": None},
+                    "candidates": {"count": 0}},
+            "next": {"rank": None, "needs": []},
+            "effectiveness": {"verdict": "short", "came_back": 0, "packs": 0},
+            "last_harm": None, "prior": None, "cost": {"rows": []}, "recent": [],
+        }],
+        "state_has_ranks": True,
+    }
+    text = "\n".join(trust_status.text(doc))
+    assert "cursor:grok-4.7/LOW" in text and "granted" in text
+    assert "No unit has a history" not in text
+
+
 @pytest.mark.parametrize("typed", [CC, CC.replace("5.5", "5-5")], ids=["canonical", "dashed_model_id"])
 def test_a_suspended_unit_answers_report_and_says_a_person_lifts_it(tmp_path: Path, typed: str) -> None:
     # a suspension typed with the model id's dashed form holds the agent (suspension.covering), so the page must

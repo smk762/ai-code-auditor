@@ -60,10 +60,11 @@ BLOCKER_ORDER = (
 ACTIONABLE = {"dep_closed", "wrong_base", "conflict", "ci_failing", "behind", "changes_requested"}
 
 _PR_QUERY = """
-query($owner: String!, $name: String!) {
+query($owner: String!, $name: String!, $prAfter: String, $issueAfter: String) {
   repository(owner: $owner, name: $name) {
     defaultBranchRef { name }
-    pullRequests(states: OPEN, first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) {
+    pullRequests(states: OPEN, first: 50, after: $prAfter, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
       nodes {
         number title url isDraft createdAt updatedAt baseRefName headRefName isCrossRepository body
         mergeable mergeStateStatus reviewDecision
@@ -79,7 +80,8 @@ query($owner: String!, $name: String!) {
         } } } }
       }
     }
-    issues(states: OPEN, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
+    issues(states: OPEN, first: 100, after: $issueAfter, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
       nodes {
         number title url body createdAt updatedAt
         labels(first: 10) { nodes { name } }
@@ -122,7 +124,7 @@ def github_graphql(token: str, *, timeout_s: float = 30.0) -> GraphQL:
         )
         with http_open.urlopen(req, timeout=timeout_s) as resp:
             payload = json.loads(resp.read().decode())
-        if payload.get("errors") and not payload.get("data"):
+        if payload.get("errors"):
             raise RuntimeError(str(payload["errors"])[:400])
         return payload.get("data") or {}
 
@@ -199,18 +201,54 @@ def fetch_repo(
     answers UNKNOWN on the first ask, so re-query while any PR is still UNKNOWN."""
     owner, name = slug.split("/", 1)
     prs: list[PrIntel] = []
-    repo_data: dict[str, Any] = {}
+    issue_nodes: list[Any] = []
+    default_branch = "dev"
     for attempt in range(retries + 1):
-        data = gql(_PR_QUERY, {"owner": owner, "name": name})
-        repo_data = data.get("repository") or {}
-        default_branch = str((repo_data.get("defaultBranchRef") or {}).get("name") or "dev")
-        nodes = ((repo_data.get("pullRequests") or {}).get("nodes") or [])
-        prs = [_node_to_intel(repo, slug, default_branch, n) for n in nodes]
+        prs, issue_nodes, _default_branch = _fetch_repo_pages(gql, repo, slug, owner, name)
         if attempt == retries or not any(p.mergeable == "UNKNOWN" for p in prs):
             break
         time.sleep(retry_wait_s)
-    issues = [linchpin.issue_from_node(repo, slug, n) for n in ((repo_data.get("issues") or {}).get("nodes") or [])]
+    issues = [linchpin.issue_from_node(repo, slug, n) for n in issue_nodes]
     return prs, issues
+
+
+def _fetch_repo_pages(
+    gql: GraphQL, repo: str, slug: str, owner: str, name: str,
+) -> tuple[list[PrIntel], list[Any], str]:
+    """Every open PR and issue, following GraphQL ``pageInfo`` until both connections end."""
+    pr_nodes: list[Any] = []
+    issue_nodes: list[Any] = []
+    default_branch = "dev"
+    pr_after: str | None = None
+    issue_after: str | None = None
+    pr_done = issue_done = False
+    while not (pr_done and issue_done):
+        data = gql(_PR_QUERY, {"owner": owner, "name": name, "prAfter": pr_after, "issueAfter": issue_after})
+        repo_data = data.get("repository") or {}
+        default_branch = str((repo_data.get("defaultBranchRef") or {}).get("name") or default_branch)
+        pulls = repo_data.get("pullRequests") or {}
+        issues = repo_data.get("issues") or {}
+        if not pr_done:
+            pr_nodes.extend(pulls.get("nodes") or [])
+            info = pulls.get("pageInfo") or {}
+            if info.get("hasNextPage") and info.get("endCursor"):
+                pr_after = str(info["endCursor"])
+            else:
+                pr_done = True
+        if not issue_done:
+            issue_nodes.extend(issues.get("nodes") or [])
+            info = issues.get("pageInfo") or {}
+            if info.get("hasNextPage") and info.get("endCursor"):
+                issue_after = str(info["endCursor"])
+            else:
+                issue_done = True
+        if pr_done and issue_done:
+            break
+        # one connection finished first: keep paging the other; a mock with no pageInfo stops after one page
+        if not pulls.get("pageInfo") and not issues.get("pageInfo"):
+            break
+    prs = [_node_to_intel(repo, slug, default_branch, n) for n in pr_nodes]
+    return prs, issue_nodes, default_branch
 
 
 def fetch_repo_prs(

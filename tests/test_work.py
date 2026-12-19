@@ -308,7 +308,7 @@ def _agent_surfaces() -> dict[str, str]:
     root = Path(__file__).resolve().parents[1]
     return {
         "hand-off": work.api_note("http://h"),
-        "awareness (served flow)": pack_awareness.render_flow("r", "http://h"),
+        "awareness (served flow)": pack_awareness.render_flow("r", "https://h"),
         "AGENTS.md": (root / "AGENTS.md").read_text(encoding="utf-8"),
         "mcp 401": mcp_server._explain(httpx.Response(401, json={"detail": "no token"})),
     }

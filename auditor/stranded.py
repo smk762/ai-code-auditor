@@ -134,10 +134,8 @@ def _unpushed(path: Path) -> int:
 
 
 def _ahead(path: Path, base: str) -> int:
-    try:
-        return int(_git(path, "rev-list", "--count", f"origin/{base}..HEAD").strip() or 0)
-    except subprocess.CalledProcessError:
-        return 0
+    """Commits on HEAD that ``origin/<base>`` does not have. A failed comparison raises: 0 would hide stranded work."""
+    return int(_git(path, "rev-list", "--count", f"origin/{base}..HEAD").strip() or 0)
 
 
 def _contained(path: Path, base: str) -> bool:

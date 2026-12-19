@@ -312,3 +312,10 @@ def test_a_recent_deletion_counts_as_touched(repo: Path) -> None:
     assert st._touched_since(wt, time.time() - 3600) is True
     _aged(repo / "docs")
     assert st._touched_since(wt, time.time() - 3600) is False  # an old deletion is not recent work
+
+
+def test_ahead_raises_when_the_base_cannot_be_compared(repo: Path) -> None:
+    # pack-ai-code-auditor-132a5b54ec: a failed rev-list used to read as zero commits ahead
+    wt = st.Worktree(repo, "dev", _git(repo, "rev-parse", "HEAD").strip())
+    with pytest.raises(subprocess.CalledProcessError):
+        st.check_worktree("proj", wt, base="no-such-base", pr_lookup=no_pr)

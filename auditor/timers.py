@@ -33,6 +33,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import PathRefused, safe_join
+
 from auditor.fsutil import atomic_write_text
 from auditor.textio import LENIENT_TEXT, read_text_lenient
 
@@ -354,7 +356,12 @@ def collect(output_dir: str | Path, *, runner: Runner = _run, unit_dir: Path = U
     times = timer_times(runner)
     for name in unit_names(unit_dir, runner):
         svc = _show(f"{name}.service", SERVICE_PROPS, runner)
-        has_timer = (unit_dir / f"{name}.timer").is_file() or name.startswith("ai-audit-profile@")
+        try:
+            timer_file = safe_join(unit_dir, f"{name}.timer", label="timer unit")
+        except PathRefused:
+            logger.warning("timers: skipping unit with unsafe name %r", name)
+            continue
+        has_timer = timer_file.is_file() or name.startswith("ai-audit-profile@")
         timer = _show(f"{name}.timer", TIMER_PROPS, runner) if has_timer else None
         recent = runs(name, runner)
         started_by, started_when = ("", "") if timer else _started_by(name, unit_dir)

@@ -171,3 +171,25 @@ def test_the_spend_forecast_expects_nothing_from_a_paused_job() -> None:
     now = spend_forecast._epoch("2026-12-11T00:00:00+00:00")
     assert spend_forecast.occurrences(unit, {}, now, 7 * 86400)
     assert spend_forecast.occurrences(unit | {"paused": "paused on purpose"}, {}, now, 7 * 86400) == []
+
+
+def test_collect_refuses_a_unit_name_that_escapes_the_unit_dir(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-12e6c7af94: a systemd name was joined under unit_dir unchecked
+    units = _units(tmp_path)
+    outside = tmp_path / "outside.timer"
+    outside.write_text("")
+
+    def run(cmd: list[str]) -> str:
+        if cmd[:3] == ["systemctl", "--user", "list-units"]:
+            return "../../outside.timer loaded active waiting x\n"
+        if cmd[:3] == ["systemctl", "--user", "list-timers"]:
+            return "[]"
+        if cmd[:3] == ["systemctl", "--user", "show"]:
+            return "ActiveState=inactive\nResult=success\n"
+        if cmd[0] == "journalctl":
+            return ""
+        raise AssertionError(cmd)
+
+    snap = timers.collect(tmp_path, runner=run, unit_dir=units)
+    assert all(u["unit"] != "../../outside" for u in snap["units"])
+    assert {u["unit"] for u in snap["units"]} >= {"ai-audit-batch", "ai-audit-loop"}
