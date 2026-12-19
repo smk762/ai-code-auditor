@@ -101,12 +101,15 @@ def tracked(output_dir: str | Path) -> dict[str, dict[str, Any]]:
     for rec in opened_prs.records(out):
         agent = parse_agent(str(rec.get("agent") or ""))
         try:
-            url = pr_url(str(rec.get("repo") or ""), int(rec.get("pr") or 0))
+            number = int(rec.get("pr") or 0)
+            url = pr_url(str(rec.get("repo") or ""), number)
         except (TypeError, ValueError):
             continue
-        if not agent or not url or url in got or url in done:
+        # A missing or non-positive pr is not a PR. Re-indexing rec["pr"] KeyErrors when the key is absent
+        # and aborts the whole call, so one malformed registration must be skipped, not fatal.
+        if not agent or number < 1 or not url or url in got or url in done:
             continue
-        got[url] = {"repo": str(rec.get("repo")), "number": int(rec["pr"]), "author": agent, "model": "",
+        got[url] = {"repo": str(rec.get("repo")), "number": number, "author": agent, "model": "",
                     "source": "registered"}
     return got
 
