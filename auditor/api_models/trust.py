@@ -600,6 +600,8 @@ class HistoryPoint(Shape):
     trailer_packs: int | None = None
     open_finding_packs: int | None = None
     introduced_medium_plus_per_merge: float | None = None
+    pr_fix_cleared_rate: float | None = None
+    pr_fixes_judged: int | None = None
 
 
 class TrustHistory(Shape):

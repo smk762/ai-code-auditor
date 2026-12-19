@@ -1602,10 +1602,26 @@ def _update_pr(out: Path, url: str, entry: dict[str, Any], *, bump: str = "", mo
     return True
 
 
-def branch_worktree(checkout: str | Path, branch: str) -> Path:
-    """The PR branch's worktree beside *checkout*: the one the pick used, or a new one from ``origin/<branch>``."""
+def branch_worktree(checkout: str | Path, branch: str, *, detached: bool = False) -> Path:
+    """The PR branch's worktree beside *checkout*: the one the pick used, or a new one from ``origin/<branch>``.
+    *detached* is for a PR an interactive agent opened: that agent may have the branch checked out in a worktree of
+    its own, which git allows only once, so the session works at the branch's tip with no local branch."""
     with repo_git_lock(Path(checkout)):
-        return _branch_worktree(Path(checkout), plain_branch(branch))
+        get = _detached_worktree if detached else _branch_worktree
+        return get(Path(checkout), plain_branch(branch))
+
+
+def _detached_worktree(checkout: Path, branch: str) -> Path:
+    path = checkout.parent / f"{checkout.name}-pr-{safe_name(branch.replace('/', '-'), label='branch')}"
+    _git(checkout, "fetch", "-q", "origin", branch)
+    tip = f"origin/{branch}"
+    if not path.exists():
+        _git(checkout, "worktree", "add", "-q", "--detach", str(path), tip)
+        return path
+    if (ahead := _git(path, "rev-list", "--count", f"{tip}..HEAD").strip()) != "0":
+        raise RuntimeError(f"{path} has {ahead} commit(s) not on {tip}; refusing to move it")
+    _git(path, "checkout", "-q", "--detach", tip)
+    return path
 
 
 def _branch_worktree(checkout: Path, branch: str) -> Path:
@@ -1713,7 +1729,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             # a review counts apart from fixes; both run as the PR's author (auditor/unblock.py)
             counter, most = ("reviews", MAX_REVIEWS) if state == "review" else ("fixes", max_fixes)
             recorded = str(p.get("model") or "") or MODEL
-            author = session_agent(recorded)
+            # a registered PR the scanner took on names its author; the loop's own PRs are their model's agent
+            author = str(p.get("author") or "") or session_agent(recorded)
             want, left = pr_lease.unattended_model({"author": author, "model": recorded, "state": state})
             if int(p.get(counter) or 0) >= most:
                 r.action = "needs_human"
@@ -1731,7 +1748,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 p["needs_human"] = True
             elif not want:
                 r.action, r.error = "left", left[:500]
-            elif sus := suspension.covering(r.repo, classes.get(r.pack_id) or UNCLASSIFIED, author, output_dir=out):
+            elif sus := next((s for a in dict.fromkeys((author, session_agent(want))) if (
+                    s := suspension.covering(r.repo, classes.get(r.pack_id) or UNCLASSIFIED, a, output_dir=out))), None):
                 # the agent fix_pr would run as, in its repo and its pack's class: a suspension there starts nothing
                 r.action, r.error = "suspended", f"autonomy suspended ({sus['id']}): {sus['reason']}"[:500]
             elif (cap := _fix_cap(want, per_pack_usd, room)) is None:
@@ -1828,7 +1846,8 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
             box = make_pr_box(r.repo, str(p.get("checkout")), r.pack_id, branch)
             r.box, wt = box.name, box.work
         else:
-            wt = branch_worktree(str(p.get("checkout")), branch)
+            wt = branch_worktree(str(p.get("checkout")), branch, **(
+                {"detached": True} if p.get("source") == "registered" else {}))
         logs_cwd = Path(str(p.get("checkout"))) if box is not None else wt  # gh on the host, never in the clone
         if r.state == "review":
             r.action = "review"

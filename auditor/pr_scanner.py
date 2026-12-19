@@ -6,8 +6,10 @@ overlap) looks every few minutes and works the same PRs the same way:
 
 * **What it looks at** is :func:`auditor.unblock.selection`: the pack loop's PRs and the ones an agent registered
   (``POST /audit/prs/opened``), never a person's, never one labelled ``needs-human``. A PR another session holds
-  (:func:`auditor.pr_lease.claim`) is passed over. A registered PR is left for its author to take at
-  ``GET /audit/work/unblock``: the loop has no checkout, billing or attempt count recorded for it.
+  (:func:`auditor.pr_lease.claim`) is passed over. A registered PR is its author's to take at
+  ``GET /audit/work/unblock``, except one whose author is a model the fix loop runs too (``pr_lease.SAME_MODEL``:
+  Grok 4.7 in Cursor): once it has been blocked for :data:`REGISTERED_AFTER`, :func:`adopt` records it in
+  ``prs.json``, author and source kept, and from then on the loop follows it like its own.
 * **Who works it** is the agent that opened it, on its own model (:func:`auditor.pr_lease.unattended_model`). Where no
   unattended harness runs as that agent in that state, the PR is left, and the pass's log says why. Never another
   model.
@@ -18,8 +20,11 @@ overlap) looks every few minutes and works the same PRs the same way:
   beside a nightly run and neither starts a second session on one PR. Every fix is pushed to the PR's own branch.
 * **What it costs** is capped three ways: ``spend.pr_scanner_day_usd`` a day, the ``pr_scanner`` ledger lane's
   month, and its standing agent's term cap (``config/standing_agents.yaml``, ``pr-scanner``, which also stops it
-  after failed passes in a row). A session whose cap doesn't fit in what is left doesn't start. Only Claude sessions
-  run: an outside model's PR waits for the nightly loop, which has its provider's budget.
+  after failed passes in a row). Every provider's sessions come out of the one day cap, and an outside provider's
+  month cap binds too. A session whose cap doesn't fit in what is left doesn't start. An outside model's PR is left
+  where :func:`_outside_refusal` gives a reason: no key, no night budget of its own, or a repo that hasn't opted in.
+
+What became of each session is :mod:`auditor.pr_fixes` (``GET /audit/prs/fixes.json``, the fixed PRs page).
 
 A pass with nothing to do reads the PRs (``gh pr view``, cached a minute) and stops: no model, no fetch, no session.
 """
@@ -27,20 +32,23 @@ from __future__ import annotations
 
 import json
 import logging
+import subprocess
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from auditor import pack_loop, pr_lease, standing_agents, suspension, unblock
+from argus_cortex.fs import safe_name
+
+from auditor import limits, model_scope, pack_loop, pr_fixes, pr_lease, providers, standing_agents, suspension, unblock
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
 LANE = "pr_scanner"  # the spend-ledger lane its sessions are recorded in
 AGENT_ID = "pr-scanner"  # its entry in config/standing_agents.yaml
-STATUS_NAME = "pr_scanner.json"  # the last pass, in pack_loop/
+STATUS_NAME = pr_fixes.SCANNER_STATUS  # the last pass, in pack_loop/
 QUIET_EVERY = timedelta(minutes=50)  # a pass that did nothing is recorded at most this often
 # A PR's attempts (MAX_CI_FIXES, MAX_REVIEWS) were sized for one look a night: a session that ends without changing
 # the PR (a plan's usage limit, a refused box, a crash) would spend them all in three passes, fifteen minutes, and hand
@@ -49,8 +57,10 @@ RETRY_AFTER = timedelta(minutes=30)
 # Sessions one pass starts, at up to 90 minutes each, so a pass ends inside the unit's TimeoutStartSec (4h) and its
 # standing agent's cadence; the rest wait for the next pass, five minutes after this one ends.
 MAX_SESSIONS = 2
-REGISTERED_WHY = ("a registered PR: the loop has no checkout, billing or attempt count for it, so its author takes "
-                  "it at GET /audit/work/unblock")
+REGISTERED_WHY = "a registered PR: its author takes it at GET /audit/work/unblock"
+# An interactive agent watches the CI of the PR it opened (house rules), without a lease until it claims one: it gets
+# this long from when the PR was first seen blocked before the scanner takes the PR on.
+REGISTERED_AFTER = timedelta(minutes=30)
 
 
 @dataclass
@@ -158,6 +168,58 @@ def scan(output_dir: str | Path, *, binary: str, day_usd: float, per_session_usd
     return rep
 
 
+def _outside_refusal(repo: str, model: str) -> str:
+    """Why no session on outside *model* may start on *repo*, found before it would cost the PR an attempt."""
+    provider = providers.provider_of(model)
+    if not limits.pack_loop_night_usd().get(provider):
+        return f"{provider} has no budget (spend.pack_loop_night_usd.{provider}), so it runs no session"
+    if not providers.api_key(provider):
+        return f"{providers.key_var(provider)} is not set, so {model} can't run"
+    try:
+        model_scope.check(repo, model)
+    except model_scope.OutsideModelRefused as exc:
+        return str(exc)[:300]
+    return ""
+
+
+CLONES = Path.home() / ".cache" / "ai-audit" / "pr-checkouts"
+
+
+def checkout_for(repo: str, url: str) -> Path:
+    """The checkout an adopted PR's worktree hangs off: the host's own ``~/<repo>``, else a clone kept under
+    :data:`CLONES` (an agent may open a PR from another machine). Never the mirror, which only its sync writes."""
+    if (own := pack_loop.checkouts().get(repo)) is not None:
+        return own
+    clone = CLONES / safe_name(repo, label="repo")
+    with pack_loop.repo_git_lock(clone):
+        if not (clone / ".git").exists():
+            CLONES.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "clone", "-q", "--no-checkout", url.rsplit("/pull/", 1)[0] + ".git", str(clone)],
+                           check=True, capture_output=True, timeout=600)
+    return clone
+
+
+def adopt(out: Path, item: dict[str, Any], model: str, *, lines: dict[str, pr_fixes.Line],
+          now: datetime, write: bool = True) -> str:
+    """Record registered PR *item* in ``prs.json`` so :func:`pack_loop.ci_pass` can run *model* on it, or say why
+    not. :func:`unblock.selection` already checked that its commits name its author and that it is no fork's."""
+    url, repo = item["url"], item["repo"]
+    since = next((a for a, b in pr_fixes.episodes(lines.get(url, []), now) if b is None), now)
+    if now - since < REGISTERED_AFTER:
+        return (f"{REGISTERED_WHY}; the scanner takes it on at "
+                f"{(since + REGISTERED_AFTER).isoformat(timespec='minutes')} if it is still blocked")
+    if write:
+        try:
+            checkout = checkout_for(repo, url)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return f"no checkout of {repo}: {type(exc).__name__}"
+        pack_loop._update_pr(out, url, {
+            "pack_id": f"pr-{repo}-{item['number']}", "repo": repo, "checkout": str(checkout),
+            "branch": item["branch"], "model": model, "author": item["author"], "source": "registered", "fixes": 0,
+            "state": item["state"], "needs_human": False})
+    return ""
+
+
 def _scan(out: Path, rep: Pass, *, binary: str, day_usd: float, per_session_usd: float, dry_run: bool,
           view: Callable[[str], dict[str, Any]] | None, ci: Callable[..., list[pack_loop.CiResult]],
           spent: Callable[[datetime], float | None], month: Callable[[], float], preflight: Callable[[str], str],
@@ -180,23 +242,30 @@ def _scan(out: Path, rep: Pass, *, binary: str, day_usd: float, per_session_usd:
 
     label_only: list[str] = []  # PRs the CI pass hands to a person, with no session and no spend
     sessions: list[str] = []
+    provider_of: dict[str, str] = {}
+    followed = pack_loop._load_prs(out)
     for item in unblock.selection(out, view=view, now=now):
         rep.looked_at += 1
         url = item["url"]
         if item.get("lease"):
             rep.leased.append(url)
-        elif item.get("source") != "pack_loop":
+        elif url not in followed and item["author"] not in pr_lease.SAME_MODEL:
             rep.left[url] = REGISTERED_WHY
         elif not (want := pr_lease.unattended_model(item))[0] \
                 and str(item.get("author")).startswith(f"{pack_loop.OUTSIDE_TOOL}:"):
             label_only.append(url)  # nobody could ever take it: the CI pass labels it needs-human, with no session
         elif not want[0]:
             rep.left[url] = want[1]
-        elif pack_loop.is_outside(want[0]):
-            rep.left[url] = (f"{want[0]} is an outside model: the scanner runs Claude sessions only, so its PR waits "
-                             "for the nightly loop and its provider's night budget")
+        elif followed.get(url, {}).get("needs_human"):
+            rep.left[url] = "handed to a person: the loop sends it no more sessions"
+        elif pack_loop.is_outside(want[0]) and (why := _outside_refusal(item["repo"], want[0])):
+            rep.left[url] = why
+        elif url not in followed and (why := adopt(
+                out, item, want[0], lines=pr_fixes.timelines(out), now=now, write=not dry_run)):
+            rep.left[url] = why
         else:
             sessions.append(url)
+            provider_of[url] = pack_loop.provider_of(want[0])
     for url, why in rep.left.items():
         logger.info("pr-scanner: left %s: %s", url, why)
     if sessions:
@@ -234,18 +303,21 @@ def _scan(out: Path, rep: Pass, *, binary: str, day_usd: float, per_session_usd:
     if dry_run:
         rep.would_spend_usd = round(min(room, len(sessions) * min(per_session_usd, room)), 2) if room else 0.0
         return
-    if room:
+    if room and pack_loop.ANTHROPIC in (provider_of[u] for u in sessions if u in rep.todo):
         preflight(binary)
 
-    def left(provider: str = pack_loop.ANTHROPIC) -> float:
-        """What the pass may spend on *provider*: Claude's room above (ci_pass takes off its own sessions as they
-        end), none for an outside provider, whose PRs wait for the nightly loop's budget."""
-        return room if provider == pack_loop.ANTHROPIC else 0.0
+    # One CI pass per PR: ci_pass counts what it spent per provider, and the day's room is one for all of them.
+    for batch in ([label_only] if label_only else []) + [[u] for u in sessions if u in rep.todo]:
+        here = max(0.0, room - rep.spent)
 
-    with pack_loop.in_lane(LANE):
-        rep.ci = ci(out, binary=binary, per_pack_usd=per_session_usd, budget_left=left, view=view or pack_loop.gh_view,
-                    urls=rep.todo, sync=_no_mirror_fetch)
-    pack_loop._append_ci(out, rep.ci)
+        def left(_provider: str = pack_loop.ANTHROPIC, here: float = here) -> float:
+            return here
+
+        with pack_loop.in_lane(LANE):
+            done = ci(out, binary=binary, per_pack_usd=per_session_usd, budget_left=left,
+                      view=view or pack_loop.gh_view, urls=batch, sync=_no_mirror_fetch)
+        rep.ci += done
+        pack_loop._append_ci(out, done)
 
 
 def _no_mirror_fetch(_repo: str) -> str:

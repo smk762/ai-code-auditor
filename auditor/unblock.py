@@ -13,7 +13,8 @@ An agent PR is blocked when its CI is red, it conflicts with ``dev``, or its onl
   canonical agent ids the way suspensions compare them (:func:`may_take`). An agent's list holds only its own PRs,
   and a claim by any other agent is refused. Unattended, the pack loop runs a session only as the author
   (:func:`auditor.pr_lease.unattended_model`), never as another model. A PR an IDE agent opened and registered waits
-  for that agent to take it interactively; a fix-loop model's PR that waits on its review goes to a person
+  for that agent to take it interactively, unless the fix loop runs the same model (``pr_lease.SAME_MODEL``: Grok 4.7
+  in Cursor), when the PR scanner takes it on after half an hour blocked; a fix-loop model's PR that waits on its review goes to a person
   (``needs-human``), since no interactive agent runs as a fix-loop agent.
 * :func:`auditor.pr_lease.claim` and ``release`` are the per-PR lease (``pack_loop/pr_leases.json``): compare-and-set under a file
   lock, so two agents told the same PR can't both hold it. A lease nobody releases expires after ``pr_lease.LEASE_S``.
@@ -38,7 +39,7 @@ from typing import Any
 from urllib.parse import quote
 
 
-from auditor import untrusted, work
+from auditor import pr_fixes, untrusted, work
 from auditor.pr_lease import leases, locked, read_map
 from auditor.fsutil import atomic_write_text
 
@@ -95,8 +96,10 @@ def tracked(output_dir: str | Path) -> dict[str, dict[str, Any]]:
         if p.get("state") in ("merged", "closed") or p.get("needs_human") or not _PR_URL.match(str(url)):
             continue
         model = str(p.get("model") or "") or pack_loop.MODEL
-        got[url] = {"repo": str(p.get("repo") or ""), "number": _number(url), "author": session_agent(model),
-                    "model": model, "source": "pack_loop"}
+        # one the scanner took on (pr_scanner.adopt) keeps the author and source it was registered with
+        got[url] = {"repo": str(p.get("repo") or ""), "number": _number(url),
+                    "author": str(p.get("author") or "") or session_agent(model), "model": model,
+                    "source": str(p.get("source") or "") or "pack_loop"}
     for rec in opened_prs.records(out):
         agent = parse_agent(str(rec.get("agent") or ""))
         try:
@@ -235,7 +238,7 @@ def _fresh(cached: Mapping[str, Any], prs: Mapping[str, Any], now: datetime, max
 def _states(output_dir: Path, prs: dict[str, dict[str, Any]], view: Callable[[str], dict[str, Any]],
             now: datetime, max_age_s: int) -> dict[str, dict[str, Any]]:
     """``{url: {state, branch, fork, agents}}``, from the cache when it is fresh and covers every PR, else from the
-    forge. One refresh at a time (a file lock): a caller that waited for another's refresh uses its answer, so pages
+    forge. Each change of state is logged (:func:`pr_fixes.note_states`). One refresh at a time (a file lock): a caller that waited for another's refresh uses its answer, so pages
     and agents polling at once ask the forge once. A registered PR seen merged or closed goes in ``DONE_NAME``."""
     from auditor.pack_loop import REPORT_DIR
 
@@ -250,6 +253,7 @@ def _states(output_dir: Path, prs: dict[str, dict[str, Any]], view: Callable[[st
         rows = {url: _row(v) for url, v in _views(sorted(prs), view).items()}
         atomic_write_text(file, json.dumps({"_meta": {"at": now.isoformat(timespec="seconds")}, **rows}, indent=1,
                                            sort_keys=True))
+        pr_fixes.note_states(output_dir, rows, now)
         if ended := {u: r["state"] for u, r in rows.items()
                      if r["state"] in ("merged", "closed") and prs[u]["source"] == "registered"}:
             done_file = output_dir / REPORT_DIR / DONE_NAME

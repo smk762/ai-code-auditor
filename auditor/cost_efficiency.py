@@ -10,7 +10,8 @@ read. **Cost never moves a rank**: nothing that gates, attributes or decides tru
 =================== ==============================================================================================
 ``resolved``        The pack resolved with evidence (only ``validate_patch`` resolves) and is still resolved or
                     closed obsolete now. A session that opened a PR whose pack resolved later (the awaiting-evidence
-                    pass) counts too. CI fix: the session pushed a fix or reran a flaky check.
+                    pass) counts too. CI fix: the session pushed a fix, reran a flaky check
+                    or posted a review, and the PR didn't stay blocked after it (:mod:`auditor.pr_fixes`).
 ``correct_verdict`` The finding was judged wrong (``wontfix`` or ``obsolete``) and the verdict stood: the pack is
                     still ``wontfix`` or ``obsolete`` now, never reopened by a person, an agent or pack GC.
 ``nothing``         Everything else: handed back, blocked, timed out, unverified, a validate that failed, or a
@@ -83,8 +84,9 @@ SUCCESS_DEFINITIONS = {
                "and is still resolved. Correct verdict: it closed the pack wontfix/obsolete and that stood (not "
                "reopened since). Nothing: handed back, blocked, unverified, failed, timed out, or a verdict "
                "reopened later. Success = resolved + correct verdict.",
-    "ci_fix": "CI fix session. Resolved: it pushed a fix or reran a flaky check (whether CI then went green is "
-              "not recorded). Nothing: it couldn't fix it, or errored. No verdict bucket.",
+    "ci_fix": "CI fix session. Resolved: it pushed a fix, reran a flaky check or posted a review, and the "
+              "PR isn't known to have stayed blocked (sessions from before 2026-12-19 have no record of it). Nothing: "
+              "the PR stayed blocked, it couldn't fix it, or it errored. No verdict bucket.",
     INTERACTIVE: "Interactive work outside the pack loop: one unit per agent and pack (requests with the agent's "
                  "own token, split after 12 quiet hours). Same buckets as a session, from the statuses and "
                  "validate_patch outcomes its requests wrote and the pack's status now. Never priced: its cost is "
@@ -255,7 +257,10 @@ def classify_session(rec: ActionRecord, row: dict[str, Any], now_status: str, re
     return "nothing", "no result"
 
 
-def classify_ci(rec: ActionRecord) -> tuple[str, str | None]:
+def classify_ci(rec: ActionRecord, outcome: str = "") -> tuple[str, str | None]:
+    """*outcome* is what became of the PR after the session (:func:`auditor.pr_fixes.judge`), "" when not known."""
+    if rec.success and outcome == "still_blocked":
+        return "nothing", "the PR stayed blocked"
     if rec.success:
         return "resolved", None
     return "nothing", (f"session {rec.error_class}" if rec.error_class and rec.error_class != "cant_fix"
@@ -314,8 +319,8 @@ def _session_feedback(feedback: list[dict[str, Any]], start: datetime | None,
 
 
 def collect(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index: dict[str, dict[str, Any]],
-            feedback: dict[str, list[dict[str, Any]]], packs: Iterable[dict[str, Any]] = ()
-            ) -> tuple[list[Work], list[dict[str, Any]]]:
+            feedback: dict[str, list[dict[str, Any]]], packs: Iterable[dict[str, Any]] = (),
+            pr_outcomes: dict[str, str] | None = None) -> tuple[list[Work], list[dict[str, Any]]]:
     """Every session and unit of interactive work in *recs*, classified, with backed cost (run log preferred over
     the ledger); and the sessions whose ledger figure the run log corrected."""
     by_sid: dict[str, dict[str, Any]] = {}
@@ -366,7 +371,7 @@ def collect(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index:
                                     "ledger_usd": usd, "run_log_usd": round(run_usd, 6)})
                 usd, basis = round(run_usd, 6), "run_log"
         else:
-            bucket, cause = classify_ci(r)
+            bucket, cause = classify_ci(r, (pr_outcomes or {}).get(r.session_id or "", ""))
         w = Work(kind=r.action_type, id=r.id, at=_at(r), agent=r.agent, model=r.model, tier=r.tier,
                  repo=str((index.get(r.pack_id or "") or {}).get("repo") or "") or r.repo,
                  pack_id=r.pack_id, bucket=bucket, cause=cause, billing=r.billing, usd=usd, cost_basis=basis,
@@ -831,9 +836,11 @@ def unpriced_models(work: list[Work]) -> list[dict[str, Any]]:
 
 def build(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index: dict[str, dict[str, Any]],
           feedback: dict[str, list[dict[str, Any]]], excluded_rules: list[str], since: datetime,
-          until: datetime, packs: Iterable[dict[str, Any]] = ()) -> dict[str, Any]:
-    """The report from already-loaded sources."""
-    work, corrections = collect(recs, loop_runs=loop_runs, index=index, feedback=feedback, packs=packs)
+          until: datetime, packs: Iterable[dict[str, Any]] = (),
+          pr_outcomes: dict[str, str] | None = None) -> dict[str, Any]:
+    """The report from already-loaded sources. *pr_outcomes* is :func:`auditor.pr_fixes.outcomes`."""
+    work, corrections = collect(recs, loop_runs=loop_runs, index=index, feedback=feedback, packs=packs,
+                                pr_outcomes=pr_outcomes)
     comp = apply_estimates(work)
     led = sum(c["ledger_usd"] or 0 for c in corrections)
     run = sum(c["run_log_usd"] for c in corrections)
@@ -882,7 +889,7 @@ def report(output_dir: str | Path | None = None, *, since: datetime | None = Non
            ledger_path: str | Path | None = None) -> dict[str, Any]:
     """The cost efficiency report over ``[since, until)`` (default: the last :data:`DEFAULT_DAYS` days) from the
     real sources under *output_dir*. Read-only."""
-    from auditor import action_log, agent_usage, pack_feedback
+    from auditor import action_log, agent_usage, pack_feedback, pr_fixes
     from auditor.static_tools import semgrep_excludes
 
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
@@ -902,7 +909,7 @@ def report(output_dir: str | Path | None = None, *, since: datetime | None = Non
     worked = {r.pack_id for r in recs if r.pack_id and r.action_type in (*SESSION_TYPES, "claim", "validate")}
     feedback = {pid: pack_feedback.for_pack(out, pid) for pid in worked}
     rep = build(recs, loop_runs=loop, index=index, feedback=feedback, excluded_rules=semgrep_excludes()[0],
-                since=since, until=until, packs=packs)
+                since=since, until=until, packs=packs, pr_outcomes=pr_fixes.outcomes(out))
     return {**rep, "ledger_readable": led is not None, "unmapped": unmapped}
 
 

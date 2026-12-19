@@ -89,7 +89,7 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     **{f"spend.lanes.{lane}_usd": (USD, usd) for lane, usd in LANE_DEFAULTS.items()},
     **{f"spend.pack_loop_night_usd.{p.id}": (USD, None) for p in MAKERS},
     "spend.pack_loop_session_usd": (Kind(False, 0.0, lo_open=True), 3.0),
-    # the most one day of the PR scanner (auditor/pr_scanner.py) may spend on Claude sessions; None: no session
+    # the most one day of the PR scanner (auditor/pr_scanner.py) may spend, every provider's sessions together; None: no session
     "spend.pr_scanner_day_usd": (USD, 10.0),
     # the most a night's `ai-audit compare run --nightly` (a comparison's fixed sample) may spend on Claude sessions,
     # out of spend.pack_loop_night_usd.anthropic, which the nightly loop then has that much less of; None: none

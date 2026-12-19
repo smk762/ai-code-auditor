@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import opened_prs, pack_loop, pr_lease, pr_scanner, standing_agents
+from auditor import opened_prs, pack_loop, pr_fixes, pr_lease, pr_scanner, standing_agents
 
 SLUG = "acme/demo"
 HAIKU = "claude-code:claude-haiku-5.5"
@@ -135,12 +135,12 @@ def test_the_cap_refuses_a_session_that_wont_fit(out: Path) -> None:
 
 
 def test_a_pr_no_harness_runs_as_its_author_is_left_never_given_to_another_model(out: Path) -> None:
-    _follow(out, {1: "xai/grok-4.7"})  # the loop's Grok PR: the fix loop's, but no budget by day
+    _follow(out, {1: "openai/gpt-5"})  # an outside model whose provider has no budget
     opened_prs.register(out, agent=OPUS, repo="demo", pr=3, head="ab" * 20, pack_backed=False)
     signed = {**RED, "commits": [{"messageHeadline": "fix", "messageBody": "Agent: claude-code:claude-opus-5.5"}]}
     rep = _scan(out, Forge({1: RED, 3: signed}), ci=_never)
     assert rep.todo == [] and set(rep.left) == {_url(1), _url(3)}
-    assert "outside model" in rep.left[_url(1)] and "registered PR" in rep.left[_url(3)]
+    assert "has no budget" in rep.left[_url(1)] and "registered PR" in rep.left[_url(3)]
     assert "left " + _url(1) in pr_scanner.render(rep)
 
 
@@ -240,3 +240,103 @@ def test_expired_does_not_record_and_broken_ledger_or_failing_sessions_count_as_
 
     _scan(out, Forge({1: RED}), ci=_ci(broken), now=NOW + timedelta(minutes=5))
     assert [r["outcome"] for r in standing_agents.runs(agent, out)] == ["failed", "failed"]
+
+
+# ── outside models, and a registered PR by the same model in another harness ─────────────────────────
+
+CURSOR_GROK = "cursor:grok-4.7"
+
+
+@pytest.fixture
+def grok(out: Path, monkeypatch) -> Path:
+    """The fix loop can run Grok on ``demo``, and the host has a checkout of it."""
+    monkeypatch.setattr("auditor.model_scope.check", lambda *a, **k: None)
+    monkeypatch.setattr("auditor.providers.api_key", lambda p: "k")
+    monkeypatch.setattr("auditor.limits.pack_loop_night_usd", lambda: {"xai": 50.0, "anthropic": 10.0})
+    monkeypatch.setattr(pack_loop, "checkouts", lambda: {"demo": Path("/x/demo")})
+    return out
+
+
+def _signed(agent: str, view: dict = RED) -> dict:
+    return {**view, "headRefName": "feat/thing", "commits": [{"messageHeadline": "x", "messageBody": f"Agent: {agent}"}]}
+
+
+def test_one_day_cap_covers_every_providers_sessions(grok: Path) -> None:
+    _follow(grok, {1: "claude-haiku-5-5", 2: "xai/grok-4.7"})
+    caps: list[tuple[str, float]] = []
+
+    def fixer(r, p, v, *, budget_usd, model, **kw):
+        caps.append((model, budget_usd))
+        r.model, r.cost_usd, r.result_line = model, 2.0, "RESULT: pushed x"
+        return r
+
+    rep = _scan(grok, Forge({1: RED, 2: RED}), ci=_ci(fixer), spent=lambda _now: 7.0)  # $3 left for both
+    assert caps == [("claude-haiku-5-5", 3.0), ("xai/grok-4.7", 1.0)] and rep.spent == 4.0
+
+
+def test_a_pass_with_only_outside_sessions_needs_no_claude(grok: Path) -> None:
+    _follow(grok, {2: "xai/grok-4.7"})
+    rep = _scan(grok, Forge({2: RED}), ci=_ci(lambda r, p, v, **kw: r), preflight=_never)
+    assert rep.todo == [_url(2)]
+
+
+def test_cursor_groks_pr_waits_half_an_hour_then_the_fix_loops_grok_takes_it(grok: Path) -> None:
+    opened_prs.register(grok, agent=CURSOR_GROK, repo="demo", pr=5, head="ab" * 20, pack_backed=False)
+    forge = Forge({5: _signed(CURSOR_GROK)})
+    rep = _scan(grok, forge, ci=_never)  # just seen red: its own agent may be on it
+    assert rep.todo == [] and "takes it on at" in rep.left[_url(5)]
+    seen: list[tuple[str, dict]] = []
+
+    def fixer(r, p, v, *, model, **kw):
+        seen.append((model, dict(p)))
+        r.result_line = "RESULT: pushed x"
+        return r
+
+    later = NOW + pr_scanner.REGISTERED_AFTER
+    assert _scan(grok, forge, ci=_never, now=later, dry_run=True).todo == [_url(5)]
+    assert not (grok / "pack_loop" / "prs.json").exists()  # a dry run takes nothing on
+    rep = _scan(grok, forge, ci=_ci(fixer), now=later + timedelta(minutes=2))
+    assert rep.todo == [_url(5)] and len(seen) == 1
+    model, entry = seen[0]
+    assert model == "xai/grok-4.7" and entry["branch"] == "feat/thing" and entry["checkout"] == "/x/demo"
+    # still its author's PR, its commits still checked, and the attempts now counted
+    kept = json.loads((grok / "pack_loop" / "prs.json").read_text())[_url(5)]
+    assert (kept["author"], kept["source"], kept["fixes"]) == (CURSOR_GROK, "registered", 1)
+    stranger = Forge({5: _signed(OPUS)})
+    assert _scan(grok, stranger, ci=_never, now=later + timedelta(hours=2)).looked_at == 0
+
+
+def test_a_review_of_cursor_groks_pr_stays_its_own_and_is_never_labelled(grok: Path, monkeypatch) -> None:
+    review = {"state": "OPEN", "statusCheckRollup": [
+        {"__typename": "StatusContext", "context": "pre-merge review", "state": "FAILURE"}]}
+    entry = {**_loop_pr(5, "xai/grok-4.7"), "author": CURSOR_GROK, "source": "registered"}
+    (grok / "pack_loop" / "prs.json").write_text(json.dumps({_url(5): entry}))
+    monkeypatch.setattr(pack_loop, "needs_human", _never)
+    rep = _scan(grok, Forge({5: _signed(CURSOR_GROK, review)}), ci=_never)
+    assert "review waits for " + CURSOR_GROK in rep.left[_url(5)]
+    got = pack_loop.ci_pass(grok, binary="claude", per_pack_usd=3, budget_left=lambda *_: 9.0, fixer=_never,
+                            view=Forge({5: review}), sync=lambda _r: "")  # the nightly loop's pass follows it too
+    assert [r.action for r in got] == ["left"]
+
+
+def test_a_repo_with_no_checkout_here_gets_a_clone_of_its_own(grok: Path, tmp_path: Path, monkeypatch) -> None:
+    ran: list[list[str]] = []
+    monkeypatch.setattr(pr_scanner, "CLONES", tmp_path / "clones")
+    monkeypatch.setattr(pack_loop, "GIT_LOCK_DIR", tmp_path / "locks")
+    monkeypatch.setattr(pr_scanner.subprocess, "run", lambda cmd, **kw: ran.append(cmd))
+    assert pr_scanner.checkout_for("demo", _url(5)) == Path("/x/demo") and ran == []
+    assert pr_scanner.checkout_for("other", "https://github.com/acme/other/pull/9") == tmp_path / "clones" / "other"
+    assert ran[0][-2:] == ["https://github.com/acme/other.git", str(tmp_path / "clones" / "other")]
+    with pytest.raises(ValueError):
+        pr_scanner.checkout_for("../x", _url(5))
+
+
+def test_every_change_of_state_the_scanner_sees_is_logged_once(out: Path) -> None:
+    _follow(out, {1: "claude-haiku-5-5"})
+    # a cache from before the log, already showing it red: its first entry is still written
+    (out / "pack_loop" / "unblock.json").write_text(json.dumps({"_meta": {"at": "2026-12-01T00:00:00+00:00"},
+                                                                _url(1): {"state": "red"}}))
+    views = [RED, RED, GREEN]
+    for i, v in enumerate(views):
+        _scan(out, Forge({1: v}), ci=_ci(lambda r, p, v, **kw: r), now=NOW + timedelta(minutes=5 * i))
+    assert [s for _, s in pr_fixes.timelines(out)[_url(1)]] == ["red", "green"]
