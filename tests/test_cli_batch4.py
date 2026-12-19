@@ -230,3 +230,35 @@ def test_post_merge_refresh_caps_oversized_response(monkeypatch) -> None:
     with pytest.raises(ValueError, match="exceeded"):
         cli._post_merge_refresh("http://127.0.0.1:8765", {"repo": "r"})
     assert seen_args and seen_args[0] is not None and seen_args[0] > 0
+
+
+def test_merge_refresh_schedule_caps_the_api_response(monkeypatch) -> None:
+    # pack-ai-code-auditor-1746b7f689: merge-refresh --schedule must bound bytes read from /audit/merge.
+    from auditor import http_open
+
+    huge = b'{"ok": true, "pad": "' + b"a" * (10 * 1024 * 1024 + 64) + b'"}'
+    seen: list[int | None] = []
+
+    class _Huge:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n: int | None = None) -> bytes:
+            seen.append(n)
+            return huge if n is None or n < 0 else huge[:n]
+
+    monkeypatch.setattr(sys, "argv",
+                        ["ai-audit", "merge-refresh", "--repo", "r", "--schedule",
+                         "--api-base", "http://127.0.0.1:8765"])
+    monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("AI_AUDIT_AGENT_TOKEN", raising=False)
+    monkeypatch.setattr(cli, "load_ecosystem_config",
+                        lambda: SimpleNamespace(auth_mode=False, auth_code_env="X", repos=[]))
+    monkeypatch.setattr(cli, "require_auth", lambda *a, **k: None)
+    monkeypatch.setattr(http_open, "urlopen", lambda req, timeout=30: _Huge())
+    with pytest.raises(ValueError, match="exceeded"):
+        cli.main()
+    assert seen and seen[0] is not None and seen[0] > 0
