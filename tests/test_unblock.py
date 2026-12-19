@@ -464,6 +464,46 @@ def test_a_fresh_cache_still_records_a_merged_registered_pr(tmp_path: Path, monk
     assert done[url] == {"state": "merged"}
 
 
+def test_a_merge_the_log_missed_is_read_again(tmp_path: Path, monkeypatch) -> None:
+    """A PR in DONE is never read again, so DONE waits for the state log: a failed log write is retried."""
+    monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: SLUG if repo == "demo" else "")
+    out = tmp_path / "out"
+    opened_prs.register(out, agent=GROK, repo="demo", pr=9, head="ab" * 20, pack_backed=False)
+    url = unblock.pr_url("demo", 9)
+    note, fail = unblock.pr_fixes.note_states, [True]
+
+    def flaky(*args) -> None:
+        if fail:
+            fail.pop()
+            raise OSError("disk full")
+        note(*args)
+
+    monkeypatch.setattr(unblock.pr_fixes, "note_states", flaky)
+    with pytest.raises(OSError, match="disk full"):
+        unblock.selection(out, view=lambda _u: {"state": "MERGED"}, now=NOW)
+    unblock.selection(out, view=lambda _u: {"state": "MERGED"}, now=NOW)
+    assert [s for _, s in unblock.pr_fixes.timelines(out)[url]] == ["merged"]
+
+
+def test_a_string_number_cannot_leave_the_claim_path_segment(tmp_path: Path, monkeypatch) -> None:
+    # GET /audit/work/unblock serves listing(), which puts item["number"] in the claim curl.
+    # A slash, question mark or hash must stay inside that one segment, as repo already does.
+    number = "5/../../audit/cycles?x=1#frag"
+    encoded = "5%2F..%2F..%2Faudit%2Fcycles%3Fx%3D1%23frag"
+    url = "https://github.com/acme/demo/pull/5"
+    monkeypatch.setattr(unblock, "tracked", lambda _out: {
+        url: {"repo": "demo", "number": number, "author": GROK, "model": "m", "source": "pack_loop"}})
+    listed = unblock.listing(tmp_path, "https://audit.example", view=lambda _u: {**_red(), "headRefName": "fix/x"},
+                             now=NOW)
+    told = listed["items"][0]["steps"][0]
+    assert f"/audit/work/unblock/demo/{encoded}/claim" in told
+    assert "/audit/cycles" not in told and "?x=1" not in told and "#frag" not in told
+    plain = unblock.steps("https://audit.example", {
+        "repo": "demo", "number": 3, "url": url, "branch": "fix/x", "state": "red"})[0]
+    assert "/audit/work/unblock/demo/3/claim" in plain
+    assert "/audit/work/unblock/<repo>/<number>/claim" in unblock.steps("https://audit.example")[0]
+
+
 def test_the_steps_start_from_origin_and_record_a_review_after_the_push() -> None:
     item = {"repo": "demo", "number": 3, "url": _url(3), "branch": "fix/x", "state": "review"}
     s = unblock.steps("https://a", item)
@@ -485,6 +525,93 @@ def test_a_direct_review_call_for_an_outside_model_reports_a_review() -> None:
     r = pack_loop.fix_pr(r, {"branch": "fix/x"}, {}, binary="c", budget_usd=1, model="gemini/gemini-4-neon",
                          max_fixes=3)
     assert r.action == "review" and "no unattended review session" in r.error
+
+
+def test_read_map_distinguishes_missing_from_unreadable_or_corrupt(tmp_path: Path) -> None:
+    missing = tmp_path / "missing.json"
+    assert pr_lease.read_map(missing) == {}
+
+    corrupt = tmp_path / "corrupt.json"
+    corrupt.write_text('{"u/1": {"agent":', encoding="utf-8")
+    with pytest.raises(ValueError):
+        pr_lease.read_map(corrupt)
+
+    non_dict_root = tmp_path / "list.json"
+    non_dict_root.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError):
+        pr_lease.read_map(non_dict_root)
+
+    non_dict_entry = tmp_path / "bad_entry.json"
+    non_dict_entry.write_text('{"u/1": "not-a-dict"}', encoding="utf-8")
+    with pytest.raises(ValueError):
+        pr_lease.read_map(non_dict_entry)
+
+    unreadable = tmp_path / "dir.json"
+    unreadable.mkdir()  # IsADirectoryError on read, even as root
+    with pytest.raises(OSError):
+        pr_lease.read_map(unreadable)
+
+
+def test_corrupt_or_unreadable_lease_file_is_not_overwritten_on_claim_or_release(
+    prs: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lease_file = prs / pr_lease.REPORT_DIR / pr_lease.LEASE_NAME
+    lease_file.parent.mkdir(parents=True, exist_ok=True)
+    grok = agent_tokens.add(GROK, "work")
+
+    # Partial/corrupt JSON must not be treated as empty or overwritten via claim/release or the API route.
+    corrupt = '{"https://github.com/acme/demo/pull/2": {"agent":'
+    lease_file.write_text(corrupt, encoding="utf-8")
+    with pytest.raises(ValueError):
+        pr_lease.leases(prs)
+    with pytest.raises(ValueError):
+        pr_lease.claim(prs, _url(2), GROK)
+    with pytest.raises(ValueError):
+        pr_lease.release(prs, _url(2), GROK, "tok")
+    assert lease_file.read_text(encoding="utf-8") == corrupt
+
+    _client(prs, monkeypatch)
+    monkeypatch.setattr(unblock, "gh_view", _view())
+    with TestClient(audit_api.app, raise_server_exceptions=False) as c:
+        r = c.post("/audit/work/unblock/demo/2/claim", headers={"X-API-Token": grok})
+        assert r.status_code == 500
+    assert lease_file.read_text(encoding="utf-8") == corrupt
+
+    # Non-dict entries must not be silently dropped on write-back either.
+    with_scalar = json.dumps({
+        _url(1): {"agent": HAIKU, "at": NOW.isoformat(timespec="seconds"),
+                  "until": (NOW + timedelta(hours=1)).isoformat(timespec="seconds"), "token": "t1"},
+        "extra": "scalar",
+    })
+    lease_file.write_text(with_scalar, encoding="utf-8")
+    with pytest.raises(ValueError):
+        pr_lease.claim(prs, _url(2), GROK, now=NOW)
+    with pytest.raises(ValueError):
+        pr_lease.release(prs, _url(1), HAIKU, "t1")
+    assert lease_file.read_text(encoding="utf-8") == with_scalar
+
+    # Unreadable lease file (OSError other than FileNotFoundError) must raise rather than return {}.
+    lease_file.unlink()
+    lease_file.mkdir()
+    with pytest.raises(OSError):
+        pr_lease.leases(prs)
+    with pytest.raises(OSError):
+        pr_lease.claim(prs, _url(2), GROK)
+    with pytest.raises(OSError):
+        pr_lease.release(prs, _url(2), GROK, "tok")
+
+
+def test_corrupt_unblock_cache_refreshes_while_corrupt_done_file_raises(prs: Path) -> None:
+    cache_file = prs / pack_loop.REPORT_DIR / unblock.CACHE_NAME
+    cache_file.write_text("{corrupt", encoding="utf-8")
+    items = unblock.selection(prs, view=_view(), now=NOW)
+    assert {i["number"] for i in items} == {1, 2, 3}
+
+    done_file = prs / pack_loop.REPORT_DIR / unblock.DONE_NAME
+    done_file.write_text("{corrupt", encoding="utf-8")
+    with pytest.raises(ValueError):
+        unblock.selection(prs, view=_view(), now=NOW)
+    assert done_file.read_text(encoding="utf-8") == "{corrupt"
 
 
 def test_claim_urls_encode_brackets_and_drop_dot_segment_repos(prs: Path, monkeypatch) -> None:

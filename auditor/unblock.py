@@ -267,6 +267,14 @@ def _record_done(output_dir: Path, ended: Mapping[str, str]) -> None:
         atomic_write_text(done_file, json.dumps({**current, **extra}, indent=1, sort_keys=True))
 
 
+def _read_cache(file: Path) -> dict[str, dict[str, Any]]:
+    try:
+        return read_map(file)
+    except ValueError as exc:
+        logger.warning("unblock: corrupt cache %s; refreshing: %s", file, exc)
+        return {}
+
+
 def _states(output_dir: Path, prs: dict[str, dict[str, Any]], view: Callable[[str], dict[str, Any]],
             now: datetime, max_age_s: int) -> dict[str, dict[str, Any]]:
     """``{url: {state, branch, fork, agents}}``, from the cache when it is fresh and covers every PR, else from the
@@ -277,21 +285,22 @@ def _states(output_dir: Path, prs: dict[str, dict[str, Any]], view: Callable[[st
     from auditor.pack_loop import REPORT_DIR
 
     file = output_dir / REPORT_DIR / CACHE_NAME
-    cached = read_map(file)
+    cached = _read_cache(file)
     if _fresh(cached, prs, now, max_age_s):
         _record_done(output_dir, _ended_registered(cached, prs))
         return {u: v for u, v in cached.items() if u != "_meta"}
     with locked(file):
-        cached = read_map(file)
+        cached = _read_cache(file)
         if _fresh(cached, prs, now, max_age_s):
             _record_done(output_dir, _ended_registered(cached, prs))
             return {u: v for u, v in cached.items() if u != "_meta"}
         rows = {url: _row(v) for url, v in _views(sorted(prs), view).items()}
-        # DONE before the cache: a crash after the cache and before DONE used to stick until the cache aged out
+        # The state log, then DONE, then the cache: a PR in DONE is never read again, so its last state is logged first,
+        # and a crash before the cache is written only means the next call reads the forge again.
+        pr_fixes.note_states(output_dir, rows, now)
         _record_done(output_dir, _ended_registered(rows, prs))
         atomic_write_text(file, json.dumps({"_meta": {"at": now.isoformat(timespec="seconds")}, **rows}, indent=1,
                                            sort_keys=True))
-        pr_fixes.note_states(output_dir, rows, now)
     return rows
 
 
@@ -334,12 +343,20 @@ def _claim_path(repo: str, number: int | str) -> str:
     """One claim/release path. ``<``, ``>`` and ``/`` are percent-encoded; ``.`` and ``..`` are refused.
 
     Quoting leaves a dot-segment as itself (``.`` is unreserved), and a client normalises
-    ``/audit/work/unblock/../<number>`` onto another route. Reject those names before the path is built.
+    ``/audit/work/unblock/../<number>`` or ``.../demo/..`` onto another route. Reject those names before
+    the path is built. *number* is int | str (the instructions pass ``<number>``): quote it like the repo,
+    or a ``/``, ``?`` or ``#`` in it rewrites the claim path or query an agent is told to curl. Those two
+    placeholders stay literal; a real name is encoded.
     """
-    name = str(repo)
+    name, num = str(repo), str(number)
+    # the generic instructions name the slots; they are not a repo or a PR number from the forge
+    if (name, num) == ("<repo>", "<number>"):
+        return "/audit/work/unblock/<repo>/<number>"
     if name in {".", ".."}:
         raise ValueError(f"not a repo name: {name!r}")
-    return f"/audit/work/unblock/{quote(name, safe='')}/{number}"
+    if num in {".", ".."}:
+        raise ValueError(f"not a PR number: {num!r}")
+    return f"/audit/work/unblock/{quote(name, safe='')}/{quote(num, safe='')}"
 
 
 def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:

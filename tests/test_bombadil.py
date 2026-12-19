@@ -21,6 +21,7 @@ from auditor.bombadil import (
     ingest,
     parse_workflow,
     properties_in_trace,
+    replay_command,
     severity_for,
     trace_from_zip,
 )
@@ -199,6 +200,67 @@ def test_only_a_scheduled_bombadil_workflow_is_ingested() -> None:
     assert reused.spec == "web/bombadil/spec.ts"
     assert reused.build_steps == ["npm ci", "npm run build:static"]
     assert "out" in reused.serve
+
+
+def test_falsy_non_string_scalars_keep_their_literal_text() -> None:
+    """A workflow scalar of ``0`` or ``false`` is the configured value, not an absent one.
+
+    YAML loads those as int/bool. Blanking them made a timeout of 0 fall back to the tool default.
+    """
+    zero = """\
+name: Bombadil nightly
+on:
+  schedule:
+    - cron: "0 4 * * *"
+jobs:
+  bombadil:
+    uses: smk762/argus-ci/.github/workflows/bombadil.yml@v1
+    with:
+      specification: bombadil/spec.ts
+      time-limit: 0
+      origin: false
+"""
+    wf = parse_workflow(zero, "bombadil-nightly.yml")
+    assert wf is not None
+    assert wf.time_limit == "0"
+    assert wf.origin == "False"
+    parts = replay_command(wf).split()
+    assert parts[parts.index("--time-limit") + 1] == "0"
+
+    false_limit = """\
+name: Bombadil nightly
+on:
+  schedule:
+    - cron: "0 4 * * *"
+jobs:
+  explore:
+    steps:
+      - uses: antithesishq/bombadil-action@abc
+        with:
+          specification: bombadil/spec.ts
+          time-limit: false
+"""
+    stepped = parse_workflow(false_limit, "bombadil-nightly.yml")
+    assert stepped is not None
+    assert stepped.time_limit == "False"
+    assert stepped.origin == "http://127.0.0.1:4173/"
+
+    absent = """\
+name: Bombadil nightly
+on:
+  schedule:
+    - cron: "0 4 * * *"
+jobs:
+  bombadil:
+    uses: smk762/argus-ci/.github/workflows/bombadil.yml@v1
+    with:
+      specification: bombadil/spec.ts
+"""
+    missing = parse_workflow(absent, "bombadil-nightly.yml")
+    assert missing is not None
+    assert missing.time_limit == ""
+    assert missing.origin == "http://127.0.0.1:4173/"
+    assert "--time-limit" not in replay_command(missing).split()
 
 
 def test_fd_redirect_does_not_leave_a_stray_argument() -> None:
