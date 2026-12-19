@@ -187,18 +187,47 @@ def _names_issue(number: int) -> str:
     return f"--grep=(^|[^[:alnum:]_/])#{number}([^0-9]|$)"
 
 
+def _name_status(text: str) -> list[tuple[str, str, str]]:
+    """Rows of ``git show -z --name-status``: status, the path, and a rename or copy's new path (else "").
+
+    Fields are NUL-separated and not C-quoted, so a path with a quote, a backslash or a non-ASCII byte is the
+    path itself. A rename or copy is three fields (``R100``, old, new); anything else is two. An empty field,
+    or a leading newline, is the commit record's end, not a status."""
+    fields = text.split("\0")
+    rows: list[tuple[str, str, str]] = []
+    i = 0
+    while i < len(fields):
+        status = fields[i].lstrip("\n\r")
+        if not status:
+            i += 1
+            continue
+        rename = status[0] in "RC"  # only a rename or a copy carries a second path
+        if i + (2 if rename else 1) >= len(fields):
+            break
+        old, new = fields[i + 1], fields[i + 2] if rename else ""
+        if not old or (rename and not new):
+            break
+        rows.append((status, old, new))
+        i += 3 if rename else 2
+    return rows
+
+
 class Dev:
     """The mirror's dev: read only, at :data:`REF`."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
-        self.files = self._git("ls-tree", "-r", "--name-only", REF).splitlines()
+        # -z, decoded as UTF-8: without -z, core.quotePath wraps a non-ASCII, quoted or backslash path in
+        # C-style quotes, so a mention of the real path never matches and a move of one is read as gone.
+        listed = self._git("ls-tree", "-r", "-z", "--name-only", REF, encoding="utf-8")
+        self.files = [p for p in listed.split("\0") if p]
         if not self.files:
             raise RuntimeError(f"{root.name}: {REF} lists no file")
         self.tip = self._git("rev-parse", REF).strip()
 
-    def _git(self, *args: str, ok: tuple[int, ...] = (0,)) -> str:
-        done = proc.run(["git", "-C", str(self.root), *args], capture_output=True, text=True, errors="replace", timeout=120)
+    def _git(self, *args: str, ok: tuple[int, ...] = (0,), encoding: str | None = None) -> str:
+        done = proc.run(["git", "-C", str(self.root), *args], capture_output=True, text=True, encoding=encoding,
+                        errors="replace", timeout=120)
         if done.returncode not in ok:
             raise RuntimeError(f"git {args[0]}: {str(done.stderr).strip()[:200]}")
         return str(done.stdout)
@@ -231,8 +260,8 @@ class Dev:
                             name).strip()
             if not sha:
                 return "", False
-            rows = [r.split("\t") for r in self._git("show", "-M", "--format=", "--name-status", sha).splitlines()]
-            new = next((r[2] for r in rows if len(r) == 3 and r[0].startswith("R") and r[1] == name), "")
+            rows = _name_status(self._git("show", "-M", "-z", "--format=", "--name-status", sha, encoding="utf-8"))
+            new = next((dst for status, src, dst in rows if status.startswith("R") and src == name), "")
             if not new or new in self.files:
                 return new, True
             name = new

@@ -484,6 +484,24 @@ def test_runs_whose_every_post_is_refused_fail_and_stop_the_bot(out: Path, root:
     assert "is stopped" in _run(out, hub, root, _never, now=NOW + timedelta(days=3)).stopped
 
 
+def test_a_path_git_would_quote_is_the_file_it_is(root: Path) -> None:
+    _git(root, "config", "core.quotePath", "true")
+    (root / "pkg" / "café.py").write_text("x = 1\n", encoding="utf-8")
+    (root / "pkg" / 'we"ird.py').write_text("y = 2\n", encoding="utf-8")
+    (root / "pkg" / "back\\slash.py").write_text("z = 3\n", encoding="utf-8")
+    _commit(root, "names git quotes", "2026-12-09T00:00:00+00:00")
+    dev = ia.Dev(root)
+    assert {"pkg/café.py", 'pkg/we"ird.py', "pkg/back\\slash.py"} <= set(dev.files)
+    assert dev.named("see pkg/café.py") == (["pkg/café.py"], [])
+    (root / "lib").mkdir()
+    (root / "pkg/widget.py").rename(root / "lib/café_widget.py")
+    _commit(root, "move to a name git quotes", "2026-12-10T00:00:00+00:00")
+    assert ia.Dev(root).named("pkg/widget.py") == (["lib/café_widget.py"], [])
+    (root / "pkg/café.py").rename(root / "lib/cafe.py")
+    _commit(root, "move a name git quotes", "2026-12-11T00:00:00+00:00")
+    assert ia.Dev(root).named("pkg/café.py") == (["lib/cafe.py"], [])
+
+
 def test_a_moved_file_is_read_where_it_is_now_and_is_not_gone(root: Path) -> None:
     (root / "lib").mkdir()
     (root / "pkg/widget.py").rename(root / "lib/gadget.py")
