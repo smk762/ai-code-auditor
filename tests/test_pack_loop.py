@@ -329,6 +329,32 @@ def test_a_commit_landing_after_the_empty_check_is_not_deleted(tmp_path, monkeyp
     assert git(wt, "symbolic-ref", "--short", "HEAD").strip() == branch
 
 
+def test_a_moved_branch_whose_worktree_cannot_be_put_back_is_kept_and_not_called_both(tmp_path, monkeypatch, caplog):
+    co, git = _origin_checkout(tmp_path)
+    branch, wt = "fix/pack-loop-race", tmp_path / "wt"
+    git(co, "worktree", "add", "-q", str(wt), "-b", branch, "origin/dev")
+    real = pack_loop._git
+
+    def wrapped(cwd, *args):
+        if args[:2] in (("update-ref", "-d"), ("worktree", "add")):
+            raise subprocess.CalledProcessError(1, args)
+        return real(cwd, *args)
+
+    monkeypatch.setattr(pack_loop, "_git", wrapped)
+    assert pack_loop.remove_if_empty(co, wt, branch) is False
+    assert git(co, "rev-parse", f"refs/heads/{branch}").strip()
+    assert "couldn't be put back" in caplog.text and "kept both" not in caplog.text
+
+
+def test_an_emptied_branch_leaves_no_config_behind(tmp_path):
+    co, git = _origin_checkout(tmp_path)
+    branch, wt = "fix/pack-loop-gone", tmp_path / "wt"
+    git(co, "worktree", "add", "-q", str(wt), "-b", branch, "origin/dev")
+    git(co, "config", f"branch.{branch}.remote", "origin")
+    assert pack_loop.remove_if_empty(co, wt, branch) is True
+    assert branch not in (co / ".git" / "config").read_text()
+
+
 def test_an_empty_branch_with_no_worktree_is_dropped(tmp_path):
     """make_worktree drops an empty branch of the same name, then checks one out."""
     co, git = _origin_checkout(tmp_path)

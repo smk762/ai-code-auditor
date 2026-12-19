@@ -4,5 +4,5 @@
   "why": "",
   "url": "http://audit.example/audit/standing-agents/release-check/handoff?format=text",
   "prompt": "Standing agent: release-check. One run.\n",
-  "instruction": "Run `curl -fsS 'http://audit.example/audit/standing-agents/release-check/handoff?format=text'` and follow the instructions it prints. If it fails, tell the user."
+  "instruction": "Run `curl -fsS \"http://audit.example/audit/standing-agents/release-check/handoff?format=text\"` and follow the instructions it prints. If it fails, tell the user."
 }

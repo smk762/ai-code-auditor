@@ -84,13 +84,13 @@ def get_standing_agent_handoff(
     """One run's instructions for a recurring agent job: what its schedule fetches, and what the timers page copies a
     line fetching. Read-only, no auth; a stopped or ended job's say not to run.
 
-    The fetch URL is the configured public base, or a path on this host when that is unset. The request's Host
-    header is never copied into the prompt: this route has no auth, and that header is the caller's."""
+    The fetch URL is on ``publish.agent_api_base``, never on the request's Host: this route has no auth, and that
+    header is the caller's."""
     from auditor import standing_agents
-    from conductor.publish import public_base_url
+    from conductor.publish import agent_api_base
 
     try:
-        res = standing_agents.handoff(agent_id, out_dir, public_base_url())
+        res = standing_agents.handoff(agent_id, out_dir, agent_api_base())
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
     except ValueError as exc:
