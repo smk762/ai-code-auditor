@@ -60,6 +60,7 @@
    "spend_lines": [],
    "observed_effect": 0.03,
    "gain": -0.03,
+   "unjudgeable": "",
    "usd_per_unit": null
   },
   {
@@ -132,6 +133,7 @@
    ],
    "observed_effect": 0.03,
    "gain": -0.03,
+   "unjudgeable": "",
    "usd_per_unit": null
   },
   {
@@ -194,6 +196,7 @@
    "spend_lines": [],
    "observed_effect": 0.03,
    "gain": -0.03,
+   "unjudgeable": "",
    "usd_per_unit": null
   },
   {
@@ -258,6 +261,7 @@
    "spend_lines": [],
    "observed_effect": 0.03,
    "gain": -0.03,
+   "unjudgeable": "",
    "usd_per_unit": null
   },
   {
@@ -320,6 +324,7 @@
    "spend_lines": [],
    "observed_effect": 0.03,
    "gain": -0.03,
+   "unjudgeable": "",
    "usd_per_unit": null
   }
  ],

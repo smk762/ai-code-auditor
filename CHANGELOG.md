@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Replayable agent sessions:** each pack-loop, CI-fix and review session's conversation is kept, screened for
+  credentials, in `reports/pack_loop/transcripts/` (local only). A boxed session's used to be deleted with its box once
+  its PR was open. The run logs also name the prompt version, the auditor's commit and the models that answered.
 - **Self-judging warning in model evals:** a run where the judge is the same model family as an arm says so before it
   spends, in its summary and in `prompt_gate.json`.
 - **issues_audit_bot:** a daily look at this repo's open issues, once 10 PRs have merged since the last. It comments on

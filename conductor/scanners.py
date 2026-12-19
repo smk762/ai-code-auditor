@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import safe_join
+
 from auditor.contracts import Finding
 
 logger = logging.getLogger(__name__)
@@ -90,7 +92,7 @@ def run_scanners(repo_path: str | Path, output_dir: str | Path) -> ScannerResult
         # A scan that never ran must not read as a clean one.
         errors.append("run-scanners.sh missing")
         for name in SCANNER_TOOLS:
-            (output_dir / f"{name}.sarif").write_text(
+            safe_join(output_dir, f"{name}.sarif", label="sarif").write_text(
                 '{"version":"2.1.0","runs":[]}\n', encoding="utf-8"
             )
 

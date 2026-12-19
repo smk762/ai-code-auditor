@@ -462,9 +462,11 @@ def packs_board(
 ) -> dict[str, Any]:
     """Packs grouped by lifecycle status, most severe then highest score first.
 
-    Totals are after filtering; each column lists at most ``per_column`` cards. Facets
-    cover every pack, so the filters can be read off them.
+    Totals are after filtering; each column lists at most ``per_column`` cards. A negative
+    cap is zero (it must not drop a tail via a negative slice). Facets cover every pack,
+    so the filters can be read off them.
     """
+    per_column = max(0, per_column)
     entries, rows = filter_packs(output_dir, **filters)
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for e in rows:

@@ -119,7 +119,10 @@ def flow_served(repo: str, base: str | None = None) -> str:
     url = f"{base}{FLOW_ROUTE}?{urllib.parse.urlencode({'repo': repo})}"
     try:
         with http_open.urlopen(url, timeout=20) as resp:
-            text = resp.read().decode("utf-8", errors="replace")
+            raw = resp.read(1 * 1024 * 1024 + 1)
+        if len(raw) > 1 * 1024 * 1024:
+            return f"{url} response exceeded {1 * 1024 * 1024} bytes"
+        text = raw.decode("utf-8", errors="replace")
     except (urllib.error.URLError, OSError, ValueError) as exc:
         return f"{url} could not be read ({exc})"
     if not text.startswith(f"# Agent coding packs for {repo} "):

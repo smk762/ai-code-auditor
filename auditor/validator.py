@@ -26,6 +26,8 @@ from typing import Any, Callable
 
 from packaging.utils import canonicalize_name
 
+from argus_cortex.fs import PathRefused, safe_join
+
 from auditor.config import RepoConfig
 from auditor.contracts import ValidationResult
 from auditor.repo_resolver import resolve_repo_path
@@ -683,7 +685,10 @@ def loose_tests(root: Path, files: list[str]) -> dict[str, list[str]]:
     every ``test_*.py`` / ``*_test.py`` in each changed file's directory, grouped by that directory."""
     groups: dict[str, list[str]] = {}
     for d in sorted({str(Path(f).parent) for f in files}):
-        dir_ = root / d
+        try:
+            dir_ = root if d in {".", ""} else safe_join(root, d, label="test dir")
+        except PathRefused:
+            continue
         tests = sorted(str((dir_ / n.name).relative_to(root)) for n in dir_.glob("*.py")
                        if _LOOSE_TEST_RE.match(n.name) and n.is_file()) if dir_.is_dir() else []
         if tests:

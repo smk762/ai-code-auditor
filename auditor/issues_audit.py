@@ -125,7 +125,11 @@ def settings(path: Path | None = None) -> Settings:
     """The bot's own keys in ``config/cleanup_crew.yaml``, and its run cap. ValueError for a bad one."""
     from auditor import limits
 
-    entry = yaml.safe_load((path or pr_scanner.CONFIG).read_text(encoding="utf-8"))["bots"][NAME]
+    data = yaml.safe_load((path or pr_scanner.CONFIG).read_text(encoding="utf-8"))
+    bots = data.get("bots") if isinstance(data, dict) else None
+    entry = bots.get(NAME) if isinstance(bots, dict) else None
+    if not isinstance(entry, dict):
+        raise ValueError(f"{NAME}: config/cleanup_crew.yaml must have a mapping for {NAME} under bots")
     model, comment = entry.get("model"), entry.get("comment")
     least, days = entry.get("min_merged_prs"), entry.get("recheck_days")
     if not isinstance(model, str) or not spend_ledger.is_priced(model):
