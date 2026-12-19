@@ -484,7 +484,7 @@ def reserving(worker: Callable[..., Any], hold: Callable[[float], Any] | None = 
     return work
 
 
-def _premint(agents: list[str]) -> None:
+def premint(agents: list[str]) -> None:
     """Each arm's session token, before the lanes start. ``agent_tokens.session_token`` reads, mints and writes the
     session store without a lock, so two lanes minting at once would lose one's entry (an extra live token, never a
     wrong one). A stored token is reused while it has a day left (30-day tokens), so none is minted during the run."""
@@ -521,7 +521,7 @@ def run(output_dir: str | Path, name: str, *, budget_usd: float, deadline: datet
     the deadline before each session. Once, around the lanes: the run lock, recovery, and the CI pass before and
     after (no fix session runs beside a lane). Between the lanes: :class:`RepoGuard` (one session per repo
     checkout), :func:`reserving` (the month's ledger lane, which Claude and fix-loop sessions share) and
-    :func:`_premint` (the session token store). *loop_kw* goes to each lane's ``pack_loop.run`` (tests: *worker*,
+    :func:`premint` (the session token store). *loop_kw* goes to each lane's ``pack_loop.run`` (tests: *worker*,
     *holds*, *month_left*)."""
     from auditor import limits
     from auditor import pack_loop as loop
@@ -591,7 +591,7 @@ def run(output_dir: str | Path, name: str, *, budget_usd: float, deadline: datet
                                 sync=synced)  # last night's PRs
                 rep.ci += first
                 loop._append_ci(out, first)
-                _premint([a.agent for a in c.arms])
+                premint([a.agent for a in c.arms])
                 threads = [threading.Thread(target=lane_run, args=(k, v["ids"], after_ci(k)),
                                             name=f"compare-lane-{k}") for k, v in by_lane.items()]
                 for t in threads:

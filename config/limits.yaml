@@ -91,12 +91,18 @@ pack_loop:
   # the hash-split comparisons in config/comparisons.yaml (#546 task 6). The budgets above still bind every arm.
   # The hour (0-23, the host's local time) a night begins, for "one nightly loop a night": the loop's unit is
   # started as soon as the batch review's packs are ready and again when the batch review ends, and only the
-  # night's first start runs (auditor/night_start.py). At or before the batch review's timer (01:30). Default 1.
-  night_start_hour: 1
+  # night's first start runs (auditor/night_start.py). At or before the batch review's timer (00:45). Default 1.
+  night_start_hour: 0
   # Minutes from its start a comparison's fixed sample (`ai-audit compare run --nightly`, before the nightly loop)
   # may start sessions in; its --until (08:00) is still the hard stop. A late start shortens the nightly loop's
   # share, not the test's. Default 150.
   compare_window_minutes: 150
+  # Sessions the nightly loop runs at once, so Grok and Gemini work side by side. Default 1. 3, from the record to 2026-12-19: no model provider ever answered 429 (Gemini peaked at
+  # a third of its tokens a minute), but every session validates on this host, and ai-code-auditor's validation took
+  # 9 min (median) with up to 3 running and 14 to 16 with 4 or 5. Keep it well under validate.max_concurrent.
+  night_sessions: 3
+  # The most of those sessions one provider may have. Default 1.
+  night_sessions_per_provider: 2
 
 validate:
   # validate_patch runs the API takes at once; past it the API answers 429 with Retry-After. Default 3.

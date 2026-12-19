@@ -111,15 +111,16 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager, suppress
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import yaml
-
 from argus_cortex.fs import safe_name
 
 from auditor import (
@@ -140,11 +141,21 @@ from auditor import (
 )
 from auditor.autonomy import UNCLASSIFIED
 from auditor.fsutil import atomic_write_text
-from auditor.providers import OUTSIDE_TOOL, is_outside, key_var, outside_key_vars, provider_of
 from auditor.git_ops import redact_secrets
+from auditor.providers import (
+    OUTSIDE_TOOL,
+    is_outside,
+    key_var,
+    outside_key_vars,
+    provider_of,
+)
 from auditor.textio import LENIENT_TEXT, read_text_lenient
 from auditor.trailers import (  # pack_loop.agent_for and session_agent are what callers use
-    CLAUDE_CODE_TOOL, agent_for, harness_for, session_agent)
+    CLAUDE_CODE_TOOL,
+    agent_for,
+    harness_for,
+    session_agent,
+)
 from auditor.validate_client import request_timeout_s
 
 logger = logging.getLogger(__name__)
@@ -2058,6 +2069,19 @@ class NotStarted(Exception):
         self.code, self.why = code, why
 
 
+@dataclass(frozen=True)
+class _Flight:
+    """A session :func:`run` starts: its pick and route, its (provider, severity), its agent and its dollar cap."""
+    pick: Pick
+    route: Route | None
+    slot: tuple[str, str]
+    agent: str
+    usd: float
+
+
+_SKIP, _WAIT, _STOP = "skip", "wait", "stop"
+
+
 @contextmanager
 def run_lock(output_dir: str | Path) -> Iterator[bool]:
     """The pack loop's one-run-at-a-time lock (``pack_loop/.lock``), held for the block. Yields True when this
@@ -2087,7 +2111,7 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         month_left: Callable[[], float] = lane_left, holds: Callable[[str, str], str] | None = None,
         report: Report | None = None, locked: bool = False,
         order: Callable[[list[Pick]], Iterable[Pick]] | None = None, latest: bool = True,
-        sync: Callable[[str], str] | None = None) -> Report:
+        sync: Callable[[str], str] | None = None, parallel: int = 1, per_provider: int = 1) -> Report:
     """*limit* caps the sessions of the whole run. *per_severity* caps those of each severity for each model
     provider (``{"anthropic": 20}``: a provider's sessions are counted apart from every other's, and one not named
     has no such cap; None: no such cap at all). A pick whose provider is at its cap for the pick's severity is passed
@@ -2112,7 +2136,13 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
     *sync* (a :class:`MirrorSync`, a new one when None) syncs a repo's mirror once a run, before the first session
     there (a pick's, or a PR's in the CI pass): a repo whose sync fails runs no pack session this run, and each of
     its picks is logged as skipped with why, at no cost (its PRs' CI fixes still run). ``rep.mirror_sync`` sums
-    those repos up, and a real run (*latest*) sends it to the status webhooks."""
+    those repos up, and a real run (*latest*) sends it to the status webhooks.
+
+    *parallel* sessions run at once, at most *per_provider* of them one provider's (so Grok and Gemini work side by
+    side) and never two on one file of a repo. Only the sessions run in threads: every choice, budget and count is made
+    here, between them, and a running session's whole cap counts as spent until it ends. Two sessions may share a
+    repo: each has its own worktree, and the git steps on the shared checkout hold :func:`repo_git_lock`. The CI
+    passes run alone, before and after."""
     out = Path(output_dir)
     rep = report if report is not None else Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
     if not work._index_entries(out):
@@ -2151,11 +2181,6 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             room = budgets.get(provider, 0.0) - spent_by(provider)
             return min(room, month_left()) if provider == ANTHROPIC else room
 
-        def session_cap(provider: str) -> float:
-            """The next session's dollar cap: an outside provider's is what it has left tonight, so several
-            sessions share a night budget that is under one session's cap, and none can pass it."""
-            return per_pack_usd if provider == ANTHROPIC else min(per_pack_usd, left(provider))
-
         # last run's PRs first: a red PR is closer to done than a new pack
         synced = sync if sync is not None else MirrorSync()
         if not halted:
@@ -2185,93 +2210,190 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         picks = [] if ci_only else rep.picks
         dealt = iter(order(picks) if order else picks)
         reached: set[str] = set()  # picks the loop has had in hand, worked or passed over
-        try:
-            for pick in dealt:
-                r = None if model else route(pick)
-                if limit is not None and len(rep.outcomes) >= limit:
+        flying: dict[Future[Outcome], _Flight] = {}  # the sessions running now (*parallel* > 1)
+        waiting: list[tuple[Pick, str]] = []  # picks (and their provider) only a running session holds back, in order
+        halt = False  # no new session: the run stopped, the ones running finish
+
+        def in_flight(provider: str) -> list[_Flight]:
+            return [f for f in flying.values() if f.slot[0] == provider]
+
+        def consider(pick: Pick) -> _Flight | str:
+            """Whether *pick* gets a session now: the flight to start, or _SKIP (passed over), _WAIT (only a running
+            session holds it back: ask again when one ends) or _STOP (the run stops here)."""
+            r = None if model else route(pick)
+            reached.add(pick.id)
+            slot = (provider_of(model or (r.model if r else MODEL)), pick.severity)
+            provider = slot[0]
+            if provider in ended or provider not in budgets:
+                # its provider is done for tonight (or has no budget): the pack waits for it
+                passed_over(pick, r, ended_code.get(provider, "no_budget"),
+                            ended.get(provider, f"no night budget for {provider}"))
+                return _SKIP
+            agent = session_agent(model or (r.model if r else MODEL))
+            if sus := suspension.covering(pick.repo, pick.finding_class or UNCLASSIFIED, agent, output_dir=out):
+                # a suspension of this repo, class or agent: autonomy.decide answers report for its scope
+                logger.info("pack-loop: %s suspended for %s (%s)", pick.id, agent, sus["id"])
+                suspended.add(str(sus["id"]))
+                passed_over(pick, r, "suspended", f"autonomy suspended ({sus['id']}): {sus['reason']}")
+                return _SKIP  # nothing spent: not a session, not a miss
+            cap = (per_severity or {}).get(provider)
+            if cap is not None and worked[slot] >= cap:
+                capped.add(f"{provider} {pick.severity or 'unknown'}")
+                passed_over(pick, r, "severity_cap", f"{provider} worked its {cap} {pick.severity} packs tonight")
+                return _SKIP  # this provider has had its share of this severity tonight: on to the next
+            mine = in_flight(provider)
+            if len(mine) >= per_provider or any(
+                    pick.file_path and (f.pick.repo, f.pick.file_path) == (pick.repo, pick.file_path)
+                    for f in flying.values()):
+                return _WAIT  # two sessions on one file would conflict with each other's PR
+            if cap is not None and worked[slot] + sum(f.slot == slot for f in mine) >= cap:
+                return _WAIT
+            # a running session may still spend its whole cap: that much isn't there for another
+            held = sum(f.usd for f in mine)
+            spent = spent_by(provider)
+            session_usd = per_pack_usd if provider == ANTHROPIC else min(per_pack_usd, left(provider) - held)
+            if provider != ANTHROPIC and session_usd < OUTSIDE_MIN_SESSION_USD:
+                if held:
+                    return _WAIT
+                ended[provider] = (f"budget: ${spent:.2f} spent of ${budgets[provider]:.2f}, less than the "
+                                   f"${OUTSIDE_MIN_SESSION_USD:.2f} a session needs is left")
+                ended_code[provider] = "night_budget"
+                passed_over(pick, r, "night_budget", ended[provider])
+                return _SKIP
+            if spent + held + session_usd > budgets[provider]:
+                if held:
+                    return _WAIT
+                ended[provider] = (f"budget: ${spent:.2f} spent, the next session's ${session_usd:.2f} cap would pass "
+                                   f"${budgets[provider]:.2f}")
+                ended_code[provider] = "night_budget"
+                passed_over(pick, r, "night_budget", ended[provider])
+                return _SKIP
+            if provider == ANTHROPIC and (month := month_left()) < per_pack_usd:
+                if flying:
+                    return _WAIT  # what the running sessions reserve in the month's lane comes back when they end
+                ended[provider] = (f"budget: the {LANE} lane has ${month:.2f} left this month, "
+                                   f"under the next session's ${per_pack_usd:.2f} cap")
+                ended_code[provider] = "month_budget"
+                passed_over(pick, r, "month_budget", ended[provider])
+                return _SKIP
+            if deadline and datetime.now(UTC) >= deadline:
+                rep.stopped = "deadline"
+                return _STOP
+            if why := synced(pick.repo):  # before the pre-flight, which reads the mirror
+                skip_preflight(out, rep, pick, why, feedback=False)
+                return _SKIP  # nothing spent: not a session, not a miss
+            if deadline and datetime.now(UTC) >= deadline:  # again: a repo's first fetch can take minutes
+                rep.stopped = "deadline"
+                return _STOP
+            if plan_limited and provider == ANTHROPIC and billing_for(pick.id) == "plan":
+                passed_over(pick, r, "plan_limited", "the plan refused a session tonight")
+                return _SKIP  # the plan refused a session tonight: the rest would be refused too (not a miss)
+            if why := check(pick.id, pick.status):
+                skip_preflight(out, rep, pick, why)
+                return _SKIP  # nothing spent: not a session, not a miss
+            return _Flight(pick, r, slot, agent, session_usd)
+
+        def settle(f: _Flight, result: Callable[[], Outcome]) -> None:
+            """Book a session that ended: its outcome, its provider's spend and misses."""
+            nonlocal plan_limited
+            pick, provider = f.pick, f.slot[0]
+            try:
+                o = result()
+            except NotStarted as no:  # refused before anything was spent: the provider's night ends, the pick waits
+                ended[provider], ended_code[provider] = no.why, no.code
+                passed_over(pick, f.route, no.code, no.why)
+                return
+            o.model = o.model or model or route(pick).model  # spent_by charges the provider the slot routed to
+            rep.outcomes.append(o)
+            worked[f.slot] += 1
+            _append(out, o)
+            _hold_rule(out, night, o)
+            if o.limited:
+                plan_limited = True
+                return  # a usage refusal says nothing about the pack: not counted as a miss
+            # per provider: one provider's failing sessions (its API down, its key refused) end its night, not
+            # every other's
+            misses[provider] = 0 if o.decided else misses[provider] + 1
+            if misses[provider] >= max_misses:
+                ended[provider] = f"{misses[provider]} sessions in a row ended without a decision"
+                ended_code[provider] = "provider_failing"
+
+        def land(futures: Iterable[Future[Outcome]]) -> None:
+            for fut in list(futures):
+                settle(flying.pop(fut), fut.result)
+
+        def start_next(pool: ThreadPoolExecutor | None) -> bool:
+            """Start the first pick that can run now, the held-back ones first. False: none can (or *halt*)."""
+            nonlocal halt
+            i = 0
+            while True:
+                held_back = i < len(waiting)
+                if held_back:
+                    pick, provider = waiting[i]
+                    if len(in_flight(provider)) >= per_provider:
+                        i += 1
+                        continue
+                else:
+                    nxt = next(dealt, None)
+                    if nxt is None:
+                        return False
+                    pick = nxt
+                    provider = provider_of(model or route(pick).model) if flying else ""
+                full = limit is not None and len(rep.outcomes) + len(flying) >= limit
+                got: _Flight | str = _WAIT
+                if full and not flying:
                     rep.stopped = f"limit of {limit} packs"
-                    break
-                if all(p in ended for p in budgets):
-                    break  # every provider with a budget is done: no pick left could run
-                reached.add(pick.id)
-                slot = (provider_of(model or (r.model if r else MODEL)), pick.severity)
-                provider = slot[0]
-                if provider in ended or provider not in budgets:
-                    # its provider is done for tonight (or has no budget): the pack waits for it
-                    passed_over(pick, r, ended_code.get(provider, "no_budget"),
-                                ended.get(provider, f"no night budget for {provider}"))
+                    got = _STOP
+                elif all(p in ended for p in budgets):
+                    got = _STOP  # every provider with a budget is done: no pick left could run
+                elif not full:
+                    got = consider(pick)
+                if got in (_WAIT, _STOP):
+                    if not held_back:
+                        waiting.append((pick, provider))
+                    if got == _STOP:
+                        halt = True
+                    if got == _STOP or full:
+                        return False
+                    i += 1
                     continue
-                agent = session_agent(model or (r.model if r else MODEL))
-                if sus := suspension.covering(pick.repo, pick.finding_class or UNCLASSIFIED, agent, output_dir=out):
-                    # a suspension of this repo, class or agent: autonomy.decide answers report for its scope
-                    logger.info("pack-loop: %s suspended for %s (%s)", pick.id, agent, sus["id"])
-                    suspended.add(str(sus["id"]))
-                    passed_over(pick, r, "suspended", f"autonomy suspended ({sus['id']}): {sus['reason']}")
-                    continue  # nothing spent: not a session, not a miss
-                cap = (per_severity or {}).get(provider)
-                if cap is not None and worked[slot] >= cap:
-                    capped.add(f"{provider} {pick.severity or 'unknown'}")
-                    passed_over(pick, r, "severity_cap", f"{provider} worked its {cap} {pick.severity} packs tonight")
-                    continue  # this provider has had its share of this severity tonight: on to the next
-                session_usd, spent = session_cap(provider), spent_by(provider)
-                if provider != ANTHROPIC and session_usd < OUTSIDE_MIN_SESSION_USD:
-                    ended[provider] = (f"budget: ${spent:.2f} spent of ${budgets[provider]:.2f}, less than the "
-                                       f"${OUTSIDE_MIN_SESSION_USD:.2f} a session needs is left")
-                    ended_code[provider] = "night_budget"
-                    passed_over(pick, r, "night_budget", ended[provider])
+                if held_back:
+                    del waiting[i]
+                if not isinstance(got, _Flight):
                     continue
-                if spent + session_usd > budgets[provider]:
-                    ended[provider] = (f"budget: ${spent:.2f} spent, the next session's ${session_usd:.2f} cap would pass "
-                                       f"${budgets[provider]:.2f}")
-                    ended_code[provider] = "night_budget"
-                    passed_over(pick, r, "night_budget", ended[provider])
-                    continue
-                if provider == ANTHROPIC and (month := month_left()) < per_pack_usd:
-                    ended[provider] = (f"budget: the {LANE} lane has ${month:.2f} left this month, "
-                                       f"under the next session's ${per_pack_usd:.2f} cap")
-                    ended_code[provider] = "month_budget"
-                    passed_over(pick, r, "month_budget", ended[provider])
-                    continue
-                if deadline and datetime.now(UTC) >= deadline:
-                    rep.stopped = "deadline"
-                    reached.discard(pick.id)
-                    break
-                if why := synced(pick.repo):  # before the pre-flight, which reads the mirror
-                    skip_preflight(out, rep, pick, why, feedback=False)
-                    continue  # nothing spent: not a session, not a miss
-                if deadline and datetime.now(UTC) >= deadline:  # again: a repo's first fetch can take minutes
-                    rep.stopped = "deadline"
-                    reached.discard(pick.id)
-                    break
-                if plan_limited and provider == ANTHROPIC and billing_for(pick.id) == "plan":
-                    passed_over(pick, r, "plan_limited", "the plan refused a session tonight")
-                    continue  # the plan refused a session tonight: the rest would be refused too (not a miss)
-                if why := check(pick.id, pick.status):
-                    skip_preflight(out, rep, pick, why)
-                    continue  # nothing spent: not a session, not a miss
                 logger.info("pack-loop: %s %s %s", pick.severity, pick.repo, pick.id)
-                try:
-                    o = worker(pick, api=api, output_dir=out, binary=binary, budget_usd=session_usd,
-                               stale_days=stale_days, model=model)
-                except NotStarted as no:  # refused before anything was spent: the provider's night ends, the pick waits
-                    ended[provider], ended_code[provider] = no.why, no.code
-                    passed_over(pick, r, no.code, no.why)
-                    continue
-                o.model = o.model or model or route(pick).model  # spent_by charges the provider the slot routed to
-                rep.outcomes.append(o)
-                worked[slot] += 1
-                _append(out, o)
-                _hold_rule(out, night, o)
-                if o.limited:
-                    plan_limited = True
-                    continue  # a usage refusal says nothing about the pack: not counted as a miss
-                # per provider: one provider's failing sessions (its API down, its key refused) end its night, not
-                # every other's
-                misses[provider] = 0 if o.decided else misses[provider] + 1
-                if misses[provider] >= max_misses:
-                    ended[provider] = f"{misses[provider]} sessions in a row ended without a decision"
-                    ended_code[provider] = "provider_failing"
+                start = partial(session, pick, api=api, output_dir=out, binary=binary, budget_usd=got.usd,
+                                stale_days=stale_days, model=model)
+                if pool is None:
+                    settle(got, start)
+                else:
+                    comparison_sample.premint([got.agent])  # here, one at a time: the session store has no lock
+                    flying[pool.submit(copy_context().run, start)] = got
+                return True
+
+        session = worker
+        pool = None
+        if parallel > 1:
+            from auditor import comparison_sample
+
+            session = comparison_sample.reserving(worker)  # a Claude session's cap, held in the month's lane
+            pool = ThreadPoolExecutor(max_workers=parallel, thread_name_prefix="pack-loop")
+        try:
+            while True:
+                while not halt and len(flying) < parallel and start_next(pool):
+                    pass
+                if not flying:
+                    break
+                land(wait(flying, return_when=FIRST_COMPLETED).done)
         finally:
+            if pool is not None:
+                # also when a session raised, or Ctrl-C: the others finish, and what they spent is booked
+                pool.shutdown(wait=True)
+                for fut in list(flying):
+                    f = flying.pop(fut)
+                    with suppress(Exception):  # the first error is the one raised
+                        settle(f, fut.result)
+            reached.difference_update(p.id for p, _ in waiting)
             close = getattr(dealt, "close", None)
             if close is not None:
                 close()  # an order holding a pick (a lane's repo) lets it go, also when a session raises

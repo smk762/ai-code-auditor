@@ -4,7 +4,7 @@ and hour charts of the active profile's spend. Every figure set against the tota
 profile's spend, as the cap does.
 
 Everything is computed from the spend ledger in local time, so "hungry periods" line up with
-the timers (00:30 conductor, 01:30 batch review, hourly merge poll).
+the timers (00:30 conductor, 00:45 batch review, hourly merge poll).
 
 The JSON also carries a status line for pollers (``usage_status``), in the same vocabulary as
 mithrandir's ``LATEST.json`` envelope: ``summary`` (one line, at most 200 chars), ``spoken``
