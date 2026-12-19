@@ -190,6 +190,10 @@ test.describe("PR fixes", () => {
     await expect(rows.nth(3)).toContainText("plan"); // a plan-billed session is no money spent
     await expect(page.locator("#agents tbody tr").nth(0)).toContainText("50% (1/2)");
     await expect(page.locator("#waiting")).toContainText("harbour#77");
+    const bots = page.locator("#crew tbody tr");
+    await expect(bots).toHaveCount(3);
+    await expect(bots.nth(1)).toContainText("Red CI bot");
+    await expect(bots.nth(2)).toContainText("off");
   });
 
   test("filter by agent and result, in the address", async ({ page }) => {

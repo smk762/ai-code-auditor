@@ -154,10 +154,12 @@ def test_a_push_that_left_the_pr_blocked_is_waste_in_the_cost_report(out: Path) 
 
 
 def test_the_route_serves_one_page_and_refuses_an_unknown_outcome(out: Path) -> None:
-    (out / "pack_loop" / "pr_scanner.json").write_text(json.dumps(
+    (out / "pack_loop" / pr_fixes.scanner_status("red_ci_bot")).write_text(json.dumps(
         {"started_at": NOW.isoformat(), "looked_at": 2, "leased": ["x"], "left": {URL.format(2): "why"}, "later": {}}))
     with TestClient(audit_api.app) as c:
         got = c.get("/audit/prs/fixes.json", params={"days": 365, "limit": 1})
         assert got.status_code == 200 and got.json()["limit"] == 1
-        assert got.json()["scanner"]["waiting"] == [{"url": URL.format(2), "why": "why"}]
+        bots = {b["bot"]: b for b in got.json()["bots"]}
+        assert bots["red_ci_bot"]["last_pass"]["waiting"] == [{"url": URL.format(2), "why": "why"}]
+        assert bots["review_bot"]["last_pass"] is None and c.get("/audit/cleanup.json").json()["bots"] == got.json()["bots"]
         assert c.get("/audit/prs/fixes.json", params={"outcome": "nope"}).status_code == 422

@@ -58,18 +58,6 @@
       "blocked_hours_median": 1.5
     }
   ],
-  "scanner": {
-    "started_at": "2026-01-10T11:56:00+00:00",
-    "looked_at": 2,
-    "stopped": "",
-    "held": 1,
-    "waiting": [
-      {
-        "url": "https://github.com/acme/harbour/pull/77",
-        "why": "a registered PR: its author takes it at GET /audit/work/unblock"
-      }
-    ]
-  },
   "fixes": [
     {
       "url": "https://github.com/acme/lantern/pull/212",
@@ -88,7 +76,8 @@
       "blocked_hours": null,
       "pr_state": "pending",
       "result": "pushed the missing import",
-      "session_id": "s-212"
+      "session_id": "s-212",
+      "bot": "red_ci_bot"
     },
     {
       "url": "https://github.com/acme/lantern/pull/210",
@@ -107,7 +96,8 @@
       "blocked_hours": 1.5,
       "pr_state": "green",
       "result": "pushed kept both sides of the parser change",
-      "session_id": "s-210"
+      "session_id": "s-210",
+      "bot": "conflict_resolution_bot"
     },
     {
       "url": "https://github.com/acme/harbour/pull/199",
@@ -126,7 +116,8 @@
       "blocked_hours": null,
       "pr_state": "red",
       "result": "pushed the missing import",
-      "session_id": "s-199"
+      "session_id": "s-199",
+      "bot": "red_ci_bot"
     },
     {
       "url": "https://github.com/acme/forge/pull/12",
@@ -145,10 +136,57 @@
       "blocked_hours": 0.4,
       "pr_state": "green",
       "result": "reviewed 2 findings, both fixed",
-      "session_id": "s-12"
+      "session_id": "s-12",
+      "bot": "review_bot"
     }
   ],
   "total": 4,
   "limit": 50,
-  "offset": 0
+  "offset": 0,
+  "bots": [
+    {
+      "bot": "conflict_resolution_bot",
+      "works": "conflict",
+      "enabled": true,
+      "status": "ok",
+      "why": "",
+      "requested_by": "",
+      "last_pass": {
+        "started_at": "2026-01-10T11:56:00+00:00",
+        "looked_at": 0,
+        "stopped": "",
+        "held": 0,
+        "waiting": []
+      }
+    },
+    {
+      "bot": "red_ci_bot",
+      "works": "red",
+      "enabled": true,
+      "status": "ok",
+      "why": "",
+      "requested_by": "",
+      "last_pass": {
+        "started_at": "2026-01-10T11:56:00+00:00",
+        "looked_at": 2,
+        "stopped": "",
+        "held": 1,
+        "waiting": [
+          {
+            "url": "https://github.com/acme/harbour/pull/77",
+            "why": "a registered PR: its author takes it at GET /audit/work/unblock"
+          }
+        ]
+      }
+    },
+    {
+      "bot": "review_bot",
+      "works": "review",
+      "enabled": false,
+      "status": "off",
+      "why": "",
+      "requested_by": "",
+      "last_pass": null
+    }
+  ]
 }

@@ -46,7 +46,6 @@ def unattended_model(item: Mapping[str, Any]) -> tuple[str, str]:
     """The model the pack loop can run a session on, unattended, as *item*'s author in its state; ("", why) when it
     has no such harness, so the PR waits for its author to take it interactively. Never another model: an agent in
     :data:`SAME_MODEL` is the same one in another harness."""
-    from auditor.providers import is_outside
     from auditor.trailers import CLAUDE_CODE_TOOL, agent_for, harness_for, parse_agent
 
     author = parse_agent(str(item.get("author") or ""))
@@ -58,8 +57,6 @@ def unattended_model(item: Mapping[str, Any]) -> tuple[str, str]:
         run = SAME_MODEL.get(author, "")
     if not run or (agent_for(run, harness_for(run)) != author and SAME_MODEL.get(author) != run):
         return "", f"the pack loop has no unattended harness that runs as {author or 'its author'}: it waits for that agent"
-    if item.get("state") == "review" and is_outside(run):
-        return "", f"the fix loop has no review session: the review waits for {author} to take it interactively"
     return run, ""
 
 

@@ -176,15 +176,14 @@ def test_the_loop_runs_a_session_only_as_the_author_and_never_another_model() ->
     assert pr_lease.unattended_model({"author": HAIKU, "model": "claude-haiku-5-5", "state": "review"}) == (
         "claude-haiku-5-5", "")
     assert pr_lease.unattended_model({"author": OPUS, "model": "", "state": "red"}) == ("claude-opus-5-5", "")
-    model, why = pr_lease.unattended_model({"author": "fix-loop:grok-4.7", "model": "xai/grok-4.7", "state": "review"})
-    assert model == "" and "interactively" in why
+    assert pr_lease.unattended_model({"author": "fix-loop:grok-4.7", "model": "xai/grok-4.7", "state": "review"}) == (
+        "xai/grok-4.7", "")
     assert pr_lease.unattended_model({"author": "fix-loop:grok-4.7", "model": "xai/grok-4.7", "state": "red"}) == (
         "xai/grok-4.7", "")
-    # Grok in Cursor is Grok over the API (owner, 2026-12-19): the fix loop works its PRs, but has no review session
+    # Grok in Cursor is Grok over the API (owner, 2026-12-19): the fix loop works its PRs
     assert pr_lease.unattended_model({"author": GROK, "model": "", "state": "conflict"}) == ("xai/grok-4.7", "")
     assert pr_lease.unattended_model({"author": GROK, "model": "xai/grok-4.7", "state": "red"}) == ("xai/grok-4.7", "")
-    model, why = pr_lease.unattended_model({"author": GROK, "model": "", "state": "review"})
-    assert model == "" and GROK in why
+    assert pr_lease.unattended_model({"author": GROK, "model": "", "state": "review"}) == ("xai/grok-4.7", "")
     assert pr_lease.unattended_model({"author": GROK, "model": "claude-opus-5-5", "state": "red"})[0] == ""
     other = "antigravity:gemini-4-neon"  # an IDE agent nobody has said is the same one: no harness runs as it
     model, why = pr_lease.unattended_model({"author": other, "model": "", "state": "red"})
@@ -452,11 +451,17 @@ def test_the_steps_start_from_origin_and_record_a_review_after_the_push() -> Non
     assert "`mine` is false" in unblock.instructions("https://a")["prompt"]
 
 
-def test_a_direct_review_call_for_an_outside_model_reports_a_review() -> None:
+def test_an_outside_models_review_runs_in_the_fix_loop_on_that_model(tmp_path: Path, monkeypatch) -> None:
+    from auditor import fix_loop
+
+    seen: dict = {}
+    monkeypatch.setattr(pack_loop, "branch_worktree", lambda checkout, branch: tmp_path)
+    monkeypatch.setattr(fix_loop, "run_review", lambda **kw: seen.update(kw) or {"result": "RESULT: reviewed 0 findings"})
     r = pack_loop.CiResult(url=_url(3), pack_id="p", repo="demo", state="review")
-    r = pack_loop.fix_pr(r, {"branch": "fix/x"}, {}, binary="c", budget_usd=1, model="gemini/gemini-4-neon",
-                         max_fixes=3)
-    assert r.action == "review" and "no unattended review session" in r.error
+    r = pack_loop.fix_pr(r, {"branch": "fix/x", "checkout": str(tmp_path), "reviews": 1}, {}, binary="c", budget_usd=1,
+                         model="gemini/gemini-4-neon", max_fixes=3)
+    assert r.action == "review" and r.result_line.startswith("RESULT: reviewed") and not r.error
+    assert (seen["model"], seen["agent"], seen["pr_url"]) == ("gemini/gemini-4-neon", "fix-loop:gemini-4-neon", _url(3))
 
 
 def test_claim_urls_encode_brackets_and_drop_dot_segment_repos(prs: Path, monkeypatch) -> None:

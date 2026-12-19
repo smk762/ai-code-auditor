@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Cleanup crew:** the PR scanner is now three bots, each on its own 5-minute timer and switch
+  (`config/cleanup_crew.yaml`): `conflict_resolution_bot`, `red_ci_bot` and `review_bot`. They share one day cap, and
+  MCP `cleanup_status` and `cleanup_run` show and prompt them. The fix loop can now review its own models' PRs.
 - **PR fixes page and tracking:** `/ui/prs/fixes` (`GET /audit/prs/fixes.json`) shows each session sent to a blocked
   agent PR and whether it unblocked it. The result feeds the cost report and the trust report's history.
 - **PR scanner covers Grok and Gemini:** fix-loop PRs, and registered Cursor Grok PRs blocked for 30 minutes, under the

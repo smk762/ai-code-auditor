@@ -802,9 +802,11 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="The nightly unit's ExecCondition (auditor/night_start.py): exit 0 and record the start if "
                          "the nightly loop hasn't started yet tonight, else exit 1 so systemd skips the unit")
 
-    ps = sub.add_parser("pr-scanner", help="One pass of the PR scanner (auditor/pr_scanner.py, "
-                        "ai-audit-pr-scanner.timer): a fix or review session, as its author, for each blocked agent PR, "
-                        "under spend.pr_scanner_day_usd; a pass with nothing to do spends nothing")
+    ps = sub.add_parser("pr-scanner", help="One pass of the cleanup crew's PR bots (auditor/pr_scanner.py): a "
+                        "conflict, CI-fix or review session, as its author, for each blocked agent PR, under "
+                        "spend.pr_scanner_day_usd; a pass with nothing to do spends nothing")
+    ps.add_argument("--bot", default="", choices=["", "conflict_resolution_bot", "red_ci_bot", "review_bot"],
+                    help="The one bot to run (its own timer); default: each in turn")
     ps.add_argument("--dry-run", action="store_true", help="List what it would work and what it leaves; no session")
     ps.add_argument("--claude", default="", help="Claude Code binary (default $AI_AUDIT_PACK_LOOP_CLAUDE or claude)")
     ps.add_argument("--json", action="store_true", help="Print the pass as JSON")
@@ -1522,10 +1524,11 @@ def _run_pr_scanner(args, out: str) -> None:
         return
     if not args.dry_run and not public_base_url():
         raise SystemExit("pr-scanner: AI_AUDIT_PUBLIC_BASE_URL is unset; the sessions need the audit API")
-    rep = pr_scanner.scan(out, binary=args.claude or pack_loop.default_binary(), day_usd=day,
-                          per_session_usd=limits.number("spend.pack_loop_session_usd"), dry_run=args.dry_run)
-    print(json.dumps({**asdict(rep), "spent": rep.spent}, indent=1, default=str) if args.json
-          else pr_scanner.render(rep))
+    reps = [pr_scanner.scan(out, pr_scanner.bot(name), binary=args.claude or pack_loop.default_binary(), day_usd=day,
+                            per_session_usd=limits.number("spend.pack_loop_session_usd"), dry_run=args.dry_run)
+            for name in ([args.bot] if args.bot else pr_scanner.BOTS)]
+    print(json.dumps([{**asdict(r), "spent": r.spent} for r in reps], indent=1, default=str) if args.json
+          else "\n".join(pr_scanner.render(r) for r in reps))
 
 
 def _claim_night(out: str) -> None:

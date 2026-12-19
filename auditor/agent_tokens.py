@@ -178,6 +178,7 @@ WORK_ROUTES = frozenset({
     ("POST", "/audit/prs/opened"),  # who opened a PR, from this token; the record never feeds merge trust (#1022)
     ("POST", "/audit/work/unblock/{repo}/{pr}/claim"),  # a lease on one's own blocked PR (auditor/unblock.py)
     ("POST", "/audit/work/unblock/{repo}/{pr}/release"),
+    ("POST", "/audit/cleanup/{bot}/run"),  # the bot's next pass skips its retry wait; every cap holds (pr_scanner)
 })
 
 

@@ -79,6 +79,7 @@ class PrFix(Shape):
     pr_state: str
     result: str
     session_id: str
+    bot: str
 
 
 class WaitingPr(Shape):
@@ -86,12 +87,26 @@ class WaitingPr(Shape):
     why: str
 
 
-class ScannerPass(Shape):
+class BotPass(Shape):
     started_at: str
     looked_at: int
     stopped: str
     held: int
     waiting: list[WaitingPr]
+
+
+class CleanupBot(Shape):
+    bot: str
+    works: Literal["conflict", "red", "review"]
+    enabled: bool
+    status: str
+    why: str
+    requested_by: str
+    last_pass: BotPass | None
+
+
+class CleanupStatus(Shape):
+    bots: list[CleanupBot]
 
 
 class PrFixes(Shape):
@@ -100,7 +115,7 @@ class PrFixes(Shape):
     totals: FixTally
     blocked: BlockedStretches
     agents: list[AgentFixes]
-    scanner: ScannerPass | None
+    bots: list[CleanupBot]
     fixes: list[PrFix]
     total: int
     limit: int

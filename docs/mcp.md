@@ -50,6 +50,10 @@ prompts as a supported capability; where it offers no way to pick one, paste the
 Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when this list drifts from it. The API's
 `/ui/mcp` page shows the same tools with each argument's type and default.
 
+### `cleanup_status()`
+
+**Read-only.** The cleanup crew's bots, which run every 5 minutes on the host: conflict_resolution_bot, red_ci_bot and review_bot. Each with whether it is on, its standing, its last pass, and why each blocked PR it left has no session.
+
 ### `merge_decide(repo, pr)`
 
 **Read-only.** Whether the agent behind PR pr may merge it: its rank (report, pr, merge), may_merge, sensitive and the reason, derived on the server from the PR on GitHub and the validate_patch run that resolved packs on its exact diff (derived says what was found). Nothing you send but the repo and the PR number counts. route says whether the server's merge route would merge it now, a person's merge grant included: route.would_merge true (and you are route.agent) means call merge_pr; the route still checks route.not_checked (PR state, CI on the head) itself. Otherwise the PR waits for a person: say why in one line, from route.reasons. Never merge any other way.
@@ -89,6 +93,10 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 ### `work_handoff(ids, repo)`
 
 **Read-only.** Instructions for working the given packs (comma-separated ids, any kind; the 25 most severe per repo are handed over): the same text the work and findings pages copy for a person to paste. With repo, ids from other repos are skipped; without it, each repo gets its own part. prompt is the instructions, ids the packs handed over, skipped the ones left out and why (not open or unverified, another repo, unknown, over the cap).
+
+### `cleanup_run(bot)`
+
+**Changes state (needs the token).** Ask for one bot's next pass, within 5 minutes, to skip the wait between two sessions on a PR. It starts nothing itself: the bot's switch, the day cap, the leases and each PR's number of attempts still hold.
 
 ### `merge_pr(repo, pr)`
 

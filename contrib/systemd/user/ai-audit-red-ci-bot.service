@@ -1,5 +1,5 @@
 [Unit]
-Description=AI Code Auditor — PR scanner: a session, as its author, for each red, conflicting or unreviewed agent PR
+Description=AI Code Auditor — cleanup crew: a session, as its author, for an agent PR with red CI
 Documentation=file://%h/ai-code-auditor/contrib/systemd/user/README.md
 After=network-online.target
 Wants=network-online.target
@@ -12,8 +12,8 @@ WorkingDirectory=%h/ai-code-auditor
 EnvironmentFile=-%h/ai-code-auditor/.env
 # claude lives in ~/.local/bin, which the user manager's PATH leaves out.
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-# Claude and fix-loop (Grok, Gemini) sessions, under spend.pr_scanner_day_usd a day and the pr_scanner lane's month (config/limits.yaml); a
+# Claude and fix-loop (Grok, Gemini) sessions, under the crew's one spend.pr_scanner_day_usd a day and the pr_scanner lane's month (config/limits.yaml); a
 # pass with nothing to do reads the PRs and stops. It holds a lease per PR, not the pack loop's run lock, so it runs
 # beside a nightly or day run (auditor/pr_scanner.py).
-ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit pr-scanner
+ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit pr-scanner --bot red_ci_bot
 TimeoutStartSec=4h
