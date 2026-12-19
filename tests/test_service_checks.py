@@ -33,7 +33,9 @@ def _jobs(tmp_path: Path, *units: dict, at: datetime = NOW) -> dict[str, dict]:
 
 
 def _report(tmp_path: Path, *checks: watchdog.Check) -> None:
-    watchdog.write_report(list(checks), tmp_path)
+    """A whole run: the two checks every full run has are added as passing where *checks* has none."""
+    ran = {c.name.split(":", 1)[0] for c in checks}
+    watchdog.write_report([*checks, *(watchdog.Check(f, "ok", "fine") for f in ("services", "jobs") if f not in ran)], tmp_path)
 
 
 def test_a_service_that_is_down_fails_and_names_the_jobs_that_need_it() -> None:
@@ -147,7 +149,7 @@ def test_an_only_run_keeps_what_the_other_checks_found(tmp_path: Path) -> None:
     assert read()["ran_at"] == ran_at  # a run of one check doesn't hide a stopped watchdog
     (tmp_path / "watchdog.json").unlink()
     watchdog.write_report([watchdog.Check("poll", "ok", "fine")], tmp_path, partial=True)
-    assert [a["kind"] for a in alerts.open_alerts(tmp_path)["alerts"]] == ["watchdog"]
+    assert alerts.open_alerts(tmp_path)["alerts"][0]["kind"] == "watchdog"
 
 
 def test_unchecked_jobs_and_a_crashed_check_are_never_all_clear(tmp_path: Path) -> None:
@@ -156,6 +158,31 @@ def test_unchecked_jobs_and_a_crashed_check_are_never_all_clear(tmp_path: Path) 
     got = alerts.open_alerts(tmp_path)["alerts"]
     assert [(a["name"], a["kind"], a["level"]) for a in got] == [
         ("services", "service", "critical"), ("jobs:snapshot", "job", "warn")]
+
+
+def test_a_report_without_the_service_and_job_checks_is_not_all_clear(tmp_path: Path) -> None:
+    """The API is rebuilt before the host's checkout moves: the old watchdog's report has neither."""
+    watchdog.write_report([watchdog.Check("poll", "ok", "fine")], tmp_path)
+    got = alerts.open_alerts(tmp_path)["alerts"]
+    assert [(a["name"], a["level"]) for a in got] == [("services", "warn"), ("jobs", "warn")]
+
+
+def test_an_alert_says_which_check_failed(tmp_path: Path) -> None:
+    _report(tmp_path, watchdog.Check("model:scan (m)", "fail", "AuthenticationError: 401"),
+            watchdog.Check("lanes:audit", "fail", "nothing since 11-21"), watchdog.Check("services:x", "fail", "X is down"))
+    assert {a["text"] for a in alerts.open_alerts(tmp_path)["alerts"]} == {
+        "model:scan (m): AuthenticationError: 401", "lanes:audit: nothing since 11-21", "X is down"}
+
+
+def test_a_webhook_the_sender_would_skip_is_down(monkeypatch) -> None:
+    def whys() -> dict[str, str]:
+        return {d.id: d.probe() for d in service_checks.dependencies() if d.id.startswith("webhook-s")}
+
+    monkeypatch.delenv("SCOUT_TOKEN", raising=False)
+    monkeypatch.setenv("AI_AUDIT_STATUS_WEBHOOKS", '[{"name": "scout", "url": "https://h.example/x", "token_env": "SCOUT_TOKEN"}]')
+    assert "SCOUT_TOKEN is unset" in whys()["webhook-scout"]
+    monkeypatch.setenv("AI_AUDIT_STATUS_WEBHOOKS", "[{half")
+    assert "not JSON" in whys()["webhook-settings-0"]
 
 
 def test_a_bad_embedder_setting_is_its_own_failure_and_the_rest_are_still_probed(monkeypatch) -> None:

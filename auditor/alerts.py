@@ -59,9 +59,18 @@ def open_alerts(output_dir: str | Path, *, now: datetime | None = None) -> dict[
     for c in rep["checks"]:
         name, kind = str(c["name"]), _kind(str(c["name"]))
         if c["status"] == "fail" or (c["status"] == "warn" and name.startswith(("services:", "jobs:"))):
+            detail = str(c.get("detail") or "")
+            if not name.startswith(("services:", "jobs:")):  # the others' details don't say what they are about
+                detail = f"{name}: {detail}" if detail else name
             out.append({"name": name, "kind": kind, "level": "critical" if c["status"] == "fail" else "warn",
-                        "text": str(c.get("detail") or name), "next_step": str(c.get("next_step") or ""),
+                        "text": detail or name, "next_step": str(c.get("next_step") or ""),
                         "affects": [str(a) for a in c.get("affects") or []], "since": str(c.get("since") or ran_at)})
+    ran = {str(c["name"]).split(":", 1)[0] for c in rep["checks"]}
+    for family, kind in (("services", "service"), ("jobs", "job")):
+        if family not in ran:  # a host checkout older than this API, or only --only runs so far
+            out.append({"name": family, "kind": kind, "level": "warn", "affects": [], "since": ran_at,
+                        "text": f"The last watchdog report has no {family} check, so no {kind} was checked",
+                        "next_step": "Update the host's checkout if it is behind, then run ai-audit watchdog there"})
     if stopped := _stopped(ran_at, now or datetime.now(UTC)):
         out.append(stopped)
     out.sort(key=lambda a: (a["kind"] != "watchdog", a["level"] != "critical", _RANK[a["kind"]]))

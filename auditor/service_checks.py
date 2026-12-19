@@ -191,7 +191,17 @@ def dependencies() -> list[Dependency]:
             out.append(Dependency(f"provider-{pid}", f"{BY_ID[pid].label} API", partial(probe_provider_key, pid), PACK_LOOPS[:1],
                                   f"Check the provider's status page, then the key in {key_var(pid)}"))
     hooks = [("mithrandir", mithrandir_webhook_url())] if active() is None else []
-    hooks += [(t.name, t.url) for t in extra_webhook_targets()[0]]
+    targets, errors = extra_webhook_targets()
+    for i, error in enumerate(errors):  # a target the sender skips with only a log line
+        out.append(Dependency(f"webhook-settings-{i}", "Status webhook settings", partial(str, error),
+                              ("alerts and night reports sent there",), "Fix AI_AUDIT_STATUS_WEBHOOKS in .env"))
+    for t in targets:
+        if t.token_env and not os.getenv(t.token_env, "").strip():
+            out.append(Dependency(f"webhook-{t.name}", f"Status webhook {t.name}",
+                                  partial(str, f"{t.token_env} is unset, so nothing is sent to it"),
+                                  ("alerts and night reports sent there",), f"Set {t.token_env} in .env"))
+        else:
+            hooks.append((t.name, t.url))
     for name, url in hooks:
         if url:
             out.append(Dependency(f"webhook-{name}", f"Status webhook {name}",
