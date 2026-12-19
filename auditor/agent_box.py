@@ -240,7 +240,13 @@ def _ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner, build: bool)
     net = json.loads(_docker(["network", "inspect", cfg.network], run=run).stdout)[0]
     if not net.get("Internal"):
         raise BoxRefused(f"docker network {cfg.network} exists but isn't --internal: remove it and run again")
-    subnet = net["IPAM"]["Config"][0]["Subnet"]
+    # A network created without an explicit subnet, or whose IPAM was altered, can have an empty Config.
+    # Indexing it would crash; an empty subnet would also be wrong in the proxy's BOX_ALLOW rule.
+    configs = (net.get("IPAM") or {}).get("Config")
+    first = configs[0] if isinstance(configs, list) and configs else None
+    subnet = first.get("Subnet") if isinstance(first, dict) else None
+    if not isinstance(subnet, str) or not subnet:
+        raise BoxRefused(f"docker network {cfg.network} has no subnet: remove it and recreate it with an explicit subnet")
     src = image_source()
     for image, dockerfile in ((cfg.image, "Dockerfile"), (cfg.proxy_image, "proxy.Dockerfile")):
         got = _docker(["image", "inspect", "-f", "{{index .Config.Labels \"" + LABEL + ".src\"}}", image], run=run,
