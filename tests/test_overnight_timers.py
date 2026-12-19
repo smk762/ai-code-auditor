@@ -40,6 +40,28 @@ def test_every_shipped_timer_is_copied_rewritten_and_enabled() -> None:
         assert service in rewritten, f"{service}'s home path is never rewritten"
 
 
+def _opt_in_branch_end(script: str, start: int) -> int | None:
+    """Index of this opt-in ``if``'s closing ``fi``, or of the next top-level ``if [[ "$``.
+
+    The next ``exit 0`` is not a bound: a branch that falls through would run into a later block,
+    and that block's ``rewrite_home`` / ``enable --now`` would make the needle checks pass falsely.
+    """
+    depth = 0
+    pos = start
+    for i, line in enumerate(script[start:].splitlines(keepends=True)):
+        if i and line.startswith('if [[ "$'):
+            return pos
+        head = line.lstrip()
+        if re.match(r"if(?:\s|$)", head):
+            depth += 1
+        elif re.match(r"fi(?:\s|#|;|$)", head):
+            depth -= 1
+            if depth == 0:
+                return pos
+        pos += len(line)
+    return None
+
+
 def test_an_opt_in_timer_is_installed_only_by_its_flag() -> None:
     first = SCRIPT.index('cp -f "$ROOT/contrib/systemd/user/ai-audit-rest.service"')  # the default install's start
     default = SCRIPT[first:]
@@ -49,10 +71,59 @@ def test_an_opt_in_timer_is_installed_only_by_its_flag() -> None:
         assert timer not in default and service not in default, f"the default install takes {timer}"
         assert f"{flag})" in SCRIPT, f"{flag} is not an option"
         start = SCRIPT.index(f'if [[ "${var}" == 1 ]]; then\n  cp')
-        branch = SCRIPT[start:SCRIPT.index("exit 0", start)]
+        end = _opt_in_branch_end(SCRIPT, start)
+        assert end is not None and SCRIPT[end:].startswith(("fi", 'if [[ "$')), f"no branch delimiter for {var}"
+        branch = SCRIPT[start:end]
+        # missing exit 0 must fail here, not widen the slice to a later block's exit 0
+        assert "exit 0" in branch, f"{var} opt-in does not exit before the next block"
         for needle in (f'contrib/systemd/user/{timer}"', f'contrib/systemd/user/{service}"',
                        f"rewrite_home {service}", f"enable --now {timer}"):
             assert needle in branch, needle
+
+
+def test_opt_in_branch_slice_stops_at_its_fi() -> None:
+    # needles and exit 0 live only past this fi: the old exit-0 bound would count them as this branch's
+    fallen = (
+        'if [[ "$DAY_LOOP" == 1 ]]; then\n'
+        '  cp -f "$ROOT/contrib/systemd/user/ai-audit-pack-loop-day.timer" "$UNIT_DIR/"\n'
+        "fi\n"
+        'if [[ "$SCANNER" == 1 ]]; then\n'
+        '  cp -f "$ROOT/contrib/systemd/user/ai-audit-pack-loop-day.service" "$UNIT_DIR/"\n'
+        "  rewrite_home ai-audit-pack-loop-day.service\n"
+        "  systemctl --user enable --now ai-audit-pack-loop-day.timer\n"
+        "  exit 0\n"
+        "fi\n"
+    )
+    start = fallen.index('if [[ "$DAY_LOOP" == 1 ]]; then\n  cp')
+    end = _opt_in_branch_end(fallen, start)
+    assert end is not None and fallen[end:].startswith("fi"), "delimiter not found"
+    branch = fallen[start:end]
+    assert "exit 0" not in branch
+    assert "rewrite_home ai-audit-pack-loop-day.service" not in branch
+    assert "enable --now ai-audit-pack-loop-day.timer" not in branch
+    widened = fallen[start:fallen.index("exit 0", start)]
+    assert "enable --now ai-audit-pack-loop-day.timer" in widened
+
+    # a nested if [[ "$ENABLE" must not end the branch before its own exit 0
+    nested = (
+        'if [[ "$DAY_LOOP" == 1 ]]; then\n'
+        '  cp -f "$ROOT/contrib/systemd/user/ai-audit-pack-loop-day.service" "$UNIT_DIR/"\n'
+        '  if [[ "$ENABLE" == 1 ]]; then\n'
+        "    systemctl --user enable --now ai-audit-pack-loop-day.timer\n"
+        "  fi\n"
+        "  exit 0\n"
+        "fi\n"
+        'if [[ "$SCANNER" == 1 ]]; then\n'
+        "  exit 0\n"
+        "fi\n"
+    )
+    start = nested.index('if [[ "$DAY_LOOP" == 1 ]]; then\n  cp')
+    end = _opt_in_branch_end(nested, start)
+    assert end is not None and nested[end:].startswith("fi\n"), "delimiter not found"
+    branch = nested[start:end]
+    assert "enable --now ai-audit-pack-loop-day.timer" in branch
+    assert "exit 0" in branch
+    assert 'if [[ "$SCANNER"' not in branch
 
 
 def _rewrite_home(tmp_path: Path, root: str) -> str:

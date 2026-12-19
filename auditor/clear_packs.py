@@ -204,7 +204,7 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
         "",
         "For each pack:",
         f"1. Get the next one: MCP packs_next(repo, severity=\"{sev}\", skip=[...]) or curl -s "
-        f"'{base}/audit/work/next?{next_q}'. It answers the most severe open pack the nightly loop would pick, "
+        f"\"{base}/audit/work/next?{next_q}\". It answers the most severe open pack the nightly loop would pick, "
         "with its brief, and how many are left per severity (`remaining`). It claims nothing. It never hands out a "
         "pack a fixed comparison sample is waiting to work. An answer with `none` means stop.",
         *[f"{i}. {step}" for i, step in enumerate(steps, start=2)],
@@ -233,5 +233,5 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
     slash = " ".join([SLASH, sev, str(n) if n else "all", *([repo] if repo else [])])
     return {"repo": repo, "severity": sev, "count": n, "prompt": "\n".join(lines), "url": url, "slash": slash,
             "instruction": f"Fetch your instructions from the ai-code-auditor and follow them: "
-                           f"curl -s '{url}&format=text'"}
+                           f"curl -s \"{url}&format=text\""}
 

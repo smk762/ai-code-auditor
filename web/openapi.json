@@ -439,6 +439,111 @@
         "title": "AgentEfficiency",
         "type": "object"
       },
+      "AgentFixes": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "blocked_hours_median": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked Hours Median"
+          },
+          "cleared": {
+            "title": "Cleared",
+            "type": "integer"
+          },
+          "cleared_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleared Rate"
+          },
+          "closed": {
+            "title": "Closed",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "handed_over": {
+            "title": "Handed Over",
+            "type": "integer"
+          },
+          "judged": {
+            "title": "Judged",
+            "type": "integer"
+          },
+          "prs": {
+            "title": "Prs",
+            "type": "integer"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "still_blocked": {
+            "title": "Still Blocked",
+            "type": "integer"
+          },
+          "unknown": {
+            "title": "Unknown",
+            "type": "integer"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          },
+          "usd_per_cleared": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd Per Cleared"
+          },
+          "waiting": {
+            "title": "Waiting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sessions",
+          "prs",
+          "cleared",
+          "still_blocked",
+          "handed_over",
+          "failed",
+          "closed",
+          "waiting",
+          "unknown",
+          "judged",
+          "cleared_rate",
+          "usd",
+          "usd_per_cleared",
+          "agent",
+          "blocked_hours_median"
+        ],
+        "title": "AgentFixes",
+        "type": "object"
+      },
       "AgentPr": {
         "additionalProperties": false,
         "properties": {
@@ -1935,6 +2040,42 @@
           "net"
         ],
         "title": "BilledService",
+        "type": "object"
+      },
+      "BlockedStretches": {
+        "additionalProperties": false,
+        "properties": {
+          "cleared": {
+            "title": "Cleared",
+            "type": "integer"
+          },
+          "cleared_without_session": {
+            "title": "Cleared Without Session",
+            "type": "integer"
+          },
+          "hours_median": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hours Median"
+          },
+          "open": {
+            "title": "Open",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cleared",
+          "open",
+          "cleared_without_session",
+          "hours_median"
+        ],
+        "title": "BlockedStretches",
         "type": "object"
       },
       "Boundary": {
@@ -6787,6 +6928,94 @@
           "insufficient"
         ],
         "title": "FixOutcomes",
+        "type": "object"
+      },
+      "FixTally": {
+        "additionalProperties": false,
+        "properties": {
+          "cleared": {
+            "title": "Cleared",
+            "type": "integer"
+          },
+          "cleared_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleared Rate"
+          },
+          "closed": {
+            "title": "Closed",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "handed_over": {
+            "title": "Handed Over",
+            "type": "integer"
+          },
+          "judged": {
+            "title": "Judged",
+            "type": "integer"
+          },
+          "prs": {
+            "title": "Prs",
+            "type": "integer"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "still_blocked": {
+            "title": "Still Blocked",
+            "type": "integer"
+          },
+          "unknown": {
+            "title": "Unknown",
+            "type": "integer"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          },
+          "usd_per_cleared": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd Per Cleared"
+          },
+          "waiting": {
+            "title": "Waiting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sessions",
+          "prs",
+          "cleared",
+          "still_blocked",
+          "handed_over",
+          "failed",
+          "closed",
+          "waiting",
+          "unknown",
+          "judged",
+          "cleared_rate",
+          "usd",
+          "usd_per_cleared"
+        ],
+        "title": "FixTally",
         "type": "object"
       },
       "FlowEdge": {
@@ -14461,6 +14690,196 @@
         "title": "PrDep",
         "type": "object"
       },
+      "PrFix": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "author": {
+            "title": "Author",
+            "type": "string"
+          },
+          "billing": {
+            "title": "Billing",
+            "type": "string"
+          },
+          "blocked_hours": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked Hours"
+          },
+          "cleared_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleared At"
+          },
+          "kind": {
+            "enum": [
+              "fix",
+              "review"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "minutes": {
+            "title": "Minutes",
+            "type": "number"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "outcome": {
+            "enum": [
+              "cleared",
+              "still_blocked",
+              "handed_over",
+              "failed",
+              "closed",
+              "waiting",
+              "unknown"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "pr_state": {
+            "title": "Pr State",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "result": {
+            "title": "Result",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "usd": {
+            "title": "Usd",
+            "type": "number"
+          },
+          "was": {
+            "title": "Was",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "repo",
+          "number",
+          "was",
+          "kind",
+          "agent",
+          "author",
+          "started_at",
+          "minutes",
+          "usd",
+          "billing",
+          "outcome",
+          "cleared_at",
+          "blocked_hours",
+          "pr_state",
+          "result",
+          "session_id"
+        ],
+        "title": "PrFix",
+        "type": "object"
+      },
+      "PrFixes": {
+        "additionalProperties": false,
+        "properties": {
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/AgentFixes"
+            },
+            "title": "Agents",
+            "type": "array"
+          },
+          "blocked": {
+            "$ref": "#/components/schemas/BlockedStretches"
+          },
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "fixes": {
+            "items": {
+              "$ref": "#/components/schemas/PrFix"
+            },
+            "title": "Fixes",
+            "type": "array"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "scanner": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScannerPass"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/FixTally"
+          }
+        },
+        "required": [
+          "generated_at",
+          "days",
+          "totals",
+          "blocked",
+          "agents",
+          "scanner",
+          "fixes",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "PrFixes",
+        "type": "object"
+      },
       "PrLease": {
         "additionalProperties": false,
         "properties": {
@@ -19080,6 +19499,43 @@
         "title": "SavingsSummary",
         "type": "object"
       },
+      "ScannerPass": {
+        "additionalProperties": false,
+        "properties": {
+          "held": {
+            "title": "Held",
+            "type": "integer"
+          },
+          "looked_at": {
+            "title": "Looked At",
+            "type": "integer"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "string"
+          },
+          "stopped": {
+            "title": "Stopped",
+            "type": "string"
+          },
+          "waiting": {
+            "items": {
+              "$ref": "#/components/schemas/WaitingPr"
+            },
+            "title": "Waiting",
+            "type": "array"
+          }
+        },
+        "required": [
+          "started_at",
+          "looked_at",
+          "stopped",
+          "held",
+          "waiting"
+        ],
+        "title": "ScannerPass",
+        "type": "object"
+      },
       "ScopeRule": {
         "additionalProperties": false,
         "properties": {
@@ -23610,6 +24066,25 @@
         "title": "WaitingLabels",
         "type": "object"
       },
+      "WaitingPr": {
+        "additionalProperties": false,
+        "properties": {
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "why"
+        ],
+        "title": "WaitingPr",
+        "type": "object"
+      },
       "Waste": {
         "additionalProperties": false,
         "properties": {
@@ -25460,6 +25935,28 @@
               }
             ],
             "title": "Pack Revert Rate"
+          },
+          "pr_fix_cleared_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pr Fix Cleared Rate"
+          },
+          "pr_fixes_judged": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pr Fixes Judged"
           },
           "recurrence_observed": {
             "anyOf": [
@@ -28949,6 +29446,115 @@
           }
         },
         "summary": "Get Pr Intel Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/prs/fixes.json": {
+      "get": {
+        "description": "The fix and review sessions on red, conflicting and unreviewed agent PRs, newest first, each with what became of\nthe PR; the totals and rates per agent over *days* (the filters narrow only ``fixes``); and the PR scanner's last\npass. Read-only, no auth, no forge call.",
+        "operationId": "get_pr_fixes_audit_prs_fixes_json_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 365,
+              "minimum": 1,
+              "title": "Days",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "the agent the session ran as; omit: every agent",
+            "in": "query",
+            "name": "agent",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "the agent the session ran as; omit: every agent",
+              "maxLength": 200,
+              "title": "Agent",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "outcome",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "cleared",
+                    "still_blocked",
+                    "handed_over",
+                    "failed",
+                    "closed",
+                    "waiting",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "const": "",
+                  "type": "string"
+                }
+              ],
+              "default": "",
+              "title": "Outcome"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrFixes"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Pr Fixes",
         "tags": [
           "ui"
         ]

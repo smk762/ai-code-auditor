@@ -555,7 +555,7 @@ def _held_seed(name: str, held: set[str], report: dict[str, Any] | None) -> dict
     """The runner's ``seed`` while a suspension waits on *name*: the seed of the report that failed. Otherwise none,
     and the runner draws the current week's sample."""
     seed = (report or {}).get("seed") if name in held else None
-    return {"seed": str(seed)} if seed else {}
+    return {"seed": str(seed)} if seed is not None and seed != "" else {}
 
 
 def evaluate_quietly(output_dir: str | Path | None = None, *, seeded_runner: Callable[..., Any] | None = None,

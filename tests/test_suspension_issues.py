@@ -76,6 +76,38 @@ def test_the_issue_closes_with_the_run_that_lifted_it(tmp_path: Path) -> None:
     assert suspension_issues.sync(tmp_path, github=(SLUG, gh))["closed"] == []  # once
 
 
+def test_a_parenthesised_tag_before_the_suspension_id_still_closes_the_issue(tmp_path: Path) -> None:
+    gh = FakeGitHub()
+    sus = suspension.suspend(reason="", by="auto:rules.fixtures", gates=["rules.fixtures"], output_dir=tmp_path,
+                             now=datetime.now(UTC) - timedelta(hours=5))
+    suspension_issues.sync(tmp_path, gates_report=_red("rules.fixtures"), github=(SLUG, gh))
+    gh.issues[0]["title"] = gh.issues[0]["title"].replace(" (", " (urgent) (", 1)
+    gh.issues.append({"number": 2, "state": "open", "title": "Autonomy suspended (manual): unrelated note",
+                      "labels": ["P0"]})
+    # While active, find() still matches the edited issue and opens no duplicate.
+    again = suspension_issues.sync(tmp_path, gates_report=_red("rules.fixtures"), github=(SLUG, gh))
+    assert again["opened"] == [] and len(gh.issues) == 2
+    # Once lifted, the close loop extracts the same suspension id and closes #1 (leaving #2 alone).
+    green = {"at": datetime.now(UTC).isoformat(),
+             "gates": [{"id": "rules.fixtures", "status": "pass", "op": ">=", "threshold": 1.0}]}
+    assert suspension.auto_resume(green, output_dir=tmp_path)[0]
+    assert suspension_issues.sync(tmp_path, github=(SLUG, gh))["closed"] == ["#1"]
+    assert gh.issues[0]["state"] == "closed" and gh.issues[1]["state"] == "open"
+    assert sus["id"] in gh.issues[0]["title"]
+
+
+def test_find_and_close_agree_when_a_title_mentions_another_suspension_id(tmp_path: Path) -> None:
+    gh = FakeGitHub()
+    older = suspension.suspend(reason="", by="auto:rules.fixtures", gates=["rules.fixtures"], output_dir=tmp_path,
+                               now=datetime.now(UTC) - timedelta(hours=5))
+    newer = suspension.suspend(reason="", by="auto:evidence.seeded_recall", gates=["evidence.seeded_recall"],
+                               output_dir=tmp_path, now=datetime.now(UTC) - timedelta(hours=4))
+    gh.issues.append({"number": 1, "state": "open", "labels": ["P0"],
+                      "title": f"Autonomy suspended ({older['id']}): see also ({newer['id']})"})
+    done = suspension_issues.sync(tmp_path, gates_report=_red("evidence.seeded_recall"), github=(SLUG, gh))
+    assert done["opened"] == ["#2"] and newer["id"] in gh.issues[1]["title"]
+
+
 def test_the_lifted_comment_screens_the_reason_before_it_leaves_the_host(tmp_path: Path) -> None:
     gh = FakeGitHub()
     sus = suspension.suspend(reason="", by="auto:rules.fixtures", gates=["rules.fixtures"], output_dir=tmp_path,
