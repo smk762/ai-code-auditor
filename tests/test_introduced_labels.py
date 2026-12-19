@@ -202,6 +202,36 @@ def test_a_lookup_that_failed_is_not_cached_and_a_label_reads_afresh(world, tmp_
     assert (c["side"], c["pr_number"]) == ("agent", 7)
 
 
+def test_a_later_commit_ending_with_the_pr_number_does_not_overwrite_the_squash_title(
+        tmp_path: Path, monkeypatch) -> None:
+    """shas puts the squash commit first. A later first-parent subject that also ends (#n) — a cherry-pick or
+    sub-PR — must not replace that title (it feeds is_agent_pr)."""
+    m = tmp_path / "sq"
+    m.mkdir()
+    _git(m, "init", "-q", "-b", "dev")
+    _git(m, "remote", "add", "origin", "https://github.com/o/demo.git")
+    (m / "a.py").write_text("x = 0\n")
+    _git(m, "add", ".")
+    _git(m, "commit", "-qm", "base")
+    before = _git(m, "rev-parse", "HEAD")
+    (m / "a.py").write_text("x = 1\n")
+    _git(m, "commit", "-qam", "cherry-picked sub-PR (#8)")
+    (m / "a.py").write_text("x = 2\n")
+    _git(m, "commit", "-qam", "the real squash title (#8)")
+    after = _git(m, "rev-parse", "HEAD")
+    out = tmp_path / "out"
+    (out / "agent_packs").mkdir(parents=True)
+    (out / "agent_packs" / "INDEX.json").write_text(json.dumps({"packs": [
+        _entry(1, file_path=str(m / "a.py"), line=1, run_id="merge-sq-1")]}))
+    (out / "merge_audits.jsonl").write_text(json.dumps({"run_id": "merge-sq-1", "repo": "demo",
+                                                        "before": before, "after": after}) + "\n")
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
+    monkeypatch.setattr("auditor.repo_paths.mirror_paths", lambda *a, **k: {"demo": m})
+    (c,) = TestClient(audit_api.app, raise_server_exceptions=False).get("/audit/introduced-labels.json").json()["items"]
+    assert (c["pr_number"], c["pr_title"]) == (8, "the real squash title (#8)")
+
+
 def test_a_big_merged_pr_keeps_its_merge_commit_and_title(tmp_path: Path) -> None:
     m = tmp_path / "big"
     m.mkdir()
