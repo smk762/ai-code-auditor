@@ -91,7 +91,8 @@ def test_the_judge_never_writes_through_a_link_out_of_its_tree(tmp_path: Path, m
     task = fixer_eval.Task("pack-r-1", "r", "sha", "lib/x.py", "LOW", [])
     with pytest.raises(ValueError):
         fixer_eval.judge(task, candidate, tmp_path, tmp_path / "w", tmp_path / "v", suite=lambda t: {})
-    assert not (outside / "x.py").exists()
+    # Any name through the link (a report, a rename, a sidecar), not only the candidate's x.py.
+    assert list(outside.iterdir()) == []
 
 
 def test_a_test_path_never_reads_files_outside_the_root(trees) -> None:  # 9a3feaed7f
