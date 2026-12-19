@@ -96,6 +96,7 @@ from auditor import yamlio
 from auditor.finding_match import came_back_score, is_rule_id, reworded_score
 from auditor.fsutil import atomic_write_text
 from auditor.repo_paths import anchored, mirror_paths, rel_path, suite_repos
+from auditor.trailers import PACK_ID_RE
 
 logger = logging.getLogger(__name__)
 
@@ -127,7 +128,6 @@ NON_FINDING_KINDS = frozenset({"world_model", "architecture", "extraction", "inv
 REOPEN_STATUSES = frozenset({"open", "claimed", "in_progress"})
 _TOOL_RE = re.compile(r"\btool=([a-z_+]+)")
 _EVIDENCE_RE = re.compile(r"\bevidence=([a-z_]+)")
-PACK_ID_RE = re.compile(r"\bpack-[a-z0-9][a-z0-9-]*-[0-9a-f]{10}\b")
 _AGENT_PR_RE = re.compile(r"ai-code-auditor\b.*\b(findings?|packs?|nightly)\b", re.IGNORECASE | re.DOTALL)
 
 

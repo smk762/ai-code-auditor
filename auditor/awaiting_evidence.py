@@ -94,8 +94,8 @@ def pack_ids(pr: dict[str, Any]) -> list[str]:
     """The packs a PR names: its commits' ``Pack:`` trailers, then pack ids in its body: those in the pr-summary table,
     and finding ids (``pack-<repo>-<10 hex>``) anywhere. Any other ``pack-`` word in prose ("pack-loop") is not an id:
     read as one, it can never resolve, so the PR would go to a person."""
+    from auditor.trailers import PACK_ID_RE
     from auditor.trailers import pack_ids as trailer_ids
-    from auditor.trust_metrics import PACK_ID_RE
 
     found: list[str] = []
     for msg in pr.get("messages") or []:
