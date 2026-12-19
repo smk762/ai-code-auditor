@@ -256,7 +256,7 @@ def test_the_route_filters_to_the_callers_agent_and_serves_one_text(prs: Path, m
         t = c.get("/audit/work/unblock", params={"format": "text"})
         assert t.headers["content-type"].startswith("text/plain") and t.text == j["prompt"]
         assert j["prompt"] == unblock.instructions("https://audit.example")["prompt"]
-        assert j["instruction"].endswith(f"curl -s '{j['url']}?format=text'")  # the line the page copies
+        assert j["instruction"].endswith(f"curl -s \"{j['url']}?format=text\"")  # the line the page copies
 
         err, text = _call(c, "unblock_list", token=opus)
         listed = json.loads(text)

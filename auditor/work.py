@@ -290,7 +290,7 @@ def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
         "resolves the pack; on a fail, fix and re-run. A 429 means the validator is busy: sleep for "
         "its Retry-After header's seconds, then resend, never sooner. If it times out or can't run the tests, don't retry: open the PR as a draft labelled "
         "awaiting-evidence (house rules §2) and a nightly pass re-validates it.",
-        f"Commit with the trailers from curl -s '{base}/audit/pr-summary?packs=<id>&evidence=<kind>' "
+        f"Commit with the trailers from curl -s \"{base}/audit/pr-summary?packs=<id>&evidence=<kind>\" "
         "(the evidence kind validate_patch reported), its \"title\" as the commit's subject, never the finding's "
         "title.",
         trailers.LOOP_PR_STEP if loop else trailers.PR_STEP,
@@ -371,14 +371,14 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
     lines += ["", untrusted.NOTE, "", "Packs, most severe first:", untrusted.block("\n".join(rows))]
     if not packs:
         lines = [f"Nothing to hand over in {repo}: none of the selected packs is open or unverified."]
-    # quoted: the URL goes inside a single-quoted curl the agent runs
+    # quoted: the URL goes inside a double-quoted curl the agent runs
     query = f"repo={quote(repo, safe='')}&ids={quote(','.join(str(e.get('id')) for e in packs), safe=',')}"
     return {"repo": repo, "ids": [e.get("id") for e in packs], "skipped": skipped, "prompt": "\n".join(lines),
             "url": f"{base}/audit/work/handoff?{query}",
             # what the page copies: one line pointing at this route, so the text an agent works from comes
             # from the API, the same path a loop without the page would use
             "instruction": (f"Fetch your instructions from the ai-code-auditor and follow them: "
-                            f"curl -s '{base}/audit/work/handoff?{query}&format=text'") if packs else ""}
+                            f"curl -s \"{base}/audit/work/handoff?{query}&format=text\"") if packs else ""}
 
 
 def handoff_many(output_dir: str | Path, ids: list[str], *, base_url: str) -> dict[str, Any]:
@@ -401,7 +401,7 @@ def handoff_many(output_dir: str | Path, ids: list[str], *, base_url: str) -> di
     elif live:
         instruction = "\n".join(["Fetch your instructions from the ai-code-auditor and follow them, one repo at a time "
                                  "(a branch per repo, cut from its origin/dev):",
-                                 *[f"- {p['repo']}: curl -s '{p['url']}&format=text'" for p in live]])
+                                 *[f"- {p['repo']}: curl -s \"{p['url']}&format=text\"" for p in live]])
     else:
         instruction = ""
     prompt = "\n\n---\n\n".join(p["prompt"] for p in live) or \
