@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 import auditor.retry as retry_mod
@@ -25,6 +27,25 @@ def test_retry_if_stops_on_an_error_it_rejects() -> None:
     with pytest.raises(ValueError):
         with_retries(fail, retries=3)  # no predicate: every error is retried, as before
     assert len(calls) == 3
+
+
+def test_each_retry_is_logged_with_its_status_and_not_its_message(caplog: pytest.LogCaptureFixture) -> None:
+    class Limited(Exception):
+        response = SimpleNamespace(status_code=429)
+
+    answers = [Limited("https://api.example/v1?key=sekret"), ConnectionError("sekret"), "ok"]
+
+    def call() -> str:
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+    with caplog.at_level("WARNING", logger="auditor.retry"):
+        assert with_retries(call, retries=3, base_delay_s=10, what="xai/grok turn 4") == "ok"
+    assert [r.getMessage() for r in caplog.records] == [
+        "xai/grok turn 4 failed (Limited, HTTP 429), attempt 1 of 3: retrying in 10s",
+        "xai/grok turn 4 failed (ConnectionError), attempt 2 of 3: retrying in 20s"]
 
 
 def test_breaker_opens_at_threshold_and_lets_one_trial_through_after_cooldown() -> None:
