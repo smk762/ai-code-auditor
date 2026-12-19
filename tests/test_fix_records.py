@@ -1,6 +1,7 @@
 """Was a pack fix corrected before it merged (#713)? Read from validate_patch's record and the mirror, on a real repo."""
 from __future__ import annotations
 
+import ast
 import json
 import subprocess
 from pathlib import Path
@@ -115,6 +116,58 @@ def test_merging_dev_alone_leaves_the_fix_clean(repo: Repo) -> None:
     assert repo.merge()["by_agent"][FIXER]["clean"] == 1
 
 
+def test_dev_making_the_same_change_is_not_a_correction(repo: Repo) -> None:
+    repo.edit("line 5\n", "line five\n")
+    _fix_at_20 = ("line 20\n", "line twenty\n")
+    repo.edit(*_fix_at_20)
+    repo.commit("fix")
+    repo.validate(FIXER)
+    repo.git("checkout", "-q", "dev")
+    repo.edit(*_fix_at_20)
+    repo.commit("the same change on dev")
+    repo.git("checkout", "-q", "pr")
+    repo.git("merge", "-q", "--no-edit", "dev")
+    assert repo.merge()["by_agent"][FIXER]["clean"] == 1
+
+
+@pytest.mark.parametrize("resolved", ["line five\n", "line 5 on dev\n", "line five, and dev's\n"])
+def test_a_conflict_resolved_inside_the_fix_is_a_correction(repo: Repo, resolved: str) -> None:
+    repo.edit("line 20\n", "line twenty\n")
+    _fix(repo)
+    repo.git("checkout", "-q", "dev")
+    repo.edit("line 5\n", "line 5 on dev\n")
+    repo.commit("dev changes the same line")
+    repo.git("checkout", "-q", "pr")
+    repo.git("merge", "-q", "--no-commit", "-X", "ours", "dev")
+    repo.edit("line five\n", resolved)
+    repo.commit("merge dev by hand")
+    assert repo.merge()["by_agent"][FIXER]["corrected"] == 1
+
+
+def test_a_blank_line_is_not_a_change(repo: Repo) -> None:
+    _fix(repo)
+    repo.edit("line five\n", "line five\n\n")
+    repo.commit("space it out")
+    assert repo.merge()["by_agent"][FIXER]["clean"] == 1
+
+
+def test_changing_a_requirement_of_the_fix_is_a_correction(repo: Repo) -> None:
+    repo.write("requirements.txt", "lib==2\n")
+    _fix(repo)
+    repo.write("requirements.txt", "lib==3\n")
+    repo.commit("pin another version")
+    assert repo.merge()["by_agent"][FIXER]["corrected"] == 1
+
+
+def test_a_refresh_out_of_time_leaves_the_rest_for_the_next(repo: Repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fix(repo)
+    monkeypatch.setattr(fix_records, "BUDGET_S", -1)
+    rep = repo.merge()
+    assert rep["prs"] == [] and rep["left_out"] == {"not reached in time": 1}
+    monkeypatch.undo()
+    assert len(fix_records.refresh(repo.out, mirrors={"a": repo.path})["prs"]) == 1
+
+
 def test_changing_only_the_fixs_test_is_counted_apart(repo: Repo) -> None:
     (repo.path / "tests").mkdir()
     repo.write("tests/test_x.py", "def test_x():\n    assert fixed()\n")
@@ -159,7 +212,13 @@ def test_a_rate_needs_enough_prs_and_the_text_says_who_it_counts_against() -> No
 
 
 def test_no_trust_or_merge_path_reads_the_records() -> None:
-    """Information only until the owner decides otherwise on #713."""
-    for name in ("autonomy", "server_merge", "server_tag", "merge_trust", "trust_metrics", "trust_status", "merge_bot"):
-        text = (ROOT / "auditor" / f"{name}.py").read_text(encoding="utf-8")
-        assert "import fix_records" not in text and "fix_records.json" not in text, name
+    """Information only until the owner decides otherwise on #713: the recompute writes them, the CLI prints them."""
+    readers = set()
+    for path in [*(ROOT / "auditor").rglob("*.py"), *(ROOT / "scripts").rglob("*.py")]:
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            named = ([a.name for a in node.names] + [getattr(node, "module", None) or ""]
+                     if isinstance(node, ast.Import | ast.ImportFrom) else
+                     [node.value] if isinstance(node, ast.Constant) and isinstance(node.value, str) else [])
+            if any(n in ("fix_records", "auditor.fix_records", "fix_records.json") for n in named):
+                readers.add(path.relative_to(ROOT).as_posix())
+    assert readers == {"auditor/fix_records.py", "auditor/trust_recompute.py"}

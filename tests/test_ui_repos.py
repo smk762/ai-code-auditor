@@ -296,11 +296,13 @@ def test_github_work_counts_open_and_blocked_prs_and_issues(tmp_path: Path) -> N
             {"repo": "b", "ref": "b#1", "waits_on": []},
         ],
         "errors": [{"repo": "c", "error": "timeout"}],
+        "issues_unread": ["d"],
     }))
     w = _github_work(tmp_path)
     assert w["by_repo"]["a"] == {"prs": {"open": 2, "blocked": 1}, "issues": {"open": 2, "blocked": 1}}
     assert w["by_repo"]["b"]["issues"] == {"open": 1, "blocked": 0}
     assert w["failed"] == {"c"}
+    assert w["by_repo"]["d"] == {"prs": {"open": 0, "blocked": 0}, "issues": None}  # unknown, not zero
 
 
 def test_commit_time_never_passes_an_option_to_git(tmp_path) -> None:

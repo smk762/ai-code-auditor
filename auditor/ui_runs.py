@@ -93,6 +93,11 @@ def _sev_counts(findings: Iterable[dict[str, Any]]) -> dict[str, int]:
     return {s: c.get(s, 0) for s in SEVERITIES} | {k: v for k, v in c.items() if k not in SEVERITIES}
 
 
+def _complete_sev(counts: dict[str, int]) -> dict[str, int]:
+    """Every severity key, 0 where *counts* has none, so ``by_repo[repo]["CRITICAL"]`` is a number."""
+    return {s: int(counts.get(s, 0)) for s in SEVERITIES} | {k: int(v) for k, v in counts.items() if k not in SEVERITIES}
+
+
 def _sev_rank(f: dict[str, Any]) -> int:
     return SEVERITIES.index(f["severity"]) if f["severity"] in SEVERITIES else len(SEVERITIES)
 
@@ -236,7 +241,8 @@ def _history(session, upto: AuditRun) -> list[dict[str, Any]]:
             "new_repos": new_repos,
             "unreviewed": {repo: len(files) for repo, files in sorted(
                 (((r.metadata_json or {}).get("extra") or {}).get("unreviewed_files") or {}).items()) if files},
-            "by_repo": {repo: dict(c) for repo, c in sorted(state.items()) if c},
+            # A repo with findings still lists every severity (0 where it has none): a missing key is not a zero.
+            "by_repo": {repo: _complete_sev(c) for repo, c in sorted(state.items()) if c},
         })
     return points
 

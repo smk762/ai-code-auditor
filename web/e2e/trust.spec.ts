@@ -195,7 +195,7 @@ test.describe("harness changes", () => {
 
 test("the gates count each cause, and link the packs behind it", async ({ page, api }) => {
   await page.goto("/ui/trust/gates");
-  await expect(cells(page, "#causes", 0)).toHaveText([/^validator environment 88% of 8 labelled$/, "8", "3", /\+3$/]);
+  await expect(cells(page, "#causes", 0)).toHaveText(["validator environment", "8", "3", /\+3$/]);
   await expect(page.locator("#causes a").first()).toHaveAttribute("href", /^\/ui\/packs\/pack-forge-/);
   await expect(page.getByText("Precision: insufficient (12 of 50 hand labels)")).toBeVisible();
   await expect(card(page, "Runtime-unchecked resolutions")).toContainText("Showing the newest 7.");

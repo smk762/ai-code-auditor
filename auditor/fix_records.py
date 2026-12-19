@@ -10,28 +10,31 @@ For each merged PR with packs, the first commit on its branch whose whole diff a
 run's agent wrote it (:func:`auditor.merge_trust.credited_agent`: the token's agent, never a trailer). Then
 :func:`outcome`:
 
-- ``clean``: the merged diff is that diff.
+- ``clean``: the merged diff makes the same changes. Blank lines and the order of lines are not compared.
 - ``extended``: every line the first fix added or removed is still in the merged diff, with more beside it. A PR that
   fixes several packs, a commit each, looks like this. Not a correction.
-- ``tests_docs``: only lines in tests or docs changed.
+- ``tests_docs``: every line of the fix that was changed or dropped is in a test or a doc. The PR may also have grown.
 - ``corrected``: a line of the fix itself was changed or dropped before it merged.
 
-Merging ``dev`` into the branch changes neither diff, so it is never a correction; resolving a conflict inside the fix
-is one. A renamed file's lines count as changed. ``credited`` says who merge trust credits for the PR today, so the
+Merging ``dev`` into the branch is not a correction, also when ``dev`` had already made some of the fix's changes and
+they drop out of the PR's diff (:func:`outcome`). Resolving a conflict inside the fix is one. A renamed file's lines
+count as changed. What an agent validated but never committed as it stood isn't on the branch, so a change it made
+between two runs before its first commit is not seen. ``credited`` says who merge trust credits for the PR today, so the
 report can show how many corrections count against nobody.
 
 A correction isn't always a fault: the agent may have improved its own fix (``by_self``). The report says how often it
 happened, not why.
 
 **Who reads it:** ``ai-audit trust fixes``, and nothing else. No rank, grant, merge or tag decision does: whether they
-should is the owner's decision on #713. The file is ``fix_records.json``, rewritten by each ``ai-audit trust recompute``, after the ranks. A merge
-commit's diffs never change, so a PR judged once is kept.
+should is the owner's decision on #713. The file is ``fix_records.json``, rewritten by each ``ai-audit trust
+recompute``, after the ranks. A merge commit's diffs never change, so a PR judged once is kept.
 """
 from __future__ import annotations
 
 import json
 import logging
 import subprocess
+import time
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
@@ -49,6 +52,7 @@ UNMATCHED = "unmatched"  # no validated diff on the branch: nothing says who wro
 MAX_COMMITS = 60
 MIN_PRS = 20  # below this a rate says little; the report leaves it out
 TIMEOUT_S = 120
+BUDGET_S = 300  # for one refresh: the nightly tags wait for it. PRs not reached are judged by the next one
 _DIFF = ("-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "diff", "--no-color", "--no-ext-diff",
          "--no-textconv", "-M")
 
@@ -62,18 +66,23 @@ def _git(path: Path, *args: str) -> str:
 def _is_test_or_doc(path: str) -> bool:
     from auditor.change_kinds import is_test_file
 
-    return is_test_file(path) or path.lower().endswith((".md", ".rst", ".txt"))
+    return is_test_file(path) or path.lower().endswith((".md", ".rst"))
 
 
-def outcome(first: str, merged: str) -> str:
-    """What became of the diff *first* in the diff *merged* (module docstring)."""
+def outcome(first: str, merged: str, dev: str = "") -> str:
+    """What became of the diff *first* in the diff *merged* (module docstring). *dev* is what ``dev`` itself changed
+    between the two: a line of the fix that ``dev`` made too was not corrected. Where the merged diff removes a line
+    ``dev`` added, the two met in one place and were resolved by hand, so nothing is excused."""
     from auditor.merge_trust import change_lines, fingerprint
 
     if fingerprint(first) == fingerprint(merged):
         return CLEAN
-    gone = change_lines(first) - change_lines(merged)
+    before, after, by_dev = change_lines(first), change_lines(merged), change_lines(dev)
+    gone, new = before - after, after - before
+    if not any(ln.startswith("-") and (path, "+" + ln[1:]) in by_dev for path, ln in new):
+        gone -= by_dev
     if not gone:
-        return EXTENDED
+        return EXTENDED if new else CLEAN
     return TESTS_DOCS if all(_is_test_or_doc(path) for path, _ in gone) else CORRECTED
 
 
@@ -92,8 +101,11 @@ def judge(path: Path, pr: Mapping[str, Any], runs: Iterable[Mapping[str, Any]]) 
         return None
     base, head = parents
 
+    def fork(commit: str) -> str:
+        return _git(path, "merge-base", base, commit).strip()
+
     def diff(commit: str) -> str:
-        return _git(path, *_DIFF, _git(path, "merge-base", base, commit).strip(), commit, "--")
+        return _git(path, *_DIFF, fork(commit), commit, "--")
 
     commits = _git(path, "rev-list", "--reverse", "--first-parent", f"{base}..{head}", "--").split()
     for commit in commits[:MAX_COMMITS]:
@@ -101,7 +113,10 @@ def judge(path: Path, pr: Mapping[str, Any], runs: Iterable[Mapping[str, Any]]) 
         fp = fingerprint(text)
         if fp and fp in by_fp:
             agent, _ = credited_agent(by_fp[fp])
-            return {"outcome": outcome(text, diff(head)), "agent": agent or "unknown", "first_commit": commit}
+            got = outcome(text, merged := diff(head))
+            if got in (CORRECTED, TESTS_DOCS) and (was := fork(commit)) != (now := fork(head)):
+                got = outcome(text, merged, _git(path, *_DIFF, was, now, "--"))
+            return {"outcome": got, "agent": agent or "unknown", "first_commit": commit}
     return {"outcome": UNMATCHED, "agent": "unknown", "first_commit": ""}
 
 
@@ -171,6 +186,7 @@ def refresh(output_dir: str | Path, *, mirrors: Mapping[str, Path] | None = None
     credited = trust_metrics.load_attribution(out)
     rows: list[dict[str, Any]] = []
     left: Counter[str] = Counter()
+    stop = time.monotonic() + BUDGET_S
     for pr in trust_metrics.load_prs_cache(out) or []:
         url, repo, sha = (str(pr.get(k) or "") for k in ("url", "repo", "merge_sha"))
         packs = [str(p) for p in pr.get("pack_ids") or []]
@@ -182,6 +198,9 @@ def refresh(output_dir: str | Path, *, mirrors: Mapping[str, Path] | None = None
             path = mirrors.get(repo)
             if path is None:
                 left["no mirror"] += 1
+                continue
+            if time.monotonic() > stop:
+                left["not reached in time"] += 1
                 continue
             try:
                 got = judge(Path(path), pr, [r for p in packs for r in by_pack.get((repo, p), [])])
@@ -217,7 +236,7 @@ def render(rep: Mapping[str, Any]) -> str:
     agents = rep.get("by_agent") or {}
     if not agents:
         return "No fix records yet: they are written after a trust refresh (ai-audit trust recompute)."
-    lines = [f"Fixes as first validated, against what merged ({rep.get('generated_at')}). Information only (#713).", "",
+    lines = [f"Fixes as first committed and validated, against what merged ({rep.get('generated_at')}). Information only (#713).", "",
              f"{'agent':<34}{'PRs':>5}{'clean':>7}{'grew':>6}{'tests':>7}{'corrected':>11}  share   counts against"]
     for name, a in agents.items():
         ci = a.get("corrected_ci95")

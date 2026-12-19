@@ -651,3 +651,26 @@ def test_claim_urls_encode_brackets_and_drop_dot_segment_repos(prs: Path, monkey
         with pytest.raises(ValueError):
             unblock.steps("https://audit.example",
                           {"repo": bad, "number": 1, "url": "u", "branch": "fix/x", "state": "red"})
+
+
+def test_others_counts_prs_dropped_when_steps_refuse_a_dot_segment_repo(prs: Path, monkeypatch) -> None:
+    """A ``.`` or ``..`` repo from pack_loop/prs.json is left off GET /audit/work/unblock (its claim URL would
+    normalise onto another route). ``others`` must still count it, or the answer reports fewer hidden items than
+    were actually left off the list."""
+    raw = json.loads((prs / "pack_loop" / "prs.json").read_text())
+    for number, repo in ((12, ".."), (13, ".")):
+        raw[_url(number)] = {"pack_id": f"p-{number}", "repo": repo, "checkout": "/x", "branch": f"fix/p{number}",
+                             "model": "claude-haiku-5-5", "fixes": 0, "state": "", "needs_human": False}
+    (prs / "pack_loop" / "prs.json").write_text(json.dumps(raw))
+    views = {**VIEWS, 12: _red(), 13: _red()}
+    for number in (12, 13):
+        views[number].setdefault("headRefName", f"fix/pr-{number}")
+
+    with _api(prs, monkeypatch) as c:
+        monkeypatch.setattr(unblock, "gh_view", lambda url: views[int(url.rsplit("/", 1)[1])])
+        j = c.get("/audit/work/unblock").json()
+
+    assert {i["number"] for i in j["items"]} == {1, 2, 3}
+    assert "." not in {i["repo"] for i in j["items"]} and ".." not in {i["repo"] for i in j["items"]}
+    # selected, then dropped while building steps: hidden, so counted with the omissions
+    assert j["others"] == 2

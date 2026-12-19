@@ -232,6 +232,34 @@ def test_partial_graphql_errors_are_not_dropped(monkeypatch: pytest.MonkeyPatch)
         pr_intel.github_graphql("t")("query { x }", {})
 
 
+def _refused(*paths: list[str]) -> pr_intel.GraphQLError:
+    return pr_intel.GraphQLError([{"type": "FORBIDDEN", "path": p, "locations": [{"line": 22, "column": 5}],
+                                   "message": "Resource not accessible by personal access token"} for p in paths])
+
+
+def test_a_repo_whose_issues_the_token_may_not_read_still_lists_every_pr():
+    def gql(query, variables):
+        if variables["withIssues"]:
+            raise _refused(["repository", "issues"])
+        second = variables["prAfter"] == "c1"
+        return {"repository": {"defaultBranchRef": {"name": "dev"}, "pullRequests": {
+            "pageInfo": {"hasNextPage": not second, "endCursor": "c1"}, "nodes": [_node(2 if second else 1, "MERGEABLE")]}}}
+
+    report = build_report([("private", "smk762/private")], gql, now=NOW, retry_wait_s=0)
+    assert sorted(p["number"] for p in report["prs"]) == [1, 2]
+    assert report["issues_unread"] == ["private"] and report["errors"] == [] and report["issues"] == []
+
+
+@pytest.mark.parametrize("paths", [[["repository"]], [["repository", "issues"], ["repository", "pullRequests"]]])
+def test_any_other_refusal_is_still_an_error_in_plain_words(paths):
+    def gql(query, variables):
+        raise _refused(*paths)
+
+    report = build_report([("private", "smk762/private")], gql, now=NOW, retry_wait_s=0)
+    assert report["errors"] == [{"repo": "private", "error": "Resource not accessible by personal access token"}]
+    assert report["issues_unread"] == []
+
+
 def test_build_report_records_repo_errors_and_counts():
     def gql(query, variables):
         if variables.get("name") == "broken":

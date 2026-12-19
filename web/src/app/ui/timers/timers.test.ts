@@ -9,6 +9,7 @@ test("the next run is the soonest still to come, in hours and minutes", () => {
   expect(untilRun("2026-11-20T17:20:00Z", NOW)).toBe("in 3 h 20 min");
   expect(untilRun("2026-11-20T14:00:20Z", NOW)).toBe("in 1 min");
   expect(untilRun("", NOW)).toBe("—");
+  expect(untilRun("not-a-date", NOW)).toBe("—");
 });
 
 test("a job's link is followed only within this site", () => {

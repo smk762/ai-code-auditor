@@ -1,8 +1,20 @@
 {
  "endpoint": "https://audit.example.org/mcp",
  "connect_html": "<p>The audit API serves the pack loop as tools.</p>\n<h2 id=\"connect-a-client\">Connect a client</h2>\n<pre><code class=\"language-bash\">claude mcp add --transport http audit https://audit.example.org/mcp\n</code></pre>\n",
- "loop": "Loop: packs_bundle(repo) → pack_set_status(id, \"claimed\") → fix it → validate_patch(repo, patch, pack_id).",
+ "loop": "Loop: packs_bundle(repo) → pack_set_status(pack_id, \"claimed\") → fix it → validate_patch(repo, patch, pack_id).",
  "tools": [
+  {
+   "name": "packs_bundle",
+   "read_only": true,
+   "html": "<p>The repo's open packs, to start the loop.</p>\n",
+   "arguments": [
+    {
+     "name": "repo",
+     "type": "string",
+     "default": "required"
+    }
+   ]
+  },
   {
    "name": "packs_list",
    "read_only": true,
@@ -46,6 +58,33 @@
      "name": "pack_id",
      "type": "string",
      "default": "required"
+    },
+    {
+     "name": "status",
+     "type": "\"claimed\" | \"in_progress\" | \"open\" | \"wontfix\"",
+     "default": "required"
+    }
+   ]
+  },
+  {
+   "name": "validate_patch",
+   "read_only": false,
+   "html": "<p>Apply a patch and run the repo's tests.</p>\n",
+   "arguments": [
+    {
+     "name": "repo",
+     "type": "string",
+     "default": "required"
+    },
+    {
+     "name": "patch",
+     "type": "string",
+     "default": "required"
+    },
+    {
+     "name": "pack_id",
+     "type": "string",
+     "default": "optional"
     }
    ]
   }
