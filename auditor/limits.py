@@ -103,6 +103,7 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "pack_loop.night_sessions": (COUNT, 1),
     "pack_loop.night_sessions_per_provider": (COUNT, 1),
     "validate.max_concurrent": (COUNT, 3),
+    "validate.test_workers": (COUNT, 1),
     "validate.cache_max_gb": (Kind(False, 0.0, lo_open=True), 8.0),
     "validate.cache_max_age_days": (DAYS, 7.0),
     "validate.use_ci_python": (FLAG, False),

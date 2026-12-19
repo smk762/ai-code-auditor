@@ -1041,6 +1041,26 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
         return python, ""
 
 
+# `pytest ... -n auto`, `-n4`, `--numprocesses=8`: a repo whose CI runs its suite split across pytest-xdist workers.
+_CI_PARALLEL_RE = re.compile(r"\bpytest\b[^\n#]*\s(?:-n[ =]?|--numprocesses[ =])(?:auto|logical|[1-9]\d*)\b")
+
+
+def parallel_args(root: Path, python: Path) -> list[str]:
+    """The pytest options that split *root*'s suite across ``validate.test_workers`` workers, or none.
+
+    Only a repo whose own CI runs pytest with ``-n`` is split, since nothing else says its tests can share a machine
+    (one that leans on another test's leftovers would fail here and pass there), and only in a test env that holds
+    pytest-xdist. The count is ours, not CI's ``auto``: several validations share this host."""
+    from auditor import limits
+
+    workers = limits.count("validate.test_workers")
+    if workers < 2 or not any(_CI_PARALLEL_RE.search(text) for text in _install_lines(root)):
+        return []
+    if not any((python.parent.parent / "lib").glob("python*/site-packages/xdist/__init__.py")):
+        return []
+    return ["-n", str(workers)]
+
+
 def _lint_files(tree: Path, files: list[str], timeout_s: int) -> ValidationResult:
     """Fatal-only lint of the changed files: ruff when installed, else a compile check.
 
@@ -1086,7 +1106,8 @@ def _run_project_tests(root: Path, python: Path, timeout_s: int,
     t0 = time.monotonic()
     try:
         proc = proc_run(net.wrap([str(python), "-m", "pytest", "-q", "--tb=short", "-rsfE", "-p", "no:cacheprovider",
-                                  *(["--", *only] if only else [])]),
+                                  # a rerun of suspects stays serial: it tells a flake from a failure
+                                  *(["--", *only] if only else parallel_args(root, python))]),
                         cwd=root, env=env, capture_output=True, text=True, encoding="utf-8",
                         errors="replace", timeout=timeout_s)
     except subprocess.TimeoutExpired:

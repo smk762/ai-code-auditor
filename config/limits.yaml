@@ -108,6 +108,11 @@ pack_loop:
 validate:
   # validate_patch runs the API takes at once; past it the API answers 429 with Retry-After. Default 3.
   max_concurrent: 8
+  # pytest-xdist workers one validate_patch suite run is split across, for a repo whose own CI runs `pytest -n`
+  # (auditor/validator.py parallel_args); any other repo's suite runs in one process. Default 1. On this host
+  # (24 threads, 2026-12-19) ai-code-auditor's suite took 152 s on 6 and 186 s on 12 outside the sandbox. Inside it,
+  # in the API container, it took 281 s on 6 against 989 s in one process. 6 leaves room for other validations.
+  test_workers: 6
   # GB the cached test envs (venvs, node_modules) may hold before the least recently used are evicted.
   cache_max_gb: 8
   # Days a cached test env may go unused before it is evicted.
