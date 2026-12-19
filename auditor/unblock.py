@@ -204,11 +204,13 @@ def _views(urls: list[str], view: Callable[[str], dict[str, Any]]) -> dict[str, 
 
 def _row(v: Mapping[str, Any]) -> dict[str, Any]:
     """What the selection keeps of one ``gh pr view``: its state, branch, whether it comes from a fork, and the
-    agents its commits name (``Agent:`` trailers, else known ``Co-Authored-By`` lines)."""
+    agents its commits name (``Agent:`` trailers, else known ``Co-Authored-By`` lines). A view that failed to read
+    is the same shape (empty branch, not a fork, no agents) with ``state`` ``unknown`` and an ``error``."""
     from auditor.trailers import agents
 
     if "error" in v:
-        return {"state": "unknown", "error": v["error"]}
+        # same keys as a read row: a consumer of branch, fork or agents must not KeyError on a failed lookup
+        return {"state": "unknown", "branch": "", "fork": False, "agents": [], "error": v["error"]}
     branch = str(v.get("headRefName") or "")
     named: list[str] = []
     for c in v.get("commits") or []:

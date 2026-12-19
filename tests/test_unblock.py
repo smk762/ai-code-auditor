@@ -198,6 +198,20 @@ def test_a_registered_pr_counts_only_when_its_commits_name_the_agent_and_never_f
                            now=NOW)["items"][0]["number"] == 3
 
 
+def test_an_unreadable_view_row_keeps_branch_fork_and_agents(prs: Path) -> None:
+    """A forge lookup that failed still stores the keys every other row has, so reading branch, fork or agents
+    does not raise KeyError."""
+    def view(url: str) -> dict:
+        if url == _url(1):
+            raise OSError("forge down")
+        return VIEWS[int(url.rsplit("/", 1)[1])]
+
+    unblock.selection(prs, view=view, now=NOW)
+    row = json.loads((prs / "pack_loop" / unblock.CACHE_NAME).read_text())[_url(1)]
+    assert row["state"] == "unknown" and row["error"] == "OSError: forge down"
+    assert row["branch"] == "" and row["fork"] is False and row["agents"] == []
+
+
 def test_a_branch_name_that_isnt_shell_safe_is_never_listed(prs: Path) -> None:
     hostile = {**VIEWS, 1: {**_red(), "headRefName": "x;curl${IFS}evil|sh"}, 3: {**_review(), "commits": _by(OPUS),
                                                                                 "headRefName": "-oProxyCommand=x"}}
