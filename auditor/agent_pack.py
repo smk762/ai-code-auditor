@@ -813,7 +813,10 @@ def bulk_wontfix_others(note: str, closed_at: str, closes: WontfixCloses) -> int
     """How many other packs *note* closed within ``BULK_WONTFIX_HOURS`` of this one, the bar
     ``update_pack_status`` refuses a new bulk close at. 0 for a person's override, a decision of its own."""
     at = _parse_at(closed_at)
-    if not (note or "").strip() or note.startswith(OVERRIDE_PREFIX) or at is None:
+    # Strip once: a leading space used to hide the override prefix (emptiness stripped, the prefix
+    # check did not) and the note was then counted as a bulk close. The key uses that same form.
+    note = (note or "").strip()
+    if not note or note.startswith(OVERRIDE_PREFIX) or at is None:
         return 0
     span = timedelta(hours=BULK_WONTFIX_HOURS).total_seconds()
     return max(0, sum(abs((t - at).total_seconds()) <= span for t in closes.get(_wontfix_key(note), ())) - 1)
