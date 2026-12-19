@@ -258,6 +258,7 @@ def _pr_facts(mirror: Path, before: str, after: str, path: str, line: int,
             break
         if subject.rstrip().endswith(f"(#{n})"):  # a squash merge's subject is the PR title
             title = subject
+            break  # shas puts that commit first; a later cherry-pick or sub-PR ending (#n) must not overwrite it
     return {"pr_number": n, "pr_title": title,
             "side": AGENT if is_agent_pr(title, "\n".join(b for _, b in msgs)) else NOT_AGENT}
 
