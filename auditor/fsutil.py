@@ -31,27 +31,37 @@ def _open_mode() -> int:
     return 0o644
 
 
+# Files whose directory entry this process has fsynced. Keyed by identity, not by "existed before
+# this call": a creating call can write and fsync the bytes and then fail before the directory fsync,
+# and the next successful append must still make the name durable.
+_dir_synced: set[tuple[int, int]] = set()
+
+
 def append_line(path: str | Path, line: str, encoding: str = "utf-8") -> None:
     """Append one line to a log such as a ``.jsonl`` history, durably (fsynced before it returns).
 
     A row an earlier crash cut short is ended first, so it spoils only itself and not the row appended now.
-    The first write to a new file also fsyncs the parent directory: the file's own fsync does not make the new
-    directory entry durable, so a power loss could otherwise drop that first row after this returned."""
+    A new file's directory entry is fsynced too: the file's own fsync does not make that entry durable, so a
+    power loss could otherwise drop the row after this returned. A later append finishes that directory fsync
+    if the creating call wrote the file but did not complete it."""
     path = Path(path)
-    created = not path.exists()
     with path.open("a+b") as fh:
-        if fh.seek(0, os.SEEK_END):
+        end = fh.seek(0, os.SEEK_END)
+        if end:
             fh.seek(-1, os.SEEK_END)
             if fh.read(1) != b"\n":
                 fh.write(b"\n")  # "a" mode: every write lands at the end, whatever the read position
         fh.write(line.rstrip("\n").encode(encoding) + b"\n")
         fh.flush()
         os.fsync(fh.fileno())
-        if created:
+        st = os.fstat(fh.fileno())
+        # end == 0: this open created the file, or it was still empty. Either way the name may not be durable.
+        if not end or (st.st_dev, st.st_ino) not in _dir_synced:
             # Imported here: this module is imported under `python -S`, without site-packages (see atomic_write_text).
             from argus_cortex.fs import fsync_dir
 
             fsync_dir(path.parent)
+            _dir_synced.add((st.st_dev, st.st_ino))
 
 
 def host_path(path: str) -> str:

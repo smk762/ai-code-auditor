@@ -60,6 +60,34 @@ def test_creating_a_file_fsyncs_the_parent_directory(tmp_path: Path, monkeypatch
     assert events == ["fsync-file"]
 
 
+def test_a_directory_fsync_that_failed_is_retried_on_the_next_append(tmp_path: Path, monkeypatch) -> None:
+    """The creating call can fsync the bytes and then fail before the directory fsync. The file exists, so a
+    later append that skipped the directory would return while a power loss could still drop every row."""
+    import argus_cortex.fs as cortex_fs
+
+    calls = {"n": 0}
+    real = cortex_fs.fsync_dir
+
+    def flaky(directory):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("disk")
+        real(directory)
+
+    monkeypatch.setattr(cortex_fs, "fsync_dir", flaky)
+    fsutil._dir_synced.clear()  # a reused inode from an earlier test must not skip this retry
+    log = tmp_path / "h.jsonl"
+    try:
+        fsutil.append_line(log, '{"a": 1}')
+    except OSError:
+        pass
+    else:
+        raise AssertionError("a directory fsync failure must surface")
+    fsutil.append_line(log, '{"b": 2}')
+    assert calls["n"] == 2
+    assert log.read_text() == '{"a": 1}\n{"b": 2}\n'
+
+
 def test_a_new_file_gets_the_mode_a_plain_open_gives_it(tmp_path: Path) -> None:
     """cortex's write_atomic leaves a new file 0o600 unless told otherwise; reports, packs and wiki pages written
     through atomic_write_text are read by other processes, so they keep 0o666 less the umask (#771)."""
