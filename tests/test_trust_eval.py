@@ -529,3 +529,18 @@ def test_a_seeded_eval_a_suspension_waits_on_reruns_every_night(tmp_path: Path) 
     suspension.suspend(reason="", by="auto:evidence.seeded_recall", gates=["evidence.seeded_recall"], output_dir=tmp_path)
     quietly()
     assert calls == [{"seed": "2026-W50"}] and guard_calls == []  # only the eval behind the held gate, on its sample
+
+
+def test_held_seed_zero_is_preserved_when_a_suspension_waits(tmp_path: Path) -> None:
+    """A falsy numeric seed like 0 is still a real seed and must not be dropped when rerunning a held gate."""
+    from auditor import suspension
+
+    calls: list[dict] = []
+    guard_calls: list[dict] = []
+    (tmp_path / trust_eval.SEEDED_NAME).write_text(json.dumps({**seeded(age_days=1), "seed": 0}))
+    (tmp_path / trust_eval.GUARD_SEEDED_NAME).write_text(json.dumps({**guard_seeded(age_days=1), "seed": ""}))
+    suspension.suspend(reason="", by="auto:evidence.seeded_recall",
+                       gates=["evidence.seeded_recall", "guards.seeded_recall"], output_dir=tmp_path)
+    trust_eval.evaluate_quietly(tmp_path, seeded_runner=lambda out, **kw: calls.append(kw),
+                                guard_runner=lambda out, **kw: guard_calls.append(kw))
+    assert calls == [{"seed": "0"}] and guard_calls == [{}]
