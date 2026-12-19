@@ -340,19 +340,26 @@ def paused(unit: str) -> str | None:
         return None
 
 
+def last_finished(recent: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The newest run that did its work or failed at it: not one still running, nor a start an ``ExecCondition``
+    skipped, which says nothing of the run before it."""
+    return next((r for r in recent if r["result"] not in ("running", "skipped")), None)
+
+
 def health(svc: dict[str, str], timer: dict[str, str] | None, recent: list[dict[str, Any]],
            paused_why: str | None = None) -> str:
     """ok, running, fail (the last run failed), paused (on purpose, in config) or warn (the timer is off, or never
     ran in the window)."""
     if svc.get("ActiveState") in ("activating", "active", "deactivating", "reloading"):
         return "running"
-    last = next((r for r in recent if r["result"] != "running"), None)
+    last = last_finished(recent)
+    # exec-condition: a start skipped on purpose (the pack loop's second one of a night), which isn't a failed run
     if (last and last["result"] == "failed") or svc.get("ActiveState") == "failed" \
-            or svc.get("Result", "success") not in ("success", ""):
+            or svc.get("Result", "success") not in ("success", "exec-condition", ""):
         return "fail"
     if paused_why:
         return "paused"
-    if timer is not None and (timer.get("UnitFileState") != "enabled" or last is None):
+    if timer is not None and (timer.get("UnitFileState") != "enabled" or all(r["result"] == "running" for r in recent)):
         return "warn"  # off, or on but it never fired in the window (a stale OnCalendar, a stopped timer)
     return "ok"
 

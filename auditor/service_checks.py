@@ -251,17 +251,26 @@ def _when(stamp: Any) -> datetime | None:
 
 def _job_problem(u: dict[str, Any], now: datetime) -> tuple[str, str, str] | None:
     """What is wrong with one unit of the snapshot, the next step and the alert key, or None."""
+    from auditor.timers import last_finished
+
     name = str(u["unit"])
     if u.get("paused"):  # first: the snapshot still reads "fail" for a paused job whose last run failed
         return None
-    if u.get("health") == "fail":
-        last: dict[str, Any] = next((r for r in u.get("runs") or [] if r.get("result") == "failed"), {})
+    running = u.get("state") in ("active", "activating", "deactivating", "reloading")
+    last = last_finished(u.get("runs") or []) or {}
+    # A job running again has not recovered until that run succeeds. One that starts on the hour, as the watchdog does,
+    # is running at nearly every look: its failures would never be said.
+    if u.get("health") == "fail" or (running and last.get("result") == "failed"):
+        if last.get("result") != "failed":  # systemd says it failed, the journal doesn't
+            last = {}
         at = str(last.get("started_at") or u.get("last_start") or "")
         why = str(last.get("detail") or u.get("result") or "failed")
-        return (f"its last run failed ({why}, exit {u.get('exit_status') or '?'})" + (f", started {at}" if at else ""),
+        code = "" if running else f", exit {u.get('exit_status') or '?'}"  # while it runs, systemd's is this run's
+        return (f"its last run failed ({why}{code})" + (f", started {at}" if at else "")
+                + (", and it is running again now" if running else ""),
                 f"journalctl --user -u {name}.service -n 100, fix the cause, then systemctl --user start {name}.service",
                 f"failed:{why}")  # not the start: a job that fails every few minutes would alert every hour
-    if u.get("started_by") or u.get("state") in ("active", "activating", "deactivating", "reloading"):
+    if u.get("started_by") or running:
         return None
     restart = f"systemctl --user enable --now {name}.timer"
     if not u.get("enabled"):

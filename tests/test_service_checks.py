@@ -206,6 +206,18 @@ def test_a_redirect_is_followed_to_the_service_but_not_for_a_webhook(monkeypatch
     assert asked == [True, False]
 
 
+def test_a_failed_job_that_is_running_again_has_not_cleared(tmp_path: Path) -> None:
+    """merge-poll starts on the hour, as the watchdog does: seen mid-run every time, its failures were never said."""
+    failed = {"result": "failed", "detail": "exit-code", "started_at": "2026-12-19T11:00:00+00:00"}
+    again = [{"result": "running", "started_at": NOW.isoformat()}, failed]
+    still = _jobs(tmp_path, _unit("merge-poll", health="running", state="activating", runs=again))["jobs:ai-audit-merge-poll"]
+    stopped = _jobs(tmp_path, _unit("merge-poll", health="fail", exit_status="1", runs=[failed]))["jobs:ai-audit-merge-poll"]
+    assert still["status"] == "fail" and "running again" in still["detail"]
+    assert still["alert_key"] == stopped["alert_key"]  # one failure, so one alert
+    again[1] = {"result": "success"}
+    assert _jobs(tmp_path, _unit("merge-poll", health="running", state="activating", runs=again))["jobs"]["status"] == "ok"
+
+
 def test_both_checks_run_hourly() -> None:
     assert {"services", "jobs"} <= set(watchdog.CHECKS) and {"services", "jobs"} <= set(watchdog.RUNNERS)
 
