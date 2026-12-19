@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Triage page:** `/ui/work/triage` (`GET /audit/work/triage`, MCP `triage_list`) lists, per repo, the tasks most worth
+  a daytime session: urgent packs, files with many open packs, and what the nightly loop leaves to a person.
 - **Claude running out before morning:** the watchdog sends one notice when Anthropic's recorded credit or monthly
   total won't cover what is due by 08:00, with about when it runs out, and a weekly one when no recent credit balance
   is recorded. Retried provider errors (a 429, a 5xx) are now logged.

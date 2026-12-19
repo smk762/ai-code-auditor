@@ -2187,6 +2187,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/work/triage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Work Triage
+         * @description The tasks worth a daytime session, per repo (``auditor/triage.py``): each urgent pack, each file with many open
+         *     packs, and what only a person may change. Read-only, no auth: a task is picked up through the hand-off its ``url``
+         *     names, and an agent claims its packs there.
+         */
+        get: operations["get_work_triage_audit_work_triage_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/work/unblock": {
         parameters: {
             query?: never;
@@ -9025,6 +9047,68 @@ export interface components {
             /** Topology Generated At */
             topology_generated_at: string | null;
         };
+        /** Triage */
+        Triage: {
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+            /** Kind */
+            kind: string;
+            /** Limit */
+            limit: number;
+            /** Min File Packs */
+            min_file_packs: number;
+            /** Offset */
+            offset: number;
+            /** Repo */
+            repo: string;
+            /** Repos */
+            repos: components["schemas"]["TriageRepo"][];
+            /** Tasks */
+            tasks: components["schemas"]["TriageTask"][];
+            /** Total */
+            total: number;
+        };
+        /** TriageRepo */
+        TriageRepo: {
+            /** File */
+            file: number;
+            /** Person */
+            person: number;
+            /** Repo */
+            repo: string;
+            /** Urgent */
+            urgent: number;
+        };
+        /** TriageTask */
+        TriageTask: {
+            /** By Severity */
+            by_severity: {
+                [key: string]: number;
+            };
+            /** Ids */
+            ids: string[];
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "urgent" | "file" | "person";
+            /** Packs */
+            packs: number;
+            /** Path */
+            path: string;
+            /** Repo */
+            repo: string;
+            /** Severity */
+            severity: string;
+            /** Title */
+            title: string;
+            /** Url */
+            url: string;
+            /** Why */
+            why: string;
+        };
         /** TrustActivity */
         TrustActivity: {
             agent_prs: components["schemas"]["AgentPrs"] | null;
@@ -13491,6 +13575,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkQueue"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_work_triage_audit_work_triage_get: {
+        parameters: {
+            query?: {
+                /** @description omit: every repo */
+                repo?: string;
+                /** @description one kind of task; empty: all */
+                kind?: "" | "urgent" | "file" | "person";
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Triage"];
                 };
             };
             /** @description Validation Error */

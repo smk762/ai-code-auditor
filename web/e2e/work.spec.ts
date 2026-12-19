@@ -345,7 +345,7 @@ test("history says why a repo has no chart yet, and keeps the trend when the lis
   await expect(page.getByRole("alert").filter({ hasText: "index unreadable" })).toBeVisible();
 });
 
-for (const path of ["/ui/work?repo=forge", "/ui/work/pack-loop?repo=forge", "/ui/work/history?repo=forge", "/ui/agents", "/ui/agents/tokens"]) {
+for (const path of ["/ui/work?repo=forge", "/ui/work/pack-loop?repo=forge", "/ui/work/triage?repo=forge", "/ui/work/history?repo=forge", "/ui/agents", "/ui/agents/tokens"]) {
   test(`${path} fits a phone with no sideways scroll`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 800 });
     await page.goto(path);
@@ -489,4 +489,21 @@ test("a failed hand-off for one repo isn't shown under another", async ({ page, 
   await page.evaluate(() => window.history.pushState(null, "", "/ui/work?repo=harbour")); // as a link or Forward would
   await expect(rows(page)).toHaveCount(fixture<Queue>("work/queue-harbour.json").rows.length);
   await expect(page.getByRole("alert").filter({ hasText: "try again" })).toBeHidden();
+});
+
+test("triage lists a repo's tasks by kind, and a task is picked up with its own packs", async ({ page, api }) => {
+  await page.goto("/ui/work/triage");
+  await expect(rows(page)).toHaveCount(4);
+  await page.getByLabel(/^Repo/).selectOption("forge");
+  await expect(rows(page)).toHaveCount(3);
+  await expect(page).toHaveURL(/repo=forge/);
+  await page.getByRole("button", { name: "Hand over forge/cli.py" }).click();
+  await expect(page.getByLabel("Agent instruction")).toBeVisible();
+  const asked = new URL(api.calls.find((c) => c.includes("/work/handoff"))?.split(" ")[1] ?? "", "http://x").searchParams;
+  expect(asked.get("repo")).toBe("forge");
+  expect(asked.get("ids")?.split(",")).toHaveLength(25);
+  await page.getByRole("button", { name: /^Needs a person/ }).click();
+  await expect(rows(page)).toHaveCount(1);
+  await expect(rows(page)).toContainText("needs a person and a harness-change");
+  await expect(page.getByLabel("Agent instruction")).toHaveCount(0); // the last task's line never stays over another list
 });
