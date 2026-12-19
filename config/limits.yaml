@@ -20,8 +20,8 @@ spend:
   # USD a budget month per outside provider (auditor/providers.py), each counted on its own, not in total_usd.
   providers:
     gemini_usd: 100  # Google Gemini; was 30, raised 2026-12-16 for Carbon/Hydrogen/Flash comparison arms
-    xai_usd: 110     # xAI (Grok); was 30, raised 2026-12-10; kept for the rest of December,
-                     # re-evaluated in January (#501)
+    xai_usd: 250     # xAI (Grok), at list price: the API draws on the Grok plan's weekly limit first, so this bounds
+                     # usage, not the bill; was 110 from 2026-12-10, 250 from 2026-12-19; re-evaluated in January (#501)
     openai_usd: 10   # OpenAI
     # Hosted platforms (#571): a model they serve is their spend, whoever made it (vertex_ai/claude-… is Vertex's,
     # not Anthropic's). 0 refuses every call: none is used today. Default 0.
@@ -31,9 +31,10 @@ spend:
     openrouter_usd: 0   # OpenRouter
   # USD a budget month per lane, counting every provider's spend in it (a profile's lane spend is counted apart).
   lanes:
-    pack_loop_usd: 250      # the nightly pack loop's headless sessions (#412), API-billed ones only; was 60,
+    pack_loop_usd: 450      # the nightly pack loop's headless sessions (#412), API-billed ones only; was 60,
                             # 150 from 2026-12-10, 250 from 2026-12-18 for a large Grok run after the Grok plan
-                            # moved to Ultra; kept for the rest of December, re-evaluated in January (#501)
+                            # moved to Ultra, 450 from 2026-12-19 with three sessions at once; re-evaluated in
+                            # January (#501)
     audit_usd: 30           # merge/sync audits, and the PR-time diff audit (#617). Default 15
     audit_batch_usd: 200    # the nightly Opus batch review. Default 100
     conductor_usd: 80       # the night conductor's tasks
@@ -46,6 +47,7 @@ spend:
                             # raised 2026-12-10; kept for the rest of December, re-evaluated in January (#501)
     hunter_weekly_usd: 15   # the weekly Opus bughunt (`ai-audit hunt-weekly`)
     pr_scanner_usd: 60      # the cleanup crew's sessions (auditor/pr_scanner.py); its day cap is pr_scanner_day_usd
+    issues_audit_usd: 25    # issues_audit_bot (auditor/issues_audit.py); one run's cap is issues_audit_run_usd
     recurrence_usd: 0       # the pairwise recurrence judge (#336), retired by #415: set a cap to run it again
   # USD one night of `ai-audit pack-loop --nightly` (ai-audit-pack-loop.service) may spend on each model provider's
   # sessions, each counted on its own; null = that provider runs none (anthropic null: the loop doesn't run).
@@ -71,6 +73,9 @@ spend:
   # of Claude API spend in 7 days, $1.19 a day, $3.06 the dearest; the scanner works the same PRs under the same attempt
   # caps, only sooner, so $10 leaves room for a burst. null: the scanner starts no session.
   pr_scanner_day_usd: 10
+  # USD one run of issues_audit_bot (`ai-audit issues-audit`, daily) may spend on Sonnet reading open issues. About $1.40
+  # for all 36 at once (an estimate, 2026-12-19); a run reads only those that changed. null: it reads none.
+  issues_audit_run_usd: 3
   # Hours before a scheduled paid run (auditor/spend_forecast.py) the watchdog starts warning that a cap it draws on
   # won't cover it. Over 24, so the hourly watchdog always warns at least a day ahead.
   warn_hours_before: 36
@@ -107,6 +112,11 @@ pack_loop:
 validate:
   # validate_patch runs the API takes at once; past it the API answers 429 with Retry-After. Default 3.
   max_concurrent: 8
+  # pytest-xdist workers one validate_patch suite run is split across, for a repo whose own CI runs `pytest -n`
+  # (auditor/validator.py parallel_args); any other repo's suite runs in one process. Default 1. On this host
+  # (24 threads, 2026-12-19) ai-code-auditor's suite took 152 s on 6 and 186 s on 12 outside the sandbox. Inside it,
+  # in the API container, it took 281 s on 6 against 989 s in one process. 6 leaves room for other validations.
+  test_workers: 6
   # GB the cached test envs (venvs, node_modules) may hold before the least recently used are evicted.
   cache_max_gb: 8
   # Days a cached test env may go unused before it is evicted.

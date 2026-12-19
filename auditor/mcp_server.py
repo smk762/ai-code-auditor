@@ -213,6 +213,23 @@ async def work_handoff(ctx: Context, ids: str, repo: str = "") -> dict[str, Any]
 
 
 @_tool("read")
+async def triage_list(ctx: Context, repo: str = "", kind: Literal["", "urgent", "file", "person"] = "",
+                      limit: int = 10) -> dict[str, Any]:
+    """The tasks most worth an interactive session in repo (omit: every repo), best first. kind: urgent (one CRITICAL
+    or HIGH pack), file (a file with many open packs, worth one PR), person (a change the nightly loop may not make).
+    Any task with a why, urgent ones included, needs a person and a harness-change record, which the hand-off doesn't
+    say: agree it with the user first. Each task has its pack ids; about describes the tasks by number. To pick one
+    up, call work_handoff with its ids and repo and follow the prompt. This claims nothing."""
+    got = (await _call(ctx, "GET", "/audit/work/triage", params={"repo": repo, "kind": kind, "limit": limit})).json()
+    # paths and titles are the scanned repos' text: they leave the tasks and go in one untrusted block
+    about = "\n".join(f"{n}. {' '.join(t.pop('path').split())} | {' '.join(t.pop('title').split())}"
+                      for n, t in enumerate(got["tasks"], start=1))
+    for n, t in enumerate(got["tasks"], start=1):
+        t["task"] = n
+    return {**got, "about": untrusted.block(about) if about else ""}
+
+
+@_tool("read")
 async def packs_next(ctx: Context, repo: str, severity: Literal["all", "critical", "high", "medium", "low"] = "all",
                      skip: list[str] | None = None) -> dict[str, Any]:
     """The next pack to take in repo, one at a time (the clear_packs loop): the most severe open pack the nightly loop
@@ -306,18 +323,17 @@ async def unblock_claim(ctx: Context, repo: str, pr: int, release: bool = False,
 
 @_tool("read")
 async def cleanup_status(ctx: Context) -> dict[str, Any]:
-    """The cleanup crew's bots, which run every 5 minutes on the host: conflict_resolution_bot, red_ci_bot,
-    review_bot and merge_bot (which asks the server to merge green PRs). Each with whether it is on, its standing, its last pass, and why it left each PR it
-    left."""
+    """The cleanup crew's bots on the host. Every 5 minutes: conflict_resolution_bot, red_ci_bot, review_bot and
+    merge_bot (which asks the server to merge green PRs). Daily: issues_audit_bot (which open issues look fixed or
+    stale). Each with whether it is on, its standing, its last pass, and why it left each PR it left."""
     return (await _call(ctx, "GET", "/audit/cleanup.json")).json()
 
 
 @_tool("write")
-async def cleanup_run(ctx: Context, bot: Literal["conflict_resolution_bot", "red_ci_bot", "review_bot", "merge_bot"]
-                      ) -> dict[str, Any]:
-    """Ask for one bot's next pass, within 5 minutes, to skip its retry wait (between two sessions on a PR,
-    or two asks for its merge). It starts
-    nothing itself: the bot's switch, the day cap, the leases and each PR's number of attempts still hold."""
+async def cleanup_run(ctx: Context, bot: Literal["conflict_resolution_bot", "red_ci_bot", "review_bot", "merge_bot",
+                                                  "issues_audit_bot"]) -> dict[str, Any]:
+    """Ask for one bot's next pass (within 5 minutes; issues_audit_bot's is daily) to skip its wait: between two
+    sessions on a PR, two asks for its merge, or for enough merged PRs. It starts nothing itself: the bot's switch, the day cap, the leases and each PR's number of attempts still hold."""
     return (await _call(ctx, "POST", f"/audit/cleanup/{bot}/run")).json()
 
 

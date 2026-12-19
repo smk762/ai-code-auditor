@@ -473,7 +473,8 @@ class Chat:
 
         self.turns += 1
         with ledger.hold(self.lane, worst, model=self.model):
-            data = with_retries(call, retries=3, base_delay_s=10.0, retry_if=_transient)
+            data = with_retries(call, retries=3, base_delay_s=10.0, retry_if=_transient,
+                                what=f"{self.model} turn {self.turns}")
             usage = data.get("usage") or {}
             prompt, tout = billed_tokens(usage)
             # every turn resends the conversation, and the provider reads most of it from its cache: that part

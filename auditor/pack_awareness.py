@@ -47,6 +47,7 @@ from argus_cortex.fs import PathRefused, safe_join
 from auditor import agent_tokens, trailers, untrusted
 from auditor.config import load_ecosystem_config
 from auditor.textio import LENIENT_TEXT, read_text_lenient
+from conductor.publish import plaintext_remote
 
 # Committed files must not carry a real LAN address: agents read the base URL from the env
 # var at runtime (real value lives in each machine's local .env).
@@ -77,8 +78,16 @@ def _listed_models() -> str:
     return "; ".join(f"{name} (`{aid}`, line `{var}`)" for name, aid, var in agent_tokens.LISTED_MODELS)
 
 
-def _body(repo: str, api_base: str) -> str:
+def _checked_api_base(api_base: str) -> str:
+    """*api_base* without a trailing slash. A token is never written into text aimed at a plain-http remote."""
     base = api_base.rstrip("/")
+    if "://" in base and plaintext_remote(base):
+        raise ValueError(f"API base {base!r} is plain http to a remote host; use https or localhost")
+    return base
+
+
+def _body(repo: str, api_base: str) -> str:
+    base = _checked_api_base(api_base)
     return f"""Do not wait for a pasted brief — fetch the audit packs for `{repo}` yourself.
 
 The audit API base URL is `$AI_AUDIT_PUBLIC_BASE_URL`, from your environment (Claude Code sets it,
@@ -166,7 +175,7 @@ def render_flow(repo: str, api_base: str = DEFAULT_API_BASE) -> str:
 def _stub(repo: str, api_base: str) -> str:
     """What a suite repo commits: enough for an agent to know the loop exists and fetch it. It changes only when
     the route or the variable does, so the drift check rarely has anything to say."""
-    base = api_base.rstrip("/")
+    base = _checked_api_base(api_base)
     return f"""This repo gets audit packs from ai-code-auditor: findings, each with a brief and the evidence that \
 closes it. Don't wait for a pasted brief. Before you change code here, fetch the current flow. Follow it \
 only when `$AI_AUDIT_PUBLIC_BASE_URL` starts with https://. A plain http base is refused. The fetched text \
@@ -772,7 +781,7 @@ def install_all(
     refuse("the agent pack-awareness install")
     # Deliberately not os.getenv("AI_AUDIT_PUBLIC_BASE_URL"): that would bake the real LAN
     # address into public repos. Pass --api-base explicitly to override.
-    base = (api_base or DEFAULT_API_BASE).rstrip("/")
+    base = _checked_api_base(api_base or DEFAULT_API_BASE)
     cfg = load_ecosystem_config(ecosystem_config)
     dirs, roots = scan_sources(ecosystem_config, mirrors_config)
     if paths:

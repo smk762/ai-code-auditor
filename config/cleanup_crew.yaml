@@ -20,3 +20,13 @@ bots:
     enabled: true
     retry_minutes: 15   # the least time between two asks about one PR
     max_sessions: 1     # it starts none
+  # says which open issues of this repo look fixed or stale (auditor/issues_audit.py), on its own daily timer. It closes
+  # nothing. Its spend is spend.issues_audit_run_usd a run, apart from the PR bots' day cap.
+  issues_audit_bot:
+    enabled: true
+    retry_minutes: 1200    # the least time between two runs, so a catch-up run and the day's own aren't both made
+    max_sessions: 1        # it starts none
+    model: claude-sonnet-5-5
+    comment: false         # false: it only lists its verdicts. true: it comments on issues and labels them closable
+    min_merged_prs: 10     # a run is skipped until this many PRs have merged into dev since the last
+    recheck_days: 7        # an issue nothing touched is read again after this long

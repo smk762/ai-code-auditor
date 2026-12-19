@@ -189,6 +189,49 @@ def test_fetch_retries_while_mergeable_unknown():
     assert prs[0].failed_checks == [{"name": "lint", "url": "u"}] and prs[0].pending_checks == 1
 
 
+def test_fetch_pages_every_open_pr_and_issue() -> None:
+    # pack-ai-code-auditor-13a871544a: first: 50 / first: 100 silently dropped the rest
+    calls = []
+
+    def gql(query, variables):
+        calls.append(variables)
+        if variables.get("prAfter") == "c1":
+            return {"repository": {"defaultBranchRef": {"name": "dev"},
+                                   "pullRequests": {"pageInfo": {"hasNextPage": False, "endCursor": None},
+                                                    "nodes": [_node(2, "MERGEABLE")]},
+                                   "issues": {"pageInfo": {"hasNextPage": False}, "nodes": []}}}
+        return {"repository": {"defaultBranchRef": {"name": "dev"},
+                               "pullRequests": {"pageInfo": {"hasNextPage": True, "endCursor": "c1"},
+                                                "nodes": [_node(1, "MERGEABLE")]},
+                               "issues": {"pageInfo": {"hasNextPage": True, "endCursor": "i1"},
+                                          "nodes": [{"number": 9, "title": "i", "url": "u", "body": "",
+                                                     "createdAt": NOW.isoformat(), "updatedAt": NOW.isoformat(),
+                                                     "labels": {"nodes": []},
+                                                     "blockedBy": {"nodes": []}, "blocking": {"nodes": []}}]}}}
+
+    prs, issues = pr_intel.fetch_repo(gql, "r", "smk762/r", retry_wait_s=0)
+    assert [p.number for p in prs] == [1, 2]
+    assert len(issues) == 1
+    assert any(c.get("prAfter") == "c1" for c in calls)
+
+
+def test_partial_graphql_errors_are_not_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    # pack-ai-code-auditor-13d47e7f97: HTTP 200 with data and errors used to keep the data
+    class _Resp:
+        def read(self):
+            return json.dumps({"data": {"repository": {}}, "errors": [{"message": "rate limited"}]}).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(pr_intel.http_open, "urlopen", lambda *a, **k: _Resp())
+    with pytest.raises(RuntimeError, match="rate limited"):
+        pr_intel.github_graphql("t")("query { x }", {})
+
+
 def test_build_report_records_repo_errors_and_counts():
     def gql(query, variables):
         if variables.get("name") == "broken":

@@ -112,3 +112,12 @@ def test_tests_never_read_the_hosts_suite_file():
     import os
 
     assert os.environ.get("ARGUS_ENV_FILE") == "off"  # tests/conftest.py
+
+
+def test_a_later_duplicate_key_overrides_the_earlier_one(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-15460bd31c: first-wins disagreed with a sourced env file
+    from auditor.env_loader import read_env
+
+    path = tmp_path / "dup.env"
+    path.write_text("PACKH_DUP=first\nPACKH_DUP=second\n", encoding="utf-8")
+    assert read_env(path)["PACKH_DUP"] == "second"

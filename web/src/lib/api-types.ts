@@ -134,6 +134,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/alerts.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Alerts
+         * @description Services, jobs and checks the hourly watchdog last found down or failing, worst first, each with what it affects
+         *     and the next step (``auditor/alerts.py``). Read-only, no auth.
+         */
+        get: operations["get_alerts_audit_alerts_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/architecture/patterns.json": {
         parameters: {
             query?: never;
@@ -2187,6 +2208,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/work/triage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Work Triage
+         * @description The tasks worth a daytime session, per repo (``auditor/triage.py``): each urgent pack, each file with many open
+         *     packs, and what only a person may change. Read-only, no auth: a task is picked up through the hand-off its ``url``
+         *     names, and an agent claims its packs there.
+         */
+        get: operations["get_work_triage_audit_work_triage_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/work/unblock": {
         parameters: {
             query?: never;
@@ -2506,6 +2549,39 @@ export interface components {
             /** Right */
             right: number;
         };
+        /** Alert */
+        Alert: {
+            /** Affects */
+            affects: string[];
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "watchdog" | "service" | "job" | "check";
+            /**
+             * Level
+             * @enum {string}
+             */
+            level: "critical" | "warn";
+            /** Name */
+            name: string;
+            /** Next Step */
+            next_step: string;
+            /** Since */
+            since: string;
+            /** Text */
+            text: string;
+        };
+        /**
+         * Alerts
+         * @description What the hourly watchdog last found down or failing. ``ran_at`` is null before its first run.
+         */
+        Alerts: {
+            /** Alerts */
+            alerts: components["schemas"]["Alert"][];
+            /** Ran At */
+            ran_at: string | null;
+        };
         /** AreaRecurrence */
         AreaRecurrence: {
             /** Any */
@@ -2673,7 +2749,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "suspended" | "run" | "spend" | "jobs" | "prs_p0" | "prs_blocked" | "decisions" | "packs_high" | "packs_unverified" | "merges_unread";
+            kind: "suspended" | "run" | "spend" | "jobs" | "prs_p0" | "prs_blocked" | "decisions" | "packs_high" | "packs_unverified" | "merges_unread" | "alert";
             /**
              * Level
              * @enum {string}
@@ -2782,6 +2858,8 @@ export interface components {
         };
         /** BotPass */
         BotPass: {
+            /** Closable */
+            closable: string[];
             /** Held */
             held: number;
             /** Looked At */
@@ -3177,7 +3255,7 @@ export interface components {
              * Works
              * @enum {string}
              */
-            works: "conflict" | "red" | "review" | "green";
+            works: "conflict" | "red" | "review" | "green" | "issues";
         };
         /** CleanupStatus */
         CleanupStatus: {
@@ -9025,6 +9103,68 @@ export interface components {
             /** Topology Generated At */
             topology_generated_at: string | null;
         };
+        /** Triage */
+        Triage: {
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+            /** Kind */
+            kind: string;
+            /** Limit */
+            limit: number;
+            /** Min File Packs */
+            min_file_packs: number;
+            /** Offset */
+            offset: number;
+            /** Repo */
+            repo: string;
+            /** Repos */
+            repos: components["schemas"]["TriageRepo"][];
+            /** Tasks */
+            tasks: components["schemas"]["TriageTask"][];
+            /** Total */
+            total: number;
+        };
+        /** TriageRepo */
+        TriageRepo: {
+            /** File */
+            file: number;
+            /** Person */
+            person: number;
+            /** Repo */
+            repo: string;
+            /** Urgent */
+            urgent: number;
+        };
+        /** TriageTask */
+        TriageTask: {
+            /** By Severity */
+            by_severity: {
+                [key: string]: number;
+            };
+            /** Ids */
+            ids: string[];
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "urgent" | "file" | "person";
+            /** Packs */
+            packs: number;
+            /** Path */
+            path: string;
+            /** Repo */
+            repo: string;
+            /** Severity */
+            severity: string;
+            /** Title */
+            title: string;
+            /** Url */
+            url: string;
+            /** Why */
+            why: string;
+        };
         /** TrustActivity */
         TrustActivity: {
             agent_prs: components["schemas"]["AgentPrs"] | null;
@@ -10546,6 +10686,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentUsage"];
+                };
+            };
+        };
+    };
+    get_alerts_audit_alerts_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Alerts"];
                 };
             };
         };
@@ -13491,6 +13651,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkQueue"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_work_triage_audit_work_triage_get: {
+        parameters: {
+            query?: {
+                /** @description omit: every repo */
+                repo?: string;
+                /** @description one kind of task; empty: all */
+                kind?: "" | "urgent" | "file" | "person";
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Triage"];
                 };
             };
             /** @description Validation Error */

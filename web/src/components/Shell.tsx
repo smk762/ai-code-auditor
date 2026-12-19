@@ -4,6 +4,7 @@ import { usePathname } from "next/navigation";
 import { type ReactNode, Suspense, useEffect, useState } from "react";
 import { locate } from "@/lib/nav";
 import { useKeys } from "@/lib/keys";
+import { AlertBar } from "./AlertBar";
 import { AppLink } from "./AppLink";
 import { openSearch, Palette } from "./Palette";
 import { Sidebar } from "./Sidebar";
@@ -65,6 +66,7 @@ export function Shell({ children }: { children: ReactNode }) {
       <Sidebar place={place} open={open} onGo={close} />
       {open && <div className="scrim" onClick={close} />}
       <main id="main" tabIndex={-1}>
+        <AlertBar />
         <SubNav path={path} />
         {/* Pages read the address bar (filters, ids), which the exported HTML doesn't have. */}
         <Suspense fallback={<p className="empty">Loading…</p>}>{children}</Suspense>

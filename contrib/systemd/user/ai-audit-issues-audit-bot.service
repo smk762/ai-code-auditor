@@ -1,0 +1,15 @@
+[Unit]
+Description=AI Code Auditor — cleanup crew: say which open issues look fixed or stale
+Documentation=file://%h/ai-code-auditor/contrib/systemd/user/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# oneshot: a run still going when the timer elapses starts no second one
+Type=oneshot
+WorkingDirectory=%h/ai-code-auditor
+EnvironmentFile=-%h/ai-code-auditor/.env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# At most spend.issues_audit_run_usd a run; with too few PRs merged since the last, nothing (auditor/issues_audit.py).
+ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit issues-audit
+TimeoutStartSec=1h

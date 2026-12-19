@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from auditor.api_models import answers
-from auditor.api_models.work import ClearPacks, PackLoop, Unblock, WorkHistory, WorkPack, WorkQueue
+from auditor.api_models.work import ClearPacks, PackLoop, Triage, Unblock, WorkHistory, WorkPack, WorkQueue
 from auditor.routes import UI_TAG, output_dir
 
 router = APIRouter(tags=[UI_TAG])
@@ -94,6 +94,27 @@ def get_work_clear_packs(
     if format == "text":
         return PlainTextResponse(res["prompt"])
     return JSONResponse(res)
+
+
+@router.get("/audit/work/triage", responses=answers(Triage))
+def get_work_triage(
+    repo: str = Query(default="", max_length=200, description="omit: every repo"),
+    kind: Literal["", "urgent", "file", "person"] = Query(default="", description="one kind of task; empty: all"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    out_dir: str = Depends(output_dir),
+) -> JSONResponse:
+    """The tasks worth a daytime session, per repo (``auditor/triage.py``): each urgent pack, each file with many open
+    packs, and what only a person may change. Read-only, no auth: a task is picked up through the hand-off its ``url``
+    names, and an agent claims its packs there."""
+    from auditor import comparisons, triage
+    from conductor.publish import agent_api_base
+
+    try:
+        return JSONResponse(triage.listing(out_dir, repo.strip(), kind=kind, base_url=agent_api_base(), limit=limit,
+                                           offset=offset))
+    except comparisons.ComparisonsError as exc:  # which packs a sample holds is unknown: list none, and say why
+        raise HTTPException(status_code=503, detail=f"config/comparisons.yaml can't be read: {exc}") from exc
 
 
 @router.get("/audit/work/unblock", responses=answers(Unblock))

@@ -258,6 +258,7 @@ def last_pass(output_dir: str | Path, bot: str) -> dict[str, Any] | None:
     return {"started_at": str(d.get("started_at") or ""), "looked_at": int(d.get("looked_at") or 0),
             "stopped": str(d.get("stopped") or ""), "held": len(d.get("leased") or []),
             "merged": [str(u) for u in d.get("merged") or []],
+            "closable": [str(u) for u in d.get("closable") or []],
             "waiting": [{"url": str(u), "why": str(w)} for k in ("left", "later") for u, w in (d.get(k) or {}).items()]}
 
 

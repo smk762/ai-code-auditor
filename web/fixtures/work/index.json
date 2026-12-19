@@ -17,5 +17,8 @@
   "handoff.json": "/audit/work/handoff?repo=forge",
   "pack-loop.json": "/audit/pack-loop.json",
   "unblock.json": "/audit/work/unblock",
-  "provider-errors.json": "/audit/night/provider-errors.json"
+  "provider-errors.json": "/audit/night/provider-errors.json",
+  "triage.json": "/audit/work/triage",
+  "triage-forge.json": "/audit/work/triage?repo=forge",
+  "triage-forge-person.json": "/audit/work/triage?repo=forge&kind=person"
 }

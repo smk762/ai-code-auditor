@@ -815,6 +815,12 @@ def _build_parser() -> argparse.ArgumentParser:
                         "green pack-loop PR it says its agent may merge (no LLM)")
     mb.add_argument("--dry-run", action="store_true", help="Say what it would ask for; merge nothing")
 
+    ia = sub.add_parser("issues-audit", help="One run of issues_audit_bot (auditor/issues_audit.py): say which open issues "
+                        "of this repo merged work already fixed or made stale, under spend.issues_audit_run_usd; --dry-run "
+                        "prices it, free")
+    ia.add_argument("--dry-run", action="store_true", help="Say which issues it would read and the price; no model call")
+    ia.add_argument("--list-only", action="store_true", help="Ask the model, and print the verdicts without posting any")
+
     ab = sub.add_parser("agent-box", help="The agent box pack-loop sessions run in (auditor/agent_box.py): setup "
                         "builds the images, network and egress proxy; check also proves what a box can reach and "
                         "mints the agent App's token for a repo (no LLM)")
@@ -824,9 +830,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     wd = sub.add_parser("watchdog", help="Early warning (#364): model checks, quiet spend lanes, stuck merge retries, "
                         "unreadable repos, a scanner canary, provider spend that stops, jumps or nears its cap, and "
-                        "unpriced models or price changes (#501), here and in the API container; alerts once (no LLM)")
+                        "unpriced models or price changes (#501), services and timers that are down, here and in the API container; alerts once (no LLM)")
     wd.add_argument("--only", default="",
-                    help="Comma-separated checks to run (model,lanes,retries,poll,canary,spend,prices)")
+                    help="Comma-separated checks to run (model,lanes,retries,poll,canary,spend,prices,services,jobs,...)")
     wd.add_argument("--json", action="store_true", help="Print the checks as JSON")
     wd.add_argument("--no-alert", action="store_true", help="Report only; send no webhook")
     wd.add_argument("--no-container", action="store_true", help="Skip the checks inside the API container")
@@ -1562,6 +1568,20 @@ def _run_merge_bot(args, out: str) -> None:
     print(merge_bot.render(rep, dry_run=args.dry_run))
 
 
+def _run_issues_audit(args, out: str) -> None:
+    from auditor import issues_audit, pr_scanner
+    from auditor.repo_paths import mirror_paths
+
+    github, mirror = issues_audit.github(), mirror_paths().get(issues_audit.REPO)
+    if github is None or mirror is None:
+        raise SystemExit(f"issues-audit: {issues_audit.REPO} has no GitHub mirror in the mirrors config, or no GitHub token")
+    rep = issues_audit.run(out, pr_scanner.bot(issues_audit.NAME), issues_audit.settings(), slug=github[0],
+                           call=github[1], dev=issues_audit.Dev(mirror), dry_run=args.dry_run, list_only=args.list_only)
+    print(issues_audit.render(rep, dry_run=args.dry_run))
+    if rep.failed:
+        raise SystemExit(f"issues-audit: {rep.failed}")
+
+
 def _claim_night(out: str) -> None:
     """ExecCondition: 0 runs the unit, 1-254 skips it (not a failure), 255 fails it. An error here fails the unit
     rather than skipping it, so a broken check shows on /ui/timers and in the watchdog instead of a quiet night."""
@@ -1603,7 +1623,7 @@ def _run_watchdog(args, out: str) -> None:
             print(f"watchdog: timers snapshot not written: {exc}", file=sys.stderr)
     checks = watchdog.run_checks(only, container=container)
     if not args.no_alert:
-        watchdog.write_report(checks, out)
+        watchdog.write_report(checks, out, partial=bool(args.only))
         watchdog.alert(checks, out)
     print(json.dumps({"checks": [asdict(c) for c in checks]}, indent=1) if args.json else watchdog.render(checks))
     if any(c.status == "fail" for c in checks):
@@ -4042,6 +4062,8 @@ def main() -> None:
         _run_pack_loop(args, _output_dir_default())
     elif args.command == "merge-bot":
         _run_merge_bot(args, _output_dir_default())
+    elif args.command == "issues-audit":
+        _run_issues_audit(args, _output_dir_default())
     elif args.command == "pr-scanner":
         _run_pr_scanner(args, _output_dir_default())
     elif args.command == "feedback-patterns":

@@ -382,7 +382,7 @@ def test_a_stopped_arm_leaves_a_running_sample_without_moving_a_pack(tmp_path, m
     assert sorted(pl["runnable"]) == sorted(doc["arms"][SONNET])
     s = comparison_report.sample(tmp_path, NAME, 3, now=NOW)
     assert {a["agent"]: a["packs"] for a in s["arms"]} == {HAIKU: [], SONNET: doc["arms"][SONNET]}
-    assert set(clear_packs._sampled(tmp_path)) == set(doc["arms"][SONNET])
+    assert set(clear_packs.awaiting_sample(tmp_path)) == set(doc["arms"][SONNET])
 
 
 def test_plan_never_marks_an_opus_tier_route_runnable_even_if_it_names_the_comparison(

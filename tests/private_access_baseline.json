@@ -121,7 +121,6 @@
   "auditor.pack_loop._append": 1
  },
  "test_comparison_sample.py": {
-  "auditor.clear_packs._sampled": 1,
   "auditor.comparison_sample._premint": 1
  },
  "test_comparisons.py": {

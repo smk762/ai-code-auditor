@@ -424,10 +424,11 @@ def text(doc: Mapping[str, Any], *, only_history: bool = True,
            + ("" if doc.get("state_has_ranks") else " (from before ranks: the nightly refresh writes the first)") + ".")
     shown = 0
     for c in doc["units"]:
-        if only_history and not c["history"]:
+        b = c["badges"]
+        marked = b["provisional"] or b["pinned"] or b["suspended"] or b["grants"]
+        if only_history and not c["history"] and not marked:
             continue
         shown += 1
-        b = c["badges"]
         marks = [m for m, on in (("provisional", b["provisional"]), ("pinned", b["pinned"]),
                                  ("suspended", b["suspended"]), ("granted", b["grants"])) if on]
         r = c["run"]

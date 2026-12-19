@@ -34,10 +34,10 @@ def test_appends_to_existing_agents_and_preserves_content(tmp_path):
 
     # Content after the block survives a re-install; api_base change replaces in place.
     (tmp_path / "AGENTS.md").write_text(text + "\n## Trailing\nstay\n")
-    pa.install_into_repo("argus-x", tmp_path, api_base="http://example:1")
+    pa.install_into_repo("argus-x", tmp_path, api_base="https://example:1")
     out = (tmp_path / "AGENTS.md").read_text()
     assert out.count(pa.MARKER_START) == 1
-    assert "http://example:1/audit/agent-flow?repo=argus-x" in out
+    assert "https://example:1/audit/agent-flow?repo=argus-x" in out
     assert "192.168." not in out  # no LAN address baked in
     assert "## Trailing\nstay" in out and out.startswith("# Mine")
 
@@ -439,3 +439,12 @@ def test_the_flow_states_one_rule_for_the_suite_file_not_two_that_contradict():
     assert "don't open settings or env files to find it" not in flat
     assert "sed -n 's/^AI_AUDIT_PUBLIC_BASE_URL=//p'" in flat
     assert "only by one named line" in flat and "never open, print or source it whole" in flat
+
+
+def test_a_plain_http_remote_api_base_is_refused() -> None:
+    # pack-ai-code-auditor-1407709e33: the flow used to embed whatever base it was given
+    with pytest.raises(ValueError, match="plain http"):
+        pa.render_flow("argus-x", "http://audit.example.org")
+    assert "https://audit.example.org/audit/packs/bundle" in pa.render_flow("argus-x", "https://audit.example.org")
+    assert "http://127.0.0.1:8765/audit/packs/bundle" in pa.render_flow("argus-x", "http://127.0.0.1:8765")
+    assert "$AI_AUDIT_PUBLIC_BASE_URL/audit/packs/bundle" in pa.render_flow("argus-x")

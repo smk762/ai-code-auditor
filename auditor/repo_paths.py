@@ -6,9 +6,10 @@ which tied packs and the suite rules into one import cycle with everything trust
 from __future__ import annotations
 
 import logging
+import posixpath
 from collections.abc import Iterable
 from fnmatch import fnmatchcase
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -43,15 +44,23 @@ def excluded(rel: str, patterns: Iterable[str]) -> bool:
     """Whether repo-relative *rel* matches one of a repo's ``exclude`` globs (``config/ecosystem.yaml``).
 
     A glob is matched against the whole posix path, and ``*`` crosses ``/``, so ``suite-rules/fixtures/**``
-    covers every file below that directory. A bare directory (``suite-rules/fixtures``) covers it too."""
-    path = PurePosixPath(str(rel or "").replace("\\", "/")).as_posix()
-    while path.startswith("./"):
-        path = path[2:]
-    for pat in patterns:
-        pat = str(pat).strip().strip("/")
-        if pat and (fnmatchcase(path, pat) or path.startswith(pat + "/")):
-            return True
-    return False
+    covers every file below that directory. A bare directory (``suite-rules/fixtures``) covers it too.
+    Paths are normalized with ``posixpath.normpath`` so ``..`` segments cannot bypass exclusions; paths
+    that remain absolute or escape above the repo root (``..``) are treated as excluded."""
+    pats = [p for raw_pat in patterns if (p := str(raw_pat).strip().strip("/"))]
+    if not pats:
+        return False
+    raw = str(rel or "").replace("\\", "/")
+    if not raw:
+        return False
+    if raw.startswith("/"):
+        return True
+    path = posixpath.normpath(raw)
+    if path == ".":
+        return False
+    if path == ".." or path.startswith(("../", "/")):
+        return True
+    return any(fnmatchcase(path, pat) or path.startswith(pat + "/") for pat in pats)
 
 
 class MirrorsUnreadable(RuntimeError):

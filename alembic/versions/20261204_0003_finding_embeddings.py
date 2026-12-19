@@ -15,8 +15,7 @@ Create Date: 2026-12-04 00:00:00
 import logging
 
 from alembic import op
-
-from auditor.finding_embeddings import TABLE, ensure_schema
+from auditor.finding_embeddings import DIM, TABLE, ensure_schema
 
 revision = "20261204_0003"
 down_revision = "20261118_0002"
@@ -27,8 +26,30 @@ log = logging.getLogger("alembic.runtime.migration")
 
 
 def upgrade() -> None:
-    if op.get_context().as_sql:  # offline (--sql): rendered SQL can't ask the server which extensions it has
-        op.execute(f"-- {TABLE}: depends on the server's extensions; run `ai-audit embeddings init` against it")
+    if op.get_context().as_sql:  # offline (--sql): emit the table DDL; applying it fails if vector is missing
+        op.execute("CREATE EXTENSION IF NOT EXISTS vector")
+        op.execute(f"""
+        CREATE TABLE IF NOT EXISTS {TABLE} (
+            pack_id        varchar(160) NOT NULL,
+            profile        varchar(64)  NOT NULL DEFAULT '',
+            repo           varchar(255) NOT NULL,
+            file_path      text         NOT NULL DEFAULT '',
+            kind           varchar(64)  NOT NULL DEFAULT '',
+            finding_class  varchar(128) NOT NULL DEFAULT '',
+            title          text         NOT NULL DEFAULT '',
+            status         varchar(32)  NOT NULL,
+            severity       varchar(16)  NOT NULL DEFAULT '',
+            detected_at    timestamptz  NOT NULL,
+            resolved_at    timestamptz,
+            embedder       varchar(200) NOT NULL,
+            text_sha       char(16)     NOT NULL,
+            embedding      vector({DIM}) NOT NULL,
+            updated_at     timestamptz  NOT NULL DEFAULT now(),
+            PRIMARY KEY (pack_id, detected_at)
+        )""")
+        op.execute(f"CREATE INDEX IF NOT EXISTS ix_{TABLE}_scope "
+                   f"ON {TABLE} (profile, repo, status, detected_at DESC)")
+        op.execute(f"CREATE INDEX IF NOT EXISTS ix_{TABLE}_pack ON {TABLE} (pack_id)")
         return
     result = ensure_schema(op.get_bind())
     log.info("finding_embeddings: %s", result)

@@ -119,6 +119,33 @@ test.describe("timers", () => {
   });
 });
 
+test.describe("what is down", () => {
+  test("a service or job that is down is on every page, and the bar leads to what to do", async ({ page, api }) => {
+    api.answer("/audit/alerts.json", { json: fixture<object>("ops/alerts-down.json") });
+    await page.goto("/ui/night");
+    const bar = page.locator(".alert-bar");
+    await expect(bar).toContainText("Wiki and pack search (rag-chat) is down");
+    await expect(bar).toContainText("and 1 more"); // the spend check isn't something that is down
+    await bar.getByRole("link", { name: "What to do" }).click();
+    const down = card(page, "Down or failing").locator("tbody tr");
+    await expect(down).toHaveCount(3);
+    await expect(down.nth(1)).toContainText("systemctl --user enable --now ai-audit-rest.timer");
+  });
+
+  test("with nothing down there is no bar, and the card says so", async ({ page }) => {
+    await page.goto("/ui/timers");
+    await expect(page.getByText("Every service answers and every job is on schedule.")).toBeVisible();
+    await expect(page.locator(".alert-bar")).toHaveCount(0);
+  });
+
+  test("an API that can't answer is never all clear", async ({ page, api }) => {
+    api.answer("/audit/alerts.json", { status: 502, json: { detail: "bad gateway" } });
+    await page.goto("/ui/timers");
+    await expect(page.locator(".alert-bar")).toContainText("bad gateway");
+    await expect(page.getByText("Every service answers")).toHaveCount(0);
+  });
+});
+
 test.describe("standing agents", () => {
   test("shows where each job stands and its last run", async ({ page }) => {
     await page.goto("/ui/timers");

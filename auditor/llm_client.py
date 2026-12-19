@@ -410,6 +410,7 @@ class LLMClient:
                     retries=3,
                     base_delay_s=1.0,
                     retry_if=_transient,
+                    what=f"{self.provider} generate",
                 )
             self.breaker.success()
             return text
@@ -689,6 +690,22 @@ def anthropic_sdk_client(*, api_key: str | None = None, base_url: str | None = N
     if timeout is not None:
         kwargs["timeout"] = timeout
     return anthropic.Anthropic(**kwargs)
+
+
+def probe_provider_key(provider: str, *, timeout: float = 10.0) -> str:
+    """'' when xAI or Gemini answers its free model list on the configured key, else why not (never the key)."""
+    from auditor.providers import api_key
+
+    key = api_key(provider)
+    url, headers = {
+        "xai": ("https://api.x.ai/v1/models", {"Authorization": f"Bearer {key}"}),
+        "gemini": ("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", {"x-goog-api-key": key}),
+    }[provider]
+    try:
+        status = requests.get(url, headers=headers, timeout=timeout).status_code
+    except requests.RequestException as exc:
+        return f"{provider}: {type(exc).__name__}"
+    return "" if status == 200 else f"{provider} answered HTTP {status}"
 
 
 def probe_anthropic_model(model: str, *, api_key: str | None = None, base_url: str | None = None,

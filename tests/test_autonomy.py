@@ -641,3 +641,18 @@ def test_a_class_keyed_pin_between_the_floor_and_merge_never_raises_the_whole_un
                    "overrides": [{"repo": "x", "class": "style", "rank": "pr", "reason": "style fixes may open PRs"}]})
     assert [(o["repo"], o["rank"]) for o in c.overrides] == [("x", "report")]
     assert "class 'style'" in caplog.text
+
+
+def test_corrupt_autonomy_state_is_not_read_as_empty(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-1688c2ecf8: a parse failure used to become {"units": {}} and the next save wiped it
+    path = tmp_path / au.STATE_NAME
+    path.write_text("{not json", encoding="utf-8")
+    with pytest.raises(ValueError):
+        au.load_state(tmp_path)
+    path.write_text("[]", encoding="utf-8")
+    with pytest.raises(TypeError, match="JSON object"):
+        au.load_state(tmp_path)
+    assert au.load_state(tmp_path / "missing") == {"units": {}}
+    path.write_text(json.dumps({"units": {"a": {}}, "scopes": {"old": {}}}), encoding="utf-8")
+    got = au.load_state(tmp_path)
+    assert got["units"] == {"a": {}} and got["scopes"] == {"old": {}}

@@ -1171,6 +1171,93 @@
         "title": "Agreement",
         "type": "object"
       },
+      "Alert": {
+        "additionalProperties": false,
+        "properties": {
+          "affects": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Affects",
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "watchdog",
+              "service",
+              "job",
+              "check"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "level": {
+            "enum": [
+              "critical",
+              "warn"
+            ],
+            "title": "Level",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "next_step": {
+            "title": "Next Step",
+            "type": "string"
+          },
+          "since": {
+            "title": "Since",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "level",
+          "text",
+          "next_step",
+          "affects",
+          "since"
+        ],
+        "title": "Alert",
+        "type": "object"
+      },
+      "Alerts": {
+        "additionalProperties": false,
+        "description": "What the hourly watchdog last found down or failing. ``ran_at`` is null before its first run.",
+        "properties": {
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/Alert"
+            },
+            "title": "Alerts",
+            "type": "array"
+          },
+          "ran_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ran At"
+          }
+        },
+        "required": [
+          "ran_at",
+          "alerts"
+        ],
+        "title": "Alerts",
+        "type": "object"
+      },
       "AreaRecurrence": {
         "additionalProperties": false,
         "properties": {
@@ -1719,7 +1806,8 @@
               "decisions",
               "packs_high",
               "packs_unverified",
-              "merges_unread"
+              "merges_unread",
+              "alert"
             ],
             "title": "Kind",
             "type": "string"
@@ -2081,6 +2169,13 @@
       "BotPass": {
         "additionalProperties": false,
         "properties": {
+          "closable": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Closable",
+            "type": "array"
+          },
           "held": {
             "title": "Held",
             "type": "integer"
@@ -2118,6 +2213,7 @@
           "stopped",
           "held",
           "merged",
+          "closable",
           "waiting"
         ],
         "title": "BotPass",
@@ -3390,7 +3486,8 @@
               "conflict",
               "red",
               "review",
-              "green"
+              "green",
+              "issues"
             ],
             "title": "Works",
             "type": "string"
@@ -22301,6 +22398,175 @@
         "title": "TopologyMap",
         "type": "object"
       },
+      "Triage": {
+        "additionalProperties": false,
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "urgent",
+                "file",
+                "person"
+              ]
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "min_file_packs": {
+            "title": "Min File Packs",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "repos": {
+            "items": {
+              "$ref": "#/components/schemas/TriageRepo"
+            },
+            "title": "Repos",
+            "type": "array"
+          },
+          "tasks": {
+            "items": {
+              "$ref": "#/components/schemas/TriageTask"
+            },
+            "title": "Tasks",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repo",
+          "kind",
+          "tasks",
+          "total",
+          "limit",
+          "offset",
+          "counts",
+          "min_file_packs",
+          "repos"
+        ],
+        "title": "Triage",
+        "type": "object"
+      },
+      "TriageRepo": {
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "title": "File",
+            "type": "integer"
+          },
+          "person": {
+            "title": "Person",
+            "type": "integer"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "urgent": {
+            "title": "Urgent",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repo",
+          "urgent",
+          "file",
+          "person"
+        ],
+        "title": "TriageRepo",
+        "type": "object"
+      },
+      "TriageTask": {
+        "additionalProperties": false,
+        "properties": {
+          "by_severity": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Severity",
+            "type": "object"
+          },
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Ids",
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "urgent",
+              "file",
+              "person"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "packs": {
+            "title": "Packs",
+            "type": "integer"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "repo",
+          "path",
+          "title",
+          "why",
+          "severity",
+          "by_severity",
+          "packs",
+          "ids",
+          "url"
+        ],
+        "title": "TriageTask",
+        "type": "object"
+      },
       "TrustActivity": {
         "additionalProperties": false,
         "properties": {
@@ -26748,6 +27014,28 @@
           }
         },
         "summary": "Get Agent Usage Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/alerts.json": {
+      "get": {
+        "description": "Services, jobs and checks the hourly watchdog last found down or failing, worst first, each with what it affects\nand the next step (``auditor/alerts.py``). Read-only, no auth.",
+        "operationId": "get_alerts_audit_alerts_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Alerts"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Alerts",
         "tags": [
           "ui"
         ]
@@ -32419,6 +32707,94 @@
           }
         },
         "summary": "Get Work Queue Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/work/triage": {
+      "get": {
+        "description": "The tasks worth a daytime session, per repo (``auditor/triage.py``): each urgent pack, each file with many open\npacks, and what only a person may change. Read-only, no auth: a task is picked up through the hand-off its ``url``\nnames, and an agent claims its packs there.",
+        "operationId": "get_work_triage_audit_work_triage_get",
+        "parameters": [
+          {
+            "description": "omit: every repo",
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "omit: every repo",
+              "maxLength": 200,
+              "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "description": "one kind of task; empty: all",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "one kind of task; empty: all",
+              "enum": [
+                "",
+                "urgent",
+                "file",
+                "person"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Triage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Work Triage",
         "tags": [
           "ui"
         ]

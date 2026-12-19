@@ -22,7 +22,7 @@ export function fixtureFor(url: URL): string | null {
 export type Mock = {
   /** Answer one path from now on with this body (or status), in place of its fixture. */
   answer: (path: string, reply: { json?: unknown; status?: number }) => void;
-  /** Every API request made, as "METHOD /path?query". */
+  /** Every API request the page made, as "METHOD /path?query". The alert bar's, the same on every page, is left out. */
   calls: string[];
   /** The JSON bodies of the writes, in order. */
   sent: unknown[];
@@ -41,7 +41,7 @@ export const test = base.extend<{ api: Mock }>({
     await page.route(/^https?:\/\/[^/]+\/(audit|mcp|docs|reports)(\/|$|\?)/, async (route) => {
       if (route.request().isNavigationRequest()) return route.fallback(); // a page's old address: the server's to redirect
       const url = new URL(route.request().url());
-      calls.push(`${route.request().method()} ${url.pathname}${url.search}`);
+      if (url.pathname !== "/audit/alerts.json") calls.push(`${route.request().method()} ${url.pathname}${url.search}`);
       if (route.request().method() !== "GET") sent.push(route.request().postDataJSON());
       const mine = own.get(url.pathname);
       const name = route.request().method() === "GET" ? fixtureFor(url) : null; // a write is answered only by answer()

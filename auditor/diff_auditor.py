@@ -197,7 +197,11 @@ def run_diff_audit(
     # 3. Extract CodeUnits from every affected file
     all_units: list[CodeUnit] = []
     for rel_path in _contained_paths(repo_path, all_paths):
-        abs_path = repo_path / rel_path
+        try:
+            abs_path = safe_join(repo_path, rel_path)
+        except PathRefused:
+            logger.warning("diff audit: ignoring path outside the repo: %r", rel_path)
+            continue
         if abs_path.is_file():
             all_units.extend(extract_code_units(repo.name, abs_path))
 

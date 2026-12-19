@@ -93,7 +93,7 @@ def known_repos(output_dir: str | Path) -> set[str]:
 
 # ── the next pack ────────────────────────────────────────────────────────────
 
-def _sampled(output_dir: Path) -> dict[str, str]:
+def awaiting_sample(output_dir: str | Path) -> dict[str, str]:
     """``{pack id: comparison}`` of the packs a fixed sample still waits to have its arm work."""
     from auditor import comparison_sample, comparisons
 
@@ -132,7 +132,7 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
         return {**res, "known": True,
                 "none": f"the server has no mirror of {repo}, so validate_patch can't test a fix there: stop"}
     try:
-        sampled = _sampled(out)
+        sampled = awaiting_sample(out)
     except comparisons.ComparisonsError as exc:
         return {**res, "known": True, "none": f"config/comparisons.yaml can't be read ({exc}): stop and tell a person"}
     picks, skipped = pack_loop.select(out, repos=[repo], severities=sevs, checkout_map={repo: mirror},
