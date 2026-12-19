@@ -238,7 +238,7 @@ def _jwt_end(text: str, start: int, end: int) -> int | None:
 def _grep_gutter(text: str, head: int) -> re.Pattern[str] | None:
     """What ``grep`` puts before each line of the key whose header starts at *head*, read off the header's own line:
     ``path:`` and ``path-`` (a match, a context line), ``path:12:`` and ``path-12-``, or ``12:`` and ``12-``. None
-    when the header starts its line. The path is matched as it stands there, so ordinary text is never taken for one."""
+    when the header starts its line. The path is matched as it stands there, so other lines' text isn't taken for one."""
     before = text[max(0, head - _GUTTER_MAX):head]
     # the header's line, from its last newline (real or escaped) or the quote that opens the string it is in
     before = re.split(r"[\n\"']", _KEY_ESCAPED_NEWLINE.sub("\n", before))[-1].strip(" \t")
@@ -276,7 +276,9 @@ def _key_end(text: str, head: int, head_end: int) -> int | None:
         if gutter is not None and not first:
             seg = gutter.sub("", seg)
         n = _key_body(seg)
-        if n >= 16 or (n == 0 and _KEY_FIELD.fullmatch(seg.strip(" \t\"'"))) or (first and not seg.strip()):
+        # before the body: header fields (Proc-Type:, Version:) and blank lines, whatever marks their lines
+        bare = _KEY_LINE_PREFIX.sub("", _KEY_GUTTER.sub("", seg)).strip(" \t\r\"'")
+        if n >= 16 or (body == 0 and (not bare or _KEY_FIELD.fullmatch(bare))):
             body += n
             end = stop
         else:
