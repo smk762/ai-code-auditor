@@ -3,6 +3,7 @@ recomputed after the pack loop and just before the nightly tags, with no model c
 (and so the tags' unit), and the tag route refuses on the trust report it left stale."""
 from __future__ import annotations
 
+import ast
 import functools
 import json
 import sys
@@ -286,10 +287,21 @@ def test_the_recompute_and_the_batch_tail_hold_one_build_lock(local: Path, monke
     monkeypatch.setattr(autonomy, "refresh_quietly", lambda out: during.append(held()) or {})
     assert trust_recompute.run(local)["ok"] and during == [True] and not held()
     # the batch review's tail takes the same lock around the same five steps
-    tail = (ROOT / "pipelines/nightly_repo_audit.py").read_text()
-    block = tail[tail.index("with build_lock(cfg.output_dir):"):tail.index("# Gates last")]
+    tail = ast.parse((ROOT / "pipelines/nightly_repo_audit.py").read_text())
+    lock_nodes = [
+        node for node in ast.walk(tail)
+        if isinstance(node, ast.With)
+        and any(ast.unparse(item.context_expr) == "build_lock(cfg.output_dir)" for item in node.items)
+    ]
+    assert len(lock_nodes) == 1
+    calls = {
+        ast.unparse(call)
+        for stmt in lock_nodes[0].body
+        for call in ast.walk(stmt)
+        if isinstance(call, ast.Call)
+    }
     for step in ("refresh_trust", "refresh_cost", "refresh_comparisons", "refresh_autonomy", "refresh_usage_store"):
-        assert "        logger.info(" in block and f"{step}(cfg.output_dir)" in block, step
+        assert f"{step}(cfg.output_dir)" in calls, step
 
 
 def test_a_step_no_tag_or_rank_reads_fails_without_stopping_the_tags(local: Path, monkeypatch, capsys) -> None:
