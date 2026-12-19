@@ -410,7 +410,10 @@ def _no_space(*_a, **_k):
 
 
 def test_a_suite_rule_runs_from_the_catalogue_and_never_reads_a_failure_as_clean(tmp_path: Path, monkeypatch) -> None:
-    """#771: a guard can name argus-ci's rules. A stand-in catalogue flags each line holding BAD that isn't waived."""
+    """#771: a guard can name argus-ci's rules. A stand-in catalogue flags each line holding BAD.
+
+    Waiver handling is the real scan's, not the stand-in's: a waived line is still a hit, and the
+    hit's text is the source line as written."""
     cdir = tmp_path / "suite-rules"
     cdir.mkdir()
     (cdir / "catalogue.toml").write_text("version = 1\n")
@@ -419,7 +422,7 @@ def test_a_suite_rule_runs_from_the_catalogue_and_never_reads_a_failure_as_clean
         "root = pathlib.Path(sys.argv[sys.argv.index('--root') + 1])\n"
         "hits = [{'rule': r, 'path': str(p.relative_to(root)), 'line': i}\n"
         "        for p in root.rglob('*.py') for i, x in enumerate(p.read_text().splitlines(), 1)\n"
-        "        if 'BAD' in x and 'nosemgrep' not in x and 'noqa' not in x for r in ('a-join', 'other')]\n"
+        "        if 'BAD' in x for r in ('a-join', 'other')]\n"
         "print(json.dumps({'rules': {'a-join': {}, 'other': {}}, 'hits': hits}))\n")
     monkeypatch.setenv("AI_AUDIT_SUITE_RULES_DIR", str(cdir))
     rule = cp.parse_rule("suite:a-join")
