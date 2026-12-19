@@ -342,7 +342,7 @@
    "evidence": "pack pack-forge-d000000033: Timeout missing on the upload call again"
   }
  ],
- "recurrences_total": 41,
+ "recurrences_total": 34,
  "agent_prs": {
   "merged": 30,
   "mature_days": 7,
