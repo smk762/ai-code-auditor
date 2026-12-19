@@ -81,6 +81,21 @@ describe("the page's security policy", () => {
     expect(policy([])).toMatch(/script-src 'self';/);
     expect(() => withCsp(html)).toThrow();
   });
+  it("does not anchor on <header> and refuses a charset meta that is not first in head", () => {
+    const open = "<" + "script";
+    const placed = withCsp(`<header class="top"></header><head id="doc">${open}>a()</${"script"}></head>`);
+    expect(placed.indexOf("Content-Security-Policy")).toBeGreaterThan(placed.indexOf("<head"));
+    expect(placed.indexOf("Content-Security-Policy")).toBeLessThan(placed.indexOf(open));
+    expect(placed.startsWith("<header")).toBe(true);
+
+    const pretty = withCsp(`<html><head>\n<meta charset="utf-8"/>\n</head></html>`);
+    expect(pretty.indexOf("Content-Security-Policy")).toBeGreaterThan(pretty.indexOf("charset"));
+    expect(pretty.indexOf("Content-Security-Policy")).toBeLessThan(pretty.indexOf("</head>"));
+
+    expect(() => withCsp(`<html><body><header class="top">x</header><hgroup>y</hgroup></body></html>`)).toThrow(/no <head>/);
+    expect(() => withCsp(`<html><head>${open}>a()</${"script"}><meta charset="utf-8"></head></html>`)).toThrow(/first element/);
+    expect(() => withCsp(`<html><head><title>x</title><meta charset="utf-8"></head></html>`)).toThrow(/first element/);
+  });
   it("hashes an inline script when src= sits only inside another attribute", () => {
     const open = "<" + "script";
     const close = `</${"script"}>`;
