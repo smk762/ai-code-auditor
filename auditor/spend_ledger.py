@@ -76,6 +76,7 @@ PRICES: dict[str, tuple[float, float]] = {
     "gemini-3.8-flash": (0.75, 3.75),
     # Google's pricing page, read 2026-12-08 / 2026-12-16 (paid tier, standard; output includes thinking).
     "gemini-4-hydrogen": (1.50, 7.50),
+    "gemini-helium": (1.50, 7.50),  # read 2026-12-19; Google's id has no "4"
     "gemini-4-neon": (3.00, 15.00),
     "gemini-4-carbon": (4.00, 20.00),
 }
@@ -97,6 +98,7 @@ CACHE_READ_MULT: dict[str, float] = {
     "gemini-3.5-flash-lite": 0.10,
     "gemini-3.8-flash": 0.10,
     "gemini-4-hydrogen": 0.05,
+    "gemini-helium": 0.05,  # read 2026-12-19
     "gemini-4-neon": 0.05,
     "gemini-4-carbon": 0.05,
 }
