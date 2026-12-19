@@ -1136,11 +1136,20 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
     chat = Chat(model=model, agent=agent, session=session, budget_usd=budget_usd, lane=lane,
                 note=f"review:{pack_id}", post=post)
     got: dict[str, Any] = {"summary": "", "findings": []}
+    read_turn = 0
+
+    def read_diff(a: dict[str, Any]) -> str:
+        nonlocal read_turn
+        text = diff.read(_text(a, "path"), a.get("start"))
+        read_turn = chat.turns
+        return text
 
     def reviewed(a: dict[str, Any]) -> End:
         if diff.left:
             some = ", ".join(f"{f} (from line {n})" for f, n in list(diff.left.items())[:10])
             raise ToolError(f"{len(diff.left)} changed file(s) aren't read to the end of their diff: {some}")
+        if read_turn == chat.turns:  # called beside read_diff in one reply: the model hasn't been sent that diff yet
+            raise ToolError("you haven't seen the diff you asked for in this reply: read it, then call reviewed on its own")
         findings = _findings(a.get("findings"))
         fixed = any(f["status"] == "fixed" for f in findings)
         if fixed != bool(wt.changed()):
@@ -1156,7 +1165,7 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
                                     + untrusted.block("\n".join(diff.files))},
     ]
     end = converse(chat, REVIEW_TOOLS, {**_read_handlers(wt), "reviewed": reviewed,
-                                        "read_diff": lambda a: diff.read(_text(a, "path"), a.get("start")),
+                                        "read_diff": read_diff,
                                         "cant_fix": lambda a: End("cant_fix", _one_line(str(a.get("reason") or ""), 300))})
     line, error, pushed = "", "", False
     if end.outcome == "reviewed":

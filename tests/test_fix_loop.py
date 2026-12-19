@@ -957,6 +957,16 @@ def test_a_review_shows_a_change_gitattributes_would_hide(tree: Path, tmp_path: 
     assert "+    return n // size + 1" in json.dumps(provider.bodies[1]["body"]) and len(said) == 1 and not res["is_error"]
 
 
+def test_a_review_sent_in_the_same_reply_as_its_read_is_refused(tree: Path, tmp_path: Path, keys,
+                                                                outside_models_allowed) -> None:
+    _pr(tree)
+    both = [_call("read_diff", path="pkg/m.py"), _call("reviewed", summary="", findings=[])]
+    res, said = _review(tree, tmp_path, Provider(both, [_call("cant_fix", reason="stop")]))
+    assert said == [] and res["result"].startswith("RESULT: cant_fix")
+    res, said = _review(tree, tmp_path, Provider(both, [_call("reviewed", summary="", findings=[])]))
+    assert res["result"].startswith("RESULT: reviewed 0 findings") and len(said) == 1
+
+
 def test_a_review_never_pushes_what_a_killed_session_left(tree: Path, tmp_path: Path, keys, outside_models_allowed) -> None:
     head = _pr(tree)
     (tree / "pkg" / "m.py").write_text("left = 1\n")
