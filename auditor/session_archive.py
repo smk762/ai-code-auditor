@@ -4,13 +4,15 @@ The run logs (``pack_loop/<date>.jsonl``) and the fix loop's traces hold facts o
 session can't be rerun or turned into an eval from those. This keeps the conversation itself, one gzip file per
 session, in ``<output>/pack_loop/transcripts/``:
 
-- ``<session>.jsonl.gz``: a Claude Code session's transcript, line by line. A boxed session's is copied out before its
-  box is removed; a host session's before Claude Code's own cleanup deletes it (30 days by default).
+- ``<session>.jsonl.gz``: a Claude Code session's transcript, line by line, then its subagents' (their rows carry an
+  ``agentId``). A boxed session's is copied out before its box is removed; a host session's before Claude Code's own
+  cleanup deletes it (30 days by default).
 - ``<session>.json.gz``: a fix-loop session's messages as sent, its tools and its request settings.
 
 **Local only.** They quote the scanned repos' code, so they are mode 0600 under the gitignored ``reports/`` and no
 route serves them. Every string is screened for credentials first (``auditor/secret_screen.py``), the model's thinking
-included, and this host's own keys and session tokens are removed by value. What can't be screened isn't kept.
+included, and this host's own keys and session tokens are removed by value, and any audit agent token by its shape.
+What can't be screened isn't kept.
 
 **Never in the way.** A session is paid for and its PR may be open: a failure here is logged and returns "", and
 nothing that resolves, gates or merges reads these files.
@@ -23,7 +25,9 @@ import hashlib
 import json
 import logging
 import os
+import re
 import subprocess
+import time
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -37,8 +41,13 @@ logger = logging.getLogger(__name__)
 
 ARCHIVE_DIR = "transcripts"  # under <output>/pack_loop
 MAX_BYTES = 64_000_000       # a transcript past this isn't kept: the session wrote it, so its size is not ours
+MAX_STRING = 200_000         # a longer string (an image) is replaced by a note: the longest in 280 sessions was 44,000
+SCREEN_S = 120.0             # the screen's time for one conversation: some patterns are quadratic in a string's length
 SHA_SHOWN = 12
 OWN_SECRET = "<secret:own-key>"
+_SECRET_VAR = re.compile(r"(?:TOKEN|SECRET|KEY|PASSWORD)$")  # a variable a session inherits and could have printed
+# an audit agent token (agent_tokens.add), whoever's: the suite file holds other agents' too
+_AGENT_TOKEN = re.compile(rf"{re.escape(agent_tokens.TOKEN_PREFIX)}[A-Za-z0-9_-]{{43}}")
 _ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -61,25 +70,32 @@ def harness_commit() -> str:
 
 
 def _own_secrets() -> list[str]:
-    """The values a session on this host could have seen: the audit tokens and the providers' keys. Longest first,
-    so one that contains another is replaced whole."""
-    names = {*agent_tokens.SHARED_SECRET_VARS, agent_tokens.ENV_VAR,
+    """The values a session on this host could have seen: the audit tokens, the providers' keys and every other
+    variable named as a credential (a session inherits them: ``pack_loop.session_env``). Longest first, so one that
+    contains another is replaced whole."""
+    names = {*(n for n in os.environ if _SECRET_VAR.search(n)), *agent_tokens.SHARED_SECRET_VARS, agent_tokens.ENV_VAR,
              *(v for p in PROVIDERS for v in (p.key_env, p.own_env) if v)}
     values = {os.environ.get(n, "").strip() for n in names} | set(agent_tokens.session_secrets())
     return sorted((v for v in values if len(v) >= 8), key=len, reverse=True)
 
 
-def _scrub(value: Any, own: list[str]) -> Any:
+def _scrub(value: Any, own: list[str], until: float) -> Any:
     """*value* with every string screened, dict keys and the model's thinking included (unlike
-    ``secret_screen.screen_request``, whose result must stay valid to send)."""
+    ``secret_screen.screen_request``, whose result must stay valid to send). TimeoutError once ``time.monotonic()``
+    passes *until*: a boxed session wrote the text, and it must not hold the loop."""
     if isinstance(value, str):
+        if time.monotonic() > until:
+            raise TimeoutError("the credential screen took too long")
+        if len(value) > MAX_STRING:
+            return f"<not kept: a string of {len(value)} characters>"
         for secret in own:
             value = value.replace(secret, OWN_SECRET)
+        value = _AGENT_TOKEN.sub(OWN_SECRET, value)
         return secret_screen.screen_text(value, cache=False).text
     if isinstance(value, list):
-        return [_scrub(v, own) for v in value]
+        return [_scrub(v, own, until) for v in value]
     if isinstance(value, dict):
-        return {_scrub(k, own): _scrub(v, own) for k, v in value.items()}
+        return {_scrub(k, own, until): _scrub(v, own, until) for k, v in value.items()}
     return value
 
 
@@ -91,18 +107,29 @@ def _write(output_dir: str | Path, session: str, suffix: str, lines: Iterable[st
     return name
 
 
+def _subagents(path: Path) -> list[Path]:
+    """The transcripts of the subagents the session at *path* started (``<session>/subagents/``). A boxed session
+    wrote that dir: one that resolves outside it (a symlink) is someone else's file, never read."""
+    base = path.parent.resolve() / path.stem / "subagents"
+    return [p for p in sorted(base.glob("agent-*.jsonl")) if p.resolve() == p and p.is_file()]
+
+
 def save_transcript(output_dir: str | Path | None, path: Path | None) -> str:
-    """Keep the Claude Code transcript at *path*, named by its session; the archive's file name, or "" when there is
-    none to keep. A line that isn't JSON (a transcript cut mid-write) is screened as text and kept."""
+    """Keep the Claude Code transcript at *path* and its subagents', named by its session; the archive's file name, or
+    "" when there is none to keep. A line that isn't JSON (a transcript cut mid-write) is screened as text and kept."""
     if path is None or output_dir is None:
         return ""
     try:
-        with path.open("rb") as fh:
-            raw = fh.read(MAX_BYTES + 1)
+        raw = b""
+        for part in (path, *_subagents(path)):
+            with part.open("rb") as fh:
+                raw += fh.read(MAX_BYTES + 1 - len(raw)) + b"\n"
+            if len(raw) > MAX_BYTES:
+                break
         if len(raw) > MAX_BYTES:
             logger.warning("session archive: %s is over %d bytes, not kept", path.name, MAX_BYTES)
             return ""
-        own = _own_secrets()
+        own, until = _own_secrets(), time.monotonic() + SCREEN_S
         out = []
         for line in raw.decode("utf-8", "replace").split("\n"):
             if not line.strip():
@@ -111,7 +138,7 @@ def save_transcript(output_dir: str | Path | None, path: Path | None) -> str:
                 row = json.loads(line)
             except ValueError:
                 row = line
-            out.append(json.dumps(_scrub(row, own), ensure_ascii=False))
+            out.append(json.dumps(_scrub(row, own, until), ensure_ascii=False))
         return _write(output_dir, path.stem, ".jsonl.gz", out)
     except Exception:
         logger.exception("session archive: couldn't keep the transcript %s", path.name)
@@ -123,7 +150,8 @@ def save_chat(output_dir: str | Path | None, session: str, record: dict[str, Any
     if output_dir is None:
         return ""
     try:
-        return _write(output_dir, session, ".json.gz", [json.dumps(_scrub(record, _own_secrets()), ensure_ascii=False)])
+        kept = _scrub(record, _own_secrets(), time.monotonic() + SCREEN_S)
+        return _write(output_dir, session, ".json.gz", [json.dumps(kept, ensure_ascii=False)])
     except Exception:
         logger.exception("session archive: couldn't keep the conversation of %r", session)
         return ""

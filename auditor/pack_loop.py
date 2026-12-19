@@ -2249,7 +2249,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             return rep
         if not locked:
             rep.recovered = recover(out, api, recover_map if recover_map is not None else checkouts())
-            if agent_box.wanted() and (swept := agent_box.sweep(agent_box.load_config())):
+            if agent_box.wanted() and (swept := agent_box.sweep(
+                    agent_box.load_config(), before=lambda b: session_archive.save_transcript(
+                        out, agent_box.only_transcript(b)))):  # a killed run never got to keep its own
                 logger.info("pack-loop: removed %d leftover agent box(es): %s", len(swept), ", ".join(swept))
         # The kill switch (#273): a suspension of every scope starts nothing, CI fixes included. Every write a
         # session made would be refused (423) after its model had already been paid for. The run still goes

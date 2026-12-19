@@ -1,14 +1,24 @@
 """A session's conversation is kept for replay (auditor/session_archive.py): screened, private, and never in the way."""
 from __future__ import annotations
 
+import dataclasses
 import gzip
 import json
+import os
 import stat
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from auditor import agent_box, fix_loop, pack_loop, secret_screen, session_archive
+from auditor import (
+    agent_box,
+    agent_tokens,
+    fix_loop,
+    pack_loop,
+    secret_screen,
+    session_archive,
+)
 from tests.test_agent_box import _boxed_pick
 
 SID = "abcdef12-3456"
@@ -62,6 +72,56 @@ def test_a_kept_transcript_holds_no_credential_and_is_private(tmp_path, monkeypa
         assert secret not in text
     assert "the key is <secret:" in text and "cut mid-write" in text
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_every_credential_a_session_inherits_is_removed(tmp_path, monkeypatch) -> None:
+    other = agent_tokens.TOKEN_PREFIX + "Zz9-" * 10 + "abc"  # another agent's, from the suite file: in no variable here
+    monkeypatch.setenv("AI_AUDIT_MERGE_WEBHOOK_SECRET", "webhook-secret-value")
+    assert "AI_AUDIT_MERGE_WEBHOOK_SECRET" in pack_loop.session_env()
+    src = tmp_path / f"{SID}.jsonl"
+    src.write_text(json.dumps({"content": f"webhook-secret-value {other}"}) + "\n")
+    name = session_archive.save_transcript(tmp_path / "out", src)
+    own = session_archive.OWN_SECRET
+    assert _read(tmp_path / "out" / "pack_loop" / "transcripts" / name) == [{"content": f"{own} {own}"}]
+
+
+def test_a_sessions_subagents_are_kept_with_it_and_a_symlink_is_not_read(tmp_path) -> None:
+    src = tmp_path / f"{SID}.jsonl"
+    src.write_text('{"n": 1}')
+    subs = tmp_path / SID / "subagents"
+    subs.mkdir(parents=True)
+    (subs / "agent-a.jsonl").write_text('{"n": 2, "agentId": "a"}\n')
+    (tmp_path / "other.jsonl").write_text('{"n": 3}\n')
+    (subs / "agent-b.jsonl").symlink_to(tmp_path / "other.jsonl")
+    name = session_archive.save_transcript(tmp_path / "out", src)
+    assert [r["n"] for r in _read(tmp_path / "out" / "pack_loop" / "transcripts" / name)] == [1, 2]
+
+
+def test_a_killed_runs_box_is_swept_only_after_its_conversation_is_kept(tmp_path, monkeypatch) -> None:
+    box = agent_box.Box(name="old", dir=tmp_path / "boxes" / "old", branch="", slug="")
+    _box_transcript(box, [{"n": 1}])
+    os.utime(box.dir, (1, 1))
+    cfg = dataclasses.replace(agent_box.load_config(), root=str(tmp_path / "boxes"))
+    out = tmp_path / "out"
+    monkeypatch.setattr(pack_loop.work, "_index_entries", lambda _o: [{"id": "pack-x"}])
+    monkeypatch.setattr(pack_loop, "select", lambda *_a, **_k: ([], {}))
+    monkeypatch.setattr(agent_box, "load_config", lambda *_a: cfg)
+    monkeypatch.setattr(agent_box, "wanted", lambda *_a: True)
+    monkeypatch.setattr(agent_box, "_docker", lambda *_a, **_k: SimpleNamespace(stdout=""))
+    pack_loop.run(out, api=None, binary="claude", limit=0, budget_usd=0, per_pack_usd=0, recover_map={},
+                  ci=lambda *_a, **_k: [], month_left=lambda: 0.0)
+    assert not box.dir.exists()
+    assert _read(out / "pack_loop" / "transcripts" / f"{SID}.jsonl.gz") == [{"n": 1}]
+
+
+def test_the_screen_never_holds_the_loop(tmp_path, monkeypatch) -> None:
+    src = tmp_path / f"{SID}.jsonl"
+    src.write_text(json.dumps({"a": "eyJ" * 70_000, "b": "kept"}) + "\n")  # 30 s in the JWT pattern
+    name = session_archive.save_transcript(tmp_path / "out", src)
+    row = _read(tmp_path / "out" / "pack_loop" / "transcripts" / name)[0]
+    assert row == {"a": "<not kept: a string of 210000 characters>", "b": "kept"}
+    monkeypatch.setattr(session_archive, "SCREEN_S", -1.0)
+    assert session_archive.save_transcript(tmp_path / "late", src) == ""
 
 
 def test_what_cant_be_screened_or_is_too_big_is_not_kept_and_never_raises(tmp_path, monkeypatch) -> None:

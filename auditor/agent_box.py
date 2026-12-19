@@ -472,9 +472,11 @@ SWEEP_AGE_S = 6 * 3600  # past any session's timeout: a younger dir may be a box
 KEPT_AGE_S = 7 * 86400  # a kept box (no PR) waits this long for a person
 
 
-def sweep(cfg: BoxConfig, *, run: Runner = subprocess.run, now: float | None = None) -> list[str]:
+def sweep(cfg: BoxConfig, *, run: Runner = subprocess.run, now: float | None = None,
+          before: Callable[[Box], Any] | None = None) -> list[str]:
     """At a loop's start: every box dir older than :data:`SWEEP_AGE_S` with no running container (a killed
-    run), and its stopped container. Their packs' claims expire as stale claims do."""
+    run), and its stopped container. Their packs' claims expire as stale claims do. *before* gets each box just
+    before its dir goes (the loop keeps its conversation)."""
     import time
 
     now = time.time() if now is None else now
@@ -503,6 +505,8 @@ def sweep(cfg: BoxConfig, *, run: Runner = subprocess.run, now: float | None = N
                         logger.info("agent-box: %s is kept (no PR); remove it once looked at", d)
                     continue
                 _docker(["rm", "-f", f"argus-box-{d.name}"], run=run, check=False, timeout=60)
+                if before is not None:
+                    before(Box(name=d.name, dir=d, branch="", slug=""))
                 shutil.rmtree(d, ignore_errors=True)
                 removed.append(d.name)
             except (subprocess.SubprocessError, OSError) as exc:
