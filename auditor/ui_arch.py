@@ -222,6 +222,11 @@ def _risk_order(c: dict[str, Any]) -> tuple[float, float]:
     return (-(c["copy_risk"]["score"] if c["copy_risk"] else -1.0), -(c["score"] or 0.0))
 
 
+# Same bounds as GET /audit/extraction.json. A negative offset or limit is a Python slice
+# index, not a page, so clamp before slicing rather than returning a trailing or truncated page.
+_EXTRACTION_LIMIT_MAX = 500
+
+
 def extraction_list(output_dir: str | Path, *, view: str = "", repo: str = "", limit: int = 50,
                     offset: int = 0) -> dict[str, Any]:
     """One page of the candidates without their copies. ``views`` counts them all; ``by_repo`` counts the view's."""
@@ -230,6 +235,8 @@ def extraction_list(output_dir: str | Path, *, view: str = "", repo: str = "", l
     in_view = [c for c in every if not view or _view(c) == view]
     picked = sorted((c for c in in_view if not repo or repo in c["repos"]), key=_risk_order)
     views = Counter(_view(c) for c in every)
+    offset = max(0, offset)
+    limit = min(_EXTRACTION_LIMIT_MAX, max(1, limit))
     return {
         "found": data is not None, "generated_at": data["generated_at"] if data else None,
         "candidates": [_candidate_row(c) for c in picked[offset:offset + limit]], "total": len(picked),
