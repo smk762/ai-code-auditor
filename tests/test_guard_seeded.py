@@ -274,7 +274,9 @@ def test_a_hit_on_the_host_files_own_code_never_moves_a_seed(tmp_path: Path, mon
     out, mirrors, seeds = _rule_only_guard(tmp_path, monkeypatch)
     r = _run(out, mirrors, seeds,
              rule_runner=lambda src, path, rule: [] if "/" in path else [gs_hit(1, "S110", "")])
-    assert all(s["status"] == "missed" and s["skipped_sites"] == [] for s in r["guards"][0]["seeds"])
+    seeds_out = r["guards"][0]["seeds"]
+    assert seeds_out  # all() over an empty list is True and would hide a run that planted nothing
+    assert all(s["status"] == "missed" and s["skipped_sites"] == [] for s in seeds_out)
 
 
 def test_a_fix_left_in_a_file_the_rule_skips_is_not_counted_as_silence(tmp_path: Path, monkeypatch) -> None:
