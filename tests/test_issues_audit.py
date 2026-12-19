@@ -422,3 +422,84 @@ def test_a_look_without_posting_does_not_put_off_the_run_that_posts(out: Path, r
     assert hub.wrote == []
     _run(out, hub, root, fixed, now=NOW + timedelta(hours=1))
     assert hub.labels(1) == {"closable"}
+
+
+@pytest.mark.parametrize("text", ["ht@tps://a.example/x", "ww@w.a.example", "[ht](q)tps://a.example", "w[w](q)w.a.example",
+                                  "http:\\//a.example", "[a](b)://c.example WWW.a.example", "h[t[t](q)](q)p://a.example"])
+def test_taking_one_thing_out_never_joins_the_rest_into_a_link(text: str) -> None:
+    got = ia.plain(text).lower()
+    assert "://" not in got and "www." not in got and "@" not in got and "](" not in got
+
+
+def test_an_issue_too_long_to_show_whole_is_never_closable(out: Path, root: Path) -> None:
+    hub = Hub([_issue(1, "x " * ia.MAX_ISSUE), _issue(2)], [_pr(50, "Fixes #1 and #2")])
+    hub.say(2, "y " * ia.MAX_COMMENTS)
+    rep = _run(out, hub, root, Model(n1=("fixed", ["#50"]), n2=("stale", ["#50"])))
+    assert [r["verdict"] for r in rep.rows] == ["open", "open"] and "too long" in rep.rows[0]["overruled"]
+
+
+@pytest.mark.parametrize("change", ["task", "parked"])
+def test_its_label_goes_from_an_issue_it_no_longer_reads_and_a_persons_stays(out: Path, root: Path, change: str) -> None:
+    hub = Hub([_issue(1, "- [x] a", ("epic",)), _issue(2, "- [x] a", ("epic", "closable"))], [_pr(50, "Fixes #1 and #2")])
+    both = Model(n1=("fixed", ["#50"]), n2=("fixed", ["#50"]))
+    _run(out, hub, root, both)
+    assert "closable" in hub.labels(1)
+    for n in (1, 2):
+        if change == "task":
+            hub.issues[n]["body"] += "\n- [ ] b"
+        else:
+            hub.issues[n]["labels"].append({"name": "parked"})
+    pr_scanner.request(out, ia.NAME, "smk")
+    _run(out, hub, root, _never)
+    assert "closable" not in hub.labels(1) and "closable" in hub.labels(2)
+
+
+def test_a_persons_label_taken_off_again_stays_off(out: Path, root: Path) -> None:
+    hub = Hub([_issue(1, labels=("closable",))], [_pr(50, "Fixes #1")])
+    fixed = Model(n1=("fixed", ["#50"]))
+    _run(out, hub, root, fixed)
+    assert "added" not in hub.comments[1][0]["body"]
+    hub.issues[1]["labels"] = []
+    pr_scanner.request(out, ia.NAME, "smk")
+    _run(out, hub, root, fixed, now=NOW + timedelta(days=8))
+    assert hub.labels(1) == set() and len(hub.comments[1]) == 1
+
+
+def test_runs_whose_every_post_is_refused_fail_and_stop_the_bot(out: Path, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    hub = Hub([_issue(n) for n in range(1, 7)], [_pr(50, " ".join(f"#{n}" for n in range(1, 7)))])
+    hub.repo_labels = ["closable"]
+    real = hub.call
+
+    def read_only(method: str, path: str, body: Any = None) -> Any:
+        if method != "GET":
+            raise OSError("403")
+        return real(method, path, body)
+
+    monkeypatch.setattr(hub, "call", read_only)
+    for day in range(3):
+        model = Model(**{f"n{n}": ("fixed", ["#50"]) for n in range(2, 7)})  # 1 is open: nothing to post
+        pr_scanner.request(out, ia.NAME, "smk")
+        rep = _run(out, hub, root, model, now=NOW + timedelta(days=day))
+        assert "nothing could be posted" in rep.failed and len(model.prompts) <= 4  # it stops paying after three
+    assert "is stopped" in _run(out, hub, root, _never, now=NOW + timedelta(days=3)).stopped
+
+
+def test_a_moved_file_is_read_where_it_is_now_and_is_not_gone(root: Path) -> None:
+    (root / "lib").mkdir()
+    (root / "pkg/widget.py").rename(root / "lib/gadget.py")
+    _commit(root, "move", "2026-12-06T00:00:00+00:00")
+    assert ia.Dev(root).named("pkg/widget.py") == (["lib/gadget.py"], [])
+    (root / "lib/gadget.py").rename(root / "lib/gizmo.py")
+    _commit(root, "move again", "2026-12-07T00:00:00+00:00")
+    assert ia.Dev(root).named("pkg/widget.py") == (["lib/gizmo.py"], [])
+    (root / "app").mkdir()
+    (root / "app/old.py").write_text("print('rewritten from scratch, so git sees no move')\n" * 9)
+    _commit(root, "rewrite", "2026-12-08T00:00:00+00:00")
+    assert ia.Dev(root).named("pkg/old.py") == ([], [])
+
+
+def test_a_look_at_the_verdicts_leaves_a_request_for_the_run_that_posts(out: Path, root: Path) -> None:
+    hub = Hub([_issue(1)], [_pr(50, "Fixes #1")])
+    pr_scanner.request(out, ia.NAME, "smk")
+    _run(out, hub, root, Model(n1=("fixed", ["#50"])), list_only=True)
+    assert _run(out, hub, root, Model(n1=("fixed", ["#50"]))).requested_by == "smk" and hub.labels(1) == {"closable"}

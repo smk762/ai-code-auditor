@@ -1576,8 +1576,8 @@ def _run_issues_audit(args, out: str) -> None:
     rep = issues_audit.run(out, pr_scanner.bot(issues_audit.NAME), issues_audit.settings(), slug=github[0],
                            call=github[1], dev=issues_audit.Dev(mirror), dry_run=args.dry_run, list_only=args.list_only)
     print(issues_audit.render(rep, dry_run=args.dry_run))
-    if rep.errors and not rep.rows:
-        raise SystemExit("issues-audit: no issue could be read")
+    if rep.failed:
+        raise SystemExit(f"issues-audit: {rep.failed}")
 
 
 def _claim_night(out: str) -> None:
