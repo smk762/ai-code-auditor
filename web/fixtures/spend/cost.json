@@ -62,10 +62,10 @@
    "priced_share": 0.9016,
    "usd": 31.35,
    "mean_usd": 0.57,
-   "usd_per_success": 0.6558,
+   "usd_per_success": 0.5915,
    "usd_per_success_interval": [
-    0.6129,
-    0.7215
+    0.5526,
+    0.6505
    ],
    "tokens_in": 30528000.0,
    "tokens_out": 3392000.0,
@@ -376,7 +376,7 @@
     "resolved": 44,
     "resolved_share": 0.7213,
     "priced": 55,
-    "usd_per_success": 0.6558,
+    "usd_per_success": 0.5915,
     "usd_per_success_interval": null
    },
    "dearer_side": {
