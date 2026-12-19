@@ -58,7 +58,8 @@ MAX_ENV_FAILURES = 3
 _RETRYABLE_CLIENT_ERRORS = frozenset({409, 429})
 PR_COMMITS_CAP = 250  # GitHub lists no more of a PR's commits than this
 PR_FILES_CAP = 3000  # nor more of its files than this
-_PACK_RE = re.compile(r"\bpack-[a-z0-9][a-z0-9-]*[a-z0-9]\b")
+# A pr-summary table row (trailers.summary_markdown) names its pack whatever the id's shape.
+_PACK_ROW_RE = re.compile(r"^\|\s*`(pack-[a-z0-9][a-z0-9-]*)`", re.MULTILINE)
 # What a retry can fix: the run ran out of time, or the validator host couldn't set up isolation this time. Any
 # other skip ("no recognised project type", #405) is the same on every run, so it goes to a person at once.
 _ENV_MARKERS = ("timed out", "timeout", "network isolation failed", "isolation is unavailable")
@@ -90,13 +91,17 @@ class Outcome:
 
 
 def pack_ids(pr: dict[str, Any]) -> list[str]:
-    """The packs a PR names: its commits' ``Pack:`` trailers, then pack ids in its body."""
+    """The packs a PR names: its commits' ``Pack:`` trailers, then pack ids in its body: those in the pr-summary table,
+    and finding ids (``pack-<repo>-<10 hex>``) anywhere. Any other ``pack-`` word in prose ("pack-loop") is not an id:
+    read as one, it can never resolve, so the PR would go to a person."""
     from auditor.trailers import pack_ids as trailer_ids
+    from auditor.trust_metrics import PACK_ID_RE
 
     found: list[str] = []
     for msg in pr.get("messages") or []:
         found += trailer_ids(msg)
-    found += _PACK_RE.findall(pr.get("body") or "")
+    body = pr.get("body") or ""
+    found += _PACK_ROW_RE.findall(body) + PACK_ID_RE.findall(body)
     seen: list[str] = []
     for pid in found:
         if pid not in seen:
