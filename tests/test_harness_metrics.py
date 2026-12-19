@@ -1,0 +1,191 @@
+"""Manual harness-change metrics computed from the logs (auditor/harness_metrics.py)."""
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from auditor import harness_changes as hc
+from auditor import harness_metrics as hm
+
+T0 = datetime(2026, 12, 10, tzinfo=UTC)
+DAY = timedelta(days=1)
+RATE = "manual:pack_loop_resolve_rate"
+
+
+def _sessions(out: Path, start: datetime, n: int, resolved: int, **kw) -> None:
+    d = out / "pack_loop"
+    d.mkdir(parents=True, exist_ok=True)
+    with (d / f"{start:%Y-%m-%d}.jsonl").open("a") as fh:
+        for i in range(n):
+            fh.write(json.dumps({"started_at": (start + timedelta(minutes=i)).isoformat(), "session_id": f"s{i}",
+                                 "status_after": "resolved" if i < resolved else "open", "cost_usd": 0.5,
+                                 "billing": "api", **kw}) + "\n")
+
+
+def _add(out: Path, **kw) -> dict:
+    return hc.add(out, **{"component": "autonomy", "change": "x", "rationale": "a reason of twenty characters",
+                          "metric": RATE, "better": "up", "expect": "better", "judge_days": 7, "now": T0,
+                          "before": {"value": 0.5, "n": 40, "min_n": 30}, **kw})
+
+
+def _last(out: Path) -> dict:
+    return json.loads((out / hc.HISTORY_NAME).read_text().splitlines()[-1])
+
+
+def test_a_change_is_judged_on_its_own_window(tmp_path: Path) -> None:
+    _sessions(tmp_path, T0 - 3 * DAY, 40, 20)
+    _sessions(tmp_path, T0 + DAY, 40, 30)
+    _sessions(tmp_path, T0 + 9 * DAY, 40, 0)  # past the judge date: another change's work, whenever this one is read
+    _add(tmp_path)
+    assert hc.observe_due(tmp_path, now=T0 + 6 * DAY)["observed"] == 0
+    assert hc.observe_due(tmp_path, now=T0 + 20 * DAY)["observed"] == 1
+    row = _last(tmp_path)
+    assert (row["source"], row["after"]["value"], row["after"]["n"], row["verdict"]) == ("computed", 0.75, 40, "as_expected")
+    assert hc.observe_due(tmp_path, now=T0 + 21 * DAY)["observed"] == 0  # once
+
+
+@pytest.mark.parametrize("recorded", [0.778, 0.4, None])
+def test_a_formula_that_gives_another_baseline_never_judges(tmp_path: Path, recorded) -> None:
+    _add(tmp_path, before={"value": recorded, "n": 40, "min_n": 30})  # before the logs exist: None stays None
+    _sessions(tmp_path, T0 - 3 * DAY, 40, 20)
+    _sessions(tmp_path, T0 + DAY, 40, 30)
+    counts = hc.observe_due(tmp_path, now=T0 + 20 * DAY)
+    assert (counts["observed"], counts["manual"]) == (0, 1) and _last(tmp_path)["type"] == "change"
+
+
+def test_a_thin_sample_waits_then_is_insufficient(tmp_path: Path) -> None:
+    _sessions(tmp_path, T0 - 3 * DAY, 40, 20)
+    _sessions(tmp_path, T0 + DAY, 5, 5)
+    _add(tmp_path)
+    assert hc.observe_due(tmp_path, now=T0 + 8 * DAY)["accruing"] == 1
+    assert hc.observe_due(tmp_path, now=T0 + hc.CEILING)["observed"] == 1
+    assert _last(tmp_path)["verdict"] == "insufficient"
+
+
+def test_changes_judged_on_the_same_days_name_each_other(tmp_path: Path) -> None:
+    _sessions(tmp_path, T0 - 3 * DAY, 40, 20)
+    _sessions(tmp_path, T0 + DAY, 40, 30)
+    a, b = _add(tmp_path), _add(tmp_path, change="y")
+    hc.observe_due(tmp_path, now=T0 + 8 * DAY)
+    assert _last(tmp_path)["change_id"] == b["id"] and _last(tmp_path)["also_judged"] == [a["id"]]
+
+
+def test_changes_are_named_across_a_metrics_two_names_and_a_longer_window(tmp_path: Path) -> None:
+    _sessions(tmp_path, T0 - 3 * DAY, 40, 20)
+    _sessions(tmp_path, T0 + DAY, 5, 5)
+    _sessions(tmp_path, T0 + 12 * DAY, 40, 30)
+    usd = {"better": "down", "before": {"value": 1.0, "n": 20, "min_n": 20}}
+    a = _add(tmp_path, metric="manual:pack_loop_usd_per_resolve", **usd)
+    b = _add(tmp_path, metric="manual:pack_loop_usd_per_resolved_pack", now=T0 + 10 * DAY, **usd)
+    assert hc.observe_due(tmp_path, now=T0 + 14 * DAY)["observed"] == 1  # a, on days that run past its judge date
+    assert _last(tmp_path)["change_id"] == a["id"] and _last(tmp_path)["also_judged"] == [b["id"]]
+
+
+def test_a_new_change_gets_its_baseline_from_the_logs(tmp_path: Path) -> None:
+    _sessions(tmp_path, T0 - 14 * DAY, 10, 0)
+    _sessions(tmp_path, T0 - 3 * DAY, 30, 20)
+    row = _add(tmp_path, before=None)
+    assert row["before"] == {"value": 0.5, "n": 40, "min_n": 30} and not hc.unjudgeable(row, hm.Logs(tmp_path))
+    assert _add(tmp_path, before={"value": None, "n": None, "min_n": 60})["before"]["min_n"] == 60  # theirs is kept
+    with pytest.raises(hc.HarnessChangeError, match="better up"):
+        _add(tmp_path, before=None, better="down")
+    with pytest.raises(hc.HarnessChangeError, match="better up"):  # the nightly would judge this one upside down
+        _add(tmp_path, better="down")
+
+
+def test_a_change_with_no_usable_baseline_is_named(tmp_path: Path) -> None:
+    _add(tmp_path, metric="manual:something_else", before={"value": 3.0, "n": 12})
+    [c] = hc.report(tmp_path, now=T0)["changes"]
+    assert c["unjudgeable"] == "recorded without --min-n"
+    _add(tmp_path, metric="manual:something_else", before={"value": 3.0, "n": 12, "min_n": 30})
+    assert "12, is below its minimum, 30" in hc.report(tmp_path, now=T0)["changes"][0]["unjudgeable"]
+
+
+def test_a_change_the_logs_can_still_judge_is_never_called_unjudgeable(tmp_path: Path) -> None:
+    _sessions(tmp_path, T0 - 3 * DAY, 40, 20)
+    _sessions(tmp_path, T0 + DAY, 5, 5)
+    _add(tmp_path, before={"value": 0.5})
+    _add(tmp_path, before={"value": 0.9})  # another formula's: the nightly leaves it, and nothing says its sample
+    assert hc.observe_due(tmp_path, now=T0 + 8 * DAY)["accruing"] == 1
+    other, ours = hc.report(tmp_path, now=T0 + 8 * DAY)["changes"]
+    assert ours["due"] and (ours["unjudgeable"], other["unjudgeable"]) == ("", "recorded without --n, --min-n")
+
+
+def test_a_verdict_compares_the_formulas_own_readings(tmp_path: Path) -> None:
+    _sessions(tmp_path, T0 - 3 * DAY, 100, 48)
+    _sessions(tmp_path, T0 + DAY, 100, 49)
+    _add(tmp_path, before={"value": 0.5, "n": 40, "min_n": 30})
+    hc.observe_due(tmp_path, now=T0 + 8 * DAY)
+    [c] = hc.report(tmp_path, now=T0 + 8 * DAY)["changes"]
+    assert (c["state"], c["latest"]["before"]["value"], c["observed_effect"]) == ("as_expected", 0.48, 0.01)
+
+
+def test_a_thin_week_never_hides_a_fortnight_that_is_enough(tmp_path: Path) -> None:
+    _sessions(tmp_path, T0 - 10 * DAY, 40, 20)
+    _sessions(tmp_path, T0 - 3 * DAY, 10, 5)
+    _sessions(tmp_path, T0 + DAY, 40, 30)
+    _add(tmp_path)
+    hc.observe_due(tmp_path, now=T0 + 8 * DAY)
+    assert (_last(tmp_path)["before"]["n"], _last(tmp_path)["verdict"]) == (50, "as_expected")
+
+
+def test_plan_sessions_and_preflight_skips_cost_nothing(tmp_path: Path) -> None:
+    _sessions(tmp_path, T0, 2, 1)
+    _sessions(tmp_path, T0, 5, 5, billing="plan", cost_usd=9)
+    _sessions(tmp_path, T0, 5, 0, preflight="already fixed")
+    logs = hm.Logs(tmp_path)
+    assert hm.read(logs, "pack_loop_usd_per_resolve", T0, T0 + DAY) == {"value": 1.0, "n": 1}
+    assert hm.read(logs, "pack_loop_resolve_rate", T0, T0 + DAY)["n"] == 7
+
+
+def test_a_session_that_timed_out_counts_as_one_that_failed(tmp_path: Path) -> None:
+    _sessions(tmp_path, T0, 2, 2)
+    _sessions(tmp_path, T0, 1, 0, session_id="", is_error=True, error="session timed out after 5400s", cost_usd=3)
+    _sessions(tmp_path, T0, 1, 0, session_id="", is_error=True, error="session timed out after 5400s", cost_usd=0,
+              billing="plan")
+    _sessions(tmp_path, T0, 4, 0, session_id="", error="BoxRefused: old image", cost_usd=0)  # nothing ran
+    logs = hm.Logs(tmp_path)
+    assert hm.read(logs, "pack_loop_resolve_rate", T0, T0 + DAY) == {"value": 0.5, "n": 4}
+    assert hm.read(logs, "pack_loop_usd_per_resolve", T0, T0 + DAY) == {"value": 2.0, "n": 2}
+
+
+def test_a_reading_by_hand_that_decides_nothing_leaves_it_to_the_logs(tmp_path: Path) -> None:
+    _sessions(tmp_path, T0 - 3 * DAY, 40, 20)
+    _sessions(tmp_path, T0 + DAY, 40, 30)
+    thin, decided = _add(tmp_path), _add(tmp_path, change="y")
+    for c, n in ((thin, 5), (decided, 40)):
+        hc.observe(tmp_path, c["id"], after={"value": 0.75, "n": n, "min_n": 30}, now=T0 + 2 * DAY)
+    assert hc.observe_due(tmp_path, now=T0 + 8 * DAY)["observed"] == 1
+    assert (_last(tmp_path)["change_id"], _last(tmp_path)["verdict"]) == (thin["id"], "as_expected")
+
+
+def test_the_due_list_leaves_a_change_the_logs_judge_to_the_nightly(tmp_path: Path, monkeypatch, capsys) -> None:
+    import cli
+
+    _sessions(tmp_path, T0 - 3 * DAY, 40, 20)
+    _add(tmp_path, judge_days=0)
+    _add(tmp_path, judge_days=0, metric="manual:something_else")
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    cli._run_harness_change(cli._build_parser().parse_args(["harness-change", "list", "--due"]))
+    other, ours, total = capsys.readouterr().out.splitlines()
+    assert "observe it by hand" in other and "the nightly judges it" in ours and total == "2 due with no verdict"
+
+
+def test_validator_metrics_read_the_action_log(tmp_path: Path) -> None:
+    rows = [{"at": T0.isoformat(), "route": "/audit/validate_patch", "status": 200, "ms": i * 1000} for i in range(1, 101)]
+    rows += [{"at": T0.isoformat(), "route": "/audit/validate_patch", "status": 429, "ms": 1}] * 100
+    rows += [{"at": T0.isoformat(), "route": "/mcp", "status": 200, "ms": 9_999_999}]
+    (tmp_path / "api_actions.jsonl").write_text("cut sho\n" + "".join(json.dumps(r) + "\n" for r in rows))
+    logs = hm.Logs(tmp_path)
+    assert hm.read(logs, "validate_patch_p95_s", T0, T0 + DAY) == {"value": 95.0, "n": 100}
+    assert hm.read(logs, "validate_patch_429_and_422_share", T0, T0 + DAY) == {"value": 0.5, "n": 200}
+
+
+def test_a_count_per_night_stays_a_persons_to_read(tmp_path: Path) -> None:
+    """A window ending during a night counts an unfinished one as whole: a steady loop read as a falling one."""
+    _sessions(tmp_path, T0 - 3 * DAY, 40, 20)
+    _add(tmp_path, metric="manual:pack_loop_resolved_per_night", before={"value": 20.0, "n": 7, "min_n": 1})
+    assert hc.observe_due(tmp_path, now=T0 + 20 * DAY)["manual"] == 1
