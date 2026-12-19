@@ -309,3 +309,47 @@ def test_a_rows_own_type_does_not_replace_the_outcome_kind(tmp_path: Path) -> No
     issues, fps = pg.read_outcomes(tmp_path)
     assert issues == [{"id": "i", "title": "t"}]
     assert fps == [{"id": "f"}]
+
+
+# ── an arm judged by its own model (#1145) ────────────────────────────────────────────────────────
+
+def _run_eval(mod, tmp_path: Path, monkeypatch, arms: str, compare: str, *flags: str) -> None:
+    unit = CodeUnit(id="u1", repo="r", file_path="u1.py", symbol="f", kind="function", language="python",
+                    start_line=1, end_line=3, raw_text="def f(x):\n    return run(x)\n")
+    monkeypatch.setattr(mod, "ROOT", tmp_path)
+    monkeypatch.setattr(mod, "sample_units", lambda *a, **k: [(unit, str(tmp_path), "briefing")])
+    monkeypatch.setattr(mod.anthropic, "Anthropic", lambda **k: object())
+    nothing = {"judge": {"missed_issues": [], "findings": []}}
+    monkeypatch.setattr(mod, "call", lambda client, arm, *a, **k: {
+        "cost": 0.0, "text": json.dumps(nothing.get(arm.name, []))})
+    monkeypatch.setattr(sys, "argv", ["model_eval.py", "--sync", "--n", "1", "--arms", arms, "--compare", compare, *flags])
+    assert mod.main() == 0
+
+
+def test_a_run_that_judges_its_own_model_says_so_before_spending_and_in_its_results(tmp_path: Path, monkeypatch,
+                                                                                    capsys) -> None:
+    """pack-ai-code-auditor-0d77fa5798: Opus judges and matches, and ``opus-medium`` is an arm. Only runs where that
+    happens are marked, so the mark means something."""
+    mod = _load_eval(monkeypatch)
+    _run_eval(mod, tmp_path, monkeypatch, "haiku-v2,opus-medium", "opus-medium:haiku-v2", "--dry-run")
+    err = capsys.readouterr().err
+    assert "SELF-JUDGED: opus-medium" in err and "the verdict may favour it" in err and "matcher" not in err
+
+    _run_eval(mod, tmp_path / "compared", monkeypatch, "haiku-v2,opus-medium", "opus-medium:haiku-v2")
+    [run_dir] = (tmp_path / "compared" / "reports" / "model_eval").iterdir()
+    assert "**SELF-JUDGED: opus-medium" in (run_dir / "summary.md").read_text()
+    [line] = json.loads((run_dir / pg.GATE_NAME).read_text())["self_judged"]
+    assert "the verdict may favour it" in line
+    assert pg.main([str(run_dir)]) in (0, 1)  # deciding again keeps the mark
+    assert json.loads((run_dir / pg.GATE_NAME).read_text())["self_judged"] == [line]
+
+    _run_eval(mod, tmp_path / "pooled", monkeypatch, "haiku-v2,haiku-v3,opus-medium", "haiku-v2:haiku-v3")
+    [run_dir] = (tmp_path / "pooled" / "reports" / "model_eval").iterdir()
+    [line] = json.loads((run_dir / pg.GATE_NAME).read_text())["self_judged"]
+    assert "pool" in line and "verdict" not in line
+
+    capsys.readouterr()
+    _run_eval(mod, tmp_path / "clean", monkeypatch, "haiku-v2,haiku-v3", "haiku-v2:haiku-v3")
+    [run_dir] = (tmp_path / "clean" / "reports" / "model_eval").iterdir()
+    assert "SELF-JUDGED" not in capsys.readouterr().err + (run_dir / "summary.md").read_text()
+    assert json.loads((run_dir / pg.GATE_NAME).read_text())["self_judged"] == []
