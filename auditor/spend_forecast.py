@@ -23,6 +23,12 @@ turns each shortfall due within ``spend.warn_hours_before`` into a notice (a war
   cap are walked in time order, so two runs that each fit but not together are caught at the second. Only the
   jobs' own past costs count: never the account's overall burn rate, which one large early run (the first wiki
   build) inflates for a week. A run after the budget month's reset is checked against a fresh month.
+- **Before morning**: Anthropic's credit and monthly total are also checked as one figure against everything due
+  before the next :data:`MORNING_HOUR` local time: the runs above, what is left of the ones under way
+  (:func:`_under_way`), and the lanes no timed run sizes (:data:`UNSCHEDULED`, :data:`FREQUENT`, any no job names and
+  other profiles') at the median of their last 7 days. One notice per morning, with about when it runs out
+  (:func:`before_morning`). Credit is only known from a recorded reading, so no reading, or one older than
+  :data:`READING_STALE_DAYS`, is a weekly notice of its own.
 - **Margin**: the expected cost times ``1 + spend.warn_margin_pct / 100``.
 
 Read-only: the ledger opens ``mode=ro``, nothing calls a model, and nothing here runs a job's ``--dry-run``.
@@ -36,8 +42,9 @@ import re
 import sqlite3
 import time
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 from auditor import limits
@@ -46,6 +53,8 @@ DAY = 86400.0
 HISTORY_RUNS = 7
 HORIZON_DAYS = 7  # what the route and the page show; the watchdog warns within spend.warn_hours_before of it
 SNAPSHOT_STALE_S = 3 * 3600  # the watchdog rewrites it hourly
+MORNING_HOUR = 8  # local: when the night's runs stop starting sessions (the pack loop's --until)
+READING_STALE_DAYS = 7  # the ledger runs a little under the bill, so a credit reading drifts with age
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +78,8 @@ JOBS: tuple[Job, ...] = (
     Job("ai-audit-wiki-refresh", "weekly wiki refresh", (("wiki", "wiki pages"),)),
     Job("ai-audit-hunt-weekly", "weekly Opus bughunt", (("hunter_weekly", "the bughunt"),)),
 )
+# Units that run many times a day: the forecast lists only their next run, so their spend by morning is a daily rate.
+FREQUENT = frozenset({"ai-audit-red-ci-bot"})
 # Lanes no timer spends: each with why, so a new lane is a decision, not a silent gap.
 UNSCHEDULED: dict[str, str] = {
     "audit": "merge and sync audits, per merge (the hourly merge poll and the API), not a run of fixed size",
@@ -303,6 +314,26 @@ def caps_left(led: Ledger, now: float, *, profile: str = "") -> dict[str, Cap]:
 # ── the forecast ─────────────────────────────────────────────────────────────
 
 @dataclass(slots=True)
+class Due:
+    at: float
+    timer_at: float
+    job: Job
+    est: dict[str, Estimate]
+    started: float | None = None  # under way since then
+
+
+@dataclass(slots=True)
+class Basis:
+    """What a forecast was worked out from."""
+    now: float
+    margin: float
+    profile: str
+    led: Ledger
+    caps: dict[str, Cap]
+    due: list[Due]  # under way first, then by start
+
+
+@dataclass(slots=True)
 class Hit:
     cap: str
     key: str
@@ -326,6 +357,13 @@ def forecast(output_dir: str | Path, *, now: float | None = None, ledger_path: s
              snapshot: dict[str, Any] | None = None, horizon_days: float = HORIZON_DAYS) -> dict[str, Any]:
     """Each scheduled paid run in the next *horizon_days*, its expected cost per stage and the caps it would
     breach. ``warn`` marks the runs within ``spend.warn_hours_before``."""
+    return _forecast(output_dir, now=now, ledger_path=ledger_path, snapshot=snapshot, horizon_days=horizon_days)[0]
+
+
+def _forecast(output_dir: str | Path, *, now: float | None = None, ledger_path: str | Path | None = None,
+              snapshot: dict[str, Any] | None = None, horizon_days: float = HORIZON_DAYS,
+              ) -> tuple[dict[str, Any], Basis | None]:
+    """:func:`forecast`, and what it was worked out from (None without a snapshot or a ledger)."""
     from auditor.spend_ledger import DEFAULT_PATH, SpendLedger, budget_month_start
 
     now = time.time() if now is None else now
@@ -344,7 +382,7 @@ def forecast(output_dir: str | Path, *, now: float | None = None, ledger_path: s
             snapshot = None
     if not snapshot:
         out["problems"].append("no timers snapshot (ai-audit timers, or the hourly watchdog, writes it)")
-        return out
+        return out, None
     made = _epoch(snapshot.get("generated_at") or "")
     if made is None or now - made > SNAPSHOT_STALE_S:
         out["problems"].append(f"the timers snapshot is from {snapshot.get('generated_at') or 'an unknown time'}: "
@@ -355,7 +393,7 @@ def forecast(output_dir: str | Path, *, now: float | None = None, ledger_path: s
     led = read_ledger(Path(ledger_path or os.getenv("AI_AUDIT_SPEND_DB") or DEFAULT_PATH), now, start_ts)
     if led is None:
         out["problems"].append("no spend ledger")
-        return out
+        return out, None
     sched = scheduled_lanes()
     out["unmapped_lanes"] = sorted(led.lanes_30d - set(sched) - set(UNSCHEDULED))
     caps = caps_left(led, now, profile=profile)
@@ -367,7 +405,7 @@ def forecast(output_dir: str | Path, *, now: float | None = None, ledger_path: s
     out["caps"] = {k: {**asdict(c), "reset": c.reset.isoformat() if c.reset else None} for k, c in caps.items()}
     units = {str(u.get("unit")): u for u in snapshot.get("units") or []}
 
-    due: list[tuple[float, float, Job, dict[str, Estimate]]] = []
+    due: list[Due] = []
     for job in JOBS:
         unit = units.get(job.unit)
         if unit is None:
@@ -376,11 +414,13 @@ def forecast(output_dir: str | Path, *, now: float | None = None, ledger_path: s
             continue  # no night budget anywhere: the loop doesn't run
         est = estimates(job, unit, led.rows, profile=profile)
         for at, anchor in occurrences(unit, units, now, horizon_days * DAY):
-            due.append((at, anchor, job, est))
-    due.sort(key=lambda d: d[0])
+            due.append(Due(at, anchor, job, est))
+    due.sort(key=lambda d: d.at)
+    under_way = _under_way(units, due, led, now, profile)
 
     used: dict[str, float] = {k: 0.0 for k in caps}  # earlier runs' need, with margin
-    for at, anchor, job, est in due:
+    for d in due:
+        at, anchor, job, est = d.at, d.timer_at, d.job, d.est
         run_day = datetime.fromtimestamp(at).date()
         hits: list[Hit] = []
         no_hist: list[str] = []
@@ -412,7 +452,102 @@ def forecast(output_dir: str | Path, *, now: float | None = None, ledger_path: s
                             "timer_at": datetime.fromtimestamp(anchor, UTC).isoformat(timespec="seconds"),
                             "warn": at - now <= warn_s, "stages": stages, "no_history": no_hist,
                             "hits": [asdict(h) for h in hits]})
+    return out, Basis(now, margin, profile, led, caps, sorted([*under_way, *due], key=lambda d: d.at))
+
+
+def _running_since(unit: dict[str, Any], now: float) -> float | None:
+    last = next((r for r in unit.get("runs") or [] if r.get("result") != "skipped"), None)  # newest first
+    at = _epoch(last.get("started_at") or "") if last and last.get("result") == "running" else None
+    return at if at is not None and now - DAY <= at <= now else None
+
+
+def _under_way(units: dict[str, dict[str, Any]], due: list[Due], led: Ledger, now: float, profile: str) -> list[Due]:
+    """The runs already started, and the ones a started run will start (the pack loop, while the batch review runs).
+    Once a timer fires its next run is tomorrow's, so :func:`occurrences` no longer lists either."""
+    out: list[Due] = []
+    for job in JOBS:
+        unit = units.get(job.unit)
+        if unit is None or job.unit in FREQUENT:
+            continue
+        if job.unit == "ai-audit-pack-loop" and not any(limits.pack_loop_night_usd().values()):
+            continue
+        since = _running_since(unit, now)
+        if since is not None:
+            out.append(Due(now, since, job, estimates(job, unit, led.rows, profile=profile), started=since))
+            continue
+        starter = units.get(unit.get("started_by") or "") or {}
+        since = _running_since(starter, now)
+        if since is None or unit.get("enabled") is False or unit.get("paused"):
+            continue
+        ran = any((_epoch(r.get("started_at") or "") or 0) >= since for r in unit.get("runs") or []
+                  if r.get("result") != "skipped")
+        if not ran and not any(d.job is job and d.at < _next_morning(now) for d in due):
+            at = max(now, since + float(starter.get("median_s") or 0))
+            out.append(Due(at, since, job, estimates(job, unit, led.rows, profile=profile)))
     return out
+
+
+def _still_to_spend(b: Basis, d: Due, cap: str) -> float:
+    """USD of *d*'s expected cost, with the margin, that *cap* hasn't already paid: all of it, or for a run under way
+    what its lanes haven't spent since it started."""
+    from auditor.provider_credit import account_of
+
+    account = cap.split(":", 1)[1]
+    usd = sum(e.by_account.get(account, 0.0) for e in d.est.values() if e.usd is not None) * (1 + b.margin)
+    if d.started is None:
+        return usd
+    gone = sum(c for ts, ln, m, c, p in b.led.rows
+               if ts >= d.started and ln in d.est and p == b.profile and account_of(m) == account)
+    return max(0.0, usd - gone)
+
+
+def _next_morning(now: float) -> float:
+    local = datetime.fromtimestamp(now)
+    at = local.replace(hour=MORNING_HOUR, minute=0, second=0, microsecond=0)
+    return (at if at > local else at + timedelta(days=1)).timestamp()
+
+
+def _daily_rate(b: Basis, account: str) -> float:
+    """USD a day *account* spends in the lanes no timed run sizes (and in any lane for another profile, whose runs
+    aren't forecast here but draw on the same account): the median of the last 7 days, so one day's large eval
+    doesn't become every day's."""
+    from auditor.provider_credit import account_of
+
+    sized = {ln for j in JOBS if j.unit not in FREQUENT for ln, _ in j.stages}
+    days = [0.0] * 7
+    for ts, ln, model, usd, prof in b.led.rows:
+        i = int((b.now - ts) // DAY)
+        if 0 <= i < 7 and (ln not in sized or prof != b.profile) and account_of(model) == account:
+            days[i] += usd
+    return median(days)
+
+
+def before_morning(b: Basis, cap: str) -> dict[str, Any]:
+    """Whether *cap* (an ``account:`` or ``credit:`` key of ``b.caps``) lasts to the next morning: what is due by
+    then with the margin, and about when it runs out (``out_at``, None when it lasts).
+
+    Live reservations aren't taken off a monthly total here (a credit balance never has them off): a session's hold is
+    its worst case and comes and goes within the hour, and each return would send the same morning's notice again."""
+    account = cap.split(":", 1)[1]
+    c = b.caps[cap]
+    left = c.left if c.cap is None else c.cap - c.spent
+    morning = end = _next_morning(b.now)
+    if c.reset is not None:  # what is spent after the budget month turns is the next month's
+        end = min(end, datetime(c.reset.year, c.reset.month, c.reset.day).timestamp())
+    rate = _daily_rate(b, account) * (1 + b.margin) / DAY
+    runs = [(d, _still_to_spend(b, d, cap)) for d in b.due if d.at < end and d.job.unit not in FREQUENT]
+    out_at, during, spent = (b.now if left <= 0 else None), "", 0.0
+    for d, usd in [*runs, (None, 0.0)]:
+        at = d.at if d else end
+        if out_at is None and rate and spent + rate * (at - b.now) > left:
+            out_at = b.now + (left - spent) / rate  # between runs
+        if out_at is None and d and spent + usd + rate * (at - b.now) > left:
+            out_at, during = at, d.job.label
+        spent += usd
+    other = rate * (end - b.now)
+    return {"morning": morning, "left": left, "need": spent + other, "other": other, "out_at": out_at,
+            "during": during, "runs": [(d.job.label, usd) for d, usd in runs if usd > 0],
+            "no_history": sorted({d.job.label for d, _ in runs if any(e.usd is None for e in d.est.values())})}
 
 
 # ── the watchdog check ───────────────────────────────────────────────────────
@@ -431,10 +566,50 @@ def _check(name: str, status: str, detail: str, next_step: str = "", alert_key: 
     return {"name": name, "status": status, "detail": detail, "next_step": next_step, "alert_key": alert_key}
 
 
+def _morning_checks(b: Basis) -> list[dict[str, str]]:
+    """Anthropic's credit or monthly total running out before the next morning, and a credit reading too old (or
+    missing) to tell."""
+    out: list[dict[str, str]] = []
+    topup = "Top up Anthropic in the Console, then record the balance: ai-audit credit set anthropic <usd>"
+    for cap in ("credit:anthropic", "account:anthropic"):
+        if cap not in b.caps:
+            continue
+        c, m = b.caps[cap], before_morning(b, cap)
+        if m["out_at"] is None or not m["need"]:
+            continue
+        day = datetime.fromtimestamp(m["morning"]).strftime("%Y-%m-%d")
+        parts = [f"{label} {_usd(usd)}" for label, usd in m["runs"]]
+        if m["other"] >= 0.01:
+            parts.append(f"unscheduled work {_usd(m['other'])}")
+        when = ("is already spent" if m["left"] <= 0 else
+                f"runs out around {_fmt_when(m['out_at'], b.now)}" + (f", in the {m['during']}" if m["during"] else ""))
+        detail = (f"Claude stops before morning: {c.label} {when}. {_usd(m['left'])} is left and {_usd(m['need'])} is "
+                  f"due by {MORNING_HOUR:02d}:00 on {day}, with the {b.margin * 100:g}% margin ({', '.join(parts)})"
+                  + (f"; no history to size the {', the '.join(m['no_history'])}" if m["no_history"] else ""))
+        step = topup if cap.startswith("credit:") else (
+            f"Raise {c.key} in config/limits.yaml to at least "
+            f"{_usd(math.ceil((c.cap or 0) + m['need'] - m['left']))}, and the Console workspace limit it mirrors")
+        out.append(_check(f"forecast:morning:{c.key}", "warn", detail, step, alert_key=day))
+    # Within a day (and an hour, for a clock change), not before morning: once the night's runs are done nothing is due
+    # by 08:00, and alert() forgets a notice that goes away, so it would be sent again every day.
+    runs = [d for d in b.due if d.at <= b.now + DAY + 3600 and d.job.unit not in FREQUENT]
+    if any(e.by_account.get("anthropic") for d in runs for e in d.est.values()):
+        reading = b.led.readings.get("anthropic")
+        if reading is None or b.now - reading[0] > READING_STALE_DAYS * DAY:
+            said = ("no Anthropic credit balance is recorded" if reading is None else
+                    f"the Anthropic credit balance was last recorded {(b.now - reading[0]) / DAY:.0f} days ago")
+            year, week, _ = datetime.fromtimestamp(b.now).isocalendar()
+            out.append(_check("forecast:reading:anthropic", "warn",
+                             f"{said}, so nothing can warn reliably before Claude's credit runs out",
+                             "Read the balance in the Console, then: ai-audit credit set anthropic <usd>",
+                             alert_key=f"{year}-W{week:02d}"))
+    return out
+
+
 def checks(output_dir: str | Path, **kw: Any) -> list[dict[str, str]]:
     """The watchdog's ``forecast`` check, as its ``Check`` fields: one notice per (run, cap) that won't cover a run
     due within ``spend.warn_hours_before``, keyed on the run's timer time so it is sent once per run, not hourly."""
-    f = forecast(output_dir, **kw)
+    f, basis = _forecast(output_dir, **kw)
     out: list[dict[str, str]] = []
     for p in f["problems"]:
         out.append(_check("forecast:inputs", "warn", p, "Run ai-audit timers on the host, then ai-audit watchdog",
@@ -486,6 +661,8 @@ def checks(output_dir: str | Path, **kw: Any) -> list[dict[str, str]]:
                             + (" (and the Console workspace limit it mirrors)" if h["key"] == "spend.total_usd" else "")
                             + (f", or cut the lane that is burning (this month: {burning})" if burning else ""))
             out.append(_check(f"forecast:{r['unit']}:{h['key']}", "warn", detail, step, alert_key=r["timer_at"]))
+    if basis is not None:
+        out += _morning_checks(basis)
     if not warned:
         soon = [r for r in f["runs"] if r["warn"]]
         later = sum(1 for r in f["runs"] if not r["warn"] and r["hits"])

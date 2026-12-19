@@ -31,4 +31,5 @@ ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit pack-loop --nightly --until 08:0
 # batch review's tail computed before the loop (#641; no model call, auditor/trust_recompute.py). "-": a failure
 # here doesn't fail the loop; the nightly tags' unit recomputes again first and stops on a failure.
 ExecStartPost=-%h/ai-code-auditor/.venv/bin/ai-audit trust recompute
-TimeoutStartSec=8h
+# It starts no session after 08:00; this leaves the ones running then, and the recompute, time to finish.
+TimeoutStartSec=10h

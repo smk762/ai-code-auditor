@@ -211,7 +211,7 @@ class OutsideClient:
         with (get_ledger().hold(self.lane, worst, model=self.model) if paid else contextlib.nullcontext()):
             t0 = time.monotonic()
             try:
-                data = with_retries(call, retries=4, base_delay_s=15.0, retry_if=_transient)
+                data = with_retries(call, retries=4, base_delay_s=15.0, retry_if=_transient, what=self.model)
             finally:
                 self._last = time.monotonic()
                 self.last = {"cached": False, "latency_s": round(self._last - t0, 2), "attempts": attempts,
