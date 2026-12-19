@@ -254,6 +254,27 @@ def test_a_stopped_watchdog_is_the_first_alert(tmp_path: Path) -> None:
     assert [a["kind"] for a in got] == ["watchdog", "service"]
 
 
+def test_future_dated_watchdog_is_the_first_alert(tmp_path: Path) -> None:
+    _report(tmp_path, watchdog.Check("services:x", "fail", "down"))
+    got = alerts.open_alerts(tmp_path, now=datetime.now(UTC) - timedelta(hours=1))["alerts"]
+    assert [a["kind"] for a in got] == ["watchdog", "service"]
+
+
+def test_future_dated_watchdog_timestamp_alerts(tmp_path: Path, monkeypatch) -> None:
+    from auditor import audit_api
+
+    future = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+    (tmp_path / "watchdog.json").write_text(json.dumps({
+        "ran_at": future,
+        "checks": [{"name": "services", "status": "ok"}, {"name": "jobs", "status": "ok"}]
+    }))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    client = TestClient(audit_api.app)
+    body = client.get("/audit/alerts.json").json()
+    assert [a["kind"] for a in body["alerts"]] == ["watchdog"]
+    assert body["alerts"][0]["level"] == "critical"
+
+
 def test_the_route_never_reads_a_broken_report_as_all_clear(tmp_path: Path, monkeypatch) -> None:
     from auditor import audit_api
 

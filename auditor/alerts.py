@@ -36,7 +36,9 @@ def _stopped(ran_at: str, now: datetime) -> dict[str, Any] | None:
         at = None
     if at is not None and at.tzinfo is None:
         at = at.replace(tzinfo=UTC)
-    if at is not None and (now - at).total_seconds() <= STALE_S:
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    if at is not None and 0 <= (now - at).total_seconds() <= STALE_S:
         return None
     return {"name": "watchdog", "kind": "watchdog", "level": "critical", "since": ran_at,
             "text": f"The hourly watchdog last ran {ran_at or 'at an unknown time'}: nothing has been checked since",
