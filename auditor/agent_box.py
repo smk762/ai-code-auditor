@@ -213,7 +213,10 @@ def image_source() -> str:
     """A hash of ``docker/agent-box/``: an image labelled with another one was built from older files."""
     h = hashlib.sha256()
     for rel, f in sorted((p.relative_to(DOCKER_DIR).as_posix(), p) for p in DOCKER_DIR.rglob("*") if p.is_file()):
-        h.update(rel.encode() + b"\0" + f.read_bytes() + b"\0")
+        rel_b, body = rel.encode(), f.read_bytes()
+        # Fixed-width lengths, not NUL separators: a NUL inside a path or file must not splice another record.
+        # ``a.txt`` holding ``hi\0b.txt\0zz`` is not the same tree as ``a.txt=hi`` and ``b.txt=zz``.
+        h.update(len(rel_b).to_bytes(8, "big") + rel_b + len(body).to_bytes(8, "big") + body)
     return h.hexdigest()[:16]
 
 
