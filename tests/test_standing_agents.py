@@ -57,15 +57,22 @@ def test_a_job_with_a_part_missing_or_empty_is_refused(tmp_path: Path, where: tu
         standing_agents.load(_cfg(tmp_path, job))
 
 
-@pytest.mark.parametrize("part,key,val", [
-    ("cadence", "every_hours", 0), ("cadence", "every_hours", float("nan")), ("cadence", "grace_hours", -1),
-    ("term", "stop_after_failures", 0), ("term", "stop_after_failures", True), ("term", "spend_cap_usd", float("inf")),
-    ("term", "until", "2025-12-30"), ("term", "until", "until told to stop"), ("cadence", "evry_hours", 3),
+@pytest.mark.parametrize("part,key,val,match", [
+    ("cadence", "every_hours", 0, "every_hours must be a number above 0"),
+    ("cadence", "every_hours", float("nan"), "every_hours must be a number above 0"),
+    ("cadence", "grace_hours", -1, "grace_hours must be a number of 0 or more"),
+    ("term", "stop_after_failures", 0, "stop_after_failures must be a whole number from 1"),
+    ("term", "stop_after_failures", True, "stop_after_failures must be a whole number from 1"),
+    ("term", "spend_cap_usd", float("inf"), "spend_cap_usd must be a number of 0 or more"),
+    ("term", "until", "2025-12-30", r"term\.until is before it started"),
+    ("term", "until", "until told to stop", "until must be a date"),
+    ("cadence", "evry_hours", 3, r"unknown key\(s\) in cadence: evry_hours"),
 ])
-def test_a_term_or_cadence_that_never_ends_or_fires_is_refused(tmp_path: Path, part: str, key: str, val) -> None:
+def test_a_term_or_cadence_that_never_ends_or_fires_is_refused(tmp_path: Path, part: str, key: str, val,
+                                                               match: str) -> None:
     job = copy.deepcopy(JOB)
     job[part][key] = val
-    with pytest.raises(ValueError, match="job"):
+    with pytest.raises(ValueError, match=match):
         standing_agents.load(_cfg(tmp_path, job))
 
 
