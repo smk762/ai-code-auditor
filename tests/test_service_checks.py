@@ -111,6 +111,74 @@ def test_an_old_snapshot_is_a_failure_not_all_clear(tmp_path: Path) -> None:
     assert _jobs(tmp_path, _unit("fine"), at=NOW - timedelta(hours=4))["jobs:snapshot"]["status"] == "fail"
 
 
+def test_a_paused_job_whose_last_run_failed_is_not_an_alert(tmp_path: Path) -> None:
+    assert list(_jobs(tmp_path, _unit("wiki-refresh", health="fail", paused="on purpose"))) == ["jobs"]
+
+
+def test_a_job_failing_every_few_minutes_keeps_one_alert_key(tmp_path: Path) -> None:
+    def key(start: str) -> str:
+        run = {"result": "failed", "detail": "exit-code", "started_at": start}
+        return _jobs(tmp_path, _unit("red-ci-bot", health="fail", runs=[run]))["jobs:ai-audit-red-ci-bot"]["alert_key"]
+
+    assert key("2026-12-19T10:00:00+00:00") == key("2026-12-19T11:00:00+00:00")
+
+
+def test_an_unusable_snapshot_never_clears_a_job_failure(tmp_path: Path) -> None:
+    sent: list[dict] = []
+    failed = watchdog.Check("jobs:ai-audit-rest", "fail", "rest: its last run failed")
+    watchdog.alert([failed], tmp_path, notify=sent.append)
+    stale = watchdog.Check("jobs:snapshot", "fail", "old", alert_key="stale")
+    assert watchdog.alert([stale], tmp_path, notify=sent.append)["recovered"] == []
+    got = watchdog.alert([watchdog.Check("jobs", "ok", "fine")], tmp_path, notify=sent.append)
+    assert got["recovered"] == ["jobs:ai-audit-rest", "jobs:snapshot"]
+
+
+def test_an_only_run_keeps_what_the_other_checks_found(tmp_path: Path) -> None:
+    def read() -> dict:
+        return json.loads((tmp_path / "watchdog.json").read_text())
+
+    _report(tmp_path, watchdog.Check("services:db", "fail", "down"), watchdog.Check("jobs:ai-audit-rest", "fail", "off"),
+            watchdog.Check("audit-api: reachable", "fail", "no container"))
+    ran_at = read()["ran_at"]
+    watchdog.write_report([watchdog.Check("services:db", "ok", "up"), watchdog.Check("audit-api: model:scan (x)", "ok", "ok")],
+                          tmp_path, partial=True)
+    assert {c["name"]: c["status"] for c in read()["checks"]} == {
+        "services:db": "ok", "audit-api: model:scan (x)": "ok", "jobs:ai-audit-rest": "fail"}
+    assert read()["ran_at"] == ran_at  # a run of one check doesn't hide a stopped watchdog
+    (tmp_path / "watchdog.json").unlink()
+    watchdog.write_report([watchdog.Check("poll", "ok", "fine")], tmp_path, partial=True)
+    assert [a["kind"] for a in alerts.open_alerts(tmp_path)["alerts"]] == ["watchdog"]
+
+
+def test_unchecked_jobs_and_a_crashed_check_are_never_all_clear(tmp_path: Path) -> None:
+    (missing,) = service_checks.check_jobs(tmp_path, now=NOW)
+    _report(tmp_path, watchdog.Check(**missing), watchdog.Check("services", "fail", "the check crashed"))
+    got = alerts.open_alerts(tmp_path)["alerts"]
+    assert [(a["name"], a["kind"], a["level"]) for a in got] == [
+        ("services", "service", "critical"), ("jobs:snapshot", "job", "warn")]
+
+
+def test_a_bad_embedder_setting_is_its_own_failure_and_the_rest_are_still_probed(monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_FINDING_EMBEDDER", "olama")
+    deps = {d.id: d for d in service_checks.dependencies()}
+    assert "database" in deps and "olama" in deps["embedder"].probe()
+
+
+def test_a_redirect_is_followed_to_the_service_but_not_for_a_webhook(monkeypatch) -> None:
+    asked: list[bool] = []
+
+    def get(*_a: object, allow_redirects: bool, **_k: object) -> requests.Response:
+        asked.append(allow_redirects)
+        reply = requests.Response()
+        reply.status_code = 502 if allow_redirects else 302
+        return reply
+
+    monkeypatch.setattr(requests, "get", get)
+    assert "502" in service_checks.http_problem("http://api.example/audit/health")
+    assert service_checks.http_problem("https://hook.example/x", any_answer=True) == ""
+    assert asked == [True, False]
+
+
 def test_both_checks_run_hourly() -> None:
     assert {"services", "jobs"} <= set(watchdog.CHECKS) and {"services", "jobs"} <= set(watchdog.RUNNERS)
 

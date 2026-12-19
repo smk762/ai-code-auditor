@@ -1603,7 +1603,7 @@ def _run_watchdog(args, out: str) -> None:
             print(f"watchdog: timers snapshot not written: {exc}", file=sys.stderr)
     checks = watchdog.run_checks(only, container=container)
     if not args.no_alert:
-        watchdog.write_report(checks, out)
+        watchdog.write_report(checks, out, partial=bool(args.only))
         watchdog.alert(checks, out)
     print(json.dumps({"checks": [asdict(c) for c in checks]}, indent=1) if args.json else watchdog.render(checks))
     if any(c.status == "fail" for c in checks):

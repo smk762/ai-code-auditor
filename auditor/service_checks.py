@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 import requests
+import yaml
 
 logger = logging.getLogger(__name__)
 
@@ -58,12 +59,13 @@ class Dependency:
 # ── probes ──────────────────────────────────────────────────────────────────
 
 def http_problem(url: str, *, any_answer: bool = False) -> str:
-    """Why *url* isn't serving, or "". With *any_answer*, a refusal (401, 403, 405) is a service that is up; a 404 never
-    is, since a reverse proxy answers that for a name it doesn't map."""
+    """Why *url* isn't serving, or "". A redirect is followed to its answer: a proxy's own redirect (to https, to a
+    login) says nothing of the service behind it. With *any_answer*, a redirect or a refusal (401, 403, 405) is a service
+    that is up; a 404 never is, since a reverse proxy answers that for a name it doesn't map."""
     from conductor.webhook import redact_url
 
     try:
-        r = requests.get(url, timeout=TIMEOUT_S, allow_redirects=False)
+        r = requests.get(url, timeout=TIMEOUT_S, allow_redirects=not any_answer)
     except requests.RequestException as exc:  # its text can quote the whole URL, and a webhook's holds its credential
         return f"{redact_url(url)}: {type(exc).__name__}"
     up = r.status_code < 400 or (any_answer and r.status_code in (400, 401, 403, 405, 422))
@@ -173,8 +175,13 @@ def dependencies() -> list[Dependency]:
         out.append(Dependency("rag-search", "Wiki and pack search (rag-chat)", _rag_search,
                               ("agents' search", "wiki search"),
                               "Start rag-chat (agent-composer), or fix RAG_CHAT_URL in .env and recreate audit-api"))
-    emb = load_embedder()
-    if emb.provider == "ollama" and emb.endpoint:
+    try:
+        emb = load_embedder()
+    except (ValueError, yaml.YAMLError) as exc:  # its own failure: the other services are still probed
+        emb, bad = None, f"its settings can't be read: {exc}"
+        out.append(Dependency("embedder", "Finding embedder", lambda: bad, ("batch-review",),
+                              "Fix AI_AUDIT_FINDING_EMBEDDER* in .env or config/embedder.yaml"))
+    if emb and emb.provider == "ollama" and emb.endpoint:
         tags = emb.endpoint.rsplit("/api/", 1)[0] + "/api/tags"
         out.append(Dependency("embedder", "Finding embedder (Ollama)", lambda: http_problem(tags), ("batch-review",),
                               "Start Ollama, or fix AI_AUDIT_FINDING_EMBEDDER_ENDPOINT in .env", needed=False))
@@ -235,14 +242,16 @@ def _when(stamp: Any) -> datetime | None:
 def _job_problem(u: dict[str, Any], now: datetime) -> tuple[str, str, str] | None:
     """What is wrong with one unit of the snapshot, the next step and the alert key, or None."""
     name = str(u["unit"])
+    if u.get("paused"):  # first: the snapshot still reads "fail" for a paused job whose last run failed
+        return None
     if u.get("health") == "fail":
         last: dict[str, Any] = next((r for r in u.get("runs") or [] if r.get("result") == "failed"), {})
         at = str(last.get("started_at") or u.get("last_start") or "")
         why = str(last.get("detail") or u.get("result") or "failed")
         return (f"its last run failed ({why}, exit {u.get('exit_status') or '?'})" + (f", started {at}" if at else ""),
                 f"journalctl --user -u {name}.service -n 100, fix the cause, then systemctl --user start {name}.service",
-                f"failed:{at}")
-    if u.get("paused") or u.get("started_by") or u.get("state") in ("active", "activating", "deactivating", "reloading"):
+                f"failed:{why}")  # not the start: a job that fails every few minutes would alert every hour
+    if u.get("started_by") or u.get("state") in ("active", "activating", "deactivating", "reloading"):
         return None
     restart = f"systemctl --user enable --now {name}.timer"
     if not u.get("enabled"):

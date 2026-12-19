@@ -2,8 +2,9 @@
 across every page.
 
 It reads the watchdog's last report (``watchdog.json``), which until 2026-12-19 reached only the status webhooks. Every
-failure is an alert; of the warnings, only a service's (a job goes on without it, but loses something). The rest (a
-model with no price, a key to rotate) are notices the webhooks send once.
+failure is an alert; of the warnings, only a service's (a job goes on without it, but loses something) and the jobs'
+(there was no timers snapshot, so none was checked). The rest (a model with no price, a key to rotate) are notices the
+webhooks send once.
 
 The watchdog can't report its own death, so its report's age is judged here: past ``STALE_S``, "nothing is failing" is
 not known, and that is the first alert.
@@ -22,9 +23,10 @@ _RANK = {"watchdog": 0, "service": 1, "job": 2, "check": 3}
 
 def _kind(name: str) -> str:
     """``service`` (something a job needs), ``job`` (a schedule) or ``check`` (any other failing check)."""
-    if name.endswith(": reachable") or name.split(": ", 1)[-1].startswith(("services:", "model:")):
+    family = name.split(": ", 1)[-1].split(":", 1)[0]  # a check that crashed is named for its family alone
+    if name.endswith(": reachable") or family in ("services", "model"):
         return "service"
-    return "job" if name.startswith("jobs:") else "check"
+    return "job" if family == "jobs" else "check"
 
 
 def _stopped(ran_at: str, now: datetime) -> dict[str, Any] | None:
@@ -56,7 +58,7 @@ def open_alerts(output_dir: str | Path, *, now: datetime | None = None) -> dict[
     out: list[dict[str, Any]] = []
     for c in rep["checks"]:
         name, kind = str(c["name"]), _kind(str(c["name"]))
-        if c["status"] == "fail" or (c["status"] == "warn" and name.startswith("services:")):
+        if c["status"] == "fail" or (c["status"] == "warn" and name.startswith(("services:", "jobs:"))):
             out.append({"name": name, "kind": kind, "level": "critical" if c["status"] == "fail" else "warn",
                         "text": str(c.get("detail") or name), "next_step": str(c.get("next_step") or ""),
                         "affects": [str(a) for a in c.get("affects") or []], "since": str(c.get("since") or ran_at)})

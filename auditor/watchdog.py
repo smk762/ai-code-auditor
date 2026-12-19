@@ -1025,16 +1025,29 @@ def run_checks(only: list[str] | tuple[str, ...] = CHECKS, *, container: str = "
     return out
 
 
-def write_report(checks: list[Check], output_dir: str | Path) -> Path:
-    """The report, each failure and warning with ``since``: when a run first found it, kept while it holds."""
+def _ran_group(name: str) -> str:
+    """The host check or the container a result came from: what a run re-checks as a whole."""
+    return name.split(": ", 1)[0] + ": " if ": " in name else _family(name)
+
+
+def write_report(checks: list[Check], output_dir: str | Path, *, partial: bool = False) -> Path:
+    """The report, each failure and warning with ``since``: when a run first found it, kept while it holds.
+
+    A *partial* run (``--only``) keeps the last report's results for the checks it didn't run, and its ``ran_at``
+    ("" with no report before it): the web app reads this file as everything there is, so a run of one check must not
+    read as the others passing, or as the hourly run being alive."""
     path = Path(output_dir) / REPORT_NAME
     ran_at = datetime.now(timezone.utc).isoformat()
     try:
-        before = {c["name"]: c.get("since") for c in json.loads(path.read_text(encoding="utf-8"))["checks"]
-                  if c["status"] != "ok"}
+        last = json.loads(path.read_text(encoding="utf-8"))
+        before = {c["name"]: c.get("since") for c in last["checks"] if c["status"] != "ok"}
     except (OSError, ValueError, KeyError, TypeError):
-        before = {}
+        last, before = {"checks": []}, {}
     rows = [{**asdict(c), "since": "" if c.status == "ok" else before.get(c.name) or ran_at} for c in checks]
+    if partial:
+        ran = {_ran_group(c.name) for c in checks}
+        rows += [c for c in last["checks"] if _ran_group(c["name"]) not in ran]
+        ran_at = str(last.get("ran_at") or "")
     atomic_write_text(path, json.dumps({"ran_at": ran_at, "checks": rows}, indent=1))
     return path
 
@@ -1070,6 +1083,8 @@ def alert(checks: list[Check], output_dir: str | Path, *, notify: Callable[[dict
     # A remembered failure whose family ran this time without it has recovered; a family that didn't run (an
     # --only run) is left as it was. A notice that is gone is forgotten without a message.
     ran = {_family(c.name) for c in checks}
+    if any(c.name == "jobs:snapshot" for c in checks):  # no usable timers snapshot: no job was re-checked
+        ran.discard("jobs")
     gone = [n for n in seen if n not in failing and n not in notices and _family(n) in ran]
     recovered = sorted(n for n in gone if not (seen.get(n) or {}).get("notice"))
     if new or recovered or notes:
