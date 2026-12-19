@@ -168,3 +168,47 @@ def test_hunk_identifiers_keep_content_lines_that_start_with_a_doubled_sign():
     # so a removed "--retry_count" or an added "++counter" line lost its identifiers.
     raw = "@@ -1,2 +1,2 @@\n--- retry_count\n+++counter\n context_only\n"
     assert da._hunk_identifiers(raw) == {"retry_count", "counter"}
+
+
+def test_run_diff_audit_joins_affected_files_with_safe_join(monkeypatch, tmp_path: Path) -> None:
+    """pack-ai-code-auditor-178f90661d: step 3 must join rel_path with safe_join so a traversal or symlink
+    swapped in after _contained_paths cannot read outside the repository."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "ok.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    outside = tmp_path / "secret.py"
+    outside.write_text("def leak():\n    return 'SECRET'\n", encoding="utf-8")
+    diff = (
+        "diff --git a/ok.py b/ok.py\n--- a/ok.py\n+++ b/ok.py\n"
+        "@@ -1,2 +1,2 @@\n def f():\n-    return 0\n+    return 1\n"
+    )
+    extracted: list[str] = []
+    real_contained = da._contained_paths
+    calls = {"n": 0}
+
+    def contained_then_escape(rp, paths):
+        calls["n"] += 1
+        out = real_contained(rp, paths)
+        if calls["n"] == 2:
+            # Simulate a symlink swapped between containment check and extraction
+            (root / "ok.py").unlink()
+            (root / "ok.py").symlink_to(outside)
+        return out
+
+    def spy_extract(name, path):
+        extracted.append(str(path))
+        return []
+
+    class FakeLLM:
+        def __init__(self, **kw):
+            pass
+
+    monkeypatch.setattr(da.repo_resolver, "resolve_repo_path", lambda repo: root)
+    monkeypatch.setattr(da, "_contained_paths", contained_then_escape)
+    monkeypatch.setattr(da, "extract_code_units", spy_extract)
+    monkeypatch.setattr(da, "build_repo_briefing", lambda *a, **k: "")
+    monkeypatch.setattr(da, "LLMClient", FakeLLM)
+    monkeypatch.setattr(da, "run_static_checks_on_files", lambda *a, **k: [])
+
+    da.run_diff_audit(RepoConfig(name="r", path=str(root)), diff)
+    assert extracted == []

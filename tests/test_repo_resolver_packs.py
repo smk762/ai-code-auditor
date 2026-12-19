@@ -194,6 +194,24 @@ def test_git_errors_mask_url_credentials_and_the_token() -> None:
     assert "SECRET" not in str(exc.value)
 
 
+def test_url_userinfo_redaction_masks_passwords_with_at_and_slash() -> None:
+    """pack-ai-code-auditor-19acc78e2b: passwords containing '@' or '/' must not leak past the first separator,
+    while ordinary URLs with '/@handle' paths stay intact."""
+    at_err = "fatal: unable to access 'https://user:p@ss@word@github.com/o/r.git/': 403"
+    masked_at = rr._sanitize_git_output(at_err)
+    assert "p@ss" not in masked_at and "word" not in masked_at
+    assert "https://***@github.com/o/r.git/" in masked_at
+
+    slash_err = "fatal: unable to access 'https://user:p/ss@github.com/o/r.git/': 403"
+    masked_slash = rr._sanitize_git_output(slash_err)
+    assert "p/ss" not in masked_slash and "ss@" not in masked_slash
+    assert "https://***@github.com/o/r.git/" in masked_slash
+
+    # Non-credential URLs with /@handle paths must not be mangled
+    clean = "see https://example.com/@handle/repo and https://example.com:8443/@handle/repo"
+    assert rr._sanitize_git_output(clean) == clean
+
+
 def test_askpass_script_is_reused_not_leaked_per_call() -> None:
     a = rr._git_env_with_token("tok-a")
     b = rr._git_env_with_token("tok-b")
