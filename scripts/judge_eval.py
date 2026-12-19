@@ -75,7 +75,10 @@ def _case_ids(rows: list) -> list[tuple]:
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("sample.json case is not an object")
-        ids.append((row.get("set"), row.get("pack"), row.get("unit")))
+        ident = (row.get("set"), row.get("pack"), row.get("unit"))
+        if any(not isinstance(part, str) for part in ident):
+            raise ValueError("sample.json case has no set, pack and unit")
+        ids.append(ident)
     return ids
 
 
