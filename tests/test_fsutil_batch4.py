@@ -38,6 +38,28 @@ def test_append_line_ends_a_row_cut_short_before_appending(tmp_path: Path) -> No
     assert log.read_text().splitlines() == ['{"a": 1}', '{"b": ', '{"c": 3}']
 
 
+def test_creating_a_file_fsyncs_the_parent_directory(tmp_path: Path, monkeypatch) -> None:
+    """A file fsync does not persist a new directory entry. After the first append returns, a power loss can
+    drop that row unless the parent directory was fsynced too."""
+    events: list[str] = []
+    real_fsync = os.fsync
+
+    def fsync(fd):
+        events.append("fsync-dir" if stat.S_ISDIR(os.fstat(fd).st_mode) else "fsync-file")
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    log = tmp_path / "h.jsonl"
+    fsutil.append_line(log, '{"a": 1}')
+    assert log.read_text() == '{"a": 1}\n'
+    assert events == ["fsync-file", "fsync-dir"]
+
+    events.clear()
+    fsutil.append_line(log, '{"b": 2}')
+    assert log.read_text() == '{"a": 1}\n{"b": 2}\n'
+    assert events == ["fsync-file"]
+
+
 def test_a_new_file_gets_the_mode_a_plain_open_gives_it(tmp_path: Path) -> None:
     """cortex's write_atomic leaves a new file 0o600 unless told otherwise; reports, packs and wiki pages written
     through atomic_write_text are read by other processes, so they keep 0o666 less the umask (#771)."""

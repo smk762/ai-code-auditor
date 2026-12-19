@@ -34,8 +34,11 @@ def _open_mode() -> int:
 def append_line(path: str | Path, line: str, encoding: str = "utf-8") -> None:
     """Append one line to a log such as a ``.jsonl`` history, durably (fsynced before it returns).
 
-    A row an earlier crash cut short is ended first, so it spoils only itself and not the row appended now."""
+    A row an earlier crash cut short is ended first, so it spoils only itself and not the row appended now.
+    The first write to a new file also fsyncs the parent directory: the file's own fsync does not make the new
+    directory entry durable, so a power loss could otherwise drop that first row after this returned."""
     path = Path(path)
+    created = not path.exists()
     with path.open("a+b") as fh:
         if fh.seek(0, os.SEEK_END):
             fh.seek(-1, os.SEEK_END)
@@ -44,6 +47,11 @@ def append_line(path: str | Path, line: str, encoding: str = "utf-8") -> None:
         fh.write(line.rstrip("\n").encode(encoding) + b"\n")
         fh.flush()
         os.fsync(fh.fileno())
+        if created:
+            # Imported here: this module is imported under `python -S`, without site-packages (see atomic_write_text).
+            from argus_cortex.fs import fsync_dir
+
+            fsync_dir(path.parent)
 
 
 def host_path(path: str) -> str:
