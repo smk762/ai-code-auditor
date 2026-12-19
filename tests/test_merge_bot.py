@@ -206,6 +206,22 @@ def test_a_pass_that_ran_long_leaves_the_rest_for_the_next(out: Path, monkeypatc
     assert "too long" in _run(out, _never).later[_url(1, "a")]
 
 
+def test_the_prs_a_long_pass_left_come_first_in_the_next(out: Path, monkeypatch) -> None:
+    _follow(out, (1, "a"), (2, "b"), (3, "c"))
+    clock = [0.0]
+    monkeypatch.setattr(merge_bot.time, "monotonic", lambda: clock[0])
+    asked: list[str] = []
+
+    def slow(_method: str, path: str, *_a) -> dict:
+        asked.append(path[-1])
+        clock[0] += merge_bot.START_WITHIN_S * 0.6
+        return {"route": {"would_merge": False, "reasons": ["rank pr"]}}
+
+    for minutes in (0, 25):
+        _run(out, slow, now=NOW + timedelta(minutes=minutes))
+    assert asked == ["1", "2", "3", "1"]
+
+
 def test_an_answer_cut_off_part_way_is_no_answer(monkeypatch) -> None:
     import http.client
 

@@ -195,7 +195,8 @@ def _run(out: Path, rep: pr_scanner.Pass, who: pr_scanner.Bot, *, ask: Api, dry_
     moved: set[str] = set()  # repos whose dev this pass moved, or may have
     errors: dict[str, str] = {}
     asked = 0
-    for item in green:
+    # the longest unasked first: a slow server's pass ends before its last PRs, which the next pass then starts with
+    for item in sorted(green, key=lambda i: str(rep.asked.get(i["url"]) or "")):
         url = item["url"]
         if item.get("lease"):
             rep.leased.append(url)
