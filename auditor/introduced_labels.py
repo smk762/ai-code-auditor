@@ -187,7 +187,7 @@ def _git(git_dir: Path, *args: str) -> str:
 
 
 def _rel_in_mirror(file_path: str, mirror: Path) -> str | None:
-    """*file_path* relative to the git top of *mirror*, or None when it isn't under it."""
+    """*file_path* relative to the git top of *mirror*, or None when it isn't under it or the prefix can't be read."""
     p = Path(file_path)
     rel = None
     if not p.is_absolute():
@@ -202,7 +202,9 @@ def _rel_in_mirror(file_path: str, mirror: Path) -> str | None:
     try:
         prefix = _git(mirror, "rev-parse", "--show-prefix").strip()
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
-        prefix = ""
+        # An empty prefix is only correct at the git top. Substituting one when the call fails drops the
+        # mirror's offset and hands the caller a plausible path to a different file.
+        return None
     return f"{prefix}{rel.as_posix()}"
 
 
