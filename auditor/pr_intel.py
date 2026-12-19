@@ -202,7 +202,6 @@ def fetch_repo(
     owner, name = slug.split("/", 1)
     prs: list[PrIntel] = []
     issue_nodes: list[Any] = []
-    default_branch = "dev"
     for attempt in range(retries + 1):
         prs, issue_nodes, _default_branch = _fetch_repo_pages(gql, repo, slug, owner, name)
         if attempt == retries or not any(p.mergeable == "UNKNOWN" for p in prs):
