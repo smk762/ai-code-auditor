@@ -956,7 +956,12 @@ def _make_worktree(checkout: Path, pack_id: str) -> tuple[Path, str]:
     slug = safe_name(pack_id.removeprefix("pack-")[:60], label="pack id")  # a path segment and a branch name
     branch = f"{BRANCH_PREFIX}{slug}"
     path = checkout.parent / f"{checkout.name}-pl-{slug}"
-    _git(checkout, "fetch", "-q", "origin")
+    try:
+        _git(checkout, "fetch", "-q", "origin")
+    except subprocess.CalledProcessError:
+        # a session running in this repo pushes without the lock, and its push and this fetch can want one tracking
+        # ref at once: the fetch fails, though nothing is wrong. Once more, now that the ref is there
+        _git(checkout, "fetch", "-q", "origin")
     # `worktree add -b` makes the branch before it checks the path, so a failed add (the path exists) leaves the
     # branch behind, and every later attempt on this pack fails on "already exists". A branch with no commits
     # past origin/dev holds nothing: drop one left like that, and the one a failed add here just made.
@@ -2141,8 +2146,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
     *parallel* sessions run at once, at most *per_provider* of them one provider's (so Grok and Gemini work side by
     side) and never two on one file of a repo. Only the sessions run in threads: every choice, budget and count is made
     here, between them, and a running session's whole cap counts as spent until it ends. Two sessions may share a
-    repo: each has its own worktree, and the git steps on the shared checkout hold :func:`repo_git_lock`. The CI
-    passes run alone, before and after."""
+    repo: each has its own worktree, and the loop's own git steps on the shared checkout hold :func:`repo_git_lock`
+    (a session's commit and push don't). The CI passes run alone, before and after."""
     out = Path(output_dir)
     rep = report if report is not None else Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
     if not work._index_entries(out):
@@ -2300,6 +2305,11 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             try:
                 o = result()
             except NotStarted as no:  # refused before anything was spent: the provider's night ends, the pick waits
+                if no.code == "month_budget" and flying:
+                    # only what the running sessions hold of the month's lane is missing, and that can come back
+                    # (consider() may have read the lane before the last session held its cap)
+                    waiting.insert(0, (pick, provider))
+                    return
                 ended[provider], ended_code[provider] = no.why, no.code
                 passed_over(pick, f.route, no.code, no.why)
                 return

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 import time
 from collections import Counter
@@ -103,6 +104,35 @@ def test_claudes_budget_holds_while_two_sessions_run(loop):
     w = Sessions(usd=3.0)
     rep = loop(["c1", "c2", "c3", "c4"], w, budget_usd=7)
     assert len(rep.outcomes) == 2 and rep.spent == 6 and rep.stopped.startswith("budget")
+
+
+def test_a_month_hold_refused_beside_a_running_session_is_tried_again(loop):
+    # the month's lane looked free, but the first session's hold took it: the second waits, Claude's night goes on
+    w, refused = Sessions(hold_s=0.1), []
+
+    def worker(pick, **kw):
+        if pick.id == "c2" and not refused:
+            refused.append(pick.id)
+            raise pack_loop.NotStarted("month_budget", "held by c1")
+        return w(pick, **kw)
+
+    rep = loop(["c1", "c2", "c3"], worker)
+    assert refused and _ids(rep) == {"c1", "c2", "c3"} and rep.stopped == "no packs left to try"
+
+
+def test_a_fetch_that_lost_a_ref_to_another_sessions_push_is_tried_once_more(tmp_path, monkeypatch):
+    calls = []
+
+    def git(_cwd, *args):
+        calls.append(args[0])
+        if calls == ["fetch"]:
+            raise subprocess.CalledProcessError(1, "git fetch", stderr="cannot lock ref")
+        return ""
+
+    monkeypatch.setattr(pack_loop, "_git", git)
+    monkeypatch.setattr(pack_loop, "_drop_empty_branch", lambda *_a: None)
+    assert pack_loop._make_worktree(tmp_path / "r", "pack-r-1")[1] == "fix/pack-loop-r-1"
+    assert calls == ["fetch", "fetch", "worktree"]
 
 
 def test_the_severity_cap_and_the_run_limit_count_running_sessions(loop):
