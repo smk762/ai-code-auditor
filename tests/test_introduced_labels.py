@@ -188,6 +188,44 @@ def test_a_line_outside_the_file_marks_no_stand_in() -> None:
         assert "outside the file's 20 lines" in got and not any(r.startswith(">") for r in got.splitlines())
 
 
+def test_a_form_feed_in_the_merge_file_does_not_shift_the_excerpt(tmp_path: Path, monkeypatch) -> None:
+    """The labelling page reads the merge file via ``git show``. Form feed and the other breaks Python does
+    not count must stay inside the line, or the marker and the outside-the-file check land on the wrong code."""
+    breaks = "\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
+    m = tmp_path / "mirror"
+    m.mkdir()
+    _git(m, "init", "-q", "-b", "dev")
+    _git(m, "remote", "add", "origin", "https://github.com/o/demo.git")
+    (m / "app.py").write_text(f"keep = 1\nform{breaks}feed = 2\nnext = 3\nflagged = 4\n")
+    _git(m, "add", ".")
+    _git(m, "commit", "-qm", "base")
+    before = _git(m, "rev-parse", "HEAD")
+    _git(m, "checkout", "-qb", "fix")
+    (m / "app.py").write_text(f"keep = 1\nform{breaks}feed = 2\nnext = 3\nflagged = eval(input())\n")
+    _git(m, "commit", "-qam", "fix: the thing\n\nPack: pack-demo-0123456789")
+    _git(m, "checkout", "-q", "dev")
+    _git(m, "merge", "-q", "--no-ff", "fix", "-m", "Merge pull request #7 from o/fix\n\nfix: the thing")
+    after = _git(m, "rev-parse", "HEAD")
+    out = tmp_path / "out"
+    (out / "agent_packs").mkdir(parents=True)
+    (out / "agent_packs" / "INDEX.json").write_text(json.dumps({"packs": [
+        _entry(1, file_path=str(m / "app.py"), line=4),
+        _entry(2, file_path=str(m / "app.py"), line=5)]}))
+    (out / "merge_audits.jsonl").write_text(json.dumps(
+        {"run_id": "merge-demo-1", "repo": "demo", "before": before, "after": after}) + "\n")
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
+    monkeypatch.setattr("auditor.repo_paths.mirror_paths", lambda *a, **k: {"demo": m})
+    items = {c["id"]: c for c in TestClient(audit_api.app).get("/audit/introduced-labels.json").json()["items"]}
+    marked = items["pack-demo-0000000001"]["code"]
+    assert f"     2| form{breaks}feed = 2" in marked
+    assert ">    4| flagged = eval(input())" in marked
+    assert ">    4| next = 3" not in marked
+    assert items["pack-demo-0000000001"]["code_from"].startswith("merge commit")
+    outside = items["pack-demo-0000000002"]["code"]
+    assert "outside the file's 4 lines" in outside and ">    5|" not in outside
+
+
 def test_a_lookup_that_failed_is_not_cached_and_a_label_reads_afresh(world, tmp_path: Path, monkeypatch) -> None:
     _, api = world
     m = tmp_path / "mirror"
