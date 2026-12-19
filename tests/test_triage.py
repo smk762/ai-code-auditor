@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import clear_packs, comparisons, pack_feedback, pack_loop, triage, untrusted, work
+from auditor import clear_packs, comparisons, pack_feedback, person_packs, triage, untrusted, work
 from tests.test_agent_pack import _client
 from tests.test_mcp_server import _call
 from tests.test_work import entry, write_index
@@ -14,8 +14,8 @@ from tests.test_work import entry, write_index
 BASE = "https://audit.example"
 
 
-def at_path(pid: str, path: str, *, severity: str = "MEDIUM", repo: str = "r", **kw) -> dict:
-    return {**entry(pid, severity=severity, repo=repo, **kw), "file_path": f"/m/{repo}/{path}"}
+def at_path(pid: str, path: str, *, severity: str = "MEDIUM", repo: str = "r", seen: str = "", **kw) -> dict:
+    return {**entry(pid, severity=severity, repo=repo, **kw), "file_path": f"/m/{repo}/{path}", "detected_at": seen}
 
 
 @pytest.fixture
@@ -55,7 +55,7 @@ def test_counts_and_repos_hold_whatever_the_filter_and_a_page_is_a_slice(out: Pa
 def test_a_persons_task_is_exactly_what_the_loop_never_takes(out: Path) -> None:
     for e in work.work_entries(out):
         if e["id"] in {"g1", "g2", "cg"}:
-            assert pack_loop.person_only(e)
+            assert person_packs.person_only(e)
     whys = {t["kind"]: t["why"] for t in triage.listing(out, "r", base_url=BASE)["tasks"]}
     assert "needs" in whys["person"] and whys["file"] == whys["urgent"] == ""
 
@@ -112,3 +112,34 @@ def test_an_urgent_pack_only_a_person_may_change_says_why(out: Path) -> None:
     write_index(out, [at_path("g0", "config/guard_seeds.yaml", severity="HIGH")])
     (t,) = triage.listing(out, "r", base_url=BASE)["tasks"]
     assert t["kind"] == "urgent" and "needs a person" in t["why"]
+
+
+def test_urgent_tasks_come_in_the_order_the_loop_works_packs_whatever_the_repo(out: Path) -> None:
+    write_index(out, [
+        at_path("old", "a.py", severity="HIGH", repo="a", seen="2026-12-01T00:00:00Z"),
+        at_path("new", "z.py", severity="HIGH", repo="z", seen="2026-12-18T00:00:00Z"),
+        {**at_path("intro", "m.py", severity="HIGH", repo="m", seen="2026-12-10T00:00:00Z"),
+         "diff_origin": "introduced"},
+        at_path("crit", "zz.py", severity="CRITICAL", repo="zz", seen="2026-11-01T00:00:00Z")])
+    ids = [t["ids"][0] for t in triage.listing(out, base_url=BASE)["tasks"]]
+    assert ids == ["crit", "intro", "new", "old"]
+    assert ids == [e["id"] for e in sorted(work.work_entries(out), key=work.work_order)]
+
+
+def test_a_task_says_what_agents_reported_on_its_packs(out: Path) -> None:
+    pack_feedback.record(out, "h1", category="false_positive", message="the code is fine as it is")
+    pack_feedback.record(out, "g1", category="too_big", message="this needs a design decision")
+    pack_feedback.record(out, "g2", category="unclear", message="does not stop the loop, so not shown")
+    got = {(t["kind"], t["path"]): t["reported"] for t in triage.listing(out, "r", base_url=BASE)["tasks"]}
+    assert got["urgent", "app/big.py"] == {"false_positive": 1}
+    assert got["person", "config/guard_seeds.yaml"] == {"too_big": 1} and got["file", "app/big.py"] == {}
+
+
+@pytest.mark.parametrize("loop", [False, True])
+def test_the_hand_off_says_which_packs_need_a_person_and_a_record_first(out: Path, loop: bool) -> None:
+    text = work.handoff(out, "r", ["g1", "cg", "b0"], base_url=BASE, loop=loop)["prompt"]
+    entries = {e["id"]: e for e in work.work_entries(out)}
+    for pid in ("g1", "cg"):
+        assert f"- {pid}: {person_packs.person_only(entries[pid])}" in text
+    assert "get their agreement" in text and "harness-change add" in text
+    assert "Needs a person" not in work.handoff(out, "r", ["b0"], base_url=BASE, loop=loop)["prompt"]

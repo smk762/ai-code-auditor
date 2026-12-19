@@ -497,6 +497,7 @@ test("triage lists a repo's tasks by kind, and a task is picked up with its own 
   await page.getByLabel(/^Repo/).selectOption("forge");
   await expect(rows(page)).toHaveCount(3);
   await expect(page).toHaveURL(/repo=forge/);
+  await expect(rows(page).first()).toContainText("An agent reported: too big for one pull request");
   await page.getByRole("button", { name: "Hand over forge/cli.py" }).click();
   await expect(page.getByLabel("Agent instruction")).toBeVisible();
   const asked = new URL(api.calls.find((c) => c.includes("/work/handoff"))?.split(" ")[1] ?? "", "http://x").searchParams;
