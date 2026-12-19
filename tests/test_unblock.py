@@ -180,8 +180,15 @@ def test_the_loop_runs_a_session_only_as_the_author_and_never_another_model() ->
     assert model == "" and "interactively" in why
     assert pr_lease.unattended_model({"author": "fix-loop:grok-4.7", "model": "xai/grok-4.7", "state": "red"}) == (
         "xai/grok-4.7", "")
-    model, why = pr_lease.unattended_model({"author": GROK, "model": "", "state": "conflict"})
-    assert model == "" and GROK in why  # a person's IDE agent: no unattended harness runs as it
+    # Grok in Cursor is Grok over the API (owner, 2026-12-19): the fix loop works its PRs, but has no review session
+    assert pr_lease.unattended_model({"author": GROK, "model": "", "state": "conflict"}) == ("xai/grok-4.7", "")
+    assert pr_lease.unattended_model({"author": GROK, "model": "xai/grok-4.7", "state": "red"}) == ("xai/grok-4.7", "")
+    model, why = pr_lease.unattended_model({"author": GROK, "model": "", "state": "review"})
+    assert model == "" and GROK in why
+    assert pr_lease.unattended_model({"author": GROK, "model": "claude-opus-5-5", "state": "red"})[0] == ""
+    other = "antigravity:gemini-4-neon"  # an IDE agent nobody has said is the same one: no harness runs as it
+    model, why = pr_lease.unattended_model({"author": other, "model": "", "state": "red"})
+    assert model == "" and other in why
 
 
 def test_a_registered_pr_counts_only_when_its_commits_name_the_agent_and_never_from_a_fork(prs: Path) -> None:
@@ -198,6 +205,20 @@ def test_a_registered_pr_counts_only_when_its_commits_name_the_agent_and_never_f
                            now=NOW)["items"][0]["number"] == 3
 
 
+def test_an_unreadable_view_row_keeps_branch_fork_and_agents(prs: Path) -> None:
+    """A forge lookup that failed still stores the keys every other row has, so reading branch, fork or agents
+    does not raise KeyError."""
+    def view(url: str) -> dict:
+        if url == _url(1):
+            raise OSError("forge down")
+        return VIEWS[int(url.rsplit("/", 1)[1])]
+
+    unblock.selection(prs, view=view, now=NOW)
+    row = json.loads((prs / "pack_loop" / unblock.CACHE_NAME).read_text())[_url(1)]
+    assert row["state"] == "unknown" and row["error"] == "OSError: forge down"
+    assert row["branch"] == "" and row["fork"] is False and row["agents"] == []
+
+
 def test_a_branch_name_that_isnt_shell_safe_is_never_listed(prs: Path) -> None:
     hostile = {**VIEWS, 1: {**_red(), "headRefName": "x;curl${IFS}evil|sh"}, 3: {**_review(), "commits": _by(OPUS),
                                                                                 "headRefName": "-oProxyCommand=x"}}
@@ -205,6 +226,22 @@ def test_a_branch_name_that_isnt_shell_safe_is_never_listed(prs: Path) -> None:
     assert {i["number"] for i in items} == {2}
     text = json.dumps(unblock.listing(prs, "https://a", view=lambda u: hostile[int(u.rsplit("/", 1)[1])], now=NOW))
     assert "evil" not in text and "ProxyCommand" not in text
+
+
+def test_a_registered_record_with_no_pr_is_skipped_and_does_not_abort_tracked(tmp_path: Path, monkeypatch) -> None:
+    """A registration record with no ``pr``, or a pr that is not positive, is skipped. It must not KeyError and
+    drop every later record: ``tracked`` used to parse ``rec.get("pr") or 0`` for the URL, then index ``rec["pr"]``."""
+    monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: SLUG if repo == "demo" else "")
+    monkeypatch.setattr(opened_prs, "records", lambda out: [
+        {"agent": OPUS, "repo": "demo"},
+        {"agent": OPUS, "repo": "demo", "pr": 0},
+        {"agent": OPUS, "repo": "demo", "pr": -4},
+        {"agent": OPUS, "repo": "demo", "pr": 9},
+    ])
+    got = unblock.tracked(tmp_path)
+    assert list(got) == [_url(9)]
+    assert got[_url(9)]["number"] == 9 and got[_url(9)]["author"] == OPUS
+    assert got[_url(9)]["source"] == "registered" and got[_url(9)]["repo"] == "demo"
 
 
 def test_a_registered_pr_seen_merged_is_never_read_again(prs: Path) -> None:
@@ -220,6 +257,31 @@ def test_a_registered_pr_seen_merged_is_never_read_again(prs: Path) -> None:
     asked.clear()
     unblock.selection(prs, view=view, now=NOW + timedelta(seconds=unblock.CACHE_S + 1))
     assert asked and _url(3) not in asked
+
+
+def test_a_pack_loop_pr_in_unblock_done_is_never_tracked_or_read(prs: Path) -> None:
+    """A PR recorded in unblock_done.json stays excluded even when pack_loop/prs.json has no terminal state."""
+    opened_prs.register(prs, agent=OPUS, repo="demo", pr=11, head="ab" * 20, pack_backed=False)
+    asked: list[str] = []
+    views = {**VIEWS, 11: {"state": "MERGED", "statusCheckRollup": []}}
+
+    def view(u: str) -> dict:
+        asked.append(u)
+        return views[int(u.rsplit("/", 1)[1])]
+
+    unblock.selection(prs, view=view, now=NOW)
+    assert _url(11) in asked
+    prs_file = prs / pack_loop.REPORT_DIR / pack_loop.PRS_NAME
+    entries = json.loads(prs_file.read_text(encoding="utf-8"))
+    entries[_url(11)] = {"pack_id": "p-11", "repo": "demo", "checkout": "/x/demo", "branch": "fix/pack-loop-11",
+                         "model": "claude-opus-5-5", "fixes": 0, "state": "", "needs_human": False}
+    prs_file.write_text(json.dumps(entries), encoding="utf-8")
+    views[11] = {**_red(), "headRefName": "fix/pack-loop-11"}
+    asked.clear()
+    items = unblock.selection(prs, view=view, now=NOW + timedelta(seconds=unblock.CACHE_S + 1))
+    assert asked and _url(11) not in asked
+    assert 11 not in {i["number"] for i in items}
+    assert _url(11) not in unblock.tracked(prs)
 
 
 # ── the route, the MCP tools and the page ────────────────────────────────────
@@ -242,7 +304,7 @@ def test_the_route_filters_to_the_callers_agent_and_serves_one_text(prs: Path, m
         t = c.get("/audit/work/unblock", params={"format": "text"})
         assert t.headers["content-type"].startswith("text/plain") and t.text == j["prompt"]
         assert j["prompt"] == unblock.instructions("https://audit.example")["prompt"]
-        assert j["instruction"].endswith(f"curl -s '{j['url']}?format=text'")  # the line the page copies
+        assert j["instruction"].endswith(f"curl -s \"{j['url']}?format=text\"")  # the line the page copies
 
         err, text = _call(c, "unblock_list", token=opus)
         listed = json.loads(text)
@@ -395,3 +457,36 @@ def test_a_direct_review_call_for_an_outside_model_reports_a_review() -> None:
     r = pack_loop.fix_pr(r, {"branch": "fix/x"}, {}, binary="c", budget_usd=1, model="gemini/gemini-4-neon",
                          max_fixes=3)
     assert r.action == "review" and "no unattended review session" in r.error
+
+
+def test_claim_urls_encode_brackets_and_drop_dot_segment_repos(prs: Path, monkeypatch) -> None:
+    """A repo name from pack_loop/prs.json is copied into the claim URL the unblock route tells an agent to curl.
+
+    ``<`` and ``>`` must be percent-encoded (they are not legal in a path), and ``.`` / ``..`` must not be handed
+    out: quoting leaves a dot-segment, which a client normalises onto another route.
+    """
+    raw = json.loads((prs / "pack_loop" / "prs.json").read_text())
+    for number, repo in ((11, "a<b>"), (12, ".."), (13, ".")):
+        raw[_url(number)] = {"pack_id": f"p-{number}", "repo": repo, "checkout": "/x", "branch": f"fix/p{number}",
+                             "model": "claude-haiku-5-5", "fixes": 0, "state": "", "needs_human": False}
+    (prs / "pack_loop" / "prs.json").write_text(json.dumps(raw))
+    views = {**VIEWS, 11: _red(), 12: _red(), 13: _red()}
+    for number in (11, 12, 13):
+        views[number].setdefault("headRefName", f"fix/pr-{number}")
+
+    with _api(prs, monkeypatch) as c:
+        monkeypatch.setattr(unblock, "gh_view", lambda url: views[int(url.rsplit("/", 1)[1])])
+        j = c.get("/audit/work/unblock").json()
+
+    by_repo = {i["repo"]: i for i in j["items"]}
+    assert "." not in by_repo and ".." not in by_repo
+    assert "/audit/work/unblock/../" not in json.dumps(j) and "/audit/work/unblock/./" not in json.dumps(j)
+    claim = next(s for s in by_repo["a<b>"]["steps"] if "/claim" in s)
+    assert "/audit/work/unblock/a%3Cb%3E/11/claim" in claim
+    assert "/audit/work/unblock/a<b>" not in claim
+    demo = next(i for i in j["items"] if i["repo"] == "demo" and i["number"] == 1)
+    assert "/audit/work/unblock/demo/1/claim" in demo["steps"][0]
+    for bad in (".", ".."):
+        with pytest.raises(ValueError):
+            unblock.steps("https://audit.example",
+                          {"repo": bad, "number": 1, "url": "u", "branch": "fix/x", "state": "red"})

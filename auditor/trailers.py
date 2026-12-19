@@ -89,6 +89,8 @@ EVIDENCE_NEEDS = {
 }
 _TRAILER_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9-]*)\s*:\s*(.*)$")
 _PACK_RE = re.compile(r"^pack-[a-z0-9][a-z0-9-]*$")
+# A finding pack's id anywhere in prose: the hash tells it from a word like "pack-loop".
+PACK_ID_RE = re.compile(r"\bpack-[a-z0-9][a-z0-9-]*-[0-9a-f]{10}\b")
 UNKNOWN_AGENT = "unknown"
 # An agent id is a scope-key segment (``repo/class/agent``): never a "/", and short.
 _AGENT_PART_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,47}$")

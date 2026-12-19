@@ -16,7 +16,6 @@ still means something after the local copy is gone. An input both accept names t
 from __future__ import annotations
 
 import os
-import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -220,8 +219,10 @@ STRICTER: dict[str, set[str]] = {
     "safe_paths.normalize_rel": {"dot only", "empty", "link out", "dir link out", "nul"} | _SEPARATORS,
     "hunter_tools.confine": {"link out", "dir link out", "backslash"},
 }
-# A link loop: whether the local helper refused it depends on the Python release (3.12 raises, 3.13 resolves), so
-# these may land on either side; cortex always refuses them.
+# A link loop: whether a local Path.resolve() helper refused it (turning it into a ``stricter`` difference) depends
+# on the Python release (3.12 raises, 3.13 resolves), so ``stricter`` ignores EITHER. ``gaps`` is exact on every
+# Python: cortex always refuses loops in safe_join and answers False in is_within (so profile._inside's loop gaps
+# hold on both 3.12 and 3.13+).
 EITHER = _LOOPS
 
 # The local helper refuses (or answers "inside"), cortex accepts.
@@ -267,13 +268,12 @@ def test_cortex_refuses_everything_a_moved_helper_refused(table: dict) -> None:
 def test_every_difference_is_pinned(table: dict) -> None:
     for name, rows in table.items():
         stricter, gaps = _diff(rows)
-        assert gaps - EITHER == GAPS.get(name, set()) - EITHER, name
-        assert GAPS.get(name, set()) & EITHER <= gaps | (EITHER if sys.version_info >= (3, 13) else set()), name
+        assert gaps == GAPS.get(name, set()), name
         assert stricter - EITHER == STRICTER.get(name, set()) - EITHER, name
 
 
 def test_a_kept_helper_is_kept_for_a_gap(table: dict) -> None:
-    assert {n for n, rows in table.items() if _diff(rows)[1] - EITHER or n in GAPS} <= KEEP
+    assert {n for n, rows in table.items() if _diff(rows)[1] or n in GAPS} <= KEEP
     assert KEEP <= set(GAPS) | {"safe_paths.normalize_rel"}  # normalize_rel: no disk root to join under
 
 

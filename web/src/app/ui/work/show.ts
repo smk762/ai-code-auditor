@@ -23,7 +23,7 @@ const OF_STATUS: Record<string, readonly Group[]> = {
 
 /** The groups an old `status` (or `cols`) names, as `show` writes them; "" when it names none. */
 export const groupsOfStatus = (status: string) =>
-  [...new Set(status.split(",").flatMap((s) => OF_STATUS[s.trim()] ?? []))].join(",");
+  [...new Set(status.split(",").flatMap((s) => (Object.hasOwn(OF_STATUS, s.trim()) ? OF_STATUS[s.trim()] : [])))].join(",");
 
 /** The groups from the address, else the ones kept in this browser, else the open ones. */
 export function shownGroups(fromUrl: string, kept: string): Group[] {

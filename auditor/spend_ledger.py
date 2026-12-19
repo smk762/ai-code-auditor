@@ -41,7 +41,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -317,26 +317,30 @@ class SpendLedger:
 
     # ── reserving ────────────────────────────────────────────────────────────
     def reserve(self, lane: str, amounts: dict[str, float], *, model: str | None = None,
-                ttl_s: float = RESERVATION_TTL_S) -> None:
+                ttl_s: float = RESERVATION_TTL_S, replace: Sequence[str] = ()) -> None:
         """Hold *amounts* (key → estimated USD) in *lane* until each key is released or *ttl_s* passes.
 
         Atomic across processes: the check and the insert share one write transaction, so two runners can't
         both fit into the same money. Raises BudgetExceeded, holding nothing, if the sum doesn't fit. A key
-        already held is replaced, not counted twice."""
+        already held (or named in *replace*) is replaced atomically, credited only against the caps its existing
+        reservation actually occupies."""
         total = sum(amounts.values())
         if not amounts:
             return
         provider = provider_of(model) if model else "anthropic"
         expires = time.time() + ttl_s
+        drop = list(dict.fromkeys([*amounts, *replace]))
+        to_delete = [k for k in replace if k not in amounts]
         with self._lock:
             self._conn.commit()  # end any implicit transaction so BEGIN IMMEDIATE can take the write lock
             self._conn.execute("BEGIN IMMEDIATE")
             try:
-                held_here = self._held_keys(list(amounts))
-                left = self.remaining(lane, model) + held_here
+                left = self.remaining(lane, model, exclude_keys=drop)
                 if total > left:
                     raise BudgetExceeded(f"{lane}: ${total:.2f} to reserve, but ${left:.2f} is left after "
                                          f"${self.reserved(lane):.2f} already reserved this budget month")
+                if to_delete:
+                    self._conn.executemany("DELETE FROM reservation WHERE key = ?", [(k,) for k in to_delete])
                 self._conn.executemany(
                     "INSERT OR REPLACE INTO reservation (key, lane, provider, usd, expires_at, profile) "
                     "VALUES (?,?,?,?,?,?)",
@@ -365,7 +369,7 @@ class SpendLedger:
             self.release([key])
 
     def reserved(self, lane: str | None = None, *, provider: str | None = None, profile: str | None = None,
-                 anthropic_only: bool = False) -> float:
+                 anthropic_only: bool = False, exclude_keys: Sequence[str] = ()) -> float:
         """USD held by live (unexpired) reservations, narrowed like spent()."""
         q = "SELECT COALESCE(SUM(usd),0) FROM reservation WHERE expires_at > ?"
         args: list[Any] = [time.time()]
@@ -376,15 +380,11 @@ class SpendLedger:
         if anthropic_only:
             q += f" AND provider NOT IN ({','.join('?' * len(OUTSIDE_PROVIDERS))})"
             args.extend(OUTSIDE_PROVIDERS)
+        if exclude_keys:
+            q += f" AND key NOT IN ({','.join('?' * len(exclude_keys))})"
+            args.extend(exclude_keys)
         with self._lock:
             return float(self._conn.execute(q, args).fetchone()[0])
-
-    def _held_keys(self, keys: list[str]) -> float:
-        """USD already reserved under *keys*: a re-reservation replaces it, so it is free to reuse."""
-        with self._lock:
-            return float(self._conn.execute(
-                f"SELECT COALESCE(SUM(usd),0) FROM reservation WHERE expires_at > ? "
-                f"AND key IN ({','.join('?' * len(keys))})", [time.time(), *keys]).fetchone()[0])
 
     # ── credit readings ──────────────────────────────────────────────────────
     def record_credit(self, provider: str, usd: float, note: str = "", *, ts: float | None = None) -> float:
@@ -520,7 +520,7 @@ class SpendLedger:
                                       "GROUP BY profile", (self._since(),)).fetchall()
         return {(p or "default"): round(float(usd), 4) for p, usd in rows}
 
-    def remaining(self, lane: str, model: str | None = None) -> float:
+    def remaining(self, lane: str, model: str | None = None, *, exclude_keys: Sequence[str] = ()) -> float:
         """USD left for a call in *lane*, after live reservations: the tighter of the lane's cap (this profile's spend in it) and, for an
         outside provider's *model*, that provider's cap, else the total cap; in an audit profile, also its own cap.
         No model means Anthropic."""
@@ -531,14 +531,18 @@ class SpendLedger:
         if provider in OUTSIDE_PROVIDERS:
             cap = self.provider_caps()[provider]
             if cap is not None:
-                left.append(cap - self.spent_by_provider()[provider] - self.reserved(provider=provider))
+                left.append(cap - self.spent_by_provider()[provider]
+                            - self.reserved(provider=provider, exclude_keys=exclude_keys))
         elif (total := caps.get("total")) is not None:
-            left.append(total - self.spent_toward_total() - self.reserved(anthropic_only=True))
+            left.append(total - self.spent_toward_total()
+                        - self.reserved(anthropic_only=True, exclude_keys=exclude_keys))
         if (lane_cap := caps.get(lane)) is not None:
-            left.append(lane_cap - self.spent(lane, profile=scope) - self.reserved(lane, profile=scope))
+            left.append(lane_cap - self.spent(lane, profile=scope)
+                        - self.reserved(lane, profile=scope, exclude_keys=exclude_keys))
         pcap = self.profile_cap()
         if pcap is not None:
-            left.append(pcap - self.spent(profile=scope) - self.reserved(profile=scope))
+            left.append(pcap - self.spent(profile=scope)
+                        - self.reserved(profile=scope, exclude_keys=exclude_keys))
         return min(left) if left else float("inf")
 
     def check(self, lane: str, model: str | None = None) -> None:
