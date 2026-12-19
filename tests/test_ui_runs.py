@@ -457,3 +457,12 @@ def test_bombadil_findings_are_excluded_from_run_delta(memdb, tmp_path: Path) ->
     assert summary_after["findings"]["stored"] == 2
     assert summary_after["findings"]["delta"]["new"] == 0
     assert summary_after["findings"]["delta"]["by_severity"]["HIGH"] == 0
+
+
+def test_run_summary_never_lists_a_report_outside_the_output_dir(history, tmp_path, monkeypatch) -> None:
+    # pack-ai-code-auditor-90830200e9
+    secret = tmp_path.parent / f"{tmp_path.name}-secret.md"
+    secret.write_text("leaked\n")
+    monkeypatch.setitem(ui_runs.REPORTS_BY_PIPELINE, "repo-audit", [f"../{secret.name}"])
+    reports = ui_runs.run_summary("x-2", tmp_path)["reports"]
+    assert reports == []

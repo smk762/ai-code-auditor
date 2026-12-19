@@ -22,6 +22,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import PathRefused, safe_join
+
 from wiki.pages import PAGES
 
 _H2 = re.compile(r"^## +(.+?)\s*$", re.M)
@@ -57,7 +59,8 @@ def _page_of(doc_id: str) -> str:
 def _index(output_dir: str | Path, repo: str) -> dict[str, Any] | None:
     """The repo's wiki INDEX.json, or None if it is missing, unreadable or not an object."""
     try:
-        idx = json.loads((Path(output_dir) / "wiki" / repo / "INDEX.json").read_text(encoding="utf-8"))
+        idx_path = safe_join(Path(output_dir) / "wiki", f"{repo}/INDEX.json", label="wiki repo")
+        idx = json.loads(idx_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return idx if isinstance(idx, dict) else None
@@ -65,7 +68,10 @@ def _index(output_dir: str | Path, repo: str) -> dict[str, Any] | None:
 
 def documents_for_repo(output_dir: str | Path, repo: str, pages: set[str] | None = None,
                        base_url: str = "") -> list[dict[str, Any]]:
-    d = Path(output_dir) / "wiki" / repo
+    try:
+        d = safe_join(Path(output_dir) / "wiki", repo, label="wiki repo")
+    except PathRefused:
+        return []
     idx = _index(output_dir, repo)
     if idx is None:
         return []

@@ -25,6 +25,8 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import PathRefused, safe_join
+
 from auditor.brand import STAGES, has_mark, stage_of
 
 logger = logging.getLogger(__name__)
@@ -208,9 +210,9 @@ def _facets(path: str) -> list[dict[str, str]]:
 
     def text(rel: str) -> str:
         try:
-            p = root / rel
+            p = safe_join(root, rel, label="tracked path")
             return p.read_text(encoding="utf-8", errors="replace") if p.stat().st_size < 400_000 else ""
-        except OSError:
+        except (OSError, PathRefused):
             return ""
 
     def hit(facet: str, evidence: str) -> None:

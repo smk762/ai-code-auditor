@@ -62,7 +62,10 @@ def api_poster(api_base: str = "", timeout_s: int | None = None, busy_wait_s: fl
                                          headers=headers, method="POST")
             try:
                 with http_open.urlopen(req, timeout=timeout_s) as resp:  # http(s) only: the base comes from env
-                    return json.loads(resp.read().decode("utf-8", errors="replace"))  # bad bytes: a ValueError
+                    raw = resp.read(10 * 1024 * 1024 + 1)
+                    if len(raw) > 10 * 1024 * 1024:
+                        raise ValueError(f"validate_patch response exceeded {10 * 1024 * 1024} bytes")
+                    return json.loads(raw.decode("utf-8", errors="replace"))  # bad bytes: a ValueError
             except urllib.error.HTTPError as exc:
                 if exc.code != 429 or waited >= budget:
                     raise

@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
 
+from argus_cortex.fs import PathRefused, safe_join
 from sqlalchemy import func, select
 
 from auditor import ui
@@ -284,7 +285,10 @@ def _reports(run: dict[str, Any], output_dir: Path) -> list[dict[str, Any]]:
     finished = datetime.fromisoformat(run["finished_at"]) if run["finished_at"] else None
     out = []
     for name in REPORTS_BY_PIPELINE.get(run["pipeline"], []):
-        path = output_dir / name
+        try:
+            path = safe_join(output_dir, name, label="report")
+        except PathRefused:
+            continue
         if not path.is_file():
             continue
         mtime = datetime.fromtimestamp(path.stat().st_mtime).astimezone()
