@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import functools
 import json
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -280,6 +281,13 @@ def test_a_pass_with_only_outside_sessions_needs_no_claude(grok: Path) -> None:
     assert rep.todo == [_url(2)]
 
 
+def test_a_provider_at_its_month_cap_costs_a_pr_no_attempt(grok: Path, monkeypatch) -> None:
+    _follow(grok, {2: "xai/grok-4.7"})
+    monkeypatch.setattr("auditor.spend_ledger.SpendLedger.remaining", lambda self, lane, model=None: 0.0)
+    rep = _scan(grok, Forge({2: RED}), ci=_never)
+    assert rep.todo == [] and "month cap" in rep.left[_url(2)]
+
+
 def test_cursor_groks_pr_waits_half_an_hour_then_the_fix_loops_grok_takes_it(grok: Path) -> None:
     opened_prs.register(grok, agent=CURSOR_GROK, repo="demo", pr=5, head="ab" * 20, pack_backed=False)
     forge = Forge({5: _signed(CURSOR_GROK)})
@@ -329,6 +337,21 @@ def test_a_repo_with_no_checkout_here_gets_a_clone_of_its_own(grok: Path, tmp_pa
     assert ran[0][-2:] == ["https://github.com/acme/other.git", str(tmp_path / "clones" / "other")]
     with pytest.raises(ValueError):
         pr_scanner.checkout_for("../x", _url(5))
+
+
+def test_a_clone_killed_part_way_is_not_taken_for_a_whole_one(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(pr_scanner, "CLONES", tmp_path / "clones")
+    monkeypatch.setattr(pack_loop, "GIT_LOCK_DIR", tmp_path / "locks")
+    monkeypatch.setattr(pack_loop, "checkouts", dict)
+
+    def killed(cmd, **kw):
+        (Path(cmd[-1]) / ".git").mkdir(parents=True)
+        raise subprocess.TimeoutExpired(cmd, 600)
+
+    monkeypatch.setattr(pr_scanner.subprocess, "run", killed)
+    with pytest.raises(subprocess.TimeoutExpired):
+        pr_scanner.checkout_for("other", "https://github.com/acme/other/pull/9")
+    assert not (tmp_path / "clones" / "other").exists()
 
 
 def test_every_change_of_state_the_scanner_sees_is_logged_once(out: Path) -> None:

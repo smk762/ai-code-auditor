@@ -55,6 +55,13 @@ def test_a_later_sessions_success_is_not_the_earlier_ones() -> None:
     assert _judge(_run(_m(40)), *line) == "cleared"
 
 
+def test_a_pr_blocked_the_same_way_again_is_not_cleared_by_whoever_fixes_it_later() -> None:
+    line = [(-60, "red"), (6, "pending"), (20, "red")]
+    assert _judge(_run(), *line, now=_m(30)) == "still_blocked"
+    assert _judge(_run(), *line, (300, "pending"), (320, "green")) == "still_blocked"  # its author, by hand
+    assert _judge(_run(), *line, (300, "merged"), pr={"state": "merged"}) == "still_blocked"
+
+
 def test_a_session_that_pushed_nothing_never_clears_a_pr() -> None:
     green = [(-60, "red"), (20, "green")]
     assert _judge(_run(line="RESULT: cant_fix no"), *green) == "handed_over"

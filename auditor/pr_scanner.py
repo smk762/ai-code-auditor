@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import subprocess
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
@@ -170,6 +171,8 @@ def scan(output_dir: str | Path, *, binary: str, day_usd: float, per_session_usd
 
 def _outside_refusal(repo: str, model: str) -> str:
     """Why no session on outside *model* may start on *repo*, found before it would cost the PR an attempt."""
+    from auditor.spend_ledger import get_ledger
+
     provider = providers.provider_of(model)
     if not limits.pack_loop_night_usd().get(provider):
         return f"{provider} has no budget (spend.pack_loop_night_usd.{provider}), so it runs no session"
@@ -179,6 +182,8 @@ def _outside_refusal(repo: str, model: str) -> str:
         model_scope.check(repo, model)
     except model_scope.OutsideModelRefused as exc:
         return str(exc)[:300]
+    if (left := get_ledger().remaining(LANE, model)) < pack_loop.OUTSIDE_MIN_SESSION_USD:
+        return f"{provider} has ${max(left, 0):.2f} left of its month cap, under one session's minimum"
     return ""
 
 
@@ -194,8 +199,12 @@ def checkout_for(repo: str, url: str) -> Path:
     with pack_loop.repo_git_lock(clone):
         if not (clone / ".git").exists():
             CLONES.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["git", "clone", "-q", "--no-checkout", url.rsplit("/pull/", 1)[0] + ".git", str(clone)],
-                           check=True, capture_output=True, timeout=600)
+            try:
+                subprocess.run(["git", "clone", "-q", "--no-checkout", url.rsplit("/pull/", 1)[0] + ".git", str(clone)],
+                               check=True, capture_output=True, timeout=600)
+            except (subprocess.SubprocessError, OSError):
+                shutil.rmtree(clone, ignore_errors=True)  # a clone killed at its timeout would pass for a whole one
+                raise
     return clone
 
 

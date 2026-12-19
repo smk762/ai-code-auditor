@@ -111,7 +111,7 @@ import urllib.parse
 import urllib.request
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -1618,8 +1618,14 @@ def _detached_worktree(checkout: Path, branch: str) -> Path:
     if not path.exists():
         _git(checkout, "worktree", "add", "-q", "--detach", str(path), tip)
         return path
+    if _git(path, "rev-parse", "--abbrev-ref", "HEAD").strip() != "HEAD":
+        raise RuntimeError(f"{path} is on a branch, so it isn't this loop's; refusing to move it")
     if (ahead := _git(path, "rev-list", "--count", f"{tip}..HEAD").strip()) != "0":
         raise RuntimeError(f"{path} has {ahead} commit(s) not on {tip}; refusing to move it")
+    # a session killed part-way leaves its edits, or a merge it had started: git would refuse the checkout, or the
+    # next session would push them as its own
+    _git(path, "reset", "-q", "--hard")
+    _git(path, "clean", "-q", "-fd")
     _git(path, "checkout", "-q", "--detach", tip)
     return path
 
@@ -1645,6 +1651,8 @@ def _branch_worktree(checkout: Path, branch: str) -> Path:
         else:
             _git(checkout, "worktree", "add", "-q", str(path), "-b", branch, f"origin/{branch}")
     else:
+        with suppress(subprocess.CalledProcessError):  # none started: the usual case
+            _git(path, "merge", "--abort")  # one a killed conflict session left makes every later merge fail
         _git(path, "merge", "-q", "--ff-only", f"origin/{branch}")
     return path
 

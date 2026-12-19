@@ -9,8 +9,8 @@ its block is known only later, so it is read from two logs:
 
 :func:`judge` gives a session one of :data:`OUTCOMES`. ``cleared`` needs the forge to show it: the PR merged, or stayed
 green for :data:`HELD` (a PR shows no checks for a moment after a push, which reads as green), or a red or conflicting
-one got as far as waiting only on its review. A session is judged up to the start of the PR's next one, so a later
-session's success is never an earlier one's. Sessions from before the state log are ``unknown``, unless the PR merged
+one got as far as waiting only on its review. A session is judged up to the start of the PR's next one, or until the PR
+shows the same block again after it ended, so what a later session or anyone else did is never an earlier one's. Sessions from before the state log are ``unknown``, unless the PR merged
 and no session came after.
 
 **Who reads it.** ``GET /audit/prs/fixes.json`` (the page), :mod:`auditor.cost_efficiency` (a push that left the PR
@@ -142,6 +142,7 @@ def judge(run: Mapping[str, Any], line: Line, *, next_start: datetime | None, pr
     start = _at(run.get("started_at"))
     if start is None:
         return "unknown", None
+    end = start + timedelta(seconds=float(run.get("duration_s") or 0))
     limit = min(next_start or now, now)
     was = str(run.get("state") or "")
     last = ""
@@ -152,6 +153,8 @@ def judge(run: Mapping[str, Any], line: Line, *, next_start: datetime | None, pr
         # what it showed when the session started is the old head's: only a change since speaks for the push
         if at > start and _clear(state, at, until, was):
             return "cleared", at
+        if at > end and state == was:  # blocked the same way again: what cleared it later wasn't this session
+            return "still_blocked", None
         last = state
     if last == "closed":
         return "closed", None
@@ -161,7 +164,6 @@ def judge(run: Mapping[str, Any], line: Line, *, next_start: datetime | None, pr
         return "unknown", None
     if next_start is not None:  # the loop starts another session only on a PR that is still blocked
         return "still_blocked", None
-    end = start + timedelta(seconds=float(run.get("duration_s") or 0))
     return ("still_blocked" if last in BLOCKED and now - end > SETTLES else "waiting"), None
 
 

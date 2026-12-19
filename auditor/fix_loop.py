@@ -868,6 +868,12 @@ def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: 
 # ── a red or conflicting PR ──────────────────────────────────────────────────
 
 _MARKER = re.compile(r"^(?:<{7}|>{7}) ", re.MULTILINE)
+_HUNK = re.compile(r"^<{7} ", re.MULTILINE)
+_DIVIDER = re.compile(r"^={7}\r?$", re.MULTILINE)  # between a conflict's two sides, and also a heading's underline
+
+
+def _lenient(file: Path) -> str:
+    return file.read_bytes().decode("utf-8", "replace")
 
 
 def _unresolvable(worktree: Path, harness_paths: tuple[str, ...]) -> tuple[list[str], str]:
@@ -882,8 +888,7 @@ def _unresolvable(worktree: Path, harness_paths: tuple[str, ...]) -> tuple[list[
         target = worktree / path
         if not {"2", "3"} <= seen:
             return list(stages), f"one side deleted or renamed {path}"
-        if target.is_symlink() or not target.is_file() or not _MARKER.search(
-                target.read_bytes().decode("utf-8", "replace")):
+        if target.is_symlink() or not target.is_file() or not _MARKER.search(_lenient(target)):
             return list(stages), f"{path} has no text conflict to resolve"
         if path.split("/", 1)[0] in REFUSED_DIRS or any(
                 fnmatch.fnmatch(path, pat) or fnmatch.fnmatch("/" + path, pat) for pat in harness_paths):
@@ -899,17 +904,28 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
     cleanly (no model call); when it doesn't, the model resolves the conflicted files in the started merge, and the
     loop commits it once no marker is left. Red CI is a chat with the same read and write tools. The last line is ``RESULT: pushed|cant_fix``, then why."""
     conflicted: list[str] = []
+    underlines: dict[str, int] = {}  # conflicted file → its ======= lines that divide no conflict
+    try:
+        start = _git(worktree, "rev-parse", "HEAD").strip()
+    except (subprocess.SubprocessError, OSError) as exc:
+        return _result(None, token="", session="", line="", error=f"{type(exc).__name__}: {exc}"[:500])
 
     def abort() -> None:
-        if conflicted:
-            with contextlib.suppress(subprocess.SubprocessError, OSError):
-                _git(worktree, "merge", "--abort")
+        """The branch as the session found it: no merge left started, and no commit that never reached the PR (the
+        next session's worktree refuses to move past one)."""
+        with contextlib.suppress(subprocess.SubprocessError, OSError):
+            _git(worktree, "merge", "--abort")  # fails when none is started
+        with contextlib.suppress(subprocess.SubprocessError, OSError):
+            if _git(worktree, "rev-parse", "HEAD").strip() != start:
+                _git(worktree, "reset", "-q", "--hard", start)
 
     if state == "conflict":
         try:
             _git(worktree, "fetch", "-q", "origin", "dev")
             try:
-                _git(worktree, "merge", "-q", "--no-edit", "origin/dev", env=_commit_env())
+                # the two-sided markers the prompt describes, whatever the host's git config says
+                _git(worktree, "-c", "merge.conflictStyle=merge", "merge", "-q", "--no-edit", "origin/dev",
+                     env=_commit_env())
             except subprocess.CalledProcessError:
                 conflicted, why = _unresolvable(worktree, harness_paths)
                 if not conflicted:
@@ -918,6 +934,9 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
                     abort()
                     return _result(None, token="", session="",
                                    line=f"RESULT: cant_fix the merge with dev conflicts, and {_one_line(why, 250)}")
+                for p in conflicted:
+                    text = _lenient(worktree / p)
+                    underlines[p] = len(_DIVIDER.findall(text)) - len(_HUNK.findall(text))
             if push and not conflicted:
                 _git(worktree, "push", "-q", "origin", f"HEAD:refs/heads/{branch}", env=_commit_env())
         except (subprocess.SubprocessError, OSError) as exc:
@@ -927,21 +946,23 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
             return _result(None, token="", session="", line="RESULT: pushed dev merged cleanly")
     try:
         token, session = _start(model, repo, agent)
-    except (model_scope.OutsideModelRefused, OSError, ValueError, agent_tokens.TokenRefused) as exc:
+        wt = Worktree(worktree, harness_paths=harness_paths)
+    except (model_scope.OutsideModelRefused, subprocess.SubprocessError, OSError, ValueError,
+            agent_tokens.TokenRefused) as exc:
         abort()
         return _result(None, token="", session="", line="", error=f"{type(exc).__name__}: {exc}"[:500])
     chat = Chat(model=model, agent=agent, session=session, budget_usd=budget_usd, lane=lane,
                 note=f"ci-fix:{pack_id}", post=post)
-    wt = Worktree(worktree, harness_paths=harness_paths)
     said = {"summary": ""}
 
     def done(a: dict[str, Any]) -> End:
-        if not wt.changed():
+        # a resolved merge may equal the branch (dev's side was already in it): it is still a merge to push
+        if not wt.changed() and not conflicted:
             raise ToolError("nothing has changed: fix the failure first, or call cant_fix")
-        left = [p for p in conflicted if (f := worktree / p).is_file()
-                and _MARKER.search(f.read_bytes().decode("utf-8", "replace"))]
+        left = [p for p in conflicted if (f := worktree / p).is_file() and (
+            _MARKER.search(text := _lenient(f)) or len(_DIVIDER.findall(text)) > underlines[p])]
         if left:
-            raise ToolError(f"conflict markers are left in {', '.join(left[:10])}")
+            raise ToolError(f"conflict markers are left in {', '.join(left[:10])} (<<<<<<<, ======= or >>>>>>>)")
         if gone := [p for p in conflicted if not (worktree / p).is_file()]:
             raise ToolError(f"{', '.join(gone[:10])} is gone: keep the file")
         said["summary"] = clean_text(a.get("summary"))
@@ -977,6 +998,7 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
         error = f"session ended on {end.outcome}: {end.detail}"
     if not line.startswith("RESULT: pushed"):
         wt.discard()
+        abort()
     _write_trace(output_dir, session, chat, pack=pack_id, repo=repo, pr=pr_url, result=line, error=error[:300])
     return _result(chat, token=token, session=session, line=line, error=error,
                    subtype=f"error_{end.outcome}" if error else "")
