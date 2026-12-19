@@ -201,6 +201,35 @@ def test_only_a_scheduled_bombadil_workflow_is_ingested() -> None:
     assert "out" in reused.serve
 
 
+def test_fd_redirect_does_not_leave_a_stray_argument() -> None:
+    """`2>&1` is one redirection. A split on '>' must not leave the fd number as an argv."""
+    serve_line = 'node scripts/static-server.mjs out --port=4173 > "$RUNNER_TEMP/static-server.log" 2>&1 &'
+    leak_line = "node scripts/check-leaks.mjs out --cycles=30"
+    cases = [
+        (
+            "node scripts/static-server.mjs out --port=4173 2>&1",
+            "node scripts/check-leaks.mjs out --cycles=30 2>&1 | tee leaks.txt",
+            "node scripts/static-server.mjs out --port=4173",
+            "node scripts/check-leaks.mjs out --cycles=30",
+        ),
+        (
+            "node scripts/static-server.mjs out --port=4173 2>server.err",
+            "node scripts/check-leaks.mjs out --cycles=30 1>&2",
+            "node scripts/static-server.mjs out --port=4173",
+            "node scripts/check-leaks.mjs out --cycles=30",
+        ),
+    ]
+    for serve, leak, want_serve, want_leak in cases:
+        wf = parse_workflow(
+            NIGHTLY.replace(serve_line, serve).replace(leak_line, leak),
+            "bombadil-nightly.yml",
+        )
+        assert wf is not None
+        assert wf.serve == want_serve
+        assert wf.leak_command == want_leak
+        assert wf.leak_script == "frontend/scripts/check-leaks.mjs"
+
+
 def test_build_steps_refuse_shell_metacharacters_after_the_npm_run_prefix() -> None:
     hostile = NIGHTLY.replace(
         "      - run: npm run build:static\n",

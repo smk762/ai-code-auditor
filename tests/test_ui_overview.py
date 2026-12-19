@@ -89,6 +89,29 @@ def test_a_suspension_is_the_first_thing_the_overview_says(out: Path) -> None:
     assert "lifts by itself the night evidence.seeded_recall passes" in first["text"] and "overdue since" in first["text"]
 
 
+def test_an_empty_due_or_gate_list_is_left_out_of_the_overview(out: Path) -> None:
+    """A hand-completed line can have no time, and an automatic suspension can name no gates.
+    Neither should render as a dangling fragment ('due ', 'the night  pass')."""
+    from datetime import timedelta
+
+    from auditor import suspension
+
+    opened = (datetime.now(UTC) - timedelta(days=4)).isoformat()
+    rows = [
+        {"action": "suspend", "id": "sus-open", "repo": "*", "finding_class": "*", "agent": "*",
+         "reason": "held with no date to lift it", "by": "cli", "gates": []},
+        {"action": "suspend", "id": "sus-nogates", "at": opened, "repo": "forge", "finding_class": "rules",
+         "agent": "*", "reason": "automatic hold that names no gate", "by": "auto:rules", "gates": []},
+    ]
+    (out / suspension.LOG_NAME).write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    texts = [a["text"] for a in ui_overview.overview_data(out)["attention"] if a["kind"] == "suspended"]
+    person = next(t for t in texts if "sus-open" in t)
+    auto = next(t for t in texts if "sus-nogates" in t)
+    assert person.endswith("until a person lifts it") and "due" not in person
+    assert "lifts by itself" in auto and "the night" not in auto and " pass" not in auto
+    assert "overdue since" in auto
+
+
 def test_a_partial_merge_check_is_listed_with_its_fix(out: Path) -> None:
     """2026-12-17: ~120 merges into dev went unchecked, and only the watchdog report said so."""
     _write(out, "merge_reconciliation.json", {"at": datetime.now(UTC).isoformat(), "errors": ["ai-code-auditor", "argus-echo"], "repos": {

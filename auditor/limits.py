@@ -244,13 +244,14 @@ def _check(key: str, value: Any, where: Path) -> Any:
 
 
 def _read(path: Path, *, profile_copy: bool) -> dict[str, Any] | None:
-    """The file's checked values, or None when it can't be read (missing, permissions)."""
+    """The file's checked values, or None when the file does not exist."""
     try:
         text = path.read_text(encoding="utf-8")
-    except OSError as exc:
-        logger.warning("can't read %s (%s): using the code defaults in auditor/limits.py", path,
-                       type(exc).__name__)
+    except FileNotFoundError:
+        logger.warning("can't read %s (FileNotFoundError): using the code defaults in auditor/limits.py", path)
         return None
+    except OSError as exc:
+        raise LimitsError(f"{path}: can't read: {exc}") from exc
     except UnicodeDecodeError as exc:
         raise LimitsError(f"{path}: not UTF-8 text: {exc}") from exc
     try:
