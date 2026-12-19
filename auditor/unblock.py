@@ -315,12 +315,20 @@ def _claim_path(repo: str, number: int | str) -> str:
     """One claim/release path. ``<``, ``>`` and ``/`` are percent-encoded; ``.`` and ``..`` are refused.
 
     Quoting leaves a dot-segment as itself (``.`` is unreserved), and a client normalises
-    ``/audit/work/unblock/../<number>`` onto another route. Reject those names before the path is built.
+    ``/audit/work/unblock/../<number>`` or ``.../demo/..`` onto another route. Reject those names before
+    the path is built. *number* is int | str (the instructions pass ``<number>``): quote it like the repo,
+    or a ``/``, ``?`` or ``#`` in it rewrites the claim path or query an agent is told to curl. Those two
+    placeholders stay literal; a real name is encoded.
     """
-    name = str(repo)
+    name, num = str(repo), str(number)
+    # the generic instructions name the slots; they are not a repo or a PR number from the forge
+    if (name, num) == ("<repo>", "<number>"):
+        return "/audit/work/unblock/<repo>/<number>"
     if name in {".", ".."}:
         raise ValueError(f"not a repo name: {name!r}")
-    return f"/audit/work/unblock/{quote(name, safe='')}/{number}"
+    if num in {".", ".."}:
+        raise ValueError(f"not a PR number: {num!r}")
+    return f"/audit/work/unblock/{quote(name, safe='')}/{quote(num, safe='')}"
 
 
 def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
