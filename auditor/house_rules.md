@@ -62,7 +62,7 @@ worktree's HEAD, not the PR's latest commit, which may have been pushed after yo
 
 ```bash
 gh pr comment <pr> --body "<!-- pre-merge-review head=$(git rev-parse HEAD) level=high -->
-Pre-merge review: <n> findings; fixed <which>; left for the nightly scan: <n> LOW; not real: <n>."
+Pre-merge review: <n> findings; left for the nightly scan: <n> LOW; not real: <n>."
 ```
 
 A later push needs a new marker. Agent PRs from packs are exempt from the size floor only (they carry

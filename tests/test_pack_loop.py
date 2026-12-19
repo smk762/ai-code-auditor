@@ -313,10 +313,12 @@ def test_a_commit_landing_after_the_empty_check_is_not_deleted(tmp_path, monkeyp
     _git_identity(monkeypatch)
 
     def wrapped(cwd, *args):
-        if args[:2] == ("update-ref", "-d") and "sha" not in raced:
-            tree = real(co, "rev-parse", f"{args[3]}^{{tree}}").strip()
+        # either way of deleting the branch, so an unguarded `branch -D` is caught losing the commit
+        if args[:2] in (("update-ref", "-d"), ("branch", "-D")) and "sha" not in raced:
+            ref = f"refs/heads/{args[2].removeprefix('refs/heads/')}"
+            tree = real(co, "rev-parse", f"{ref}^{{tree}}").strip()
             raced["sha"] = real(co, "commit-tree", tree, "-m", "landed after the check").strip()
-            real(co, "update-ref", args[2], raced["sha"])
+            real(co, "update-ref", ref, raced["sha"])
         return real(cwd, *args)
 
     monkeypatch.setattr(pack_loop, "_git", wrapped)
@@ -365,10 +367,12 @@ def test_a_commit_landing_before_the_empty_branch_delete_is_kept(tmp_path, monke
     _git_identity(monkeypatch)
 
     def wrapped(cwd, *args):
-        if args[:2] == ("update-ref", "-d") and "sha" not in raced:
-            tree = real(co, "rev-parse", f"{args[3]}^{{tree}}").strip()
+        # either way of deleting the branch, so an unguarded `branch -D` is caught losing the commit
+        if args[:2] in (("update-ref", "-d"), ("branch", "-D")) and "sha" not in raced:
+            ref = f"refs/heads/{args[2].removeprefix('refs/heads/')}"
+            tree = real(co, "rev-parse", f"{ref}^{{tree}}").strip()
             raced["sha"] = real(co, "commit-tree", tree, "-m", "landed").strip()
-            real(co, "update-ref", args[2], raced["sha"])
+            real(co, "update-ref", ref, raced["sha"])
         return real(cwd, *args)
 
     monkeypatch.setattr(pack_loop, "_git", wrapped)

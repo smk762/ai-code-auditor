@@ -318,7 +318,7 @@ head before it merges (it touches a sensitive path, the merge policy or the work
    reviewer records the marker. If you changed nothing, record it on the head you reviewed, from this worktree (its
    own HEAD, never the PR's latest: a commit pushed since you started is one you haven't reviewed):
    gh pr comment {pr_url} --body "<!-- pre-merge-review head=$(git rev-parse HEAD) level=high -->
-   Pre-merge review: <n> findings; fixed <which>; left for the nightly scan: <n> LOW; not real: <n>."
+   Pre-merge review: <n> findings; left for the nightly scan: <n> LOW; not real: <n>."
    The PR is public: name each finding in a few words, with no exploit detail.
 - If a MEDIUM+ finding can't be fixed safely here, don't record the review: end with cant_fix and the finding.
 - Never make anything pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing a guard

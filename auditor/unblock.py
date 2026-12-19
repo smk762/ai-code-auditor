@@ -351,9 +351,9 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
               "Re-check each finding's severity against the code, fix what stays MEDIUM or above on the branch, and "
               "leave LOWs to the nightly scan. The marker, below, covers only a head you did not write.")
     marker = (f"if you changed nothing, record the review on the head you reviewed, from its worktree: "
-              f"`gh pr comment {url} --body \"<!-- pre-merge-review head=$(git rev-parse HEAD) level=high --> "
-              "<one line: the findings, which you fixed, which you left>\"`, with no exploit detail in that line "
-              "(the PR may be public). If you pushed fix commits, do not record the marker on that new head: a "
+              f"`gh pr comment {url} --body \"<!-- pre-merge-review head=$(git rev-parse HEAD) level=high -->\n"
+              "<one line: the findings, which you left and why>\"`, with the marker alone on the first line (the check "
+              "ignores it otherwise) and no exploit detail in the second (the PR may be public). If you pushed fix commits, do not record the marker on that new head: a "
               "second reviewer, not the session that wrote the fixes, reviews those commits and records it. Hand it "
               "to a subagent with a fresh context, or leave it to a later session: if this PR comes back on your "
               "list, pass over it.")

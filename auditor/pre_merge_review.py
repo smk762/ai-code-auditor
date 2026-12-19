@@ -8,8 +8,9 @@ feature PR (no ``Pack:`` trailer naming a pack id, and no pr-summary table quoti
 one when a comment by an owner, member, collaborator or one of the auditor's Apps (the merge identity, or a login
 in the ``PRE_MERGE_REVIEW_BOTS`` repo variable, #1049) carries :data:`MARKER` as its own first
 line, naming the PR's current head commit:
-the reviewer posts it after ``/code-review high --fix`` and pushing the fixes: a subagent the authoring session
-hands the PR to, or the pack loop's review pass for its own PRs (house rules §2).
+the reviewer posts it for a head it examined and did not write: a subagent the authoring session hands the PR to, or
+the pack loop's review pass for its own PRs. One that pushed fixes leaves the new head to a second reviewer (house
+rules §2).
 
 Why these PRs: in the 2026-12-10 pilot (#622), PRs of 400+ added lines carried 82% of the MEDIUM+ findings their
 lines later drew, and the review caught bugs the post-merge diff audit didn't (2 of 7 overlap; 22 of 28 HIGH/MEDIUM

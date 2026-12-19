@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, opened_prs, pack_loop, pr_lease, unblock
+from auditor import agent_tokens, audit_api, opened_prs, pack_loop, pr_lease, pre_merge_review, unblock
 from tests.test_agent_pack import _client
 from tests.test_mcp_server import _call
 
@@ -423,6 +423,9 @@ def test_the_steps_start_from_origin_and_record_a_review_after_the_push() -> Non
     assert "pre-merge-review" not in s[2] and "pre-merge-review" in s[4] and s[4].index("push") < s[4].index("record")
     assert "pre-merge-review" not in " ".join(unblock.steps("https://a", {**item, "state": "red"}))
     assert "pre-merge-review head=$(git rev-parse HEAD) " in s[4]  # the commit reviewed, not the PR's latest
+    # the comment exactly as told must be one the check accepts, or a clean review never turns the status green
+    body = s[4].split('--body "', 1)[1].split('"`', 1)[0].replace("$(git rev-parse HEAD)", "a" * 40)
+    assert pre_merge_review.MARKER_RE.match(body)
     text = unblock.instructions("https://a")["prompt"]
     assert "`mine` is false" in text
     # a PR the session pushed review fixes to stays on its list: without this it reviews its own fixes next
