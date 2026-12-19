@@ -12,16 +12,32 @@ def _hash_text(value: str) -> str:
 
 
 BINARY_SNIFF_BYTES = 8000
+# Longest first: the UTF-32 LE BOM starts with the UTF-16 LE one.
+_TEXT_BOMS = (
+    (b"\xff\xfe\x00\x00", "utf-32-le"),
+    (b"\x00\x00\xfe\xff", "utf-32-be"),
+    (b"\xff\xfe", "utf-16-le"),
+    (b"\xfe\xff", "utf-16-be"),
+)
 
 
 def extract_code_units(repo_name: str, file_path: Path) -> list[CodeUnit]:
     """The file's units, or none for a binary file (a NUL in its first 8,000 bytes, git's own test). A diff audit takes
     every new file whole: a new video was once sent as millions of characters of "code", which failed on every retry and
-    left its whole merge unaudited, and new images were reviewed as text."""
+    left its whole merge unaudited, and new images were reviewed as text. A UTF-16/32 file with a BOM (a NUL beside
+    every ASCII character, as some Windows editors save it) is text: it is decoded by its BOM, not skipped."""
     data = file_path.read_bytes()
-    if b"\x00" in data[:BINARY_SNIFF_BYTES]:
-        return []
-    text = data.decode("utf-8", errors="ignore").replace("\r\n", "\n").replace("\r", "\n")  # as read_text reads it
+    for bom, codec in _TEXT_BOMS:
+        if data.startswith(bom):
+            text = data[len(bom):].decode(codec, errors="replace")
+            if "\x00" in text[:BINARY_SNIFF_BYTES]:  # a NUL character, not the encoding's padding: binary after all
+                return []
+            break
+    else:
+        if b"\x00" in data[:BINARY_SNIFF_BYTES]:
+            return []
+        text = data.decode("utf-8", errors="ignore")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")  # as read_text reads it
     return units_from_text(repo_name, file_path, text)
 
 
