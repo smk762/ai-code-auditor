@@ -2078,6 +2078,43 @@
         "title": "BlockedStretches",
         "type": "object"
       },
+      "BotPass": {
+        "additionalProperties": false,
+        "properties": {
+          "held": {
+            "title": "Held",
+            "type": "integer"
+          },
+          "looked_at": {
+            "title": "Looked At",
+            "type": "integer"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "string"
+          },
+          "stopped": {
+            "title": "Stopped",
+            "type": "string"
+          },
+          "waiting": {
+            "items": {
+              "$ref": "#/components/schemas/WaitingPr"
+            },
+            "title": "Waiting",
+            "type": "array"
+          }
+        },
+        "required": [
+          "started_at",
+          "looked_at",
+          "stopped",
+          "held",
+          "waiting"
+        ],
+        "title": "BotPass",
+        "type": "object"
+      },
       "Boundary": {
         "additionalProperties": false,
         "properties": {
@@ -3305,6 +3342,78 @@
           "repo"
         ],
         "title": "ClassReview",
+        "type": "object"
+      },
+      "CleanupBot": {
+        "additionalProperties": false,
+        "properties": {
+          "bot": {
+            "title": "Bot",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "last_pass": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BotPass"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requested_by": {
+            "title": "Requested By",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          },
+          "works": {
+            "enum": [
+              "conflict",
+              "red",
+              "review"
+            ],
+            "title": "Works",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bot",
+          "works",
+          "enabled",
+          "status",
+          "why",
+          "requested_by",
+          "last_pass"
+        ],
+        "title": "CleanupBot",
+        "type": "object"
+      },
+      "CleanupStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "bots": {
+            "items": {
+              "$ref": "#/components/schemas/CleanupBot"
+            },
+            "title": "Bots",
+            "type": "array"
+          }
+        },
+        "required": [
+          "bots"
+        ],
+        "title": "CleanupStatus",
         "type": "object"
       },
       "ClearPacks": {
@@ -14716,6 +14825,10 @@
             ],
             "title": "Blocked Hours"
           },
+          "bot": {
+            "title": "Bot",
+            "type": "string"
+          },
           "cleared_at": {
             "anyOf": [
               {
@@ -14806,7 +14919,8 @@
           "blocked_hours",
           "pr_state",
           "result",
-          "session_id"
+          "session_id",
+          "bot"
         ],
         "title": "PrFix",
         "type": "object"
@@ -14823,6 +14937,13 @@
           },
           "blocked": {
             "$ref": "#/components/schemas/BlockedStretches"
+          },
+          "bots": {
+            "items": {
+              "$ref": "#/components/schemas/CleanupBot"
+            },
+            "title": "Bots",
+            "type": "array"
           },
           "days": {
             "title": "Days",
@@ -14847,16 +14968,6 @@
             "title": "Offset",
             "type": "integer"
           },
-          "scanner": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ScannerPass"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "total": {
             "title": "Total",
             "type": "integer"
@@ -14871,7 +14982,7 @@
           "totals",
           "blocked",
           "agents",
-          "scanner",
+          "bots",
           "fixes",
           "total",
           "limit",
@@ -19497,43 +19608,6 @@
           "repos_with_broken_imports"
         ],
         "title": "SavingsSummary",
-        "type": "object"
-      },
-      "ScannerPass": {
-        "additionalProperties": false,
-        "properties": {
-          "held": {
-            "title": "Held",
-            "type": "integer"
-          },
-          "looked_at": {
-            "title": "Looked At",
-            "type": "integer"
-          },
-          "started_at": {
-            "title": "Started At",
-            "type": "string"
-          },
-          "stopped": {
-            "title": "Stopped",
-            "type": "string"
-          },
-          "waiting": {
-            "items": {
-              "$ref": "#/components/schemas/WaitingPr"
-            },
-            "title": "Waiting",
-            "type": "array"
-          }
-        },
-        "required": [
-          "started_at",
-          "looked_at",
-          "stopped",
-          "held",
-          "waiting"
-        ],
-        "title": "ScannerPass",
         "type": "object"
       },
       "ScopeRule": {
@@ -27665,6 +27739,28 @@
         ]
       }
     },
+    "/audit/cleanup.json": {
+      "get": {
+        "description": "Each bot of the cleanup crew (``auditor/pr_scanner.py``): on or off, its standing, and its last pass with why\neach PR it left has no session. Read-only, no auth, no forge call.",
+        "operationId": "get_cleanup_audit_cleanup_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CleanupStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Cleanup",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
     "/audit/cost/efficiency.json": {
       "get": {
         "description": "Cost efficiency (#546 task 7): cost per successful outcome by action type, model and tier, the spend that\nachieved nothing by cause, cheaper-model cells with their verdicts, lanes that spend with no outcome measure, and\nestimates for unpriced work (``auditor/cost_efficiency.py``). Serves the report the nightly tail and\n``POST /audit/cost/refresh`` write (the last 30 days, with ``generated_at``): building one is seconds of CPU, which\nnever runs in this process. Another window is the CLI's: ``ai-audit cost-efficiency --since … --until …``.\nRead-only and display only: cost never moves a rank.",
@@ -29453,7 +29549,7 @@
     },
     "/audit/prs/fixes.json": {
       "get": {
-        "description": "The fix and review sessions on red, conflicting and unreviewed agent PRs, newest first, each with what became of\nthe PR; the totals and rates per agent over *days* (the filters narrow only ``fixes``); and the PR scanner's last\npass. Read-only, no auth, no forge call.",
+        "description": "The fix and review sessions on red, conflicting and unreviewed agent PRs, newest first, each with what became of\nthe PR; the totals and rates per agent over *days* (the filters narrow only ``fixes``); and where each of\nthe cleanup crew's bots stands. Read-only, no auth, no forge call.",
         "operationId": "get_pr_fixes_audit_prs_fixes_json_get",
         "parameters": [
           {

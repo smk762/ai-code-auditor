@@ -76,7 +76,7 @@ A session ends when its PR is open: it doesn't watch CI. The loop's **CI pass** 
 of a run and at its end (waiting up to ``ci_wait_s`` for checks still running, which costs nothing): green is done,
 pending waits for the next pass, and red or conflicting starts one fix session on the PR's branch, with the failure
 log. A PR whose only red check is the house rules' ``pre-merge review`` status, once its other checks are done,
-gets a review session instead (:data:`REVIEW`, at most :data:`MAX_REVIEWS`). Every session runs as the PR's author
+gets a review session instead (:data:`REVIEW`, or :func:`fix_loop.run_review` for an outside model; at most :data:`MAX_REVIEWS`). Every session runs as the PR's author
 (like works on like, :mod:`auditor.unblock`), under the PR's lease; a PR no unattended harness can take as its author
 waits for that agent to take it interactively. After
 :data:`MAX_CI_FIXES` fix sessions, or one that says it can't, the PR is labelled ``needs-human`` with a
@@ -231,9 +231,11 @@ REPORT_DIR = pr_lease.REPORT_DIR
 PRS_NAME = "prs.json"
 MAX_CI_FIXES = 3
 # A PR whose only red check is the house rules' `pre-merge review` status (auditor/pre_merge_review.py) needs a review,
-# not a fix: the CI pass hands it to a separate Claude session that didn't write it, whichever model did (the review
-# is a Claude Code skill). It runs on MODEL: the review pilot found Opus's review worth ~$1 a PR.
+# not a fix: the CI pass hands it to a separate session of the author's own model, which didn't write it.
 MAX_REVIEWS = 2
+MAX_CONFLICTS = 3  # apart from the CI fixes: a busy dev can conflict with a PR several times, through no fault of its own
+# blocked state → the PR's attempt counter in prs.json
+COUNTERS = {"red": "fixes", "conflict": "conflicts", "review": "reviews"}
 MAX_VALIDATES = 3
 CI_WAIT_S = 900
 BRANCH_PREFIX = "fix/pack-loop-"
@@ -501,6 +503,7 @@ class CiResult:
     tokens: dict[str, int] = field(default_factory=dict)
     tools: dict[str, Any] = field(default_factory=dict)
     breaches: list[str] = field(default_factory=list)
+    bot: str = ""  # the cleanup crew's bot that started it (auditor/pr_scanner.py), "" for the loop's own CI pass
 
 
 # ── selection: free, from the index, feedback and attempts ───────────────────
@@ -1596,8 +1599,10 @@ def _update_pr(out: Path, url: str, entry: dict[str, Any], *, bump: str = "", mo
                     cur[k] = entry[k]
         if bump:
             cur[bump] = entry[bump] = int(cur.get(bump) or 0) + 1
-            # when the attempt was taken: the PR scanner spaces a PR's sessions by it (pr_scanner.RETRY_AFTER)
-            cur["attempt_at"] = entry["attempt_at"] = datetime.now(UTC).isoformat(timespec="seconds")
+            # when the attempt was taken: the PR scanner spaces a PR's sessions by it (config/cleanup_crew.yaml, retry_minutes)
+            at = cur["attempt_at"] = entry["attempt_at"] = datetime.now(UTC).isoformat(timespec="seconds")
+            # and per kind: a review that follows a CI fix doesn't wait for it
+            cur["attempts_at"] = entry["attempts_at"] = {**(cur.get("attempts_at") or {}), bump: at}
         _save_prs(out, prs)
     return True
 
@@ -1683,9 +1688,10 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             wait_s: int = 0, model: str | None = None, view: Callable[[str], dict[str, Any]] = gh_view,
             fixer: Callable[..., CiResult] | None = None, sleep: Callable[[float], None] = time.sleep,
             max_fixes: int = MAX_CI_FIXES, sync: Callable[[str], str] | None = None,
-            urls: Iterable[str] | None = None) -> list[CiResult]:
+            urls: Iterable[str] | None = None, states_only: Iterable[str] | None = None) -> list[CiResult]:
     """Look at every open PR the loop follows (only *urls* of them, when given); send one fix session to each red or
-    conflicting one.
+    conflicting one. With *states_only*, a PR that now shows another block gets no session (``action`` ``left``): one
+    bot of the cleanup crew (:mod:`auditor.pr_scanner`) works one kind.
 
     A PR's session waits for its repo's mirror sync (*sync*, a :class:`MirrorSync`; a new one when None), so the
     repo's one fetch of the run comes first; when that fails the session still runs (owner, 2026-12-13: it works
@@ -1694,7 +1700,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
 
     Like works on like (owner, 2026-12-17; :mod:`auditor.unblock`): every session, fix or review, runs as the agent
     that opened the PR, on its recorded model (else :data:`MODEL`), never another. Where the loop has no unattended
-    harness for that agent in that state (a review of a fix-loop model's PR), no interactive agent can take it
+    harness for a fix-loop agent, no interactive agent can take its PR
     either, so it goes to a person (``needs-human``); any other agent without one is left (``action`` ``left``) for
     its author to take through ``GET /audit/work/unblock``. *model* (``pack-loop --model``) picks the packs' sessions
     only, never a PR's. Each session holds the PR's lease (:func:`auditor.pr_lease.claim`), the one interactive
@@ -1704,6 +1710,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     out = Path(output_dir)
     prs = _load_prs(out)
     only = None if urls is None else set(urls)
+    kinds = None if states_only is None else set(states_only)
     live = {u: p for u, p in prs.items() if p.get("state") not in ("merged", "closed") and not p.get("needs_human")
             and (only is None or u in only)}
     states: dict[str, tuple[str, dict[str, Any]]] = {}
@@ -1740,12 +1747,15 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             # a person (or an agent, by the house rules) handed it over on the forge: no paid session while the label
             # stays. Read again each pass, not kept: a person who takes the label off hands the PR back.
             r.action = "needs_human"
+        elif kinds is not None and state in COUNTERS and state not in kinds:
+            r.action, r.error = "left", f"it is now {state}: another bot's"
         elif state in ("red", "conflict", "review") and (held := pr_lease.leases(out).get(url)):
             # an interactive session (or another run) holds it: no session, and nothing written to the forge under it
             r.action, r.error = "leased", f"lease held: {held.get('agent')} holds it until {held.get('until')}"[:500]
         elif state in ("red", "conflict", "review"):
-            # a review counts apart from fixes; both run as the PR's author (auditor/unblock.py)
-            counter, most = ("reviews", MAX_REVIEWS) if state == "review" else ("fixes", max_fixes)
+            # reviews, conflicts and CI fixes count apart; both run as the PR's author (auditor/unblock.py)
+            counter = COUNTERS[state]
+            most = {"reviews": MAX_REVIEWS, "conflicts": MAX_CONFLICTS}.get(counter, max_fixes)
             recorded = str(p.get("model") or "") or MODEL
             # a registered PR the scanner took on names its author; the loop's own PRs are their model's agent
             author = str(p.get("author") or "") or session_agent(recorded)
@@ -1832,8 +1842,8 @@ def _fix_cap(model: str, per_pack_usd: float, budget_left: Callable[..., float])
 
 def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, budget_usd: float, model: str,
            max_fixes: int, output_dir: Path | None = None) -> CiResult:
-    """One session on the PR's branch to clear its red CI or conflict: Claude Code for a Claude model, the fix loop
-    (:func:`fix_loop.run_ci_fix`) for an outside one."""
+    """One session on the PR's branch to clear its red CI or conflict, or to review it: Claude Code for a Claude model,
+    the fix loop (:func:`fix_loop.run_ci_fix`, :func:`fix_loop.run_review`) for an outside one."""
     r.action = "fix"
     r.started_at = datetime.now(UTC).isoformat(timespec="seconds")
     t0 = time.monotonic()
@@ -1843,11 +1853,6 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
     finished = False  # the try block ended, or failed in a way it handles: anything else (Ctrl-C) says nothing of the work
     try:
         branch = plain_branch(str(p.get("branch") or v.get("headRefName") or ""))
-        # The review is a Claude Code skill and the fix loop has none; ci_pass leaves such a PR for its author
-        # (auditor/unblock.py). A direct call never swaps in another model: like works on like.
-        if r.state == "review" and is_outside(model):
-            r.action = "review"
-            raise ValueError(f"no unattended review session runs as {agent_for(model, harness_for(model))}")
         r.model = model
         harness = harness_for(model)
         outside = harness == OUTSIDE_TOOL
@@ -1877,8 +1882,10 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         else:
             problem = ("it conflicts with dev." if r.state == "conflict" else "CI is red. The failed checks and logs:")
             detail = "" if r.state == "conflict" else failure_detail(v, logs_cwd)
-            prompt = CI_FIX.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id, attempt=p["fixes"],
-                                   max_fixes=max_fixes, problem=problem, detail=detail)
+            counter = COUNTERS.get(r.state, "fixes")
+            prompt = CI_FIX.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id,
+                                   attempt=p.get(counter) or 1,
+                                   max_fixes=MAX_CONFLICTS if counter == "conflicts" else max_fixes, problem=problem, detail=detail)
         if box is not None:
             prompt = BOX_NOTE.format(branch=branch) + prompt
         r.agent = agent_for(model, harness)
@@ -1886,10 +1893,14 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         if outside:
             from auditor import fix_loop
 
-            res = fix_loop.run_ci_fix(repo=r.repo, pack_id=r.pack_id, worktree=wt, branch=branch, pr_url=r.url,
-                                      state=r.state, detail=detail, model=model, agent=r.agent,
-                                      lane=_LANE.get(), harness_paths=HARNESS_PATHS, budget_usd=budget_usd,
-                                      output_dir=output_dir)
+            args: dict[str, Any] = {
+                "repo": r.repo, "pack_id": r.pack_id, "worktree": wt, "branch": branch, "pr_url": r.url, "model": model,
+                "agent": r.agent, "lane": _LANE.get(), "harness_paths": HARNESS_PATHS, "budget_usd": budget_usd,
+                "output_dir": output_dir,
+                # three bots may fetch dev in one checkout at once, and a lost ref lock would cost the PR an attempt
+                "fetch_lock": repo_git_lock(Path(str(p.get("checkout"))))}
+            res = (fix_loop.run_review(**args) if r.state == "review"
+                   else fix_loop.run_ci_fix(**args, state=r.state, detail=detail))
         else:
             # Before the call, as in work_one: a raise after the session starts can leave unpushed commits.
             ran = box is not None

@@ -426,7 +426,7 @@ def test_ci_pass_fixes_red_waits_for_pending_and_leaves_green(tmp_path, monkeypa
     fixed = []
 
     def fixer(r, p, v, **_kw):
-        fixed.append((r.url, r.state, p["fixes"]))
+        fixed.append((r.url, r.state, p[pack_loop.COUNTERS[r.state]]))
         r.action, r.cost_usd, r.result_line = "fix", 0.5, "RESULT: pushed"
         return r
 
@@ -464,14 +464,15 @@ def _review_status(state="FAILURE"):
 
 def test_a_pr_waiting_only_on_the_pre_merge_review_gets_a_review_by_its_author(tmp_path, monkeypatch):
     """Like works on like (owner, 2026-12-17): a review session runs as the PR's author, counted apart from fixes.
-    An outside model's PR has no unattended review (the fix loop has none) and no interactive agent is a fix-loop
-    agent, so nobody could take it: it goes to a person (needs-human) on first sight, never to another model."""
+    An outside model's PR is reviewed on that model. A fix-loop agent no harness runs as has nobody who could take its
+    PR: it goes to a person (needs-human) on first sight, never to another model."""
     out = tmp_path / "out"
-    _follow(out, {"u/1": {"model": "gemini/gemini-4-neon"}, "u/2": {}, "u/3": {"reviews": pack_loop.MAX_REVIEWS},
-                  "u/4": {}})
+    _follow(out, {"u/1": {"author": "fix-loop:gone-1"}, "u/2": {}, "u/3": {"reviews": pack_loop.MAX_REVIEWS},
+                  "u/4": {}, "u/5": {"model": "gemini/gemini-4-neon"}})
     # u/4: the review waits for the tests, since a fix after it would move the head and void its marker
     views = {"u/1": [_check("SUCCESS"), _review_status()], "u/2": [_check("FAILURE"), _review_status()],
-             "u/3": [_review_status()], "u/4": [_check(None, "IN_PROGRESS"), _review_status()]}
+             "u/3": [_review_status()], "u/4": [_check(None, "IN_PROGRESS"), _review_status()],
+             "u/5": [_review_status()]}
     assert pack_loop.review_only({"statusCheckRollup": views["u/1"]})
     assert not pack_loop.review_only({"statusCheckRollup": views["u/2"]})  # a real failure: fix that first
     assert not pack_loop.review_only({"statusCheckRollup": [_review_status("SUCCESS")]})
@@ -486,10 +487,12 @@ def test_a_pr_waiting_only_on_the_pre_merge_review_gets_a_review_by_its_author(t
 
     res = pack_loop.ci_pass(out, binary="c", per_pack_usd=2, budget_left=lambda *_p: 10,
                             view=lambda u: {"state": "OPEN", "statusCheckRollup": views[u]}, fixer=fixer)
-    assert sorted(sessions) == [("u/2", "red", pack_loop.MODEL, 1, None)]
-    assert {r.url: r.state for r in res} == {"u/1": "review", "u/2": "red", "u/3": "review", "u/4": "pending"}
+    assert sorted(sessions) == [("u/2", "red", pack_loop.MODEL, 1, None),
+                                ("u/5", "review", "gemini/gemini-4-neon", 0, 1)]
+    assert {r.url: r.state for r in res} == {"u/1": "review", "u/2": "red", "u/3": "review", "u/4": "pending",
+                                              "u/5": "review"}
     left = next(r for r in res if r.url == "u/1")
-    assert left.action == "needs_human" and "fix-loop:gemini-4-neon" in left.error and "a person" in left.error
+    assert left.action == "needs_human" and "fix-loop:gone-1" in left.error and "a person" in left.error
     assert [u for u, _ in labelled] == ["u/1", "u/3"]
     assert labelled[1][1] == f"the pre-merge review is still missing after {pack_loop.MAX_REVIEWS} review sessions"
     prs = json.loads((out / "pack_loop" / "prs.json").read_text())
@@ -1159,7 +1162,8 @@ def test_a_review_session_for_an_outside_model_never_runs_on_another_model(tmp_p
     out = pack_loop.fix_pr(r, {"branch": "fix/x", "checkout": str(tmp_path), "reviews": 1},
                            {"headRefName": "fix/x"}, binary="claude", budget_usd=1,
                            model="xai/grok-4.7", max_fixes=3)
-    assert "fix-loop:grok-4.7" in out.error and not out.session_id
+    # the fix loop takes it, as Grok, and refuses a repo that hasn't opted in
+    assert out.agent == "fix-loop:grok-4.7" and "OutsideModelRefused" in out.error and not out.session_id
 
 
 def test_a_timed_out_session_takes_its_tool_processes_with_it(tmp_path):

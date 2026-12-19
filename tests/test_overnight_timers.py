@@ -13,7 +13,8 @@ SCRIPT = (ROOT / "scripts" / "install_overnight_timers.sh").read_text(encoding="
 
 # Timers the default install leaves out, each installed by its own flag: they spend money a host must opt in to.
 OPT_IN = {"ai-audit-pack-loop-day.timer": ("--day-pack-loop", "DAY_LOOP"),
-          "ai-audit-pr-scanner.timer": ("--pr-scanner", "SCANNER")}
+          **{f"ai-audit-{b}.timer": ("--cleanup-crew", "CREW")
+             for b in ("conflict-resolution-bot", "red-ci-bot", "review-bot")}}
 
 
 def _shipped_timers() -> list[str]:

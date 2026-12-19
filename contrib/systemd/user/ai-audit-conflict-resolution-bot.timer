@@ -1,0 +1,10 @@
+[Unit]
+Description=Cleanup crew conflict-resolution-bot every 5 minutes (opt-in: install_overnight_timers.sh --cleanup-crew)
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+Persistent=false
+
+[Install]
+WantedBy=timers.target

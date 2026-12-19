@@ -388,7 +388,7 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit stranded` | Agent work outside a PR, and open PRs that are red, conflicting or labelled needs-human, across the suite checkouts (house rules) |
 | `ai-audit feedback-patterns` | What agents' pack feedback says again and again: scanner rules they keep calling wrong, and what stops them |
 | `ai-audit pack-loop` | Work the most severe resolvable packs, one headless Claude Code session each, under a dollar cap (auditor/pack_loop.py); --dry-run lists the picks, free |
-| `ai-audit pr-scanner` | One pass of the PR scanner (auditor/pr_scanner.py, ai-audit-pr-scanner.timer): a fix or review session, as its author, for each blocked agent PR, under spend.pr_scanner_day_usd; a pass with nothing to do spends nothing |
+| `ai-audit pr-scanner` | One pass of the cleanup crew's PR bots (auditor/pr_scanner.py): a conflict, CI-fix or review session, as its author, for each blocked agent PR, under spend.pr_scanner_day_usd; a pass with nothing to do spends nothing |
 | `ai-audit agent-box` | The agent box pack-loop sessions run in (auditor/agent_box.py): setup builds the images, network and egress proxy; check also proves what a box can reach and mints the agent App's token for a repo (no LLM) |
 | `ai-audit watchdog` | Early warning (#364): model checks, quiet spend lanes, stuck merge retries, unreadable repos, a scanner canary, provider spend that stops, jumps or nears its cap, and unpriced models or price changes (#501), here and in the API container; alerts once (no LLM) |
 | `ai-audit timers` | The host's ai-audit timers and jobs: state, recent runs from the journal and a line of results each, to reports/timers.json for /ui/timers (no LLM; the watchdog runs it hourly) |

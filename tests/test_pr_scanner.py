@@ -1,4 +1,4 @@
-"""The PR scanner (auditor/pr_scanner.py): a session, as its author, for each blocked agent PR, under its own day cap.
+"""The cleanup crew's PR bots (auditor/pr_scanner.py): a session, as its author, for each blocked agent PR, under its own day cap.
 
 A leased PR gets no second session, a person's PR is never read or worked, a pass with nothing to do starts nothing
 and spends nothing, and the cap refuses a session that won't fit."""
@@ -60,9 +60,13 @@ def _never(*_a, **_k):
     raise AssertionError("a pass with nothing to do went past the selection")
 
 
-def _scan(out: Path, forge: Forge, **kw) -> pr_scanner.Pass:
+RED_CI, CONFLICTS, REVIEWS = (pr_scanner.Bot(n, st) for n, st in (
+    ("red_ci_bot", "red"), ("conflict_resolution_bot", "conflict"), ("review_bot", "review")))
+
+
+def _scan(out: Path, forge: Forge, who: pr_scanner.Bot = RED_CI, **kw) -> pr_scanner.Pass:
     kw = {"spent": lambda _now: 0.0, "month": lambda: 100.0, "preflight": lambda _b: "ok", "now": NOW, **kw}
-    return pr_scanner.scan(out, binary="claude", day_usd=10, per_session_usd=3, view=forge, **kw)
+    return pr_scanner.scan(out, who, binary="claude", day_usd=10, per_session_usd=3, view=forge, **kw)
 
 
 def _ci(fixer):
@@ -75,10 +79,10 @@ def test_a_pass_with_nothing_to_do_starts_no_session_and_spends_nothing(out: Pat
     rep = _scan(out, forge, ci=_never, spent=_never, month=_never, preflight=_never)
     assert rep.todo == [] and rep.ci == [] and rep.spent == 0 and not rep.stopped
     assert forge.asked == [_url(7)]  # one read of the forge, nothing else
-    status = json.loads((out / "pack_loop" / pr_scanner.STATUS_NAME).read_text())
+    status = json.loads((out / "pack_loop" / RED_CI.status_name).read_text())
     assert status["todo"] == [] and status["spent"] == 0
     # recorded as its standing agent's quiet run, so the watchdog sees the timer is alive; the next quiet pass isn't
-    agent = standing_agents.get(pr_scanner.AGENT_ID)
+    agent = standing_agents.get(RED_CI.agent_id)
     assert [r["outcome"] for r in standing_agents.runs(agent, out)] == ["quiet"]
     _scan(out, Forge({7: GREEN}), ci=_never, spent=_never)
     assert len(standing_agents.runs(agent, out)) == 1
@@ -153,7 +157,7 @@ def test_a_stopped_or_suspended_scanner_reads_nothing(out: Path, monkeypatch) ->
     monkeypatch.undo()
     monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: SLUG)
     for _ in range(3):
-        standing_agents.record(pr_scanner.AGENT_ID, out, outcome="failed", note="boom", now=NOW)
+        standing_agents.record(RED_CI.agent_id, out, outcome="failed", note="boom", now=NOW)
     assert "is stopped" in _scan(out, forge, ci=_never).stopped
     assert forge.asked == []
 
@@ -172,17 +176,10 @@ def test_sessions_in_the_scanners_lane_are_recorded_there(monkeypatch) -> None:
     assert rows == [("pr_scanner", "pr_scanner:s1"), ("pack_loop", "pack_loop:s2")]
 
 
-def test_a_fix_loop_prs_review_goes_to_a_person_not_left_waiting(out: Path, monkeypatch) -> None:
-    """No interactive agent is a fix-loop agent, so a review no unattended harness runs is labelled needs-human by
-    the CI pass the scanner hands it to, with no session; never given to another model."""
-    _follow(out, {1: "xai/grok-4.7"})
-    review = {"state": "OPEN", "headRefName": "fix/pack-loop-1", "statusCheckRollup": [
-        {"name": "pytest", "status": "COMPLETED", "conclusion": "SUCCESS"},
-        {"__typename": "StatusContext", "context": "pre-merge review", "state": "FAILURE"}]}
-    labelled: list[str] = []
-    monkeypatch.setattr(pack_loop, "needs_human", lambda url, _cwd, why: labelled.append(url))
-    rep = _scan(out, Forge({1: review}), ci=_ci(_never))
-    assert labelled == [_url(1)] and [r.action for r in rep.ci] == ["needs_human"] and rep.spent == 0
+REVIEW = {"state": "OPEN", "headRefName": "fix/pack-loop-1", "statusCheckRollup": [
+    {"name": "pytest", "status": "COMPLETED", "conclusion": "SUCCESS"},
+    {"__typename": "StatusContext", "context": "pre-merge review", "state": "FAILURE"}]}
+CONFLICT = {**RED, "mergeable": "CONFLICTING"}
 
 
 def test_a_prs_sessions_are_spaced_and_a_pass_starts_at_most_its_share(out: Path) -> None:
@@ -201,27 +198,25 @@ def test_a_prs_sessions_are_spaced_and_a_pass_starts_at_most_its_share(out: Path
         return r
 
     rep = _scan(out, Forge({n: RED for n in (1, 2, 3, 4)}), ci=_ci(fixer))
-    assert ran == [_url(2), _url(3)] and pr_scanner.MAX_SESSIONS == 2
+    assert ran == [_url(2), _url(3)] and RED_CI.max_sessions == 2
     assert set(rep.later) == {_url(1), _url(4)} and "later " + _url(4) in pr_scanner.render(rep)
     prs = json.loads(prs_file.read_text())
     assert [prs[_url(n)].get("fixes") for n in (1, 2, 3, 4)] == [0, 1, 1, 0]
     assert all(prs[_url(n)].get("attempt_at") for n in (2, 3))  # the CI pass records when it took the attempt
 
 
-def test_a_pr_that_needs_no_session_goes_to_a_person_when_the_budget_is_spent(out: Path, monkeypatch) -> None:
-    _follow(out, {1: "xai/grok-4.7", 2: "claude-haiku-5-5"})
-    review = {"state": "OPEN", "headRefName": "fix/pack-loop-1", "statusCheckRollup": [
-        {"name": "pytest", "status": "COMPLETED", "conclusion": "SUCCESS"},
-        {"__typename": "StatusContext", "context": "pre-merge review", "state": "FAILURE"}]}
+def test_a_pr_nobody_can_run_as_goes_to_a_person_when_the_budget_is_spent(out: Path, monkeypatch) -> None:
+    entry = {**_loop_pr(1, "claude-haiku-5-5"), "author": "fix-loop:gone-1"}  # no harness, and no interactive agent
+    (out / "pack_loop" / "prs.json").write_text(json.dumps({_url(1): entry, _url(2): _loop_pr(2, "claude-haiku-5-5")}))
     labelled: list[str] = []
     monkeypatch.setattr(pack_loop, "needs_human", lambda url, _cwd, why: labelled.append(url))
-    rep = _scan(out, Forge({1: review, 2: RED}), ci=_ci(_never), spent=lambda _now: 10.0, preflight=_never)
+    rep = _scan(out, Forge({1: RED, 2: RED}), ci=_ci(_never), spent=lambda _now: 10.0, preflight=_never)
     assert rep.stopped.startswith("budget") and rep.todo == [_url(1)] and labelled == [_url(1)]
 
 
 def test_expired_does_not_record_and_broken_ledger_or_failing_sessions_count_as_failed(out: Path) -> None:
     _follow(out, {1: "claude-haiku-5-5"})
-    agent = standing_agents.get(pr_scanner.AGENT_ID)
+    agent = standing_agents.get(RED_CI.agent_id)
 
     # An expired standing agent records nothing (does not append quiet rows indefinitely after term.until).
     expired_now = agent.ends + timedelta(hours=1)
@@ -314,17 +309,200 @@ def test_cursor_groks_pr_waits_half_an_hour_then_the_fix_loops_grok_takes_it(gro
     assert _scan(grok, stranger, ci=_never, now=later + timedelta(hours=2)).looked_at == 0
 
 
-def test_a_review_of_cursor_groks_pr_stays_its_own_and_is_never_labelled(grok: Path, monkeypatch) -> None:
-    review = {"state": "OPEN", "statusCheckRollup": [
-        {"__typename": "StatusContext", "context": "pre-merge review", "state": "FAILURE"}]}
+def test_a_grok_prs_review_runs_on_grok(grok: Path, monkeypatch) -> None:
     entry = {**_loop_pr(5, "xai/grok-4.7"), "author": CURSOR_GROK, "source": "registered"}
-    (grok / "pack_loop" / "prs.json").write_text(json.dumps({_url(5): entry}))
+    (grok / "pack_loop" / "prs.json").write_text(json.dumps({_url(1): _loop_pr(1, "xai/grok-4.7"), _url(5): entry}))
     monkeypatch.setattr(pack_loop, "needs_human", _never)
-    rep = _scan(grok, Forge({5: _signed(CURSOR_GROK, review)}), ci=_never)
-    assert "review waits for " + CURSOR_GROK in rep.left[_url(5)]
-    got = pack_loop.ci_pass(grok, binary="claude", per_pack_usd=3, budget_left=lambda *_: 9.0, fixer=_never,
-                            view=Forge({5: review}), sync=lambda _r: "")  # the nightly loop's pass follows it too
-    assert [r.action for r in got] == ["left"]
+    ran: list[tuple[str, str]] = []
+
+    def fixer(r, p, v, *, model, **kw):
+        ran.append((r.state, model))
+        r.action, r.result_line = "review", "RESULT: reviewed 0 findings"
+        return r
+
+    rep = _scan(grok, Forge({1: REVIEW, 5: _signed(CURSOR_GROK, REVIEW)}), REVIEWS, ci=_ci(fixer))
+    assert ran == [("review", "xai/grok-4.7")] * 2 and [r.bot for r in rep.ci] == ["review_bot"] * 2
+
+
+# ── three bots ───────────────────────────────────────────────────────────────
+
+def test_each_bot_works_only_its_own_kind_of_block(out: Path) -> None:
+    _follow(out, {n: "claude-haiku-5-5" for n in (1, 2, 3)})
+    forge = Forge({1: RED, 2: CONFLICT, 3: REVIEW})
+    ran: list[tuple[str, str]] = []
+
+    def fixer(r, p, v, **kw):
+        ran.append((r.url, r.state))
+        r.result_line = "RESULT: pushed"
+        return r
+
+    for who in (CONFLICTS, RED_CI, REVIEWS):
+        assert _scan(out, forge, who, ci=_ci(fixer)).looked_at == 1
+    assert ran == [(_url(2), "conflict"), (_url(1), "red"), (_url(3), "review")]
+    prs = json.loads((out / "pack_loop" / "prs.json").read_text())
+    assert (prs[_url(1)]["fixes"], prs[_url(2)]["conflicts"], prs[_url(3)]["reviews"]) == (1, 1, 1)
+    assert prs[_url(2)]["fixes"] == 0  # a conflict with a busy dev uses up no CI fix
+
+
+def test_a_fixed_prs_review_starts_at_once_and_a_second_fix_waits(out: Path) -> None:
+    """red_ci_bot hands off to review_bot through the PR itself: its push left only the review red."""
+    _follow(out, {1: "claude-haiku-5-5"})
+    prs_file = out / "pack_loop" / "prs.json"
+    prs = json.loads(prs_file.read_text())
+    at = (NOW - timedelta(minutes=6)).isoformat()
+    prs[_url(1)] |= {"fixes": 1, "attempt_at": at, "attempts_at": {"fixes": at}}
+    prs_file.write_text(json.dumps(prs))
+    assert _url(1) in _scan(out, Forge({1: RED}), ci=_never).later
+    # its state is kept a minute for the next reader, so the next pass is a little later
+    rep = _scan(out, Forge({1: REVIEW}), REVIEWS, ci=_ci(lambda r, p, v, **kw: r), now=NOW + timedelta(minutes=2))
+    assert rep.todo == [_url(1)] and rep.later == {}
+
+
+def test_a_pr_that_changed_its_block_since_the_selection_is_the_other_bots(out: Path) -> None:
+    _follow(out, {1: "claude-haiku-5-5"})
+
+    class Moves(Forge):
+        def __call__(self, url: str) -> dict:
+            self.asked.append(url)
+            return RED if len(self.asked) == 1 else CONFLICT
+
+    rep = _scan(out, Moves({}), ci=_ci(_never))
+    assert [r.action for r in rep.ci] == ["left"] and "another bot" in rep.ci[0].error
+    assert json.loads((out / "pack_loop" / "prs.json").read_text())[_url(1)]["fixes"] == 0
+
+
+def test_bots_running_at_once_cant_each_spend_the_same_day(out: Path) -> None:
+    _follow(out, {1: "claude-haiku-5-5", 2: "claude-haiku-5-5"})
+    forge = Forge({1: RED, 2: REVIEW})
+    inner: list[pr_scanner.Pass] = []
+    caps: list[float] = []
+
+    def fixer(r, p, v, *, budget_usd, **kw):
+        caps.append(budget_usd)
+        if r.state == "red":  # while this session runs, with its cost not in the ledger yet
+            inner.append(_scan(out, forge, REVIEWS, ci=_ci(fixer), spent=lambda _now: 6.0, now=datetime.now(UTC)))
+        return r
+
+    agent_term = standing_agents.get("review-bot").ends
+    if datetime.now(UTC) >= agent_term:
+        pytest.skip("the standing agent's term is over")
+    _scan(out, forge, ci=_ci(fixer), spent=lambda _now: 6.0)  # $4 left: $3 held by the first, $1 for the other
+    assert caps == [3.0, 1.0] and inner[0].todo == [_url(2)]
+    holds = out / "pack_loop" / pr_scanner.HOLDS
+    assert json.loads(holds.read_text()) == {}  # both given back
+    holds.write_text("not json")
+    assert "can't be read" in _scan(out, forge, ci=_never, now=NOW + timedelta(hours=2)).stopped  # never as nothing held
+
+
+def test_a_bot_turned_away_from_a_pr_never_drops_the_hold_of_the_one_at_work(out: Path) -> None:
+    _follow(out, {1: "claude-haiku-5-5"})
+    forge, holds = Forge({1: RED}), out / "pack_loop" / pr_scanner.HOLDS
+
+    def held() -> list[float]:
+        return sorted(h["usd"] for h in json.loads(holds.read_text()).values())
+
+    seen: list[list[float]] = []
+
+    def second(*_a, **_kw):  # it picked the PR before the first took the lease, so its CI pass starts nothing
+        seen.append(held())
+        return []
+
+    def first(*_a, **_kw):
+        _scan(out, forge, ci=second)
+        seen.append(held())
+        return []
+
+    _scan(out, forge, ci=first)
+    assert seen == [[3.0, 3.0], [3.0]] and held() == []
+
+
+def test_the_month_is_read_again_before_each_session(out: Path) -> None:
+    _follow(out, {1: "claude-haiku-5-5"})
+    left = iter([4.0, 1.5])  # another bot spent $2.50 of the month since this pass began
+    caps: list[float] = []
+
+    def fixer(r, p, v, *, budget_usd, **kw):
+        caps.append(budget_usd)
+        return r
+
+    _scan(out, Forge({1: RED}), ci=_ci(fixer), month=lambda: next(left))
+    assert caps == [1.5]
+
+
+def test_unreadable_holds_count_as_a_failed_pass(out: Path) -> None:
+    _follow(out, {1: "claude-haiku-5-5"})
+    (out / "pack_loop" / pr_scanner.HOLDS).write_text("not json")
+    assert _scan(out, Forge({1: RED}), ci=_never).stopped == pr_scanner.HOLDS_UNREADABLE
+    assert [r["outcome"] for r in standing_agents.runs(standing_agents.get(RED_CI.agent_id), out)] == ["failed"]
+
+
+def test_an_ask_is_used_up_by_the_next_pass_even_when_it_finds_nothing(out: Path) -> None:
+    _follow(out, {1: "claude-haiku-5-5"})
+    pr_scanner.request(out, "red_ci_bot", OPUS)
+    assert _scan(out, Forge({1: GREEN}), ci=_never).requested_by == OPUS
+    assert pr_scanner.status(out)[1]["requested_by"] == ""
+
+
+def test_one_bots_failure_or_a_long_pass_is_contained_when_all_run_in_turn(out: Path, monkeypatch, capsys) -> None:
+    import argparse
+
+    import cli
+
+    ran: list[str] = []
+
+    def scan(_out, who, **_kw):
+        ran.append(who.name)
+        if who.name == "conflict_resolution_bot":
+            raise RuntimeError("boom")
+        return pr_scanner.Pass(started_at="now", bot=who.name)
+
+    monkeypatch.setattr(pr_scanner, "scan", scan)
+    args = argparse.Namespace(bot="", dry_run=True, claude="", json=False)
+    with pytest.raises(SystemExit, match="conflict_resolution_bot: RuntimeError: boom"):
+        cli._run_pr_scanner(args, str(out))
+    assert ran == list(pr_scanner.BOTS) and "review_bot" in capsys.readouterr().out
+    ran.clear()
+    monkeypatch.setattr(pr_scanner, "START_WITHIN_S", -1)  # too late to start any
+    cli._run_pr_scanner(args, str(out))
+    assert ran == []
+
+
+def test_a_bot_switched_off_reads_nothing_and_a_bad_switch_is_refused(out: Path, tmp_path: Path) -> None:
+    _follow(out, {1: "claude-haiku-5-5"})
+    forge = Forge({1: RED})
+    off = pr_scanner.Bot("red_ci_bot", "red", enabled=False)
+    assert "is off" in _scan(out, forge, off, ci=_never).stopped and forge.asked == []
+    for name in pr_scanner.BOTS:
+        assert standing_agents.get(pr_scanner.bot(name).agent_id)  # the shipped settings are whole
+    bad = tmp_path / "crew.yaml"
+    for text in ("bots: {}", "bots: {red_ci_bot: {enabled: 'no', retry_minutes: 30, max_sessions: 2}}",
+                 "bots: {red_ci_bot: {enabled: true, retry_minutes: 0, max_sessions: 2}}",
+                 "bots: {red_ci_bot: {enabled: true, retry_minutes: 30, max_sessions: 9}}"):
+        bad.write_text(text)
+        with pytest.raises(ValueError):
+            pr_scanner.bot("red_ci_bot", bad)
+
+
+def test_an_asked_for_pass_skips_the_retry_wait_once_and_nothing_else(out: Path) -> None:
+    _follow(out, {1: "claude-haiku-5-5", 2: "claude-haiku-5-5"})
+    prs_file = out / "pack_loop" / "prs.json"
+    prs = json.loads(prs_file.read_text())
+    at = (NOW - timedelta(minutes=5)).isoformat()
+    prs[_url(1)] |= {"fixes": 1, "attempts_at": {"fixes": at}}
+    prs[_url(2)] |= {"fixes": pack_loop.MAX_CI_FIXES, "needs_human": True}
+    prs_file.write_text(json.dumps(prs))
+    forge = Forge({1: RED, 2: RED})
+    pr_scanner.request(out, "red_ci_bot", OPUS)
+    assert pr_scanner.status(out)[1]["requested_by"] == OPUS
+    assert _scan(out, forge, ci=_never, spent=lambda _now: 10.0, dry_run=True).requested_by == ""  # a dry run leaves it
+    rep = _scan(out, forge, ci=_ci(lambda r, p, v, **kw: r))
+    assert rep.requested_by == OPUS and rep.todo == [_url(1)]  # 2 has had its attempts
+    prs = json.loads(prs_file.read_text())
+    prs[_url(1)]["attempts_at"]["fixes"] = at
+    prs_file.write_text(json.dumps(prs))
+    assert _url(1) in _scan(out, forge, ci=_never).later  # used up
+    with pytest.raises(ValueError):
+        pr_scanner.request(out, "../x", OPUS)
 
 
 def test_a_repo_with_no_checkout_here_gets_a_clone_of_its_own(grok: Path, tmp_path: Path, monkeypatch) -> None:

@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from auditor.api_models import answers
-from auditor.api_models.prs import FixOutcome, OpenedHandoff, OpenedPrs, PrFixes
+from auditor.api_models.prs import CleanupStatus, FixOutcome, OpenedHandoff, OpenedPrs, PrFixes
 from auditor.routes import UI_TAG, output_dir
 
 router = APIRouter(tags=[UI_TAG])
@@ -35,11 +35,22 @@ def get_pr_fixes(
     out_dir: str = Depends(output_dir),
 ) -> JSONResponse:
     """The fix and review sessions on red, conflicting and unreviewed agent PRs, newest first, each with what became of
-    the PR; the totals and rates per agent over *days* (the filters narrow only ``fixes``); and the PR scanner's last
-    pass. Read-only, no auth, no forge call."""
+    the PR; the totals and rates per agent over *days* (the filters narrow only ``fixes``); and where each of
+    the cleanup crew's bots stands. Read-only, no auth, no forge call."""
     from auditor.pr_fixes import report
+    from auditor.pr_scanner import status
 
-    return JSONResponse(report(out_dir, days=days, agent=agent, outcome=outcome, limit=limit, offset=offset))
+    return JSONResponse({**report(out_dir, days=days, agent=agent, outcome=outcome, limit=limit, offset=offset),
+                         "bots": status(out_dir)})
+
+
+@router.get("/audit/cleanup.json", responses=answers(CleanupStatus))
+def get_cleanup(out_dir: str = Depends(output_dir)) -> JSONResponse:
+    """Each bot of the cleanup crew (``auditor/pr_scanner.py``): on or off, its standing, and its last pass with why
+    each PR it left has no session. Read-only, no auth, no forge call."""
+    from auditor.pr_scanner import status
+
+    return JSONResponse({"bots": status(out_dir)})
 
 
 @router.get("/audit/prs/opened/handoff", responses=answers(OpenedHandoff))

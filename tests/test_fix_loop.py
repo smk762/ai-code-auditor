@@ -860,3 +860,122 @@ def test_a_label_timeout_still_returns_the_pr_url(monkeypatch, tmp_path: Path) -
     except subprocess.TimeoutExpired:
         pytest.fail("the label step's timeout discarded the pull request url")
     assert url == "https://github.com/o/r/pull/9"
+
+
+# ── the pre-merge review ─────────────────────────────────────────────────────
+
+def _pr(tree: Path, text: str = "def pages(n, size):\n    return n // size + 1\n") -> str:
+    (tree / "pkg" / "m.py").write_text(text)
+    _git(tree, "commit", "-q", "-am", "the PR")
+    _git(tree, "push", "-q", "-u", "origin", "fix/pack-loop-p1")
+    return _git(tree, "rev-parse", "HEAD").strip()
+
+
+def _review(tree: Path, tmp_path: Path, provider, comment=None) -> tuple[dict, list[str]]:
+    said: list[str] = []
+    res = fix_loop.run_review(repo="r", pack_id="p1", worktree=tree, branch="fix/pack-loop-p1",
+                              pr_url="https://github.com/o/r/pull/7", model=GROK, agent=AGENT, lane="pack_loop",
+                              budget_usd=1.0, harness_paths=("config/prompts.yaml",), output_dir=tmp_path / "out",
+                              post=provider, comment=comment or (lambda _wt, _url, body: said.append(body)))
+    return res, said
+
+
+BUG = {"file": "pkg/m.py", "severity": "HIGH", "what": "an exact multiple gives a page too many"}
+
+
+def test_a_review_is_recorded_only_once_the_whole_diff_was_read_and_nothing_above_low_is_left(
+        tree: Path, tmp_path: Path, keys, outside_models_allowed) -> None:
+    from auditor.pre_merge_review import review_marker
+
+    _pr(tree)
+    provider = Provider([_call("reviewed", summary="", findings=[])],  # refused: it hasn't read the diff
+                        [_call("read_diff", path="pkg/m.py")],
+                        [_call("reviewed", summary="", findings=[{**BUG, "status": "left"}])],  # refused: HIGH, left
+                        [_call("reviewed", summary="", findings=[{**BUG, "status": "fixed"}])],  # refused: nothing changed
+                        [_call("write_file", path="pkg/m.py", content="def pages(n, size):\n    return -(-n // size)\n")],
+                        [_call("reviewed", summary="Round up once.", findings=[{**BUG, "status": "fixed"}])])
+    res, said = _review(tree, tmp_path, provider)
+    assert res["result"] == "RESULT: reviewed 1 findings: 1 fixed, 0 LOW left" and not res["is_error"]
+    assert "aren't read to the end" in provider.bodies[1]["body"] and "are left" in provider.bodies[3]["body"]
+    assert "no file has changed" in provider.bodies[4]["body"]
+    _git(tree, "fetch", "-q", "origin")
+    head = _git(tree, "rev-parse", "origin/fix/pack-loop-p1").strip()
+    assert "Agent: fix-loop:grok-4.7" in _git(tree, "log", "-1", "--format=%B", head)
+    # recorded on the commit that holds its fixes, and the model's words about the bug stay off the PR
+    assert review_marker(head, [{"body": said[0], "author_association": "OWNER"}]) == "high"
+    assert AGENT in said[0] and "exact multiple" not in said[0]
+
+
+def test_a_review_names_the_commit_it_read_not_a_later_push(tree: Path, tmp_path: Path, keys,
+                                                            outside_models_allowed) -> None:
+    head = _pr(tree)
+    other = tmp_path / "other"
+    subprocess.run(["git", "clone", "-q", "-b", "fix/pack-loop-p1", str(tmp_path / "origin.git"), str(other)], check=True)
+
+    class Pushes(Provider):
+        def __call__(self, *a, **k):
+            if len(self.turns) == 1:  # someone pushes while the review runs
+                (other / "new.py").write_text("x = 1\n")
+                _git(other, "add", "-A")
+                _git(other, "commit", "-q", "-m", "unreviewed")
+                _git(other, "push", "-q", "origin", "HEAD")
+            return super().__call__(*a, **k)
+
+    res, said = _review(tree, tmp_path, Pushes([_call("read_diff", path="pkg/m.py")],
+                                               [_call("reviewed", summary="", findings=[])]))
+    assert res["result"].startswith("RESULT: reviewed 0 findings") and f"head={head} " in said[0]
+
+
+def test_a_review_that_stops_fails_to_push_or_cant_see_a_line_records_nothing(tree: Path, tmp_path: Path, keys,
+                                                                             outside_models_allowed) -> None:
+    head = _pr(tree, "x = '" + "a" * (fix_loop.MAX_READ_BYTES + 10) + "'\n")
+    read = [_call("read_diff", path="pkg/m.py")]
+    edit = [_call("write_file", path="pkg/m.py", content="x = 1\n")]
+    res, said = _review(tree, tmp_path, Provider(read, [_call("reviewed", summary="", findings=[])],
+                                                 [_call("cant_fix", reason="a line is too long to read")]))
+    # the reason may name an open bug, and the result line goes on the PR: it stays in the trace
+    assert said == [] and res["result"].startswith("RESULT: cant_fix") and "too long" not in res["result"]
+    trace = next((tmp_path / "out" / "pack_loop" / fix_loop.TRACE_DIR).glob("*.json"))
+    assert json.loads(trace.read_text())["reason"] == "a line is too long to read" and trace.name in res["result"]
+    (tree / "pkg" / "m.py").write_text("def pages(n, size):\n    return n // size + 1\n")
+    _git(tree, "commit", "-q", "-am", "short again")
+    head = _git(tree, "rev-parse", "HEAD").strip()
+    # origin moved on, so the push is refused: no marker, and no commit left behind
+    hook = tmp_path / "origin.git" / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    res, said = _review(tree, tmp_path, Provider(read, edit, [_call("reviewed", summary="", findings=[
+        {**BUG, "status": "fixed"}])]))
+    assert said == [] and res["is_error"] and "did not push" in res["result"]
+    assert _git(tree, "rev-parse", "HEAD").strip() == head and not _git(tree, "status", "--porcelain")
+
+
+def test_a_review_shows_a_change_gitattributes_would_hide(tree: Path, tmp_path: Path, keys, outside_models_allowed) -> None:
+    (tree / ".gitattributes").write_text("*.py -diff\n")
+    _git(tree, "add", "-A")
+    _pr(tree)
+    provider = Provider([_call("read_diff", path="pkg/m.py"), _call("read_diff", path=".gitattributes")],
+                        [_call("reviewed", summary="", findings=[])])
+    res, said = _review(tree, tmp_path, provider)
+    assert "+    return n // size + 1" in json.dumps(provider.bodies[1]["body"]) and len(said) == 1 and not res["is_error"]
+
+
+def test_a_review_sent_in_the_same_reply_as_its_read_is_refused(tree: Path, tmp_path: Path, keys,
+                                                                outside_models_allowed) -> None:
+    _pr(tree)
+    both = [_call("read_diff", path="pkg/m.py"), _call("reviewed", summary="", findings=[])]
+    res, said = _review(tree, tmp_path, Provider(both, [_call("cant_fix", reason="stop")]))
+    assert said == [] and res["result"].startswith("RESULT: cant_fix")
+    res, said = _review(tree, tmp_path, Provider(both, [_call("reviewed", summary="", findings=[])]))
+    assert res["result"].startswith("RESULT: reviewed 0 findings") and len(said) == 1
+
+
+def test_a_review_never_pushes_what_a_killed_session_left(tree: Path, tmp_path: Path, keys, outside_models_allowed) -> None:
+    head = _pr(tree)
+    (tree / "pkg" / "m.py").write_text("left = 1\n")
+    (tree / "stray.py").write_text("left = 2\n")
+    _git(tree, "add", "-A")
+    res, said = _review(tree, tmp_path, Provider([_call("read_diff", path="pkg/m.py")],
+                                                 [_call("reviewed", summary="", findings=[])]))
+    assert res["result"].startswith("RESULT: reviewed 0 findings") and f"head={head} " in said[0]
+    assert not _git(tree, "status", "--porcelain")

@@ -442,6 +442,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/cleanup.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Cleanup
+         * @description Each bot of the cleanup crew (``auditor/pr_scanner.py``): on or off, its standing, and its last pass with why
+         *     each PR it left has no session. Read-only, no auth, no forge call.
+         */
+        get: operations["get_cleanup_audit_cleanup_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/cost/efficiency.json": {
         parameters: {
             query?: never;
@@ -1020,8 +1041,8 @@ export interface paths {
         /**
          * Get Pr Fixes
          * @description The fix and review sessions on red, conflicting and unreviewed agent PRs, newest first, each with what became of
-         *     the PR; the totals and rates per agent over *days* (the filters narrow only ``fixes``); and the PR scanner's last
-         *     pass. Read-only, no auth, no forge call.
+         *     the PR; the totals and rates per agent over *days* (the filters narrow only ``fixes``); and where each of
+         *     the cleanup crew's bots stands. Read-only, no auth, no forge call.
          */
         get: operations["get_pr_fixes_audit_prs_fixes_json_get"];
         put?: never;
@@ -2756,6 +2777,19 @@ export interface components {
             /** Open */
             open: number;
         };
+        /** BotPass */
+        BotPass: {
+            /** Held */
+            held: number;
+            /** Looked At */
+            looked_at: number;
+            /** Started At */
+            started_at: string;
+            /** Stopped */
+            stopped: string;
+            /** Waiting */
+            waiting: components["schemas"]["WaitingPr"][];
+        };
         /** Boundary */
         Boundary: {
             /** Classes */
@@ -3120,6 +3154,30 @@ export interface components {
             threshold: number;
             /** Unclassed */
             unclassed: number;
+        };
+        /** CleanupBot */
+        CleanupBot: {
+            /** Bot */
+            bot: string;
+            /** Enabled */
+            enabled: boolean;
+            last_pass: components["schemas"]["BotPass"] | null;
+            /** Requested By */
+            requested_by: string;
+            /** Status */
+            status: string;
+            /** Why */
+            why: string;
+            /**
+             * Works
+             * @enum {string}
+             */
+            works: "conflict" | "red" | "review";
+        };
+        /** CleanupStatus */
+        CleanupStatus: {
+            /** Bots */
+            bots: components["schemas"]["CleanupBot"][];
         };
         /** ClearPacks */
         ClearPacks: {
@@ -6590,6 +6648,8 @@ export interface components {
             billing: string;
             /** Blocked Hours */
             blocked_hours: number | null;
+            /** Bot */
+            bot: string;
             /** Cleared At */
             cleared_at: string | null;
             /**
@@ -6628,6 +6688,8 @@ export interface components {
             /** Agents */
             agents: components["schemas"]["AgentFixes"][];
             blocked: components["schemas"]["BlockedStretches"];
+            /** Bots */
+            bots: components["schemas"]["CleanupBot"][];
             /** Days */
             days: number;
             /** Fixes */
@@ -6638,7 +6700,6 @@ export interface components {
             limit: number;
             /** Offset */
             offset: number;
-            scanner: components["schemas"]["ScannerPass"] | null;
             /** Total */
             total: number;
             totals: components["schemas"]["FixTally"];
@@ -8074,19 +8135,6 @@ export interface components {
             source_tokens: number;
             /** Targeted Tokens */
             targeted_tokens: number;
-        };
-        /** ScannerPass */
-        ScannerPass: {
-            /** Held */
-            held: number;
-            /** Looked At */
-            looked_at: number;
-            /** Started At */
-            started_at: string;
-            /** Stopped */
-            stopped: string;
-            /** Waiting */
-            waiting: components["schemas"]["WaitingPr"][];
         };
         /** ScopeRule */
         ScopeRule: {
@@ -10959,6 +11007,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ClassReview"];
+                };
+            };
+        };
+    };
+    get_cleanup_audit_cleanup_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CleanupStatus"];
                 };
             };
         };

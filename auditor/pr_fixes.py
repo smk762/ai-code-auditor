@@ -34,7 +34,6 @@ from auditor.textio import read_text_lenient
 REPORT_DIR = "pack_loop"  # pack_loop.REPORT_DIR, which is this
 STATES_NAME = "pr_states.jsonl"
 PRS_NAME = "prs.json"  # pack_loop.PRS_NAME
-SCANNER_STATUS = "pr_scanner.json"  # the PR scanner's last pass
 BLOCKED = ("red", "conflict", "review")
 ENDED = ("merged", "closed")
 HELD = timedelta(minutes=5)
@@ -200,7 +199,7 @@ def sessions(output_dir: str | Path, *, now: datetime | None = None, lines: dict
             "blocked_hours": round((cleared_at - blocked).total_seconds() / 3600, 2) if cleared_at and blocked else None,
             "pr_state": line[-1][1] if line else str(pr.get("state") or ""),
             "result": (str(r.get("result_line") or "").removeprefix("RESULT: ") or str(r.get("error") or ""))[:300],
-            "session_id": str(r.get("session_id") or ""),
+            "session_id": str(r.get("session_id") or ""), "bot": str(r.get("bot") or ""),
         })
     return got
 
@@ -247,9 +246,14 @@ def _median(xs: list[float]) -> float | None:
     return round(statistics.median(xs), 2) if xs else None
 
 
-def _last_pass(output_dir: Path) -> dict[str, Any] | None:
-    """The scanner's last pass, and why each PR it left or put off has no session."""
-    if not (d := _json(output_dir / REPORT_DIR / SCANNER_STATUS)):
+def scanner_status(bot: str) -> str:
+    """The file in ``pack_loop/`` that holds *bot*'s last pass (:mod:`auditor.pr_scanner`)."""
+    return f"pr_scanner-{bot}.json"
+
+
+def last_pass(output_dir: str | Path, bot: str) -> dict[str, Any] | None:
+    """*bot*'s last pass, and why each PR it left or put off has no session."""
+    if not (d := _json(Path(output_dir) / REPORT_DIR / scanner_status(bot))):
         return None
     return {"started_at": str(d.get("started_at") or ""), "looked_at": int(d.get("looked_at") or 0),
             "stopped": str(d.get("stopped") or ""), "held": len(d.get("leased") or []),
@@ -289,6 +293,6 @@ def report(output_dir: str | Path, *, days: int = DAYS, agent: str = "", outcome
         "blocked": {"cleared": sum(1 for *_, b in spans if b), "open": sum(1 for *_, b in spans if not b),
                     "cleared_without_session": sum(1 for u, _, b in spans if b and u not in worked),
                     "hours_median": _median([(b - a).total_seconds() / 3600 for _, a, b in spans if b])},
-        "agents": agents, "scanner": _last_pass(out),
+        "agents": agents,
         "fixes": shown[offset:offset + limit], "total": len(shown), "limit": limit, "offset": offset,
     }

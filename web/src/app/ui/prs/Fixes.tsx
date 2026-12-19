@@ -3,7 +3,7 @@ import { ExtLink } from "@/components/AppLink";
 import { Pager } from "@/components/Pager";
 import { Card, Kpi, PageHead, Pick, StaleNote } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
-import { ago, int, money, plural } from "@/lib/format";
+import { ago, int, money } from "@/lib/format";
 import { useUrlState } from "@/lib/location";
 import { Code, NotYet, PrLink, Table, Tag } from "../trust/parts";
 
@@ -31,15 +31,21 @@ function Result({ of: f }: { of: Fix }) {
   return <Tag tone={o.tone} title={o.title}>{o.label}</Tag>;
 }
 
-function Scanner({ of: s }: { of: Fixes["scanner"] }) {
-  if (!s) return <Card title="PR scanner"><p className="muted">The scanner hasn&apos;t run yet.</p></Card>;
+const BOT: Record<Fixes["bots"][number]["works"], string> = {
+  conflict: "Conflict resolution bot", red: "Red CI bot", review: "Review bot",
+};
+
+function Crew({ of: bots }: { of: Fixes["bots"] }) {
+  const waiting = bots.flatMap((b) => (b.last_pass?.waiting ?? []).map((w) => ({ ...w, bot: BOT[b.works] })));
   return (
-    <Card title="PR scanner" hint={<>
-      Looks every 5 minutes. Last pass {ago(s.started_at)}: {plural(s.looked_at, "blocked agent PR")}
-      {s.held > 0 && `, ${int(s.held)} being worked by another session`}.{s.stopped && ` It started nothing: ${s.stopped}.`}
-    </>}>
-      <Table id="waiting" heads={["PR", "Why it has no session"]} rows={s.waiting} keyOf={(w) => w.url}
-        empty="No blocked PR is waiting." cells={(w) => [<PrLink key="" url={w.url} />, <span key="" className="long">{w.why}</span>]} />
+    <Card title="Cleanup crew" hint="Each bot looks every 5 minutes and works one kind of blocked PR, on the model that opened it.">
+      <Table id="crew" heads={["Bot", "State", "Last pass", { num: "Blocked PRs" }, "Started nothing because"]} rows={bots} keyOf={(b) => b.bot}
+        empty="No bots." cells={(b) => [BOT[b.works], <Tag key="" tone={b.status === "ok" ? "ok" : b.enabled ? "warn" : ""} title={b.why}>{b.status === "ok" ? "on" : b.status}</Tag>,
+          b.last_pass ? <span key="" className="nowrap" title={b.last_pass.started_at}>{ago(b.last_pass.started_at)}</span> : "not yet",
+          b.last_pass ? `${int(b.last_pass.looked_at)}${b.last_pass.held ? ` (${int(b.last_pass.held)} held)` : ""}` : "—",
+          <span key="" className="long">{b.last_pass?.stopped || b.why || "—"}</span>]} />
+      <Table id="waiting" heads={["PR", "Bot", "Why it has no session"]} rows={waiting} keyOf={(w) => `${w.bot} ${w.url}`}
+        empty="No blocked PR is waiting." cells={(w) => [<PrLink key="" url={w.url} />, w.bot, <span key="" className="long">{w.why}</span>]} />
     </Card>
   );
 }
@@ -85,7 +91,7 @@ export function FixesPage() {
               cells={(a) => [<Code key="">{a.agent}</Code>, int(a.sessions), int(a.prs), a.judged ? `${pct(a.cleared_rate)} (${int(a.cleared)}/${int(a.judged)})` : "—",
                 hours(a.blocked_hours_median), money(a.usd), a.usd_per_cleared == null ? "—" : money(a.usd_per_cleared)]} />
           </Card>
-          <Scanner of={d.scanner} />
+          <Crew of={d.bots} />
         </div>
       )}
     </div>

@@ -14,8 +14,7 @@ An agent PR is blocked when its CI is red, it conflicts with ``dev``, or its onl
   and a claim by any other agent is refused. Unattended, the pack loop runs a session only as the author
   (:func:`auditor.pr_lease.unattended_model`), never as another model. A PR an IDE agent opened and registered waits
   for that agent to take it interactively, unless the fix loop runs the same model (``pr_lease.SAME_MODEL``: Grok 4.7
-  in Cursor), when the PR scanner takes it on after half an hour blocked; a fix-loop model's PR that waits on its review goes to a person
-  (``needs-human``), since no interactive agent runs as a fix-loop agent.
+  in Cursor), when the PR scanner takes it on after half an hour blocked.
 * :func:`auditor.pr_lease.claim` and ``release`` are the per-PR lease (``pack_loop/pr_leases.json``): compare-and-set under a file
   lock, so two agents told the same PR can't both hold it. A lease nobody releases expires after ``pr_lease.LEASE_S``.
   The pack loop's CI pass takes the same lease around each session it starts, so an interactive agent and the loop

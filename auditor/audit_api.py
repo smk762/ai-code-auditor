@@ -113,6 +113,8 @@ GET  /audit/feedback.json             Agent feedback across packs: counts by cat
 GET  /audit/house-rules               Agent house rules: worktree, PR, CI, conflicts, merge, release (markdown)
 GET  /audit/prs/opened.json           PRs an agent registered opening, newest first (info only; no merge trust)
 GET  /audit/prs/fixes.json            Sessions sent to blocked agent PRs, and whether each unblocked its PR (?days=&agent=&outcome=)
+GET  /audit/cleanup.json              The cleanup crew's bots: on or off, standing, last pass and what each left
+POST /audit/cleanup/{bot}/run         Ask for a bot's next pass (within 5 minutes) to skip its retry wait
 GET  /audit/prs/opened/handoff        The instruction the pull requests page copies (?repo=&pr=[&format=text])
 POST /audit/prs/opened                Record which agent opened a PR (its own token; open against dev; no merge trust)
 GET  /audit/agent-flow?repo=<name>    The pack flow for one repo (markdown): what each repo's AGENTS.md stub fetches
@@ -3943,6 +3945,21 @@ def post_unblock_release(repo: str, pr: int, body: _LeaseRelease) -> JSONRespons
         raise HTTPException(status_code=409, detail=f"{agent} holds no lease on {repo}#{pr}")
     action_log.note(repo=repo, pr=pr)
     return JSONResponse({"released": True, "attribution": _attribution()})
+
+
+@app.post("/audit/cleanup/{bot}/run", dependencies=[Depends(_require_mutating_auth)])
+def post_cleanup_run(bot: str) -> JSONResponse:
+    """Ask for *bot*'s next pass to skip its retry wait (``pr_scanner.request``). The host's timer starts the pass, so
+    this starts nothing itself, and the bot's switch, the caps, the leases and each PR's attempts hold. 404 for an
+    unknown bot."""
+    from auditor import pr_scanner
+
+    if bot not in pr_scanner.BOTS:
+        action_log.refuse("unknown_bot")
+        raise HTTPException(status_code=404, detail=f"no such bot; one of {', '.join(pr_scanner.BOTS)}")
+    row = pr_scanner.request(_output_dir(), bot, action_log.agent() or "a person")
+    action_log.note(bot=bot)
+    return JSONResponse({"requested": bot, **row, "next_pass": "within 5 minutes, when its timer is installed"})
 
 
 @app.get("/audit/agent-flow", response_class=PlainTextResponse)

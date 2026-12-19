@@ -1,8 +1,12 @@
-"""The PR scanner: every few minutes, a session for each agent PR that is red, conflicting or waiting on its review.
+"""The cleanup crew's three PR bots: every few minutes, a session for each agent PR that is blocked.
 
-The nightly and day pack loops look at their PRs once a run, so a PR that went red at 09:00 waited for the night. The
-scanner (``ai-audit pr-scanner``, ``ai-audit-pr-scanner.timer``: a oneshot every 5 minutes, so two passes never
-overlap) looks every few minutes and works the same PRs the same way:
+The nightly and day pack loops look at their PRs once a run, so a PR that went red at 09:00 waited for the night. Each
+bot (:data:`BOTS`) looks every five minutes and works one kind of block: ``conflict_resolution_bot`` a conflict with
+dev, ``red_ci_bot`` red CI, ``review_bot`` a PR whose only red check is the pre-merge review. Each has its own timer, so
+a long review never holds up a conflict, and its own switch, retry wait and share per pass (``config/cleanup_crew.yaml``),
+standing agent (what stops it after failures) and status file. What a PR waits on is read from the forge every pass, so
+a hand-off needs no message: once red_ci_bot's push leaves only the review red, the PR is review_bot's. ``ai-audit
+pr-scanner --bot NAME`` runs one bot's pass; without ``--bot``, each bot's in turn.
 
 * **What it looks at** is :func:`auditor.unblock.selection`: the pack loop's PRs and the ones an agent registered
   (``POST /audit/prs/opened``), never a person's, never one labelled ``needs-human``. A PR another session holds
@@ -14,15 +18,19 @@ overlap) looks every few minutes and works the same PRs the same way:
   unattended harness runs as that agent in that state, the PR is left, and the pass's log says why. Never another
   model.
 * **How** is :func:`auditor.pack_loop.ci_pass`, the loop's own CI pass, given only the PRs picked here: the same
-  prompts, attempt counts (``MAX_CI_FIXES``, ``MAX_REVIEWS``, then ``needs-human``), suspensions and agent box,
-  but no mirror fetch (:func:`_no_mirror_fetch`). A PR's sessions are :data:`RETRY_AFTER` apart, and a pass starts at
-  most :data:`MAX_SESSIONS`. Each session holds the PR's lease, not the pack loop's run lock, so the scanner runs
+  prompts, attempt counts (``MAX_CI_FIXES``, ``MAX_CONFLICTS``, ``MAX_REVIEWS``, then ``needs-human``), suspensions and agent box,
+  but no mirror fetch (:func:`_no_mirror_fetch`). One bot's sessions on a PR are ``retry_minutes`` apart, and a pass starts at
+  most ``max_sessions``. Each session holds the PR's lease, not the pack loop's run lock, so the scanner runs
   beside a nightly run and neither starts a second session on one PR. Every fix is pushed to the PR's own branch.
 * **What it costs** is capped three ways: ``spend.pr_scanner_day_usd`` a day, the ``pr_scanner`` ledger lane's
-  month, and its standing agent's term cap (``config/standing_agents.yaml``, ``pr-scanner``, which also stops it
-  after failed passes in a row). Every provider's sessions come out of the one day cap, and an outside provider's
+  month, and the bot's standing agent's term cap (``config/standing_agents.yaml``, which also stops it
+  after failed passes in a row). Every bot's and provider's sessions come out of the one day cap: a running session
+  holds its whole cap (:func:`_held`) until its cost is in the ledger, so bots running at once can't each spend it, and an outside provider's
   month cap binds too. A session whose cap doesn't fit in what is left doesn't start. An outside model's PR is left
   where :func:`_outside_refusal` gives a reason: no key, no night budget of its own, or a repo that hasn't opted in.
+
+A person or an agent can ask for a bot's next pass to skip its retry wait (:func:`request`, ``POST
+/audit/cleanup/{bot}/run``); nothing else about the pass changes.
 
 What became of each session is :mod:`auditor.pr_fixes` (``GET /audit/prs/fixes.json``, the fixed PRs page).
 
@@ -34,12 +42,15 @@ import json
 import logging
 import shutil
 import subprocess
-from collections.abc import Callable
+import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import yaml
 from argus_cortex.fs import safe_name
 
 from auditor import limits, model_scope, pack_loop, pr_fixes, pr_lease, providers, standing_agents, suspension, unblock
@@ -48,16 +59,56 @@ from auditor.fsutil import atomic_write_text
 logger = logging.getLogger(__name__)
 
 LANE = "pr_scanner"  # the spend-ledger lane its sessions are recorded in
-AGENT_ID = "pr-scanner"  # its entry in config/standing_agents.yaml
-STATUS_NAME = pr_fixes.SCANNER_STATUS  # the last pass, in pack_loop/
+CONFIG = Path(__file__).resolve().parents[1] / "config" / "cleanup_crew.yaml"
+REQUESTS = "cleanup_requests.json"  # bot → who asked for its next pass, and when, in pack_loop/
+HOLDS = "cleanup_holds.json"  # session → what it may still spend, in pack_loop/
+HOLDS_UNREADABLE = f"pack_loop/{HOLDS} can't be read, so what other bots' sessions may spend is unknown"
+# A pass of every bot in turn (no --bot) starts none later than this, so the last one's two sessions (90 minutes each)
+# still end inside the unit's TimeoutStartSec (4h), which would kill them.
+START_WITHIN_S = 3600
 QUIET_EVERY = timedelta(minutes=50)  # a pass that did nothing is recorded at most this often
-# A PR's attempts (MAX_CI_FIXES, MAX_REVIEWS) were sized for one look a night: a session that ends without changing
-# the PR (a plan's usage limit, a refused box, a crash) would spend them all in three passes, fifteen minutes, and hand
-# the PR to a person. Its next session waits this long after the last one started.
-RETRY_AFTER = timedelta(minutes=30)
-# Sessions one pass starts, at up to 90 minutes each, so a pass ends inside the unit's TimeoutStartSec (4h) and its
-# standing agent's cadence; the rest wait for the next pass, five minutes after this one ends.
-MAX_SESSIONS = 2
+
+
+@dataclass(frozen=True)
+class Bot:
+    """One of the crew. *retry* spaces its sessions on one PR: a PR's attempts were sized for one look a night, and a
+    session that ends without changing the PR (a usage limit, a refused box, a crash) would spend them all in fifteen
+    minutes. *max_sessions* is what one pass starts, at up to 90 minutes each, so it ends inside the unit's timeout."""
+    name: str
+    state: str  # the block it works (unblock.STATES)
+    enabled: bool = True
+    retry: timedelta = timedelta(minutes=30)
+    max_sessions: int = 2
+
+    @property
+    def agent_id(self) -> str:
+        """Its entry in config/standing_agents.yaml."""
+        return self.name.replace("_", "-")
+
+    @property
+    def status_name(self) -> str:
+        """Its last pass, in pack_loop/."""
+        return pr_fixes.scanner_status(self.name)
+
+
+BOTS = {"conflict_resolution_bot": "conflict", "red_ci_bot": "red", "review_bot": "review"}
+
+
+def bot(name: str, path: Path | None = None) -> Bot:
+    """Bot *name* as ``config/cleanup_crew.yaml`` sets it. ValueError for an unknown one or a bad entry: a bot whose
+    switch can't be read doesn't run."""
+    if name not in BOTS:
+        raise ValueError(f"unknown bot {name!r}; one of {', '.join(BOTS)}")
+    data = yaml.safe_load((path or CONFIG).read_text(encoding="utf-8"))
+    entry = (data.get("bots") or {}).get(name) if isinstance(data, dict) else None
+    if not isinstance(entry, dict) or not isinstance(entry.get("enabled"), bool):
+        raise ValueError(f"{name}: config/cleanup_crew.yaml must say enabled: true or false")
+    retry, most = entry.get("retry_minutes"), entry.get("max_sessions")
+    if type(retry) is not int or retry < 1 or type(most) is not int or not 1 <= most <= 2:
+        raise ValueError(f"{name}: retry_minutes must be a whole number from 1, and max_sessions 1 or 2 (the unit's timeout)")
+    return Bot(name, BOTS[name], entry["enabled"], timedelta(minutes=retry), most)
+
+
 REGISTERED_WHY = "a registered PR: its author takes it at GET /audit/work/unblock"
 # An interactive agent watches the CI of the PR it opened (house rules), without a lease until it claims one: it gets
 # this long from when the PR was first seen blocked before the scanner takes the PR on.
@@ -66,10 +117,12 @@ REGISTERED_AFTER = timedelta(minutes=30)
 
 @dataclass
 class Pass:
-    """One pass of the scanner."""
+    """One pass of one bot."""
     started_at: str
+    bot: str = ""
+    requested_by: str = ""  # who asked for this pass to skip the retry wait
     finished_at: str = ""
-    looked_at: int = 0  # blocked PRs the selection gave
+    looked_at: int = 0  # PRs blocked the bot's way
     todo: list[str] = field(default_factory=list)  # PRs a session was started for (or, dry run, would be)
     left: dict[str, str] = field(default_factory=dict)  # PR → why no session runs as its author here
     leased: list[str] = field(default_factory=list)  # PRs another session holds
@@ -107,12 +160,14 @@ def _write_status(out: Path, rep: Pass) -> None:
     d = out / pack_loop.REPORT_DIR
     d.mkdir(parents=True, exist_ok=True)
     body = {**asdict(rep), "spent": rep.spent}
-    atomic_write_text(d / STATUS_NAME, json.dumps(body, indent=1, default=str))
+    atomic_write_text(d / pr_fixes.scanner_status(rep.bot), json.dumps(body, indent=1, default=str))
 
 
 def _failure_reason(rep: Pass) -> str:
     """Why a completed pass counts as ``failed`` for the standing agent's stop counter, or ``""``."""
     if rep.spent_today_usd is None and "spend ledger can't be read" in rep.stopped:
+        return rep.stopped
+    if rep.stopped == HOLDS_UNREADABLE:  # nothing repairs the file, so a quiet record would hide it from the watchdog
         return rep.stopped
     attempted = [r for r in rep.ci if r.action in ("fix", "review")]
     if attempted and all(r.error for r in attempted):
@@ -120,11 +175,11 @@ def _failure_reason(rep: Pass) -> str:
     return ""
 
 
-def _record(out: Path, rep: Pass, *, now: datetime, failed: str = "") -> None:
+def _record(out: Path, rep: Pass, who: Bot, *, now: datetime, failed: str = "") -> None:
     """The pass as one run of its standing agent: every pass that started a session or failed, and the quiet ones at
     most every :data:`QUIET_EVERY`, so the watchdog sees the timer stop."""
     try:
-        agent = standing_agents.get(AGENT_ID)
+        agent = standing_agents.get(who.agent_id)
         st = standing_agents.state(agent, out, now=now)
         if st.status in ("stopped", "ended", "expired", "waiting"):
             return
@@ -135,37 +190,37 @@ def _record(out: Path, rep: Pass, *, now: datetime, failed: str = "") -> None:
             return
         note = failed or (f"{len(rep.ci)} PR(s): " + ", ".join(f"{r.url} {r.action}" for r in rep.ci) if rep.ci
                           else rep.stopped)
-        standing_agents.record(AGENT_ID, out, outcome="failed" if failed else "quiet", note=note,
+        standing_agents.record(who.agent_id, out, outcome="failed" if failed else "quiet", note=note,
                                cost_usd=rep.spent, now=now)
     except (KeyError, ValueError, OSError) as exc:  # not started yet, or stopped: the pass's own log still says
-        logger.info("pr-scanner: run not recorded: %s", exc)
+        logger.info("%s: run not recorded: %s", who.name, exc)
 
 
-def scan(output_dir: str | Path, *, binary: str, day_usd: float, per_session_usd: float, dry_run: bool = False,
+def scan(output_dir: str | Path, who: Bot, *, binary: str, day_usd: float, per_session_usd: float, dry_run: bool = False,
          view: Callable[[str], dict[str, Any]] | None = None, ci: Callable[..., list[pack_loop.CiResult]] | None = None,
          spent: Callable[[datetime], float | None] = spent_today, month: Callable[[], float] = month_left,
          preflight: Callable[[str], str] | None = None, now: datetime | None = None) -> Pass:
-    """One pass: pick the blocked agent PRs a session can work as their author, and run :func:`pack_loop.ci_pass`
+    """One pass of bot *who*: pick the agent PRs blocked its way that a session can work as their author, and run :func:`pack_loop.ci_pass`
     on them under the day's cap. *view*, *ci*, *spent*, *month* and *preflight* are for tests."""
     out = Path(output_dir)
     now = now or datetime.now(UTC)
-    rep = Pass(started_at=now.isoformat(timespec="seconds"))
+    rep = Pass(started_at=now.isoformat(timespec="seconds"), bot=who.name)
     try:
-        _scan(out, rep, binary=binary, day_usd=day_usd, per_session_usd=per_session_usd, dry_run=dry_run, view=view,
+        _scan(out, rep, who, binary=binary, day_usd=day_usd, per_session_usd=per_session_usd, dry_run=dry_run, view=view,
               ci=ci or pack_loop.ci_pass, spent=spent, month=month,
               preflight=preflight or pack_loop.preflight, now=now)
     except Exception as exc:  # the pass's record says it failed; the next pass tries again
-        logger.exception("pr-scanner: the pass failed")
+        logger.exception("%s: the pass failed", who.name)
         rep.stopped = f"{type(exc).__name__}: {exc}"[:500]
         if not dry_run:
-            _record(out, rep, now=now, failed=rep.stopped)
+            _record(out, rep, who, now=now, failed=rep.stopped)
         raise
     finally:
         rep.finished_at = datetime.now(UTC).isoformat(timespec="seconds")
         if not dry_run:
             _write_status(out, rep)
     if not dry_run:
-        _record(out, rep, now=now, failed=_failure_reason(rep))
+        _record(out, rep, who, now=now, failed=_failure_reason(rep))
     return rep
 
 
@@ -229,31 +284,38 @@ def adopt(out: Path, item: dict[str, Any], model: str, *, lines: dict[str, pr_fi
     return ""
 
 
-def _scan(out: Path, rep: Pass, *, binary: str, day_usd: float, per_session_usd: float, dry_run: bool,
+def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_session_usd: float, dry_run: bool,
           view: Callable[[str], dict[str, Any]] | None, ci: Callable[..., list[pack_loop.CiResult]],
           spent: Callable[[datetime], float | None], month: Callable[[], float], preflight: Callable[[str], str],
           now: datetime) -> None:
+    if not who.enabled:
+        rep.stopped = f"{who.name} is off in config/cleanup_crew.yaml"
+        return
     # the kill switch and the job's own term first: both are free, and either starts nothing
     if halted := suspension.covering(output_dir=out):
         rep.stopped = f"autonomy suspended ({halted['id']}): {halted['reason']}"
         return
     try:
-        agent = standing_agents.get(AGENT_ID)
+        agent = standing_agents.get(who.agent_id)
     except (KeyError, ValueError) as exc:
-        rep.stopped = f"no standing agent {AGENT_ID!r} in config/standing_agents.yaml: {exc}"
+        rep.stopped = f"no standing agent {who.agent_id!r} in config/standing_agents.yaml: {exc}"
         return
     st = standing_agents.state(agent, out, now=now)
     # waiting: before `started` its runs aren't recorded, so neither its term cap nor its failures would hold
     if st.status in ("stopped", "ended", "expired", "waiting"):
-        rep.stopped = f"standing agent {AGENT_ID} is {st.status}: {st.why}"
+        rep.stopped = f"standing agent {who.agent_id} is {st.status}: {st.why}"
         return
     term_left = agent.spend_cap_usd - st.spent_usd
+    if not dry_run:  # used up by this pass even when it finds nothing: an ask is for the next pass, not a later one
+        rep.requested_by = _take_request(out, who.name)
 
     label_only: list[str] = []  # PRs the CI pass hands to a person, with no session and no spend
     sessions: list[str] = []
     provider_of: dict[str, str] = {}
     followed = pack_loop._load_prs(out)
     for item in unblock.selection(out, view=view, now=now):
+        if item["state"] != who.state:  # another bot's
+            continue
         rep.looked_at += 1
         url = item["url"]
         if item.get("lease"):
@@ -276,22 +338,26 @@ def _scan(out: Path, rep: Pass, *, binary: str, day_usd: float, per_session_usd:
             sessions.append(url)
             provider_of[url] = pack_loop.provider_of(want[0])
     for url, why in rep.left.items():
-        logger.info("pr-scanner: left %s: %s", url, why)
+        logger.info("%s: left %s: %s", who.name, url, why)
     if sessions:
         prs = pack_loop._load_prs(out)
-        for url in list(sessions):
+        for url in [] if rep.requested_by else list(sessions):
+            entry = prs.get(url, {})
+            # an entry from before the attempts were kept per kind has only the last one's time
+            last_at = (entry.get("attempts_at") or {}).get(pack_loop.COUNTERS[who.state]) if "attempts_at" in entry \
+                else entry.get("attempt_at")
             try:
-                last = datetime.fromisoformat(str(prs.get(url, {}).get("attempt_at") or ""))
+                last = datetime.fromisoformat(str(last_at or ""))
             except ValueError:
                 continue
             last = last if last.tzinfo else last.replace(tzinfo=UTC)
-            if timedelta(0) <= now - last < RETRY_AFTER:
+            if timedelta(0) <= now - last < who.retry:
                 sessions.remove(url)
                 rep.later[url] = (f"its last session started at {last.isoformat(timespec='minutes')}: the next waits "
-                                  f"until {(last + RETRY_AFTER).isoformat(timespec='minutes')}")
-        for url in sessions[MAX_SESSIONS:]:
-            rep.later[url] = f"this pass starts at most {MAX_SESSIONS} session(s): the next pass takes it"
-        sessions = sessions[:MAX_SESSIONS]
+                                  f"until {(last + who.retry).isoformat(timespec='minutes')}")
+        for url in sessions[who.max_sessions:]:
+            rep.later[url] = f"this pass starts at most {who.max_sessions} session(s): the next pass takes it"
+        sessions = sessions[:who.max_sessions]
     rep.todo = label_only + sessions
     if not rep.todo:
         return
@@ -301,9 +367,11 @@ def _scan(out: Path, rep: Pass, *, binary: str, day_usd: float, per_session_usd:
         rep.spent_today_usd = spent(now)
         if rep.spent_today_usd is None:  # an unreadable ledger never reads as $0
             rep.stopped = "the spend ledger can't be read, so the day's spend is unknown"
-        elif (room := min(day_usd - rep.spent_today_usd, month(), term_left)) < pack_loop.CLAUDE_MIN_FIX_USD:
+        elif (held := _held(out, now)) is None:
+            rep.stopped = HOLDS_UNREADABLE
+        elif (room := min(day_usd - rep.spent_today_usd - held, month() - held, term_left)) < pack_loop.CLAUDE_MIN_FIX_USD:
             rep.stopped = (f"budget: ${max(room, 0):.2f} left (spend.pr_scanner_day_usd ${day_usd:.2f}, "
-                           f"${rep.spent_today_usd:.2f} spent today), under one session's "
+                           f"${rep.spent_today_usd:.2f} spent today, ${held:.2f} held by running sessions), under one session's "
                            f"${pack_loop.CLAUDE_MIN_FIX_USD:.2f}")
         if rep.stopped:  # the PRs that need no session still go to a person
             room, rep.todo = 0.0, label_only
@@ -317,16 +385,120 @@ def _scan(out: Path, rep: Pass, *, binary: str, day_usd: float, per_session_usd:
 
     # One CI pass per PR: ci_pass counts what it spent per provider, and the day's room is one for all of them.
     for batch in ([label_only] if label_only else []) + [[u] for u in sessions if u in rep.todo]:
-        here = max(0.0, room - rep.spent)
+        def fits(held: float, batch: list[str] = batch) -> float:
+            """What this session may spend, the day and the month read again: another bot may have spent or held some
+            of either since this pass began."""
+            if batch is label_only or (today := spent(now)) is None:
+                return 0.0
+            return min(per_session_usd, room - rep.spent, day_usd - today - held, month() - held)
 
-        def left(_provider: str = pack_loop.ANTHROPIC, here: float = here) -> float:
-            return here
+        with _hold(out, batch[0], fits) as here:
 
-        with pack_loop.in_lane(LANE):
-            done = ci(out, binary=binary, per_pack_usd=per_session_usd, budget_left=left,
-                      view=view or pack_loop.gh_view, urls=batch, sync=_no_mirror_fetch)
+            def left(_provider: str = pack_loop.ANTHROPIC, here: float = here) -> float:
+                return here
+
+            with pack_loop.in_lane(LANE):
+                done = ci(out, binary=binary, per_pack_usd=per_session_usd, budget_left=left,
+                          view=view or pack_loop.gh_view, urls=batch, states_only=[who.state], sync=_no_mirror_fetch)
+        for r in done:
+            r.bot = who.name
         rep.ci += done
         pack_loop._append_ci(out, done)
+
+
+# ── the day's money, shared by the bots ──────────────────────────────────────
+
+def _read_holds(out: Path) -> dict[str, dict[str, Any]] | None:
+    """The holds file; {} when there is none, None when it can't be read (which must never read as nothing held)."""
+    try:
+        data = json.loads((out / pack_loop.REPORT_DIR / HOLDS).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) and all(isinstance(v, dict) for v in data.values()) else None
+
+
+def _live_holds(holds: dict[str, dict[str, Any]], now: datetime) -> dict[str, dict[str, Any]]:
+    return {k: v for k, v in holds.items() if datetime.fromisoformat(str(v.get("until"))) > now}
+
+
+def _held(out: Path, now: datetime) -> float | None:
+    """What the crew's running sessions may still spend, which the ledger can't show yet; None when unknown."""
+    if (holds := _read_holds(out)) is None:
+        return None
+    try:
+        return sum(float(v["usd"]) for v in _live_holds(holds, now).values())
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+@contextmanager
+def _hold(out: Path, url: str, room: Callable[[float], float]) -> Iterator[float]:
+    """Hold for a session on *url* what ``room(held by others)`` gives, for as long as the block runs: read and
+    written under one lock, so two bots never take the same dollars. A killed pass's hold ends with the PR's lease.
+    Each hold has its own key: two bots can reach one PR at once, and the one its lease turns away must not replace
+    or drop the hold of the one at work."""
+    file = out / pack_loop.REPORT_DIR / HOLDS
+    key = f"{url} {uuid.uuid4().hex}"
+    with pr_lease.locked(file):
+        at = datetime.now(UTC)
+        held = _held(out, at)
+        usd = 0.0 if held is None else max(0.0, round(room(held), 4))
+        if usd:
+            atomic_write_text(file, json.dumps({**_live_holds(_read_holds(out) or {}, at), key: {
+                "usd": usd, "until": (at + timedelta(seconds=pr_lease.LEASE_S)).isoformat(timespec="seconds")}}))
+    try:
+        yield usd
+    finally:
+        if usd:
+            with pr_lease.locked(file):
+                atomic_write_text(file, json.dumps({k: v for k, v in (_read_holds(out) or {}).items() if k != key}))
+
+
+# ── asking for a pass ────────────────────────────────────────────────────────
+
+def request(output_dir: str | Path, name: str, by: str, *, now: datetime | None = None) -> dict[str, str]:
+    """Ask for bot *name*'s next pass to skip its retry wait. It changes nothing else: the timer starts the pass, and
+    the switch, the caps, the leases and each PR's number of attempts hold as ever. A second ask replaces the first."""
+    if name not in BOTS:
+        raise ValueError(f"unknown bot {name!r}; one of {', '.join(BOTS)}")
+    file = Path(output_dir) / pack_loop.REPORT_DIR / REQUESTS
+    row = {"by": by, "at": (now or datetime.now(UTC)).isoformat(timespec="seconds")}
+    with pr_lease.locked(file):
+        atomic_write_text(file, json.dumps({**pr_lease.read_map(file), name: row}, indent=1, sort_keys=True))
+    return row
+
+
+def _take_request(out: Path, name: str) -> str:
+    """Who asked for this pass, the ask used up; "" when nobody did."""
+    file = out / pack_loop.REPORT_DIR / REQUESTS
+    if name not in pr_lease.read_map(file):
+        return ""
+    with pr_lease.locked(file):
+        asks = pr_lease.read_map(file)
+        row = asks.pop(name, {})
+        atomic_write_text(file, json.dumps(asks, indent=1, sort_keys=True))
+    return str(row.get("by") or "")
+
+
+def status(output_dir: str | Path, *, now: datetime | None = None) -> list[dict[str, Any]]:
+    """Each bot: whether it is on, where its standing agent stands, who asked for a pass, and its last pass."""
+    out = Path(output_dir)
+    asks = pr_lease.read_map(out / pack_loop.REPORT_DIR / REQUESTS)
+    rows = []
+    for name, state in BOTS.items():
+        row: dict[str, Any] = {"bot": name, "works": state, "enabled": False, "status": "unknown", "why": "",
+                               "requested_by": str((asks.get(name) or {}).get("by") or ""),
+                               "last_pass": pr_fixes.last_pass(out, name)}
+        try:
+            who = bot(name)
+            st = standing_agents.state(standing_agents.get(who.agent_id), out, now=now)
+            row |= {"enabled": who.enabled, "status": st.status if who.enabled else "off", "why": st.why}
+        except (KeyError, ValueError, OSError, yaml.YAMLError) as exc:
+            row["why"] = f"its settings can't be read: {type(exc).__name__}"
+        rows.append(row)
+    return rows
 
 
 def _no_mirror_fetch(_repo: str) -> str:
@@ -337,7 +509,7 @@ def _no_mirror_fetch(_repo: str) -> str:
 
 
 def render(rep: Pass) -> str:
-    lines = [f"pr-scanner {rep.started_at}: {rep.looked_at} blocked agent PR(s), {len(rep.todo)} to work, "
+    lines = [f"{rep.bot} {rep.started_at}: {rep.looked_at} blocked agent PR(s), {len(rep.todo)} to work, "
              f"{len(rep.left)} left for their authors, {len(rep.leased)} held"]
     if rep.stopped:
         lines.append(f"  stopped: {rep.stopped}")
