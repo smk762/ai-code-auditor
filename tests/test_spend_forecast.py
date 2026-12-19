@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -161,6 +162,90 @@ def test_recorded_credit_short_of_a_run_warns(tmp_path: Path, lim) -> None:
     snap = _snapshot(_batch([(_t(5, 17.5), _t(5, 19))]))
     c = _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=snap))
     assert "ai-audit credit set anthropic" in c["forecast:ai-audit-batch-review:credit:anthropic"].next_step
+
+
+# ── Claude running out before morning ────────────────────────────────────────
+
+@pytest.fixture
+def utc(monkeypatch):
+    """The morning is a local time, so the host's zone must not decide these."""
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+EVENING = _t(8, 18)  # the next morning is 2026-12-09 08:00
+NIGHT = _t(9, 0.75)
+
+
+def _night(tmp_path: Path, rows: list, credit: float | None, *, at: float = EVENING, now: float = EVENING) -> dict:
+    db = _ledger(tmp_path, rows)
+    if credit is not None:
+        SpendLedger(db).record_credit("anthropic", credit, ts=at)
+    snap = _snapshot(_batch([(_t(5, 0.75), _t(5, 3))], next_run=NIGHT), at=now)
+    return {"output_dir": tmp_path, "now": now, "ledger_path": db, "snapshot": snap}
+
+
+BATCH_8 = (_t(5, 1), "audit_batch", "claude-opus-5-5", 8.0)
+
+
+def test_claude_credit_that_wont_last_to_morning_is_one_notice(tmp_path: Path, lim, utc) -> None:
+    kw = _night(tmp_path, [BATCH_8], 5.0)
+    checks = watchdog.check_forecast(**kw)
+    c = _warns(checks)["forecast:morning:credit:anthropic"]
+    assert "Claude stops before morning" in c.detail and "in the nightly batch review" in c.detail
+    assert "2026-12-09 00:45 UTC" in c.detail and "$5.00 is left and $8.00 is due by 08:00 on 2026-12-09" in c.detail
+    assert "ai-audit credit set anthropic" in c.next_step
+    sent: list[dict] = []
+    assert c.name in watchdog.alert(checks, tmp_path, notify=sent.append, now=EVENING)["notices"]
+    later = watchdog.check_forecast(**{**kw, "now": EVENING + 3600})
+    assert watchdog.alert(later, tmp_path, notify=sent.append, now=EVENING + 3600)["notices"] == []
+    SpendLedger(kw["ledger_path"]).record_credit("anthropic", 50.0, ts=EVENING + 60)  # topped up
+    assert not _warns(watchdog.check_forecast(**{**kw, "now": EVENING + 3600}))
+
+
+def test_unscheduled_spend_counts_toward_the_morning_at_its_median_day(tmp_path: Path, lim, utc) -> None:
+    audits = [(EVENING - (i + 0.5) * DAY, "audit", "claude-opus-5-5", 12.0) for i in range(7)]
+    # $8 for the review and $7 for 14 of a $12 day's 24 hours: neither alone is past $10
+    c = _warns(watchdog.check_forecast(**_night(tmp_path, [BATCH_8, *audits], 10.0)))
+    assert "$15.00 is due" in c["forecast:morning:credit:anthropic"].detail
+    assert "unscheduled work $7.00" in c["forecast:morning:credit:anthropic"].detail
+    # out before the first run: the time is worked out from the rate ($3 at $0.50 an hour)
+    (tmp_path / "early").mkdir()
+    c = _warns(watchdog.check_forecast(**_night(tmp_path / "early", [BATCH_8, *audits], 3.0)))
+    assert "runs out around Wed 2026-12-09 00:00 UTC" in c["forecast:morning:credit:anthropic"].detail
+    # one day's large eval is not every day's
+    (tmp_path / "eval").mkdir()
+    burst = [(EVENING - DAY / 2, "eval", "claude-opus-5-5", 300.0)]
+    c = _warns(watchdog.check_forecast(**_night(tmp_path / "eval", [BATCH_8, *burst], 10.0)))
+    assert "forecast:morning:credit:anthropic" not in c
+
+
+def test_claudes_monthly_total_running_out_before_morning_warns_unless_the_month_turns(
+        tmp_path: Path, lim, utc) -> None:
+    lim(total_usd=12)
+    w = _warns(watchdog.check_forecast(**_night(tmp_path, [BATCH_8], 100.0)))
+    assert "to at least $16.00" in w["forecast:morning:spend.total_usd"].next_step
+    assert "forecast:morning:credit:anthropic" not in w
+    last = _t(31, 18)  # the run is on Jan 1, the next budget month's
+    (tmp_path / "turn").mkdir()
+    kw = _night(tmp_path / "turn", [(_t(30, 1), "audit_batch", "claude-opus-5-5", 8.0)], 100.0, at=last, now=last)
+    kw["snapshot"] = _snapshot(_batch([(_t(30, 0.75), _t(30, 3))], next_run=last + 6.75 * 3600), at=last)
+    assert not _warns(watchdog.check_forecast(**kw))
+
+
+def test_no_recent_credit_reading_is_a_weekly_notice(tmp_path: Path, lim, utc) -> None:
+    kw = _night(tmp_path, [BATCH_8], None)
+    c = _warns(watchdog.check_forecast(**kw))
+    assert list(c) == ["forecast:reading:anthropic"] and "no Anthropic credit balance" in c[
+        "forecast:reading:anthropic"].detail
+    assert c["forecast:reading:anthropic"].alert_key == "2026-W50"
+    SpendLedger(kw["ledger_path"]).record_credit("anthropic", 100.0, ts=EVENING - 8 * DAY)
+    assert "8 days ago" in _warns(watchdog.check_forecast(**kw))["forecast:reading:anthropic"].detail
+    SpendLedger(kw["ledger_path"]).record_credit("anthropic", 100.0, ts=EVENING - DAY)
+    assert not _warns(watchdog.check_forecast(**kw))
 
 
 # ── what is and isn't forecast ───────────────────────────────────────────────
