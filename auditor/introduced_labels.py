@@ -209,7 +209,11 @@ def _rel_in_mirror(file_path: str, mirror: Path) -> str | None:
 def _excerpt(text: str, line: int) -> str:
     """The lines around *line*, which is marked ``>``. A line outside the file marks none and says so, rather
     than marking a stand-in a person would then judge."""
-    lines = text.splitlines()
+    # Python and editors break only on \n, \r\n and \r. str.splitlines() also breaks on form feed, \x0b,
+    # \x1c-\x1e, \x85, U+2028 and U+2029, so every later line of the excerpt would be the wrong code.
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if lines and lines[-1] == "":  # a trailing break ends the last line; it is not another one
+        lines.pop()
     if not lines:
         return ""
     inside = 1 <= line <= len(lines)
