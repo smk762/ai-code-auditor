@@ -95,7 +95,7 @@
    "desc": "print(step) runs on every call, also when the caller writes JSON to stdout.",
    "label": "logic_error",
    "label_first": "logic_error",
-   "relabel": ""
+   "relabel": "debug_print"
   },
   {
    "id": "pack-quarry-0000000083",
