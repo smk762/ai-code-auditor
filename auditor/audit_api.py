@@ -112,6 +112,7 @@ POST /audit/packs/{pack_id}/feedback  Agent feedback on a pack: category + messa
 GET  /audit/feedback.json             Agent feedback across packs: counts by category and pack, latest first
 GET  /audit/house-rules               Agent house rules: worktree, PR, CI, conflicts, merge, release (markdown)
 GET  /audit/prs/opened.json           PRs an agent registered opening, newest first (info only; no merge trust)
+GET  /audit/prs/fixes.json            Sessions sent to blocked agent PRs, and whether each unblocked its PR (?days=&agent=&outcome=)
 GET  /audit/prs/opened/handoff        The instruction the pull requests page copies (?repo=&pr=[&format=text])
 POST /audit/prs/opened                Record which agent opened a PR (its own token; open against dev; no merge trust)
 GET  /audit/agent-flow?repo=<name>    The pack flow for one repo (markdown): what each repo's AGENTS.md stub fetches
@@ -1117,7 +1118,6 @@ def get_work_json(repo: str = Query(default="", max_length=200)) -> JSONResponse
 
 @app.get("/audit/work/handoff", tags=[UI_TAG], responses=answers(HandoffPart | HandoffMany))
 def get_work_handoff(
-    request: Request,
     repo: str = Query(default="", max_length=200, description="omit to hand over ids from several repos, one part each"),
     ids: str = Query(..., min_length=1, max_length=40000,
                      description="comma-separated pack ids; the 25 most severe per repo are handed over"),
@@ -1129,13 +1129,12 @@ def get_work_handoff(
     Read-only, no auth: it names packs and routes, and every step it describes needs the token. ``loop=1`` (one
     repo) is what the unattended pack loop fetches: the same steps, but the session stops at the open PR because
     the loop's CI pass follows CI (#417)."""
-    from conductor.publish import public_base_url
+    from conductor.publish import agent_api_base
 
     from auditor.work import handoff, handoff_many
 
-    # The instruction is a curl an agent runs from its own shell, so it needs an absolute URL. Without
-    # AI_AUDIT_PUBLIC_BASE_URL, use the base this request reached the API on (what the page's origin was).
-    base = public_base_url() or str(request.base_url).rstrip("/")
+    # The instruction is a curl an agent runs from its own shell, so a relative URL won't do.
+    base = agent_api_base()
     res = (handoff(_output_dir(), repo.strip(), ids.split(","), base_url=base, loop=loop) if repo.strip()
            else handoff_many(_output_dir(), ids.split(","), base_url=base))
     if format == "text":
@@ -1287,7 +1286,7 @@ def _hit_links(hit: dict[str, Any], base: str) -> dict[str, Any]:
 
 
 @app.get("/audit/search", tags=[UI_TAG], responses=answers(SearchAnswer))
-def get_audit_search(request: Request, q: str = Query(..., min_length=1, max_length=2000), repo: str | None = None,
+def get_audit_search(q: str = Query(..., min_length=1, max_length=2000), repo: str | None = None,
                      kind: str | None = None, top_k: int = Query(5, ge=1, le=20)) -> JSONResponse:
     """Semantic search over the audit collection (wiki sections, agent packs) through rag-chat.
 
@@ -1301,7 +1300,7 @@ def get_audit_search(request: Request, q: str = Query(..., min_length=1, max_len
 
     from auditor import rag_client
 
-    base = public_base_url() or str(request.base_url).rstrip("/")
+    base = public_base_url()  # unset: links are relative to this API, never on the request's Host
     try:
         res = rag_client.untrusted_hits(rag_client.search(q, repo=repo, kind=kind, top_k=top_k))
         hits = [_hit_links(hit, base) if isinstance(hit, dict) and "url" in hit else hit

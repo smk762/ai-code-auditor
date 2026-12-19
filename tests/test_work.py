@@ -373,7 +373,7 @@ def test_handoff_gives_only_open_or_unverified_packs_of_the_repo_and_says_why_no
     assert "· app/x.py:3 —" in text and "/m/r/" not in text  # repo-relative, never this host's mirror path
     # The page copies one line that fetches the same text from the API: the path a loop without the page uses.
     assert res["instruction"] == "Fetch your instructions from the ai-code-auditor and follow them: " \
-        "curl -s 'http://h:8765/audit/work/handoff?repo=r&ids=u1,f1,m1&format=text'"
+        "curl -s \"http://h:8765/audit/work/handoff?repo=r&ids=u1,f1,m1&format=text\""
 
 
 def test_handoff_caps_the_batch_after_sorting_and_says_when_nothing_can_go(tmp_path: Path) -> None:
@@ -405,8 +405,8 @@ def test_handoff_many_gives_each_repo_its_part_and_one_instruction(tmp_path: Pat
     assert [p["repo"] for p in res["parts"]] == ["other", "r"]
     assert {s["id"] for s in res["skipped"]} == {"ghost", "b2"}
     assert res["instruction"].splitlines()[1:] == [
-        "- other: curl -s 'http://h/audit/work/handoff?repo=other&ids=b1&format=text'",
-        "- r: curl -s 'http://h/audit/work/handoff?repo=r&ids=a2,a1&format=text'"]
+        "- other: curl -s \"http://h/audit/work/handoff?repo=other&ids=b1&format=text\"",
+        "- r: curl -s \"http://h/audit/work/handoff?repo=r&ids=a2,a1&format=text\""]
     assert res["prompt"].count("Work these") + res["prompt"].count("Work this") == 2
     # One repo: exactly the single-repo hand-off's instruction.
     one = work.handoff_many(tmp_path, ["a1", "a2"], base_url="http://h")

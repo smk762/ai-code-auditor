@@ -15,6 +15,9 @@ describe("the statuses shown", () => {
     expect(groupsOfStatus("claimed,in_progress,wontfix")).toBe("in_flight,wontfix,duplicate");
     expect(groupsOfStatus("all").split(",")).toHaveLength(7);
     expect(groupsOfStatus("nonsense")).toBe("");
+    expect(groupsOfStatus("constructor")).toBe("");
+    expect(groupsOfStatus("toString")).toBe("");
+    expect(groupsOfStatus("__proto__")).toBe("");
   });
   it("keep at least one", () => {
     expect(toggled(["todo"], "todo")).toEqual(["todo"]);

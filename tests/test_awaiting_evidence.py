@@ -214,6 +214,16 @@ def test_packs_come_from_trailers_and_the_body_in_order_once():
     assert ae.pack_ids(pr) == [PACK, "pack-ai-code-auditor-aaaaaaaaaa"]
 
 
+def test_a_pack_word_in_the_body_is_not_a_pack(tmp_path):
+    """PR #1105: "pack-loop" in the description was sent as a pack, never resolved, and put the PR with a person."""
+    pr = _pr() | {"body": "An empty pack-loop branch; see pack-summary.\n\n| Pack | Class |\n|---|---|\n"
+                          f"| `{PACK}` `pack-loop race` | x |\n| `pack-class-fail-open` `t` | y |\n"}
+    assert ae.pack_ids(pr) == [PACK, "pack-class-fail-open"]
+    hub, sent = FakeHub([_pr() | {"body": "An empty pack-loop branch."}]), []
+    _run(tmp_path, hub, lambda body: sent.append(body) or _passed(PACK))
+    assert sent[0]["pack_ids"] == [PACK] and hub.ready
+
+
 def test_the_report_keeps_only_prs_still_waiting(tmp_path):
     hub = FakeHub([_pr()])
     _run(tmp_path, hub, lambda b: TIMED_OUT)
