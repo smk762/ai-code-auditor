@@ -3,5 +3,7 @@
   "night-clear.json": "/audit/night.json?run=rest-20261119-0030",
   "timers.json": "/audit/timers.json",
   "standing-agents.json": "/audit/standing-agents.json",
-  "standing-handoff.json": "/audit/standing-agents/release-check/handoff"
+  "standing-handoff.json": "/audit/standing-agents/release-check/handoff",
+  "alerts.json": "/audit/alerts.json",
+  "alerts-down.json": "/audit/alerts.json?fixture=down"
 }

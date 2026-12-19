@@ -41,6 +41,12 @@ each only logged a warning. So these checks look for a signal that should be the
 - ``standing``: a recurring agent job (``auditor/standing_agents.py``) with no run recorded past its cadence, its
   term over with no verdict, or stopped (failed runs in a row, spend over its cap). A notice, once per case: the
   job stays quiet when all is well, so nothing else tells quiet from dead.
+- ``services``: a service a scheduled job needs (the database, the API at its public address, GitHub, Redis, the report
+  archive, search, the embedder, the outside models' APIs, the status webhooks) that doesn't answer, with the jobs that
+  need it (``auditor/service_checks.py``). A failure, or a warning for one the jobs can go on without.
+- ``jobs``: a scheduled job whose last run failed, whose timer is off, or whose next run is missing or long past.
+
+The web app shows every failure (``auditor/alerts.py``), with how long it has held (``since``, kept across runs).
 
 The host timer runs every check, then ``model`` and ``canary`` again inside the API container (where merge audits run,
 with its own env and its own semgrep), so a container whose env drifted from ``.env`` is caught too. A failure is sent
@@ -59,7 +65,7 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -73,7 +79,7 @@ REPORT_NAME = "watchdog.json"
 ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
 CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "circuits", "forecast",
-          "merges", "night", "keys", "standing", "suspensions")
+          "merges", "night", "keys", "standing", "suspensions", "services", "jobs")
 CONTAINER_CHECKS = ("model", "canary")
 DAY = 86400.0
 CLOCK_SKEW_S = 300.0  # a stamp further ahead of now than this is a bad one, not a fast clock
@@ -98,6 +104,7 @@ class Check:
     # What a repeat alert is judged on in place of the detail (one whose figures change every run), and on a
     # warning, what makes it a notice: sent once per key.
     alert_key: str = ""
+    affects: list[str] = field(default_factory=list)  # the jobs that stop or lose something while it holds
 
 
 def _int_env(name: str, default: int) -> int:
@@ -970,6 +977,19 @@ def check_suspensions(*, output_dir: str | Path | None = None, now: datetime | N
     return out or [Check("suspension", "ok", "no autonomy suspension holds")]
 
 
+def check_services() -> list[Check]:
+    from auditor import service_checks
+
+    return [Check(**c) for c in service_checks.check_services()]
+
+
+def check_jobs(*, output_dir: str | Path | None = None, now: datetime | None = None) -> list[Check]:
+    from auditor import service_checks
+
+    out_dir = output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+    return [Check(**c) for c in service_checks.check_jobs(out_dir, now=now)]
+
+
 RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "model": check_models,
     "lanes": check_lanes,
@@ -986,6 +1006,8 @@ RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "keys": check_keys,
     "standing": check_standing,
     "suspensions": check_suspensions,
+    "services": check_services,
+    "jobs": check_jobs,
 }
 
 
@@ -1004,9 +1026,16 @@ def run_checks(only: list[str] | tuple[str, ...] = CHECKS, *, container: str = "
 
 
 def write_report(checks: list[Check], output_dir: str | Path) -> Path:
+    """The report, each failure and warning with ``since``: when a run first found it, kept while it holds."""
     path = Path(output_dir) / REPORT_NAME
-    atomic_write_text(path, json.dumps({"ran_at": datetime.now(timezone.utc).isoformat(),
-                                        "checks": [asdict(c) for c in checks]}, indent=1))
+    ran_at = datetime.now(timezone.utc).isoformat()
+    try:
+        before = {c["name"]: c.get("since") for c in json.loads(path.read_text(encoding="utf-8"))["checks"]
+                  if c["status"] != "ok"}
+    except (OSError, ValueError, KeyError, TypeError):
+        before = {}
+    rows = [{**asdict(c), "since": "" if c.status == "ok" else before.get(c.name) or ran_at} for c in checks]
+    atomic_write_text(path, json.dumps({"ran_at": ran_at, "checks": rows}, indent=1))
     return path
 
 

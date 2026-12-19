@@ -1171,6 +1171,93 @@
         "title": "Agreement",
         "type": "object"
       },
+      "Alert": {
+        "additionalProperties": false,
+        "properties": {
+          "affects": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Affects",
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "watchdog",
+              "service",
+              "job",
+              "check"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "level": {
+            "enum": [
+              "critical",
+              "warn"
+            ],
+            "title": "Level",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "next_step": {
+            "title": "Next Step",
+            "type": "string"
+          },
+          "since": {
+            "title": "Since",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "level",
+          "text",
+          "next_step",
+          "affects",
+          "since"
+        ],
+        "title": "Alert",
+        "type": "object"
+      },
+      "Alerts": {
+        "additionalProperties": false,
+        "description": "What the hourly watchdog last found down or failing. ``ran_at`` is null before its first run.",
+        "properties": {
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/Alert"
+            },
+            "title": "Alerts",
+            "type": "array"
+          },
+          "ran_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ran At"
+          }
+        },
+        "required": [
+          "ran_at",
+          "alerts"
+        ],
+        "title": "Alerts",
+        "type": "object"
+      },
       "AreaRecurrence": {
         "additionalProperties": false,
         "properties": {
@@ -1719,7 +1806,8 @@
               "decisions",
               "packs_high",
               "packs_unverified",
-              "merges_unread"
+              "merges_unread",
+              "alert"
             ],
             "title": "Kind",
             "type": "string"
@@ -26748,6 +26836,28 @@
           }
         },
         "summary": "Get Agent Usage Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/alerts.json": {
+      "get": {
+        "description": "Services, jobs and checks the hourly watchdog last found down or failing, worst first, each with what it affects\nand the next step (``auditor/alerts.py``). Read-only, no auth.",
+        "operationId": "get_alerts_audit_alerts_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Alerts"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Alerts",
         "tags": [
           "ui"
         ]

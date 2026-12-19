@@ -39,6 +39,7 @@ function target(kind: Data["attention"][number]["kind"], d: Data): string {
     case "suspended": return "/ui/trust/gates#gates";
     case "run": return d.last_run ? runUrl(d.last_run.run_id) : "/ui/runs";
     case "spend": return USAGE;
+    case "alert": return "/ui/timers#down";
     case "jobs": return menu("Timers", "/ui/timers");
     case "prs_p0": return prsUrl();
     case "prs_blocked": return prsUrl({ state: "blocked" });

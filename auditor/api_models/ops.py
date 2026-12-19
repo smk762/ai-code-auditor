@@ -254,6 +254,26 @@ class Timers(Shape):
     units: list[TimerUnit]
 
 
+# ── alerts ───────────────────────────────────────────────────────────────────
+
+
+class Alert(Shape):
+    name: str  # the watchdog check's
+    kind: Literal["watchdog", "service", "job", "check"]
+    level: Literal["critical", "warn"]
+    text: str
+    next_step: str
+    affects: list[str]
+    since: str
+
+
+class Alerts(Shape):
+    """What the hourly watchdog last found down or failing. ``ran_at`` is null before its first run."""
+
+    ran_at: str | None
+    alerts: list[Alert]
+
+
 # ── standing agents ──────────────────────────────────────────────────────────
 
 StandingStatus = Literal["waiting", "ok", "overdue", "expired", "stopped", "ended"]
