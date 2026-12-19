@@ -106,14 +106,29 @@ def _scrub(value: Any, own: list[str], until: float) -> Any:
         if len(value) > MAX_STRING:
             return f"<not kept: a string of {len(value)} characters>"
         for secret in own:
-            value = value.replace(secret, OWN_SECRET)
+            value = value.replace(secret, OWN_SECRET + "\n" * secret.count("\n"))
         value = _AGENT_TOKEN.sub(OWN_SECRET, value)
         return secret_screen.screen_text(value, cache=False).text
     if isinstance(value, list):
+        if len(value) > 1 and all(isinstance(v, str) for v in value):
+            return _scrub_lines(value, own, until)
         return [_scrub(v, own, until) for v in value]
     if isinstance(value, dict):
         return {_scrub(k, own, until): _scrub(v, own, until) for k, v in value.items()}
     return value
+
+
+def _scrub_lines(value: list[str], own: list[str], until: float) -> list[str]:
+    """A list of strings screened as one text, then cut back to its items. An edit's diff in a transcript is a list
+    of lines: a private key split over them is only a key when they are read together. The screen keeps the line
+    count; a text it dropped whole (too long) comes back as its one note."""
+    lines = _scrub("\n".join(value), own, until).split("\n")
+    out, pos = [], 0
+    for v in value:
+        n = v.count("\n") + 1
+        out.append("\n".join(lines[pos:pos + n]))
+        pos += n
+    return out if pos == len(lines) else lines
 
 
 def _write(output_dir: str | Path, session: str, suffix: str, lines: Iterable[str]) -> str:
