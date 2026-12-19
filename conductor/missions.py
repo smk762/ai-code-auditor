@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from argus_cortex.fs import PathRefused, safe_join
+
 from auditor.untrusted import NOTE as UNTRUSTED_NOTE
 from auditor.untrusted import block
 
@@ -175,9 +177,8 @@ def _repo_file(repo_path: Path, file_path: str) -> Path | None:
         return None
     root = Path(repo_path).resolve()
     try:
-        path = (root / rel).resolve()
-        path.relative_to(root)  # no ../ or symlink out of the repo
-    except (OSError, ValueError):
+        path = safe_join(root, rel, allow_absolute=True, label="scanner path")
+    except (OSError, PathRefused):
         return None
     return path if path.is_file() else None
 

@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import PathRefused, safe_join
 from argus_cortex.timestamps import utc_now_iso
 
 from auditor import secret_screen
@@ -294,7 +295,11 @@ def _write_repo(name: str, c: dict[str, Any], checked: dict, report: BuildReport
 
     for page, (title, _brief) in pages_mod.PAGES.items():
         if page not in c.get("requested", set(pages_mod.PAGES)):
-            if page in previous and (d / previous[page]["file"]).is_file():
+            try:
+                kept = page in previous and safe_join(d, previous[page]["file"], label="page file").is_file()
+            except PathRefused:
+                kept = False
+            if kept:
                 entries[page] = previous[page]  # not part of this (incremental) build: unchanged
             continue
         cid = c["verify"].get(page)
@@ -304,7 +309,11 @@ def _write_repo(name: str, c: dict[str, Any], checked: dict, report: BuildReport
                 res.pages_failed[page] = f"check-and-fix: {r.error or r.stop_reason}"
             else:  # no verification result (its draft failed, or the id is gone): still a failure
                 res.pages_failed.setdefault(page, "check-and-fix: no verification result")
-            if page in previous and (d / previous[page]["file"]).is_file():
+            try:
+                kept = page in previous and safe_join(d, previous[page]["file"], label="page file").is_file()
+            except PathRefused:
+                kept = False
+            if kept:
                 entries[page] = previous[page] | {"stale": True}
             continue
         # keep the checked text before the citation pass, so a checker change can be

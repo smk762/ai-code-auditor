@@ -144,6 +144,24 @@ def test_a_cut_short_draft_is_asked_again_on_the_next_build(ecosystem: Path) -> 
     assert "overview" in rep.repos["svc"].pages_written and not rep.repos["svc"].pages_failed
 
 
+def test_incremental_build_never_reuses_a_page_file_outside_the_wiki(ecosystem: Path) -> None:
+    # pack-ai-code-auditor-aadb2621f4
+    fake = FakeClient()
+    build_mod.build(["svc"], ecosystem, runner=Runner(ecosystem, client=fake, poll_s=0))
+    secret = ecosystem / "secret.md"
+    secret.write_text("LEAKED PAGE\n")
+    idx_path = ecosystem / "wiki" / "svc" / "INDEX.json"
+    idx = json.loads(idx_path.read_text())
+    for page in idx["pages"]:
+        if page["slug"] == "overview":
+            page["file"] = "../../secret.md"
+    idx_path.write_text(json.dumps(idx))
+    build_mod.build(["svc"], ecosystem, runner=Runner(ecosystem, client=fake, poll_s=0),
+                    pages={"svc": {"architecture"}})
+    kept = {p["slug"]: p for p in json.loads(idx_path.read_text())["pages"]}
+    assert kept.get("overview", {}).get("file") != "../../secret.md"
+
+
 def test_requested_page_without_verification_id_is_reported_failed(tmp_path: Path) -> None:
     d = tmp_path / "wiki" / "_public" / "svc"
     d.mkdir(parents=True)

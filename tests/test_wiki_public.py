@@ -564,3 +564,46 @@ def test_export_leaves_out_a_repo_whose_index_names_a_page_outside_its_wiki(wiki
     assert "rebuild the wiki index for this repo with `ai-audit wiki build --public --repos argus-good`" in why
     assert str(wiki) not in why and str(secret) not in why and "outside.md" not in why
     assert not any("Outside the wiki" in f.read_text() for f in (wiki / "wiki_public").rglob("*") if f.is_file())
+
+
+def test_export_never_reads_a_wiki_outside_the_wiki_dir(wiki: Path, monkeypatch) -> None:
+    # pack-ai-code-auditor-7d4bbcc52f
+    (wiki / "wiki" / "argus-").mkdir(parents=True, exist_ok=True)
+    outside = wiki / "outside"
+    outside.mkdir()
+    (outside / "overview.md").write_text("# Outside\n\nBuilt by `make`.\n")
+    (outside / "INDEX.json").write_text(json.dumps({
+        "repo": "argus-/../../outside", "pages": [
+            {"slug": "overview", "title": "Overview", "file": "overview.md", "source_sha": "abc123"}]}))
+
+    class _Cfg:
+        repos = [RepoConfig("argus-/../../outside", "/x")]
+
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
+    vis = {"argus-/../../outside": "public"}
+    rep = public.export(wiki, denylist_path=wiki.parent / "deny.txt", visibility=vis.get)
+    assert "argus-/../../outside" not in rep.exported
+    assert not (wiki / "wiki_public" / "outside").exists()
+
+
+def test_github_visibility_caps_the_response(monkeypatch) -> None:
+    # pack-ai-code-auditor-39937e082b
+    from auditor import http_open
+
+    huge = b'{"visibility": "public", "pad": "' + b"a" * (1024 * 1024 + 64) + b'"}'
+    seen: list[int | None] = []
+
+    class _Huge:
+        def read(self, n: int | None = None) -> bytes:
+            seen.append(n)
+            return huge if n is None or n < 0 else huge[:n]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(http_open, "urlopen", lambda req, timeout=15: _Huge())
+    assert public.github_visibility("some-repo") is None
+    assert seen and seen[0] is not None and seen[0] > 0

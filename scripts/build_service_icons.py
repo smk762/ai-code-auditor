@@ -43,7 +43,10 @@ GENERIC_FOR = {"nudenet": "shield", "singguard": "shield", "openai": "braces", "
 def brand_path(slug: str) -> str:
     url = f"https://cdn.jsdelivr.net/npm/simple-icons@{SIMPLE_ICONS_VERSION}/icons/{slug}.svg"
     with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "ai-code-auditor"}), timeout=20) as r:
-        svg = r.read().decode("utf-8")
+        raw = r.read(256 * 1024 + 1)
+        if len(raw) > 256 * 1024:
+            raise ValueError(f"SVG for {slug} exceeded {256 * 1024} bytes")
+        svg = raw.decode("utf-8")
     m = re.search(r'<path d="([^"]+)"', svg)
     if not m or "<script" in svg:
         raise ValueError(f"unexpected SVG for {slug}")

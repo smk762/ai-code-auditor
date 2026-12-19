@@ -21,6 +21,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the repo root: ROOT below reads it back
 
+from argus_cortex.fs import safe_join
+
 from auditor.demo_tape import OUTCOME_LABELS, OUTCOMES, check_public
 
 ROOT = Path(sys.path[0])
@@ -383,8 +385,10 @@ def build(out: Path, tape: dict) -> None:
         shutil.copy2(HERE / f, out / f)
     (out / "index.html").write_text(index_page(tape), encoding="utf-8")
     packs = tape["packs"]
+    packs_dir = out / "packs"
+    packs_dir.mkdir(parents=True, exist_ok=True)
     for i, p in enumerate(packs):
-        d = out / "packs" / p["id"]
+        d = safe_join(packs_dir, str(p["id"]), label="pack id")
         d.mkdir(parents=True)
         (d / "index.html").write_text(pack_page(p, packs[i - 1] if i else None, packs[i + 1] if i + 1 < len(packs) else None, tape),
                                       encoding="utf-8")

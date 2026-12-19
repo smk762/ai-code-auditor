@@ -35,7 +35,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from argus_cortex import fs
 
@@ -85,8 +85,15 @@ def node_root(tree: Path, rel_path: str) -> Path | None:
     tree = tree.resolve()
     try:  # walk up the real directories from where the file really is, never a lexical parent of a link
         p = fs.safe_join(tree, rel_path, label="changed path").parent
-    except fs.PathRefused:  # it leads out: the project it is named in (or none), whose callers refuse the file itself
-        p = (tree / rel_path).parent
+    except fs.PathRefused:  # the file leads out: still name a lexical project inside the tree so callers can refuse it
+        parent = str(PurePosixPath(rel_path).parent)
+        if parent in (".", ""):
+            p = tree
+        else:
+            try:
+                p = fs.safe_join(tree, parent, label="changed path")
+            except fs.PathRefused:
+                return None
     while True:
         try:
             rel = p.resolve().relative_to(tree)

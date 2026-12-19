@@ -34,12 +34,15 @@ import fcntl
 import hashlib
 import logging
 import os
+import re
 import subprocess
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+from argus_cortex.fs import PathRefused, safe_name
 
 logger = logging.getLogger(__name__)
 
@@ -421,6 +424,10 @@ def _drop_escaping_links(dest: Path) -> None:
     out: list[Path] = []  # every link is judged before any goes: removing one half of a loop leaves the
     for dirpath, dirnames, filenames in os.walk(dest):  # other dangling, which would then be kept
         for name in [*dirnames, *filenames]:  # (os.walk doesn't descend into linked dirs)
+            try:
+                safe_name(name, pattern=re.compile(r"[^/\\\x00]+"), max_len=255, label="walk name")
+            except PathRefused:
+                continue
             p = Path(dirpath) / name
             if not p.is_symlink():
                 continue
