@@ -1189,13 +1189,17 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
         except (subprocess.SubprocessError, OSError) as exc:
             error = f"the review {'was not recorded' if pushed else 'did not push'}: {type(exc).__name__}: {exc}"[:500]
     elif end.outcome == "cant_fix":
-        line = f"RESULT: cant_fix {end.detail}"
+        # this line goes in a comment on the PR (pack_loop.needs_human), which may be public, and the bug is still
+        # there: the model's words for it stay in the trace
+        line = ("RESULT: cant_fix the review found something it can't fix safely here; what it is is in the session's "
+                f"trace on the audit host (pack_loop/{TRACE_DIR}/{session}.json)")
     else:
         error = f"session ended on {end.outcome}: {end.detail}"
     if not pushed:
         wt.discard()
         with contextlib.suppress(subprocess.SubprocessError, OSError):
             _git(worktree, "reset", "-q", "--hard", diff.head)
-    _write_trace(output_dir, session, chat, pack=pack_id, repo=repo, pr=pr_url, result=line, error=error[:300])
+    _write_trace(output_dir, session, chat, pack=pack_id, repo=repo, pr=pr_url, result=line, error=error[:300],
+                 reason=end.detail if end.outcome == "cant_fix" else "")
     return _result(chat, token=token, session=session, line=line, error=error,
                    subtype=f"error_{end.outcome}" if error else "")

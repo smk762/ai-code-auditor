@@ -933,7 +933,10 @@ def test_a_review_that_stops_fails_to_push_or_cant_see_a_line_records_nothing(tr
     edit = [_call("write_file", path="pkg/m.py", content="x = 1\n")]
     res, said = _review(tree, tmp_path, Provider(read, [_call("reviewed", summary="", findings=[])],
                                                  [_call("cant_fix", reason="a line is too long to read")]))
-    assert said == [] and res["result"].startswith("RESULT: cant_fix a line is too long")
+    # the reason may name an open bug, and the result line goes on the PR: it stays in the trace
+    assert said == [] and res["result"].startswith("RESULT: cant_fix") and "too long" not in res["result"]
+    trace = next((tmp_path / "out" / "pack_loop" / fix_loop.TRACE_DIR).glob("*.json"))
+    assert json.loads(trace.read_text())["reason"] == "a line is too long to read" and trace.name in res["result"]
     (tree / "pkg" / "m.py").write_text("def pages(n, size):\n    return n // size + 1\n")
     _git(tree, "commit", "-q", "-am", "short again")
     head = _git(tree, "rev-parse", "HEAD").strip()

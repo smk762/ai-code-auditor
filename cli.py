@@ -1513,6 +1513,7 @@ def _positive_int(value: str) -> int:
 
 
 def _run_pr_scanner(args, out: str) -> None:
+    import logging
     import time
     from dataclasses import asdict
 
@@ -1534,9 +1535,10 @@ def _run_pr_scanner(args, out: str) -> None:
             reps.append(pr_scanner.scan(
                 out, pr_scanner.bot(name), binary=args.claude or pack_loop.default_binary(), day_usd=day,
                 per_session_usd=limits.number("spend.pack_loop_session_usd"), dry_run=args.dry_run))
-        except Exception as exc:  # noqa: BLE001 — one bot's failure must not stop the others; the exit code says it
+        except Exception as exc:  # one bot's failure must not stop the others; the exit code says it
             if args.bot:
                 raise
+            logging.getLogger(__name__).exception("pr-scanner: %s failed", name)
             failed.append(f"{name}: {type(exc).__name__}: {exc}"[:300])
     print(json.dumps([{**asdict(r), "spent": r.spent} for r in reps], indent=1, default=str) if args.json
           else "\n".join(pr_scanner.render(r) for r in reps))
