@@ -20,6 +20,8 @@ import shutil
 import time
 from pathlib import Path
 
+from argus_cortex.fs import PathRefused, safe_join
+
 logger = logging.getLogger(__name__)
 
 MIN_IDLE_S = 3600
@@ -66,8 +68,13 @@ def is_cache_modules(path: Path) -> bool:
     except OSError:
         return False
     entry = real.parent
+    try:
+        ready = safe_join(entry, ".ready", label="ready marker")
+        lock = safe_join(entry.parent, f".{entry.name}.lock", label="cache lock")
+    except PathRefused:
+        return False
     return (real.name == "node_modules" and not path.is_symlink() and real.is_dir() and entry.parent in _roots
-            and (entry / ".ready").is_file() and (entry.parent / f".{entry.name}.lock").is_file())
+            and ready.is_file() and lock.is_file())
 
 
 def touch(entry: Path) -> bool:
@@ -77,10 +84,14 @@ def touch(entry: Path) -> bool:
 
     A stamp that fails otherwise is logged: eviction reads the old mtime, so an env in use looks idle."""
     try:
-        os.utime(entry / ".ready")
+        os.utime(safe_join(entry, ".ready", label="ready marker"))
     except FileNotFoundError:
         # No .ready: an env eviction is removing (it unlinks .ready first), or no cache entry at all.
-        if (entry.parent / f".{entry.name}.lock").exists():
+        try:
+            locked = safe_join(entry.parent, f".{entry.name}.lock", label="cache lock").exists()
+        except PathRefused:
+            locked = False
+        if locked:
             logger.warning("cached test env %s was evicted mid-run; its tests are not run", entry.name)
             return False
     except OSError as exc:
