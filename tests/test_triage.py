@@ -53,9 +53,10 @@ def test_counts_and_repos_hold_whatever_the_filter_and_a_page_is_a_slice(out: Pa
 
 
 def test_a_persons_task_is_exactly_what_the_loop_never_takes(out: Path) -> None:
-    for e in work.work_entries(out):
-        if e["id"] in {"g1", "g2", "cg"}:
-            assert person_packs.person_only(e)
+    matched = [e for e in work.work_entries(out) if e["id"] in {"g1", "g2", "cg"}]
+    assert {e["id"] for e in matched} == {"g1", "g2", "cg"}
+    for e in matched:
+        assert person_packs.person_only(e)
     whys = {t["kind"]: t["why"] for t in triage.listing(out, "r", base_url=BASE)["tasks"]}
     assert "needs" in whys["person"] and whys["file"] == whys["urgent"] == ""
 
