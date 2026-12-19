@@ -691,7 +691,8 @@ def test_every_overnight_timer_and_gpu_window_is_read(tmp_path: Path) -> None:
                                                                                  "ai-audit-provider-usage",
                                                                                  "ai-audit-conflict-resolution-bot",
                                                                                  "ai-audit-red-ci-bot",
-                                                                                 "ai-audit-review-bot"}
+                                                                                 "ai-audit-review-bot",
+                                                                                 "ai-audit-merge-bot"}
     assert timers <= {b.name for b in profile.busy_windows()}  # these run all day, a pass at a time
 
 

@@ -14,3 +14,9 @@ bots:
     enabled: true
     retry_minutes: 30
     max_sessions: 2
+  # asks the server to merge green pack-loop PRs (auditor/merge_bot.py). No model and no cost. What may merge is the
+  # server's answer alone: the agent's rank, or a person's merge grant.
+  merge_bot:
+    enabled: true
+    retry_minutes: 15   # the least time between two asks about one PR
+    max_sessions: 1     # it starts none

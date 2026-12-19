@@ -156,7 +156,8 @@
         "looked_at": 0,
         "stopped": "",
         "held": 0,
-        "waiting": []
+        "waiting": [],
+        "merged": []
       }
     },
     {
@@ -176,7 +177,8 @@
             "url": "https://github.com/acme/harbour/pull/77",
             "why": "a registered PR: its author takes it at GET /audit/work/unblock"
           }
-        ]
+        ],
+        "merged": []
       }
     },
     {
@@ -187,6 +189,29 @@
       "why": "",
       "requested_by": "",
       "last_pass": null
+    },
+    {
+      "bot": "merge_bot",
+      "works": "green",
+      "enabled": true,
+      "status": "ok",
+      "why": "",
+      "requested_by": "",
+      "last_pass": {
+        "started_at": "2026-01-10T11:56:00+00:00",
+        "looked_at": 2,
+        "stopped": "",
+        "held": 0,
+        "merged": [
+          "https://github.com/acme/lantern/pull/214"
+        ],
+        "waiting": [
+          {
+            "url": "https://github.com/acme/lantern/pull/215",
+            "why": "the server won't merge it: decide answers rank pr for MEDIUM, not merge"
+          }
+        ]
+      }
     }
   ]
 }

@@ -1,0 +1,212 @@
+"""merge_bot: merges the green PRs the pack loop's agents opened, where the server says they may merge.
+
+An agent's session ends when its PR is open, so a PR that goes green an hour later had nobody to ask for its merge: a
+person merged it, also where the agent's rank or a person's merge grant already allowed it. Every five minutes this
+bot of the cleanup crew (:mod:`auditor.pr_scanner`) looks at the agent PRs that are green and asks for them.
+
+* **It decides nothing.** ``GET /audit/autonomy/decide`` says whether the merge route would merge the PR and for which
+  agent; only then is ``POST /audit/autonomy/merge`` called, which checks everything again and more
+  (:mod:`auditor.server_merge`). No ``gh pr merge``, no merge credential here, no other way round a refusal.
+* **It asks as the PR's own agent**, with the work token this host's sessions run as (``agent_tokens.session_token``),
+  because the route merges only for the agent it credits. So it asks only for a PR in the loop's ``prs.json`` whose
+  author is an agent this host launches (:data:`HOSTED`) and is the one the server credits. An interactive agent asks
+  for its own PRs. Its requests carry the origin ``merge-bot``, so the action log tells them from a session's.
+* **One merge per repo a pass**, since a merge moves dev under the repo's other PRs, and none of a PR another session
+  holds the lease on. A PR the server refused is asked about again after ``retry_minutes``; until then its reason
+  stands in the status the PR fixes page shows.
+
+It runs no model and costs nothing. Every merge or refusal of the route is in ``server_merges.jsonl``, as ever.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from auditor import (action_log, agent_tokens, http_open, pack_loop, pr_fixes, pr_lease, pr_scanner, standing_agents,
+                     suspension, unblock)
+from auditor.textio import read_text_lenient
+from auditor.trailers import CLAUDE_CODE_TOOL, parse_agent
+
+logger = logging.getLogger(__name__)
+
+NAME = "merge_bot"
+HOSTED = (CLAUDE_CODE_TOOL, pack_loop.OUTSIDE_TOOL)  # the harnesses whose sessions this host launches
+TIMEOUT_S = 180
+# (method, path, body, the agent to ask as or "") → the answer's JSON
+Api = Callable[[str, str, dict[str, Any] | None, str], dict[str, Any]]
+
+
+class Unanswered(Exception):
+    """The audit API gave no usable answer: after a merge call, the PR may or may not have merged."""
+
+
+def api(base: str) -> Api:
+    """The audit API at *base*. A 409 is the merge route's refusal, an answer like any other."""
+    if urllib.parse.urlsplit(base).scheme not in ("http", "https"):
+        raise ValueError("the audit API base must be http(s)")
+
+    def call(method: str, path: str, body: dict[str, Any] | None, agent: str) -> dict[str, Any]:
+        headers = {"Content-Type": "application/json", **action_log.origin_headers("merge-bot")}
+        if agent:
+            headers["X-API-Token"] = agent_tokens.session_token(agent)
+        req = urllib.request.Request(base.rstrip("/") + path, method=method, headers=headers,
+                                     data=None if body is None else json.dumps(body).encode())
+        try:
+            with http_open.urlopen(req, timeout=TIMEOUT_S) as r:
+                got = json.loads(r.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as exc:
+            if exc.code != 409:
+                raise Unanswered(f"{method} {path.split('?')[0]} answered {exc.code}") from exc
+            try:
+                got = json.loads(exc.read().decode("utf-8", "replace")).get("detail")
+            except (ValueError, AttributeError) as bad:
+                raise Unanswered("the merge route's refusal can't be read") from bad
+        except (OSError, ValueError) as exc:
+            raise Unanswered(f"{method} {path.split('?')[0]}: {type(exc).__name__}") from exc
+        if not isinstance(got, dict):
+            raise Unanswered(f"{method} {path.split('?')[0]} answered no object")
+        return got
+
+    return call
+
+
+def _before(out: Path) -> dict[str, Any]:
+    """The last pass's status: when each PR was asked about, and what the server said."""
+    try:
+        got = json.loads(read_text_lenient(out / pack_loop.REPORT_DIR / pr_fixes.scanner_status(NAME)))
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def _recently(at: Any, who: pr_scanner.Bot, now: datetime) -> bool:
+    try:
+        return now - datetime.fromisoformat(str(at)) < who.retry
+    except (TypeError, ValueError):
+        return False
+
+
+def _why(answer: dict[str, Any]) -> str:
+    reasons = [str(r) for r in answer.get("reasons") or []] if isinstance(answer.get("reasons"), list) else []
+    return ("the server won't merge it: " + "; ".join(reasons) if reasons else "the server gave no reason")[:500]
+
+
+def _one(rep: pr_scanner.Pass, item: dict[str, Any], *, ask: Api, out: Path, dry_run: bool) -> None:
+    """Ask about one PR, and for its merge where the server says it would."""
+    url, repo, number = item["url"], item["repo"], int(item["number"])
+    author = parse_agent(str(item["author"]))
+    route = ask("GET", "/audit/autonomy/decide?" + urllib.parse.urlencode({"repo": repo, "pr": number}), None,
+                "").get("route")
+    if not isinstance(route, dict) or route.get("would_merge") is not True:
+        rep.left[url] = _why(route if isinstance(route, dict) else {})
+        return
+    if not author or parse_agent(str(route.get("agent") or "")) != author:
+        rep.left[url] = f"the server credits {route.get('agent') or 'no agent'} with it, not its author {author}"
+        return
+    rep.todo.append(url)
+    if dry_run:
+        return
+    try:
+        lease = pr_lease.claim(out, url, author)
+    except pr_lease.Held:
+        rep.todo.remove(url)
+        rep.leased.append(url)
+        return
+    try:
+        got = ask("POST", "/audit/autonomy/merge", {"repo": repo, "pr": number}, author)
+    finally:
+        pr_lease.release(out, url, author, lease["token"])
+    if got.get("merged") is True:
+        rep.merged.append(url)
+    else:
+        rep.left[url] = _why(got)
+
+
+def run(output_dir: str | Path, who: pr_scanner.Bot, *, ask: Api, dry_run: bool = False,
+        view: Callable[[str], dict[str, Any]] | None = None, now: datetime | None = None) -> pr_scanner.Pass:
+    """One pass. *ask* is :func:`api`; *view* and *now* are for tests."""
+    out = Path(output_dir)
+    now = now or datetime.now(UTC)
+    rep = pr_scanner.Pass(started_at=now.isoformat(timespec="seconds"), bot=who.name)
+    failed = ""
+    try:
+        failed = _run(out, rep, who, ask=ask, dry_run=dry_run, view=view, now=now)
+    except Exception as exc:
+        logger.exception("%s: the pass failed", who.name)
+        failed = rep.stopped = f"{type(exc).__name__}: {exc}"[:500]
+        raise
+    finally:
+        rep.finished_at = datetime.now(UTC).isoformat(timespec="seconds")
+        if not dry_run:
+            pr_scanner.write_status(out, rep)
+            pr_scanner.record_pass(out, rep, who, now=now, failed=failed)
+    return rep
+
+
+def _run(out: Path, rep: pr_scanner.Pass, who: pr_scanner.Bot, *, ask: Api, dry_run: bool,
+         view: Callable[[str], dict[str, Any]] | None, now: datetime) -> str:
+    """The pass; why it counts as failed, or ``""``."""
+    before = _before(out)
+    rep.asked = dict(before.get("asked") or {})  # kept through a pass that stops early
+    if not who.enabled:
+        rep.stopped = f"{who.name} is off in config/cleanup_crew.yaml"
+        return ""
+    if halted := suspension.covering(output_dir=out):
+        rep.stopped = f"autonomy suspended ({halted['id']}): {halted['reason']}"
+        return ""
+    st = standing_agents.state(standing_agents.get(who.agent_id), out, now=now)
+    if st.status in ("stopped", "ended", "expired", "waiting"):
+        rep.stopped = f"standing agent {who.agent_id} is {st.status}: {st.why}"
+        return ""
+    if not dry_run:
+        rep.requested_by = pr_scanner.take_request(out, who.name)
+
+    followed = pack_loop._load_prs(out)
+    green = unblock.selection(out, view=view, now=now, states=(who.state,))
+    rep.looked_at = len(green)
+    rep.asked = {i["url"]: rep.asked[i["url"]] for i in green if i["url"] in rep.asked}
+    said = before.get("left") or {}
+    moved: set[str] = set()  # repos whose dev this pass moved, or may have
+    errors: list[str] = []
+    for item in green:
+        url = item["url"]
+        if item.get("lease"):
+            rep.leased.append(url)
+        elif url not in followed or parse_agent(str(item["author"])).partition(":")[0] not in HOSTED:
+            rep.left[url] = f"{item['author']} opened it interactively, and asks for its merge itself"
+        elif item["repo"] in moved:
+            rep.later[url] = f"one merge per repo a pass: dev of {item['repo']} just moved"
+        elif not rep.requested_by and _recently(rep.asked.get(url), who, now):
+            rep.left[url] = str(said.get(url) or "asked a short while ago; the server is asked again later")
+        else:
+            if not dry_run:
+                rep.asked[url] = now.isoformat(timespec="seconds")
+            try:
+                _one(rep, item, ask=ask, out=out, dry_run=dry_run)
+            except (Unanswered, OSError, ValueError, agent_tokens.TokenRefused) as exc:
+                rep.left[url] = f"no answer from the server: {exc}"[:300]
+                errors.append(rep.left[url])
+                logger.warning("%s: %s: %s", who.name, url, exc)
+            if url in rep.todo:
+                moved.add(item["repo"])
+    asked = sum(1 for u in rep.asked if rep.asked[u] == now.isoformat(timespec="seconds"))
+    return f"all {len(errors)} PR(s) asked about got no answer: {errors[-1]}"[:500] if errors and len(errors) == asked else ""
+
+
+def render(rep: pr_scanner.Pass, *, dry_run: bool = False) -> str:
+    lines = [f"{rep.bot} {rep.started_at}: {rep.looked_at} green agent PR(s), {len(rep.merged)} merged, "
+             f"{len(rep.left)} left, {len(rep.leased)} held"]
+    if rep.stopped:
+        lines.append(f"  stopped: {rep.stopped}")
+    lines += [f"  merged {u}" for u in rep.merged]
+    lines += [f"  would ask the route to merge {u}" for u in rep.todo if dry_run]
+    lines += [f"  left {u}: {w}" for u, w in rep.left.items()]
+    lines += [f"  later {u}: {w}" for u, w in rep.later.items()]
+    return "\n".join(lines)

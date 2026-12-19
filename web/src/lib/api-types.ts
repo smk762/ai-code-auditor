@@ -2786,6 +2786,8 @@ export interface components {
             held: number;
             /** Looked At */
             looked_at: number;
+            /** Merged */
+            merged: string[];
             /** Started At */
             started_at: string;
             /** Stopped */
@@ -3175,7 +3177,7 @@ export interface components {
              * Works
              * @enum {string}
              */
-            works: "conflict" | "red" | "review";
+            works: "conflict" | "red" | "review" | "green";
         };
         /** CleanupStatus */
         CleanupStatus: {

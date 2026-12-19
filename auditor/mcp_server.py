@@ -306,16 +306,17 @@ async def unblock_claim(ctx: Context, repo: str, pr: int, release: bool = False,
 
 @_tool("read")
 async def cleanup_status(ctx: Context) -> dict[str, Any]:
-    """The cleanup crew's bots, which run every 5 minutes on the host: conflict_resolution_bot, red_ci_bot and
-    review_bot. Each with whether it is on, its standing, its last pass, and why each blocked PR it left has no
-    session."""
+    """The cleanup crew's bots, which run every 5 minutes on the host: conflict_resolution_bot, red_ci_bot,
+    review_bot and merge_bot (which asks the server to merge green PRs). Each with whether it is on, its standing, its last pass, and why it left each PR it
+    left."""
     return (await _call(ctx, "GET", "/audit/cleanup.json")).json()
 
 
 @_tool("write")
-async def cleanup_run(ctx: Context, bot: Literal["conflict_resolution_bot", "red_ci_bot", "review_bot"]
+async def cleanup_run(ctx: Context, bot: Literal["conflict_resolution_bot", "red_ci_bot", "review_bot", "merge_bot"]
                       ) -> dict[str, Any]:
-    """Ask for one bot's next pass, within 5 minutes, to skip the wait between two sessions on a PR. It starts
+    """Ask for one bot's next pass, within 5 minutes, to skip its retry wait (between two sessions on a PR,
+    or two asks for its merge). It starts
     nothing itself: the bot's switch, the day cap, the leases and each PR's number of attempts still hold."""
     return (await _call(ctx, "POST", f"/audit/cleanup/{bot}/run")).json()
 
