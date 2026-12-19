@@ -85,6 +85,28 @@ def test_every_credential_a_session_inherits_is_removed(tmp_path, monkeypatch) -
     assert _read(tmp_path / "out" / "pack_loop" / "transcripts" / name) == [{"content": f"{own} {own}"}]
 
 
+@pytest.mark.parametrize("password", ["db%40pass-value", 'db"pass\\value'])
+def test_a_credential_printed_outside_its_own_form_is_removed(tmp_path, monkeypatch, password) -> None:
+    monkeypatch.setenv("DATABASE_URL", f"postgresql://auditor:{password}@db.example:5433/audit")
+    monkeypatch.setenv("REDIS_URL", "redis://postgres:postgres@cache.example:6379/0")  # a stand-in, not a value
+    plain = password.replace("%40", "@")
+    src = tmp_path / f"{SID}.jsonl"
+    src.write_text(json.dumps({"a": f"password={plain}", "b": json.dumps({"pw": plain}), "c": "postgres"}) + "\n")
+    name = session_archive.save_transcript(tmp_path / "out", src)
+    own = session_archive.OWN_SECRET
+    assert _read(tmp_path / "out" / "pack_loop" / "transcripts" / name) == [
+        {"a": f"password={own}", "b": json.dumps({"pw": own}), "c": "postgres"}]
+
+
+def test_half_a_surrogate_pair_doesnt_lose_the_conversation(tmp_path) -> None:
+    src = tmp_path / f"{SID}.jsonl"
+    src.write_text('{"a": "cut \\ud83d", "b": "\\\\ é"}\n')
+    out = tmp_path / "out" / "pack_loop" / "transcripts"
+    row = {"a": "cut \ud83d", "b": "\\ é"}
+    assert _read(out / session_archive.save_transcript(tmp_path / "out", src)) == [row]
+    assert _read(out / session_archive.save_chat(tmp_path / "out", "fl-1", row)) == [row]
+
+
 def test_a_sessions_subagents_are_kept_with_it_and_a_symlink_is_not_read(tmp_path) -> None:
     src = tmp_path / f"{SID}.jsonl"
     src.write_text('{"n": 1}')
@@ -100,6 +122,7 @@ def test_a_sessions_subagents_are_kept_with_it_and_a_symlink_is_not_read(tmp_pat
 def test_a_killed_runs_box_is_swept_only_after_its_conversation_is_kept(tmp_path, monkeypatch) -> None:
     box = agent_box.Box(name="old", dir=tmp_path / "boxes" / "old", branch="", slug="")
     _box_transcript(box, [{"n": 1}])
+    (box.state / "projects" / "-work" / "fedcba98-7654.jsonl").write_text('{"n": 2}\n')  # it started claude itself
     os.utime(box.dir, (1, 1))
     cfg = dataclasses.replace(agent_box.load_config(), root=str(tmp_path / "boxes"))
     out = tmp_path / "out"
@@ -112,6 +135,7 @@ def test_a_killed_runs_box_is_swept_only_after_its_conversation_is_kept(tmp_path
                   ci=lambda *_a, **_k: [], month_left=lambda: 0.0)
     assert not box.dir.exists()
     assert _read(out / "pack_loop" / "transcripts" / f"{SID}.jsonl.gz") == [{"n": 1}]
+    assert _read(out / "pack_loop" / "transcripts" / "fedcba98-7654.jsonl.gz") == [{"n": 2}]
 
 
 def test_the_screen_never_holds_the_loop(tmp_path, monkeypatch) -> None:

@@ -396,11 +396,18 @@ def transcript(box: Box, session_id: str) -> Path | None:
     return None
 
 
+def transcripts(box: Box) -> list[Path]:
+    """Every transcript in the box (a session that started ``claude`` itself leaves more than one), each with the
+    same checks as :func:`transcript`."""
+    ids = sorted({p.stem for p in (box.state / "projects").glob("*/*.jsonl")})
+    return [p for i in ids if (p := transcript(box, i)) is not None]
+
+
 def only_transcript(box: Box) -> Path | None:
     """The box's one transcript, for a session that ended without giving its id (a timeout); None when it has none
-    or several. The same checks as :func:`transcript`."""
-    ids = {p.stem for p in (box.state / "projects").glob("*/*.jsonl")}
-    return transcript(box, ids.pop()) if len(ids) == 1 else None
+    or several."""
+    found = transcripts(box)
+    return found[0] if len(found) == 1 else None
 
 
 PR_CLOCK_SKEW = timedelta(minutes=5)  # GitHub's clock against the host's
