@@ -2105,6 +2105,37 @@ def build_lock(output_dir: str | Path | None = None) -> Iterator[None]:
         yield  # closing the file releases the lock, also when the process dies
 
 
+def _last_history_at(path: Path) -> str | None:
+    """``at`` of the last non-empty JSON object row in *path*, or None."""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            return None
+        return str(entry["at"]) if isinstance(entry, dict) and entry.get("at") is not None else None
+    return None
+
+
+def _rollback_history(path: Path, existed: bool, prev_size: int) -> None:
+    """Undo a history row appended for a ``trust.json`` replace that failed."""
+    try:
+        if existed:
+            with path.open("r+b") as fh:
+                fh.truncate(prev_size)
+                fh.flush()
+                os.fsync(fh.fileno())
+        else:
+            path.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("rolling back %s after trust.json write failure failed", path, exc_info=True)
+
+
 def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
     """Compute, write ``trust.json`` and append the headline to ``trust_history.jsonl``. Raises
     :class:`LostInputs`, writing nothing, when the build lost the scans or the mirrors the last report had."""
@@ -2122,17 +2153,31 @@ def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
 
     at = report["generated_at"]
     report_text = json.dumps(report, indent=1, default=str)
-    headline_line = json.dumps(report["headline"], default=str) + "\n"
+    headline_obj = report["headline"]
+    headline_at = str(headline_obj["at"]) if isinstance(headline_obj, dict) and headline_obj.get("at") is not None else ""
+    headline_line = json.dumps(headline_obj, default=str) + "\n"
     if attribution:
         write_attribution(out, attribution, at=at)
     write_queue(out, items, at=at)
     repro_fidelity.write_queue(out, fidelity, at=at)
-    with (out / HISTORY_NAME).open("a", encoding="utf-8") as fh:
-        fh.write(headline_line)
-        fh.flush()
-        os.fsync(fh.fileno())  # durable before the rename below, or a power loss keeps the report and drops its row
-    # replace trust.json last so a failure in the queues or history leaves the previous report live
-    atomic_write_text(out / REPORT_NAME, report_text)
+    history_path = out / HISTORY_NAME
+    history_existed = history_path.is_file()
+    prev_size = history_path.stat().st_size if history_existed else 0
+    appended = False
+    if not (headline_at and history_existed and _last_history_at(history_path) == headline_at):
+        with history_path.open("a", encoding="utf-8") as fh:
+            fh.write(headline_line)
+            fh.flush()
+            os.fsync(fh.fileno())  # durable before the rename below, or a power loss keeps the report and drops its row
+        appended = True
+    # replace trust.json last so a failure in the queues or history leaves the previous report live;
+    # if the replace itself fails, roll back the history row so history stays in step with trust.json
+    try:
+        atomic_write_text(out / REPORT_NAME, report_text)
+    except BaseException:
+        if appended:
+            _rollback_history(history_path, history_existed, prev_size)
+        raise
     from auditor import work
 
     work.refresh_quietly(out, packs, now=kw.get("now"))  # the work page's trend: a chart, never the trust report
