@@ -191,8 +191,15 @@ def untrusted_hits(res: dict[str, Any]) -> dict[str, Any]:
     (``GET /audit/search``, so MCP ``search``; ``ai-audit search --json``) goes through this."""
     from auditor import untrusted
 
-    hits = [{**h, **{k: untrusted.block(h[k]) for k in UNTRUSTED_HIT_FIELDS if isinstance(h.get(k), str) and h[k]}}
-            if isinstance(h, dict) else h for h in res.get("hits") or []]
+    hits = []
+    for h in res.get("hits") or []:
+        if isinstance(h, dict):
+            hits.append({**h, **{k: untrusted.block(h[k]) for k in UNTRUSTED_HIT_FIELDS
+                                 if isinstance(h.get(k), str) and h[k]}})
+        elif isinstance(h, str) and h:
+            hits.append({"text": untrusted.block(h)})
+        # other non-dicts are dropped: they cannot be wrapped field-by-field, and passing them
+        # through would show repo-quoted text to an agent outside an untrusted-data block
     return {**res, "note": untrusted.NOTE, "hits": hits}
 
 

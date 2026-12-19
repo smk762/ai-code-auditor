@@ -89,5 +89,5 @@ def read_env(path: Path) -> dict[str, str]:
         # quote is part of the value.
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
-        out.setdefault(key, value)
+        out[key] = value  # last assignment wins, as a sourced env file and dotenv loaders do
     return out

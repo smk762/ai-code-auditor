@@ -347,3 +347,23 @@ def test_save_label_during_promote_keeps_both(tmp_path: Path, monkeypatch) -> No
     assert errors == [] and not t_locked.is_alive()
     rows3 = {r["id"]: r for r in review.load_gold(ed3, reviewed=False)}
     assert {rows3[it["id"]]["set"] for it in q3["items"]} == {"test"} and rows3["p0"]["set"] == "dev"
+
+
+def test_gold_write_fsyncs_before_the_rename(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # pack-ai-code-auditor-15398f36d3: write_text + replace left the gold file undurable
+    import os
+
+    out, ed = _world(tmp_path)
+    q = cg.build_queue(out, n=1, directory=ed)
+    synced: list[int] = []
+    real = os.fsync
+
+    def spy(fd: int) -> None:
+        synced.append(fd)
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", spy)
+    cg.save_label(q["items"][0]["id"], "ssrf", directory=ed)
+    gold = cg.labels_path(ed)
+    assert gold.is_file() and "ssrf" in gold.read_text(encoding="utf-8")
+    assert synced

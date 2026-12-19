@@ -153,8 +153,10 @@ def brief(repo: str, where: str) -> str:
     """The brief an agent gets for one pack, before any patch."""
     from auditor.agent_pack import AgentCodingPack, list_packs, load_pack
 
-    pack = next(p for p in list_packs("reports", repo=repo, layer="specialist")
-                if where in p["file_path"] and p["severity"] == "HIGH")
+    pack = next((p for p in list_packs("reports", repo=repo, layer="specialist")
+                 if where in p["file_path"] and p["severity"] == "HIGH"), None)
+    if pack is None:
+        raise LookupError(f"no HIGH specialist pack for {repo} whose path contains {where!r}")
     return AgentCodingPack.from_dict(load_pack("reports", pack["id"])).to_brief_md()
 
 

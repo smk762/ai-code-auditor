@@ -134,10 +134,8 @@ def _unpushed(path: Path) -> int:
 
 
 def _ahead(path: Path, base: str) -> int:
-    try:
-        return int(_git(path, "rev-list", "--count", f"origin/{base}..HEAD").strip() or 0)
-    except subprocess.CalledProcessError:
-        return 0
+    """Commits on HEAD that ``origin/<base>`` does not have. A failed comparison raises: 0 would hide stranded work."""
+    return int(_git(path, "rev-list", "--count", f"origin/{base}..HEAD").strip() or 0)
 
 
 def _contained(path: Path, base: str) -> bool:
@@ -222,19 +220,26 @@ def check_worktree(repo: str, wt: Worktree, *, base: str, pr_lookup: PrLookup = 
     if files := _live_files(wt.path, base, _dirty(wt.path, untracked=not on_default)):
         shown = ", ".join(files[:5]) + (f" (+{len(files) - 5} more)" if len(files) > 5 else "")
         items.append(Item("uncommitted", repo, str(wt.path), wt.branch, f"{len(files)} file(s): {shown}"))
-    if on_default:
-        if (n := _ahead(wt.path, base)) and _unpushed(wt.path):
-            items.append(Item("unpushed", repo, str(wt.path), wt.branch,
-                              f"{n} commit(s) on {wt.branch} itself: move them to a branch and a PR"))
+    try:
+        if on_default:
+            if (n := _ahead(wt.path, base)) and _unpushed(wt.path):
+                items.append(Item("unpushed", repo, str(wt.path), wt.branch,
+                                  f"{n} commit(s) on {wt.branch} itself: move them to a branch and a PR"))
+            return items
+        if n := _unpushed(wt.path):
+            what = f"branch {wt.branch}" if wt.branch else "a detached HEAD"
+            items.append(Item("unpushed", repo, str(wt.path), wt.branch, f"{n} commit(s) on {what} were never pushed"))
+        elif wt.branch and _ahead(wt.path, base):
+            pr = pr_lookup(wt.path, wt.branch)
+            if pr is None:
+                items.append(Item("no_pr", repo, str(wt.path), wt.branch, f"pushed, but no PR into {base}"))
         return items
-    if n := _unpushed(wt.path):
-        what = f"branch {wt.branch}" if wt.branch else "a detached HEAD"
-        items.append(Item("unpushed", repo, str(wt.path), wt.branch, f"{n} commit(s) on {what} were never pushed"))
-    elif wt.branch and _ahead(wt.path, base):
-        pr = pr_lookup(wt.path, wt.branch)
-        if pr is None:
-            items.append(Item("no_pr", repo, str(wt.path), wt.branch, f"pushed, but no PR into {base}"))
-    return items
+    except (subprocess.SubprocessError, OSError):
+        # A failed ahead comparison must not hide uncommitted work already found. A clean tree still
+        # raises: reporting 0 commits ahead would hide stranded commits.
+        if items:
+            return items
+        raise
 
 
 def session_inputs(transcript_path: str) -> list[str] | None:
@@ -339,10 +344,15 @@ def hook(payload: dict[str, Any], *, pr_lookup: PrLookup = gh_pr) -> dict[str, A
     for wt in trees:
         try:
             mine = _attributed(wt, main, others, inputs, base=base)
-            if isinstance(mine, list) and wt.branch in (base, "main", "master") and (n := _ahead(wt.path, base)) \
-                    and _unpushed(wt.path) and any("git commit" in t and _runs_in_main(t, main, others) for t in inputs):
-                found.append(Item("unpushed", main.name, str(wt.path), wt.branch,
-                                  f"{n} commit(s) on {wt.branch} itself: move them to a branch and a PR"))
+            if isinstance(mine, list) and wt.branch in (base, "main", "master"):
+                try:
+                    n = _ahead(wt.path, base)
+                except (subprocess.SubprocessError, OSError):
+                    n = None  # unknown: do not treat a failed comparison as zero commits ahead
+                if n and _unpushed(wt.path) and any(
+                        "git commit" in t and _runs_in_main(t, main, others) for t in inputs):
+                    found.append(Item("unpushed", main.name, str(wt.path), wt.branch,
+                                      f"{n} commit(s) on {wt.branch} itself: move them to a branch and a PR"))
             if mine is False or mine == []:
                 continue
             if isinstance(mine, list):  # the shared main checkout: only this session's files

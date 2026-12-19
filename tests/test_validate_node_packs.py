@@ -78,8 +78,12 @@ def test_env_gap_only_when_the_scripts_own_command_is_missing(tmp_path: Path) ->
     assert cause(tmp_path, "typecheck", "sh: 1: tsc: not found\n")
     assert cause(tmp_path, "test", "bash: line 1: vitest: command not found\n")
     assert cause(tmp_path, "test", "env: node: No such file or directory\n")
+    # GNU env on a UTF-8 locale quotes the missing command with U+2018/U+2019, not ASCII quotes.
+    assert cause(tmp_path, "test", "/usr/bin/env: ‘node’: No such file or directory\n")
+    assert cause(tmp_path, "test", "env: ‘node’: No such file or directory\n")
     assert not cause(tmp_path, "test", " FAIL src/a.test.ts\nsh: 1: helper-tool: not found\n")
     assert not cause(tmp_path, "test", "Error: Cannot find module 'x'\nsh: 1: tsc: not found\n")
+    assert not cause(tmp_path, "test", " FAIL src/a.test.ts\n  spawn failed: env: node: No such file or directory\n")
 
 
 def test_symlinked_manifest_is_never_followed(tmp_path: Path, monkeypatch) -> None:  # e2c5a85d21
@@ -225,3 +229,23 @@ def test_the_new_errors_header_survives_a_full_length_output(tmp_path: Path, mon
                                       tmp_path, 30, res, ".", [])
     assert got.raw_output.startswith("new lint errors from this patch: a.ts TS2322\n")
     assert len(got.raw_output) == validate_node._OUTPUT_LIMIT and got.raw_output.endswith("x")
+
+
+@needs_npm
+def test_node_missing_inside_a_running_check_is_not_an_env_gap(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-14a63e05a0: the unanchored pattern matched nested env output
+    script = (
+        'console.log(" FAIL src/a.test.ts\\n  spawn failed: env: node: No such file or directory");\n'
+        "process.exit(1);\n"
+    )
+    pkg = {"name": "web", "version": "1.0.0", "private": True, "scripts": {"test": "node nest.mjs"}}
+    lock = {"name": "web", "version": "1.0.0", "lockfileVersion": 3, "requires": True,
+            "packages": {"": {"name": "web", "version": "1.0.0"}}}
+    _write(tmp_path / "web", {"package.json": json.dumps(pkg), "package-lock.json": json.dumps(lock),
+                              "nest.mjs": script, "src/a.ts": "export const a = 1;\n"})
+    out = validate_node.validate_node_projects(tmp_path, ["web/src/a.ts"], cache_dir=tmp_path / "node",
+                                               timeout_s=60)
+    assert out.ran, (out.notes, out.unvalidated)
+    (_, res), = out.ran
+    assert not res.passed, out.notes
+    assert not any("can't start here" in u for u in out.unvalidated)

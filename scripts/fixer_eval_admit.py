@@ -16,6 +16,7 @@ the warmed envs under ``<out>/venvs/<repo>``, which the runner copies into each 
 """
 import argparse
 import json
+import re
 import secrets
 import subprocess
 import sys
@@ -59,7 +60,18 @@ def _run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess | None:
         return None
 
 
+_REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def _checked_repo(repo: str) -> str:
+    """*repo* as a single path segment, or ValueError: it is joined under ``--out`` and ``--mirrors``."""
+    if repo in {".", ".."} or not _REPO_NAME.fullmatch(repo):
+        raise ValueError(f"not a repo name: {repo!r}")
+    return repo
+
+
 def one(repo: str, args: argparse.Namespace) -> dict:
+    repo = _checked_repo(repo)
     venvs = args.out / "venvs" / repo
     venvs.mkdir(parents=True, exist_ok=True)
     mounts = ["-v", f"{SRC}:/src:ro", "-v", f"{args.packs}:/packs:ro", "-v", f"{args.mirrors / repo}:/mirror:ro",
@@ -114,7 +126,8 @@ def main() -> None:
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     if not args.summary:
-        repos = args.repos or [r for r, _ in repos_with_repro(args.packs).most_common() if (args.mirrors / r).is_dir()]
+        repos = [_checked_repo(r) for r in (args.repos or [r for r, _ in repos_with_repro(args.packs).most_common()
+                                                           if r and (args.mirrors / r).is_dir()])]
         with ThreadPoolExecutor(args.jobs) as pool:
             for res in pool.map(lambda r: _one_safely(r, args), repos):
                 print(json.dumps(res), flush=True)

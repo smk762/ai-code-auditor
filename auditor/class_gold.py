@@ -17,7 +17,6 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
-import os
 import threading
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
@@ -28,6 +27,7 @@ from typing import Any
 from argus_cortex.fs import safe_name
 
 from auditor.finding_class import eval_dir
+from auditor.fsutil import atomic_write_text
 
 _SAVE = threading.Lock()
 
@@ -140,9 +140,7 @@ def _file_lock(p: Path) -> Iterator[None]:
 
 def _write_jsonl(p: Path, rows: list[dict[str, Any]]) -> None:
     """Whole-file atomic write: a crash mid-write never leaves half a gold file."""
-    tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-    tmp.replace(p)
+    atomic_write_text(p, "".join(json.dumps(r) + "\n" for r in rows))
 
 
 def save_label(pid: str, label: str, *, directory: Path | None = None) -> dict[str, Any]:

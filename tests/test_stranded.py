@@ -312,3 +312,24 @@ def test_a_recent_deletion_counts_as_touched(repo: Path) -> None:
     assert st._touched_since(wt, time.time() - 3600) is True
     _aged(repo / "docs")
     assert st._touched_since(wt, time.time() - 3600) is False  # an old deletion is not recent work
+
+
+def test_ahead_raises_when_the_base_cannot_be_compared(repo: Path) -> None:
+    # pack-ai-code-auditor-132a5b54ec: a failed rev-list used to read as zero commits ahead
+    wt = st.Worktree(repo, "dev", _git(repo, "rev-parse", "HEAD").strip())
+    with pytest.raises(subprocess.CalledProcessError):
+        st.check_worktree("proj", wt, base="no-such-base", pr_lookup=no_pr)
+
+
+def test_uncommitted_work_is_kept_when_the_base_cannot_be_compared(repo: Path, tmp_path: Path) -> None:
+    # a failed origin/<base> comparison used to abort the worktree check and hide a dirty tree
+    (repo / "README.md").write_text("changed\n")
+    wt = st.Worktree(repo, "dev", _git(repo, "rev-parse", "HEAD").strip())
+    items = st.check_worktree("proj", wt, base="no-such-base", pr_lookup=no_pr)
+    assert [i.kind for i in items] == ["uncommitted"]
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/dev")
+    payload = _stop(tmp_path, repo, {"file_path": str(repo / "README.md")})
+    answer = st.hook(payload, pr_lookup=no_pr)
+    assert answer and answer["decision"] == "block" and "README.md" in answer["reason"]
+    rep = st.sweep([("proj", repo)], pr_lookup=no_pr, open_prs=lambda p: [])
+    assert any(i.kind == "uncommitted" for i in rep.items)
