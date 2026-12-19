@@ -7,7 +7,10 @@ those three kinds of task, each pack in at most one:
 * ``urgent``: one CRITICAL or HIGH pack;
 * ``file``: a file with at least :data:`MIN_FILE_PACKS` open packs, worth one PR, not counting those whose feedback
   stops the loop (``pack_loop.BLOCKING_FEEDBACK``: judged wrong, too big for one PR, or untestable);
-* ``person``: a file (or a pack with none) whose change needs a person (``pack_loop.person_only``), so no night clears it.
+* ``person``: a file (or a pack with none) whose change needs a person (``person_packs.person_only``), so no night clears it.
+
+A task says what agents have already reported on its packs that stops the loop (``reported``: judged wrong, too big for
+one PR, untestable), so nobody picks up a doubtful one unawares; the brief has the reports themselves.
 
 Left out: a pack blocked on another repo, as the hand-off leaves it out, and one a fixed comparison sample is waiting
 for (working it would cost that comparison a result).
@@ -23,15 +26,17 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from auditor import pack_feedback, work
+from auditor import pack_feedback, person_packs, work
 
 KINDS = ("urgent", "file", "person")
 MIN_FILE_PACKS = 5  # fewer than this and the loop's one pack at a time does as well
 _SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
 
 
-def _task(kind: str, repo: str, entries: list[dict[str, Any]], base_url: str, why: str = "") -> dict[str, Any]:
-    """One task: *entries* in work order, of which a hand-off takes the first ``work.MAX_HANDOFF``."""
+def _task(kind: str, repo: str, entries: list[dict[str, Any]], base_url: str, why: str = "",
+          reported: dict[str, set[str]] | None = None) -> dict[str, Any]:
+    """One task: *entries* in work order, of which a hand-off takes the first ``work.MAX_HANDOFF``. *reported* is
+    the loop-stopping feedback per pack id; the task counts its packs under each category."""
     packs = sorted(entries, key=work.work_order)
     sev = Counter(str(e.get("severity") or "").upper() for e in packs)
     first = packs[0]
@@ -39,15 +44,17 @@ def _task(kind: str, repo: str, entries: list[dict[str, Any]], base_url: str, wh
     return {"kind": kind, "repo": repo, "path": work.repo_path(first), "title": str(first.get("title") or first["id"]),
             "why": why, "severity": next((s for s in _SEVERITIES if sev[s]), ""),
             "by_severity": {s: sev[s] for s in _SEVERITIES if sev[s]}, "packs": len(packs), "ids": ids,
+            "reported": dict(sorted(Counter(c for e in packs for c in (reported or {}).get(str(e["id"]), ())).items())),
             "url": f"{base_url.rstrip('/')}/audit/work/handoff?repo={quote(repo, safe='')}"
                    f"&ids={quote(','.join(ids), safe=',')}&format=text"}
 
 
-def _rank(t: dict[str, Any]) -> tuple[Any, ...]:
-    """Urgent first, then files, then a person's. Files by how many MEDIUM packs one PR could clear, then by all."""
+def _rank(t: dict[str, Any], entries: list[dict[str, Any]]) -> tuple[Any, ...]:
+    """Urgent first, in the order the loop works packs (``work.work_order``), then files, then a person's: those by how
+    many MEDIUM packs one PR could clear, then by all, then by their first pack's place in that same order."""
     by = t["by_severity"]
-    return (KINDS.index(t["kind"]), _SEVERITIES.index(t["severity"]) if t["kind"] == "urgent" else 0,
-            -by.get("MEDIUM", 0), -t["packs"], t["repo"], t["path"], t["ids"][0])
+    size = (0, 0) if t["kind"] == "urgent" else (-by.get("MEDIUM", 0), -t["packs"])
+    return KINDS.index(t["kind"]), *size, min(work.work_order(e) for e in entries)
 
 
 def tasks(output_dir: str | Path, base_url: str) -> list[dict[str, Any]]:
@@ -56,7 +63,8 @@ def tasks(output_dir: str | Path, base_url: str) -> list[dict[str, Any]]:
 
     out = Path(output_dir)
     sampled = clear_packs.awaiting_sample(out)
-    found: list[dict[str, Any]] = []
+    reported: dict[str, set[str]] = {}
+    groups: list[tuple[str, str, str, list[dict[str, Any]]]] = []
     files: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for e in work.work_entries(out):
         pid = str(e.get("id") or "")
@@ -64,18 +72,20 @@ def tasks(output_dir: str | Path, base_url: str) -> list[dict[str, Any]]:
             continue
         if pack_feedback.blocked_on_repo(out, pid):
             continue
-        repo, why = str(e["repo"]), pack_loop.person_only(e)
+        reported[pid] = {str(f.get("category")) for f in pack_feedback.for_pack(out, pid)} & pack_loop.BLOCKING_FEEDBACK
+        repo, why = str(e["repo"]), person_packs.person_only(e)
         if str(e.get("severity") or "").upper() in work.FIRST_SEVERITIES:
-            found.append(_task("urgent", repo, [e], base_url, why))
+            groups.append(("urgent", repo, why, [e]))
             continue
         path = work.repo_path(e)
         if why:
             files["person", repo, path or pid, why].append(e)
-        elif path and not any(f.get("category") in pack_loop.BLOCKING_FEEDBACK for f in pack_feedback.for_pack(out, pid)):
+        elif path and not reported[pid]:
             files["file", repo, path, ""].append(e)
-    found += [_task(kind, repo, es, base_url, why) for (kind, repo, _, why), es in files.items()
-              if kind == "person" or len(es) >= MIN_FILE_PACKS]
-    return sorted(found, key=_rank)
+    groups += [(kind, repo, why, es) for (kind, repo, _, why), es in files.items()
+               if kind == "person" or len(es) >= MIN_FILE_PACKS]
+    ranked = [(_task(kind, repo, es, base_url, why, reported), es) for kind, repo, why, es in groups]
+    return [t for t, es in sorted(ranked, key=lambda x: _rank(*x))]
 
 
 def listing(output_dir: str | Path, repo: str = "", *, kind: str = "", base_url: str, limit: int = 50,

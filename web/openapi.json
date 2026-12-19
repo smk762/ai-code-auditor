@@ -22535,6 +22535,13 @@
             "title": "Repo",
             "type": "string"
           },
+          "reported": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Reported",
+            "type": "object"
+          },
           "severity": {
             "title": "Severity",
             "type": "string"
@@ -22562,6 +22569,7 @@
           "by_severity",
           "packs",
           "ids",
+          "reported",
           "url"
         ],
         "title": "TriageTask",

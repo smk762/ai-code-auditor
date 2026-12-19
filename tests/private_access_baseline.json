@@ -408,7 +408,6 @@
  },
  "test_pack_loop.py": {
   "auditor.pack_loop._attempts_failed": 2,
-  "auditor.pack_loop._harness_path": 2,
   "auditor.pack_loop._load_prs": 2,
   "auditor.pack_loop._outside_sessions": 1
  },

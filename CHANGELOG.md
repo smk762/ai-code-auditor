@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the ones already fixed or stale with the evidence, and labels them `closable`. It closes nothing.
 - **Triage page:** `/ui/work/triage` (`GET /audit/work/triage`, MCP `triage_list`) lists, per repo, the tasks most worth
   a daytime session: urgent packs, files with many open packs, and what the nightly loop leaves to a person.
+  Urgent ones come in the order the loop works packs, a task says what agents already reported on its packs, and the
+  hand-off names the packs that need a person's agreement first.
 - **Claude running out before morning:** the watchdog sends one notice when Anthropic's recorded credit or monthly
   total won't cover what is due by 08:00, with about when it runs out, and a weekly one when no recent credit balance
   is recorded. Retried provider errors (a 429, a 5xx) are now logged.

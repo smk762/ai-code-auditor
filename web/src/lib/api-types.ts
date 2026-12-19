@@ -9156,6 +9156,10 @@ export interface components {
             path: string;
             /** Repo */
             repo: string;
+            /** Reported */
+            reported: {
+                [key: string]: number;
+            };
             /** Severity */
             severity: string;
             /** Title */
