@@ -112,7 +112,7 @@ _KEY_NAME = r"(?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?"
 _KEY_HEAD = re.compile(rf"-{{4,5}} ?BEGIN {_KEY_NAME}(?: ?-{{4,5}})?")
 _KEY_FOOT = re.compile(rf"-{{4,5}} ?END {_KEY_NAME}(?: ?-{{4,5}})?")
 # a line-number gutter: a numbered excerpt's (``   12| ``) or a ``grep -n`` hit's (``path/to/key.pem:12:``)
-_KEY_GUTTER = re.compile(r"(?m)^(?:[^\n:]{1,1024}:)?[ \t]*\d+[ \t]*[|:]")
+_KEY_GUTTER = re.compile(r"(?m)^(?:[ \t]*\d+[ \t]*\||(?:[^\n:]{1,1024}:)?[ \t]*\d+[ \t]*[|:])")
 # what precedes a key's header on a grep line: a path, a line number or both, each closed by ``:`` or ``-``
 _GREP_PREFIX = re.compile(r"(?P<path>.*?)(?:(?:^|[:-])[ \t]*\d+)?[:-]")
 _GUTTER_MAX = 1100  # characters read back from a header for it
@@ -250,13 +250,20 @@ def _grep_gutter(text: str, head: int) -> re.Pattern[str] | None:
     return re.compile(rf"(?m)^[ \t]*{re.escape(path)}[:-](?:{number})?" if path else rf"(?m)^{number}")
 
 
+def _unmark(lines: str) -> str:
+    """*lines* without what isn't key body: header fields, line-number gutters, diff and comment marks. Fields go
+    before the gutters, which would take the start of ``Comment: 43:51:...`` for ``path: 43:``, and again after them."""
+    lines = _KEY_FIELD.sub("", _KEY_LINE_PREFIX.sub("", lines))
+    return _KEY_FIELD.sub("", _KEY_LINE_PREFIX.sub("", _KEY_GUTTER.sub("", lines)))
+
+
 def _key_body(between: str, gutter: re.Pattern[str] | None = None) -> int:
     """How many base64 characters *between* holds when it is nothing but a key body; 0 when it is anything else.
     *gutter*: what precedes each line (:func:`_grep_gutter`)."""
     lines = _KEY_ESCAPED_NEWLINE.sub("\n", between)
     if gutter is not None:
         lines = gutter.sub("", lines)
-    bare = _KEY_SEPARATORS.sub("", _KEY_FIELD.sub("", _KEY_LINE_PREFIX.sub("", _KEY_GUTTER.sub("", lines))))
+    bare = _KEY_SEPARATORS.sub("", _unmark(lines))
     return len(bare) if _BASE64.fullmatch(bare) else 0
 
 
@@ -277,8 +284,7 @@ def _key_end(text: str, head: int, head_end: int) -> int | None:
             seg = gutter.sub("", seg)
         n = _key_body(seg)
         # before the body: header fields (Proc-Type:, Version:) and blank lines, whatever marks their lines
-        bare = _KEY_LINE_PREFIX.sub("", _KEY_GUTTER.sub("", seg)).strip(" \t\r\"'")
-        if n >= 16 or (body == 0 and (not bare or _KEY_FIELD.fullmatch(bare))):
+        if n >= 16 or (body == 0 and not _unmark(seg).strip()):
             body += n
             end = stop
         else:
