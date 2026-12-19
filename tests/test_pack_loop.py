@@ -65,11 +65,23 @@ def test_high_first_then_introduced_then_the_most_recent_before_severity(tmp_pat
 
 
 def test_the_hand_off_lists_packs_in_the_same_order(tmp_path):
+    """The hand-off lists packs in the documented work order (``auditor.work.work_order``), which the pack loop uses
+    too: CRITICAL, then HIGH, then the rest. Within a band, a diff audit's introduced finding comes before any other,
+    then the most recently seen (``detected_at``), then severity, then score. Below HIGH, recency outranks severity,
+    so a LOW pack seen now is listed before a MEDIUM pack seen nine days ago."""
     from auditor import work
 
+    out = tmp_path / "out"
     entries = [_e("med-old", detected_at=(NOW - timedelta(days=9)).isoformat()),
                _e("low-new", severity="LOW", detected_at=NOW.isoformat()), _e("high", severity="HIGH")]
-    assert [e["id"] for e in sorted(entries, key=work.work_order)] == ["high", "low-new", "med-old"]
+    _index(out, entries)
+    # Requested oldest-medium first: echoing the request order would not be work order.
+    res = work.handoff(out, "r", ["med-old", "low-new", "high"], base_url="http://audit.example")
+    # HIGH is worked before the rest; below that band, low-new was seen later than med-old, so it is next.
+    assert res["ids"] == ["high", "low-new", "med-old"]
+    assert res["skipped"] == []
+    listed = res["prompt"]
+    assert listed.index("- high ") < listed.index("- low-new ") < listed.index("- med-old ")
 
 
 def test_claims_live_stale_and_with_pr(tmp_path):

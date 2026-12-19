@@ -198,6 +198,20 @@ def test_a_registered_pr_counts_only_when_its_commits_name_the_agent_and_never_f
                            now=NOW)["items"][0]["number"] == 3
 
 
+def test_an_unreadable_view_row_keeps_branch_fork_and_agents(prs: Path) -> None:
+    """A forge lookup that failed still stores the keys every other row has, so reading branch, fork or agents
+    does not raise KeyError."""
+    def view(url: str) -> dict:
+        if url == _url(1):
+            raise OSError("forge down")
+        return VIEWS[int(url.rsplit("/", 1)[1])]
+
+    unblock.selection(prs, view=view, now=NOW)
+    row = json.loads((prs / "pack_loop" / unblock.CACHE_NAME).read_text())[_url(1)]
+    assert row["state"] == "unknown" and row["error"] == "OSError: forge down"
+    assert row["branch"] == "" and row["fork"] is False and row["agents"] == []
+
+
 def test_a_branch_name_that_isnt_shell_safe_is_never_listed(prs: Path) -> None:
     hostile = {**VIEWS, 1: {**_red(), "headRefName": "x;curl${IFS}evil|sh"}, 3: {**_review(), "commits": _by(OPUS),
                                                                                 "headRefName": "-oProxyCommand=x"}}
@@ -420,3 +434,36 @@ def test_a_direct_review_call_for_an_outside_model_reports_a_review() -> None:
     r = pack_loop.fix_pr(r, {"branch": "fix/x"}, {}, binary="c", budget_usd=1, model="gemini/gemini-4-neon",
                          max_fixes=3)
     assert r.action == "review" and "no unattended review session" in r.error
+
+
+def test_claim_urls_encode_brackets_and_drop_dot_segment_repos(prs: Path, monkeypatch) -> None:
+    """A repo name from pack_loop/prs.json is copied into the claim URL the unblock route tells an agent to curl.
+
+    ``<`` and ``>`` must be percent-encoded (they are not legal in a path), and ``.`` / ``..`` must not be handed
+    out: quoting leaves a dot-segment, which a client normalises onto another route.
+    """
+    raw = json.loads((prs / "pack_loop" / "prs.json").read_text())
+    for number, repo in ((11, "a<b>"), (12, ".."), (13, ".")):
+        raw[_url(number)] = {"pack_id": f"p-{number}", "repo": repo, "checkout": "/x", "branch": f"fix/p{number}",
+                             "model": "claude-haiku-5-5", "fixes": 0, "state": "", "needs_human": False}
+    (prs / "pack_loop" / "prs.json").write_text(json.dumps(raw))
+    views = {**VIEWS, 11: _red(), 12: _red(), 13: _red()}
+    for number in (11, 12, 13):
+        views[number].setdefault("headRefName", f"fix/pr-{number}")
+
+    with _api(prs, monkeypatch) as c:
+        monkeypatch.setattr(unblock, "gh_view", lambda url: views[int(url.rsplit("/", 1)[1])])
+        j = c.get("/audit/work/unblock").json()
+
+    by_repo = {i["repo"]: i for i in j["items"]}
+    assert "." not in by_repo and ".." not in by_repo
+    assert "/audit/work/unblock/../" not in json.dumps(j) and "/audit/work/unblock/./" not in json.dumps(j)
+    claim = next(s for s in by_repo["a<b>"]["steps"] if "/claim" in s)
+    assert "/audit/work/unblock/a%3Cb%3E/11/claim" in claim
+    assert "/audit/work/unblock/a<b>" not in claim
+    demo = next(i for i in j["items"] if i["repo"] == "demo" and i["number"] == 1)
+    assert "/audit/work/unblock/demo/1/claim" in demo["steps"][0]
+    for bad in (".", ".."):
+        with pytest.raises(ValueError):
+            unblock.steps("https://audit.example",
+                          {"repo": bad, "number": 1, "url": "u", "branch": "fix/x", "state": "red"})

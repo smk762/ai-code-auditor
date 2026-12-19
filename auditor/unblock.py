@@ -204,11 +204,13 @@ def _views(urls: list[str], view: Callable[[str], dict[str, Any]]) -> dict[str, 
 
 def _row(v: Mapping[str, Any]) -> dict[str, Any]:
     """What the selection keeps of one ``gh pr view``: its state, branch, whether it comes from a fork, and the
-    agents its commits name (``Agent:`` trailers, else known ``Co-Authored-By`` lines)."""
+    agents its commits name (``Agent:`` trailers, else known ``Co-Authored-By`` lines). A view that failed to read
+    is the same shape (empty branch, not a fork, no agents) with ``state`` ``unknown`` and an ``error``."""
     from auditor.trailers import agents
 
     if "error" in v:
-        return {"state": "unknown", "error": v["error"]}
+        # same keys as a read row: a consumer of branch, fork or agents must not KeyError on a failed lookup
+        return {"state": "unknown", "branch": "", "fork": False, "agents": [], "error": v["error"]}
     branch = str(v.get("headRefName") or "")
     named: list[str] = []
     for c in v.get("commits") or []:
@@ -320,7 +322,15 @@ def selection(output_dir: str | Path, *, view: Callable[[str], dict[str, Any]] |
 # ── the instructions ─────────────────────────────────────────────────────────
 
 def _claim_path(repo: str, number: int | str) -> str:
-    return f"/audit/work/unblock/{quote(str(repo), safe='<>')}/{number}"
+    """One claim/release path. ``<``, ``>`` and ``/`` are percent-encoded; ``.`` and ``..`` are refused.
+
+    Quoting leaves a dot-segment as itself (``.`` is unreserved), and a client normalises
+    ``/audit/work/unblock/../<number>`` onto another route. Reject those names before the path is built.
+    """
+    name = str(repo)
+    if name in {".", ".."}:
+        raise ValueError(f"not a repo name: {name!r}")
+    return f"/audit/work/unblock/{quote(name, safe='')}/{number}"
 
 
 def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
@@ -411,5 +421,12 @@ def listing(output_dir: str | Path, base_url: str, *, caller: str = "",
     who = parse_agent(caller)
     mine = bool(str(caller or "").strip())  # a caller was named: never the whole list, even one that doesn't parse
     shown = [i for i in items if who and may_take(who, i)] if mine else items
-    return {"agent": who, "mine": mine, "items": [{**i, "steps": steps(base, i)} for i in shown],
+    listed = []
+    for i in shown:
+        try:
+            listed.append({**i, "steps": steps(base, i)})
+        except ValueError as exc:
+            # a dot-segment repo is not a path segment: leave it off the list rather than hand out a claim URL
+            logger.warning("unblock: not listing %s#%s: %s", i.get("repo"), i.get("number"), exc)
+    return {"agent": who, "mine": mine, "items": listed,
             "others": len(items) - len(shown), **instructions(base)}
