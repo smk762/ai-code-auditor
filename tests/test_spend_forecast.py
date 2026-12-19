@@ -248,6 +248,56 @@ def test_no_recent_credit_reading_is_a_weekly_notice(tmp_path: Path, lim, utc) -
     assert not _warns(watchdog.check_forecast(**kw))
 
 
+def test_the_reading_notice_is_sent_once_a_week_through_the_nights_runs(tmp_path: Path, lim, utc) -> None:
+    kw = _night(tmp_path, [BATCH_8], None)
+    sent: list[dict] = []
+    for h in range(18, 18 + 48):  # hourly from Tuesday evening; the batch review runs 00:45 to 03:00
+        now = _t(8, h)
+        clock = now % DAY / 3600
+        started = now - (clock - 0.75) * 3600
+        past = [{"started_at": _iso(_t(5, 0.75)), "ended_at": _iso(_t(5, 3)), "result": "success"}]
+        unit = _batch([], next_run=started if clock < 0.75 else started + DAY)
+        if 0.75 <= clock < 3:  # systemd gives no next run while the service runs
+            unit["next_run"] = ""
+            past.insert(0, {"started_at": _iso(started), "ended_at": "", "result": "running"})
+        checks = watchdog.check_forecast(**{**kw, "now": now, "snapshot": _snapshot({**unit, "runs": past}, at=now)})
+        watchdog.alert(checks, tmp_path, notify=sent.append, now=now)
+    assert len(sent) == 1
+
+
+def test_a_night_under_way_still_counts_what_it_has_left_to_spend(tmp_path: Path, lim, utc) -> None:
+    now = _t(9, 2)  # the batch review started at 00:45, so its timer's next run is tomorrow's
+    db = _ledger(tmp_path, [BATCH_8, (_t(5, 4), "pack_loop", "claude-opus-5-5", 9.0),
+                            (_t(9, 1.5), "audit_batch", "claude-opus-5-5", 6.0)])
+    SpendLedger(db).record_credit("anthropic", 16.0, ts=EVENING)  # $10 left; $2 of the review and the loop's $9 to go
+    batch = {**_batch([(_t(5, 0.75), _t(5, 3))], next_run=NIGHT + DAY), "median_s": 8100}
+    batch["runs"].insert(0, {"started_at": _iso(NIGHT), "ended_at": "", "result": "running"})
+    loop = _unit("ai-audit-pack-loop", started_by="ai-audit-batch-review", runs=[(_t(5, 3), _t(5, 6))])
+
+    def warns() -> dict[str, watchdog.Check]:
+        return _warns(watchdog.check_forecast(output_dir=tmp_path, now=now, ledger_path=db,
+                                              snapshot=_snapshot(batch, loop, at=now)))
+
+    c = warns()["forecast:morning:credit:anthropic"]
+    assert "$10.00 is left and $11.00 is due by 08:00 on 2026-12-09" in c.detail
+    assert "nightly batch review $2.00, nightly pack loop $9.00" in c.detail and "in the nightly pack loop" in c.detail
+    # the loop has been and gone (the review's tail runs beside it): its cost isn't counted again
+    loop["runs"].insert(0, {"started_at": _iso(_t(9, 1)), "ended_at": _iso(_t(9, 1.9)), "result": "success"})
+    assert "forecast:morning:credit:anthropic" not in warns()
+
+
+def test_another_profiles_runs_count_toward_the_morning(tmp_path: Path, lim, utc) -> None:
+    kw = _night(tmp_path, [BATCH_8], 10.0)
+    conn = sqlite3.connect(kw["ledger_path"])
+    conn.executemany("INSERT INTO spend (ts, lane, model, input_tokens, output_tokens, cost_usd, profile) "
+                     "VALUES (?, 'audit_batch', 'claude-opus-5-5', 1, 1, 12.0, 'other')",
+                     [(EVENING - (i + 0.5) * DAY,) for i in range(7)])
+    conn.commit()
+    conn.close()
+    c = _warns(watchdog.check_forecast(**kw))
+    assert "unscheduled work $7.00" in c["forecast:morning:credit:anthropic"].detail
+
+
 # ── what is and isn't forecast ───────────────────────────────────────────────
 
 def test_a_job_with_no_history_says_so_and_never_guesses(tmp_path: Path, lim) -> None:
