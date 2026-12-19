@@ -185,6 +185,13 @@ def search(query: str, *, repo: str | None = None, kind: str | None = None, tags
 UNTRUSTED_HIT_FIELDS = ("title", "text", "path")
 
 
+def _hit_field_text(value: Any) -> str:
+    """A hit field's value as text to wrap: a str as is, anything else as JSON."""
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
 def untrusted_hits(res: dict[str, Any]) -> dict[str, Any]:
     """*res* (a :func:`search` answer) as an agent may read it: each hit's repo-quoting fields in an untrusted-data
     block it can't close, and the answer saying once what the blocks are. Every surface that shows hits to an agent
@@ -194,8 +201,10 @@ def untrusted_hits(res: dict[str, Any]) -> dict[str, Any]:
     hits = []
     for h in res.get("hits") or []:
         if isinstance(h, dict):
-            hits.append({**h, **{k: untrusted.block(h[k]) for k in UNTRUSTED_HIT_FIELDS
-                                 if isinstance(h.get(k), str) and h[k]}})
+            # every repo-quoting field is wrapped whatever its type: a list, dict or number is
+            # serialized to text first, never passed through raw (pack-ai-code-auditor-a9ffaea3b0)
+            hits.append({**h, **{k: untrusted.block(_hit_field_text(h[k])) for k in UNTRUSTED_HIT_FIELDS
+                                 if h.get(k) is not None and h[k] != ""}})
         elif isinstance(h, str) and h:
             hits.append({"text": untrusted.block(h)})
         # other non-dicts are dropped: they cannot be wrapped field-by-field, and passing them
