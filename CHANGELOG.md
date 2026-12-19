@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Triage page:** `/ui/work/triage` (`GET /audit/work/triage`, MCP `triage_list`) lists, per repo, the tasks most worth
+  a daytime session: urgent packs, files with many open packs, and what the nightly loop leaves to a person.
 - **merge_bot:** asks the server every 5 minutes to merge the green pack-loop PRs whose agent may merge them, by rank
   or a person's grant. Every other green PR shows the server's reason on `/ui/prs/fixes`.
 - **Cleanup crew:** the PR scanner is now three bots, each on its own 5-minute timer and switch

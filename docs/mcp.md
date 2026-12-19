@@ -86,6 +86,10 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 **Read-only.** Whether the server's tag route would tag repo at level (nightly, rc or release) now, and why or why not: would_tag, the tag and commit it would use, the person's tag grant that covers it, and every refusal code with its reason, read from GitHub and the server's own records. Only confirmed harm (a revert, or a fix-forward a person labelled harmful) refuses; facts.harm counts the packs that came back and the fix-forwards waiting for a label, which don't. not_checked lists what only the act checks. Never make a nightly-* or v* tag any other way: tags come only from the tag route.
 
+### `triage_list(repo, kind, limit)`
+
+**Read-only.** The tasks most worth an interactive session in repo (omit: every repo), best first. kind: urgent (one CRITICAL or HIGH pack), file (a file with many open packs, worth one PR), person (a change the nightly loop may not make: it needs a person and a harness-change record, so agree it with the user first). Each task has its pack ids; about describes the tasks by number. To pick one up, call work_handoff with its ids and repo and follow the prompt. This claims nothing.
+
 ### `unblock_list()`
 
 **Read-only.** The PRs you opened that are blocked: red CI, a conflict with dev, or waiting only on the pre-merge review. Like works on like: an agent sees and takes only its own PRs, fixes and reviews alike. Each item has its state, its lease, and its steps; prompt is the whole procedure. Claim one with unblock_claim before working on it.

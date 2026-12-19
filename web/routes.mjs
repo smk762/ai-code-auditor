@@ -90,4 +90,5 @@ export const STATIC = [
   "/ui/work",
   "/ui/work/history",
   "/ui/work/pack-loop",
+  "/ui/work/triage",
 ];

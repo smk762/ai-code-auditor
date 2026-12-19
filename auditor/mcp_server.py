@@ -213,6 +213,23 @@ async def work_handoff(ctx: Context, ids: str, repo: str = "") -> dict[str, Any]
 
 
 @_tool("read")
+async def triage_list(ctx: Context, repo: str = "", kind: Literal["", "urgent", "file", "person"] = "",
+                      limit: int = 10) -> dict[str, Any]:
+    """The tasks most worth an interactive session in repo (omit: every repo), best first. kind: urgent (one CRITICAL
+    or HIGH pack), file (a file with many open packs, worth one PR), person (a change the nightly loop may not make: it
+    needs a person and a harness-change record, so agree it with the user first). Each task has its pack ids; about
+    describes the tasks by number. To pick one up, call work_handoff with its ids and repo and follow the prompt. This
+    claims nothing."""
+    got = (await _call(ctx, "GET", "/audit/work/triage", params={"repo": repo, "kind": kind, "limit": limit})).json()
+    # paths and titles are the scanned repos' text: they leave the tasks and go in one untrusted block
+    about = "\n".join(f"{n}. {' '.join(t.pop('path').split())} | {' '.join(t.pop('title').split())}"
+                      for n, t in enumerate(got["tasks"], start=1))
+    for n, t in enumerate(got["tasks"], start=1):
+        t["task"] = n
+    return {**got, "about": untrusted.block(about) if about else ""}
+
+
+@_tool("read")
 async def packs_next(ctx: Context, repo: str, severity: Literal["all", "critical", "high", "medium", "low"] = "all",
                      skip: list[str] | None = None) -> dict[str, Any]:
     """The next pack to take in repo, one at a time (the clear_packs loop): the most severe open pack the nightly loop
