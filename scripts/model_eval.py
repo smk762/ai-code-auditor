@@ -20,6 +20,9 @@ relative, not absolute.
 Writes reports/model_eval/<timestamp>/{sample.json,raw.jsonl,judgements.jsonl,summary.md}. Each
 judgement keeps the findings the judge was shown (``shown``).
 
+The judge and the matcher are Opus. An Opus arm (``opus-medium``) is therefore partly judged by its own model: the run
+says so before it spends, in ``summary.md`` and as ``self_judged`` in ``prompt_gate.json`` (#1145).
+
 Prompts are compared the same way: an arm may name a scan-prompt version (``haiku-v2``, ``haiku-v3``).
 When the arms' prompts differ, the judge sees the code and context without any arm's instructions.
 
@@ -933,6 +936,30 @@ def record_harness_change(change_id: str, gate: dict[str, Any], out: Path) -> No
         print(f"harness change {change_id} not recorded: {exc}", file=sys.stderr)
 
 
+def family(model: str) -> str:
+    """The model family an id belongs to: ``claude-opus`` for ``claude-opus-5-5``."""
+    return re.split(r"-\d", model, maxsplit=1)[0]
+
+
+def self_judged(arms: list[Arm], compare: tuple[str, str] | None, *, matched: bool) -> list[str]:
+    """One warning per evaluated arm whose model family also judges it (:data:`JUDGE`) or, for a compared arm when a
+    retention set is *matched*, matches it (:data:`MATCHER`) (#1145). Findings are shown anonymised, but a model may
+    still favour its own phrasing and severities."""
+    out = []
+    for a in arms:
+        compared = bool(compare and a.name in compare)
+        roles = [name for name, by, used in (("judge", JUDGE, True), ("matcher", MATCHER, matched and compared))
+                 if used and family(by.model) == family(a.model)]
+        if not roles:
+            continue
+        effect = ("it is one of the two arms the gate compares, so the verdict may favour it" if compared else
+                  "its findings are in the pool every arm's recall is measured against, so its own figures may be "
+                  "flattered")
+        out.append(f"SELF-JUDGED: {a.name} ({a.model}) shares its model family with the {' and '.join(roles)}; "
+                   f"{effect}.")
+    return out
+
+
 def gate_markdown(gate: dict[str, Any]) -> list[str]:
     md = ["", f"## Prompt gate: {gate['candidate']} against {gate['incumbent']}: **{gate['status']}**", "",
           f"{gate['reason']}. Known MEDIUM+ issues: {gate['medium_known']}; MEDIUM+ recall "
@@ -1005,6 +1032,9 @@ def _main() -> int:
         if a.prompt and a.prompt not in PROMPTS:
             print(f"arm {a.name}: no prompt {a.prompt!r} (have {', '.join(PROMPTS)})", file=sys.stderr)
             return 2
+    self_judging = self_judged(arms, compare, matched=args.retention > 0)
+    for line in self_judging:
+        print(line, file=sys.stderr)  # before any spend, --dry-run included
     run_args = {k: getattr(args, k) for k in ("n", "seed", "risky_share", "arms", "compare", "retention",
                                                 "judge_mirror", "packs_dir")}
     out = open_run(ROOT / "reports" / "model_eval", "me", args.resume, run_args)
@@ -1114,8 +1144,9 @@ def _main() -> int:
         gate = prompt_gate.decide([], [], *compare, retention=ret_rows)
         gate["retention_reruns"] = ret_reruns
         prompt_gate.write(out, [], [], gate, retention=ret_rows,
-                          extra={"prompts": {n: by_name[n].prompt for n in compare}})
+                          extra={"prompts": {n: by_name[n].prompt for n in compare}, "self_judged": self_judging})
         md = [f"# Model eval — {out.name}", "", f"Retention set only, seed {args.seed}. Spend ${ret_cost:.2f}.",
+              *(f"\n**{line}**" for line in self_judging),
               *gate_markdown(gate)]
         (out / "summary.md").write_text("\n".join(md) + "\n")
         forget_batch_results()
@@ -1195,7 +1226,8 @@ def _main() -> int:
         gate, rerun_cost = run_compare(client, compare, by_name, arms, results, arm_prompts, judgements, labels,
                                        first_judgements, first_labels, run_judges, out, args.concurrency,
                                        units, retention=ret_rows,
-                                       extra={"retention_reruns": ret_reruns} if ret_rows is not None else None)
+                                       extra={"self_judged": self_judging,
+                                              **({"retention_reruns": ret_reruns} if ret_rows is not None else {})})
         if ret_rows is not None:
             gate["retention_reruns"] = ret_reruns
 
@@ -1261,6 +1293,7 @@ def _main() -> int:
         f"(judge ${judge_cost:.2f}{f', reruns ${rerun_cost:.2f}' if rerun_cost else ''}"
         f"{f', retention set ${ret_cost:.2f}' if ret_cost else ''}).",
         "",
+        *(f"**{line}**\n" for line in self_judging),
         "| Arm | Findings | Precision | Recall (all) | Recall (HIGH+) | Real issues | $/unit | Full sweep via batch | Avg latency | Errors | Parse fails |",
         "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
@@ -1274,7 +1307,7 @@ def _main() -> int:
     md += [
         "",
         "Recall is relative to the pooled set of real issues (all arms + judge's missed_issues), "
-        "not absolute. The judge is an Opus model and may favour Opus-style findings despite anonymisation. "
+        "not absolute. "
         "'Full sweep via batch' = $/unit at the batch rate × 6357 units. "
         + ("Calls went out as Message Batches (half price, no per-call latency)." if MODE == "batch"
            else "Calls were sent one by one (--sync, full price)."),

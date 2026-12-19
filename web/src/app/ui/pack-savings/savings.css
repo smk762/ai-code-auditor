@@ -1,6 +1,9 @@
 .savings .bar { display: flex; align-items: center; gap: 8px; min-width: 140px; }
 .savings .bar .track { flex: 1; margin: 0; height: 6px; }
 .savings .bar .fill { background: var(--seq-5); border-radius: 0 3px 3px 0; }
+.savings .bar[data-sign="neg"] .track { justify-content: flex-end; }
+.savings .bar[data-sign="neg"] span { color: var(--critical); }
+.savings .bar .fill.neg { background: var(--critical); border-radius: 3px 0 0 3px; }
 .savings .bar span { width: 38px; text-align: right; }
 .savings th button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; white-space: nowrap; }
 .savings th[aria-sort="ascending"] button::after { content: " ▲"; font-size: 9px; }

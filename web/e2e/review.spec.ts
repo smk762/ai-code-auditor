@@ -168,6 +168,14 @@ test.describe("Pull requests", () => {
     await expect.poll(reads).toBe(before + 1);
   });
 
+  test("a repo whose issues can't be read is named in plain words, not as an error", async ({ page, api }) => {
+    api.answer("/audit/prs.json", { json: { ...fixture<object>("review/prs.json"), issues_unread: ["harbour", "lantern"] } });
+    await page.goto("/ui/prs");
+    await expect(page.getByText("Issues not read in harbour, lantern:")).toBeVisible();
+    await expect(page.getByText("Not read:")).toHaveCount(0);
+    await expect(rows(page)).toHaveCount(8);
+  });
+
   test("before the first read it says how to get one", async ({ page, api }) => {
     api.answer("/audit/prs.json", { status: 404, json: { detail: "No PR intel yet: run `ai-audit pr-intel`" } });
     await page.goto("/ui/prs");

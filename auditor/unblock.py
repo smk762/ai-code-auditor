@@ -455,4 +455,5 @@ def listing(output_dir: str | Path, base_url: str, *, caller: str = "",
             # a dot-segment repo is not a path segment: leave it off the list rather than hand out a claim URL
             logger.warning("unblock: not listing %s#%s: %s", i.get("repo"), i.get("number"), exc)
     return {"agent": who, "mine": mine, "items": listed,
-            "others": len(items) - len(shown), **instructions(base)}
+            # a ValueError drop is off the list too: count every omission, not only the caller's filter
+            "others": len(items) - len(listed), **instructions(base)}

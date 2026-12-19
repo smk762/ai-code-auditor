@@ -160,7 +160,8 @@ def _github_work(output_dir: Path) -> dict[str, Any] | None:
 
     A PR is blocked when PR intel says so (conflicts, failing checks, waiting on review or on
     another PR). An issue is blocked when it waits on another open item, other than a PR that
-    will close it (that is progress, not a block). ``None`` when PR intel hasn't run."""
+    will close it (that is progress, not a block). A repo whose issues the token may not read has ``issues`` None.
+    ``None`` when PR intel hasn't run."""
     try:
         intel = json.loads((output_dir / "pr_intel.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -178,6 +179,8 @@ def _github_work(output_dir: Path) -> dict[str, Any] | None:
         w = by_repo[i.get("repo", "")]["issues"]
         w["open"] += 1
         w["blocked"] += any(ref not in fixes[i.get("ref", "")] for ref in i.get("waits_on") or [])
+    for name in intel.get("issues_unread") or []:
+        by_repo[str(name)]["issues"] = None
     failed = {str(e.get("repo") if isinstance(e, dict) else e).split(":")[0] for e in intel.get("errors") or []}
     return {"generated_at": intel.get("generated_at"), "by_repo": dict(by_repo), "failed": failed}
 

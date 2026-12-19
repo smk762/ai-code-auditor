@@ -254,11 +254,15 @@ def build(packs: list[dict[str, Any]], pairs: list[tuple[str, str, float]], *,
     split = []
     for c in sorted({c for c in cls.values() if c}):
         members = {pid for pid, x in cls.items() if x == c}
-        groups = [g for g in _components(members, [(a, b, d) for a, b, d in pairs if a in members and b in members])
-                  if len(g) >= MIN_CLUSTER]
-        if len(groups) >= 2:
+        # Connected components already put every pack of the class in exactly one group.
+        # A split is two or more tight groups, but packs outside those clusters still belong
+        # to the class: dropping them makes ``packs`` disagree with the sum of the sizes.
+        # The listed packs are the whole group, not a sample, so a size is never a count
+        # the list does not back.
+        components = _components(members, [(a, b, d) for a, b, d in pairs if a in members and b in members])
+        if sum(1 for g in components if len(g) >= MIN_CLUSTER) >= 2:
             split.append({"finding_class": c, "packs": len(members),
-                          "groups": [{"size": len(g), "packs": [show(pid) for pid in g][:EXAMPLES]} for g in groups]})
+                          "groups": [{"size": len(g), "packs": [show(pid) for pid in g]} for g in components]})
 
     cross: dict[tuple[str, str], list[tuple[str, str, float]]] = defaultdict(list)
     for a, b, d in pairs:

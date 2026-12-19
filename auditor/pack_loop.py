@@ -11,7 +11,7 @@ can't resolve before any money is spent:
 * :data:`MAX_FAILED_ATTEMPTS` or more failed ``validate_patch`` runs,
 * no working checkout ``~/<repo>`` (never a mirror), or a checkout with nothing ``validate_patch`` can isolate
   (no Python or TS/JS project: a CLAUDE.md known gap),
-* a file whose change needs a person and a ``harness-change`` record (:data:`HARNESS_PATHS`),
+* a file whose change needs a person and a ``harness-change`` record (:data:`person_packs.HARNESS_PATHS`),
 * a pack tonight's revalidate has reserved (``revalidate.reserved``): the loop starts beside the pipeline's tail
   (:mod:`auditor.night_start`), and revalidate re-checks that pack's merged fix through validate_patch.
 
@@ -96,7 +96,6 @@ pack: only ``validate_patch`` does.
 from __future__ import annotations
 
 import fcntl
-import fnmatch
 import hashlib
 import json
 import logging
@@ -144,6 +143,7 @@ from auditor import (
 from auditor.autonomy import UNCLASSIFIED
 from auditor.fsutil import atomic_write_text
 from auditor.git_ops import redact_secrets
+from auditor.person_packs import HARNESS_PATHS, person_only
 from auditor.providers import (
     OUTSIDE_TOOL,
     is_outside,
@@ -230,15 +230,6 @@ MAX_FAILED_ATTEMPTS = 2
 MAX_CONSECUTIVE_MISSES = 3
 BLOCKING_FEEDBACK = frozenset({"blocked_on_repo", "blocked_by_env", "too_big", "false_positive"})
 CLAIMED = ("claimed", "in_progress")
-# Changes that need a person and `ai-audit harness-change add` (CLAUDE.md), whatever repo they are in.
-HARNESS_PATHS = ("*config/prompts.yaml", "*config/guard_seeds.yaml", "*config/autonomy.yaml", "*auditor/llm_client.py",
-                 "*auditor/evidence.py", "*auditor/eval_seeded.py", "*auditor/guard_seeded.py", "*auditor/prompt_gate.py",
-                 # The loop's own controls: which model runs, the billing lane, spend caps, the risk tiers.
-                 "*auditor/pack_loop.py", "*auditor/fix_loop.py", "*auditor/providers.py", "*auditor/provider_spend.py",
-                 "*auditor/provider_credit.py", "*auditor/spend_ledger.py", "*auditor/limits.py", "*auditor/risk.py",
-                 "*config/limits.yaml", "*config/comparisons.yaml")
-# Kinds whose change is a guard across repos: CLAUDE.md wants a person and a harness-change record.
-PERSON_KINDS = frozenset({"class_guard", "rule_fix"})
 PROJECT_MARKERS = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "package.json")
 REPORT_DIR = pr_lease.REPORT_DIR
 PRS_NAME = "prs.json"
@@ -588,20 +579,6 @@ def _validatable(checkout: Path, repo: str, file_path: str) -> bool:
             d = d.parent
     return any((c / m).exists() for c in (checkout, *(x for x in checkout.iterdir() if x.is_dir()))
                for m in PROJECT_MARKERS)
-
-
-def _harness_path(entry: dict[str, Any]) -> bool:
-    path = str(entry.get("file_path") or "")
-    return bool(path) and any(fnmatch.fnmatch(path, g) for g in HARNESS_PATHS)
-
-
-def person_only(entry: dict[str, Any]) -> str:
-    """Why only a person may change what this pack asks for, or "": the loop never takes such a pack."""
-    if str(entry.get("kind") or "") in PERSON_KINDS:
-        return "a class guard or rule fix: a guard or scanner-rule change needs a harness-change record and a person"
-    if _harness_path(entry):
-        return "a harness file (prompt, guard, seed, evidence, autonomy, loop control): needs a person and a harness-change"
-    return ""
 
 
 def checkouts() -> dict[str, Path]:

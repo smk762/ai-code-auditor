@@ -108,6 +108,7 @@ class TriageTask(Shape):
     by_severity: dict[str, int]
     packs: int
     ids: list[str]
+    reported: dict[str, int]  # feedback category that stops the loop: how many of the task's packs carry it
     url: str
 
 
