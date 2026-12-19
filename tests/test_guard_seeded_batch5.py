@@ -102,33 +102,84 @@ def test_one_malformed_class_pack_never_aborts_the_scan(tmp_path: Path) -> None:
     assert got == [("pack-class-a", "a", "r1"), ("pack-class-c", "c", "r2")]
 
 
+def _git_mirror(tmp_path: Path) -> tuple[Path, str]:
+    repo = tmp_path / "mirror"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "pkg" / "a.py").write_text(CLEAN_SRC, encoding="utf-8")
+    (repo / "pkg" / "b.py").write_text(CLEAN_SRC, encoding="utf-8")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "t.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    for args in (
+        ["init", "-q", "-b", "dev"],
+        ["config", "user.email", "t@t"],
+        ["config", "user.name", "t"],
+        ["add", "."],
+        ["commit", "-qm", "init"],
+    ):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+    sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+    return repo, sha
+
+
 def test_rule_skips_site_runs_both_site_and_neutral_paths(tmp_path: Path) -> None:
-    """pack-ai-code-auditor-1a329b7257: a rule that hits on every path is not skipping site, and a None
-    result on the real path must return None rather than True."""
-    clean = tmp_path / "clean"
-    (clean / "pkg").mkdir(parents=True)
-    (clean / "pkg" / "a.py").write_text(CLEAN_SRC, encoding="utf-8")
+    """pack-ai-code-auditor-1a329b7257: path-skip detection must run the rule on the site's real path as well
+    as the neutral probe path, never redrawing when the rule fails (returns None) or fires on the real path."""
+    import random
+
+    mirror, sha = _git_mirror(tmp_path)
     _, first, _ = gs.plant(CLEAN_SRC, SEED)
     hit = [SimpleNamespace(line=first, code="R1")]
+    rec = {"commit": sha, "proof_test": "tests/t.py", "rule": {"tool": "ruff", "id": "r"},
+           "proof": {"status": "proven"}}
 
-    # Fires on every path -> not a path skip
-    seen: list[str] = []
+    def ok_tracer(clean: Path, test: str) -> gs.Trace:
+        return gs.Trace(outcomes={"tests/t.py::test_ok": "passed"}, files=["pkg/a.py", "pkg/b.py"])
 
-    def always_hits(src: str, path: str, rule: dict):
-        seen.append(path)
+    # 1. Rule fails (returns None) on the real site during the skip probe -> must not mark site skipped or redraw.
+    real_calls: dict[str, int] = {}
+
+    def real_none_on_probe(src: str, path: str, rule: dict):
+        if path.startswith("pkg/"):
+            real_calls[path] = real_calls.get(path, 0) + 1
+            return [] if real_calls[path] == 1 else None
         return hit
 
-    assert gs._rule_skips_site(SEED, clean, "pkg/a.py", {"id": "r"}, always_hits) is False
-    assert "pkg/a.py" in seen and gs._NEUTRAL_PATH in seen
+    g_none = gs.eval_guard("pack-class-c", "c", "r", rec, mirror, [SEED],
+                           runner=_runner(), tracer=ok_tracer, rng=random.Random(0),
+                           rule_runner=real_none_on_probe)
+    assert len(g_none.seeds) == 1
+    assert g_none.seeds[0].status == "missed"
+    assert g_none.seeds[0].skipped_sites == []
+    assert "neutral path" in g_none.seeds[0].note
 
-    # Fails on the real path -> None
-    def real_none(src: str, path: str, rule: dict):
-        return None if path == "pkg/a.py" else hit
+    # 2. Rule fires on the real site during the skip probe -> not a path skip, must not redraw.
+    hit_calls: dict[str, int] = {}
 
-    assert gs._rule_skips_site(SEED, clean, "pkg/a.py", {"id": "r"}, real_none) is None
+    def real_hits_on_probe(src: str, path: str, rule: dict):
+        if path.startswith("pkg/"):
+            hit_calls[path] = hit_calls.get(path, 0) + 1
+            return [] if hit_calls[path] == 1 else hit
+        return hit
 
-    # Misses on the real path, hits on neutral -> True
-    def skips_real(src: str, path: str, rule: dict):
+    g_hit = gs.eval_guard("pack-class-c", "c", "r", rec, mirror, [SEED],
+                          runner=_runner(), tracer=ok_tracer, rng=random.Random(0),
+                          rule_runner=real_hits_on_probe)
+    assert len(g_hit.seeds) == 1
+    assert g_hit.seeds[0].status == "missed"
+    assert g_hit.seeds[0].skipped_sites == []
+
+    # 3. Rule genuinely skips pkg/a.py (returns [] on pkg/a.py, hits on neutral and pkg/b.py) -> redraws to pkg/b.py.
+    def skips_a(src: str, path: str, rule: dict):
         return [] if path == "pkg/a.py" else hit
 
-    assert gs._rule_skips_site(SEED, clean, "pkg/a.py", {"id": "r"}, skips_real) is True
+    class _PickAFirst(random.Random):
+        def choice(self, seq):
+            return "pkg/a.py" if "pkg/a.py" in seq else seq[0]
+
+    g_skip = gs.eval_guard("pack-class-c", "c", "r", rec, mirror, [SEED],
+                           runner=_runner(), tracer=ok_tracer, rng=_PickAFirst(0),
+                           rule_runner=skips_a)
+    assert len(g_skip.seeds) == 1
+    assert g_skip.seeds[0].skipped_sites == ["pkg/a.py"]
+    assert g_skip.seeds[0].file == "pkg/b.py"
+    assert g_skip.seeds[0].status == "caught"

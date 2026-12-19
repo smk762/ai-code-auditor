@@ -156,7 +156,9 @@ def test_requested_page_without_verification_id_is_reported_failed(tmp_path: Pat
     assert "overview" in report.repos["svc"].pages_failed
 
 
-def test_missing_draft_result_records_page_failure_instead_of_keyerror(ecosystem: Path) -> None:
+def test_missing_draft_result_records_page_failure_instead_of_keyerror(
+    ecosystem: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """pack-ai-code-auditor-196915ca7b: if runner.run('drafts', ...) omits one page's dcid, build must
     record a pages_failed entry for that page rather than crashing with KeyError."""
     fake = FakeClient()
@@ -169,7 +171,7 @@ def test_missing_draft_result_records_page_failure_instead_of_keyerror(ecosystem
             out = {cid: r for cid, r in out.items() if not cid.startswith("d-svc-overview")}
         return out, st
 
-    runner.run = drop_overview_draft  # type: ignore[method-assign]
+    monkeypatch.setattr(runner, "run", drop_overview_draft)
     rep = build_mod.build(["svc"], ecosystem, runner=runner)
     assert "overview" in rep.repos["svc"].pages_failed
     assert "missing" in rep.repos["svc"].pages_failed["overview"]

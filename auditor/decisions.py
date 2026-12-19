@@ -38,7 +38,7 @@ def load_decisions(path: str | Path, key: str = "decisions") -> dict[str, dict[s
         return {}
     data = json.loads(text) if text.strip() else {}
     if not isinstance(data, dict):
-        raise ValueError(f"{p}: top-level JSON must be an object")  # noqa: TRY004 — bad data, not a bad call
+        raise ValueError(f"{p}: top-level JSON must be an object")  # bad data, not a bad call
     found = data.get(key)
     if found is None:
         return {}
