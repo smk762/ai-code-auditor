@@ -179,6 +179,29 @@ def test_a_gitignored_path_is_skipped_from_a_nested_doc_and_by_a_nested_gitignor
     assert _dead("See `../auditor/gone.py`.", files=nested, name="web/CLAUDE.md") == ["../auditor/gone.py"]
 
 
+def test_a_negated_gitignore_pattern_reincludes_what_an_earlier_one_excluded() -> None:
+    """Last matching pattern wins, as git does: ``!keep.log`` after ``*.log`` puts the file back, so a doc
+    that names it is judged. A later positive pattern wins again, a nested ``!`` re-includes only under its
+    own directory, and a file inside an ignored directory stays ignored."""
+    files = {".gitignore": "*.log\n!keep.log\n"}
+    assert _dead("Read `docs/keep.log`.", files=files) == ["docs/keep.log"]
+    skipped = _assess("Read `docs/noise.log`.", files=files)
+    assert skipped["dead"] == [] and skipped["judged"] == 0, skipped
+    # The positive pattern is last: the negation does not survive it.
+    later = {".gitignore": "!keep.log\n*.log\n"}
+    still = _assess("Read `docs/keep.log`.", files=later)
+    assert still["dead"] == [] and still["judged"] == 0, still
+    # A nested .gitignore can re-include what the root excluded, and only under its own directory.
+    nested = {".gitignore": "*.log\n", "web/.gitignore": "!keep.log\n"}
+    assert _dead("See `web/keep.log`.", files=nested) == ["web/keep.log"]
+    held = _assess("See `docs/keep.log`.", files=nested)
+    assert held["dead"] == [] and held["judged"] == 0, held
+    # Nothing re-includes a file whose directory is ignored, not even a later ``!`` in that directory.
+    parent = {".gitignore": "logs/\n", "logs/.gitignore": "!keep.log\n", "logs/readme.md": "x\n"}
+    inside = _assess("Read `logs/keep.log`.", files=parent)
+    assert inside["dead"] == [] and inside["judged"] == 0, inside
+
+
 def test_every_agent_doc_is_read_and_fixture_or_vendored_ones_are_not() -> None:
     docs = {"AGENTS.md": "`auditor/a_gone.py`", "web/CLAUDE.md": "`auditor/b_gone.py` and `src/lib/csp.ts`",
             ".cursor/rules/flow.mdc": "`auditor/c_gone.py`", ".claude/commands/fix.md": "`auditor/d_gone.py`",

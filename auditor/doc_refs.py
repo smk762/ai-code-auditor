@@ -246,31 +246,52 @@ class Index:
         return path in self._deleted or any(f.endswith(tail) for f in self._deleted)
 
     def _ignore_patterns(self, base: str) -> list[str]:
-        """The patterns of the ``.gitignore`` in directory *base* ("" is the root)."""
+        """The patterns of the ``.gitignore`` in directory *base* ("" is the root), in file order. A leading
+        ``!`` is kept so :meth:`ignored` can re-include; comments and blank lines are not."""
         if base not in self._ignored:
             name = f"{base}/.gitignore" if base else ".gitignore"
             try:
                 lines = self.tree.text(name).splitlines() if self.tree.has(name) else []
             except Unreadable:
                 lines = []
-            self._ignored[base] = [p.strip().strip("/") for p in lines
-                                   if p.strip() and not p.lstrip().startswith(("#", "!"))]
+            kept: list[str] = []
+            for raw in lines:
+                raw = raw.strip()
+                if not raw or raw.startswith("#"):
+                    continue
+                neg = raw.startswith("!")
+                pat = (raw[1:] if neg else raw).strip().strip("/")
+                if pat:
+                    kept.append(f"!{pat}" if neg else pat)
+            self._ignored[base] = kept
         return self._ignored[base]
 
     def ignored(self, path: str) -> bool:
-        """Whether a ``.gitignore``, at the root or in a directory above *path*, names *path* or a directory
-        above it (generated, so never on dev). A nested one's patterns are read from its own directory."""
+        """Whether a ``.gitignore``, at the root or in a directory above *path*, ignores *path* (generated, so
+        never on dev). Patterns stay in order and the last match wins, as git does, so a later ``!``
+        re-includes; a file inside an ignored directory stays ignored. A nested one's patterns are read from
+        its own directory."""
         parts = path.split("/")
-        for depth in range(len(parts)):
-            rel = parts[depth:]
-            prefixes = ["/".join(rel[:i]) for i in range(1, len(rel) + 1)]
-            for pat in self._ignore_patterns("/".join(parts[:depth])):
-                if "/" in pat:
-                    if any(fnmatch.fnmatchcase(p, pat) for p in prefixes):
-                        return True
-                elif any(fnmatch.fnmatchcase(seg, pat) for seg in rel):
-                    return True
-        return False
+        rules = [(depth, pat) for depth in range(len(parts))
+                 for pat in self._ignore_patterns("/".join(parts[:depth]))]
+
+        def hits(pat: str, rel: list[str]) -> bool:
+            if "/" in pat:
+                return fnmatch.fnmatchcase("/".join(rel), pat)
+            return fnmatch.fnmatchcase(rel[-1], pat)
+
+        def prefix_ignored(n: int) -> bool:
+            """Whether ``parts[:n]`` is ignored by the rules that name it (the last matching one wins)."""
+            out = False
+            for depth, raw in rules:
+                if depth >= n:
+                    continue
+                neg = raw.startswith("!")
+                if hits(raw[1:] if neg else raw, parts[depth:n]):
+                    out = not neg
+            return out
+
+        return any(prefix_ignored(n) for n in range(1, len(parts) + 1))
 
     def scripts(self) -> frozenset[str]:
         if self._scripts is None:
