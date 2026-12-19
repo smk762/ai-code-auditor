@@ -1749,11 +1749,15 @@ def needs_human(url: str, cwd: Path, why: str) -> None:
         subprocess.run(cmd, cwd=cwd, capture_output=True, **LENIENT_TEXT, timeout=60, check=False)
 
 
+STOPPED = "stopped on request (interrupt)"  # Report.stopped of a run whose *stopping* answered True
+
+
 def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: Callable[..., float],
             wait_s: int = 0, model: str | None = None, view: Callable[[str], dict[str, Any]] = gh_view,
             fixer: Callable[..., CiResult] | None = None, sleep: Callable[[float], None] = time.sleep,
             max_fixes: int = MAX_CI_FIXES, sync: Callable[[str], str] | None = None,
-            urls: Iterable[str] | None = None, states_only: Iterable[str] | None = None) -> list[CiResult]:
+            urls: Iterable[str] | None = None, states_only: Iterable[str] | None = None,
+            stopping: Callable[[], bool] = lambda: False) -> list[CiResult]:
     """Look at every open PR the loop follows (only *urls* of them, when given); send one fix session to each red or
     conflicting one. With *states_only*, a PR that now shows another block gets no session (``action`` ``left``): one
     bot of the cleanup crew (:mod:`auditor.pr_scanner`) works one kind.
@@ -1770,7 +1774,9 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     its author to take through ``GET /audit/work/unblock``. *model* (``pack-loop --model``) picks the packs' sessions
     only, never a PR's. Each session holds the PR's lease (:func:`auditor.pr_lease.claim`), the one interactive
     agents take, so a PR another session holds is passed over (``action`` ``leased``) before anything is written to
-    it. A ``needs-human`` label on the forge stops sessions while it stays on the PR."""
+    it. A ``needs-human`` label on the forge stops sessions while it stays on the PR.
+
+    Once *stopping* answers True (the run was asked to stop) it waits for no check and starts no session."""
     del model  # a PR's sessions run as its author, whatever model the run's packs were forced onto
     out = Path(output_dir)
     prs = _load_prs(out)
@@ -1793,7 +1799,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 states[url] = (st, v)
             except (subprocess.SubprocessError, OSError, ValueError) as exc:
                 states[url] = ("unknown", {"error": str(exc)[:200]})
-        if time.monotonic() >= deadline or not any(st == "pending" for st, _ in states.values()):
+        if stopping() or time.monotonic() >= deadline or not any(st == "pending" for st, _ in states.values()):
             break
         sleep(60)
     results = []
@@ -1814,6 +1820,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             r.action = "needs_human"
         elif kinds is not None and state in COUNTERS and state not in kinds:
             r.action, r.error = "left", f"it is now {state}: another bot's"
+        elif state in ("red", "conflict", "review") and stopping():
+            r.action, r.error = "left", "the run was asked to stop"
         elif state in ("red", "conflict", "review") and (held := pr_lease.leases(out).get(url)):
             # an interactive session (or another run) holds it: no session, and nothing written to the forge under it
             r.action, r.error = "leased", f"lease held: {held.get('agent')} holds it until {held.get('until')}"[:500]
@@ -2179,7 +2187,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         month_left: Callable[[], float] = lane_left, holds: Callable[[str, str], str] | None = None,
         report: Report | None = None, locked: bool = False,
         order: Callable[[list[Pick]], Iterable[Pick]] | None = None, latest: bool = True,
-        sync: Callable[[str], str] | None = None, parallel: int = 1, per_provider: int = 1) -> Report:
+        sync: Callable[[str], str] | None = None, parallel: int = 1, per_provider: int = 1,
+        stopping: Callable[[], bool] | None = None) -> Report:
     """*limit* caps the sessions of the whole run. *per_severity* caps those of each severity for each model
     provider (``{"anthropic": 20}``: a provider's sessions are counted apart from every other's, and one not named
     has no such cap; None: no such cap at all). A pick whose provider is at its cap for the pick's severity is passed
@@ -2210,7 +2219,10 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
     side) and never two on one file of a repo. Only the sessions run in threads: every choice, budget and count is made
     here, between them, and a running session's whole cap counts as spent until it ends. Two sessions may share a
     repo: each has its own worktree, and the loop's own git steps on the shared checkout hold :func:`repo_git_lock`
-    (a session's commit and push don't). The CI passes run alone, before and after."""
+    (a session's commit and push don't). The CI passes run alone, before and after.
+
+    *stopping*: whether the run was asked to stop. Once it answers True no session starts, the ones running finish and
+    are booked, the last CI pass is left to the next run, and the run ends as any other does, saying so."""
     out = Path(output_dir)
     rep = report if report is not None else Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
     if not work._index_entries(out):
@@ -2253,8 +2265,10 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
 
         # last run's PRs first: a red PR is closer to done than a new pack
         synced = sync if sync is not None else MirrorSync()
+        ci_stop: dict[str, Any] = {"stopping": stopping} if stopping else {}
         if not halted:
-            rep.ci += ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model, sync=synced)
+            rep.ci += ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model, sync=synced,
+                         **ci_stop)
             _append_ci(out, rep.ci)
         misses: Counter[str] = Counter()  # sessions in a row without a decision, per provider
         ended: dict[str, str] = {}        # provider → why it runs no more sessions tonight
@@ -2287,9 +2301,23 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         def in_flight(provider: str) -> list[_Flight]:
             return [f for f in flying.values() if f.slot[0] == provider]
 
+        def over() -> bool:
+            """Whether no session may start any more: the run was asked to stop, or its deadline passed."""
+            if stopping and stopping():
+                if rep.stopped != STOPPED:
+                    logger.warning("pack-loop: %s; %d running session(s) finish first", STOPPED, len(flying))
+                rep.stopped = STOPPED
+            elif deadline and datetime.now(UTC) >= deadline:
+                rep.stopped = "deadline"
+            else:
+                return False
+            return True
+
         def consider(pick: Pick) -> _Flight | str:
             """Whether *pick* gets a session now: the flight to start, or _SKIP (passed over), _WAIT (only a running
             session holds it back: ask again when one ends) or _STOP (the run stops here)."""
+            if stopping and stopping() and over():
+                return _STOP
             r = None if model else route(pick)
             reached.add(pick.id)
             slot = (provider_of(model or (r.model if r else MODEL)), pick.severity)
@@ -2347,14 +2375,12 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 ended_code[provider] = "month_budget"
                 passed_over(pick, r, "month_budget", ended[provider])
                 return _SKIP
-            if deadline and datetime.now(UTC) >= deadline:
-                rep.stopped = "deadline"
+            if over():
                 return _STOP
             if why := synced(pick.repo):  # before the pre-flight, which reads the mirror
                 skip_preflight(out, rep, pick, why, feedback=False)
                 return _SKIP  # nothing spent: not a session, not a miss
-            if deadline and datetime.now(UTC) >= deadline:  # again: a repo's first fetch can take minutes
-                rep.stopped = "deadline"
+            if over():  # again: a repo's first fetch can take minutes
                 return _STOP
             if plan_limited and provider == ANTHROPIC and billing_for(pick.id) == "plan":
                 passed_over(pick, r, "plan_limited", "the plan refused a session tonight")
@@ -2362,6 +2388,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             if why := check(pick.id, pick.status):
                 skip_preflight(out, rep, pick, why)
                 return _SKIP  # nothing spent: not a session, not a miss
+            if stopping and stopping() and over():  # asked during the pre-flight
+                return _STOP
             return _Flight(pick, r, slot, agent, session_usd)
 
         def settle(f: _Flight, result: Callable[[], Outcome]) -> None:
@@ -2486,9 +2514,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                            "no packs left to try")
             if suspended:
                 rep.stopped += f"; passed over under autonomy suspension ({', '.join(sorted(suspended))})"
-        if not halted and any(o.pr_url for o in rep.outcomes):  # this run's PRs, once their checks finish (waiting costs nothing)
+        if not halted and not (stopping and stopping()) and any(o.pr_url for o in rep.outcomes):  # this run's PRs, once their checks finish (waiting costs nothing)
             late = ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model, wait_s=ci_wait_s,
-                      sync=synced)
+                      sync=synced, **ci_stop)
             rep.ci += late
             _append_ci(out, late)
         rep.mirror_sync = mirror_sync_summary(getattr(synced, "failed", {}),

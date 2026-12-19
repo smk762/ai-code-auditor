@@ -286,3 +286,31 @@ def test_an_outside_providers_key_is_probed_without_a_paid_call_and_a_dead_one_i
     reply.status_code = 401
     why = probe_provider_key("xai")
     assert "401" in why and "k-secret" not in why
+
+
+def test_a_next_steps_commands_are_apart_from_its_words(tmp_path: Path) -> None:
+    """2026-12-20: "journalctl ... -n 100, fix the cause, then systemctl ..." was pasted whole, and journalctl refused it."""
+    got = _jobs(tmp_path, _unit("rest", health="fail"), _unit("off", enabled=False, health="warn"))
+    rest = got["jobs:ai-audit-rest"]
+    assert rest["commands"] == ["journalctl --user -u ai-audit-rest.service -n 100 --no-pager",
+                                "systemctl --user start ai-audit-rest.service"]
+    assert got["jobs:ai-audit-off"]["commands"] == ["systemctl --user enable --now ai-audit-off.timer"]
+    assert not any("systemctl" in c["next_step"] or "journalctl" in c["next_step"] for c in got.values())
+    check = watchdog.Check(**rest)
+    _report(tmp_path, check)
+    (alert,) = (a for a in alerts.open_alerts(tmp_path)["alerts"] if a["name"] == rest["name"])
+    assert alert["commands"] == rest["commands"]
+    assert all(f"`{c}`" in watchdog.render([check]) for c in rest["commands"])  # the terminal and webhooks say them too
+
+
+def test_the_nightly_loop_is_not_to_be_started_again_once_its_night_is_used(tmp_path: Path) -> None:
+    from auditor import night_start
+
+    def commands() -> str:
+        return " ".join(_jobs(tmp_path, _unit("pack-loop", health="fail"))["jobs:ai-audit-pack-loop"]["commands"])
+
+    assert "systemctl --user start" in commands()
+    night_start.claim(tmp_path, now=NOW)
+    assert "systemctl --user start" in commands()  # a start that failed before its work leaves the night free
+    night_start.mark_worked(tmp_path, now=NOW)
+    assert "journalctl" in commands() and "systemctl --user start" not in commands()

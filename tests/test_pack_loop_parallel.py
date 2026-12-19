@@ -177,3 +177,41 @@ def test_the_checked_in_numbers_leave_validation_slots_free():
     raw = yaml.safe_load((Path(__file__).resolve().parents[1] / "config" / "limits.yaml").read_text())
     total, each = raw["pack_loop"]["night_sessions"], raw["pack_loop"]["night_sessions_per_provider"]
     assert 1 <= each < total <= raw["validate"]["max_concurrent"] - 2  # room for revalidate and a person
+
+
+def test_a_run_asked_to_stop_books_its_running_sessions_and_ends_as_any_other(loop, tmp_path):
+    w, asked, ci = Sessions(hold_s=0.1), threading.Event(), []
+
+    def worker(pick, **kw):
+        o = w(pick, **kw)
+        o.pr_url = "https://example.invalid/pr/1"
+        asked.set()
+        return o
+
+    rep = loop(["x1", "g1", "x2", "g2", "x3", "g3"], worker, stopping=asked.is_set,
+               ci=lambda *_a, **kw: ci.append(kw["stopping"]()) or [])
+    assert {"x1", "g1"} <= _ids(rep) < {"x1", "g1", "x2", "g2", "x3", "g3"} and rep.stopped == pack_loop.STOPPED
+    assert ci == [False]  # the pass before the sessions; the one after would wait for checks, and is left to the next run
+    latest = json.loads((tmp_path / "out" / pack_loop.REPORT_DIR / "LATEST.json").read_text())
+    assert latest["stopped"] == pack_loop.STOPPED and len(latest["outcomes"]) == len(rep.outcomes)
+
+
+def test_a_stop_asked_during_the_pre_flight_starts_no_session(loop):
+    asked = threading.Event()
+    rep = loop(["x1", "g1"], Sessions(), stopping=asked.is_set, holds=lambda *_a: asked.set() or "")
+    assert not rep.outcomes and rep.stopped == pack_loop.STOPPED
+
+
+def test_one_interrupt_asks_the_nightly_loop_to_stop_and_a_second_stops_it():
+    import os
+    import signal
+
+    import cli
+
+    before = signal.getsignal(signal.SIGINT)
+    with pytest.raises(KeyboardInterrupt), cli.stop_on_interrupt() as stopping:
+        assert not stopping()
+        os.kill(os.getpid(), signal.SIGINT)
+        assert stopping()
+        os.kill(os.getpid(), signal.SIGINT)
+    assert signal.getsignal(signal.SIGINT) is before

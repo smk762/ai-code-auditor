@@ -309,7 +309,7 @@ def test_the_report_route_serves_the_last_run(tmp_path: Path, monkeypatch) -> No
     watchdog.write_report([watchdog.Check("poll", "ok", "fine")], tmp_path)
     body = client.get("/audit/watchdog.json").json()
     assert body["checks"] == [{"name": "poll", "status": "ok", "detail": "fine", "next_step": "", "alert_key": "",
-                               "affects": [], "since": ""}]
+                               "affects": [], "commands": [], "since": ""}]
 
 
 def test_the_timer_runs_hourly_and_the_installer_enables_it() -> None:
