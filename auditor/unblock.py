@@ -92,7 +92,8 @@ def tracked(output_dir: str | Path) -> dict[str, dict[str, Any]]:
     done = read_map(out / pack_loop.REPORT_DIR / DONE_NAME)
     got: dict[str, dict[str, Any]] = {}
     for url, p in pack_loop._load_prs(out).items():
-        if p.get("state") in ("merged", "closed") or p.get("needs_human") or not _PR_URL.match(str(url)):
+        if (p.get("state") in ("merged", "closed") or p.get("needs_human")
+                or not _PR_URL.match(str(url)) or url in done):
             continue
         model = str(p.get("model") or "") or pack_loop.MODEL
         got[url] = {"repo": str(p.get("repo") or ""), "number": _number(url), "author": session_agent(model),

@@ -236,6 +236,31 @@ def test_a_registered_pr_seen_merged_is_never_read_again(prs: Path) -> None:
     assert asked and _url(3) not in asked
 
 
+def test_a_pack_loop_pr_in_unblock_done_is_never_tracked_or_read(prs: Path) -> None:
+    """A PR recorded in unblock_done.json stays excluded even when pack_loop/prs.json has no terminal state."""
+    opened_prs.register(prs, agent=OPUS, repo="demo", pr=11, head="ab" * 20, pack_backed=False)
+    asked: list[str] = []
+    views = {**VIEWS, 11: {"state": "MERGED", "statusCheckRollup": []}}
+
+    def view(u: str) -> dict:
+        asked.append(u)
+        return views[int(u.rsplit("/", 1)[1])]
+
+    unblock.selection(prs, view=view, now=NOW)
+    assert _url(11) in asked
+    prs_file = prs / pack_loop.REPORT_DIR / pack_loop.PRS_NAME
+    entries = json.loads(prs_file.read_text(encoding="utf-8"))
+    entries[_url(11)] = {"pack_id": "p-11", "repo": "demo", "checkout": "/x/demo", "branch": "fix/pack-loop-11",
+                         "model": "claude-opus-5-5", "fixes": 0, "state": "", "needs_human": False}
+    prs_file.write_text(json.dumps(entries), encoding="utf-8")
+    views[11] = {**_red(), "headRefName": "fix/pack-loop-11"}
+    asked.clear()
+    items = unblock.selection(prs, view=view, now=NOW + timedelta(seconds=unblock.CACHE_S + 1))
+    assert asked and _url(11) not in asked
+    assert 11 not in {i["number"] for i in items}
+    assert _url(11) not in unblock.tracked(prs)
+
+
 # ── the route, the MCP tools and the page ────────────────────────────────────
 
 def _api(prs: Path, monkeypatch) -> TestClient:
