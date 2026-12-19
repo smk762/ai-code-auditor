@@ -171,32 +171,28 @@ def test_hunk_identifiers_keep_content_lines_that_start_with_a_doubled_sign():
 
 
 def test_run_diff_audit_joins_affected_files_with_safe_join(monkeypatch, tmp_path: Path) -> None:
-    """pack-ai-code-auditor-178f90661d: step 3 must join rel_path with safe_join so a traversal or symlink
-    swapped in after _contained_paths cannot read outside the repository."""
+    """pack-ai-code-auditor-178f90661d: step 3 must join rel_path with safe_join so a symlink swapped in
+    after the initial containment pass cannot read outside the repository."""
     root = tmp_path / "repo"
     root.mkdir()
-    (root / "ok.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    (root / "a.py").write_text("def a():\n    return 1\n", encoding="utf-8")
+    (root / "b.py").write_text("def b():\n    return 2\n", encoding="utf-8")
     outside = tmp_path / "secret.py"
     outside.write_text("def leak():\n    return 'SECRET'\n", encoding="utf-8")
     diff = (
-        "diff --git a/ok.py b/ok.py\n--- a/ok.py\n+++ b/ok.py\n"
-        "@@ -1,2 +1,2 @@\n def f():\n-    return 0\n+    return 1\n"
+        "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n"
+        "@@ -1,2 +1,2 @@\n def a():\n-    return 0\n+    return 1\n"
+        "diff --git a/b.py b/b.py\n--- a/b.py\n+++ b/b.py\n"
+        "@@ -1,2 +1,2 @@\n def b():\n-    return 0\n+    return 2\n"
     )
     extracted: list[str] = []
-    real_contained = da._contained_paths
-    calls = {"n": 0}
-
-    def contained_then_escape(rp, paths):
-        calls["n"] += 1
-        out = real_contained(rp, paths)
-        if calls["n"] == 2:
-            # Simulate a symlink swapped between containment check and extraction
-            (root / "ok.py").unlink()
-            (root / "ok.py").symlink_to(outside)
-        return out
 
     def spy_extract(name, path):
-        extracted.append(str(path))
+        extracted.append(Path(path).name)
+        if Path(path).name == "a.py":
+            # Swap b.py to an escaping symlink after the initial containment pass has already approved both paths.
+            (root / "b.py").unlink()
+            (root / "b.py").symlink_to(outside)
         return []
 
     class FakeLLM:
@@ -204,11 +200,10 @@ def test_run_diff_audit_joins_affected_files_with_safe_join(monkeypatch, tmp_pat
             pass
 
     monkeypatch.setattr(da.repo_resolver, "resolve_repo_path", lambda repo: root)
-    monkeypatch.setattr(da, "_contained_paths", contained_then_escape)
     monkeypatch.setattr(da, "extract_code_units", spy_extract)
     monkeypatch.setattr(da, "build_repo_briefing", lambda *a, **k: "")
     monkeypatch.setattr(da, "LLMClient", FakeLLM)
     monkeypatch.setattr(da, "run_static_checks_on_files", lambda *a, **k: [])
 
     da.run_diff_audit(RepoConfig(name="r", path=str(root)), diff)
-    assert extracted == []
+    assert extracted == ["a.py"]
