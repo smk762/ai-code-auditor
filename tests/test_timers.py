@@ -171,9 +171,9 @@ def test_an_opt_in_job_left_off_reads_paused_and_once_enabled_is_checked_like_an
     assert timers.opted_out("ai-audit-rest", {"UnitFileState": "disabled"}) is None  # not opt-in: off is a fault
 
 
-def test_a_cleanup_crew_never_installed_reads_paused_and_one_switched_off_is_a_fault() -> None:
+def test_a_cleanup_crew_never_installed_reads_paused_and_one_switched_off_is_a_fault(tmp_path: Path) -> None:
     for bot in timers.CREW:
-        assert (timers.UNIT_DIR / f"{bot}.timer").is_file()
+        assert not (tmp_path / f"{bot}.timer").is_file()
         assert "--cleanup-crew" in timers.opted_out(bot, {"UnitFileState": ""})
         assert timers.opted_out(bot, {"UnitFileState": "disabled"}) is None
 
