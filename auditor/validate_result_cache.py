@@ -134,7 +134,9 @@ def _digest(value: Any) -> str:
         text = json.dumps(value, sort_keys=True, default=str)
     except (TypeError, ValueError):
         text = repr(value)
-    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()[:24]
+    # repr() can leave a lone surrogate outside U+DC80..U+DCFF unescaped; surrogateescape then
+    # raises UnicodeEncodeError and aborts the caller instead of producing a digest.
+    return hashlib.sha256(text.encode("utf-8", "backslashreplace")).hexdigest()[:24]
 
 
 def keepable(result: ValidationResult, envs: list[Path]) -> bool:
