@@ -418,20 +418,50 @@ def _link_target(p: Path) -> Path:
 def _drop_escaping_links(dest: Path) -> None:
     """Remove every symlink under *dest* whose target resolves outside it (or can't be resolved)."""
     root = dest.resolve()
-    out: list[Path] = []  # every link is judged before any goes: removing one half of a loop leaves the
-    for dirpath, dirnames, filenames in os.walk(dest):  # other dangling, which would then be kept
-        for name in [*dirnames, *filenames]:  # (os.walk doesn't descend into linked dirs)
+    # Every link is judged before any goes: removing one half of a loop leaves the other dangling,
+    # which would then be kept. The verdict stays tied to that link's text. Immediately before the
+    # unlink the path is read again, so a swap for a new symlink is judged then (and a path that is
+    # no longer a symlink is left alone) rather than removed or kept for the link the walk saw.
+    judged: list[tuple[Path, str, bool]] = []
+    for dirpath, dirnames, filenames in os.walk(dest):  # doesn't descend into linked dirs
+        for name in [*dirnames, *filenames]:
             p = Path(dirpath) / name
             if not p.is_symlink():
+                continue
+            try:
+                text = os.readlink(p)
+            except OSError:
                 continue
             try:
                 inside = _link_target(p).is_relative_to(root)
             except (OSError, RuntimeError):  # a link loop (RuntimeError before 3.13)
                 inside = False
+            judged.append((p, text, inside))
+    for p, text, inside in judged:
+        # A link swapped again is re-judged; one that will not sit still is dropped rather than kept
+        # unjudged. The walk's verdict is reused only while the link text is unchanged, so a loop
+        # half is still removed after its partner is gone.
+        for _ in range(8):
+            try:
+                current = os.readlink(p)
+            except OSError:
+                break  # gone, or no longer a symlink: don't remove what the walk didn't judge
+            if current != text:
+                try:
+                    inside = _link_target(p).is_relative_to(root)
+                except (OSError, RuntimeError):
+                    inside = False
+                text = current
+                continue
             if not inside:
-                out.append(p)
-    for p in out:
-        p.unlink()
+                p.unlink()
+            break
+        else:
+            try:
+                if p.is_symlink():
+                    p.unlink()
+            except OSError:
+                pass
 
 
 _HEAD_COMMIT_ENV = {"GIT_AUTHOR_NAME": "validate_patch", "GIT_AUTHOR_EMAIL": "validate_patch@invalid",
