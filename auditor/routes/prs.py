@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from auditor.api_models import answers
@@ -44,7 +44,6 @@ def get_pr_fixes(
 
 @router.get("/audit/prs/opened/handoff", responses=answers(OpenedHandoff))
 def get_opened_handoff(
-    request: Request,
     repo: str = Query(..., min_length=1, max_length=200),
     pr: int = Query(..., ge=1, le=100_000_000),
     format: Literal["json", "text"] = Query(default="json"),  # query-parameter name
@@ -53,9 +52,9 @@ def get_opened_handoff(
 
     Read-only, no auth. The POST it describes takes the agent's own token."""
     from auditor.opened_prs import handoff
-    from conductor.publish import public_base_url
+    from conductor.publish import agent_api_base
 
-    base = public_base_url() or str(request.base_url).rstrip("/")
+    base = agent_api_base()
     try:
         res = handoff(base, repo, pr)
     except ValueError as exc:

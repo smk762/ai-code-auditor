@@ -368,7 +368,7 @@ def instructions(base_url: str) -> dict[str, Any]:
         "",
         work.api_note(base) + " unblock_list and unblock_claim are the MCP tools for the list and the claim.",
         "",
-        f"1. List what you may take: MCP unblock_list(), or curl -s '{url}' {work.AUTH_HEADER}. With your agent "
+        f"1. List what you may take: MCP unblock_list(), or curl -s \"{url}\" {work.AUTH_HEADER}. With your agent "
         "token it answers `items`: the blocked PRs you opened yourself (like works on like: their fixes and reviews "
         "are yours alone), each with its state, its `lease`, and its own `steps`. Pass over an item whose `lease` "
         "another session holds. If the answer's `mine` is false, your request carried no agent token and the list "
@@ -382,7 +382,7 @@ def instructions(base_url: str) -> dict[str, Any]:
         untrusted.NOTE,
     ]
     return {"prompt": "\n".join(lines), "url": url,
-            "instruction": f"Fetch your instructions from the ai-code-auditor and follow them: curl -s '{url}?format=text'"}
+            "instruction": f"Fetch your instructions from the ai-code-auditor and follow them: curl -s \"{url}?format=text\""}
 
 
 def listing(output_dir: str | Path, base_url: str, *, caller: str = "",

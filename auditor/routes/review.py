@@ -71,4 +71,5 @@ def get_mcp_json(request: Request) -> JSONResponse:
     from conductor.publish import public_base_url
 
     # The base this request reached the API on, when no public base is set: the URL a client on this network uses.
+    # Shown to a person, whose own browser set that Host (INVARIANTS.md); text an agent runs uses agent_api_base.
     return JSONResponse(page_data(public_base_url() or str(request.base_url).rstrip("/")))

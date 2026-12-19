@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from auditor.api_models import answers
@@ -72,7 +72,6 @@ def get_work_pack_json(id: str = Query(..., min_length=1, max_length=200),  # qu
 
 @router.get("/audit/work/clear-packs", responses=answers(ClearPacks))
 def get_work_clear_packs(
-    request: Request,
     severity: str = Query(default="all", max_length=20, description="critical, high, medium, low or all"),
     count: str = Query(default="", max_length=10, description="packs to take; empty or all: until none is left"),
     repo: str = Query(default="", max_length=200, description="omit: the agent takes it from its own checkout"),
@@ -83,10 +82,10 @@ def get_work_clear_packs(
     ``clear_packs`` gives and the work page's form copies a line fetching. Read-only, no auth: every step it describes
     needs the agent's token."""
     from auditor import clear_packs
-    from conductor.publish import public_base_url
+    from conductor.publish import agent_api_base
 
     try:  # arguments first, so `help` (or a typo) answers the usage, not "no such repo"
-        res = clear_packs.instructions(public_base_url() or str(request.base_url).rstrip("/"), repo=repo.strip(),
+        res = clear_packs.instructions(agent_api_base(), repo=repo.strip(),
                                        severity=severity, count=count)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -99,7 +98,6 @@ def get_work_clear_packs(
 
 @router.get("/audit/work/unblock", responses=answers(Unblock))
 def get_work_unblock(
-    request: Request,
     format: Literal["json", "text"] = Query(default="json"),  # query-parameter name
     x_api_token: str | None = Header(default=None),
     out_dir: str = Depends(output_dir),
@@ -109,9 +107,9 @@ def get_work_unblock(
     works on like). With no agent token (a person's page, the shared token): every one, read-only. A claim takes the
     author's own token (``POST /audit/work/unblock/{repo}/{pr}/claim``)."""
     from auditor import agent_tokens, unblock
-    from conductor.publish import public_base_url
+    from conductor.publish import agent_api_base
 
-    base = public_base_url() or str(request.base_url).rstrip("/")
+    base = agent_api_base()
     if format == "text":
         return PlainTextResponse(unblock.instructions(base)["prompt"])
     caller = ""

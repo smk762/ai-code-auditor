@@ -149,7 +149,7 @@ def test_the_route_the_prompt_and_the_page_serve_one_text(tmp_path, mirrored, mo
         assert t.headers["content-type"].startswith("text/plain") and t.text == j["prompt"]
         assert j["prompt"] == clear_packs.instructions("https://audit.example", **params)["prompt"]
         assert j["slash"] == f"/mcp__ai-audit__clear_packs high 44 {REPO}"
-        assert j["instruction"].endswith(f"curl -s '{j['url']}&format=text'")
+        assert j["instruction"].endswith(f"curl -s \"{j['url']}&format=text\"")
         assert c.get("/audit/work/clear-packs", params={"repo": "nope"}).status_code == 404
         assert c.get("/audit/work/clear-packs", params={"count": "-1"}).status_code == 422
 
