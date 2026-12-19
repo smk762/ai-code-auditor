@@ -50,6 +50,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from auditor.diff_parser import split_lines
+
 logger = logging.getLogger(__name__)
 
 RECORD_NAME = "validated_changes.jsonl"
@@ -70,7 +72,7 @@ class DiffError(ValueError):
 def _sections(diff: str) -> list[tuple[str, list[str]]]:
     """``(header, lines)`` per file of a ``git diff``/GitHub diff."""
     out: list[tuple[str, list[str]]] = []
-    for line in (diff or "").splitlines():
+    for line in split_lines(diff or ""):
         if line.startswith("diff --git "):
             out.append((line, []))
         elif out:

@@ -1382,12 +1382,12 @@ PrFingerprint = Callable[[dict[str, Any]], "dict[str, Any] | None"]
 
 def _git_out(path: Path, *args: str) -> str | None:
     try:
-        r = subprocess.run(["git", *args], cwd=path, capture_output=True, encoding="utf-8", errors="surrogateescape",
-                           timeout=60, check=False)
+        r = subprocess.run(["git", *args], cwd=path, capture_output=True, timeout=60, check=False)
     except subprocess.TimeoutExpired:
         logger.warning("git %s timed out in %s", args[0] if args else "", path)
         return None
-    return r.stdout if r.returncode == 0 else None
+    # decoded here, not by subprocess: its text mode turns a lone \r inside a line into a line break
+    return r.stdout.decode("utf-8", "surrogateescape") if r.returncode == 0 else None
 
 
 # What `git diff` prints must not depend on the mirror's or the user's config: a/ b/ prefixes, no external or

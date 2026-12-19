@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import importlib
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from auditor import action_log, audit_api, autonomy
+from auditor import action_log, audit_api, autonomy, trust_metrics
 from auditor.agent_pack import AgentCodingPack, write_pack
 
 CC = "claude-code:claude-opus-5.5"
@@ -158,6 +159,35 @@ def test_a_hunk_line_that_looks_like_a_file_header_stays_in_the_fingerprint() ->
     assert merge_trust.fingerprint(dropped) != merge_trust.fingerprint(context)
     assert merge_trust.fingerprint(dropped) != merge_trust.fingerprint(other)
     assert merge_trust.fingerprint(added) != merge_trust.fingerprint(context)
+
+
+@pytest.mark.parametrize("char", ["\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"])
+def test_only_a_newline_ends_a_diff_line(char: str) -> None:
+    def diff(last: str, end: str = "\n") -> str:
+        return end.join(["diff --git a/x.py b/x.py", "--- a/x.py", "+++ b/x.py", "@@ -1 +1,4 @@", " a",
+                         f"+b{char} c", "+d = 1", f"+{last}", ""])
+
+    assert merge_trust.fingerprint(diff("e = 1")) != merge_trust.fingerprint(diff("e = 2"))
+    assert merge_trust.fingerprint(diff("e = 1")) == merge_trust.fingerprint(diff("e = 1", end="\r\n"))
+    two = diff("e = 1") + diff("e = 1").replace("x.py", "y.py")
+    assert merge_trust.diff_paths(two) == ["x.py", "y.py"]
+
+
+def test_a_mirrors_diff_keeps_a_carriage_return_inside_a_line(tmp_path: Path) -> None:
+    def git(*args: str) -> bytes:
+        return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=tmp_path, check=True,
+                              capture_output=True, timeout=60).stdout
+
+    git("init", "-q", "-b", "dev")
+    git("config", "core.autocrlf", "false")
+    (tmp_path / "x.py").write_bytes(b"a\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "base")
+    (tmp_path / "x.py").write_bytes(b"a\nb\r c\nd\n")
+    git("commit", "-qam", "change")
+    served = git("diff", "HEAD~1", "HEAD").decode()
+    merged = trust_metrics.merged_fingerprints(tmp_path, git("rev-parse", "HEAD").decode().strip())
+    assert merged == {"fingerprint": merge_trust.fingerprint(served)}
 
 
 def test_a_mode_change_on_another_file_is_another_change() -> None:
