@@ -14,6 +14,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import PathRefused, safe_join
+
 from auditor import secret_screen
 from wiki import citations
 from wiki import notes as notes_mod
@@ -43,7 +45,10 @@ def _context(repo, output_dir: Path) -> str:
     d = output_dir / "wiki" / repo.name
     wiki = []
     for slug in pages_mod.PAGES:
-        p = d / f"{slug}.md"
+        try:
+            p = safe_join(d, f"{slug}.md", label="wiki page")
+        except PathRefused:
+            continue
         if p.is_file():
             wiki.append(p.read_text(encoding="utf-8"))
     if wiki:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -254,6 +255,130 @@ def test_recover_cleans_up_after_a_dead_run(tmp_path, monkeypatch):
     done = pack_loop.recover(tmp_path / "out", FakeApi("http://x", "t"), {"r": co})
     assert done == ["r: fix/pack-loop-r-dead"] and released == [("pack-r-dead", "claimed")]
     assert not (tmp_path / "r-pl-r-dead").exists() and (tmp_path / "r-pl-r-busy").exists()
+
+
+def _origin_checkout(tmp_path: Path):
+    """A clone whose origin/dev is one empty commit, and a helper that runs git in it."""
+    import subprocess
+
+    def git(cwd, *args):
+        return subprocess.run(["git", "-C", str(cwd), "-c", "user.email=t@t", "-c", "user.name=t", *args],
+                              check=True, capture_output=True, text=True).stdout
+
+    origin, co = tmp_path / "origin.git", tmp_path / "r"
+    git(tmp_path, "init", "-q", "--bare", "-b", "dev", str(origin))
+    git(tmp_path, "clone", "-q", str(origin), str(co))
+    git(co, "commit", "-q", "--allow-empty", "-m", "init")
+    git(co, "push", "-q", "origin", "HEAD:dev")
+    git(co, "fetch", "-q", "origin")
+    return co, git
+
+
+def test_an_empty_worktree_is_removed_with_its_branch(tmp_path):
+    co, git = _origin_checkout(tmp_path)
+    branch = "fix/pack-loop-empty"
+    wt = tmp_path / "wt"
+    git(co, "worktree", "add", "-q", str(wt), "-b", branch, "origin/dev")
+    assert pack_loop.remove_if_empty(co, wt, branch) is True
+    assert not wt.exists()
+    with pytest.raises(subprocess.CalledProcessError):
+        git(co, "rev-parse", "--verify", f"refs/heads/{branch}")
+
+
+def test_a_worktree_with_a_commit_is_kept(tmp_path):
+    co, git = _origin_checkout(tmp_path)
+    branch = "fix/pack-loop-kept"
+    wt = tmp_path / "wt"
+    git(co, "worktree", "add", "-q", str(wt), "-b", branch, "origin/dev")
+    git(wt, "commit", "-q", "--allow-empty", "-m", "the fix")
+    assert pack_loop.remove_if_empty(co, wt, branch) is False
+    assert wt.exists() and git(co, "rev-parse", "--verify", f"refs/heads/{branch}").strip()
+
+
+def _git_identity(monkeypatch) -> None:
+    """commit-tree reads the committer from the environment. CI has no git identity configured."""
+    for key, value in (("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"),
+                       ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")):
+        monkeypatch.setenv(key, value)
+
+
+def test_a_commit_landing_after_the_empty_check_is_not_deleted(tmp_path, monkeypatch):
+    """pack-ai-code-auditor-4fd11ce4b4: the delete must fail when the branch moved."""
+    co, git = _origin_checkout(tmp_path)
+    branch = "fix/pack-loop-race"
+    wt = tmp_path / "wt"
+    git(co, "worktree", "add", "-q", str(wt), "-b", branch, "origin/dev")
+    real = pack_loop._git
+    raced = {}
+    _git_identity(monkeypatch)
+
+    def wrapped(cwd, *args):
+        # either way of deleting the branch, so an unguarded `branch -D` is caught losing the commit
+        if args[:2] in (("update-ref", "-d"), ("branch", "-D")) and "sha" not in raced:
+            ref = f"refs/heads/{args[2].removeprefix('refs/heads/')}"
+            tree = real(co, "rev-parse", f"{ref}^{{tree}}").strip()
+            raced["sha"] = real(co, "commit-tree", tree, "-m", "landed after the check").strip()
+            real(co, "update-ref", ref, raced["sha"])
+        return real(cwd, *args)
+
+    monkeypatch.setattr(pack_loop, "_git", wrapped)
+    assert pack_loop.remove_if_empty(co, wt, branch) is False
+    assert git(co, "rev-parse", f"refs/heads/{branch}").strip() == raced["sha"]
+    # the worktree is back too: the stranded sweep and recover() find the commit only through it
+    assert git(wt, "rev-parse", "HEAD").strip() == raced["sha"]
+    assert git(wt, "symbolic-ref", "--short", "HEAD").strip() == branch
+
+
+def test_an_empty_branch_with_no_worktree_is_dropped(tmp_path):
+    """make_worktree drops an empty branch of the same name, then checks one out."""
+    co, git = _origin_checkout(tmp_path)
+    git(co, "branch", "fix/pack-loop-empty", "origin/dev")
+    path, branch = pack_loop.make_worktree(co, "pack-empty")
+    assert branch == "fix/pack-loop-empty" and path.is_dir()
+    assert git(co, "rev-parse", branch).strip() == git(co, "rev-parse", "origin/dev").strip()
+
+
+def test_a_branch_with_commits_is_not_dropped(tmp_path):
+    co, git = _origin_checkout(tmp_path)
+    git(co, "commit", "-q", "--allow-empty", "-m", "on kept")
+    tip = git(co, "rev-parse", "HEAD").strip()
+    git(co, "branch", "fix/pack-loop-kept", tip)
+    git(co, "reset", "-q", "--hard", "origin/dev")
+    with pytest.raises(subprocess.CalledProcessError):
+        pack_loop.make_worktree(co, "pack-kept")
+    assert git(co, "rev-parse", "refs/heads/fix/pack-loop-kept").strip() == tip
+
+
+def test_a_checked_out_empty_branch_is_not_dropped(tmp_path):
+    co, git = _origin_checkout(tmp_path)
+    wt = tmp_path / "wt"
+    git(co, "worktree", "add", "-q", str(wt), "-b", "fix/pack-loop-checked", "origin/dev")
+    with pytest.raises(subprocess.CalledProcessError):
+        pack_loop.make_worktree(co, "pack-checked")
+    assert wt.is_dir() and git(co, "rev-parse", "--verify", "refs/heads/fix/pack-loop-checked").strip()
+
+
+def test_a_commit_landing_before_the_empty_branch_delete_is_kept(tmp_path, monkeypatch):
+    """pack-ai-code-auditor-03b1a1b95f: update-ref -d refuses a ref that moved."""
+    co, git = _origin_checkout(tmp_path)
+    git(co, "branch", "fix/pack-loop-race", "origin/dev")
+    real = pack_loop._git
+    raced = {}
+    _git_identity(monkeypatch)
+
+    def wrapped(cwd, *args):
+        # either way of deleting the branch, so an unguarded `branch -D` is caught losing the commit
+        if args[:2] in (("update-ref", "-d"), ("branch", "-D")) and "sha" not in raced:
+            ref = f"refs/heads/{args[2].removeprefix('refs/heads/')}"
+            tree = real(co, "rev-parse", f"{ref}^{{tree}}").strip()
+            raced["sha"] = real(co, "commit-tree", tree, "-m", "landed").strip()
+            real(co, "update-ref", ref, raced["sha"])
+        return real(cwd, *args)
+
+    monkeypatch.setattr(pack_loop, "_git", wrapped)
+    with pytest.raises(subprocess.CalledProcessError):
+        pack_loop.make_worktree(co, "pack-race")
+    assert git(co, "rev-parse", "refs/heads/fix/pack-loop-race").strip() == raced["sha"]
 
 
 def test_no_index_is_an_error_not_an_empty_queue(tmp_path):
@@ -518,7 +643,8 @@ def test_the_review_session_is_claude_with_the_review_prompt(tmp_path, monkeypat
                          model=pack_loop.MODEL, max_fixes=3)
     assert r.action == "review" and r.result_line.startswith("RESULT: reviewed")
     assert "/code-review high --fix https://github.com/o/r/pull/7" in seen["prompt"]  # the PR as its target
-    assert "pre-merge-review head=" in seen["prompt"]
+    # the reviewed worktree's commit, not whatever the PR's head is by the time the comment is posted
+    assert "pre-merge-review head=$(git rev-parse HEAD) " in seen["prompt"]
     assert "https://github.com/o/r/pull/7" in seen["prompt"] and seen["note"] == "review:p"
 
 

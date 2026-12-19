@@ -285,8 +285,11 @@ def handoff(aid: str, output_dir: str | Path, base_url: str, *, now: datetime | 
     agent = get(aid, path)
     st = state(agent, output_dir, now=now)
     url = f"{base_url.rstrip('/')}/audit/standing-agents/{aid}/handoff?format=text"
+    # With no base configured the URL is only a path, which curl can't fetch: the reader's own environment names the
+    # API, as in the installed agent instructions (pack_awareness.DEFAULT_API_BASE).
+    target = f"'{url}'" if base_url else f'"$AI_AUDIT_PUBLIC_BASE_URL{url}"'
     return {"id": aid, "status": st.status, "why": st.why, "url": url, "prompt": prompt(agent, st, now=now),
-            "instruction": f"Run `curl -fsS '{url}'` and follow the instructions it prints. If it fails, tell the user."}
+            "instruction": f"Run `curl -fsS {target}` and follow the instructions it prints. If it fails, tell the user."}
 
 
 def overview(output_dir: str | Path, *, now: datetime | None = None, path: str | Path | None = None) -> list[dict[str, Any]]:

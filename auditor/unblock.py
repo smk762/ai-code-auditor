@@ -238,6 +238,34 @@ def _fresh(cached: Mapping[str, Any], prs: Mapping[str, Any], now: datetime, max
     return max_age_s > 0 and (now - at).total_seconds() < max_age_s and set(prs) <= rows
 
 
+def _ended_registered(rows: Mapping[str, Any], prs: Mapping[str, Any]) -> dict[str, str]:
+    """Registered PRs in *rows* the forge showed merged or closed: ``{url: state}``."""
+    ended: dict[str, str] = {}
+    for url, row in rows.items():
+        if url == "_meta" or not isinstance(row, Mapping):
+            continue
+        state = row.get("state")
+        if state in ("merged", "closed") and (prs.get(url) or {}).get("source") == "registered":
+            ended[url] = str(state)
+    return ended
+
+
+def _record_done(output_dir: Path, ended: Mapping[str, str]) -> None:
+    """Write merged or closed registered PRs to ``DONE_NAME``. A later call repairs a write that didn't land:
+    the fresh-cache path calls this too, so a cache that already says merged is not the end of the attempt."""
+    if not ended:
+        return
+    from auditor.pack_loop import REPORT_DIR
+
+    done_file = output_dir / REPORT_DIR / DONE_NAME
+    with locked(done_file):
+        current = read_map(done_file)
+        extra = {url: {"state": state} for url, state in ended.items() if current.get(url) != {"state": state}}
+        if not extra:
+            return
+        atomic_write_text(done_file, json.dumps({**current, **extra}, indent=1, sort_keys=True))
+
+
 def _read_cache(file: Path) -> dict[str, dict[str, Any]]:
     try:
         return read_map(file)
@@ -249,29 +277,29 @@ def _read_cache(file: Path) -> dict[str, dict[str, Any]]:
 def _states(output_dir: Path, prs: dict[str, dict[str, Any]], view: Callable[[str], dict[str, Any]],
             now: datetime, max_age_s: int) -> dict[str, dict[str, Any]]:
     """``{url: {state, branch, fork, agents}}``, from the cache when it is fresh and covers every PR, else from the
-    forge. Each change of state is logged (:func:`pr_fixes.note_states`). One refresh at a time (a file lock): a caller that waited for another's refresh uses its answer, so pages
-    and agents polling at once ask the forge once. A registered PR seen merged or closed goes in ``DONE_NAME``."""
+    forge. Each change of state is logged (:func:`pr_fixes.note_states`). One refresh at a time (a file lock): a
+    caller that waited for another's refresh uses its answer, so pages and agents polling at once ask the forge once.
+    A registered PR seen merged or closed goes in ``DONE_NAME``, including when the cache was already fresh and an
+    earlier DONE write never landed."""
     from auditor.pack_loop import REPORT_DIR
 
     file = output_dir / REPORT_DIR / CACHE_NAME
     cached = _read_cache(file)
     if _fresh(cached, prs, now, max_age_s):
+        _record_done(output_dir, _ended_registered(cached, prs))
         return {u: v for u, v in cached.items() if u != "_meta"}
     with locked(file):
         cached = _read_cache(file)
         if _fresh(cached, prs, now, max_age_s):
+            _record_done(output_dir, _ended_registered(cached, prs))
             return {u: v for u, v in cached.items() if u != "_meta"}
         rows = {url: _row(v) for url, v in _views(sorted(prs), view).items()}
+        # The state log, then DONE, then the cache: a PR in DONE is never read again, so its last state is logged first,
+        # and a crash before the cache is written only means the next call reads the forge again.
+        pr_fixes.note_states(output_dir, rows, now)
+        _record_done(output_dir, _ended_registered(rows, prs))
         atomic_write_text(file, json.dumps({"_meta": {"at": now.isoformat(timespec="seconds")}, **rows}, indent=1,
                                            sort_keys=True))
-        pr_fixes.note_states(output_dir, rows, now)
-        if ended := {u: r["state"] for u, r in rows.items()
-                     if r["state"] in ("merged", "closed") and prs[u]["source"] == "registered"}:
-            done_file = output_dir / REPORT_DIR / DONE_NAME
-            with locked(done_file):
-                atomic_write_text(done_file, json.dumps({**read_map(done_file),
-                                                         **{u: {"state": s} for u, s in ended.items()}},
-                                                        indent=1, sort_keys=True))
     return rows
 
 
@@ -346,10 +374,14 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
               "word for what it does (in Claude Code, the code-review skill does this: `/code-review high --fix " + url +
               "`; elsewhere read `gh pr diff " + url + "` file by file for bugs, missed cases and broken house rules). "
               "Re-check each finding's severity against the code, fix what stays MEDIUM or above on the branch, and "
-              "leave LOWs to the nightly scan. You record the review after the push, below.")
-    marker = (f"record the review on the head you just pushed: `gh pr comment {url} --body \"<!-- pre-merge-review "
-              f"head=$(gh pr view {url} --json headRefOid -q .headRefOid) level=high --> <one line: the findings, "
-              "which you fixed, which you left>\"`, with no exploit detail in that line (the PR may be public).")
+              "leave LOWs to the nightly scan. The marker, below, covers only a head you did not write.")
+    marker = (f"if you changed nothing, record the review on the head you reviewed, from its worktree: "
+              f"`gh pr comment {url} --body \"<!-- pre-merge-review head=$(git rev-parse HEAD) level=high -->\n"
+              "<one line: the findings, which you left and why>\"`, with the marker alone on the first line (the check "
+              "ignores it otherwise) and no exploit detail in the second (the PR may be public). If you pushed fix commits, do not record the marker on that new head: a "
+              "second reviewer, not the session that wrote the fixes, reviews those commits and records it. Hand it "
+              "to a subagent with a fresh context, or leave it to a later session: if this PR comes back on your "
+              "list, pass over it.")
     work_step = {"red": fix, "conflict": conflict, "review": review}.get(state, " ".join(
         [f"Do what its state asks. {fix}", conflict, review]))
     # the marker names the head it reviewed, so it comes after the push: a push after it would leave it stale
@@ -389,9 +421,10 @@ def instructions(base_url: str) -> dict[str, Any]:
         "another session holds. If the answer's `mine` is false, your request carried no agent token and the list "
         "is everyone's: stop and say so.",
         *[f"{i}. {s}" for i, s in enumerate(steps(base), start=2)],
-        f"{len(steps(base)) + 2}. Then the next item, from step 1, until the list is empty.",
+        f"{len(steps(base)) + 2}. Then the next item, from step 1, until the list holds nothing but PRs you pushed "
+        "review fixes to: those wait for a second reviewer, so don't take them again.",
         "",
-        "Stop when the list is empty, when a claim answers 401 or names another agent in `attribution`, or after two "
+        "Stop when nothing else is left on the list, when a claim answers 401 or names another agent in `attribution`, or after two "
         "PRs in a row you couldn't move. End with a tally: pushed, reviewed, labelled needs-human (URLs).",
         "",
         untrusted.NOTE,

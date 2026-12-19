@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import agent_tokens, audit_api, opened_prs, pack_loop, pr_lease, unblock
+from auditor import agent_tokens, audit_api, opened_prs, pack_loop, pr_lease, pre_merge_review, unblock
 from tests.test_agent_pack import _client
 from tests.test_mcp_server import _call
 
@@ -442,6 +442,48 @@ def test_the_forge_is_read_through_the_api_when_there_is_a_token(monkeypatch) ->
     assert unblock.state_of(unblock.gh_view(_url(9))) == "merged"
 
 
+def test_a_fresh_cache_still_records_a_merged_registered_pr(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-04622f9ac8: DONE is retried when the cache was written and the DONE write was not."""
+    monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: SLUG if repo == "demo" else "")
+    out = tmp_path / "out"
+    opened_prs.register(out, agent=GROK, repo="demo", pr=9, head="ab" * 20, pack_backed=False)
+    url = unblock.pr_url("demo", 9)
+    d = out / pack_loop.REPORT_DIR
+    d.mkdir(parents=True)
+    (d / unblock.CACHE_NAME).write_text(json.dumps({
+        "_meta": {"at": NOW.isoformat(timespec="seconds")},
+        url: {"state": "merged", "branch": "fix/x", "fork": False, "agents": []},
+    }))
+
+    def view(_url: str) -> dict:
+        raise AssertionError("a fresh cache must not ask the forge")
+
+    unblock.selection(out, view=view, now=NOW)
+    done = json.loads((d / unblock.DONE_NAME).read_text())
+    assert done[url] == {"state": "merged"}
+
+
+def test_a_merge_the_log_missed_is_read_again(tmp_path: Path, monkeypatch) -> None:
+    """A PR in DONE is never read again, so DONE waits for the state log: a failed log write is retried."""
+    monkeypatch.setattr("auditor.merge_trust.github_slug", lambda repo: SLUG if repo == "demo" else "")
+    out = tmp_path / "out"
+    opened_prs.register(out, agent=GROK, repo="demo", pr=9, head="ab" * 20, pack_backed=False)
+    url = unblock.pr_url("demo", 9)
+    note, fail = unblock.pr_fixes.note_states, [True]
+
+    def flaky(*args) -> None:
+        if fail:
+            fail.pop()
+            raise OSError("disk full")
+        note(*args)
+
+    monkeypatch.setattr(unblock.pr_fixes, "note_states", flaky)
+    with pytest.raises(OSError, match="disk full"):
+        unblock.selection(out, view=lambda _u: {"state": "MERGED"}, now=NOW)
+    unblock.selection(out, view=lambda _u: {"state": "MERGED"}, now=NOW)
+    assert [s for _, s in unblock.pr_fixes.timelines(out)[url]] == ["merged"]
+
+
 def test_a_string_number_cannot_leave_the_claim_path_segment(tmp_path: Path, monkeypatch) -> None:
     # GET /audit/work/unblock serves listing(), which puts item["number"] in the claim curl.
     # A slash, question mark or hash must stay inside that one segment, as repo already does.
@@ -467,7 +509,14 @@ def test_the_steps_start_from_origin_and_record_a_review_after_the_push() -> Non
     assert "git worktree add -B fix/x ../demo-pr3 origin/fix/x" in s[1]
     assert "pre-merge-review" not in s[2] and "pre-merge-review" in s[4] and s[4].index("push") < s[4].index("record")
     assert "pre-merge-review" not in " ".join(unblock.steps("https://a", {**item, "state": "red"}))
-    assert "`mine` is false" in unblock.instructions("https://a")["prompt"]
+    assert "pre-merge-review head=$(git rev-parse HEAD) " in s[4]  # the commit reviewed, not the PR's latest
+    # the comment exactly as told must be one the check accepts, or a clean review never turns the status green
+    body = s[4].split('--body "', 1)[1].split('"`', 1)[0].replace("$(git rev-parse HEAD)", "a" * 40)
+    assert pre_merge_review.MARKER_RE.match(body)
+    text = unblock.instructions("https://a")["prompt"]
+    assert "`mine` is false" in text
+    # a PR the session pushed review fixes to stays on its list: without this it reviews its own fixes next
+    assert "those wait for a second reviewer, so don't take them again" in text
 
 
 def test_an_outside_models_review_runs_in_the_fix_loop_on_that_model(tmp_path: Path, monkeypatch) -> None:

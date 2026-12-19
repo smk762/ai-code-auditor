@@ -14,7 +14,6 @@ ROOT = Path(__file__).resolve().parents[1]
 # Where the request's own base is read on purpose, and why.
 ALLOWED = {
     "auditor/routes/review.py": "the MCP page shows a person the address their own browser reached (INVARIANTS.md)",
-    "auditor/routes/ops.py": "the standing-agent handoff: PR #1105 takes it out; drop this line once that is on dev",
 }
 HANDOFFS = ["/audit/work/clear-packs", "/audit/work/unblock", "/audit/prs/opened/handoff?repo=demo&pr=3"]
 

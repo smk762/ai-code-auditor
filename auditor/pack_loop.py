@@ -315,9 +315,12 @@ head before it merges (it touches a sensitive path, the merge policy or the work
 2. Before fixing, re-check each finding's severity against the code: the review over-grades. Fix what stays MEDIUM
    or above on this branch; leave LOWs to the nightly scan. Run only the tests of the files you changed, once.
    Commit (TZ=UTC) and push.
-3. Then record the review on the PR's head as it is after your push (the current head if you changed nothing):
-   gh pr comment {pr_url} --body "<!-- pre-merge-review head=$(gh pr view {pr_url} --json headRefOid -q .headRefOid) level=high -->
-   Pre-merge review: <n> findings; fixed <which>; left for the nightly scan: <n> LOW; not real: <n>."
+3. Record the marker only for a head you examined and did not write. If you pushed fix commits, do not record
+   the marker on that new head: those commits have not been reviewed. Say so in the result and stop; a second
+   reviewer records the marker. If you changed nothing, record it on the head you reviewed, from this worktree (its
+   own HEAD, never the PR's latest: a commit pushed since you started is one you haven't reviewed):
+   gh pr comment {pr_url} --body "<!-- pre-merge-review head=$(git rev-parse HEAD) level=high -->
+   Pre-merge review: <n> findings; left for the nightly scan: <n> LOW; not real: <n>."
    The PR is public: name each finding in a few words, with no exploit detail.
 - If a MEDIUM+ finding can't be fixed safely here, don't record the review: end with cant_fix and the finding.
 - Never make anything pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing a guard
@@ -956,12 +959,20 @@ def _make_worktree(checkout: Path, pack_id: str) -> tuple[Path, str]:
 
 
 def _drop_empty_branch(checkout: Path, branch: str) -> None:
-    """Delete *branch* if it exists, has no commits past ``origin/dev`` and no worktree has it checked out."""
+    """Delete *branch* if it exists, has no commits past ``origin/dev`` and no worktree has it checked out.
+
+    The delete names the SHA that was empty (``update-ref -d``). A commit that lands after the check moves the
+    ref, the delete fails, and the branch is kept."""
     try:
-        if _git(checkout, "rev-list", "--count", f"origin/dev..refs/heads/{branch}").strip() == "0":
-            _git(checkout, "branch", "-D", branch)  # git refuses a branch a worktree has checked out
+        ref = f"refs/heads/{branch}"
+        sha = _git(checkout, "rev-parse", "--verify", ref).strip()
+        if _git(checkout, "rev-list", "--count", f"origin/dev..{sha}").strip() != "0":
+            return
+        if f"\nbranch {ref}\n" in f"\n{_git(checkout, 'worktree', 'list', '--porcelain')}\n":
+            return  # a worktree has it checked out: deleting the ref would strand that checkout
+        _git(checkout, "update-ref", "-d", ref, sha)
     except (subprocess.SubprocessError, OSError):
-        pass  # no such branch, or it's checked out: nothing to drop
+        pass  # no such branch, or it moved, or it's checked out: nothing to drop
 
 
 def billing_mode(today: str | None = None) -> str:
@@ -1209,13 +1220,25 @@ def _is_empty(worktree: Path) -> bool:
 
 
 def remove_if_empty(checkout: str | Path, worktree: Path, branch: str) -> bool:
-    """Remove *worktree* and *branch* when the session left nothing: a clean tree with no commits past origin/dev."""
+    """Remove *worktree* and *branch* when the session left nothing: a clean tree with no commits past origin/dev.
+
+    The check and the delete share the repo git lock. The branch is deleted only while it still points at the
+    commit the check read (``update-ref -d``), so a commit that lands after the check is not deleted: its worktree
+    is put back, since the stranded sweep and :func:`recover` find work only through one."""
     try:
-        if not _is_empty(worktree):
-            return False
         with repo_git_lock(Path(checkout)):
+            if not _is_empty(worktree):
+                return False
+            head = _git(worktree, "rev-parse", "HEAD").strip()
+            if not _is_empty(worktree):  # a commit landed before *head* was read
+                return False
             _git(checkout, "worktree", "remove", str(worktree))
-            _git(checkout, "branch", "-D", branch)
+            try:
+                _git(checkout, "update-ref", "-d", f"refs/heads/{branch}", head)
+            except subprocess.SubprocessError:
+                logger.warning("pack-loop: %s moved while its worktree was being removed; keeping both", branch)
+                _git(checkout, "worktree", "add", "-q", str(worktree), branch)
+                return False
         return True
     except (subprocess.SubprocessError, OSError):
         return False

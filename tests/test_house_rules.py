@@ -251,3 +251,12 @@ def test_the_documented_api_base_is_https(doc: str) -> None:
     bases = re.findall(r"(?:audit API base \(`|AI_AUDIT_PUBLIC_BASE_URL=)(\S+?)[`\s]", text)
     assert bases, f"{doc}: documents no API base"
     assert not [b for b in bases if b.startswith("http://")], f"{doc}: the API base must be https://, not {bases}"
+
+
+def test_the_pre_merge_marker_does_not_cover_commits_the_reviewer_just_wrote() -> None:
+    """pack-ai-code-auditor-08ea59d315: a reviewer's own fix commits are not the reviewed head."""
+    text = (Path(__file__).resolve().parents[1] / "auditor/house_rules.md").read_text(encoding="utf-8")
+    assert "do not record the marker" in text
+    assert "on that new head" in text
+    assert "second reviewer" in text
+    assert "session that wrote the fixes" in text

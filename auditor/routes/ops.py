@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from auditor.api_models import answers
@@ -77,18 +77,20 @@ def get_standing_agents(out_dir: str = Depends(output_dir)) -> JSONResponse:
 
 @router.get("/audit/standing-agents/{agent_id}/handoff", responses=answers(StandingHandoff))
 def get_standing_agent_handoff(
-    request: Request,
     agent_id: str,
     format: Literal["json", "text"] = Query(default="json"),  # query-parameter name
     out_dir: str = Depends(output_dir),
 ):
     """One run's instructions for a recurring agent job: what its schedule fetches, and what the timers page copies a
-    line fetching. Read-only, no auth; a stopped or ended job's say not to run."""
+    line fetching. Read-only, no auth; a stopped or ended job's say not to run.
+
+    The fetch URL is the configured public base, or a path on this host when that is unset. The request's Host
+    header is never copied into the prompt: this route has no auth, and that header is the caller's."""
     from auditor import standing_agents
     from conductor.publish import public_base_url
 
     try:
-        res = standing_agents.handoff(agent_id, out_dir, public_base_url() or str(request.base_url).rstrip("/"))
+        res = standing_agents.handoff(agent_id, out_dir, public_base_url())
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
     except ValueError as exc:
