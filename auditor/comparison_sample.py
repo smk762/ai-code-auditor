@@ -31,7 +31,6 @@ It informs a person; nothing here reads or moves a rank.
 """
 from __future__ import annotations
 
-import contextlib
 import json
 import logging
 import math
@@ -450,54 +449,6 @@ class RepoGuard:
         return deal
 
 
-def _ledger_hold(usd: float) -> Any:
-    from auditor.pack_loop import LANE
-    from auditor.spend_ledger import get_ledger
-
-    return get_ledger().hold(LANE, usd)
-
-
-def reserving(worker: Callable[..., Any], hold: Callable[[float], Any] | None = None) -> Callable[..., Any]:
-    """*worker*, with a Claude session's dollar cap reserved in the spend ledger's ``pack_loop`` lane while it runs.
-
-    Alone, the loop checks the month's ledger lane (``month_left``), then starts the session, and nothing else spends
-    in between. With lanes side by side, the fix-loop lanes spend in the same ledger lane during a Claude session,
-    so that check alone could let the month pass its cap by what they spent meanwhile. Each fix-loop turn reserves
-    its own worst case (``fix_loop``: ``ledger.hold``), atomically, and sees this reservation; a Claude session whose
-    cap doesn't fit ends the Claude lane's night (``month_budget``) before anything is spent. A plan-billed session
-    isn't money and reserves nothing."""
-    from auditor.pack_loop import ANTHROPIC, NotStarted, billing_for, route
-    from auditor.providers import provider_of
-    from auditor.spend_ledger import BudgetExceeded
-
-    def work(pick: Any, *, budget_usd: float, model: str | None = None, **kw: Any) -> Any:
-        if provider_of(model or route(pick).model) != ANTHROPIC or billing_for(pick.id) == "plan":
-            return worker(pick, budget_usd=budget_usd, model=model, **kw)
-        with contextlib.ExitStack() as stack:
-            try:
-                stack.enter_context((hold or _ledger_hold)(budget_usd))
-            except BudgetExceeded as exc:
-                raise NotStarted("month_budget", f"budget: the next session's ${budget_usd:.2f} cap doesn't fit "
-                                                 f"what the month has left ({exc})"[:300]) from None
-            return worker(pick, budget_usd=budget_usd, model=model, **kw)
-
-    return work
-
-
-def _premint(agents: list[str]) -> None:
-    """Each arm's session token, before the lanes start. ``agent_tokens.session_token`` reads, mints and writes the
-    session store without a lock, so two lanes minting at once would lose one's entry (an extra live token, never a
-    wrong one). A stored token is reused while it has a day left (30-day tokens), so none is minted during the run."""
-    from auditor import agent_tokens
-
-    for agent in agents:
-        try:
-            agent_tokens.session_token(agent)
-        except Exception as exc:  # noqa: BLE001 — the session says so itself when it can't get one
-            # the class only: a YAML error from the session store quotes the line it choked on, a raw token
-            logger.warning("compare run: no session for %s yet: %s", agent, type(exc).__name__)
-
-
 def _lane_summary(agents: list[str], rep: Any) -> dict[str, Any]:
     from auditor.pack_loop import session_agent
 
@@ -520,8 +471,8 @@ def run(output_dir: str | Path, name: str, *, budget_usd: float, deadline: datet
     "three in a row without a decision" are each one lane's alone, so they bind as in one run, and each lane checks
     the deadline before each session. Once, around the lanes: the run lock, recovery, and the CI pass before and
     after (no fix session runs beside a lane). Between the lanes: :class:`RepoGuard` (one session per repo
-    checkout), :func:`reserving` (the month's ledger lane, which Claude and fix-loop sessions share) and
-    :func:`_premint` (the session token store). *loop_kw* goes to each lane's ``pack_loop.run`` (tests: *worker*,
+    checkout), :func:`pack_loop.reserving` (the month's ledger lane, which Claude and fix-loop sessions share) and
+    :func:`pack_loop.premint` (the session token store). *loop_kw* goes to each lane's ``pack_loop.run`` (tests: *worker*,
     *holds*, *month_left*)."""
     from auditor import limits
     from auditor import pack_loop as loop
@@ -574,7 +525,7 @@ def run(output_dir: str | Path, name: str, *, budget_usd: float, deadline: datet
                 budget_usd=float(room or 0.0) if lane == ANTHROPIC else 0.0,
                 per_pack_usd=per_pack, deadline=deadline, ids=ids, report=reps[lane], locked=True,
                 ci=lambda *a, **k: [], recover_map={}, order=guard.order(lane, deadline=deadline, arms=arm_of), latest=False,
-                worker=reserving(loop_kw.get("worker") or loop.work_one, hold), sync=synced, **kw)
+                worker=loop.reserving(loop_kw.get("worker") or loop.work_one, hold), sync=synced, **kw)
             if got is not None:
                 reps[lane] = got
         except BaseException as exc:  # noqa: BLE001 — kept, and raised once every lane has stopped
@@ -591,7 +542,7 @@ def run(output_dir: str | Path, name: str, *, budget_usd: float, deadline: datet
                                 sync=synced)  # last night's PRs
                 rep.ci += first
                 loop._append_ci(out, first)
-                _premint([a.agent for a in c.arms])
+                loop.premint([a.agent for a in c.arms])
                 threads = [threading.Thread(target=lane_run, args=(k, v["ids"], after_ci(k)),
                                             name=f"compare-lane-{k}") for k, v in by_lane.items()]
                 for t in threads:
