@@ -343,18 +343,21 @@
      "INFO": 1
     },
     "harbour": {
+     "CRITICAL": 0,
      "HIGH": 3,
      "MEDIUM": 6,
      "LOW": 5,
      "INFO": 1
     },
     "lantern": {
+     "CRITICAL": 0,
      "HIGH": 2,
      "MEDIUM": 6,
      "LOW": 5,
      "INFO": 1
     },
     "quarry": {
+     "CRITICAL": 0,
      "HIGH": 3,
      "MEDIUM": 5,
      "LOW": 5,

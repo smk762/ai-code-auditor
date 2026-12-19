@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from auditor import ui_wiki
+from auditor import ui_runs, ui_wiki
 from auditor.agent_pack import AgentCodingPack, rebuild_index, write_pack
 from auditor.db import AuditRun, FindingRecord
 
@@ -97,6 +97,19 @@ def test_trends_end_at_the_run_asked_for(client: TestClient, runs: Path) -> None
     assert newest["history"][-1]["new_repos"] == ["harbour"]
     for page in ("list", "trends"):
         assert client.get(f"/audit/findings/{page}.json?run_id=nope").status_code == 404
+
+
+def test_trends_by_repo_lists_every_severity_including_zero(client: TestClient, runs: Path) -> None:
+    """A repo with no CRITICAL rows still has the key as 0. Omitting it is not a zero."""
+    d = _get(client, "/audit/findings/trends.json")
+    assert d["history"]
+    for point in d["history"]:
+        for repo, counts in point["by_repo"].items():
+            assert list(counts)[:len(ui_runs.SEVERITIES)] == list(ui_runs.SEVERITIES), (point["run_id"], repo)
+    # run-1 stored HIGH and LOW for forge only; harbour is first counted on the last run, as one HIGH.
+    assert d["history"][0]["by_repo"]["forge"] == {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 0, "LOW": 1, "INFO": 0}
+    assert d["history"][-1]["by_repo"]["harbour"]["CRITICAL"] == 0
+    assert d["history"][-1]["by_repo"]["harbour"]["HIGH"] == 1
 
 
 def test_before_the_first_run_the_pages_get_an_empty_answer(client: TestClient, memdb) -> None:
