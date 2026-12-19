@@ -74,7 +74,8 @@ comparisons:
     arms:
       - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon, share_pct: 10}
       - {agent: "fix-loop:gemini-4-carbon", model: gemini/gemini-4-carbon, share_pct: 25}  # 4.00 in / 20.00 out per 1M
-  # Outside models (auditor/fix_loop.py): of MEDIUM, Neon 10%, Grok 10% and Hydrogen 25% (added 2026-12-16); of LOW,
+  # Outside models (auditor/fix_loop.py): of MEDIUM, Neon 10%, Grok 10% and Hydrogen 25% (added 2026-12-16) and
+  # Helium 25% (added 2026-12-19, after Hydrogen's band: same price, so the two compare on resolve rate); of LOW,
   # Neon 10% (stopped 2026-12-13), Grok 50% (10% until 2026-12-10), and 25% split evenly between Gemini 3.8 Flash and
   # Gemini 3.5 Flash-Lite (added 2026-12-16; 2.5 Flash-Lite returned 404 for new API callers). Both use the salt
   # "outside-1" so existing packs keep their arms; new Gemini bands sit after Grok's so neither Neon's nor Grok's packs move.
@@ -85,6 +86,7 @@ comparisons:
       - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon, share_pct: 10}          # 3.00 in / 15.00 out per 1M
       - {agent: "fix-loop:grok-4.7", model: xai/grok-4.7, share_pct: 10}                       # 2.00 in / 6.00 out per 1M
       - {agent: "fix-loop:gemini-4-hydrogen", model: gemini/gemini-4-hydrogen, share_pct: 25}  # 1.50 in / 7.50 out per 1M
+      - {agent: "fix-loop:gemini-helium", model: gemini/gemini-helium, share_pct: 25}          # 1.50 in / 7.50 out per 1M
   - name: outside-low
     tier: LOW
     salt: outside-1

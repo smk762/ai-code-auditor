@@ -58,7 +58,7 @@ GEMINI_STOPPED = {"LOW", "INFO"}
 def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
     """Oracle for the checked-in comparisons.yaml split:
     - HIGH (salt outside-high): 0-10% Neon, 10-35% Carbon, rest Opus.
-    - MEDIUM (salt outside-1): 0-10% Neon, 10-20% Grok, 20-45% Hydrogen, rest Sonnet.
+    - MEDIUM (salt outside-1): 0-10% Neon, 10-20% Grok, 20-45% Hydrogen, 45-70% Helium, rest Sonnet.
     - LOW/INFO (salt outside-1): 0-10% Neon (stopped, falls through), 10-60% Grok, 60-72.5% 3.8 Flash,
       72.5-85% 3.5 Flash-Lite, rest Haiku/Sonnet 50/50."""
     if severity == "HIGH":
@@ -71,7 +71,8 @@ def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
         return pack_loop.MODEL
     point = _h("outside-1", pid) % 10000 / 100
     arms = (
-        (("gemini/gemini-4-neon", 10.0), ("xai/grok-4.7", 10.0), ("gemini/gemini-4-hydrogen", 25.0))
+        (("gemini/gemini-4-neon", 10.0), ("xai/grok-4.7", 10.0), ("gemini/gemini-4-hydrogen", 25.0),
+         ("gemini/gemini-helium", 25.0))
         if severity == "MEDIUM" else
         (("gemini/gemini-4-neon", 10.0), ("xai/grok-4.7", 50.0),
          ("gemini/gemini-3.8-flash", 12.5), ("gemini/gemini-3.5-flash-lite", 12.5))
