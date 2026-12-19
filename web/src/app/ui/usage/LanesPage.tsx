@@ -155,7 +155,7 @@ export function LanesPage() {
             <Card span={8} title="Spend per day, by lane" hint="Which days were hungry, and which lane drove them."><Daily data={data} /></Card>
             <Card span={4} title="Share by lane" hint="Of the spend in the selected range."><Share data={data} /></Card>
             <Card title="Hungriest processes" hint="Lane · repo or conductor mission, the most expensive first; the rest are added up in the last row."><Processes rows={data.processes} /></Card>
-            <Card span={7} title="Spend by hour of day" hint="Darker is more spend in that hour (the server's local time). Spikes line up with the 00:30 conductor, the 01:30 batch review and the hourly merge audits."><Heat data={data} /></Card>
+            <Card span={7} title="Spend by hour of day" hint="Darker is more spend in that hour (the server's local time). Spikes line up with the 00:30 conductor, the 00:45 batch review and the hourly merge audits."><Heat data={data} /></Card>
             <Card span={5} title="Hungriest hours" hint="The 10 most expensive single hours in the range."><TopHours rows={data.top_hours} /></Card>
           </Grid>
         </>

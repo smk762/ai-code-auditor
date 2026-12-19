@@ -219,6 +219,16 @@ def test_before_the_run_log_kept_the_token_a_session_joins_by_its_pack() -> None
     assert by_id["request:r-val"].session_id == SID and by_id["request:r-claim"].session_id == SID
 
 
+def test_sessions_of_one_agent_that_overlap_each_keep_their_own_packs_requests() -> None:
+    # the nightly loop runs sessions side by side on one agent's token: the request's pack says whose it is
+    fx = _fixture()
+    beside = {**fx["loop_runs"][0], "pick": {"id": "pack-other", "repo": "r", "severity": "MEDIUM"},
+              "session_id": "s-beside"}
+    for runs in ([beside, *fx["loop_runs"]], [*fx["loop_runs"], beside]):
+        by_id = {r.id: r for r in _build({**fx, "loop_runs": runs})[0]}
+        assert by_id["request:r-val"].session_id == SID and by_id["request:r-claim"].session_id == SID
+
+
 # ── nothing secret ───────────────────────────────────────────────────────────
 
 @pytest.fixture

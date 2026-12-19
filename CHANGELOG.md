@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Pack loop, three at a time:** the nightly loop runs `pack_loop.night_sessions` sessions at once (3), at most
+  `pack_loop.night_sessions_per_provider` (2) on one provider, so Grok and Gemini work side by side. The batch review
+  now starts at 00:45 (was 01:30), which gives the loop 45 more minutes.
 - **merge_bot:** asks the server every 5 minutes to merge the green pack-loop PRs whose agent may merge them, by rank
   or a person's grant. Every other green PR shows the server's reason on `/ui/prs/fixes`.
 - **Cleanup crew:** the PR scanner is now three bots, each on its own 5-minute timer and switch
