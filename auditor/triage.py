@@ -5,7 +5,8 @@ many packs in one file in a single PR, and what the loop may not touch. :func:`l
 those three kinds of task, each pack in at most one:
 
 * ``urgent``: one CRITICAL or HIGH pack;
-* ``file``: a file with at least :data:`MIN_FILE_PACKS` open packs the loop could take, worth one PR;
+* ``file``: a file with at least :data:`MIN_FILE_PACKS` open packs, worth one PR, not counting those whose feedback
+  stops the loop (``pack_loop.BLOCKING_FEEDBACK``: judged wrong, too big for one PR, or untestable);
 * ``person``: a file (or a pack with none) whose change needs a person (``pack_loop.person_only``), so no night clears it.
 
 Left out: a pack blocked on another repo, as the hand-off leaves it out, and one a fixed comparison sample is waiting
@@ -70,7 +71,7 @@ def tasks(output_dir: str | Path, base_url: str) -> list[dict[str, Any]]:
         path = work.repo_path(e)
         if why:
             files["person", repo, path or pid, why].append(e)
-        elif path:
+        elif path and not any(f.get("category") in pack_loop.BLOCKING_FEEDBACK for f in pack_feedback.for_pack(out, pid)):
             files["file", repo, path, ""].append(e)
     found += [_task(kind, repo, es, base_url, why) for (kind, repo, _, why), es in files.items()
               if kind == "person" or len(es) >= MIN_FILE_PACKS]

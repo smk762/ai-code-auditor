@@ -88,7 +88,7 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 ### `triage_list(repo, kind, limit)`
 
-**Read-only.** The tasks most worth an interactive session in repo (omit: every repo), best first. kind: urgent (one CRITICAL or HIGH pack), file (a file with many open packs, worth one PR), person (a change the nightly loop may not make: it needs a person and a harness-change record, so agree it with the user first). Each task has its pack ids; about describes the tasks by number. To pick one up, call work_handoff with its ids and repo and follow the prompt. This claims nothing.
+**Read-only.** The tasks most worth an interactive session in repo (omit: every repo), best first. kind: urgent (one CRITICAL or HIGH pack), file (a file with many open packs, worth one PR), person (a change the nightly loop may not make). Any task with a why, urgent ones included, needs a person and a harness-change record, which the hand-off doesn't say: agree it with the user first. Each task has its pack ids; about describes the tasks by number. To pick one up, call work_handoff with its ids and repo and follow the prompt. This claims nothing.
 
 ### `unblock_list()`
 
