@@ -93,7 +93,8 @@ def test_public_variant_keeps_raw_drafts_and_dropped_claims_out_of_the_export(tm
     assert "RAW SECRET DRAFT" not in blob and "internal claim" not in blob
     assert page["dropped_claims"] == [] and page["dropped_claim_count"] == 1
     assert not (tmp_path / "wiki" / "_raw_public").exists()
-    raw = "".join(p.read_text() for p in (tmp_path / "wiki").rglob("*.md"))
+    # every regular file, not only *.md: INDEX.json and any other extension must not hold the draft or claim
+    raw = "".join(p.read_text() for p in tmp_path.rglob("*") if p.is_file())
     assert "RAW SECRET DRAFT" not in raw and "internal claim" not in raw
 
 
