@@ -134,6 +134,30 @@
        "finding_class": "resource_leak",
        "models_said": "",
        "file_path": "harbour/x.py"
+      },
+      {
+       "pack_id": "pack-harbour-00000000ae",
+       "repo": "harbour",
+       "title": "Socket left open when the write fails",
+       "finding_class": "resource_leak",
+       "models_said": "",
+       "file_path": "harbour/y.py"
+      },
+      {
+       "pack_id": "pack-lantern-00000000af",
+       "repo": "lantern",
+       "title": "Temp file not removed after a crash",
+       "finding_class": "resource_leak",
+       "models_said": "",
+       "file_path": "lantern/x.py"
+      },
+      {
+       "pack_id": "pack-quarry-00000000b0",
+       "repo": "quarry",
+       "title": "Lock file kept after the process exits",
+       "finding_class": "resource_leak",
+       "models_said": "",
+       "file_path": "quarry/x.py"
       }
      ]
     },
@@ -147,6 +171,43 @@
        "finding_class": "resource_leak",
        "models_said": "",
        "file_path": "forge/x.py"
+      },
+      {
+       "pack_id": "pack-forge-00000000b1",
+       "repo": "forge",
+       "title": "Database connection not returned to the pool",
+       "finding_class": "resource_leak",
+       "models_said": "",
+       "file_path": "forge/y.py"
+      },
+      {
+       "pack_id": "pack-lantern-00000000b2",
+       "repo": "lantern",
+       "title": "Timer left running after the page closes",
+       "finding_class": "resource_leak",
+       "models_said": "",
+       "file_path": "lantern/y.py"
+      }
+     ]
+    },
+    {
+     "size": 2,
+     "packs": [
+      {
+       "pack_id": "pack-quarry-00000000b3",
+       "repo": "quarry",
+       "title": "Stdout pipe left open after the child exits",
+       "finding_class": "resource_leak",
+       "models_said": "",
+       "file_path": "quarry/y.py"
+      },
+      {
+       "pack_id": "pack-harbour-00000000b4",
+       "repo": "harbour",
+       "title": "Directory handle kept across a retry",
+       "finding_class": "resource_leak",
+       "models_said": "",
+       "file_path": "harbour/z.py"
       }
      ]
     }

@@ -58,6 +58,29 @@ def test_a_new_class_group_says_whether_the_models_already_agree_on_a_class() ->
     assert cr.build(packs, pairs)["new_class"][0]["verdict"] == "no_agreed_class"
 
 
+def test_a_split_puts_every_pack_of_the_class_in_exactly_one_group() -> None:
+    """Outliers are not dropped: the class total is the sum of the group sizes, and each list is that size."""
+    packs = ([_p(f"g{i}", "L") for i in range(4)] + [_p(f"h{i}", "L") for i in range(3)]
+             + [_p("o0", "L"), _p("o1", "L")])
+    pairs = [("g0", "g1", .05), ("g1", "g2", .05), ("g2", "g3", .05), ("h0", "h1", .05), ("h1", "h2", .05)]
+    s, = cr.build(packs, pairs)["split"]
+    assert s["finding_class"] == "L"
+    assert s["packs"] == sum(g["size"] for g in s["groups"]) == len(packs)
+    assert sorted(g["size"] for g in s["groups"]) == [1, 1, 3, 4]
+    listed = [p["pack_id"] for g in s["groups"] for p in g["packs"]]
+    assert sorted(listed) == sorted(p["pack_id"] for p in packs) and len(listed) == len(set(listed))
+    assert all(g["size"] == len(g["packs"]) for g in s["groups"])
+
+
+def test_the_class_review_fixture_split_reconciles() -> None:
+    path = Path(__file__).resolve().parents[1] / "web" / "fixtures" / "labelling" / "class-review.json"
+    if not path.is_file():
+        pytest.skip("no web fixtures")
+    for s in json.loads(path.read_text(encoding="utf-8"))["split"]:
+        assert s["packs"] == sum(g["size"] for g in s["groups"]), s["finding_class"]
+        assert all(g["size"] == len(g["packs"]) for g in s["groups"]), s["finding_class"]
+
+
 def test_one_neighbour_or_a_split_vote_suggests_nothing() -> None:
     packs = [_p("x1", "X"), _p("x2", "X"), _p("z1", "Z"), _p("u")]
     assert cr.build(packs, [("u", "x1", .05)])["suggestions"] == []  # one vote
