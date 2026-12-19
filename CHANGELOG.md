@@ -47,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **validate_patch runs a suite in parallel** where the repo's own CI does (`pytest -n`), on `validate.test_workers`
+  (6) workers. This repo's suite takes about 2.5 minutes instead of 10 to 16.
 - **Listed models and per-agent work tokens:** Restricted pack claims and validations to listed
   models with per-agent work-scoped tokens (`AI_AUDIT_AGENT_TOKEN`), plus launcher token checks and
   validation result reuse (#933, #1012, #1021, #1069).
