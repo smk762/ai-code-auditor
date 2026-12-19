@@ -211,7 +211,10 @@ def test_collect_refuses_a_unit_name_that_escapes_the_unit_dir(tmp_path: Path) -
     outside = tmp_path / "outside.timer"
     outside.write_text("")
 
+    calls: list[list[str]] = []
+
     def run(cmd: list[str]) -> str:
+        calls.append(cmd)
         if cmd[:3] == ["systemctl", "--user", "list-units"]:
             return "../../outside.timer loaded active waiting x\n"
         if cmd[:3] == ["systemctl", "--user", "list-timers"]:
@@ -223,5 +226,9 @@ def test_collect_refuses_a_unit_name_that_escapes_the_unit_dir(tmp_path: Path) -
         raise AssertionError(cmd)
 
     snap = timers.collect(tmp_path, runner=run, unit_dir=units)
-    assert all(u["unit"] != "../../outside" for u in snap["units"])
+    assert not [u["unit"] for u in snap["units"]
+                if ".." in u["unit"] or "/" in u["unit"] or "outside" in u["unit"]]
+    # the escaped name must never reach systemctl or journalctl either
+    asked = [c for c in calls if c[:3] != ["systemctl", "--user", "list-units"]]
+    assert not [c for c in asked if any("outside" in a or ".." in a for a in c)]
     assert {u["unit"] for u in snap["units"]} >= {"ai-audit-batch", "ai-audit-loop"}
