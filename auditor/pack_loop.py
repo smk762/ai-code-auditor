@@ -85,6 +85,7 @@ comment, as the house rules say. The PRs it follows are kept in ``pack_loop/prs.
 Tests and ``validate_patch`` run only when a rule in :data:`TEST_RULES` calls for them. Each session's transcript is
 read after it ends (:func:`session_metrics`): its test runs, full-suite runs, ``validate_patch`` calls and CI watches,
 with minutes, go on its line, and a breach of the rules is listed there (``breaches``), so it shows in the report.
+A screened copy is kept (:mod:`auditor.session_transcripts`), since Claude Code and a discarded box delete theirs.
 
 Every pick appends one line to ``pack_loop/<date>.jsonl`` in the output dir: the pack, the session's cost, turns
 and duration, what it ran, the pack's status after, and the PR, with the session token's sha256 prefix and its token
@@ -108,6 +109,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
@@ -134,6 +136,7 @@ from auditor import (
     pr_lease,
     risk,
     rule_hold,
+    session_transcripts,
     suspension,
     untrusted,
     work,
@@ -1152,8 +1155,10 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
                 **({"box_refused": True} if box is not None else {})}
     # the prefix the action log writes for the session's requests (never the token): the action record joins them
     sha = {"token_sha": agent_tokens.digest(token)[:agent_tokens.SHA_SHOWN]}
+    # named up front, so a session that times out or prints no JSON still has an id to find its transcript by
+    sid = str(uuid.uuid4())
     args = ["-p", prompt, "--output-format", "json", "--model", model, "--effort", EFFORT, "--permission-mode", "auto",
-            "--max-budget-usd", f"{budget_usd:.2f}"]
+            "--max-budget-usd", f"{budget_usd:.2f}", "--session-id", sid]
     if box is None:
         cmd, env = [binary, *args, "--settings", str(settings)], session_env(billing=billing, agent_token=token)
     else:
@@ -1168,7 +1173,7 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
         proc = _run_group(cmd, cwd=box.dir if box else cwd, timeout_s=timeout_s, env=env)
     except subprocess.TimeoutExpired:
         return {**_unpriced(f"session timed out after {timeout_s}s", ran=True, budget_usd=budget_usd, model=model,
-                            note=note, billing=billing, agent=agent), **sha}
+                            note=note, billing=billing, agent=agent), **sha, "session_id": sid}
     finally:
         if box is not None:
             agent_box.stop(box)  # a killed docker client leaves its container running
@@ -1176,7 +1181,8 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
         res = json.loads(proc.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         return {**_unpriced((proc.stderr or proc.stdout)[-500:], ran=bool((proc.stdout or "").strip()),
-                            budget_usd=budget_usd, model=model, note=note, billing=billing, agent=agent), **sha}
+                            budget_usd=budget_usd, model=model, note=note, billing=billing, agent=agent), **sha,
+                "session_id": sid}
     if billing == "api":
         record_spend(res, model, note, agent=agent)
     return {**res, **sha} if isinstance(res, dict) else res
@@ -1455,6 +1461,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             o.tokens = session_tokens(res)
             path = agent_box.transcript(box, o.session_id) if box is not None else transcript_path(o.session_id)
             o.tools, o.breaches = session_metrics(path)
+            session_transcripts.keep(path, output_dir, o.session_id, base=box.state if box is not None else None)
         o.result_line = _result_line(res.get("result") or "")
         if o.is_error:
             o.error = str(res.get("result") or "")[:500]
@@ -1958,6 +1965,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
             r.tokens = session_tokens(res)
             path = agent_box.transcript(box, r.session_id) if box is not None else transcript_path(r.session_id)
             r.tools, r.breaches = session_metrics(path)
+            session_transcripts.keep(path, output_dir, r.session_id, base=box.state if box is not None else None)
         if res.get("is_error"):
             r.error = str(res.get("result") or "")[:500]
         finished = True
@@ -2191,6 +2199,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             return rep
         if not locked:
             rep.recovered = recover(out, api, recover_map if recover_map is not None else checkouts())
+            if kept := session_transcripts.catch_up(out):  # before the sweep below deletes old boxes
+                logger.info("pack-loop: kept %d transcript(s) an earlier run left behind", kept)
             if agent_box.wanted() and (swept := agent_box.sweep(agent_box.load_config())):
                 logger.info("pack-loop: removed %d leftover agent box(es): %s", len(swept), ", ".join(swept))
         # The kill switch (#273): a suspension of every scope starts nothing, CI fixes included. Every write a
