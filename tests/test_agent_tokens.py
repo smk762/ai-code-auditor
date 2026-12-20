@@ -256,8 +256,8 @@ def test_a_short_reland_review_is_refused_not_held(api: TestClient) -> None:
 
 
 def test_a_status_change_says_which_agent_the_server_credits(api: TestClient) -> None:
-    # #503: an MCP connection carried the shared token, every claim succeeded, and nothing said no agent was
-    # credited until autonomy/decide answered "unknown" on the PR.
+    """#503: the status answer names the agent the server credits. A shared-token connection used to get
+    no such signal, so the only later sign was autonomy/decide naming nobody."""
     tok = agent_tokens.add("cursor", "work")
     r = api.post("/audit/packs/pack-a/status", headers=_h(tok), json={"status": "claimed"})
     assert r.status_code == 200 and r.json()["attribution"] == {"agent": "cursor"}, r.text
@@ -285,6 +285,15 @@ def test_a_blank_agent_is_refused_never_every_agent(blank: str) -> None:
         agent_tokens.revoke(agent=blank)
     for t in toks:
         agent_tokens.resolve(t)  # still live
+
+
+def test_status_credit_file_has_no_workaround_comment() -> None:
+    """The #503 credit gap is closed on the status route, so this file must not keep a comment that the
+    workaround scan reads as holding that signal for a later check."""
+    from auditor import workaround
+
+    hits = workaround.scan("ai-code-auditor", Path(__file__).parents[1], ["tests/test_agent_tokens.py"])
+    assert hits == [], [(h.line, h.title) for h in hits]
 
 
 def test_suite_token_vars_covers_every_listed_model() -> None:
