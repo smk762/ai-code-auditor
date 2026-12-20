@@ -326,6 +326,7 @@ def test_each_outside_models_share_tier_and_agent_are_shown(set_limits, set_comp
     assert c["arms"][0]["night_budget_usd"] == 1 and c["arms"][0]["outside"] and c["salt"] == "outside-1"
     order = [r["tier"] for r in tiers["rules"]]
     assert order.index("compare") > order.index("opus") and order.index("compare") < order.index("sonnet")
+    assert "haiku" in order  # LOW's own model, under the name pack_loop.route gives it
 
 
 def test_the_policy_file_is_named_relative_to_the_checkout(monkeypatch) -> None:

@@ -402,6 +402,11 @@ def security_reason(pick: Pick, *, cfg: Any = None) -> str:
         return f"autonomy config unreadable ({exc})"[:200]
 
 
+def tier_label(tier: str) -> str:
+    """What a route to *tier*'s own model is called: the model's short name, else the tier's."""
+    return {MODEL: "opus", SONNET: "sonnet", HAIKU: "haiku"}.get(TIER_MODEL[tier], tier.lower())
+
+
 def route(pick: Pick) -> Route:
     """Opus for CRITICAL and for any security pack. The rest by the hash-split comparisons of the pick's tier
     (:func:`auditor.comparisons.walk`, holds by :func:`arm_hold`); what none deals goes to the tier's model
@@ -420,8 +425,7 @@ def route(pick: Pick) -> Route:
         return Route(got.arm.model, "compare", f"{pick.severity}, {got.comparison.name}: {dealt}{held}",
                      got.comparison.name)
     model = TIER_MODEL[tier]
-    kind = {MODEL: "opus", SONNET: "sonnet", HAIKU: "haiku"}.get(model, tier.lower())
-    return Route(model, kind, pick.severity + held)
+    return Route(model, tier_label(tier), pick.severity + held)
 
 
 @dataclass
