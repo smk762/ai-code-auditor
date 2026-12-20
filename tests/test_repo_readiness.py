@@ -378,6 +378,55 @@ def test_nothing_that_resolves_closes_gates_or_decides_autonomy_reads_it() -> No
 
 # ── level against outcomes ───────────────────────────────────────────────────
 
+def test_out_of_range_levels_stay_in_the_comparison(tmp_path: Path) -> None:
+    """A stored level outside 0–4 must not vanish when a named-repo run keeps the others' last result.
+
+    ``ai-audit readiness --repo`` (and the nightly named-repo path) reloads ``repo_readiness.json`` and
+    passes those levels straight to ``compare``. A 5, a -1, a float 2.0, a non-integral float and a
+    non-numeric string used to be grouped and then omitted from ``by_level``, counts included.
+    """
+    import yaml
+
+    out = tmp_path / "out"
+    (out / "agent_packs").mkdir(parents=True)
+    stored = {
+        "high": {"level": 5, "name": "?", "checks": [], "failing": [], "next_level": []},
+        "neg": {"level": -1, "name": "?", "checks": [], "failing": [], "next_level": []},
+        "floaty": {"level": 2.0, "name": "Checked", "checks": [], "failing": [], "next_level": []},
+        "fractional": {"level": 2.5, "name": "?", "checks": [], "failing": [], "next_level": []},
+        "weird": {"level": "ready", "name": "ready", "checks": [], "failing": [], "next_level": []},
+        "textnum": {"level": "2", "name": "Checked", "checks": [], "failing": [], "next_level": []},
+        "known": {"level": 2, "name": "Checked", "checks": [], "failing": [], "next_level": []},
+    }
+    (out / rr.REPORT_NAME).write_text(json.dumps({"repos": stored}))
+    notes = {
+        "high": ("resolved", "validate_patch passed tool=pytest evidence=repro"),
+        "neg": ("unverified", ""),
+        "floaty": ("resolved", "validate_patch passed tool=pytest evidence=repro"),
+        "fractional": ("unverified", ""),
+        "weird": ("unverified", ""),
+        "textnum": ("unverified", ""),
+        "known": ("resolved", "validate_patch passed tool=pytest evidence=waiver"),
+    }
+    for name, (status, note) in notes.items():
+        (out / "agent_packs" / f"{name}.yaml").write_text(
+            yaml.safe_dump(_pack(name, status, note, repo=name)))
+    cfg = tmp_path / "mirrors.yaml"
+    cfg.write_text("mirrors:\n" + "".join(
+        f"  - name: {name}\n    path: {tmp_path / 'nope' / name}\n" for name in (*stored, "fresh")))
+    rep = rr.run(out, mirrors_path=cfg, repos=["fresh"], ci_status=lambda repo, sha: rr.Result(UNKNOWN, "skip"))
+    by = {g["level"]: g for g in rep["comparison"]["by_level"]}
+    seen = sorted(name for g in rep["comparison"]["by_level"] for name in g["repos"])
+    assert seen == ["floaty", "fractional", "fresh", "high", "known", "neg", "textnum", "weird"]
+    assert by["2"]["repos"] == ["floaty", "known", "textnum"]
+    assert by["2"]["resolved"] == 2 and by["2"]["waived"] == 1 and by["2"]["unverified"] == 1
+    assert by["2"]["name"] == "Checked"
+    assert set(by["unknown"]["repos"]) == {"fractional", "fresh", "high", "neg", "weird"}
+    assert by["unknown"]["resolved"] == 1 and by["unknown"]["waived"] == 0 and by["unknown"]["unverified"] == 3
+    assert by["unknown"]["name"] == "unknown"
+    assert set(by) <= {"0", "1", "2", "3", "4", "unknown"}
+
+
 def test_the_report_compares_level_with_waived_and_unverified_rates_with_sample_sizes(tmp_path: Path) -> None:
     packs = [tm.pack_view(_pack("a", "resolved", "validate_patch passed tool=pytest evidence=repro")),
              tm.pack_view(_pack("b", "resolved", "validate_patch passed tool=pytest evidence=waiver")),

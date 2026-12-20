@@ -1265,11 +1265,31 @@ def _rates(c: dict[str, int]) -> dict[str, Any]:
             "insufficient": judged < MIN_SAMPLE}
 
 
+def _comparison_level(level: Any) -> str:
+    """``'0'``..``'4'``, or ``'unknown'`` when missing, not an integral level, or outside 0–4.
+
+    ``compare`` only emits those keys. Keying on ``str(level)`` dropped a 5, a -1, a float ``2.0``
+    (key ``'2.0'``) and a non-numeric string, and their resolved/waived/unverified counts with them.
+    ``2`` and ``2.0`` are the same level; anything else that isn't 0–4 counts as unknown, not as gone.
+    """
+    if isinstance(level, bool) or level is None:
+        return "unknown"
+    try:
+        n = int(level)
+    except (TypeError, ValueError):
+        return "unknown"
+    if isinstance(level, float) and not level.is_integer():
+        return "unknown"
+    if n not in LEVEL_NAMES:
+        return "unknown"
+    return str(n)
+
+
 def compare(repos: dict[str, dict[str, Any]], outcomes: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Level beside waived and unverified rates, per level (repos pooled), with sample sizes."""
     groups: dict[str, dict[str, Any]] = {}
     for name, r in repos.items():
-        key = "unknown" if r.get("level") is None else str(r["level"])
+        key = _comparison_level(r.get("level"))
         g = groups.setdefault(key, {"repos": [], "resolved": 0, "waived": 0, "unverified": 0})
         g["repos"].append(name)
         o = outcomes.get(name) or {}
