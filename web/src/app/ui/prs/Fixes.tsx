@@ -21,7 +21,7 @@ const OUTCOME: Record<Outcome, { label: string; tone: "" | "ok" | "warn"; title:
   failed: { label: "session failed", tone: "warn", title: "the session ended in an error" },
   closed: { label: "PR closed", tone: "", title: "the PR was closed without merging" },
   waiting: { label: "waiting for CI", tone: "", title: "pushed; CI hasn't finished" },
-  unknown: { label: "not recorded", tone: "", title: "from before PR states were logged" },
+  unknown: { label: "not recorded", tone: "", title: "from before PR states were logged, or its provider refused the session" },
 };
 const pct = (x: number | null) => (x == null ? "—" : `${Math.round(x * 100)}%`);
 const hours = (h: number | null) => (h == null ? "—" : h < 1 ? `${Math.round(h * 60)} min` : `${h.toFixed(1)} h`);
