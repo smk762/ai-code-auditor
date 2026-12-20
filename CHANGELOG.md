@@ -101,6 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only linted. A cached environment whose interpreter doesn't start is now rebuilt (#1294).
 - **Agent box:** a session rebuilds an out-of-date box image itself instead of refusing its pack, unless another box
   session is running. The egress proxy takes 512 connections at once (was 64).
+- **Agent box brief:** a session leaves tests that need torch or another Python version to `validate_patch` (#1296).
 - **Credential screen:** a private key is replaced in `grep` output with a path, a line number or both before each line,
   on matches and context lines.
 - **Pull requests page:** a private repo whose issues the GitHub token may not read no longer loses its pull requests

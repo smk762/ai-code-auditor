@@ -890,6 +890,8 @@ def notify_mirror_sync(rep: Report, *, notify: Callable[[dict[str, Any]], Any] |
 BOX_NOTE = """You are in an agent box: a throwaway container with a fresh clone (not a worktree) on branch {branch}. It
 reaches only GitHub, the package indexes and the audit API over HTTPS. gh and git push are signed in as the agent
 App: push with `git push -u origin {branch}`. Nothing outside this clone is here.
+Python here is 3.13 and scratch space is small. Where a project's tests need torch or another Python version, don't
+install either: write the test, and let validate_patch run it. It has the environments this box lacks.
 
 """
 

@@ -488,6 +488,7 @@ def test_a_boxed_session_never_makes_a_worktree_or_runs_git_in_the_clone(tmp_pat
                           title="Off-by-one in the page count")
     o = pack_loop.work_one(pick, api=FakeApi(), output_dir=tmp_path, binary="claude", budget_usd=1, stale_days=7)
     assert seen["box"] is box and seen["cwd"] == box.work and "agent box" in seen["prompt"]
+    assert "need torch or another Python version" in seen["prompt"]
     assert (o.box, o.worktree, o.pr_url) == ("n", "", "https://github.com/o/r/pull/1")
     assert discarded == [box]
 
