@@ -554,7 +554,11 @@ def rule_hits(source: str, path: str, rule: dict[str, Any]) -> list[RuleHit] | N
     if any(not isinstance(h, dict) or not _RULE_CODE.match(str(h.get("code") or "")) or h.get("code") == "E999"
            for h in data):
         return None
-    lines = source.splitlines()
+    # Ruff numbers rows only by \n, \r\n and \r. str.splitlines() also breaks on \v, \f,
+    # \x1c-\x1e, \x85, U+2028 and U+2029, so every later row would be the wrong text.
+    lines = re.split(r"\r\n|\r|\n", source)
+    if source.endswith(("\n", "\r")):  # a trailing break ends the last line; it is not another row
+        lines.pop()
     out = []
     for h in data:
         row = int((h.get("location") or {}).get("row") or 0)
