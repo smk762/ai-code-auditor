@@ -319,7 +319,8 @@ test.describe("pack savings", () => {
     const first = card(page, "Per repo").locator("tbody tr").first();
     await expect(first).toContainText("forge");
     await page.getByRole("button", { name: "Saving vs targeted" }).press("Enter");
-    await expect(first).toContainText("orchard");
+    // orchard has no saving figure: a missing figure sorts last, so the lowest real one leads.
+    await expect(first).toContainText("lantern");
     await page.getByRole("button", { name: "Bundle" }).click();
     await expect(first).toContainText("harbour");
     await expect(page).toHaveURL(/sort=bundle_tokens/);
