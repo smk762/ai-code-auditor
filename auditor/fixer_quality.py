@@ -94,6 +94,8 @@ def workaround_comments(rel: str, data: bytes | None) -> Counter:
     if data is None or not workaround.scanned(rel) or len(data) > workaround.MAX_FILE_BYTES:
         return Counter()
     text = data.decode("utf-8", "replace")
+    if workaround.generated(text):
+        return Counter()  # generated comments are a copied description, not a new workaround
     lines = text.splitlines()
     out: Counter = Counter()
     for line_no, comment in workaround.comments(rel, text):
