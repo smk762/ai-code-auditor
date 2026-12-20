@@ -585,6 +585,35 @@ def test_requirements_pins_read_the_requirement_not_its_marker(text: str, pinned
     assert rr._requirements_pinned(text) is pinned
 
 
+@pytest.mark.parametrize("text", [  # pack-ai-code-auditor-1609772503: '==' with a wildcard or a sibling specifier is not a pin
+    "pkg==1.*\n",
+    "pkg==1.2.*\n",
+    "pkg>=1.0,==1.*\n",
+    "pkg>=1.0,==1.2.3\n",
+    "pkg===1.*\n",
+    "flask==3.0.0\nrequests==2.*\n",
+    "pkg==1.* ; python_version == \"3.11\"\n",
+])
+def test_wildcard_equality_is_not_a_pin(text: str) -> None:
+    r = rr.check_deps_pinned(DictTree({"requirements.txt": text}),
+                              rr.Ctx("demo", Mirrors({}, {}, {}), TEST_ENV_READY))
+    assert r.status == FAIL, r.detail
+
+
+@pytest.mark.parametrize("text", [
+    "pkg===1.2.3\n",
+    "pkg[extra]==1.2.3\n",
+    "pkg==1.2.3+local\n",
+    "pkg==1.2.3 --hash=sha256:abc\n",
+    "pkg==1.2.3 \\\n    --hash=sha256:abc\n",
+    "pkg @ https://example.com/pkg-1.2.3.tar.gz\n",
+])
+def test_exact_equality_and_direct_urls_stay_pinned(text: str) -> None:
+    r = rr.check_deps_pinned(DictTree({"requirements.txt": text}),
+                              rr.Ctx("demo", Mirrors({}, {}, {}), TEST_ENV_READY))
+    assert r.status == PASS, r.detail
+
+
 @pytest.mark.parametrize("files,status", [  # pack-ai-code-auditor-656d82e724: '-r' pulls requirements in
     ({"requirements.txt": "flask==3.0.0\n-r base.txt\n", "base.txt": "requests>=2\n"}, FAIL),
     ({"requirements.txt": "flask==3.0.0\n--requirement=base.txt\n", "base.txt": "requests>=2\n"}, FAIL),
@@ -818,6 +847,16 @@ def test_a_zero_vitest_threshold_is_no_threshold() -> None:
     files = {"a.ts": "", ".github/workflows/ci.yml":
              "jobs:\n  t:\n    steps:\n      - run: npx vitest --coverage.thresholds.lines=0\n"}
     assert rr.check_coverage_threshold(DictTree(files), ctx()).status == FAIL
+
+
+@pytest.mark.parametrize("ref", ["./", ".///"])
+@pytest.mark.parametrize("name", ["action.yml", "action.yaml"])
+def test_uses_dot_slash_resolves_an_action_at_the_repo_root(ref: str, name: str) -> None:
+    """GitHub treats ``uses: ./`` (extra trailing slashes too) as the action defined at the repo root."""
+    files = {".github/workflows/ci.yml": f"on: push\njobs:\n  j:\n    steps:\n      - uses: {ref}\n",
+             name: "runs:\n  using: composite\n  steps:\n    - run: ruff check .\n      shell: bash\n"}
+    got = rr.check_ci_lint(DictTree(files), ctx())
+    assert got.status == PASS, got.detail
 
 
 def test_an_action_the_repos_own_reusable_workflow_uses_is_still_read() -> None:

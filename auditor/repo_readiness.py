@@ -70,6 +70,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.specifiers import InvalidSpecifier
 
 from auditor import doc_refs
 from auditor.fsutil import atomic_write_text
@@ -292,8 +294,11 @@ def _resolve_uses(ref: str, tree: Tree, ctx: Ctx) -> tuple[Tree, str] | None:
             return None
         src = ctx.mirrors.tree(name)  # raises Unreadable
     if not path.endswith((".yml", ".yaml")):
-        path = next((f"{path}/{n}" for n in ("action.yml", "action.yaml") if src.has(f"{path}/{n}")),
-                    f"{path}/action.yml")
+        # ``uses: ./`` (and ``.///``) is the action at the repo root. An empty path must not
+        # become ``/action.yml``: tree paths have no leading slash, so the probe would miss.
+        base = f"{path}/" if path else ""
+        path = next((f"{base}{n}" for n in ("action.yml", "action.yaml") if src.has(f"{base}{n}")),
+                    f"{base}action.yml")
     return src, path
 
 
@@ -1042,16 +1047,39 @@ _DIRECT_REF = re.compile(r"[A-Za-z0-9][\w.-]*(\[[^\]]*\])?\s*@\s*\S")  # PEP 508
 _INCLUDE = re.compile(r"^(?:-r|--requirement)(?:\s*=\s*|\s*)(\S+)")  # -r f, -rf, --requirement=f
 
 
+def _requirement_line_pinned(line: str) -> bool:
+    """A direct URL, or exactly one ``==``/``===`` whose version has no wildcard.
+
+    ``pkg==1.*`` and ``pkg>=1.0,==1.*`` contain ``==`` but are ranges. Parse the requirement
+    (``packaging.requirements.Requirement``) instead of searching the line."""
+    if _DIRECT_REF.match(line):
+        return True
+    # a trailing continuation and pip options (``--hash``) are not part of the specifier
+    spec = re.split(r"\s--", line.rstrip("\\").strip(), maxsplit=1)[0].strip()
+    try:
+        parsed = Requirement(spec)
+    except (InvalidRequirement, InvalidSpecifier):
+        return False
+    if parsed.url:
+        return True
+    specs = list(parsed.specifier)
+    if len(specs) != 1:
+        return False
+    one = specs[0]
+    return one.operator in ("==", "===") and "*" not in one.version and "*" not in spec
+
+
 def _requirements_pinned(text: str, include: Callable[[str], bool] | None = None) -> bool:
-    """Every requirement is ``==`` a version or ``@`` a URL (options such as ``--hash`` aside). A ``-r`` include
-    pulls requirements in: it counts only when *include* says that file is pinned, so without one it is not."""
+    """Every requirement is one ``==`` or ``===`` of a version with no wildcard, or ``@`` a URL (options such
+    as ``--hash`` aside). A ``-r`` include pulls requirements in: it counts only when *include* says that file
+    is pinned, so without one it is not."""
     reqs = [ln.split(" #")[0].strip() for ln in text.splitlines() if not ln.lstrip().startswith("#")]
     reqs = [r.split(";", 1)[0].strip() for r in reqs if r]  # an environment marker aside
     included = [m.group(1) for r in reqs if (m := _INCLUDE.match(r))]
     reqs = [r for r in reqs if not r.startswith("-")]
     if not all(include is not None and include(f) for f in included):
         return False
-    return bool(reqs or included) and all("==" in r or _DIRECT_REF.match(r) for r in reqs)
+    return bool(reqs or included) and all(_requirement_line_pinned(r) for r in reqs)
 
 
 def _requirements_file_pinned(tree: Tree, path: str, seen: set[str] | None = None) -> bool:
