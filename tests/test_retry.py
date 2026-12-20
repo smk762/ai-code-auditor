@@ -29,7 +29,26 @@ def test_retry_if_stops_on_an_error_it_rejects() -> None:
     assert len(calls) == 3
 
 
-def test_each_retry_is_logged_with_its_status_and_not_its_message(caplog: pytest.LogCaptureFixture) -> None:
+def test_each_wait_is_the_backoff_plus_a_random_part(monkeypatch: pytest.MonkeyPatch) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr(retry_mod.time, "sleep", waits.append)
+
+    def fail() -> None:
+        raise ConnectionError
+
+    for _ in range(50):
+        with pytest.raises(ConnectionError):
+            with_retries(fail, retries=3, base_delay_s=10)
+    first, second = waits[::2], waits[1::2]
+    assert len(first) == len(second) == 50  # and no wait after the last attempt
+    assert all(10 <= w <= 15 for w in first) and all(20 <= w <= 30 for w in second)
+    assert len(set(first)) > 10
+
+
+def test_each_retry_is_logged_with_its_status_and_not_its_message(caplog: pytest.LogCaptureFixture,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(retry_mod.random, "uniform", lambda low, _high: low)
+
     class Limited(Exception):
         response = SimpleNamespace(status_code=429)
 
@@ -44,8 +63,8 @@ def test_each_retry_is_logged_with_its_status_and_not_its_message(caplog: pytest
     with caplog.at_level("WARNING", logger="auditor.retry"):
         assert with_retries(call, retries=3, base_delay_s=10, what="xai/grok turn 4") == "ok"
     assert [r.getMessage() for r in caplog.records] == [
-        "xai/grok turn 4 failed (Limited, HTTP 429), attempt 1 of 3: retrying in 10s",
-        "xai/grok turn 4 failed (ConnectionError), attempt 2 of 3: retrying in 20s"]
+        "xai/grok turn 4 failed (Limited, HTTP 429), attempt 1 of 3: retrying in 10.0s",
+        "xai/grok turn 4 failed (ConnectionError), attempt 2 of 3: retrying in 20.0s"]
 
 
 def test_breaker_opens_at_threshold_and_lets_one_trial_through_after_cooldown() -> None:

@@ -22,6 +22,7 @@ provider's OpenAI-compatible endpoint. It is built so that a weaker or a misled 
   the full rate, and a full reply) and stops if that would pass the session's cap. A turn is then charged what the
   provider bills: the part of the prompt it read from its cache at the cache rate (``providers.cached_tokens``); the ledger's ``pack_loop`` lane and the provider's
   monthly cap are checked and held per turn (``spend_ledger``), and every turn is recorded with the agent.
+- **A time limit** (:data:`MAX_SESSION_S`), checked before each turn: a PR's lease outlives its session.
 - **A turn cap** (:data:`MAX_TURNS`), with :data:`EXTRA_TURNS` more, once, for a session that has edited a file by then.
 - **Evidence as for anyone.** Only ``validate_patch`` resolves the pack. The model may ask for it
   ``max_validates`` times. A pass that resolves opens a PR ready for review; a pass the evidence bar leaves
@@ -77,6 +78,7 @@ MAX_OUTPUT_TOKENS = 8000
 MAX_TOOL_BYTES = 400_000   # tool output handed to the model over one session
 MAX_READ_BYTES = 8_000     # one tool result: every later turn resends it, so a read is kept to what a fix needs
 MAX_WRITE_BYTES = 200_000  # one file the model writes
+MAX_SESSION_S = 5400        # wall clock, as a Claude session's (pack_loop.run_session); 487 sessions' longest took 47 min
 EXTRA_TURNS = 10           # once, for a session that has edited a file by MAX_TURNS (see _edited)
 LOW_TURNS = 5              # from here on the model is told to wrap up
 MAX_NUDGES = 2             # replies without a tool call before the session ends
@@ -579,9 +581,10 @@ def _limits(chat: Chat, tools: list[dict[str, Any]], turns: int) -> str:
 
 
 def converse(chat: Chat, tools: list[dict[str, Any]], handlers: dict[str, Handler]) -> End:
-    """Run turns until a handler ends the session, or a cap does: ``budget``, ``turns``, ``tool_bytes``,
-    ``silent`` (the model stopped calling tools) or ``error``. A session that has edited a file by the turn cap gets
-    :data:`EXTRA_TURNS` more, once, to finish and validate it; its dollar cap still binds every turn."""
+    """Run turns until a handler ends the session, or a cap does: ``budget``, ``turns``, ``timeout``,
+    ``tool_bytes``, ``silent`` (the model stopped calling tools) or ``error``. A session that has edited a file by the
+    turn cap gets :data:`EXTRA_TURNS` more, once, to finish and validate it; its dollar cap and time limit still bind
+    every turn."""
     chat.tools = tools
     chat.prompt_sha = session_archive.prompt_sha(str(chat.messages[0].get("content") or "") if chat.messages else "",
                                                  json.dumps(tools, sort_keys=True))
@@ -595,7 +598,10 @@ def converse(chat: Chat, tools: list[dict[str, Any]], handlers: dict[str, Handle
             chat.trace.append({"turn": chat.turns, "extra_turns": EXTRA_TURNS})
         return _limits(chat, tools, turns)
 
+    started = time.monotonic()
     while chat.turns < turns:
+        if time.monotonic() - started > MAX_SESSION_S:
+            return End("timeout", f"past {MAX_SESSION_S // 60} minutes")
         try:
             msg = chat.turn(tools)
         except (OverBudget, BudgetExceeded) as exc:

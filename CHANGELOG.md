@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Time limits and spread-out retries:** a Grok or Gemini fix session ends after 90 minutes. Retried model calls wait up
+  to half as long again at random, so sessions refused together don't all return at once. Every `git` and `gh` call the
+  auditor and the conductor wait on has a timeout, kept by a check.
 - **Fix loop, extra turns:** a Grok or Gemini session that has edited a file by its 30-turn cap gets 10 more turns, once,
   to finish and validate the edit. Its dollar cap still applies.
 - **Next steps you can paste:** on `/ui/timers`, each command a failed job needs is in its own copy box, apart from the

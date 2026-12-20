@@ -10,6 +10,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from auditor.textio import LENIENT_TEXT
+
 logger = logging.getLogger(__name__)
 
 
@@ -46,14 +48,21 @@ class RepoAwareness:
         return "\n".join(lines)
 
 
+GH_TIMEOUT_S = 120  # gh must never hold the night on a stalled network
+
+
 def _gh_json(args: list[str], cwd: Path | None = None) -> Any:
-    r = subprocess.run(
-        ["gh", *args],
-        cwd=str(cwd) if cwd else None,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        r = subprocess.run(
+            ["gh", *args],
+            cwd=str(cwd) if cwd else None,
+            capture_output=True,
+            check=False,
+            timeout=GH_TIMEOUT_S,
+            **LENIENT_TEXT,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"gh {' '.join(args[:2])} gave no answer in {GH_TIMEOUT_S}s") from exc
     if r.returncode != 0:
         raise RuntimeError((r.stderr or r.stdout or "gh failed")[:400])
     if not (r.stdout or "").strip():
