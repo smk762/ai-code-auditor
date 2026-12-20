@@ -327,6 +327,7 @@ def test_ensure_test_venv_builds_once_per_deps(tmp_path: Path, monkeypatch) -> N
 
     monkeypatch.setattr(validator.subprocess, "run", fake_run)
     monkeypatch.setattr(validator, "proc_run", fake_run)
+    monkeypatch.setattr(validator, "_interpreter_starts", lambda python: True)
     proj = tmp_path / "svc"
     _write(proj, {"requirements.txt": "httpx\n-e .\n",
                   "pyproject.toml": '[project]\nname="s"\ndependencies=["fastapi"]\n'

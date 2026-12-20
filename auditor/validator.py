@@ -13,6 +13,7 @@ repair loop tests a patch that way before surfacing it to the user).
 """
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import re
@@ -1003,6 +1004,22 @@ def venv_python_version(python: Path) -> str:
     return m.group(1) if m else ""
 
 
+def _interpreter_starts(python: Path) -> bool:
+    """Whether a cached env's interpreter runs here. False only when it can't: its link leads nowhere, it isn't
+    executable here, or it exits with an error. A check that says nothing about the env (a timeout, a kill, the
+    host out of processes) keeps it: another run may be using it.
+
+    ``-I -S``: no ``site``, so no ``.pth`` file of an installed package runs outside the sandbox."""
+    try:
+        done = subprocess.run([str(python), "-I", "-S", "-c", ""], capture_output=True, timeout=60, check=False,
+                              env=child_env())
+    except subprocess.TimeoutExpired:
+        return True
+    except OSError as exc:
+        return exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.ENOEXEC, errno.ELOOP)
+    return done.returncode <= 0
+
+
 def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None) -> tuple[Path | None, str]:
     """Python of a venv holding *root*'s declared deps plus pytest; built once per deps hash.
 
@@ -1010,7 +1027,11 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
     itself (``-e .``, ``.``) are skipped: the venv outlives this tree, and tests import the
     patched code through PYTHONPATH instead. *extra* adds specs (a markerless root's
     :func:`loose_test_deps`). The interpreter is :func:`test_python`'s: the image's own, or one uv
-    provides when the project's ``requires-python`` rules the image's out."""
+    provides when the project's ``requires-python`` rules the image's out.
+
+    The host and the API container share *cache_dir* under different paths, and uv links an env to its interpreter
+    by absolute path. So a uv env's key and uv's interpreter directory are *cache_dir*'s own, and an env whose
+    interpreter doesn't start here is built again, never handed out (#1294)."""
     import fcntl
     import hashlib
     import sys
@@ -1024,19 +1045,23 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
     if not minor:
         return None, why
     here = f"{sys.version_info[0]}.{sys.version_info[1]}"
-    # the image's interpreter keys on its full version, as before; a uv one on the minor it asked for
-    interp = sys.version if minor == here else f"uv-python-{minor}"
-    key = hashlib.sha256("\n".join([interp, *sorted(lines)]).encode()).hexdigest()[:16]
     cache_dir = cache_dir.resolve()  # tests run from the project dir, so a relative path would break
+    # the image's interpreter keys on its full version, as before; a uv one on the minor it asked for and the path
+    # the cache has here, which its links hold
+    interp = sys.version if minor == here else f"uv-python-{minor} {cache_dir}"
+    uv_pythons = cache_dir / f".uv-python-{hashlib.sha256(str(cache_dir).encode()).hexdigest()[:8]}"
+    key = hashlib.sha256("\n".join([interp, *sorted(lines)]).encode()).hexdigest()[:16]
     cache_dir.mkdir(parents=True, exist_ok=True)
     venv = cache_dir / f"{root.name or 'repo'}-{key}"
     python = venv / "bin" / "python"
     with open(cache_dir / f".{venv.name}.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # one build per env; others wait, then reuse it
         if (venv / ".ready").exists():
-            validate_cache.touch(venv)  # last use, for eviction
-            validate_result_cache.note_env(python)
-            return python, ""
+            if _interpreter_starts(python):
+                validate_cache.touch(venv)  # last use, for eviction
+                validate_result_cache.note_env(python)
+                return python, ""
+            logger.warning("cached test env %s has an interpreter that doesn't start here; building it again", venv.name)
         shutil.rmtree(venv, ignore_errors=True)
         reqs = cache_dir / f".{venv.name}.txt"
         scratch = cache_dir / f".{venv.name}.tmp"
@@ -1052,7 +1077,7 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                 # writable); --seed puts pip in the venv so the install below is the same either way.
                 proc_run([_uv(), "venv", "--seed", "--python", minor, str(venv)], check=True,
                          capture_output=True, text=True, timeout=VENV_BUILD_TIMEOUT_S,
-                         env=child_env(UV_PYTHON_INSTALL_DIR=str(cache_dir / ".uv-python"),
+                         env=child_env(UV_PYTHON_INSTALL_DIR=str(uv_pythons),
                                        UV_CACHE_DIR=str(cache_dir / ".uv-cache"),
                                        UV_PYTHON_DOWNLOADS="automatic", UV_NO_CONFIG="1"))
             # pip runs a package's build code (an sdist's setup.py) and the patch picks the packages: confined
@@ -1067,7 +1092,7 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                                                 "TEMP": str(scratch)}
             install, why = netns.install_wrap(
                 [str(python), "-m", "pip", "install", "-q", "--disable-pip-version-check", "-r", str(reqs)],
-                rw=[venv, pip_cache, scratch], ro=[reqs, cache_dir / ".uv-python"])
+                rw=[venv, pip_cache, scratch], ro=[reqs, uv_pythons])
             if not install:
                 shutil.rmtree(venv, ignore_errors=True)
                 return None, why
