@@ -22,7 +22,7 @@ def coverage(gov: dict[str, Any], affected: dict[str, int]) -> dict[str, Any]:
     """Which repos with open findings in the class (*affected*: repo -> open findings) are covered, and whether the
     class pack is done. A repo is covered by a proven guard (and, once the class has a shared reference helper, the
     guard record's ``helper_import`` true) or by a recorded exemption. A child with no repo (unreadable) is never
-    covered. Done: nothing remains, and at least one guard is proven or one exemption recorded."""
+    covered. Done: nothing remains, and at least one guard is proven or one exemption with a reason recorded."""
     guards = {r: g for r, g in (gov.get("class_guard") or {}).items() if isinstance(g, dict)}
     exempt = {r: e for r, e in (gov.get("class_exemptions") or {}).items() if isinstance(e, dict)}
     need_helper = gov.get("guard_type") == "helper" and bool(gov.get("reference_helper"))
@@ -37,7 +37,9 @@ def coverage(gov: dict[str, Any], affected: dict[str, int]) -> dict[str, Any]:
                     "helper_import": helper_import, "exempt": why, "covered": bool(r) and (guarded or bool(why))}
     covered = [r for r in sorted(affected) if repos[r]["covered"]]
     remaining = [r for r in sorted(affected) if not repos[r]["covered"]]
-    anything = any(v["guard"] == "proven" for v in repos.values()) or bool(exempt)
+    # Same predicate coverage uses: a reason-less (or unreadable) exemption covers nothing, so it is not progress.
+    anything = any(v["guard"] == "proven" for v in repos.values()) or any(
+        bool(r) and bool(v["exempt"]) for r, v in repos.items())
     return {"affected": sorted(affected), "covered": covered, "remaining": remaining,
             "n_covered": len(covered), "n_total": len(affected), "repos": repos,
             "reference_helper": gov.get("reference_helper") or None, "done": not remaining and anything}

@@ -220,3 +220,36 @@ def test_the_api_reports_the_status_a_class_pack_got(tmp_path: Path, monkeypatch
     monkeypatch.setattr("auditor.agent_pack.refresh_pack_rag", lambda *a, **k: None)
     out = audit_api._resolve_pack_after_validation(PID, repo="r1", tool="pytest")
     assert out["updated"] and out["status"] == "in_progress"
+
+
+def test_an_exemption_without_a_reason_does_not_complete_the_class(tmp_path: Path, monkeypatch) -> None:
+    """A stored exemption with an empty reason covers nothing, so it must not mark the class done.
+
+    ``record_exemption`` refuses a blank reason, but the nightly run reads ``class_exemptions`` as already
+    stored and resolves the pack when ``coverage`` says done. An empty reason used to satisfy ``bool(exempt)``.
+    """
+    three_repos(tmp_path)
+    for pid, repo in (("r1-a", "r1"), ("r1-b", "r1"), ("r2-a", "r2"), ("r3-a", "r3")):
+        child(tmp_path, pid, repo, status="resolved")
+    data = load_pack(tmp_path, PID)
+    pack = AgentCodingPack.from_dict(data, fallback_id=PID)
+    pack.governance["class_exemptions"] = {"r1": {"reason": ""}}
+    pack.apply_status("in_progress", "exemption stored without a reason")
+    write_pack(pack, tmp_path, preserve_status=False)
+
+    gov = load_pack(tmp_path, PID)["governance"]
+    assert (gov.get("class_exemptions") or {}).get("r1", {}).get("reason", "") == ""
+    # Nothing open, no proven guard, and the only exemption has no reason: not done, and it covers nothing.
+    empty = cp.coverage(gov, {})
+    assert empty["done"] is False and empty["covered"] == [] and empty["remaining"] == []
+
+    nightly(tmp_path, monkeypatch)
+    after = load_pack(tmp_path, PID)
+    assert after["status"] == "in_progress"
+    assert after["governance"]["class_coverage"]["done"] is False
+
+    # A reason still completes a class with nothing left open; an empty repo key still covers nothing.
+    reasoned = {**gov, "class_exemptions": {"r1": {"reason": "r1 is retired; its findings go with it"}}}
+    assert cp.coverage(reasoned, {})["done"] is True
+    blank_repo = {**gov, "class_exemptions": {"": {"reason": "nowhere for a guard to go, and no repo"}}}
+    assert cp.coverage(blank_repo, {})["done"] is False and cp.coverage(blank_repo, {"": 1})["covered"] == []
