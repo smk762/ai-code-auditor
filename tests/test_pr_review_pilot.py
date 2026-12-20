@@ -325,3 +325,108 @@ def test_run_retries_errored_sessions_on_resume_and_score_uses_latest_row(tmp_pa
     assert summary["skipped"] == 1
     assert summary["caught"] == 1
 
+
+def test_one_malformed_pack_does_not_abort_the_load(tmp_path):
+    """A half-written or hand-edited pack-*.yaml is skipped; the rest still load.
+
+    The night auditor writes packs continuously, so a truncated file, a non-mapping document or
+    ``location``, or a line that is not an int (``12-15``, a list) is realistic during a pilot run.
+    """
+    def write(name: str, text: str) -> None:
+        (tmp_path / name).write_text(text)
+
+    write("pack-good.yaml", """\
+kind: diff_audit
+work_item_id: pack-good
+status: open
+repo:
+  name: ai-code-auditor
+  path: /tmp/mirrors/ai-code-auditor
+location:
+  file_path: /tmp/mirrors/ai-code-auditor/auditor/a.py
+  line: 12
+priority:
+  severity: high
+provenance:
+  detected_at: "2026-12-01T01:00:00+00:00"
+  source: llm
+""")
+    write("pack-quoted.yaml", """\
+kind: diff_audit
+work_item_id: pack-quoted
+status: open
+repo:
+  name: ai-code-auditor
+location:
+  file_path: auditor/b.py
+  line: "15"
+priority:
+  severity: LOW
+provenance:
+  detected_at: "2026-12-01T02:00:00+00:00"
+  source: llm
+""")
+    # Cheap filter matches, but the document is truncated mid-write.
+    write("pack-trunc.yaml", "kind: diff_audit\nrepo: {name: ai-code-auditor, path: /tmp\n")
+    write("pack-range.yaml", """\
+kind: diff_audit
+repo:
+  name: ai-code-auditor
+location:
+  file_path: auditor/a.py
+  line: "12-15"
+""")
+    write("pack-blank.yaml", """\
+kind: diff_audit
+repo:
+  name: ai-code-auditor
+location:
+  file_path: auditor/a.py
+  line: ""
+""")
+    write("pack-list.yaml", "- kind: diff_audit\n- name: ai-code-auditor\n")
+    write("pack-loc.yaml", """\
+kind: diff_audit
+repo:
+  name: ai-code-auditor
+location: auditor/a.py:12
+""")
+    write("pack-repo.yaml", """\
+kind: diff_audit
+repo: ai-code-auditor
+location:
+  file_path: auditor/a.py
+  line: 4
+""")
+    write("pack-lines.yaml", """\
+kind: diff_audit
+repo:
+  name: ai-code-auditor
+location:
+  file_path: auditor/a.py
+  line: [12, 15]
+""")
+    # Parsed, then filtered: another repo must not be an error and must not be loaded.
+    write("pack-other.yaml", """\
+kind: diff_audit
+repo:
+  name: other
+narrative:
+  description: mentions ai-code-auditor in passing
+location:
+  line: 3
+  file_path: a.py
+""")
+    # Not a pack name: a truncated sibling must not be read.
+    write("notes.yaml", "kind: diff_audit\nrepo: {name: ai-code-auditor\n")
+
+    got = {p["id"]: p for p in pilot.load_diff_packs(tmp_path)}
+    assert set(got) == {"pack-good", "pack-quoted"}
+    assert got["pack-good"] == {
+        "id": "pack-good", "file": "auditor/a.py", "line": 12, "severity": "HIGH",
+        "detected_at": "2026-12-01T01:00:00+00:00", "status": "open", "source": "llm",
+    }
+    assert got["pack-quoted"]["line"] == 15
+    assert got["pack-quoted"]["file"] == "auditor/b.py"
+    assert got["pack-quoted"]["severity"] == "LOW"
+

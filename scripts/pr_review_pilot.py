@@ -116,20 +116,55 @@ def _parse_time(value: str) -> datetime:
     return datetime.fromisoformat(value)
 
 
+def _mapping(value: Any) -> dict[str, Any]:
+    """*value* if it is a mapping, else {}. A half-written pack may hold a scalar or a list."""
+    return value if isinstance(value, dict) else {}
+
+
 def load_diff_packs(packs_dir: Path) -> list[dict[str, Any]]:
-    """This repo's ``diff_audit`` packs as {file, line, severity, detected_at, id, status, source}."""
+    """This repo's ``diff_audit`` packs as {file, line, severity, detected_at, id, status, source}.
+
+    One truncated or hand-edited file is skipped: the night auditor writes packs continuously, so a
+    half-written file must not drop every other pack.
+    """
     out = []
     for f in packs_dir.glob("pack-*.yaml"):
-        text = f.read_text(errors="replace")
+        try:
+            text = f.read_text(errors="replace")
+        except OSError as exc:
+            print(f"skip pack {f.name}: {exc}", file=sys.stderr)
+            continue
         if "diff_audit" not in text or REPO not in text:  # a cheap skip only: the parsed fields below decide
             continue
-        p = yaml.safe_load(text) or {}
-        loc, prov = p.get("location") or {}, p.get("provenance") or {}
-        if p.get("kind") != "diff_audit" or (p.get("repo") or {}).get("name") != REPO or not loc.get("line"):
+        try:
+            p = yaml.safe_load(text) or {}
+        except yaml.YAMLError as exc:
+            print(f"skip pack {f.name}: {exc}", file=sys.stderr)
             continue
-        out.append({"id": p.get("work_item_id", f.stem), "file": rel_path(loc.get("file_path", ""),
-                                                                           (p.get("repo") or {}).get("path", "")),
-                    "line": int(loc["line"]), "severity": str((p.get("priority") or {}).get("severity", "")).upper(),
+        if not isinstance(p, dict):
+            print(f"skip pack {f.name}: not a mapping", file=sys.stderr)
+            continue
+        repo = _mapping(p.get("repo"))
+        if p.get("kind") != "diff_audit" or repo.get("name") != REPO:
+            continue
+        loc = p.get("location") or {}
+        if not isinstance(loc, dict):
+            print(f"skip pack {f.name}: location is not a mapping", file=sys.stderr)
+            continue
+        if not loc.get("line"):
+            continue
+        try:
+            line = int(loc["line"])
+        except (TypeError, ValueError):
+            print(f"skip pack {f.name}: line is not an int", file=sys.stderr)
+            continue
+        prov, priority = _mapping(p.get("provenance")), _mapping(p.get("priority"))
+        file_path, repo_path = loc.get("file_path", ""), repo.get("path", "")
+        if not isinstance(file_path, str) or not isinstance(repo_path, str):
+            print(f"skip pack {f.name}: file path is not a string", file=sys.stderr)
+            continue
+        out.append({"id": p.get("work_item_id", f.stem), "file": rel_path(file_path, repo_path),
+                    "line": line, "severity": str(priority.get("severity", "")).upper(),
                     "detected_at": prov.get("detected_at", ""), "status": p.get("status", ""),
                     "source": prov.get("source", "")})
     return out
