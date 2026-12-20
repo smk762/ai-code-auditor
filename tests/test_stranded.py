@@ -314,6 +314,25 @@ def test_a_recent_deletion_counts_as_touched(repo: Path) -> None:
     assert st._touched_since(wt, time.time() - 3600) is False  # an old deletion is not recent work
 
 
+def test_an_unresolvable_base_ref_is_not_an_absent_path(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """pack-ai-code-auditor-c9461edfaa: a failed ``origin/<base>:<path>`` lookup used to return "", the same
+    as a path the tip lacks. A local deletion then compared equal and was dropped, with no error, instead of
+    signalling that the tip could not be resolved."""
+    (repo / "README.md").unlink()
+    real = st._git
+
+    def git(path: Path, *args: str) -> str:
+        # merge-base still sees the ref (the checkout is contained); resolving the tip does not.
+        if args[:3] == ("rev-parse", "--verify", "--quiet") and args[-1].split(":", 1)[0] == "origin/dev":
+            raise subprocess.CalledProcessError(128, ["git", *args])
+        return real(path, *args)
+
+    monkeypatch.setattr(st, "_git", git)
+    rep = st.sweep([("proj", repo)], pr_lookup=no_pr, open_prs=lambda p: [])
+    assert rep.errors
+    assert not any("already matching" in e for e in rep.errors)
+
+
 def test_ahead_raises_when_the_base_cannot_be_compared(repo: Path) -> None:
     # pack-ai-code-auditor-132a5b54ec: a failed rev-list used to read as zero commits ahead
     wt = st.Worktree(repo, "dev", _git(repo, "rev-parse", "HEAD").strip())
