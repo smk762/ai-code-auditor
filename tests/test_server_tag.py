@@ -755,10 +755,14 @@ def test_only_a_person_can_add_or_revoke_a_tag_grant_never_an_agent_token(world)
     gid = r.json()["id"]
     listed = c.get("/audit/autonomy/tag-grants.json").json()["grants"]
     assert [g["id"] for g in listed] == [gid] and "would_tag" in listed[0]["decide"]
+    # The empty live set after revoke only means something if this grant was live first, and still live after
+    # every forbidden revoke: a 200 that never persisted, or a 403 that revoked anyway, must fail here.
+    assert [g["id"] for g in tag_grants.live(out)] == [gid]
     rv = {"reason": "the release freeze starts today", "by": "owner"}
     for tok in (world["token"], admin):
         assert c.post(f"/audit/autonomy/tag-grants/{gid}/revoke", json=rv,
                       headers={"X-API-Token": tok}).status_code == 403
+        assert [g["id"] for g in tag_grants.live(out)] == [gid]
     assert c.post(f"/audit/autonomy/tag-grants/{gid}/revoke", json=rv,
                   headers={"X-API-Token": SHARED}).status_code == 200
     assert tag_grants.live(out) == []
