@@ -186,9 +186,14 @@ def plan(report: dict[str, Any] | None, existing: dict[str, dict[str, Any]], *,
                         held_now.append(pid)
                     else:
                         candidates.append(pid)
+    # only a repo the report read can make a pack obsolete: absent (missing, empty or partial report) is unread.
+    # known before the caps, so a pack this sync retires does not keep a max_active or max_per_repo slot.
+    read = set(repos) - unread
+    obsolete = {pid for pid, st in status.items() if st == "open" and pid not in wanted
+                and str(((existing[pid].get("repo") or {}).get("name")) or "") in read}
     active_by_repo: dict[str, int] = {}
     for pid, st in status.items():
-        if st in ACTIVE and pid not in resolve:
+        if st in ACTIVE and pid not in resolve and pid not in obsolete:
             repo = str(((existing[pid].get("repo") or {}).get("name")) or "")
             active_by_repo[repo] = active_by_repo.get(repo, 0) + 1
     room = max(0, max_active - sum(active_by_repo.values()))
@@ -207,11 +212,7 @@ def plan(report: dict[str, Any] | None, existing: dict[str, dict[str, Any]], *,
         active_by_repo[repo] = active_by_repo.get(repo, 0) + 1
         room -= 1
     waiting = [p for q in queues.values() for p in q]
-    # only a repo the report read can make a pack obsolete: absent (missing, empty or partial report) is unread
-    read = set(repos) - unread
-    obsolete = sorted(pid for pid, st in status.items() if st == "open" and pid not in wanted
-                      and str(((existing[pid].get("repo") or {}).get("name")) or "") in read)
-    return {"open": opened, "resolve": sorted(resolve), "refresh": sorted(refresh), "obsolete": obsolete,
+    return {"open": opened, "resolve": sorted(resolve), "refresh": sorted(refresh), "obsolete": sorted(obsolete),
             "waiting": sorted(waiting), "held": sorted(held_now), "_wanted": wanted}
 
 
