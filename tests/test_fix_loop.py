@@ -149,18 +149,37 @@ def _clean(tree: Path) -> bool:
 def test_a_write_is_refused_anywhere_but_a_plain_file_inside_the_worktree(tree: Path, tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     outside.mkdir()
-    (outside / "secret.txt").write_text("keep")
+    # "a" once, so a missing guard that follows a symlink or leaves the worktree replaces it. A file-not-found
+    # or old-text-not-found ToolError must not count as the refusal.
+    (outside / "secret.txt").write_text("a")
+    (outside / "evil.txt").write_text("a")
+    (tmp_path / "escape.py").write_text("a")
+    (tree / ".github" / "workflows").mkdir(parents=True)
+    (tree / ".github" / "workflows" / "ci.yml").write_text("a")
     os.symlink(outside, tree / "link")
     os.symlink(outside / "secret.txt", tree / "pkg" / "alias.py")
     wt = fix_loop.Worktree(tree, harness_paths=("*config/prompts.yaml",))
-    for path in ("../escape.py", "/etc/passwd", "~/x", ".git/config", ".github/workflows/ci.yml",
-                 "config/prompts.yaml", "link/evil.txt", "pkg/alias.py", "pkg"):
-        with pytest.raises(ToolError):
+    refused = {
+        "../escape.py": "refus",
+        "/etc/passwd": "refus",
+        "~/x": "refus",
+        ".git/config": "refus",
+        ".github/workflows/ci.yml": "refus",
+        "config/prompts.yaml": "needs a person",
+        "link/evil.txt": "outside",
+        "pkg/alias.py": "symlink",
+        "pkg": "not a file",
+    }
+    for path, why in refused.items():
+        with pytest.raises(ToolError, match=why):
             wt.write_file(path, "x")
-        with pytest.raises(ToolError):
+        with pytest.raises(ToolError, match=why):
             wt.replace_in_file(path, "a", "b")
-    assert sorted(p.name for p in outside.iterdir()) == ["secret.txt"]
-    assert (outside / "secret.txt").read_text() == "keep" and (tree / "config" / "prompts.yaml").read_text() == "a: 1\n"
+    assert sorted(p.name for p in outside.iterdir()) == ["evil.txt", "secret.txt"]
+    assert (outside / "secret.txt").read_text() == "a" and (outside / "evil.txt").read_text() == "a"
+    assert (tmp_path / "escape.py").read_text() == "a"
+    assert (tree / ".github" / "workflows" / "ci.yml").read_text() == "a"
+    assert (tree / "config" / "prompts.yaml").read_text() == "a: 1\n"
     with pytest.raises(ToolError, match="more than"):
         wt.write_file("pkg/big.py", "x" * (fix_loop.MAX_WRITE_BYTES + 1))
     assert not (tree / "pkg" / "big.py").exists()
