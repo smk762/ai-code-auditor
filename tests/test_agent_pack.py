@@ -884,6 +884,40 @@ def test_one_wontfix_note_on_many_packs_is_refused_as_a_bulk_close(tmp_path: Pat
     assert len(log.read_text().splitlines()) == 1  # expired lines are dropped on the next write
 
 
+def test_a_naive_wontfix_log_timestamp_counts_as_utc_and_does_not_abort_the_scan(tmp_path: Path, monkeypatch):
+    """A stored ``at`` without a UTC offset used to raise TypeError against the aware window, aborting
+    every later bulk-wontfix check. The line never aged out, because it could not be compared. Treat
+    it as UTC, the way the status route writes rows."""
+    import json as _json
+    from datetime import UTC, datetime, timedelta
+
+    from auditor import agent_pack as ap
+
+    monkeypatch.setattr(ap, "BULK_WONTFIX_MAX", 1)
+    for pid in ("pack-other", "pack-new"):
+        write_pack(_mk_pack(pid), tmp_path)
+    rebuild_index(tmp_path)
+    client = _client(tmp_path, monkeypatch)
+    note = "the guard at line 40 already checks the scheme"
+    assert client.post("/audit/packs/pack-other/status", json={"status": "wontfix", "note": note}).status_code == 200
+    # an older writer or a hand edit: drop the offset the route just stored, and leave a line past the window
+    log = next(p for p in (tmp_path / "agent_packs").iterdir() if p.name.endswith(".jsonl"))
+    row = _json.loads(log.read_text(encoding="utf-8").splitlines()[0])
+    row["at"] = datetime.fromisoformat(row["at"]).replace(tzinfo=None).isoformat()
+    aged = {**row, "at": (datetime.now(UTC) - timedelta(hours=ap.BULK_WONTFIX_HOURS + 2)).replace(tzinfo=None).isoformat(),
+            "pack": "pack-aged"}
+    log.write_text(_json.dumps(row) + "\n" + _json.dumps(aged) + "\nnot json\n", encoding="utf-8")
+    resp = client.post("/audit/packs/pack-new/status", json={"status": "wontfix", "note": note})
+    assert resp.status_code == 422 and "bulk close" in resp.text
+    assert load_pack(tmp_path, "pack-new")["status"] == "open"
+    # a different note still writes; the naive line outside the window is dropped, the recent one kept
+    other = "checked this file: the comparison is intentional"
+    resp = client.post("/audit/packs/pack-new/status", json={"status": "wontfix", "note": other})
+    assert resp.status_code == 200, resp.text
+    rows = [_json.loads(ln) for ln in log.read_text(encoding="utf-8").splitlines()]
+    assert {r["pack"] for r in rows} == {"pack-other", "pack-new"}
+
+
 def test_the_status_route_answers_a_bulk_wontfix_with_422(tmp_path: Path, monkeypatch):
     from auditor import agent_pack as ap
 

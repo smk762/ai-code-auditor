@@ -1309,6 +1309,8 @@ def _bulk_wontfix_uses(output_dir: str | Path, key: str, pack_id: str, now: date
             at = datetime.fromisoformat(str(row["at"]))
         except (ValueError, KeyError, TypeError):
             continue
+        if at.tzinfo is None:  # rows are written in UTC; a legacy or hand-written line may omit the offset
+            at = at.replace(tzinfo=UTC)
         if at < since:
             continue
         keep.append(ln)
