@@ -2904,10 +2904,11 @@ NO_AGENT_WARNING = ("this request carried no per-agent token (the shared AI_AUDI
 
 
 def _record_validated_change(request: _ValidatePatchRequest, response: dict[str, Any],
-                             results: list[dict[str, Any]]) -> None:
-    """Keep a passing run that resolved packs for merge trust (``auditor/merge_trust.py``): the patch's
-    fingerprint, the packs it resolved with their classes, and the token's agent (#270), never the request's own
-    ``agent``. ``/audit/autonomy/decide`` matches a PR's diff against it. Never raises."""
+                             results: list[dict[str, Any]], applied: str) -> None:
+    """Keep a passing run that resolved packs for merge trust (``auditor/merge_trust.py``): the fingerprint of
+    *applied* (``merge_trust.applied_diff``, not the patch as sent), the packs it resolved with their classes, and
+    the token's agent (#270), never the request's own ``agent``. ``/audit/autonomy/decide`` matches a PR's diff
+    against it. Never raises."""
     from auditor import merge_trust
 
     if request.revalidate or not response.get("passed"):
@@ -2921,7 +2922,7 @@ def _record_validated_change(request: _ValidatePatchRequest, response: dict[str,
             data = _load_pack_for_repo(str(pk["id"]), request.repo)[0] or {}
             cls = ((data.get("governance") or {}).get("finding_class") or {})
             packs.append({"id": str(pk["id"]), "class": str(cls.get("id") or "") if isinstance(cls, dict) else ""})
-        merge_trust.record(_output_dir(), repo=request.repo, patch=request.patch, agent=action_log.agent(),
+        merge_trust.record(_output_dir(), repo=request.repo, patch=applied, agent=action_log.agent(),
                            base_sha=str(response.get("base_sha") or ""), packs=packs,
                            request=action_log.request_id())
     except Exception as exc:  # noqa: BLE001 — the validation result stands; decide then fails closed for it
@@ -3076,7 +3077,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
     tmp_root = Path(tempfile.mkdtemp(prefix="ai-validate-patch-"))
     patch_applied = False
     patch_error = ""
-    from auditor import netns
+    from auditor import merge_trust, netns
 
     # Every tree below is <tmp_root>/<tree>: a project's network allowance (config/validate_network.yaml) is by repo.
     net_scope = netns.set_scope(request.repo, tmp_root)
@@ -3109,20 +3110,15 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         patch_file = tmp_root / "changes.patch"
         patch_file.write_text(request.patch, encoding="utf-8")
 
-        apply_result = subprocess.run(
-            ["git", "apply", "--whitespace=fix", str(patch_file)],
-            cwd=repo_copy,
-            capture_output=True,
-            **LENIENT_TEXT,
-        )
-        if apply_result.returncode != 0:
+        apply_mode, apply_error = merge_trust.apply_patch(repo_copy, patch_file)
+        if not apply_mode:
             # Don't run the validator against the unmodified repo — the resulting
             # raw_output / failure_summary would describe code unrelated to the
             # patch under review.
             not_applied = {
                 "repo":            request.repo,
                 "patch_applied":   False,
-                "patch_error":     apply_result.stderr.strip()[:600],
+                "patch_error":     apply_error[:600],
                 **base_info,
                 "passed":          False,
                 "skipped":         True,
@@ -3137,6 +3133,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             action_log.note(outcome="not_applied")
             return JSONResponse({**not_applied, "attribution": _attribution()})
         patch_applied = True
+        # now, before any of the patch's code runs: what merge trust records
+        applied = merge_trust.applied_diff(repo_copy, patch_file, apply_mode, tmp_root / "applied.index")
         if refused := validate_circuit.refusal(cfg.output_dir, request.repo, base.sha):
             # this commit's suite timed out run after run: refuse now rather than hold a slot for another timeout
             circuit = {
@@ -3223,7 +3221,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                 try:
                     _export_clean_tree(Path(repo_path), tree, base)
                     if name == "structure_patched":
-                        subprocess.run(["git", "apply", "--whitespace=fix", str(patch_file)], cwd=tree,
+                        subprocess.run(["git", "apply", apply_mode, str(patch_file)], cwd=tree,
                                        capture_output=True, check=True, **LENIENT_TEXT)
                 except Exception as exc:  # no tree, no verdict: the pack stays unverified
                     logger.warning("validate_patch: no %s tree for %s: %s", name, request.repo, exc, exc_info=True)
@@ -3336,7 +3334,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                             failure_summary=[reason], raw_output=reason, tripwire=list(wire.hits))
             response.pop("semantic", None)
         _record_attempts(request, response, results)
-        _record_validated_change(request, response, results)
+        _record_validated_change(request, response, results, applied)
         _note_validation(response, results)
         if reused is None and not wire.tripped:
             from datetime import datetime, timezone

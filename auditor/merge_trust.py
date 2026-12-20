@@ -7,9 +7,9 @@ irreversible path out, or sign as an agent with a better record. Now the answer 
 - **paths, title, draft**: the PR as GitHub has it (``awaiting_evidence.GitHubHub.pull``, the API's GitHub token,
   ``auditor/github_auth.py``). The paths are every file in the PR's diff.
 - **packs and class**: ``validate_patch`` appends one line to ``reports/validated_changes.jsonl`` for each run
-  that resolved a pack (:func:`record`): the patch's :func:`fingerprint`, the packs it resolved and their finding
-  classes. A PR counts only those packs, and only when its diff has the same fingerprint as a run that resolved
-  them. A ``Pack:`` trailer no such run backs counts for nothing.
+  that resolved a pack (:func:`record`): the :func:`fingerprint` of the change git made when it applied the patch
+  (:func:`applied_diff`, never the text that was sent), the packs it resolved and their finding classes. A PR counts
+  only those packs, and only when its diff has the same fingerprint as a run that resolved them. A ``Pack:`` trailer no such run backs counts for nothing.
 - **agent**: the agent of the per-agent token (``auditor/agent_tokens.py``) that called validate_patch, as the
   server resolved it (``action_log.agent()``), never the request's ``agent`` or an ``Agent:`` trailer. A run
   made with the shared token names no agent and is passed over when an agent's run matches too (#503); with
@@ -44,6 +44,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -60,7 +61,7 @@ _FULL_INDEX_RE = re.compile(r"^index (?:[0-9a-f]{40}|[0-9a-f]{64})\.\.([0-9a-f]{
 _SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 DELETED = "deleted"
 _HEADER_RE = re.compile(r'^diff --git "?a/(.+?)"? "?b/(.+?)"?$')
-_HUNK_RE = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+_HUNK_RE = re.compile(r"^@@ -[0-9]+(?:,([0-9]+))? \+[0-9]+(?:,([0-9]+))? @@")  # git's digits: \d takes any script's
 
 
 class DiffError(ValueError):
@@ -211,7 +212,8 @@ def fingerprint(diff: str, *, binary_marker: bool = False) -> str:
         keep = _change_lines(lines)
         if binary_marker:
             keep = ["binary" if ln.startswith(_BINARY) else ln for ln in keep]
-        files.append("\0".join(["|".join(_paths(header, lines)), *keep]))
+        # a NUL inside a line is doubled, so one line can't read as two; a line is never empty, so it stays unambiguous
+        files.append("\0".join(["|".join(_paths(header, lines)), *(ln.replace("\0", "\0\0") for ln in keep)]))
     if not files:
         return ""
     return hashlib.sha256("\n\x1e".join(sorted(files)).encode("utf-8", "surrogateescape")).hexdigest()
@@ -286,13 +288,54 @@ def binary_fingerprint(diff: str) -> str:
     return fingerprint(diff, binary_marker=True)
 
 
+# As GitHub's PR diff and the mirror's (trust_metrics.merged_diff) are made: no config or driver of the tree's counts.
+_GIT_DIFF = ("-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.algorithm=default",
+             "-c", "core.quotePath=true", "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "-M",
+             "--binary", "--full-index", "HEAD", "--")
+# As sent first. Whitespace repair only for a patch that doesn't apply as sent (one whose context lost its trailing
+# blanks on the way here).
+APPLY_MODES = ("--whitespace=nowarn", "--whitespace=fix")
+
+
+def apply_patch(tree: Path, patch_file: Path) -> tuple[str, str]:
+    """``git apply`` *patch_file* to *tree*. ``(mode, "")``, the :data:`APPLY_MODES` entry that worked, or
+    ``("", error)`` (the first mode's): git apply is all or nothing, so a failed mode leaves the tree as it was."""
+    error = ""
+    for mode in APPLY_MODES:
+        r = subprocess.run(["git", "apply", mode, str(patch_file)], cwd=tree, capture_output=True, timeout=120)
+        if r.returncode == 0:
+            return mode, ""
+        error = error or r.stderr.decode("utf-8", "replace").strip() or "git apply failed"
+    return "", error
+
+
+def applied_diff(tree: Path, patch_file: Path, mode: str, index: Path) -> str:
+    """The change *patch_file* makes to *tree*'s ``HEAD``, as git writes it: what :func:`record` fingerprints. The text
+    sent can hold lines git skips, or be repaired by *mode*, so it doesn't say what was tested.
+
+    Made in an index of its own (*index*), from ``HEAD`` and the patch alone, so nothing a test wrote to the tree is in
+    it. Call it before any of the patch's code has run: that could change the tree's ``.git``. "" when *tree* has no
+    ``HEAD`` (not a git checkout) or git fails: nothing is then recorded, and decide fails closed."""
+    env = {**os.environ, "GIT_INDEX_FILE": str(index), "LC_ALL": "C"}
+    out = b""
+    try:
+        for args in (("read-tree", "HEAD"), ("apply", "--cached", mode, str(patch_file)), _GIT_DIFF):
+            out = subprocess.run(["git", *args], cwd=tree, capture_output=True, timeout=120, check=True, env=env).stdout
+    except (subprocess.SubprocessError, OSError) as exc:
+        detail = (getattr(exc, "stderr", b"") or b"").decode("utf-8", "replace").strip()
+        logger.warning("validate_patch: no applied diff, so nothing is recorded for merge trust: %s", detail or exc)
+        return ""
+    return out.decode("utf-8", "surrogateescape")  # by hand: text mode would turn a lone \r into a line break
+
+
 def _record_path(output_dir: str | Path | None) -> Path:
     return Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports") / RECORD_NAME
 
 
 def record(output_dir: str | Path | None, *, repo: str, patch: str, agent: str, base_sha: str,
            packs: list[dict[str, str]], request: str = "") -> bool:
-    """Append one validate_patch run that resolved *packs* (``[{id, class}]``). *agent* is the token's agent
+    """Append one validate_patch run that resolved *packs* (``[{id, class}]``). *patch* is the run's
+    :func:`applied_diff`. *agent* is the token's agent
     (``action_log.agent()``) or "": never the request's own claim. Returns False when there is nothing to keep."""
     try:
         fp, bfp = fingerprint(patch), binary_fingerprint(patch)

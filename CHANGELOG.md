@@ -94,6 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   code scans (#985, #986, #987, #988, #998, #1005).
 - **Node/TS repro and CI-declared dependencies:** Aligned Node repro runs and declared CI test
   dependencies in `validate_patch` (#839, #1045, #1046).
+- **What merge trust records:** a validated run is kept by the change git made when it applied the patch, not by the
+  patch's text. A patch is applied as sent; whitespace is repaired only when it wouldn't apply otherwise.
 
 ## [0.3.0] - 2026-12-01
 

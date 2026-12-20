@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from auditor import agent_tokens, merge_trust, validate_result_cache, validator
 from auditor.contracts import ValidationResult
-from tests.test_evidence import FIX, NEW_TEST
+from tests.test_evidence import FIX, NEW_TEST, pr_diff
 from tests.test_validate_base_cache import _second_pack
 
 SHA = "b" * 40
@@ -262,7 +262,7 @@ def test_the_same_caller_resending_a_passed_patch_reuses_its_suite_run_and_says_
     assert two["attribution"] == {"agent": "cursor"} and two["duration_ms"] == one["duration_ms"]
     attempt = load_pack(mono["out"], other)["verification"]["attempts"][-1]
     assert attempt["reused"] == two["reused"] and attempt["agent"] == "cursor"
-    runs = merge_trust.matching(mono["out"], "mono", merge_trust.fingerprint(FIX + NEW_TEST))
+    runs = merge_trust.matching(mono["out"], "mono", merge_trust.fingerprint(pr_diff(Path(mono["out"]).parent / "mono", FIX + NEW_TEST)))
     assert [(r["agent"], [p["id"] for p in r["packs"]]) for r in runs] == [("cursor", [mono["pack"]]),
                                                                           ("cursor", [other])]
 

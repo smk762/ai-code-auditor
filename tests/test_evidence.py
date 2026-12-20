@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -780,6 +781,16 @@ FIX = ("--- a/svc/app/calc.py\n+++ b/svc/app/calc.py\n@@ -1,2 +1,2 @@\n def add(
        "-    return a - b  # bug\n+    return a + b\n")
 NEW_TEST = ("--- /dev/null\n+++ b/svc/tests/test_calc.py\n@@ -0,0 +1,5 @@\n+from app.calc import add\n+\n+\n"
             "+def test_add():\n+    assert add(2, 3) == 5\n")
+
+
+def pr_diff(repo: Path, patch: str) -> str:
+    """The diff a PR of *patch* has on GitHub: git's own, of the patch committed on *repo*'s tip."""
+    clone = repo.parent / f"{repo.name}-pr"
+    subprocess.run(["git", "clone", "-q", str(repo), str(clone)], check=True, capture_output=True)
+    subprocess.run(["git", "apply", "--index", "-"], cwd=clone, input=patch.encode(), check=True, capture_output=True)
+    out = subprocess.run(["git", "diff", "--cached", "HEAD"], cwd=clone, check=True, capture_output=True).stdout
+    shutil.rmtree(clone)
+    return out.decode()
 
 
 def _post(**body):

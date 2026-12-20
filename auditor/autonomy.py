@@ -955,6 +955,9 @@ POLICY_PATHS: tuple[str, ...] = (
     "autonomy.yaml", "*/autonomy.yaml", "guard_seeds.yaml", "*/guard_seeds.yaml",
     "auditor/autonomy.py", "auditor/evidence.py", "auditor/reland.py", "auditor/suspension.py",
     "auditor/house_rules.md", "auditor/merge_trust.py",
+    # what merge trust reads: who gets a merged PR's credit, the PR as GitHub has it, the trailers' agent ids, the
+    # token's agent
+    "auditor/trust_metrics.py", "auditor/awaiting_evidence.py", "auditor/trailers.py", "auditor/action_log.py",
     # the server-side merge (#546 task 5): the route's gate and the grants it honours
     "auditor/server_merge.py", "auditor/merge_grants.py", "auditor/authority_log.py",
     "auditor/fsutil.py",  # append_line: every row of the suspension and grant logs is written by it
