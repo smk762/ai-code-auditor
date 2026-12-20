@@ -1510,6 +1510,21 @@ def test_an_attempt_the_provider_refused_is_given_back_unless_money_was_spent(tm
     assert saved["attempts_at"]["conflicts"]  # the next one still waits its retry_minutes
 
 
+@pytest.mark.parametrize("res, refused", [
+    ({"is_error": True, "api_error_status": 402, "result": "no credit"}, True),
+    ({"is_error": True, "api_error_status": 401, "result": "bad key"}, True),
+    ({"is_error": True, "api_error_status": 500, "result": "server error"}, False),
+    ({"is_error": True, "api_error_status": None, "result": "push failed"}, False),
+    ({"is_error": False, "api_error_status": 429, "result": "RESULT: pushed"}, False)])
+def test_a_claude_session_the_api_turned_away_says_so(tmp_path, monkeypatch, res, refused):
+    monkeypatch.setattr(pack_loop, "branch_worktree", lambda *_a, **_k: tmp_path)
+    monkeypatch.setattr(pack_loop, "run_session", lambda *_a, **_k: {"total_cost_usd": 0, **res})
+    r = pack_loop.CiResult(url="https://github.com/o/r/pull/1", pack_id="p", repo="r", state="conflict")
+    r = pack_loop.fix_pr(r, {"branch": "fix/x", "checkout": str(tmp_path), "conflicts": 1}, {}, binary="claude",
+                         budget_usd=1.0, model=pack_loop.MODEL, max_fixes=3)
+    assert r.refused is refused and r.action == "fix"
+
+
 def test_an_outside_models_ci_fix_gets_the_same_branch_check_and_log_cap(tmp_path, monkeypatch):
     """The fix loop's CI path (fix_loop.run_ci_fix) is reached only through fix_pr, after the branch check and the
     capped failure detail: a hostile branch never reaches it, and the log it is sent is fenced and capped."""

@@ -509,7 +509,7 @@ class CiResult:
     billing: str = "api"
     box: str = ""  # the agent box the session ran in (auditor/agent_box.py), "" on the host
     limited: bool = False
-    refused: bool = False  # an outside provider turned it away (fix_loop.REFUSED_STATUS)
+    refused: bool = False  # its provider turned it away (fix_loop.REFUSED_STATUS)
     cost_usd: float = 0.0
     turns: int = 0
     duration_s: float = 0.0
@@ -1023,6 +1023,14 @@ def billing_for(pack_id: str, mode: str | None = None) -> str:
 
 def usage_limited(res: dict[str, Any]) -> bool:
     return bool(res.get("is_error")) and bool(USAGE_LIMIT.search(str(res.get("result") or "")))
+
+
+def provider_refused(res: dict[str, Any]) -> bool:
+    """Whether the provider turned the session away: the fix loop says so itself, Claude Code gives the API error's
+    HTTP status (``api_error_status``)."""
+    from auditor.fix_loop import REFUSED_STATUS
+
+    return bool(res.get("is_error")) and (bool(res.get("refused")) or res.get("api_error_status") in REFUSED_STATUS)
 
 
 def session_env(base: dict[str, str] | None = None, *, billing: str = "api", agent_token: str = "") -> dict[str, str]:
@@ -2042,8 +2050,10 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
             if res.get("box_refused"):
                 ran = False
         r.limited = r.billing == "plan" and usage_limited(res)
-        r.refused = bool(res.get("refused"))
+        r.refused = provider_refused(res)
         r.cost_usd = float(res.get("total_cost_usd") or 0)
+        if r.refused and not r.cost_usd:  # no turn was answered, so the box holds no work: don't keep one per retry
+            ran = False
         r.turns = int(res.get("num_turns") or 0)
         r.result_line = _result_line(res.get("result") or "")
         r.session_id = str(res.get("session_id") or "")
