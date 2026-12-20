@@ -136,11 +136,28 @@ def test_a_pin_that_is_not_a_ref_carries_nothing(suite) -> None:
     assert sh.rule_at(suite["argus-ci"], "dev", RULE)  # a branch, read as the mirror's remote has it
 
 
+def _in_cortex(module: str) -> bool:
+    return module == "argus_cortex" or module.startswith("argus_cortex.")
+
+
 def test_every_registry_helper_is_one_cortex_ships() -> None:
     for rule, entry in sh.load_registry().items():
         for dotted in entry["helpers"]:
             module, _, name = dotted.rpartition(".")
-            assert hasattr(importlib.import_module(module), name), f"{rule}: {dotted} isn't in the installed cortex"
+            # The dotted path itself must name cortex: hasattr on any importable module (os.path.join) used to pass.
+            assert _in_cortex(module), f"{rule}: {dotted} isn't in the installed cortex"
+            imported = importlib.import_module(module)
+            loaded = getattr(imported, "__name__", "")
+            assert _in_cortex(loaded), f"{rule}: {dotted} isn't in the installed cortex"
+            file = getattr(imported, "__file__", None)
+            assert file and "argus_cortex" in Path(file).parts, f"{rule}: {dotted} isn't in the installed cortex"
+            assert hasattr(imported, name), f"{rule}: {dotted} isn't in the installed cortex"
+
+
+def test_a_helper_sourced_outside_cortex_is_not_one_it_ships(monkeypatch) -> None:
+    monkeypatch.setattr(sh, "load_registry", lambda: {"cortex-copy": {"helpers": ["os.path.join"]}})
+    with pytest.raises(AssertionError, match="isn't in the installed cortex"):
+        test_every_registry_helper_is_one_cortex_ships()
 
 
 def test_every_silencing_nosemgrep_form_is_a_copy_unless_it_names_the_rule_with_a_reason(suite, tmp_path: Path) -> None:
