@@ -243,3 +243,31 @@ def test_a_failed_pr_create_deletes_the_pushed_branch(
     res = dp.create_draft_pr(mirror, repo_name="r", title="Fix it", body="notes", slug="fix it", base_branch="dev")
     assert res.draft is None and res.error and res.branch
     assert _git(hub, "for-each-ref") == before
+
+
+@pytest.mark.parametrize("exc", [FileNotFoundError("gh"), PermissionError("gh")])
+def test_oserror_from_gh_pr_create_deletes_the_pushed_branch(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exc: OSError) -> None:
+    """gh removed or unexecutable after the availability check must not leave the pushed branch."""
+    hub, mirror = _hub_and_mirror(tmp_path, monkeypatch)
+    before = _git(hub, "for-each-ref")
+    real_run = subprocess.run
+    deleted: list[str] = []
+    real_delete = dp._delete_pushed_branch
+
+    def fake_run(args: Any, *a: Any, **kw: Any) -> Any:
+        if args and args[0] == "gh":
+            raise exc
+        return real_run(args, *a, **kw)
+
+    def spy_delete(repo_path: Path, remote: str, branch: str) -> None:
+        deleted.append(branch)
+        real_delete(repo_path, remote, branch)
+
+    monkeypatch.setattr(dp, "_gh_available", lambda: True)
+    monkeypatch.setattr(dp.subprocess, "run", fake_run)
+    monkeypatch.setattr(dp, "_delete_pushed_branch", spy_delete)
+    res = dp.create_draft_pr(mirror, repo_name="r", title="Fix it", body="notes", slug="fix it", base_branch="dev")
+    assert res.draft is None and str(exc) in res.error and res.branch
+    assert deleted == [res.branch]
+    assert _git(hub, "for-each-ref") == before
