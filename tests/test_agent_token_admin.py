@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import multiprocessing
+import re
 import subprocess
 import sys
 import threading
@@ -316,12 +317,73 @@ def test_concurrent_writers_never_lose_a_row_and_the_store_stays_0600() -> None:
     assert oct(lock.stat().st_mode & 0o777) == "0o600"
 
 
+# Short syntax is ``[SOURCE:]TARGET[:MODE]``. ``${VAR:-default}`` holds a colon, so a field is either
+# one of those expansions or a run of non-colons. Long syntax is a mapping: ``in`` checks its keys, and
+# ``str.split`` raises, so neither check below may run on the raw entry.
+_VOLUME_FIELD = r"(?:\$\{[^}]*\}|[^:])*"
+_SHORT_VOLUME = re.compile(
+    rf"^(?P<source>{_VOLUME_FIELD}):(?P<target>{_VOLUME_FIELD})(?::(?P<mode>{_VOLUME_FIELD}))?$"
+)
+
+
+def _volume_mount(entry: object) -> tuple[str, str, bool]:
+    """(source, target, read_only) for one compose volume, short string or long mapping."""
+    if isinstance(entry, dict):
+        return (str(entry.get("source") or ""), str(entry.get("target") or ""), bool(entry.get("read_only")))
+    if not isinstance(entry, str):
+        raise AssertionError(f"unrecognised volume entry: {entry!r}")
+    match = _SHORT_VOLUME.fullmatch(entry)
+    if match is None:
+        if ":" in entry:
+            raise AssertionError(f"could not parse volume entry: {entry!r}")
+        return "", entry, False
+    mode = match.group("mode") or ""
+    read_only = "ro" in {part.strip() for part in mode.split(",") if part.strip()}
+    return match.group("source"), match.group("target"), read_only
+
+
+def _agents_and_session_mounts(vols: list) -> tuple[list[tuple[str, str, bool]], list[tuple[str, str, bool]]]:
+    mounts = [_volume_mount(v) for v in vols]
+    agents = [m for m in mounts if m[0].endswith("/.config/ai-code-auditor/agents")]
+    sessions = [m for m in mounts if "agent-sessions" in m[0] or "agent-sessions" in m[1]]
+    return agents, sessions
+
+
 def test_the_api_mounts_only_the_agents_directory_read_write() -> None:
     compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
-    vols = compose["services"]["audit-api"]["volumes"]
-    agents = [v for v in vols if v.split(":")[0].endswith("/.config/ai-code-auditor/agents")]
-    assert len(agents) == 1 and not agents[0].endswith(":ro")
-    assert not [v for v in vols if "agent-sessions" in v]  # the session store (tokens in clear) is never mounted
+    agents, sessions = _agents_and_session_mounts(compose["services"]["audit-api"]["volumes"])
+    assert len(agents) == 1 and agents[0][2] is False
+    assert not sessions  # the session store (tokens in clear) is never mounted
+
+
+def test_long_syntax_volume_entries_cannot_hide_the_session_store() -> None:
+    """A mapping's ``in`` checks keys, so the old substring test missed a bind of the session store."""
+    sessions = "${HOME}/.config/ai-code-auditor/agent-sessions"
+    agents_path = "${HOME}/.config/ai-code-auditor/agents"
+    hidden = {"type": "bind", "source": sessions, "target": "/run/sessions", "read_only": True}
+    assert "agent-sessions" not in hidden  # the check this replaces looks at these keys and passes
+    _, found = _agents_and_session_mounts([hidden])
+    assert found == [(sessions, "/run/sessions", True)]
+    _, via_target = _agents_and_session_mounts([{"type": "bind", "source": "/data", "target": sessions}])
+    assert via_target == [("/data", sessions, False)]
+    _, via_short = _agents_and_session_mounts([f"{sessions}:/run/sessions:ro"])
+    assert via_short == [(sessions, "/run/sessions", True)]
+    mounted, clean = _agents_and_session_mounts([
+        {"type": "bind", "source": agents_path, "target": agents_path},
+        f"{agents_path}:{agents_path}",
+    ])
+    assert mounted == [(agents_path, agents_path, False), (agents_path, agents_path, False)] and not clean
+    read_only, _ = _agents_and_session_mounts([
+        {"type": "bind", "source": agents_path, "target": agents_path, "read_only": True},
+        f"{agents_path}:{agents_path}:ro",
+    ])
+    assert [m[2] for m in read_only] == [True, True]
+    # the shipped mounts, rewritten as long syntax, still show one writable agents mount and no session store
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+    long = [{"type": "bind", "source": source, "target": target, **({"read_only": True} if ro else {})}
+            for source, target, ro in (_volume_mount(v) for v in compose["services"]["audit-api"]["volumes"])]
+    agents, leaked = _agents_and_session_mounts(long)
+    assert len(agents) == 1 and agents[0][2] is False and not leaked
 
 
 # ── usage by machine ─────────────────────────────────────────────────────────
