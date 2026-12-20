@@ -14,8 +14,14 @@ Each night (``run_quietly``, from the nightly pipeline; ``ai-audit awaiting-evid
    evidence bar as usual and resolves each pack that passes with evidence: nothing here resolves a pack;
 4. acts on the result:
 
-   * **proven** (passed, every pack resolved): comment with each pack's evidence, drop the label, mark
-     the PR ready for review. It never merges: that stays with ``/audit/autonomy/decide``.
+   * **proven** (passed, every pack resolved): mark the PR ready for review, drop the label, then comment
+     with each pack's evidence. Ready goes before the label drop, and both go before the comment: a
+     comment posted first survives a failed label update, and the next night selects that PR again and
+     posts the same verdict; dropping the label before ready leaves a proven draft unselected, still a
+     draft, with no comment. A comment that fails after the label change puts the label back (and, on a
+     handoff, takes ``needs-human`` off) so that night still selects it; leaving the change in place
+     would drop the PR from the selection with the verdict never posted. It never merges: that stays
+     with ``/audit/autonomy/decide``.
    * **env** (timed out or skipped again): leave it labelled and try again next night. After
      ``MAX_ENV_FAILURES`` such runs on the same head commit, hand it to a person (``needs-human``) with
      the reason: retrying one commit on one validator forever changes nothing.
@@ -227,16 +233,34 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
         return o
     slug, n = pr["slug"], o.number
     try:
-        hub.comment(slug, n, _comment(o))
+        # Comment last, and (for a draft) ready before the label drop. A comment posted first survives a
+        # failed label update, and the PR still carries LABEL, so the next night re-validates and posts
+        # the same verdict again. Dropping LABEL before mark_ready does the opposite: ready is a second
+        # call, and if it fails the draft is unlabelled, still a draft, uncommented, and never selected.
         if o.result == "proven":
-            hub.labels(slug, n, add=[], remove=[LABEL])
             if pr.get("draft") and pr.get("node_id"):
                 hub.mark_ready(pr["node_id"])
+            hub.labels(slug, n, add=[], remove=[LABEL])
         else:
             hub.labels(slug, n, add=[NEEDS_HUMAN], remove=[LABEL])
-    except Exception as exc:  # the validation stands; the PR update retries next night
+    except Exception as exc:  # a failure before the label change leaves the PR selected, so the next night retries it
         logger.warning("awaiting-evidence: PR update failed: %s", exc, exc_info=True)
         o.detail = f"{o.detail} (PR update failed: {exc})"[:500]
+        return o
+    try:
+        hub.comment(slug, n, _comment(o))
+    except Exception as exc:
+        # The label change stuck and the comment did not. Put the selection back: LABEL on, and needs-human
+        # off, or the next night skips the PR (run ignores needs-human) and the verdict is never posted.
+        logger.warning("awaiting-evidence: PR update failed: %s", exc, exc_info=True)
+        o.detail = f"{o.detail} (PR update failed: {exc})"[:500]
+        try:
+            if o.result == "proven":
+                hub.labels(slug, n, add=[LABEL], remove=[])
+            else:
+                hub.labels(slug, n, add=[LABEL], remove=[NEEDS_HUMAN])
+        except Exception:
+            logger.warning("awaiting-evidence: could not restore labels on %s#%s", slug, n, exc_info=True)
     return o
 
 
@@ -460,6 +484,24 @@ class GitHubHub:
         body = secret_screen.redact(body, where=f"comment {slug}#{number}")  # leaves the host (#759 task 3)
         self._call("POST", f"/repos/{slug}/issues/{number}/comments", {"body": body})
 
+    def _delete_label(self, slug: str, number: int, name: str) -> None:
+        try:
+            self._call("DELETE", f"/repos/{slug}/issues/{number}/labels/{urllib.parse.quote(name, safe='')}")
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:  # already gone
+                raise
+
+    def _issue_label_names(self, slug: str, number: int) -> set[str] | None:
+        """Lowercased names on the issue, or None when they can't be read (a caller then can't tell what it added)."""
+        try:
+            got = self._call("GET", f"/repos/{slug}/issues/{number}/labels?per_page=100")
+        except Exception:
+            logger.warning("awaiting-evidence: couldn't read labels on %s#%s", slug, number, exc_info=True)
+            return None
+        if not isinstance(got, list) or len(got) >= 100:  # a full page may be cut: don't guess which names were already there
+            return None
+        return {str(x.get("name") or "").lower() for x in got if isinstance(x, dict)}
+
     def labels(self, slug: str, number: int, *, add: list[str], remove: list[str]) -> None:
         for name in add:
             try:  # create it on first use; 422 means it exists
@@ -467,14 +509,29 @@ class GitHubHub:
             except urllib.error.HTTPError as exc:
                 if exc.code != 422:
                     raise
-        if add:
-            self._call("POST", f"/repos/{slug}/issues/{number}/labels", {"labels": add})
-        for name in remove:
-            try:
-                self._call("DELETE", f"/repos/{slug}/issues/{number}/labels/{urllib.parse.quote(name, safe='')}")
-            except urllib.error.HTTPError as exc:
-                if exc.code != 404:
-                    raise
+        # Add and remove are separate calls. needs-human alone takes the PR out of the nightly selection
+        # (run skips that label) even if awaiting-evidence is still on. If the remove then fails, undo the
+        # add so a failed update leaves the PR selected and the next night can still post the handoff.
+        # Only a name this call added: one a person put on during the validation must stay.
+        already = self._issue_label_names(slug, number) if add else set()
+        added = False
+        try:
+            if add:
+                self._call("POST", f"/repos/{slug}/issues/{number}/labels", {"labels": add})
+                added = True
+            for name in remove:
+                self._delete_label(slug, number, name)
+        except Exception:
+            if added:
+                for name in add:
+                    if already is not None and name.lower() in already:
+                        continue  # a person put it there during the validation; deleting it would drop their hold
+                    try:
+                        self._delete_label(slug, number, name)
+                    except Exception:
+                        logger.warning("awaiting-evidence: could not undo label %s on %s#%s",
+                                       name, slug, number, exc_info=True)
+            raise
 
     def mark_ready(self, node_id: str) -> None:
         self._graphql("mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) "

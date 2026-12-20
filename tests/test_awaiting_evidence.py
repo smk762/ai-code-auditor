@@ -79,6 +79,120 @@ def test_a_ready_pr_is_not_marked_ready_again(tmp_path):
     assert hub.ready == [] and hub.label_calls == [(7, [], [ae.LABEL])]
 
 
+def test_a_label_failure_posts_no_comment_so_the_next_night_does_not_repeat_it(tmp_path):
+    """Comment used to run before labels. A failed label update left LABEL on the PR, and every later night
+    posted the same verdict again. Ready runs first so that failure still leaves the label on."""
+    order: list[str] = []
+    label_fails = {"n": 1}
+
+    class Hub(FakeHub):
+        def comment(self, slug, number, body):
+            order.append("comment")
+            super().comment(slug, number, body)
+
+        def labels(self, slug, number, *, add, remove):
+            order.append("labels")
+            if label_fails["n"]:
+                label_fails["n"] -= 1
+                raise RuntimeError("labels down")
+            super().labels(slug, number, add=add, remove=remove)
+
+        def mark_ready(self, node_id):
+            order.append("ready")
+            super().mark_ready(node_id)
+            for pr in self.prs:
+                if pr.get("node_id") == node_id:
+                    pr["draft"] = False
+
+    hub = Hub([_pr()])
+    rep = _run(tmp_path, hub, lambda b: _passed(PACK))
+    assert rep["counts"] == {"proven": 1}
+    assert order == ["ready", "labels"] and hub.comments == [] and hub.label_calls == []
+    assert hub.ready == ["PR_7"]
+    assert "PR update failed" in rep["outcomes"][0]["detail"]
+
+    rep = _run(tmp_path, hub, lambda b: _passed(PACK))
+    assert rep["counts"] == {"proven": 1}
+    assert len(hub.comments) == 1 and hub.label_calls == [(7, [], [ae.LABEL])]
+    assert order == ["ready", "labels", "labels", "comment"]
+
+
+def test_a_comment_failure_puts_the_label_back_so_the_verdict_is_not_lost(tmp_path):
+    """Comment runs after the label change. A failed comment used to leave the PR unselected: the label already
+    gone, and for a handoff needs-human on, so no later night posted the verdict."""
+    comment_fails = {"n": 1}
+
+    class Hub(FakeHub):
+        def comment(self, slug, number, body):
+            if comment_fails["n"]:
+                comment_fails["n"] -= 1
+                raise RuntimeError("comments down")
+            super().comment(slug, number, body)
+
+        def mark_ready(self, node_id):
+            super().mark_ready(node_id)
+            for pr in self.prs:
+                if pr.get("node_id") == node_id:
+                    pr["draft"] = False
+
+    hub = Hub([_pr()])
+    rep = _run(tmp_path, hub, lambda b: _passed(PACK))
+    assert hub.comments == [] and hub.ready == ["PR_7"]
+    assert hub.label_calls == [(7, [], [ae.LABEL]), (7, [ae.LABEL], [])]
+    assert "PR update failed" in rep["outcomes"][0]["detail"]
+
+    rep = _run(tmp_path, hub, lambda b: _passed(PACK))
+    assert len(hub.comments) == 1 and hub.label_calls[-1] == (7, [], [ae.LABEL])
+    assert rep["counts"] == {"proven": 1}
+
+
+def test_a_failed_handoff_comment_takes_needs_human_back_off(tmp_path):
+    """needs-human alone drops the PR from the nightly selection. A comment that fails after that add must not leave
+    it on, or the reason is never posted."""
+    comment_fails = {"n": 1}
+
+    class Hub(FakeHub):
+        def comment(self, slug, number, body):
+            if comment_fails["n"]:
+                comment_fails["n"] -= 1
+                raise RuntimeError("comments down")
+            super().comment(slug, number, body)
+
+    hub = Hub([_pr()])
+    failed = {"passed": False, "patch_applied": True, "errors": ["assert 1 == 2"],
+              "failure_summary": ["assert 1 == 2"]}
+    rep = _run(tmp_path, hub, lambda b: failed)
+    assert hub.comments == []
+    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN], [ae.LABEL]), (7, [ae.LABEL], [ae.NEEDS_HUMAN])]
+    assert "PR update failed" in rep["outcomes"][0]["detail"]
+
+    rep = _run(tmp_path, hub, lambda b: failed)
+    assert len(hub.comments) == 1 and hub.label_calls[-1] == (7, [ae.NEEDS_HUMAN], [ae.LABEL])
+    assert rep["counts"] == {"failed": 1}
+
+
+def test_a_ready_failure_drops_no_label_and_posts_no_comment(tmp_path):
+    """Dropping the label before mark_ready left a proven draft unselected: still a draft, no comment,
+    and the next night never saw it."""
+    ready_fails = {"n": 1}
+
+    class Hub(FakeHub):
+        def mark_ready(self, node_id):
+            if ready_fails["n"]:
+                ready_fails["n"] -= 1
+                raise RuntimeError("graphql down")
+            super().mark_ready(node_id)
+
+    hub = Hub([_pr()])
+    rep = _run(tmp_path, hub, lambda b: _passed(PACK))
+    assert rep["counts"] == {"proven": 1}
+    assert hub.ready == [] and hub.label_calls == [] and hub.comments == []
+    assert "PR update failed" in rep["outcomes"][0]["detail"]
+
+    rep = _run(tmp_path, hub, lambda b: _passed(PACK))
+    assert hub.ready == ["PR_7"] and hub.label_calls == [(7, [], [ae.LABEL])] and len(hub.comments) == 1
+
+
 def test_env_failures_retry_quietly_then_escalate_and_a_new_head_resets_the_count(tmp_path):
     hub = FakeHub([_pr()])
     for night in range(1, ae.MAX_ENV_FAILURES):
@@ -410,6 +524,46 @@ def test_pull_lists_every_file_with_its_blob_or_none_when_it_cant(monkeypatch) -
     assert len(files) == 150 and files[149] == {"filename": "f149", "status": "modified", "sha": f"{149:040x}"}
     assert _files_hub(monkeypatch, ae.PR_FILES_CAP).pull("o/r", 1)["files"] is None  # GitHub cuts the list here
     assert _files_hub(monkeypatch, 150, fail_page=2).pull("o/r", 1)["files"] is None
+
+
+def test_a_failed_label_removal_undoes_the_add_so_the_pr_stays_selectable(monkeypatch) -> None:
+    """needs-human alone drops the PR from the nightly selection. If that add sticks and the awaiting-evidence
+    remove then fails, the handoff comment never posts and no later night retries it."""
+    hub = ae.GitHubHub(token="t")
+    calls: list[tuple[str, str]] = []
+
+    def call(method, path, body=None, accept="application/vnd.github+json"):
+        calls.append((method, path))
+        if method == "DELETE" and path.endswith("/labels/awaiting-evidence"):
+            raise urllib.error.HTTPError("u", 500, "down", {}, io.BytesIO(b""))
+        return {}
+
+    monkeypatch.setattr(hub, "_call", call)
+    with pytest.raises(urllib.error.HTTPError):
+        hub.labels("o/r", 7, add=[ae.NEEDS_HUMAN], remove=[ae.LABEL])
+    assert ("DELETE", "/repos/o/r/issues/7/labels/needs-human") in calls
+    assert ("DELETE", "/repos/o/r/issues/7/labels/awaiting-evidence") in calls
+
+
+def test_a_failed_label_removal_does_not_strip_a_label_already_on_the_pr(monkeypatch) -> None:
+    """A person can add needs-human while validation runs. The add is then a no-op, and undoing it would take
+    their hold off."""
+    hub = ae.GitHubHub(token="t")
+    calls: list[tuple[str, str]] = []
+
+    def call(method, path, body=None, accept="application/vnd.github+json"):
+        calls.append((method, path))
+        if method == "GET":
+            return [{"name": ae.NEEDS_HUMAN}]
+        if method == "DELETE" and path.endswith("/labels/awaiting-evidence"):
+            raise urllib.error.HTTPError("u", 500, "down", {}, io.BytesIO(b""))
+        return {}
+
+    monkeypatch.setattr(hub, "_call", call)
+    with pytest.raises(urllib.error.HTTPError):
+        hub.labels("o/r", 7, add=[ae.NEEDS_HUMAN], remove=[ae.LABEL])
+    assert ("DELETE", "/repos/o/r/issues/7/labels/needs-human") not in calls
+    assert ("DELETE", "/repos/o/r/issues/7/labels/awaiting-evidence") in calls
 
 
 def test_removing_a_label_encodes_its_name(monkeypatch) -> None:
