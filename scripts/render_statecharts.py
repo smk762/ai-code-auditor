@@ -55,11 +55,14 @@ def _src(path: str, name: str) -> str:
     fn = next((n for n in tree.body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name == name), None)
     if fn is None:
         raise SystemExit(f"{path}: no function {name}: update scripts/render_statecharts.py")
-    for node in ast.walk(fn):  # a bare string statement is prose: drop it
-        if isinstance(body := getattr(node, "body", None), list):
-            kept = [s for s in body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant)
-                                            and isinstance(s.value.value, str))]
-            setattr(node, "body", kept or [ast.Pass()])
+    for node in ast.walk(fn):  # a bare string statement is prose: drop it, including else/finally
+        for attr in ("body", "orelse", "finalbody"):
+            if not isinstance(stmts := getattr(node, attr, None), list):
+                continue
+            kept = [s for s in stmts if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant)
+                                             and isinstance(s.value.value, str))]
+            if len(kept) != len(stmts):  # an emptied else/finally still needs a statement
+                setattr(node, attr, kept or [ast.Pass()])
     return ast.unparse(fn)
 
 
