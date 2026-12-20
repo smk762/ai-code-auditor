@@ -193,7 +193,16 @@ def repo_relative_row(row: dict[str, Any], root: str) -> dict[str, Any]:
 
 def run_outside(sub: list[dict[str, Any]], decisions: list[dict[str, Any]], system: str, valid: set[str],
                 packs_dir: Path, clients: list[Any], scope: Any) -> dict[str, Any]:
-    """Each outside client's verdicts on the items *scope* lets it see, against the council's."""
+    """Each outside client's verdicts on the items *scope* lets it see, against the council's.
+
+    Results are keyed by ``client.model``. Two clients that share a name are refused before any
+    call: the second would overwrite the first after both had already been sent.
+    """
+    dupes = [m for m, n in Counter(c.model for c in clients).items() if n > 1]
+    if dupes:
+        raise ValueError(
+            "duplicate outside model " + ", ".join(repr(m) for m in dupes)
+            + ": results are keyed by model name and would overwrite")
     by_id = {d["id"]: d for d in decisions}
     items, skipped = [], Counter()
     for i, r in enumerate(sub):

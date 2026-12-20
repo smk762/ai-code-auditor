@@ -190,6 +190,53 @@ def test_outside_sees_public_clean_items_only_and_never_votes(tmp_path: Path) ->
     assert o["agreement"] == 0.0 and o["decisions"][0]["final"] == "ssrf"
 
 
+def test_duplicate_outside_model_fails_before_either_client_is_sent(tmp_path: Path, monkeypatch) -> None:
+    """``eval classes --council --outside`` builds one client per ``AI_AUDIT_OUTSIDE_MODELS`` name.
+
+    The same model twice (two endpoints, or the name repeated) must not be billed and then dropped
+    when ``run_outside`` keys its summary by ``client.model``.
+    """
+    import cli
+
+    monkeypatch.setenv("AI_AUDIT_EVAL_DIR", str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTSIDE_MODELS", "gemini/gemini-2.5-flash,gemini/gemini-2.5-flash")
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setattr(cli, "_output_dir_default", lambda: str(tmp_path))
+    (tmp_path / "finding_classes_test.jsonl").write_text(
+        json.dumps({"id": "pub", "title": "PUB", "label": "logic_error", "set": "test"}) + "\n",
+        encoding="utf-8")
+    packs = tmp_path / "agent_packs"
+    packs.mkdir()
+    _pack(packs, "pub", PUBLIC)
+
+    sent: list[FakeOutside] = []
+
+    class _RecordingClient(FakeOutside):
+        def __init__(self, model, cache_dir, *, lane, pace_s=None, post=None):
+            super().__init__()
+            self.model = model
+            sent.append(self)
+
+    class _CouncilRunner:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def run(self, stage, requests):
+            return AgreeRunner().run(stage, requests)
+
+    monkeypatch.setattr(om, "OutsideClient", _RecordingClient)
+    # scope() builds a real PublicScope; patching the class to call scope() recurses.
+    real_scope = om.PublicScope
+    monkeypatch.setattr(om, "PublicScope", lambda *a, **k: real_scope(
+        visibility={PUBLIC: "public", PRIVATE: "private", "argus-unknown": None}.get,
+        denylist=["gandalf-box"], repos=[PUBLIC, PRIVATE, "argus-unknown"], opted_in=lambda r: True))
+    monkeypatch.setattr("wiki.batch.Runner", _CouncilRunner)
+
+    with pytest.raises(ValueError, match="duplicate outside model"):
+        cli._run_eval_classes(cli._build_parser().parse_args(["eval", "classes", "--council", "--outside"]))
+    assert sent and all(c.sent == 0 for c in sent)
+
+
 def test_outside_final() -> None:
     assert council.outside_final("ssrf", {"verdict": "agree", "better": "", "why": ""}) == "ssrf"
     assert council.outside_final("ssrf", {"verdict": "disagree", "better": "injection", "why": ""}) == "injection"
