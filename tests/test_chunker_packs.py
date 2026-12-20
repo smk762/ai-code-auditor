@@ -83,6 +83,25 @@ def test_parse_errors_fall_back_to_whole_file(tmp_path, monkeypatch, exc):
     assert u.kind == "module" and u.start_line == 1
 
 
+@pytest.mark.parametrize("bom,codec", [
+    (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be"),
+    (b"\xff\xfe\x00\x00", "utf-32-le"), (b"\x00\x00\xfe\xff", "utf-32-be"),
+])
+def test_bom_marked_utf16_and_utf32_text_is_audited_not_skipped_as_binary(tmp_path, bom, codec):
+    # A Windows editor or PowerShell saves UTF-16 LE with a BOM: a NUL beside every ASCII character, but text.
+    path = tmp_path / "tool.py"
+    path.write_bytes(bom + "def run(cmd):\r\n    return eval(cmd)\r\n".encode(codec))
+    units = chunker.extract_code_units("repo", path)
+    assert [u.symbol for u in units] == ["run"]
+    assert units[0].raw_text == "def run(cmd):\n    return eval(cmd)"
+
+
+def test_nul_without_a_bom_is_still_binary(tmp_path):
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
+    assert chunker.extract_code_units("repo", path) == []
+
+
 def test_binary_file_reads_only_sniff_bytes_via_diff_audit(tmp_path, monkeypatch):
     """pack-ai-code-auditor-75e4cb714f: binary files must not be read whole into memory before the NUL sniff."""
     import subprocess
