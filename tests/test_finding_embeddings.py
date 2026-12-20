@@ -187,8 +187,9 @@ def test_the_refresh_after_a_scan_is_off_by_default_and_never_raises(monkeypatch
 
 # --- evidence, not a verdict ------------------------------------------------------------------------------------
 
-# What moves a pack, a trust metric or an autonomy level. None of them may read a semantic match until #336's
-# precision gate passes; #337 changes this list together with the gate.
+# Modules that move a pack, a trust metric or an autonomy level. A semantic match is evidence, not a
+# verdict: none of these may read finding embeddings. The #336 gate only annotates evidence; wiring a
+# match into one of these paths (#337) edits this list in the same commit.
 _VERDICT_MODULES = ("agent_pack", "finding_match", "trust_metrics", "autonomy", "pack_gc", "evidence", "suspension",
                     "revalidate", "class_packs")
 
@@ -197,7 +198,16 @@ def test_no_status_metric_or_autonomy_path_reads_a_semantic_match() -> None:
     root = Path(__file__).resolve().parents[1] / "auditor"
     for mod in _VERDICT_MODULES:
         src = (root / f"{mod}.py").read_text(encoding="utf-8")
-        assert "finding_embeddings" not in src, f"auditor/{mod}.py reads finding embeddings before #336's gate"
+        assert "finding_embeddings" not in src, f"auditor/{mod}.py reads finding embeddings; a match is not a verdict"
+
+
+def test_the_verdict_module_ban_is_not_held_for_a_later_gate() -> None:
+    """pack-ai-code-auditor-df0f9ec050: the ban is the design, so this file must not keep an until-an-issue comment."""
+    from auditor import workaround
+
+    hits = workaround.scan("ai-code-auditor", Path(__file__).resolve().parents[1],
+                           ["tests/test_finding_embeddings.py"])
+    assert hits == [], [(h.line, h.title) for h in hits]
 
 
 # --- SQLite: the feature is off, and nothing else changes ---------------------------------------------------------
