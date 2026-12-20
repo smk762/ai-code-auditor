@@ -174,24 +174,26 @@ def brief_section(output_dir: str | Path, pack_id: str, *, similar_res: dict[str
         res = fe.similar(pack_id) if similar_res is None else similar_res
         anchor = (res.get("query") or {}).get("before")
         hits = [m for m in res.get("matches") or [] if meets(m, anchor)][:BRIEF_LIMIT]
-    except Exception as exc:  # a DB without pgvector, or down, leaves the brief as it was
+        if not hits:
+            return ""
+        # row and header formatting stay in the try: a match without pack_id, or a gate missing hits/n, is an
+        # unexpected shape. The brief must return "" rather than raise into assembly.
+        rows = "\n".join(f"- {m['pack_id']} (resolved {str(m.get('resolved_at') or '')[:10]}): "
+                         f"{' '.join(str(m.get('title') or '').split())}" for m in hits)
+        return "\n".join([
+            "", "## This file had a close finding fixed before",
+            "",
+            (f"A finding in this file, close to this one in meaning, was resolved before this one was found. On the hand "
+            f"labels, {g['hits']} of {g['n']} such pairs were the same defect or the same pattern in the same area "
+            "(#336). The earlier fix may have been a patch where a sweep was needed. Before you fix this one, look for "
+            "the same pattern elsewhere in the file and its direct callers. Fix any other site that is the same defect "
+            "in this patch, with its own test. Report sites you leave alone with pack_feedback (category `other`, "
+            "message starting `related site:`) rather than widening the patch."),
+            "",
+            untrusted.block(rows), ""])
+    except Exception as exc:  # no pgvector, DB down, or an unexpected row/gate shape: leave the brief as it was
         logger.debug("area recurrence brief for %s: %s", pack_id, exc, exc_info=True)
         return ""
-    if not hits:
-        return ""
-    rows = "\n".join(f"- {m['pack_id']} (resolved {str(m.get('resolved_at') or '')[:10]}): "
-                     f"{' '.join(str(m.get('title') or '').split())}" for m in hits)
-    return "\n".join([
-        "", "## This file had a close finding fixed before",
-        "",
-        (f"A finding in this file, close to this one in meaning, was resolved before this one was found. On the hand "
-        f"labels, {g['hits']} of {g['n']} such pairs were the same defect or the same pattern in the same area "
-        "(#336). The earlier fix may have been a patch where a sweep was needed. Before you fix this one, look for "
-        "the same pattern elsewhere in the file and its direct callers. Fix any other site that is the same defect "
-        "in this patch, with its own test. Report sites you leave alone with pack_feedback (category `other`, "
-        "message starting `related site:`) rather than widening the patch."),
-        "",
-        untrusted.block(rows), ""])
 
 
 def outcome(*, engine: Any = None, threshold: float = THRESHOLD, days: int = OUTCOME_DAYS,
