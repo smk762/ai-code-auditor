@@ -52,6 +52,25 @@ def test_a_box_gets_its_own_clone_never_a_worktree_of_the_checkout(tmp_path, che
     assert oct(box.dir.stat().st_mode & 0o777) == "0o700"
 
 
+def test_two_boxes_for_the_same_pack_in_one_second_get_distinct_dirs(tmp_path, checkout, monkeypatch):
+    """A CI-fix session and a review session for one pack can both call prepare within the same second."""
+    fixed = agent_box.datetime(2026, 1, 2, 3, 4, 5, tzinfo=agent_box.UTC)
+
+    class Frozen(agent_box.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed
+
+    monkeypatch.setattr(agent_box, "datetime", Frozen)
+    cfg = agent_box.BoxConfig(root=str(tmp_path / "boxes"))
+    ident = ("argus-agent[bot]", "argus-agent[bot]@users.noreply.github.com")
+    first = agent_box.prepare(checkout, "pack-r-abc", "o/r", "fix/pack-loop-r-abc", cfg, identity=ident)
+    second = agent_box.prepare(checkout, "pack-r-abc", "o/r", "fix/pack-loop-r-abc", cfg, identity=ident)
+    assert first.name != second.name and first.dir != second.dir
+    assert first.dir.is_dir() and second.dir.is_dir()
+    assert "20260102t030405" in first.name and "20260102t030405" in second.name
+
+
 def test_a_slug_that_isnt_owner_name_is_refused(tmp_path, checkout):
     cfg = agent_box.BoxConfig(root=str(tmp_path / "boxes"))
     with pytest.raises(agent_box.BoxRefused):
