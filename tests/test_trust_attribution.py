@@ -335,3 +335,13 @@ def test_usage_counts_merged_prs_by_trailer_and_by_the_servers_record_apart() ->
     assert (row[f"agent:{CC}"]["prs_merged"], row[f"agent:{CC}"]["prs_merged_verified"]) == (2, 2)
     assert (row[f"agent:{CUR}"]["prs_merged"], row[f"agent:{CUR}"]["prs_merged_verified"]) == (1, 0)
     assert f"agent:{CC_DASH}" not in row  # one agent, one row
+
+
+def test_a_merged_pr_without_a_merge_time_is_not_labelled_before_the_record() -> None:
+    """A merged PR whose merged_at is missing can't be dated against the record: it is unverified with its own
+    problem, never before_record (which means it merged before validate_patch recorded anything)."""
+    pr = _pr(11, BEGAN + timedelta(days=1))
+    pr["merged_at"] = None
+    got = _attribute([pr], _run("fp11", CC, BEGAN + timedelta(hours=1)))[pr["url"]]
+    assert got["attribution"] == "unverified" and got["agent"] == "unknown"
+    assert "merged_at" in got["problem"]

@@ -1530,7 +1530,11 @@ def attribute(prs: list[dict[str, Any]], records: dict[tuple[str, str], list[dic
         got: dict[str, Any] = {"agent": UNKNOWN_AGENT, "claimed_agents": claimed_agents(pr),
                                "merge_sha": str(pr.get("merge_sha") or "")}
         out[url] = got
-        if began is None or merged is None or merged < began:
+        if merged is None:  # a merged PR with no readable merge time can't be dated against the record
+            got["attribution"] = UNVERIFIED
+            got["problem"] = "the PR has no readable merged_at, so its merge can't be dated against validate_patch"
+            continue
+        if began is None or merged < began:
             got["attribution"] = BEFORE_RECORD
             got["problem"] = "merged before validate_patch recorded who validated a diff: only its trailers say"
             continue
