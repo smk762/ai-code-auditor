@@ -244,7 +244,7 @@ def test_endpoint_holds_a_reverted_move_made_again(mono, tmp_path, flag: str) ->
 def test_endpoint_reland_guard_reads_past_a_whitespace_repair(mono, tmp_path) -> None:
     repo = tmp_path / "mono"
     now = time.time()
-    kept = [f"setting_{i} = some_default_value({i})" for i in range(200)]
+    kept = [f"setting_{i} = 'some default value {i}'" for i in range(200)]
     path = repo / "svc/app/wide.py"
     for n, lines in enumerate((kept, kept + EXTRA, kept)):
         path.write_bytes("".join(f"{x}\r\n" for x in lines).encode())
