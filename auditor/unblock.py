@@ -373,8 +373,9 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
     url, branch = (item["url"], item["branch"] or "<head branch>") if item else ("<url>", "<head branch>")
     claim_url = f"{base}{_claim_path(repo, number)}"
     state = item["state"] if item else ""
-    fix = ("Red CI: read the failed checks (`gh pr checks " + url + "`, then `gh run view <run> --log-failed | tail "
-           "-200`, never a whole log uncapped). If the failure is unrelated or intermittent, rerun it once "
+    fix = ("Red CI: read the failed checks (`gh pr checks " + url + "`, then "
+           "`gh api repos/<owner>/<repo>/actions/jobs/<job>/logs | tail -200`, both from the check's URL, "
+           "never a whole log uncapped). If the failure is unrelated or intermittent, rerun it once "
            "(`gh run rerun <run> --failed`) and stop. If it is real, fix it on the branch.")
     conflict = ("Conflict with dev: `git fetch origin && git merge origin/dev` (never rebase, never merge main), and "
                 "resolve it keeping both sides' intent (house rules §4).")
