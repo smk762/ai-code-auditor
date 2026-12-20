@@ -279,14 +279,21 @@ def _load(tmp_path: Path, home: Path, var: str, etc: Path) -> subprocess.Complet
 
 def test_an_empty_assignment_in_an_earlier_file_does_not_mask_a_later_files_token(tmp_path: Path) -> None:
     """pack-ai-code-auditor-841c0f77f0: `sed | head` took the first match, so `VAR=` in the user's suite file
-    made the command exit 1 even when a later file held a real token."""
+    made the command exit 1 even when a later file held a real token. `VAR=""` and `VAR=''` are empty only after
+    quotes are dropped, so that drop has to happen before the blank line is discarded."""
     home, etc = tmp_path / "home", tmp_path / "etc-suite.env"
     (home / ".config/argus").mkdir(parents=True)
-    (home / ".config/argus/suite.env").write_text("AUDIT_WORK_OPUS=\nAI_AUDIT_API_TOKEN=shared\n")
+    user = home / ".config/argus/suite.env"
+    user.write_text("AUDIT_WORK_OPUS=\nAI_AUDIT_API_TOKEN=shared\n")
     etc.write_text("AUDIT_WORK_OPUS=aat_etc_opus\n")
     got = _load(tmp_path, home, "AUDIT_WORK_OPUS", etc)
     assert got.returncode == 0 and got.stdout == "aat_etc_opus"
     assert "shared" not in got.stdout + got.stderr
+    for blank in ('AUDIT_WORK_OPUS=""\n', "AUDIT_WORK_OPUS=''\n", "AUDIT_WORK_OPUS= \n", 'AUDIT_WORK_OPUS=" "\n'):
+        user.write_text(blank + "AI_AUDIT_API_TOKEN=shared\n")
+        got = _load(tmp_path, home, "AUDIT_WORK_OPUS", etc)
+        assert got.returncode == 0 and got.stdout == "aat_etc_opus", blank
+        assert "shared" not in got.stdout + got.stderr
     etc.write_text("AUDIT_WORK_OPUS=\n")
     missing = _load(tmp_path, home, "AUDIT_WORK_OPUS", etc)
     assert missing.returncode != 0 and missing.stdout == "" and "no AUDIT_WORK_OPUS" in missing.stderr
