@@ -185,6 +185,19 @@ def test_a_project_that_got_lint_alone_is_not_covered_by_another_ones_tests(tool
     assert (d.status, d.kind) == ("unverified", "none")
 
 
+@pytest.mark.parametrize("cited,changed", [
+    ("/m/svc/tests/test_calc.py", ["svc/tests/test_calc.py"]),  # the pack cites the test
+    ("", ["svc/tests/test_calc.py"]),  # a test-only change
+    ("/m/svc/app/calc.py", ["svc/app/calc.py"]),
+])
+def test_a_lint_only_reason_names_what_stopped_the_tests(cited: str, changed: list[str]) -> None:
+    """argus-realms #130 to #155 said only "lint only": a person had to rebuild the env to learn it lacked Pillow."""
+    why = [".: the env lacks PIL, fastapi"]
+    pack = _pack_at(cited, "contract") if cited else CONTRACT
+    d = decide(pack, tool="lint_only", changed=changed, repro=None, lint_only_why=why)
+    assert d.status == "unverified" and d.reason.endswith(why[0]), d.reason
+
+
 @pytest.mark.parametrize("changed", [["svc/app/calc.py", "web/src/a.ts", "svc/tests/test_calc.py"],
                                      ["deploy/compose.yaml", "svc/tests/test_calc.py"]])
 def test_a_test_failing_on_dev_proves_a_pack_that_needs_no_repro(changed: list[str]) -> None:  # #1032
@@ -878,7 +891,8 @@ def test_endpoint_proves_a_contract_fix_in_a_project_left_to_lint_by_its_repro(m
     assert body["evidence"]["repro"]["repro"] == ["svc/tests/test_edge.py::test_trailing_slash_is_refused"]
     # the fix without its test is still only lint: nothing ran that could fail
     pid2 = _contract_pack_on(mono["out"], repo / "edge/routes.py")
-    assert _post(patch=fix, pack_id=pid2)["pack"]["status"] == "unverified"
+    alone = _post(patch=fix, pack_id=pid2)["pack"]
+    assert alone["status"] == "unverified" and "edge: no tests collected" in alone["reason"], alone
 
 
 def test_endpoint_skips_the_dev_run_for_a_pack_its_passing_tests_already_prove(mono, monkeypatch) -> None:

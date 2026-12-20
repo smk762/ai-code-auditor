@@ -1497,6 +1497,7 @@ def validate_patch_tree(
     tools: list[str] = []
     duration = 0
     skip_reasons: list[str] = []
+    lint_only: list[str] = []
     if py_projects:
         if py:
             lint = _lint_files(tree, py, timeout_s)
@@ -1504,7 +1505,6 @@ def validate_patch_tree(
                 return lint
             duration += lint.duration_ms
         py_skips: list[str] = []
-        lint_only: list[str] = []
         py_ran = _test_python_projects(tree, py_projects, cache, base_tree, timeout_s, notes, py_skips,
                                        lint_only=lint_only, base_runs=base_runs)
         ran += py_ran
@@ -1577,6 +1577,7 @@ def validate_patch_tree(
                                 skipped_reason=reason[:1000], tests=tests, base_failures=base_failures)
     return ValidationResult(
         passed=True, tool=tool, duration_ms=duration, errors=[], tests=tests, base_failures=base_failures,
+        lint_only_why=lint_only,
         raw_output="\n".join(x for x in (head, note) if x)[-_OUTPUT_LIMIT:],
     )
 
@@ -1588,7 +1589,7 @@ def _test_python_projects(
     """Run the tests of each Python project *py* touches; returns (label, result) for those that ran.
     A project whose tests couldn't be cut off from the network goes on *skips*, never on *notes*: lint
     alone must not pass a patch whose tests were never run (#274). One that falls back to lint (no tests,
-    its env didn't build, a module missing) is noted and its label goes on *lint_only*: the result then
+    its env didn't build, a module missing) is noted and goes on *lint_only* with its cause: the result then
     names ``lint_only`` beside ``pytest``, and the evidence bar doesn't read the other projects' run as
     covering it."""
     lint_only = [] if lint_only is None else lint_only
@@ -1601,14 +1602,14 @@ def _test_python_projects(
             if not groups:
                 notes.append(f"{label}: no project (pyproject, setup.py, requirements or tests/) and no "
                              f"test_*.py beside {', '.join(mine)}; lint only")
-                lint_only.append(label)
+                lint_only.append(f"{label}: no project and no test_*.py beside the code")
                 continue
             ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips, lint_only, base_runs)
             continue
         if tests_only_project(root):
             if not (groups := project_test_groups(root)):
                 notes.append(f"{label}: no test_*.py in its tests/ or beside its code, lint only")
-                lint_only.append(label)
+                lint_only.append(f"{label}: no test_*.py in its tests/ or beside its code")
                 continue
             ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips, lint_only, base_runs,
                                every_dir=True)
@@ -1619,7 +1620,7 @@ def _test_python_projects(
         python, err = ensure_test_venv(root, cache)
         if python is None:
             notes.append(f"{label}: test env did not build, lint only: {err[:300]}")
-            lint_only.append(label)
+            lint_only.append(f"{label}: {_ENV_NOT_BUILT}")
             continue
         stubbed = stub_version_files(root)
         if stubbed:
@@ -1629,10 +1630,10 @@ def _test_python_projects(
             skips.append(f"{label}: {res.skipped_reason}")
         elif outcome == "no_tests":
             notes.append(f"{label}: no tests collected, lint only")
-            lint_only.append(label)
+            lint_only.append(f"{label}: no tests collected")
         elif outcome == "env_gap":
             notes.append(f"{label}: tests need a module the env lacks, lint only: {_env_gap_line(res)}")
-            lint_only.append(label)
+            lint_only.append(f"{label}: {_env_gap_cause(res)}")
         elif not res.passed and base_tree is not None:
             res = _against_base(root, tree, base_tree, python, timeout_s, res, label, notes, kept=base_runs)
             ran.append((label, res))
@@ -1661,7 +1662,8 @@ def _test_loose(
     python, err = ensure_test_venv(root, cache, loose_test_deps(root, [t for ts in groups.values() for t in ts]))
     if python is None:
         notes.append(f"{_label(root, tree)}: test env did not build, lint only: {err[:300]}")
-        lint_only += list(groups) if root == tree.resolve() else [f"{_label(root, tree)}/{d}" for d in groups]
+        lint_only += [f"{d if root == tree.resolve() else f'{_label(root, tree)}/{d}'}: {_ENV_NOT_BUILT}"
+                      for d in groups]
         return ran
     for d, tests in groups.items():
         label = d if root == tree.resolve() else f"{_label(root, tree)}/{d}"
@@ -1672,10 +1674,10 @@ def _test_loose(
             notes.append(f"{label}: no tests collected from {', '.join(tests)}")
         elif outcome == "no_tests":
             notes.append(f"{label}: no tests collected from {', '.join(tests)}, lint only")
-            lint_only.append(label)
+            lint_only.append(f"{label}: no tests collected")
         elif outcome == "env_gap":
             notes.append(f"{label}: tests need a module the env lacks, lint only: {_env_gap_line(res)}")
-            lint_only.append(label)
+            lint_only.append(f"{label}: {_env_gap_cause(res)}")
         else:
             if not res.passed and base_tree is not None:
                 res = _against_base(root, tree, base_tree, python, timeout_s, res, label, notes, only=tests,
@@ -1688,6 +1690,18 @@ def _test_loose(
 
 def _label(root: Path, tree: Path) -> str:
     return str(root.relative_to(tree.resolve())) if root != tree.resolve() else "."
+
+
+_ENV_NOT_BUILT = "the test env did not build"
+_MISSING_MODULE_RE = re.compile(r"No module named '([\w.]+)'")
+
+
+def _env_gap_cause(res: ValidationResult) -> str:
+    """What the env lacks, by module name. Names only: pytest's ImportError line holds this host's path."""
+    names = list(dict.fromkeys(_MISSING_MODULE_RE.findall(res.raw_output)))
+    if not names:
+        return "the tests hit an import error in the env"
+    return "the env lacks " + ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
 
 
 def _env_gap_line(res: ValidationResult) -> str:

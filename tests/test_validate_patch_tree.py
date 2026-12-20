@@ -175,16 +175,17 @@ def test_lint_failure_stops_before_tests(tmp_path: Path, host_python) -> None:
     assert host_python == []
 
 
-@pytest.mark.parametrize("files,note", [
-    ({"svc/app/a.py": "X = 1\n"}, "no tests collected"),
+@pytest.mark.parametrize("files,note,why", [
+    ({"svc/app/a.py": "X = 1\n"}, "no tests collected", "svc: no tests collected"),
     ({"svc/app/a.py": "X = 1\n", "svc/tests/test_a.py": "import not_a_real_module_xyz\n\ndef test_a():\n    pass\n"},
-     "tests need a module the env lacks"),
+     "tests need a module the env lacks", "svc: the env lacks not_a_real_module_xyz"),
 ])
-def test_lint_stands_when_no_tests_can_run(tmp_path: Path, host_python, files, note) -> None:
+def test_lint_stands_when_no_tests_can_run(tmp_path: Path, host_python, files, note, why) -> None:
     _write(tmp_path, {"svc/requirements.txt": "", **files})
     r = validate_patch_tree(_Repo(), tmp_path, ["svc/app/a.py"])
     assert r.passed and r.tool == "lint_only"
     assert "lint passed; no tests ran" in r.raw_output and note in r.raw_output
+    assert r.lint_only_why == [why]  # goes into public PR comments: the module's name, never a path
 
 
 def test_env_build_failure_falls_back_to_lint(tmp_path: Path, monkeypatch) -> None:
@@ -192,6 +193,7 @@ def test_env_build_failure_falls_back_to_lint(tmp_path: Path, monkeypatch) -> No
     _write(tmp_path, {"svc/requirements.txt": "nope==9", "svc/app/a.py": "X = 1\n"})
     r = validate_patch_tree(_Repo(), tmp_path, ["svc/app/a.py"])
     assert r.passed and r.tool == "lint_only" and "test env did not build" in r.raw_output
+    assert r.lint_only_why == ["svc: the test env did not build"]  # pip's output stays out: it can name private hosts
 
 
 def test_non_python_patch_uses_repo_validator(tmp_path: Path, monkeypatch) -> None:

@@ -2689,7 +2689,7 @@ def _judge_evidence(
     request: "_ValidatePatchRequest", *, tool: str, changed: list[str], tree: Path, fresh_base: Any,
     base_sha: str, venv_cache: Path, node_cache: Path, timeout_s: int,
     pack_id: str | None = None, repro_cache: dict[str, Any] | None = None, multi: bool = False,
-    structure_scans: Any = None, tests: dict[str, Any] | None = None,
+    structure_scans: Any = None, tests: dict[str, Any] | None = None, lint_only_why: list[str] | None = None,
     reland_scan: Callable[[], tuple[list[dict[str, Any]], str]] | None = None,
     already_on_dev: Callable[[str], dict[str, str] | None] | None = None,
 ) -> dict[str, Any]:
@@ -2749,7 +2749,8 @@ def _judge_evidence(
         return {"pack": {"id": pid, "updated": False, "reason": wire.reason()}}
     d = evidence.decide(pack, tool=tool, changed=changed, repro=repro, waiver=request.evidence_waiver or "",
                         base_sha=base_sha, structure=verdict, tests=tests, relands=relands,
-                        relands_check=relands_check, reland_reviewed=request.reland_reviewed or "")
+                        relands_check=relands_check, reland_reviewed=request.reland_reviewed or "",
+                        lint_only_why=lint_only_why)
     if request.base_ref:
         d.evidence["base_ref"] = request.base_ref.strip()
     if d.kind == "repro" and repro is not None:
@@ -3332,6 +3333,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                     base_sha=str(base_info.get("base_sha") or ""), venv_cache=venv_cache, node_cache=node_cache,
                     timeout_s=timeout_s, pack_id=pid, repro_cache=repro_cache, multi=len(pack_ids) > 1,
                     structure_scans=_structure_scans, tests=val_result.tests,
+                    lint_only_why=val_result.lint_only_why,
                     reland_scan=lambda: _reland_scan(readings, base),
                     already_on_dev=lambda when: already_on_dev(dev_tip, request.patch, when),
                 )
