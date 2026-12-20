@@ -205,7 +205,8 @@ def check(pr: Mapping[str, Any], paths: Sequence[str], comments: Iterable[Mappin
 
 
 def _gh(*args: str) -> Any:
-    out = subprocess.run(["gh", "api", *args], check=True, capture_output=True, text=True).stdout
+    out = subprocess.run(["gh", "api", *args], check=True, capture_output=True, text=True,
+                         timeout=120).stdout
     return json.loads(out) if out.strip() else None
 
 

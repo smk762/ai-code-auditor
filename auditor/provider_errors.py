@@ -26,7 +26,8 @@ DAYS = 30
 MAX_SIGNATURES = 50
 MAX_TEXT = 200
 # How a session says it reached a limit: the fix loop's ends (auditor/fix_loop.py: converse) and Claude Code's.
-AT_LIMIT = frozenset({"error_turns", "error_budget", "error_tool_bytes", "error_max_turns", "error_max_budget_usd"})
+AT_LIMIT = frozenset({"error_turns", "error_budget", "error_tool_bytes", "error_timeout", "error_max_turns",
+                      "error_max_budget_usd"})
 
 _MASKS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(https?://[^\s?#'\"]+)[?#][^\s'\"]*"), r"\1"),

@@ -38,7 +38,6 @@ auditor/validator.py: subprocess.run([sys.executable, "-m", "venv", str(venv)], 
 auditor/validator.py: text = (python.parent.parent / "pyvenv.cfg").read_text(encoding="utf-8")
 conductor/draft_pr.py: r = subprocess.run(
 conductor/draft_pr.py: r = subprocess.run(
-conductor/draft_pr.py: r = subprocess.run(["gh", "--version"], capture_output=True, text=True, check=False)
 conductor/mirrors.py: return subprocess.run(cmd, capture_output=True, text=True, check=False,
 conductor/rotation.py: res = subprocess.run(
 conductor/weekly_hunt.py: data = json.loads((output_dir / "INDEX.json").read_text(encoding="utf-8"))
@@ -65,8 +64,6 @@ UDI003 auditor/revalidate.py: return subprocess.run(["git", f"--git-dir={git_dir
 UDI003 auditor/stranded.py: r = subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True,
 UDI003 auditor/topology_public.py: r = subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, timeout=15)
 UDI003 auditor/watchdog.py: run = runner or (lambda c: subprocess.run(c, capture_output=True, text=True, timeout=600, check=False))
-UDI003 conductor/draft_pr.py: r = subprocess.run(["git", *args], cwd=str(clone), capture_output=True, text=True, check=False)
-UDI003 conductor/draft_pr.py: r = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, check=False)
 UDI003 conductor/mirrors.py: return subprocess.run(
 UDI003 scripts/build_example_reports.py: return subprocess.run(["git", "-c", "user.name=example", "-c", "user.email=example@example.invalid", *args],
 UDI003 scripts/check_branch_rules.py: return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, check=False)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import random
 import threading
 import time
 from collections.abc import Callable
@@ -23,11 +24,14 @@ def with_retries(
     retry_if: Callable[[Exception], bool] | None = None,
     what: str = "call",
 ) -> T:
-    """Call *func* up to *retries* times with exponential backoff.
+    """Call *func* up to *retries* times with exponential backoff and jitter.
 
     *retry_if* decides whether an error is worth another attempt; one it rejects (a 4xx, say)
     is raised at once instead of being retried into the same answer. Each retry is logged under *what*: a 429 the
     next attempt gets past would otherwise leave no trace, and the rate limit would look unused.
+
+    Each wait is the backoff plus up to half of it at random, so sessions refused together (three run at once) don't
+    all come back at the same moment. It is never shorter than the backoff.
     """
     last_error: Exception | None = None
     retries = max(1, retries)  # 0 or less still makes the call once: "no retries", not "never call"
@@ -38,8 +42,8 @@ def with_retries(
             last_error = exc
             if attempt == retries or (retry_if is not None and not retry_if(exc)):
                 break
-            delay = base_delay_s * (2 ** (attempt - 1))
-            logger.warning("%s failed (%s), attempt %d of %d: retrying in %gs",
+            delay = base_delay_s * (2 ** (attempt - 1)) * random.uniform(1.0, 1.5)
+            logger.warning("%s failed (%s), attempt %d of %d: retrying in %.1fs",
                            what, _kind(exc), attempt, retries, delay)
             time.sleep(delay)
     if last_error:

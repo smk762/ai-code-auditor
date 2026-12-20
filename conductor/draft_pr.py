@@ -30,6 +30,8 @@ logger = logging.getLogger(__name__)
 GH_TIMEOUT_S = 120
 # Local git in the scratch clone. A lock, or a grandchild holding the pipe, must not stall the worker.
 _GIT_TIMEOUT_S = 30
+# The clone and its checkout write a whole tree.
+_CLONE_TIMEOUT_S = 300
 # ``subprocess.run(..., timeout=)`` kills the child and then waits with no timeout. Bound that wait too.
 _KILL_WAIT_S = 5
 
@@ -43,14 +45,18 @@ class DraftPrResult:
 
 def _gh_available() -> bool:
     try:
-        r = subprocess.run(["gh", "--version"], capture_output=True, text=True, check=False)
+        r = subprocess.run(["gh", "--version"], capture_output=True, check=False, timeout=_GIT_TIMEOUT_S,
+                           **LENIENT_TEXT)
         return r.returncode == 0
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return False
 
 
 def _git_out(args: list[str], cwd: Path) -> str:
-    r = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, check=False)
+    """git's output, or "" when it refuses. A timeout raises: read as "no such ref", it would send a repair branch to
+    another base."""
+    r = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, check=False,
+                       timeout=_bounded_seconds(_GIT_TIMEOUT_S), **LENIENT_TEXT)
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
@@ -96,6 +102,10 @@ def _run_bounded(args: list[str], *, cwd: str | None = None, check: bool = False
     return subprocess.CompletedProcess(args, proc.returncode, out, err)
 
 
+def _said(r: subprocess.CompletedProcess[bytes]) -> str:
+    return r.stderr.decode("utf-8", "replace").strip()[:300]
+
+
 def scratch_clone(repo_path: Path, base_branch: str | None) -> Path:
     """A throwaway clone of *repo_path* checked out at the base, for repair work.
 
@@ -109,10 +119,10 @@ def scratch_clone(repo_path: Path, base_branch: str | None) -> Path:
     tmp = Path(tempfile.mkdtemp(prefix="draft-pr-"))
     clone = tmp / (src.name or "repo")
     try:
-        r = subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", str(src), str(clone)],
-                           capture_output=True, text=True, check=False)
+        r = _run_bounded(["git", "clone", "--quiet", "--shared", "--no-checkout", str(src), str(clone)],
+                         timeout=_bounded_seconds(_CLONE_TIMEOUT_S))
         if r.returncode != 0:
-            raise GitError(f"clone of {src} failed: {(r.stderr or '').strip()[:300]}")
+            raise GitError(f"clone of {src} failed: {_said(r)}")
         sha = ""
         for ref in ([f"refs/remotes/origin/{base_branch}", f"refs/heads/{base_branch}"] if base_branch else []) + ["HEAD"]:
             sha = _git_out(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], src)
@@ -122,16 +132,15 @@ def scratch_clone(repo_path: Path, base_branch: str | None) -> Path:
             raise GitError(f"no base commit for {base_branch or 'HEAD'} in {src}")
         name = base_branch if base_branch and not base_branch.startswith("-") else "base"
         for args in (["checkout", "--quiet", "-B", name, sha], ["remote", "remove", "origin"]):
-            r = subprocess.run(["git", *args], cwd=str(clone), capture_output=True, text=True, check=False)
+            r = _run_bounded(["git", *args], cwd=str(clone), timeout=_bounded_seconds(_CLONE_TIMEOUT_S))
             if r.returncode != 0:
-                raise GitError(f"git {' '.join(args[:2])} in scratch clone failed: {(r.stderr or '').strip()[:300]}")
+                raise GitError(f"git {' '.join(args[:2])} in scratch clone failed: {_said(r)}")
         url = _git_out(["config", "--get", "remote.origin.url"], src)
         if url:
-            subprocess.run(["git", "remote", "add", "origin", url], cwd=str(clone), check=True, capture_output=True)
+            _run_bounded(["git", "remote", "add", "origin", url], cwd=str(clone), check=True)
             push_url = _git_out(["config", "--get", "remote.origin.pushurl"], src)
             if push_url:
-                subprocess.run(["git", "config", "remote.origin.pushurl", push_url], cwd=str(clone), check=True,
-                               capture_output=True)
+                _run_bounded(["git", "config", "remote.origin.pushurl", push_url], cwd=str(clone), check=True)
         for key in ("user.name", "user.email"):
             if val := _git_out(["config", "--local", "--get", key], src):
                 _run_bounded(["git", "config", key, val], cwd=str(clone), check=True)
@@ -319,10 +328,10 @@ def _open_pr_url(repo_path: Path, branch: str) -> str:
 def _delete_pushed_branch(repo_path: Path, remote: str, branch: str) -> None:
     """Best effort: delete *branch* on *remote* again, only while it still points at the commit
     this run pushed (``--force-with-lease``), so a branch someone else moved is left alone."""
-    sha = _git_out(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], repo_path)
-    if not sha:
-        return
     try:
+        sha = _git_out(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], repo_path)
+        if not sha:
+            return
         r = subprocess.run(
             ["git", "push", "--quiet", f"--force-with-lease=refs/heads/{branch}:{sha}", "--", remote,
              f":refs/heads/{branch}"],

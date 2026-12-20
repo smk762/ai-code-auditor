@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import agent_tokens, fix_loop, model_scope, session_archive
+from auditor import agent_tokens, fix_loop, model_scope, provider_errors, session_archive
 from conductor.hunter_tools import ToolError
 
 GROK = "xai/grok-4.7"
@@ -424,6 +424,22 @@ def test_extra_turns_come_once_and_only_after_an_edit_that_worked(tree: Path, tm
         assert res["subtype"] == "error_turns" and len(provider.bodies) == used and prs == []
         assert f"{used} turns" in res["result"]
         assert _git(tree, "status", "--porcelain") == ""
+
+
+def test_a_session_past_its_time_limit_ends_before_another_turn(tree: Path, tmp_path: Path, keys,
+                                                               outside_models_allowed, monkeypatch) -> None:
+    clock = [0.0]
+    monkeypatch.setattr(fix_loop.time, "monotonic", lambda: clock[0])
+    inner = Provider(*[EDIT] * 9)
+
+    def slow(url, **kw):
+        clock[0] += 2000
+        return inner(url, **kw)
+
+    res, prs = _run(tree, slow, Api(), tmp_path)
+    assert res["subtype"] == "error_timeout" and "past 90 minutes" in res["result"]
+    assert len(inner.bodies) == 3 and prs == [] and _git(tree, "status", "--porcelain") == ""
+    assert res["subtype"] in provider_errors.AT_LIMIT  # a limit, not a fault of the provider
 
 
 def test_the_dollar_cap_still_binds_an_extra_turn(tree: Path, tmp_path: Path, keys, outside_models_allowed,

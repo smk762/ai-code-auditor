@@ -2510,7 +2510,11 @@ def _patch_paths(patch_file: Path, cwd: Path) -> list[str]:
     ``-z`` records are NUL-terminated and never C-quoted, so names with non-ASCII characters,
     tabs, newlines or `` => `` come back exactly. A git failure raises instead of reading as
     "the patch touches nothing"."""
-    r = subprocess.run(["git", "apply", "--numstat", "-z", str(patch_file)], cwd=cwd, capture_output=True)
+    try:
+        r = subprocess.run(["git", "apply", "--numstat", "-z", str(patch_file)], cwd=cwd, capture_output=True,
+                           timeout=60)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("git apply --numstat gave no answer in 60s") from exc
     if r.returncode != 0:
         raise RuntimeError(f"git apply --numstat failed: {r.stderr.decode('utf-8', 'replace').strip()[:400]}")
     out: list[str] = []
