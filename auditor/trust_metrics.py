@@ -1560,6 +1560,8 @@ def attribute(prs: list[dict[str, Any]], records: dict[tuple[str, str], list[dic
         runs = [r for r in records.get((repo, bfp or fp), []) if (bfp or fp)
                 and run_matches(r, fp, str(fps.get("context_fingerprint") or ""), bfp, blobs if isinstance(blobs, dict) else None)
                 and (at := _parse_ts(r.get("at"))) is not None and at <= merged]
+        # as decide reads them: a run kept without its context counts only where no run with one matches
+        runs = [r for r in runs if "context_fingerprint" in r] or runs
         if not runs:
             got["attribution"] = UNVERIFIED
             got["problem"] = "no validate_patch run that resolved a pack matches the merged diff's fingerprint"

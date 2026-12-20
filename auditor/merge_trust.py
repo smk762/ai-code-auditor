@@ -24,9 +24,10 @@ GitHub mirror, a diff that can't be read, no resolving run with this fingerprint
 
 The fingerprint keeps each file's path, its add/delete/rename/mode markers and its ``+``/``-`` lines in order,
 and drops line numbers, hunk headers, context and ``index`` lines. The :func:`context_fingerprint` beside it adds the
-unchanged lines git shows around each change, and where each hunk ends, so the same lines put somewhere else don't
-match. A change still matches after ``dev`` moves under it, unless ``dev`` changed the lines next to it: then it is
-validated again. Decide needs both. A run recorded before the second one was kept (2026-12-20) matches no PR there; the
+unchanged lines git shows around each change, and where each hunk ends, so the same lines put among other lines don't
+match. Places whose surrounding lines are equal too still read as one. A change still matches after ``dev`` moves under
+it, until the branch merges a ``dev`` that changed the lines next to it: then it is validated again. GitHub's diff is
+against the merge base, so nothing here sees what ``dev`` changed since. Decide needs both. A run recorded before the second one was kept (2026-12-20) matches no PR there; the
 scope metrics still read it by the first. This file is merge policy (``autonomy.POLICY_PATHS``).
 
 A binary file is written two ways: GitHub's PR diff (and a plain ``git diff``) says ``Binary files a/x and b/x
@@ -510,7 +511,8 @@ def derive(repo: str, number: int, output_dir: str | Path | None = None,
         d.problem = ("the PR changes a binary file whose content GitHub's file list doesn't confirm, so no run can "
                      "be matched to it" if bfp and blobs is None else
                      "no validate_patch run resolved a pack on this PR's diff (its fingerprint matches none, "
-                     "or `dev` changed the lines next to it since; validate the exact diff the PR carries)")
+                     "or the lines around it differ from those it was validated in; merge `dev` into the branch, then "
+                     "validate the exact diff the PR carries)")
         return d
     classes: dict[str, str] = {}
     for run in runs:
