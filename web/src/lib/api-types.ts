@@ -1539,6 +1539,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/trust/flow.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trust Flow Json
+         * @description Which packs each agent claimed in the stored action record's window (7 days), by risk tier, and who would merge
+         *     their fixes now: a person, the server on the agent's rank, or the server on a grant. ``repo`` keeps one repo's.
+         *     404 before the first stored record; 500 when the autonomy config is invalid.
+         */
+        get: operations["get_trust_flow_json_audit_trust_flow_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/trust/gates.json": {
         parameters: {
             query?: never;
@@ -4402,6 +4424,73 @@ export interface components {
             target: string;
             /** Weight */
             weight: number;
+        };
+        /** FlowGrant */
+        FlowGrant: {
+            /** Agent */
+            agent: string;
+            /** By */
+            by: string | null;
+            /** Expires */
+            expires: string;
+            /** Id */
+            id: string;
+            /** Reason */
+            reason: string | null;
+            /** Repos */
+            repos: string[];
+            /** Tier Ceiling */
+            tier_ceiling: ("LOW" | "MEDIUM" | "HIGH") | null;
+        };
+        /**
+         * FlowLink
+         * @description Packs of one tier that one agent claimed, by who would merge their fix now: ``person``, ``earned`` (the
+         *     server, on the agent's rank), ``grant:<id>`` (the server, on that grant) or ``no_pr``.
+         */
+        FlowLink: {
+            /** Agent */
+            agent: string;
+            /** Merger */
+            merger: string;
+            /** Packs */
+            packs: number;
+            /**
+             * Tier
+             * @enum {string}
+             */
+            tier: "LOW" | "MEDIUM" | "HIGH";
+        };
+        /**
+         * FlowRecord
+         * @description When the claims were counted, and the window they are from.
+         */
+        FlowRecord: {
+            /** Generated At */
+            generated_at: string | null;
+            /** Since */
+            since: string | null;
+            /** Until */
+            until: string | null;
+        };
+        /** FlowResult */
+        FlowResult: {
+            /** Agent */
+            agent: string;
+            /** None */
+            none: number;
+            /** Resolved */
+            resolved: number;
+            /** Returned */
+            returned: number;
+            /**
+             * Tier
+             * @enum {string}
+             */
+            tier: "LOW" | "MEDIUM" | "HIGH";
+            /** Unverified */
+            unverified: number;
+            /** Wontfix */
+            wontfix: number;
         };
         /** Forecast */
         Forecast: {
@@ -9204,6 +9293,38 @@ export interface components {
             repos: components["schemas"]["RepoRates"][];
             runtime: components["schemas"]["RuntimeUnchecked"];
         };
+        /** TrustFlow */
+        TrustFlow: {
+            /** Flows */
+            flows: components["schemas"]["FlowLink"][];
+            /** Generated At */
+            generated_at: string;
+            /** Grants */
+            grants: components["schemas"]["FlowGrant"][];
+            /** Note */
+            note: string;
+            /** Open */
+            open: {
+                [key: string]: number;
+            };
+            /** Reasons */
+            reasons: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            };
+            record: components["schemas"]["FlowRecord"];
+            /** Repo */
+            repo: string | null;
+            /** Repos */
+            repos: {
+                [key: string]: number;
+            };
+            /** Results */
+            results: components["schemas"]["FlowResult"][];
+            /** Shared Token Packs */
+            shared_token_packs: number;
+        };
         /** TrustGates */
         TrustGates: {
             /** Evaluated At */
@@ -12764,6 +12885,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TrustEvidence"];
+                };
+            };
+        };
+    };
+    get_trust_flow_json_audit_trust_flow_json_get: {
+        parameters: {
+            query?: {
+                repo?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrustFlow"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

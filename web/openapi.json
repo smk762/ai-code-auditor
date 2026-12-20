@@ -7276,6 +7276,209 @@
         "title": "FlowEdge",
         "type": "object"
       },
+      "FlowGrant": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By"
+          },
+          "expires": {
+            "title": "Expires",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "repos": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Repos",
+            "type": "array"
+          },
+          "tier_ceiling": {
+            "anyOf": [
+              {
+                "enum": [
+                  "LOW",
+                  "MEDIUM",
+                  "HIGH"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier Ceiling"
+          }
+        },
+        "required": [
+          "id",
+          "agent",
+          "repos",
+          "tier_ceiling",
+          "reason",
+          "by",
+          "expires"
+        ],
+        "title": "FlowGrant",
+        "type": "object"
+      },
+      "FlowLink": {
+        "additionalProperties": false,
+        "description": "Packs of one tier that one agent claimed, by who would merge their fix now: ``person``, ``earned`` (the\nserver, on the agent's rank), ``grant:<id>`` (the server, on that grant) or ``no_pr``.",
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "merger": {
+            "title": "Merger",
+            "type": "string"
+          },
+          "packs": {
+            "title": "Packs",
+            "type": "integer"
+          },
+          "tier": {
+            "enum": [
+              "LOW",
+              "MEDIUM",
+              "HIGH"
+            ],
+            "title": "Tier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tier",
+          "agent",
+          "merger",
+          "packs"
+        ],
+        "title": "FlowLink",
+        "type": "object"
+      },
+      "FlowRecord": {
+        "additionalProperties": false,
+        "description": "When the claims were counted, and the window they are from.",
+        "properties": {
+          "generated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generated At"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Until"
+          }
+        },
+        "required": [
+          "generated_at",
+          "since",
+          "until"
+        ],
+        "title": "FlowRecord",
+        "type": "object"
+      },
+      "FlowResult": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "none": {
+            "title": "None",
+            "type": "integer"
+          },
+          "resolved": {
+            "title": "Resolved",
+            "type": "integer"
+          },
+          "returned": {
+            "title": "Returned",
+            "type": "integer"
+          },
+          "tier": {
+            "enum": [
+              "LOW",
+              "MEDIUM",
+              "HIGH"
+            ],
+            "title": "Tier",
+            "type": "string"
+          },
+          "unverified": {
+            "title": "Unverified",
+            "type": "integer"
+          },
+          "wontfix": {
+            "title": "Wontfix",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "agent",
+          "tier",
+          "resolved",
+          "unverified",
+          "wontfix",
+          "returned",
+          "none"
+        ],
+        "title": "FlowResult",
+        "type": "object"
+      },
       "Forecast": {
         "additionalProperties": false,
         "properties": {
@@ -22724,6 +22927,97 @@
         "title": "TrustEvidence",
         "type": "object"
       },
+      "TrustFlow": {
+        "additionalProperties": false,
+        "properties": {
+          "flows": {
+            "items": {
+              "$ref": "#/components/schemas/FlowLink"
+            },
+            "title": "Flows",
+            "type": "array"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/FlowGrant"
+            },
+            "title": "Grants",
+            "type": "array"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "open": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Open",
+            "type": "object"
+          },
+          "reasons": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            "title": "Reasons",
+            "type": "object"
+          },
+          "record": {
+            "$ref": "#/components/schemas/FlowRecord"
+          },
+          "repo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repo"
+          },
+          "repos": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Repos",
+            "type": "object"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/FlowResult"
+            },
+            "title": "Results",
+            "type": "array"
+          },
+          "shared_token_packs": {
+            "title": "Shared Token Packs",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generated_at",
+          "record",
+          "note",
+          "repo",
+          "repos",
+          "shared_token_packs",
+          "open",
+          "flows",
+          "results",
+          "reasons",
+          "grants"
+        ],
+        "title": "TrustFlow",
+        "type": "object"
+      },
       "TrustGates": {
         "additionalProperties": false,
         "properties": {
@@ -31085,6 +31379,50 @@
           }
         },
         "summary": "Get Trust Evidence Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/trust/flow.json": {
+      "get": {
+        "description": "Which packs each agent claimed in the stored action record's window (7 days), by risk tier, and who would merge\ntheir fixes now: a person, the server on the agent's rank, or the server on a grant. ``repo`` keeps one repo's.\n404 before the first stored record; 500 when the autonomy config is invalid.",
+        "operationId": "get_trust_flow_json_audit_trust_flow_json_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "repo",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "Repo",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrustFlow"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Trust Flow Json",
         "tags": [
           "ui"
         ]

@@ -4,7 +4,7 @@ import { expect, fixture, rows, test } from "./mock";
 const NOW = new Date("2026-01-10T12:00:00Z");
 test.beforeEach(async ({ page }) => { await page.clock.setFixedTime(NOW); });
 
-const PAGES = ["", "/gates", "/harness-changes", "/comparisons", "/policy", "/policy/merge-grants", "/policy/tag-grants"]
+const PAGES = ["", "/flow", "/gates", "/harness-changes", "/comparisons", "/policy", "/policy/merge-grants", "/policy/tag-grants"]
   .map((p) => `/ui/trust${p}`);
 const card = (page: Page, title: string) => page.locator("section.card").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
 const FILE: Record<string, string> = {
@@ -26,6 +26,7 @@ test("no page scrolls sideways on a phone, and each has its data", async ({ page
 test("each page reads only its own data", async ({ page, api }) => {
   const reads: Record<string, string[]> = {
     "/ui/trust": ["/audit/trust/units.json", "/audit/trust/gates.json"],
+    "/ui/trust/flow": ["/audit/trust/flow.json", "/audit/trust/units.json"],
     "/ui/trust/gates": ["/audit/trust/headline.json", "/audit/trust/gates.json", "/audit/trust/history.json", "/audit/trust/activity.json", "/audit/trust/evidence.json"],
     "/ui/trust/policy": ["/audit/trust/policy/rules.json"],
     "/ui/trust/policy/merge-grants": ["/audit/autonomy/grants.json", "/audit/trust/policy/merge.json"],
@@ -59,6 +60,56 @@ test("numbers kept from an earlier visit say so when they can't be read again", 
     await expect(page.locator(".trust table").first(), path).toBeVisible();
     for (const r of reads) api.answer(r, { json: fixture(`trust/${FILE[r]}.json`) });
   }
+});
+
+test.describe("flow", () => {
+  const node = (page: Page, id: string) => page.locator(`[data-node="${id}"]`);
+
+  test("shows each tier's packs, the agents with their ranks and grants, and who merges", async ({ page }) => {
+    await page.goto("/ui/trust/flow");
+    await expect(node(page, "tier:LOW")).toContainText("118 claimed");
+    await expect(node(page, "tier:LOW")).toContainText("212 open now");
+    await expect(node(page, "agent:claude-code:opus-demo")).toContainText("LOW merge");
+    await expect(node(page, "agent:claude-code:sonnet-demo")).toContainText("LOW pr ◆");
+    await expect(node(page, "agent:fix-loop:grok-demo")).toContainText("LOW pr ‖ •");
+    await expect(node(page, "merger:grant:gr-20260108-aa01")).toContainText("expires in 4 d");
+    await expect(page.locator(".flow-graph path.ribbon")).toHaveCount(18);
+    await expect(rows(page)).toHaveCount(6);
+    await expect(rows(page).nth(3)).toContainText("33: Server merges, by grant gr-20260108-aa01");
+    await expect(page.getByText("Claimed nothing here in this window: fix-loop:gemini-demo.")).toBeVisible();
+  });
+
+  test("pointing at an agent dims what isn't its own and says how its packs ended", async ({ page }) => {
+    await page.goto("/ui/trust/flow");
+    await node(page, "agent:fix-loop:grok-demo").hover({ position: { x: 20, y: 8 } });
+    await expect(page.locator(".flow-graph path.ribbon:not(.dim)")).toHaveCount(4);
+    await expect(node(page, "merger:earned")).toHaveClass(/dim/);
+    await expect(page.locator(".flow-tip")).toContainText("LOW: 19 resolved, 5 unverified, 4 given back, 2 no result yet");
+  });
+
+  test("a rank opens the unit, and Back closes it", async ({ page }) => {
+    await page.goto("/ui/trust/flow");
+    await node(page, "agent:claude-code:opus-demo").getByRole("link").nth(1).click();
+    await expect(page).toHaveURL(/open=claude-code%3Aopus-demo%2FMEDIUM/);
+    await expect(page.getByRole("region", { name: "Agent in a tier" })).toContainText("harm run: 18 of 45");
+    await page.goBack();
+    await expect(page.getByRole("region", { name: "Agent in a tier" })).toHaveCount(0);
+  });
+
+  test("a repo keeps its own packs, in the address", async ({ page }) => {
+    await page.goto("/ui/trust/flow");
+    await page.getByLabel("Repo").selectOption("lantern");
+    await expect(page).toHaveURL(/repo=lantern/);
+    await expect(rows(page)).toHaveCount(2);
+    await expect(node(page, "merger:no_pr")).toContainText("4 packs");
+  });
+
+  test("with no ranks the flow still shows, and says so", async ({ page, api }) => {
+    api.answer("/audit/trust/units.json", { status: 500, json: { detail: "bad file" } });
+    await page.goto("/ui/trust/flow");
+    await expect(page.getByText("Could not load the ranks: 500 bad file")).toBeVisible();
+    await expect(node(page, "agent:claude-code:opus-demo")).toContainText("LOW —");
+  });
 });
 
 test.describe("ranks", () => {

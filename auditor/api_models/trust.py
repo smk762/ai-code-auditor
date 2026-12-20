@@ -126,6 +126,56 @@ class TrustUnits(Shape):
     no_history: list[NoHistory]
 
 
+class FlowRecord(Shape):
+    """When the claims were counted, and the window they are from."""
+    generated_at: str | None
+    since: str | None
+    until: str | None
+
+
+class FlowLink(Shape):
+    """Packs of one tier that one agent claimed, by who would merge their fix now: ``person``, ``earned`` (the
+    server, on the agent's rank), ``grant:<id>`` (the server, on that grant) or ``no_pr``."""
+    tier: Tier
+    agent: str
+    merger: str
+    packs: int
+
+
+class FlowResult(Shape):
+    agent: str
+    tier: Tier
+    resolved: int
+    unverified: int
+    wontfix: int
+    returned: int
+    none: int
+
+
+class FlowGrant(Shape):
+    id: str
+    agent: str
+    repos: list[str]
+    tier_ceiling: Tier | None
+    reason: str | None
+    by: str | None
+    expires: str
+
+
+class TrustFlow(Shape):
+    generated_at: str
+    record: FlowRecord
+    note: str
+    repo: str | None
+    repos: dict[str, int]
+    shared_token_packs: int
+    open: dict[str, int]
+    flows: list[FlowLink]
+    results: list[FlowResult]
+    reasons: dict[str, dict[str, int]]
+    grants: list[FlowGrant]
+
+
 class Decision(Shape):
     rank: Rank
     level: str
