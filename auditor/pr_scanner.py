@@ -425,7 +425,20 @@ def _read_holds(out: Path) -> dict[str, dict[str, Any]] | None:
 
 
 def _live_holds(holds: dict[str, dict[str, Any]], now: datetime) -> dict[str, dict[str, Any]]:
-    return {k: v for k, v in holds.items() if datetime.fromisoformat(str(v.get("until"))) > now}
+    """Holds still in force. A missing, empty or unparseable ``until`` is not live, and a naive timestamp is UTC:
+    one bad entry must not stop the rest, or the pass."""
+    now = now if now.tzinfo else now.replace(tzinfo=UTC)
+    live: dict[str, dict[str, Any]] = {}
+    for key, hold in holds.items():
+        try:
+            until = datetime.fromisoformat(str(hold.get("until") or ""))
+        except ValueError:
+            continue
+        if until.tzinfo is None:
+            until = until.replace(tzinfo=UTC)
+        if until > now:
+            live[key] = hold
+    return live
 
 
 def _held(out: Path, now: datetime) -> float | None:
