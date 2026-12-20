@@ -157,6 +157,36 @@ def test_recheck_keeps_a_covered_class_pack_and_a_persons_override(tmp_path: Pat
     assert rep["reopen"] == [] and [k["pack"] for k in rep["kept_override"]] == [other]
 
 
+def test_explicit_null_child_status_is_treated_as_open(tmp_path: Path) -> None:
+    """A child file with ``"status": null`` is an open finding, not closed.
+
+    pack-ai-code-auditor-72ae844c2a: ``dict.get("status", "open")`` only defaults when the key is
+    absent, so an explicit null was not in ACTIVE and ``recheck_resolved`` left a resolved class
+    pack covered while that child was still open.
+    """
+    three_repos(tmp_path)
+    data = load_pack(tmp_path, PID)
+    pack = AgentCodingPack.from_dict(data, fallback_id=PID)
+    pack.apply_status("resolved", "validate_patch passed (repo=r1, tool=pytest, evidence=tests)")
+    write_pack(pack, tmp_path, preserve_status=False)
+    for pid, repo in (("r1-a", "r1"), ("r1-b", "r1"), ("r3-a", "r3")):
+        child(tmp_path, pid, repo, status="resolved")
+    # emit rewrites children as YAML; plant the producer file the job actually reads, with an explicit null.
+    (packs_dir(tmp_path) / "r2-a.yaml").write_text(json.dumps({
+        "work_item_id": "r2-a", "kind": "nightly", "status": None,
+        "priority": {"severity": "HIGH", "score": 0.7}, "repo": {"name": "r2"},
+        "location": {"file_path": "app/a.py", "line": 3, "code_snippet": ""},
+        "narrative": {"title": "r2-a allows the request when the check errors"},
+        "governance": {"finding_class": {"id": "fail_open", "guard": "helper"}}}))
+    assert load_pack(tmp_path, "r2-a")["status"] is None
+
+    done = cp.recheck_resolved(tmp_path)
+    assert [r["pack"] for r in done["reopen"]] == [PID]
+    assert done["reopen"][0]["remaining"] == ["r2"] and done["reopen"][0]["open_findings"] == 1
+    data = load_pack(tmp_path, PID)
+    assert data["status"] == "open" and "r2" in data["status_note"]
+
+
 def test_recheck_leaves_a_resolved_class_pack_with_no_open_findings(tmp_path: Path) -> None:
     three_repos(tmp_path)
     data = load_pack(tmp_path, PID)
