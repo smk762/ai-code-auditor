@@ -345,18 +345,19 @@ def _claim_path(repo: str, number: int | str) -> str:
     Quoting leaves a dot-segment as itself (``.`` is unreserved), and a client normalises
     ``/audit/work/unblock/../<number>`` or ``.../demo/..`` onto another route. Reject those names before
     the path is built. *number* is int | str (the instructions pass ``<number>``): quote it like the repo,
-    or a ``/``, ``?`` or ``#`` in it rewrites the claim path or query an agent is told to curl. Those two
-    placeholders stay literal; a real name is encoded.
+    or a ``/``, ``?`` or ``#`` in it rewrites the claim path or query an agent is told to curl. Each
+    placeholder stays literal on its own; a real name is encoded.
     """
     name, num = str(repo), str(number)
-    # the generic instructions name the slots; they are not a repo or a PR number from the forge
-    if (name, num) == ("<repo>", "<number>"):
-        return "/audit/work/unblock/<repo>/<number>"
+    # the generic instructions name the slots; they are not a repo or a PR number from the forge.
+    # each stays literal on its own, so a real repo can be paired with <number> (and the reverse)
     if name in {".", ".."}:
         raise ValueError(f"not a repo name: {name!r}")
     if num in {".", ".."}:
         raise ValueError(f"not a PR number: {num!r}")
-    return f"/audit/work/unblock/{quote(name, safe='')}/{quote(num, safe='')}"
+    name_seg = name if name == "<repo>" else quote(name, safe='')
+    num_seg = num if num == "<number>" else quote(num, safe='')
+    return f"/audit/work/unblock/{name_seg}/{num_seg}"
 
 
 def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
