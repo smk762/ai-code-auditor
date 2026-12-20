@@ -442,7 +442,8 @@ def configured_models(root: Path | None = None) -> list[tuple[str, str, bool]]:
 
     for name, entry in (raw.get("providers") or {}).items():
         if isinstance(entry, dict) and entry.get("model") and not local(name, entry):
-            out.append((f"generator.yaml providers.{name}", str(entry["model"]), False))
+            if name != scan.provider:
+                out.append((f"generator.yaml providers.{name}", str(entry["model"]), False))
     if scan.provider != "ollama" and not local(scan.provider, {"endpoint": scan.endpoint}):
         out.append((f"scan ({scan.provider})", scan.model, True))
     models = load_conductor_models(gen)
