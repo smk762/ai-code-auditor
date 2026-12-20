@@ -471,7 +471,11 @@ def gates(output_dir: str | Path) -> dict[str, Any]:
         latest = json.loads((Path(output_dir) / trust_eval.REPORT_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         latest = None
-    measured = {g.get("id"): g for g in (latest or {}).get("gates") or [] if isinstance(g, dict)}
+    # A valid JSON list or string is truthy but has no .get; treat it as no report, same as a missing file.
+    if not isinstance(latest, dict):
+        latest = None
+    raw_gates = (latest or {}).get("gates")
+    measured = {g.get("id"): g for g in raw_gates if isinstance(g, dict)} if isinstance(raw_gates, list) else {}
     rows = []
     for g in trust_eval.build_gates(None, None):  # the definitions: ids, thresholds and minimum samples
         info = g.id in trust_eval.INFORMATIONAL

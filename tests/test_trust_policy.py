@@ -329,6 +329,29 @@ def test_each_outside_models_share_tier_and_agent_are_shown(set_limits, set_comp
     assert "haiku" in order  # LOW's own model, under the name pack_loop.route gives it
 
 
+def test_a_non_object_trust_eval_report_is_no_measurements(client: TestClient, tmp_path: Path) -> None:
+    """GET /audit/trust/policy.json reads trust_eval.json in gates(). Valid JSON that is not an object
+    (a list or a string), or an object whose gates value is not a list, used to raise AttributeError or
+    TypeError. It degrades to no measurements, the same as a missing report."""
+    (tmp_path / trust_eval.REPORT_NAME).write_text("[1, 2]")
+    r = client.get("/audit/trust/policy.json")
+    assert r.status_code == 200
+    gates = r.json()["gates"]
+    assert gates["evaluated_at"] is None
+    assert gates["gates"] and all(g["status"] is None and g["value"] is None and g["n"] is None for g in gates["gates"])
+
+    (tmp_path / trust_eval.REPORT_NAME).write_text('"not an object"')
+    r = client.get("/audit/trust/policy.json")
+    assert r.status_code == 200 and r.json()["gates"]["evaluated_at"] is None
+
+    (tmp_path / trust_eval.REPORT_NAME).write_text(json.dumps({"at": "2026-01-01T00:00:00+00:00", "gates": 5}))
+    r = client.get("/audit/trust/policy.json")
+    assert r.status_code == 200
+    gates = r.json()["gates"]
+    assert gates["evaluated_at"] == "2026-01-01T00:00:00+00:00"
+    assert all(g["status"] is None for g in gates["gates"])
+
+
 def test_the_policy_file_is_named_relative_to_the_checkout(monkeypatch) -> None:
     """Read from the checkout's root since #836, the suite's file is still named config/autonomy.yaml, not a server path."""
     monkeypatch.delenv("AI_AUDIT_AUTONOMY_CONFIG", raising=False)
