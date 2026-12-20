@@ -244,14 +244,37 @@ def test_since_is_when_it_was_first_found_and_starts_again_after_a_recovery(tmp_
 
 
 def test_every_failure_is_an_alert_and_services_come_before_other_checks(tmp_path: Path) -> None:
-    _report(tmp_path, watchdog.Check("spend:xai:credit", "fail", "out of credit"),
+    """Kind rank, not name: a service before a job before another check.
+
+    ``prices:m`` warns with alert_key='unpriced' and is not a service or a job, so it is a notice the webhooks send
+    once, not an alert (auditor/alerts.py). A failure outranks a warning; that order is
+    ``test_every_failure_is_an_alert_and_fails_sort_before_warns_then_by_kind``.
+    """
+    _report(tmp_path, watchdog.Check("aaa:named-first", "fail", "a check that would lead a name sort"),
             watchdog.Check("prices:m", "warn", "no price", alert_key="unpriced"),
+            watchdog.Check("services:redis", "fail", "Redis is down"),
+            watchdog.Check("jobs:ai-audit-rest", "fail", "rest: off"),
+            watchdog.Check("audit-api: reachable", "fail", "no container"),
+            watchdog.Check("spend:xai:credit", "fail", "out of credit"), watchdog.Check("poll", "ok", "fine"))
+    got = alerts.open_alerts(tmp_path)["alerts"]
+    assert [(a["name"], a["kind"]) for a in got] == [
+        ("services:redis", "service"), ("audit-api: reachable", "service"), ("jobs:ai-audit-rest", "job"),
+        ("aaa:named-first", "check"), ("spend:xai:credit", "check")]
+    assert "prices:m" not in {a["name"] for a in got}
+
+
+def test_every_failure_is_an_alert_and_fails_sort_before_warns_then_by_kind(tmp_path: Path) -> None:
+    """Worst first, not services-first and not by name: a failure before a warning, then service, job, check."""
+    _report(tmp_path, watchdog.Check("aaa:would-lead-a-name-sort", "fail", "a check, not a service"),
+            watchdog.Check("spend:xai:credit", "fail", "out of credit"),
             watchdog.Check("services:redis", "warn", "Redis is down"), watchdog.Check("jobs:ai-audit-rest", "fail", "rest: off"),
             watchdog.Check("audit-api: reachable", "fail", "no container"), watchdog.Check("poll", "ok", "fine"))
     got = alerts.open_alerts(tmp_path)["alerts"]
-    assert [(a["name"], a["kind"]) for a in got] == [
-        ("audit-api: reachable", "service"), ("jobs:ai-audit-rest", "job"), ("spend:xai:credit", "check"),
-        ("services:redis", "service")]
+    # critical before warn, then _RANK (service, job, check). aaa would lead a name sort; it does not.
+    assert [(a["name"], a["kind"], a["level"]) for a in got] == [
+        ("audit-api: reachable", "service", "critical"), ("jobs:ai-audit-rest", "job", "critical"),
+        ("aaa:would-lead-a-name-sort", "check", "critical"), ("spend:xai:credit", "check", "critical"),
+        ("services:redis", "service", "warn")]
 
 
 def test_a_stopped_watchdog_is_the_first_alert(tmp_path: Path) -> None:
