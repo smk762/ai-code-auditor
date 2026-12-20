@@ -15,7 +15,7 @@ import os
 import re
 import shutil
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
 
@@ -52,10 +52,17 @@ def md(text: object) -> str:
 
 
 def when(iso: str, with_date: bool = True) -> str:
-    """'24 Nov 2026, 04:35 UTC' (or '04:35 UTC') from an ISO timestamp."""
+    """'24 Nov 2026, 04:35 UTC' (or '04:35 UTC') from an ISO timestamp, in UTC.
+
+    Tape stamps are UTC (``utc_now_iso``, or a ``Z``/offset). A naive value is that same UTC, not a local wall clock.
+    """
     if not iso:
         return ""
     dt = datetime.fromisoformat(iso)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
     return dt.strftime("%-d %b %Y, %H:%M UTC" if with_date else "%H:%M UTC")
 
 

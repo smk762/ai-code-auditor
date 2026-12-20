@@ -304,11 +304,31 @@ def test_a_share_gates_small_move_is_chance_unless_no_failure_is_tolerated(gate,
 def test_a_running_totals_margin_is_only_what_its_added_rows_explain(tmp_path: Path, after, want) -> None:
     """gc.reopen_rate at 7.24% of 1,519: 979 more rows at 10% take it to 8.3%, which two separate samples would excuse."""
     _gates(tmp_path, gc__reopen_rate=(0.0724, 1519, 20, "<="))
-    c = _add(tmp_path, metric="gc.reopen_rate", expect="hold")
+    t0 = hc.REDEFINED["gc.reopen_rate"]
+    c = _add(tmp_path, metric="gc.reopen_rate", expect="hold", now=t0)
     path = tmp_path / REPORT_NAME
     path.write_text(json.dumps({"gates": [{"id": "gc.reopen_rate", "value": after[0], "n": after[1], "min_n": 20,
                                            "op": "<=", "threshold": 0.1, "rate": True, "status": "pass"}]}))
-    row = hc.observe(tmp_path, c["id"], now=T0 + timedelta(days=15))
+    row = hc.observe(tmp_path, c["id"], now=t0 + timedelta(days=15))
     assert row["verdict"] == want and 0.005 < row["margin"] < 0.0108
     b, a = ({"value": v, "n": n} for v, n in ((0.0724, 1519), after))
     assert hc.share_margin({"rate": True, "threshold": 0.1}, b, a) > 0.0108
+
+
+@pytest.mark.parametrize("metric", sorted(hc.REDEFINED))
+def test_a_gate_redefined_since_a_changes_baseline_gives_it_no_verdict(tmp_path: Path, metric) -> None:
+    """trust.regressed fell from 6.0% to 3.7% because it began to count less, and would have read as a gain."""
+    when = hc.REDEFINED[metric]
+    _gates(tmp_path, **{metric.replace(".", "__"): (0.06, 5000, 20, "<=")})
+    old = _add(tmp_path, metric=metric, now=when - timedelta(hours=1))
+    new = _add(tmp_path, metric=metric, now=when)
+    _gates(tmp_path, **{metric.replace(".", "__"): (0.03, 7000, 20, "<=")})
+    report = tmp_path / REPORT_NAME  # when it was measured: a point gate waits for a measurement after the change
+    report.write_text(json.dumps({**json.loads(report.read_text()), "at": (when + timedelta(days=1)).isoformat()}))
+    counts = hc.observe_due(tmp_path, now=when + timedelta(days=40))
+    assert counts["redefined"] == 1 and counts["observed"] == 1
+    with pytest.raises(hc.HarnessChangeError, match="redefined"):
+        hc.observe(tmp_path, old["id"], now=when + timedelta(days=40))
+    rows = {c["id"]: c for c in hc.report(tmp_path)["changes"]}
+    assert "redefined" in rows[old["id"]]["unjudgeable"] and rows[old["id"]]["latest"] is None
+    assert rows[new["id"]]["state"] == "as_expected" and not rows[new["id"]]["unjudgeable"]

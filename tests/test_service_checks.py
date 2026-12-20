@@ -244,19 +244,30 @@ def test_watchdog_timer_runs_hourly() -> None:
     assert "OnCalendar=hourly" in timer.read_text().splitlines()
 
 
-def test_since_is_when_it_was_first_found_and_starts_again_after_a_recovery(tmp_path: Path) -> None:
+def test_since_is_when_it_was_first_found_and_starts_again_after_a_recovery(tmp_path: Path, monkeypatch) -> None:
     def since() -> str:
         return json.loads((tmp_path / "watchdog.json").read_text())["checks"][0]["since"]
 
+    now = [NOW]
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now[0] if tz is None else now[0].astimezone(tz)
+
+    monkeypatch.setattr(watchdog, "datetime", _Clock)
     down, up = watchdog.Check("services:x", "fail", "down"), watchdog.Check("services:x", "ok", "up")
     _report(tmp_path, down)
     first = since()
+    now[0] += timedelta(hours=1)
     _report(tmp_path, down)
     assert first and since() == first
+    now[0] += timedelta(hours=1)
     _report(tmp_path, up)
     assert since() == ""
+    now[0] += timedelta(hours=1)
     _report(tmp_path, down)
-    assert since() > first
+    assert since() == now[0].isoformat() and datetime.fromisoformat(since()) > datetime.fromisoformat(first)
 
 
 def test_every_failure_is_an_alert_and_services_come_before_other_checks(tmp_path: Path) -> None:
@@ -352,6 +363,28 @@ def test_an_outside_providers_key_is_probed_without_a_paid_call_and_a_dead_one_i
     reply.status_code = 401
     why = probe_provider_key("xai")
     assert "401" in why and "k-secret" not in why
+
+
+class _Reply:
+    status_code = 200
+
+    def __init__(self, body: str):
+        self._body = body
+
+    def json(self):
+        return json.loads(self._body)
+
+
+@pytest.mark.parametrize("body", ["<html>portal</html>", "[]", '"x"', '{"resources": []}'])
+def test_github_check_survives_a_malformed_200(monkeypatch, body):
+    import auditor.github_auth as ga
+
+    monkeypatch.setattr(ga, "github_token", lambda: "t")
+    monkeypatch.setattr(service_checks.requests, "get", lambda *a, **k: _Reply(body))
+    probe = next(d for d in service_checks.dependencies() if d.id == "github").probe
+    out = probe()
+    assert isinstance(out, str)
+    assert ("not JSON" in out or "not an object" in out) if body != '{"resources": []}' else out == ""
 
 
 def test_a_next_steps_commands_are_apart_from_its_words(tmp_path: Path) -> None:

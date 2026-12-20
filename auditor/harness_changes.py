@@ -50,6 +50,9 @@ Nothing here moves a status, a gate or an autonomy level.
 A difference no larger than chance is none: an observation's ``margin`` is the largest one its two samples explain
 (:func:`share_margin` for a share gate, :func:`auditor.harness_metrics.margin` for a computed metric). A metric read by
 hand, and a gate that isn't a sampled share, has none, so there any move counts. Verdicts already recorded stand.
+
+A gate whose formula changed (:data:`REDEFINED`) gives no verdict on a change recorded before: its baseline is another
+quantity. The report says so, and what the change did is a person's to work out.
 """
 from __future__ import annotations
 
@@ -83,6 +86,15 @@ POINT = GATE_REPORTS
 # Gates counted over everything so far, or a lookback far longer than a change's wait: the rows before a change are
 # still in the reading that judges it.
 RUNNING = frozenset({"trust.regressed", "trust.reverted", "gc.reopen_rate", "scan.persistence"})
+# Gates whose formula changed, and the time of the first reading under the new one. A baseline recorded before it is
+# another quantity, so nothing later can be compared with it. Changing what a gate counts means adding it here (or
+# moving its date): only the latest matters, since it rules out every earlier baseline too.
+REDEFINED = {
+    "gc.reopen_rate": datetime(2026, 12, 8, 18, 44, tzinfo=UTC),  # #541: GC's own closures only, not hand closures
+    "trust.reverted": datetime(2026, 12, 9, 19, 41, tzinfo=UTC),  # #558: reverts at any time, another maturity age
+    "classes.precision": datetime(2026, 12, 11, 14, 59, tzinfo=UTC),  # #651, #723: by family, unclear rows unscored
+    "trust.regressed": datetime(2026, 12, 12, 6, 29, tzinfo=UTC),  # #753: the same defect only (x its measured share)
+}
 
 
 class HarnessChangeError(ValueError):
@@ -418,6 +430,14 @@ def verdict(change: dict[str, Any], after: dict[str, Any], margin: float | None 
     return "as_expected" if delta > 0 else "contrary" if delta < 0 else "no_change"
 
 
+def redefined(change: dict[str, Any]) -> str:
+    """Why *change*'s baseline can't be compared with a reading now (its gate was redefined since), or ""."""
+    when, at = REDEFINED.get(str(change.get("metric"))), _at(change.get("at"))
+    if when is None or at is None or at >= when:
+        return ""
+    return f"{change['metric']} was redefined on {when.date().isoformat()}, after its baseline"
+
+
 def observe(output_dir: str | Path | None, change_id: str, *, after: dict[str, Any] | None = None,
             source: str = "manual", now: datetime | None = None, final: bool = False) -> dict[str, Any]:
     """Record the metric's value now: *after*, else the gate's reading for the change's window
@@ -426,6 +446,8 @@ def observe(output_dir: str | Path | None, change_id: str, *, after: dict[str, A
     change = next((c for c in load(out) if c["id"] == change_id), None)
     if change is None:
         raise HarnessChangeError(f"no change {change_id!r}")
+    if why := redefined(change):
+        raise HarnessChangeError(why)  # a verdict is permanent, and this one would compare two different quantities
     now = now or datetime.now(UTC)
     if after is not None and not change["metric"].startswith(MANUAL) and source != "nightly":
         # a gate metric's value is the gate's reading (the nightly passes it on): never one a caller types in
@@ -463,10 +485,10 @@ def computed_baseline(change: dict[str, Any], logs: harness_metrics.Logs) -> dic
 
 
 def unjudgeable(change: dict[str, Any], logs: harness_metrics.Logs) -> str:
-    """Why every later reading of *change* must be ``insufficient`` (its baseline lacks a part :func:`verdict` needs,
+    """Why *change* can never get a verdict (its gate was redefined, or its baseline lacks a part :func:`verdict` needs
     or is below its own minimum sample), or "". Where the *logs* reproduce its value, they give the rest."""
     if not str(change.get("metric")).startswith(MANUAL):
-        return ""
+        return redefined(change)
     before = change.get("before") or {}
     missing = [flag for key, flag in (("value", "--before"), ("n", "--n"), ("min_n", "--min-n"))
                if before.get(key) is None]
@@ -526,10 +548,11 @@ def observe_due(output_dir: str | Path | None = None, *, now: datetime | None = 
     A counted or point change is observed once, when its "after" side is ready (the sample since the change
     reaches the gate's minimum, or a measurement post-dates it), or at ``CEILING`` as ``insufficient``; that
     observation is final. A rolling one still insufficient is tried again after ``RETRY_INSUFFICIENT``.
+    One whose gate was redefined since its baseline is left alone (:data:`REDEFINED`).
     A manual metric the logs give is judged once (:func:`_observe_computed`); the rest are left to whoever
     measures them."""
     out, now = _out(output_dir), now or datetime.now(UTC)
-    counts = {"observed": 0, "not_due": 0, "decided": 0, "waiting": 0, "accruing": 0, "manual": 0}
+    counts = {"observed": 0, "not_due": 0, "decided": 0, "waiting": 0, "accruing": 0, "manual": 0, "redefined": 0}
     events: list[dict[str, Any]] | None = None
     changes, logs = load(out), harness_metrics.Logs(out)
     for c in changes:
@@ -548,6 +571,9 @@ def observe_due(output_dir: str | Path | None = None, *, now: datetime | None = 
         obs = c["observations"]
         if any(o.get("verdict") != "insufficient" or o.get("final") for o in obs):
             counts["decided"] += 1
+            continue
+        if redefined(c):
+            counts["redefined"] += 1
             continue
         try:
             if kind == "rolling":

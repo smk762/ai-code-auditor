@@ -23,3 +23,10 @@ test("a missing string sorts below every real value, not as the word null", () =
   expect([row("zebra"), row(undefined), row("alpha")].sort(by("repo", true)).map((r) => r.repo)).toEqual(["alpha", "zebra", undefined]);
   expect([row("zebra"), row(null), row("alpha")].sort(by("repo", false)).map((r) => r.repo)).toEqual(["zebra", "alpha", null]);
 });
+
+test("a missing number sorts last in both directions", () => {
+  const row = (repo: string, n: number | null) => ({ repo, bundle_tokens: n }) as Parameters<ReturnType<typeof by>>[0];
+  const rows = [row("none", null), row("a", 1), row("b", 5)];
+  expect([...rows].sort(by("bundle_tokens", true)).map((r) => r.repo)).toEqual(["a", "b", "none"]);
+  expect([...rows].sort(by("bundle_tokens", false)).map((r) => r.repo)).toEqual(["b", "a", "none"]);
+});

@@ -129,7 +129,16 @@ def _github() -> str:
         return f"api.github.com: {type(exc).__name__}"
     if r.status_code != 200:
         return f"api.github.com answered HTTP {r.status_code}" + (" (the token is dead)" if r.status_code == 401 else "")
-    core = ((r.json().get("resources") or {}).get("core")) or {}
+    try:
+        body = r.json()
+    except ValueError:
+        return "api.github.com answered HTTP 200 with a body that is not JSON"
+    if not isinstance(body, dict):
+        return "api.github.com answered HTTP 200 with JSON that is not an object"
+    resources = body.get("resources")
+    core = (resources.get("core") if isinstance(resources, dict) else None) or {}
+    if not isinstance(core, dict):
+        core = {}
     return "the token's hourly request limit is used up" if core.get("remaining") == 0 else ""
 
 

@@ -200,8 +200,19 @@ class OutsideClient:
         def call() -> dict[str, Any]:
             nonlocal attempts
             attempts += 1
-            resp = self._post(ENDPOINTS[self.provider], json=body, timeout=180,
-                              headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+            try:
+                resp = self._post(ENDPOINTS[self.provider], json=body, timeout=180,
+                                  headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+            except requests.Timeout as exc:
+                # a read timeout after the request went out: the provider may have generated and billed the
+                # whole reply. Charge the worst case now, as the retry that follows can't tell us what it cost.
+                if paid and not isinstance(exc, requests.ConnectTimeout):
+                    try:
+                        get_ledger().record(self.lane, self.model, int(len(system + user) / 3.5), max_tokens,
+                                            note=f"{note} (timed out, worst case)")
+                    except Exception:
+                        logger.exception("spend ledger record failed")
+                raise
             resp.raise_for_status()
             return resp.json()
 

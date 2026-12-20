@@ -761,8 +761,8 @@ def _place(cfg: Config, agent: str, tier: Tier, run: Run, eff: Mapping[str, Any]
 def load_state(output_dir: str | Path) -> dict[str, Any]:
     """``autonomy.json``. Its ``units``, or none; a state from before ranks keeps its ``scopes`` for retirement.
 
-    A missing file is empty. A read or parse failure raises, so the next save cannot replace a live file
-    with ``{"units": {}}``."""
+    A missing file, or a state with no ``units`` key, is empty. A read or parse failure, or a ``units`` that is
+    not an object, raises, so the next save cannot replace a live file with ``{"units": {}}``."""
     path = Path(output_dir) / STATE_NAME
     try:
         raw = path.read_text(encoding="utf-8")
@@ -773,8 +773,10 @@ def load_state(output_dir: str | Path) -> dict[str, Any]:
     data = json.loads(raw)
     if not isinstance(data, dict):
         raise TypeError(f"{path} is not a JSON object")
-    if not isinstance(data.get("units"), dict):
+    if "units" not in data:
         data["units"] = {}
+    elif not isinstance(data["units"], dict):
+        raise TypeError(f"{path} has a units value that is not a JSON object")
     return data
 
 

@@ -45,6 +45,7 @@ import logging
 import os
 import re
 import subprocess
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -204,6 +205,13 @@ def _change_lines(lines: list[str]) -> list[str]:
         if m := _HUNK_RE.match(ln):
             old, new = int(m.group(1) or 1), int(m.group(2) or 1)
     return keep
+
+
+def change_lines(diff: str) -> Counter[tuple[str, str]]:
+    """Every ``(path, added or removed line)`` a diff makes and how often, blank lines apart. What
+    ``fix_records`` (#713) compares two diffs by; nothing here trusts it. Raises DiffError like :func:`fingerprint`."""
+    return Counter((_paths(header, lines)[-1], ln) for header, lines in _sections(diff) for ln in _change_lines(lines)
+                   if ln[1:].strip())
 
 
 def fingerprint(diff: str, *, binary_marker: bool = False) -> str:

@@ -67,6 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Next.js web UI cutover and live view:** Full web UI cutover replacing legacy HTML templates,
   consolidated Work (merging Packs) and Trust pages, live status view, and one-click agent handoff
   (#984, #1061, #1065, #1067, #1073).
+- **Were fixes corrected before they merged?** `ai-audit trust fixes` shows, per agent, how many pack fixes merged as
+  first committed and validated, how many were changed before that, and who those count against today. Information only.
 
 ### Changed
 
@@ -82,6 +84,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Agent box:** a session rebuilds an out-of-date box image itself instead of refusing its pack, unless another box
+  session is running. The egress proxy takes 512 connections at once (was 64).
 - **Credential screen:** a private key is replaced in `grep` output with a path, a line number or both before each line,
   on matches and context lines.
 - **Pull requests page:** a private repo whose issues the GitHub token may not read no longer loses its pull requests

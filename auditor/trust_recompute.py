@@ -3,7 +3,7 @@
 The batch review's tail computes the trust metrics, cost efficiency, the comparisons, the trust ranks and the action
 record at about 03:41, before the pack loop merges the night's PRs; ``ai-audit tag nightly`` at 09:30 judged harm from
 that ``trust.json``, hours old. :func:`run` (``ai-audit trust recompute``) recomputes the same five, in the tail's
-order, and nothing else. The pack loop's unit runs it when the loop ends (ExecStartPost) and the nightly tags' unit
+order, then the fix records (``auditor/fix_records.py``, #713), which only people read, and nothing else. The pack loop's unit runs it when the loop ends (ExecStartPost) and the nightly tags' unit
 runs it first (ExecStartPre), so a recompute that fails one of :data:`BLOCKING` (the trust report, the ranks) stops
 the tags; the tag route also refuses on a trust report older than ``tag.trust_max_age_hours`` whatever the timers do
 (``server_tag._fresh``). This file is merge policy (``autonomy.POLICY_PATHS``).
@@ -34,9 +34,9 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-STEPS = ("trust_metrics", "cost_efficiency", "comparisons", "autonomy", "action_record")
+STEPS = ("trust_metrics", "cost_efficiency", "comparisons", "autonomy", "action_record", "fix_records")
 # The steps whose failure fails the run, and so stops the nightly tags: the trust report the tag route judges harm
-# from, and the ranks computed on it. The other three are read by people and the API, never by a tag or a rank: a
+# from, and the ranks computed on it. The others are read by people and the API, never by a tag or a rank: a
 # malformed comparisons file must not cost a night's tags (#825).
 BLOCKING = ("trust_metrics", "autonomy")
 
@@ -116,6 +116,7 @@ def _run(out: Path) -> dict[str, Any]:
         ("comparisons", _quiet("auditor.comparison_report")),
         ("autonomy", _quiet("auditor.autonomy")),
         ("action_record", _quiet("auditor.usage_store")),
+        ("fix_records", _quiet("auditor.fix_records")),  # information only (#713): no other step reads it
     )
     for name, step in later:
         if name == "autonomy" and failed[:1] == ["trust_metrics"]:

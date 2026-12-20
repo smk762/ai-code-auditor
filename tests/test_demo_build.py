@@ -78,6 +78,24 @@ def test_a_pack_id_is_joined_under_the_packs_dir(tmp_path: Path, monkeypatch) ->
     assert not (tmp_path / "site" / "escaped").exists()
 
 
+def test_an_offset_timestamp_is_labelled_in_utc(tmp_path: Path, monkeypatch) -> None:
+    # a non-zero offset was printed as its wall clock with a hard-coded UTC suffix
+    monkeypatch.delenv("AI_AUDIT_OPSEC_DENYLIST", raising=False)
+    tape = json.loads(TAPE.read_text())
+    pack = tape["packs"][0]
+    offset = "2026-11-24T05:35:00+01:00"
+    pack["history"][0]["at"] = offset
+    build = _build_module()
+    build.build(tmp_path / "out", tape)
+    page = (tmp_path / "out" / "packs" / pack["id"] / "index.html").read_text()
+    assert f'<time datetime="{offset}">24 Nov 2026, 04:35 UTC</time>' in page
+    assert build.when(offset, with_date=False) == "04:35 UTC"
+    # a date-crossing offset, and a Z / naive stamp the tape's producers already write as UTC
+    assert build.when("2026-11-24T00:30:00+02:00") == "23 Nov 2026, 22:30 UTC"
+    assert build.when("2026-11-23T17:30:03Z") == "23 Nov 2026, 17:30 UTC"
+    assert build.when("2026-11-24T04:35:00") == "24 Nov 2026, 04:35 UTC"
+
+
 def test_the_sitemap_lists_every_page_by_its_canonical_link_and_robots_names_it(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("AI_AUDIT_OPSEC_DENYLIST", raising=False)
     build, out = _build_module(), tmp_path / "out"

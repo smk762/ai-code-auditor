@@ -656,3 +656,17 @@ def test_corrupt_autonomy_state_is_not_read_as_empty(tmp_path: Path) -> None:
     path.write_text(json.dumps({"units": {"a": {}}, "scopes": {"old": {}}}), encoding="utf-8")
     got = au.load_state(tmp_path)
     assert got["units"] == {"a": {}} and got["scopes"] == {"old": {}}
+
+
+@pytest.mark.parametrize("units", [[], "x", None, 3])
+def test_a_malformed_units_value_raises_instead_of_reading_as_empty(tmp_path: Path, units: object) -> None:
+    # pack-ai-code-auditor-60048faa45: a present but non-dict `units` became {} and the next save wiped the file
+    (tmp_path / au.STATE_NAME).write_text(json.dumps({"units": units, "generated_at": "x"}), encoding="utf-8")
+    with pytest.raises(TypeError, match="units"):
+        au.load_state(tmp_path)
+
+
+def test_a_state_from_before_ranks_still_loads_with_no_units(tmp_path: Path) -> None:
+    (tmp_path / au.STATE_NAME).write_text(json.dumps({"scopes": {"old": {"level": "pr"}}}), encoding="utf-8")
+    got = au.load_state(tmp_path)
+    assert got["units"] == {} and got["scopes"] == {"old": {"level": "pr"}}

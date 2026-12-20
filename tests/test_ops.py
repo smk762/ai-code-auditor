@@ -29,3 +29,16 @@ def test_the_handoff_url_ignores_the_request_host(tmp_path: Path, monkeypatch) -
     assert body["url"].startswith("https://audit.example/audit/standing-agents/job/handoff")
     assert f'curl -fsS "{body["url"]}"' in body["instruction"]
     assert "attacker.example" not in body["instruction"]
+
+
+def test_an_unreadable_alerts_report_does_not_leak_its_error(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-691e7667cd: the no-auth alerts route answers a fixed 500, not the exception's text."""
+    from auditor.watchdog import REPORT_NAME
+
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    (tmp_path / REPORT_NAME).write_text('{"checks": [{"name": "services:api"}]}', encoding="utf-8")
+
+    res = TestClient(audit_api.app).get("/audit/alerts.json")
+    assert res.status_code == 500
+    assert res.json()["detail"] == "the watchdog's report can't be read"
+    assert "status" not in res.text
