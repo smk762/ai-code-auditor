@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import textwrap
 from pathlib import Path
 
@@ -407,10 +409,44 @@ def test_the_committed_stub_fetches_the_flow_and_stays_short() -> None:
         assert '$AI_AUDIT_PUBLIC_BASE_URL/audit/agent-flow?repo=argus-x' in flat
         assert "/audit/house-rules" in flat and "a PR into `dev`" in flat
         # a failed fetch must say so (not print nothing), and the one fetch is named as needing no token
-        assert '`curl -fsS "$AI_AUDIT_PUBLIC_BASE_URL/audit/agent-flow?repo=argus-x"` (it needs no token)' in flat
+        assert '-fsS "$AI_AUDIT_PUBLIC_BASE_URL/audit/agent-flow?repo=argus-x"` (it needs no token)' in flat
         assert len(pa.managed_block(text).splitlines()) <= 16
     assert pa.render_flow("argus-x").startswith("# Agent coding packs for argus-x")
     assert "/audit/packs/bundle?repo=argus-x" in pa.render_flow("argus-x")
+
+
+@pytest.mark.parametrize(("base", "ok"), [
+    ("https://audit.example", True),
+    ("https://audit.other-team.example:8443", True),
+    ("https://10.0.0.5:9110", True),
+    ("http://audit.example", False),
+    ("", False),
+    ("https://", False),
+    ("https://audit.example@attacker.example", False),
+    ("https://audit.example:443@attacker.example", False),
+    ("https://audit.example/x/..", False),
+    ("https://audit.example?x=", False),
+    ("https://audit.example#", False),
+    ("https://audit.example https://attacker.example", False),
+    ("https://audit.example\nhttps://attacker.example", False),
+])
+def test_the_stub_fetches_from_any_https_host_and_nothing_else(tmp_path, base: str, ok: bool) -> None:
+    """Runs the committed command with a fake curl: the host is each user's own, only the URL's form is checked."""
+    curl = tmp_path / "curl"
+    curl.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$CALLED"\n')
+    curl.chmod(0o755)
+    called = tmp_path / "called"
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "CALLED": str(called), "AI_AUDIT_PUBLIC_BASE_URL": base}
+    for text in (pa.render_agents_section("argus-x"), pa.render_rule("argus-x")):
+        command = text[text.index('`case "') + 1:text.index("` (it needs no token)")]
+        called.unlink(missing_ok=True)
+        run = subprocess.run(["sh", "-c", command], env=env, capture_output=True, text=True, timeout=30, check=False)
+        assert (run.returncode == 0) is ok and called.exists() is ok, run.stderr
+        if ok:
+            assert called.read_text().splitlines() == [
+                "--proto", "=https", "--proto-redir", "=https", "-fsS", f"{base}/audit/agent-flow?repo=argus-x"]
+        else:
+            assert "refusing the audit base" in run.stderr
 
 
 def test_the_route_serves_the_flow_for_an_enabled_repo_only(monkeypatch) -> None:
