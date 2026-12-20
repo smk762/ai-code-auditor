@@ -778,6 +778,26 @@ def test_claude_only_gives_the_outside_providers_no_budget(monkeypatch, tmp_path
     assert got["provider_budgets"] == limits.pack_loop_night_usd()
 
 
+def test_only_the_nightly_run_takes_an_interrupt_as_a_request_to_stop(monkeypatch, tmp_path):
+    assert _cli_pack_loop(monkeypatch, tmp_path, "--budget-usd", "5")["stopping"] is None
+    assert _cli_pack_loop(monkeypatch, tmp_path, "--nightly", "--budget-usd", "5")["stopping"]() is False
+
+
+def test_a_ci_pass_asked_to_stop_waits_for_no_check_and_starts_no_session(tmp_path):
+    out = tmp_path / "out"
+    _index(out, [])
+    urls = {"https://h/o/r/pull/1": "red", "https://h/o/r/pull/2": "pending"}
+    prs = out / pack_loop.REPORT_DIR / pack_loop.PRS_NAME
+    prs.parent.mkdir(parents=True, exist_ok=True)
+    prs.write_text(json.dumps({u: {"pack_id": "p", "repo": "r", "checkout": str(tmp_path), "state": "pending"} for u in urls}))
+    views = {"red": {"state": "OPEN", "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "FAILURE"}]},
+             "pending": {"state": "OPEN", "statusCheckRollup": [{"status": "IN_PROGRESS"}]}}
+    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda *_p: 10, wait_s=3600,
+                            view=lambda u: views[urls[u]], stopping=lambda: True, sync=lambda _r: "",
+                            fixer=lambda *_a, **_k: pytest.fail("a session"), sleep=lambda _s: pytest.fail("a wait"))
+    assert {r.state: r.action for r in res}["red"] == "left"
+
+
 def test_a_run_with_no_outside_budget_leaves_their_picks_for_the_night(tmp_path, monkeypatch):
     out = tmp_path / "out"
     _index(out, [_e(f"m{i}", severity="MEDIUM", score=1 - i / 100, title="Off-by-one in the page count") for i in range(4)])

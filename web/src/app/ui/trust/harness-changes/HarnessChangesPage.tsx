@@ -37,6 +37,7 @@ function ChangeDetail({ of: c }: { of: Change }) {
       <p><Code>{c.metric}</Code>: expected {c.expect} ({c.better === "down" ? "lower" : "higher"} is better){c.expected_value && `, ${c.expected_value}`}</p>
       <Table heads={["", { num: "Before" }, { num: "After" }, { num: "Expected effect" }, { num: "Observed effect" }]} rows={[c]} empty=""
         cells={() => ["Metric", <Read key="" of={c.latest?.before ?? c.before} />, <Read key="" of={c.latest?.after} />, signed(c.expected_effect), <Observed key="" of={c} />]} />
+      {c.latest?.margin != null && <p className="muted">A difference of up to {String(c.latest.margin)} is chance in samples like these.</p>}
       {c.latest && <p className="muted">Last observed <On iso={c.latest.at} />, {int(c.observations)} in all.</p>}
       <h3>What it cost</h3>
       <p>{usd(c.spend.usd, "unknown")}{where && <span className="muted"> · {where}</span>}</p>

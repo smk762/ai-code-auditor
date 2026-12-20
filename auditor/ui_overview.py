@@ -60,8 +60,11 @@ def _failed_jobs(out: Path) -> list[str]:
 
 
 def _alert_text(a: dict[str, Any]) -> str:
+    from auditor.service_checks import step_text
+
+    step = step_text(a["next_step"], a["commands"])
     hit = f". Affects {', '.join(a['affects'])}" if a["affects"] else ""
-    return f"{a['text']}{hit}" + (f". Next: {a['next_step']}" if a["next_step"] else "")
+    return f"{a['text']}{hit}" + (f". Next: {step}" if step else "")
 
 
 def _alerts(out: Path, failed: list[str]) -> list[dict[str, Any]]:

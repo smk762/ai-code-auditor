@@ -161,6 +161,9 @@ def violations_data(output_dir: str | Path, repo_names: list[str], *, rule: str 
     report has been written."""
     from auditor.agent_pack import architecture_pack_id
 
+    # A negative limit or offset is a slice from the end, not an empty or first page.
+    limit = max(0, int(limit))
+    offset = max(0, int(offset))
     out_dir = Path(output_dir)
     found = _violations(out_dir, repo_names) or {"source": None, "generated_at": None, "violations": []}
     rows = found["violations"]

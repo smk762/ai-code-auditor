@@ -107,8 +107,12 @@ class BoxConfig:
 
 def load_config(path: Path | None = None) -> BoxConfig:
     raw = yaml.safe_load((path or CONFIG_PATH).read_text(encoding="utf-8")) or {}
+    # YAML leaves a quoted "false"/"no" as a string, and bool("false") is True — that would turn the box on.
+    enabled = raw.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ValueError(f"agent box config: enabled must be a boolean, got {enabled!r}")
     limits = {k: str(v) for k, v in (raw.get("limits") or {}).items()}
-    return BoxConfig(enabled=bool(raw.get("enabled")), image=str(raw.get("image") or BoxConfig.image),
+    return BoxConfig(enabled=enabled, image=str(raw.get("image") or BoxConfig.image),
                      proxy_image=str(raw.get("proxy_image") or BoxConfig.proxy_image),
                      network=str(raw.get("network") or BoxConfig.network),
                      proxy=str(raw.get("proxy") or BoxConfig.proxy), root=str(raw.get("root") or BoxConfig.root),

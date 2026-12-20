@@ -254,11 +254,16 @@ def semgrep_registry_config(cmd: list[str]) -> str:
     """The registry ruleset (``p/…``, ``r/…``, ``auto``, a URL) a semgrep command would fetch, or ""."""
     if not cmd or Path(str(cmd[0])).name != "semgrep":
         return ""
-    for arg in cmd[1:]:
-        if str(arg).startswith("--config="):
-            config = str(arg).split("=", 1)[1]
-            if config == "auto" or config.startswith(("p/", "r/", "s/", "http://", "https://")):
-                return config
+    args = [str(arg) for arg in cmd[1:]]
+    for i, arg in enumerate(args):
+        if arg in ("--config", "-c"):
+            config = args[i + 1] if i + 1 < len(args) else ""
+        elif arg.startswith(("--config=", "-c=")):
+            config = arg.split("=", 1)[1]
+        else:
+            continue
+        if config == "auto" or config.startswith(("p/", "r/", "s/", "http://", "https://")):
+            return config
     return ""
 
 

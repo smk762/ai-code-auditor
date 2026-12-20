@@ -218,6 +218,11 @@ def test_a_redirect_is_followed_to_the_service_but_not_for_a_webhook(monkeypatch
     assert asked == [True, False]
 
 
+def test_a_failed_job_renders_exit_status_zero_explicitly(tmp_path: Path) -> None:
+    stopped = _jobs(tmp_path, _unit("merge-poll", health="fail", exit_status=0, runs=[{"result": "failed"}]))["jobs:ai-audit-merge-poll"]
+    assert ", exit 0" in stopped["detail"]
+
+
 def test_a_failed_job_that_is_running_again_has_not_cleared(tmp_path: Path) -> None:
     """merge-poll starts on the hour, as the watchdog does: seen mid-run every time, its failures were never said."""
     failed = {"result": "failed", "detail": "exit-code", "started_at": "2026-12-19T11:00:00+00:00"}
@@ -230,8 +235,13 @@ def test_a_failed_job_that_is_running_again_has_not_cleared(tmp_path: Path) -> N
     assert _jobs(tmp_path, _unit("merge-poll", health="running", state="activating", runs=again))["jobs"]["status"] == "ok"
 
 
-def test_both_checks_run_hourly() -> None:
+def test_both_checks_are_registered() -> None:
     assert {"services", "jobs"} <= set(watchdog.CHECKS) and {"services", "jobs"} <= set(watchdog.RUNNERS)
+
+
+def test_watchdog_timer_runs_hourly() -> None:
+    timer = Path(__file__).resolve().parent.parent / "contrib/systemd/user/ai-audit-watchdog.timer"
+    assert "OnCalendar=hourly" in timer.read_text().splitlines()
 
 
 def test_since_is_when_it_was_first_found_and_starts_again_after_a_recovery(tmp_path: Path) -> None:
@@ -289,6 +299,27 @@ def test_a_stopped_watchdog_is_the_first_alert(tmp_path: Path) -> None:
     assert [a["kind"] for a in got] == ["watchdog", "service"]
 
 
+def test_future_dated_watchdog_is_the_first_alert(tmp_path: Path) -> None:
+    _report(tmp_path, watchdog.Check("services:x", "fail", "down"))
+    got = alerts.open_alerts(tmp_path, now=datetime.now(UTC) - timedelta(hours=1))["alerts"]
+    assert [a["kind"] for a in got] == ["watchdog", "service"]
+
+
+def test_future_dated_watchdog_timestamp_alerts(tmp_path: Path, monkeypatch) -> None:
+    from auditor import audit_api
+
+    future = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+    (tmp_path / "watchdog.json").write_text(json.dumps({
+        "ran_at": future,
+        "checks": [{"name": "services", "status": "ok"}, {"name": "jobs", "status": "ok"}]
+    }))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    client = TestClient(audit_api.app)
+    body = client.get("/audit/alerts.json").json()
+    assert [a["kind"] for a in body["alerts"]] == ["watchdog"]
+    assert body["alerts"][0]["level"] == "critical"
+
+
 def test_the_route_never_reads_a_broken_report_as_all_clear(tmp_path: Path, monkeypatch) -> None:
     from auditor import audit_api
 
@@ -343,6 +374,34 @@ def test_github_check_survives_a_malformed_200(monkeypatch, body):
     out = probe()
     assert isinstance(out, str)
     assert ("not JSON" in out or "not an object" in out) if body != '{"resources": []}' else out == ""
+
+
+def test_a_next_steps_commands_are_apart_from_its_words(tmp_path: Path) -> None:
+    """2026-12-20: "journalctl ... -n 100, fix the cause, then systemctl ..." was pasted whole, and journalctl refused it."""
+    got = _jobs(tmp_path, _unit("rest", health="fail"), _unit("off", enabled=False, health="warn"))
+    rest = got["jobs:ai-audit-rest"]
+    assert rest["commands"] == ["journalctl --user -u ai-audit-rest.service -n 100 --no-pager",
+                                "systemctl --user start ai-audit-rest.service"]
+    assert got["jobs:ai-audit-off"]["commands"] == ["systemctl --user enable --now ai-audit-off.timer"]
+    assert not any("systemctl" in c["next_step"] or "journalctl" in c["next_step"] for c in got.values())
+    check = watchdog.Check(**rest)
+    _report(tmp_path, check)
+    (alert,) = (a for a in alerts.open_alerts(tmp_path)["alerts"] if a["name"] == rest["name"])
+    assert alert["commands"] == rest["commands"]
+    assert all(f"`{c}`" in watchdog.render([check]) for c in rest["commands"])  # the terminal and webhooks say them too
+
+
+def test_the_nightly_loop_is_not_to_be_started_again_once_its_night_is_used(tmp_path: Path) -> None:
+    from auditor import night_start
+
+    def commands() -> str:
+        return " ".join(_jobs(tmp_path, _unit("pack-loop", health="fail"))["jobs:ai-audit-pack-loop"]["commands"])
+
+    assert "systemctl --user start" in commands()
+    night_start.claim(tmp_path, now=NOW)
+    assert "systemctl --user start" in commands()  # a start that failed before its work leaves the night free
+    night_start.mark_worked(tmp_path, now=NOW)
+    assert "journalctl" in commands() and "systemctl --user start" not in commands()
 
 
 def test_database_probe_returns_a_status_for_a_bad_url(monkeypatch):

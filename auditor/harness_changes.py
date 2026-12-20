@@ -46,6 +46,10 @@ too, on the window from the change to its judge date, but only where the same fo
 change was recorded with. The nightly gates step observes due gate metrics. A verdict is ``insufficient`` whenever
 either side is below its minimum sample or unmeasured, so a thin sample never reads as confirming a change.
 Nothing here moves a status, a gate or an autonomy level.
+
+A difference no larger than chance is none: an observation's ``margin`` is the largest one its two samples explain
+(:func:`share_margin` for a share gate, :func:`auditor.harness_metrics.margin` for a computed metric). A metric read by
+hand, and a gate that isn't a sampled share, has none, so there any move counts. Verdicts already recorded stand.
 """
 from __future__ import annotations
 
@@ -76,6 +80,9 @@ CEILING = timedelta(days=30)  # a counted or point change still short of its sam
 COUNTED = {"evidence.lint_only": "lint_only", "evidence.waiver_rate": "waived"}
 # Gates measured afresh by each run, and the report whose ``at`` says when (None: trust_eval.json itself).
 POINT = GATE_REPORTS
+# Gates counted over everything so far, or a lookback far longer than a change's wait: the rows before a change are
+# still in the reading that judges it.
+RUNNING = frozenset({"trust.regressed", "trust.reverted", "gc.reopen_rate", "scan.persistence"})
 
 
 class HarnessChangeError(ValueError):
@@ -271,7 +278,8 @@ def gain_of(change: dict[str, Any], last: dict[str, Any] | None, spend: dict[str
         effect = round(float(after) - float(before), 6)
         gain = -effect if change.get("better") == "down" else effect
     if (last and last.get("verdict") not in (None, "insufficient") and spend.get("usd") is not None
-            and gain is not None and gain > 0):
+            # a gain within the observation's margin is chance, so it has no price
+            and gain is not None and gain > (last.get("margin") or 0)):
         per_unit = round(spend["usd"] / gain, 4)
     return {"observed_effect": effect, "gain": gain, "usd_per_unit": per_unit}
 
@@ -373,8 +381,28 @@ def add_spend(output_dir: str | Path | None, change_id: str, *, usd: float, note
     return row
 
 
-def verdict(change: dict[str, Any], after: dict[str, Any]) -> str:
-    """``as_expected``, ``no_change``, ``contrary`` or ``insufficient``."""
+def share_margin(gate: dict[str, Any] | None, before: dict[str, Any], after: dict[str, Any], *,
+                 running: bool = False) -> float | None:
+    """The largest difference between a share gate's two readings that their samples alone explain (one-sided 95%), or
+    None for a gate that has none: one that isn't a share, or tolerates no failure (a seeded case that fails is a
+    failure, not a sample). *running*: the after side still holds the before side's rows (:data:`RUNNING`), so only
+    the added rows can move it and chance explains much less. Rows are taken as independent; ones that rise and fall
+    together make the true margin wider."""
+    if gate is None or not gate.get("rate") or gate.get("threshold") in (None, 0, 0.0, 1, 1.0):
+        return None
+    sides = [(r.get("value"), r.get("n")) for r in (before, after)]
+    if any(not isinstance(v, int | float) or not 0 <= v <= 1 or not n for v, n in sides):
+        return None
+    total = sum(n for _, n in sides)
+    p = sum(v * n for v, n in sides) / total
+    inverse = [1 / n for _, n in sides]
+    spread = abs(inverse[0] - inverse[1]) if running else sum(inverse)
+    return round(1.645 * math.sqrt(p * (1 - p) * spread), 4)
+
+
+def verdict(change: dict[str, Any], after: dict[str, Any], margin: float | None = None) -> str:
+    """``as_expected``, ``no_change``, ``contrary`` or ``insufficient``. A difference within *margin* is chance: it
+    holds a metric that should hold, and is no change in one that should get better."""
     before = change.get("before") or {}
     for side in (before, after):
         n, min_n, value = side.get("n"), side.get("min_n"), side.get("value")
@@ -383,6 +411,8 @@ def verdict(change: dict[str, Any], after: dict[str, Any]) -> str:
     delta = float(after["value"]) - float(before["value"])
     if change.get("better") == "down":
         delta = -delta
+    if abs(delta) <= (margin or 0):
+        delta = 0.0
     if change.get("expect") == "hold":
         return "contrary" if delta < 0 else "as_expected"
     return "as_expected" if delta > 0 else "contrary" if delta < 0 else "no_change"
@@ -407,8 +437,13 @@ def observe(output_dir: str | Path | None, change_id: str, *, after: dict[str, A
         if after is None:
             raise HarnessChangeError(f"gate {change['metric']!r} is not in trust_eval.json")
     reading = {k: after.get(k) for k in ("value", "n", "min_n", "status", "since", "measured_at") if k in after}
+    noise = None if change["metric"].startswith(MANUAL) else share_margin(
+        _gates(out).get(change["metric"]), change.get("before") or {}, reading,
+        running=change["metric"] in RUNNING)
     row = {"type": "observation", "change_id": change_id, "at": now.isoformat(), "window": window(change["metric"]),
-           "source": source, "after": reading, "verdict": verdict(change, reading)}
+           "source": source, "after": reading, "verdict": verdict(change, reading, noise)}
+    if noise is not None:
+        row["margin"] = noise
     if final:
         row["final"] = True
     _append(out, row)
@@ -416,14 +451,15 @@ def observe(output_dir: str | Path | None, change_id: str, *, after: dict[str, A
 
 
 def computed_baseline(change: dict[str, Any], logs: harness_metrics.Logs) -> dict[str, Any] | None:
-    """The baseline the logs give *change* (``value``, ``n``, ``min_n``), or None when the nightly can't judge it."""
+    """The baseline the logs give *change* (``value``, ``n``, ``min_n``, and the ``days``
+    it covers), or None when the nightly can't judge it."""
     name, at = str(change.get("metric")).removeprefix(MANUAL), _at(change.get("at"))
     if name not in harness_metrics.METRICS or at is None:
         return None
     before = change.get("before") or {}
     min_n = before.get("min_n") or harness_metrics.METRICS[name].min_n
     base = harness_metrics.baseline(logs, name, at, before.get("value"), min_n)
-    return None if base is None else {"value": base["value"], "n": base["n"], "min_n": min_n}
+    return None if base is None else {"value": base["value"], "n": base["n"], "min_n": min_n, "days": base["days"]}
 
 
 def unjudgeable(change: dict[str, Any], logs: harness_metrics.Logs) -> str:
@@ -453,18 +489,26 @@ def _observe_computed(out: Path, change: dict[str, Any], changes: list[dict[str,
     before = computed_baseline(change, logs)
     if before is None or at is None or judge is None:
         return "manual"
-    min_n, until = before["min_n"], judge
-    # the same days whenever it is judged; past them only while the sample is short
-    after = harness_metrics.read(logs, name, at, until)
-    if after["n"] < min_n:
+    min_n, until, window_before = before["min_n"], judge, (at - timedelta(days=before.pop("days")), at)
+
+    def look() -> tuple[dict[str, Any], float | None, bool]:
+        got = harness_metrics.read(logs, name, at, until)
+        noise = harness_metrics.margin(logs, name, window_before, (at, until)) if got["n"] >= min_n else None
+        return got, noise, noise is not None
+
+    # the same days whenever it is judged; past them only while the sample is short, or of too few days to have a margin
+    after, noise, enough = look()
+    if not enough:
         until = min(now, max(judge, at + CEILING))
-        after = harness_metrics.read(logs, name, at, until)
-        if after["n"] < min_n and now < at + CEILING:
+        after, noise, enough = look()
+        if not enough and now < at + CEILING:
             return "accruing"
-    after = {**after, "min_n": min_n, "since": at.isoformat()}
+    after = {**after, "min_n": min_n, "since": at.isoformat(), **({} if enough else {"status": "insufficient"})}
     row = {"type": "observation", "change_id": change["id"], "at": now.isoformat(), "window": "manual",
            "source": "computed", "after": after, "before": before, "final": True,
-           "verdict": verdict({**change, "before": before}, after)}
+           "verdict": verdict({**change, "before": before}, after, noise)}
+    if noise is not None:
+        row["margin"] = noise
     # the verdict is the metric's, not this change's alone, when others were judged on the same metric and days
     # (two names can be one formula)
     also = [c["id"] for c in changes if c["id"] != change["id"]

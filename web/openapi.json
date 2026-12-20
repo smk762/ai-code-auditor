@@ -1181,6 +1181,13 @@
             "title": "Affects",
             "type": "array"
           },
+          "commands": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Commands",
+            "type": "array"
+          },
           "kind": {
             "enum": [
               "watchdog",
@@ -1222,6 +1229,7 @@
           "level",
           "text",
           "next_step",
+          "commands",
           "affects",
           "since"
         ],
@@ -12982,6 +12990,17 @@
               }
             ],
             "title": "Final"
+          },
+          "margin": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Margin"
           },
           "source": {
             "anyOf": [

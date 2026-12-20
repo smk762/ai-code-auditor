@@ -486,9 +486,11 @@ _HANDLES_ONLY = frozenset({"error", "errors", "exception", "refused", "timeout",
 
 def _manages(ident: str) -> bool:
     """Whether a lease or key name is one the code works with, not an error it catches (``GpuLeaseTimeout``), a
-    setting (``LEASE_WAIT_S``) or a constant: code that only handles a lease's failure has no lease logic to check."""
+    setting (``LEASE_WAIT_S``) or a constant (``LEASE``, ``CAS``): code that only handles a lease's failure has no
+    lease logic to check."""
     words = _name_words(ident)
-    return not (ident.strip("_").isupper() and len(words) > 1) and not (words and words[-1] in _HANDLES_ONLY)
+    # All-caps is a constant whatever the word count: ``LEASE`` is as much a constant as ``LEASE_WAIT_S``.
+    return not ident.strip("_").isupper() and not (words and words[-1] in _HANDLES_ONLY)
 
 
 def _sync_cursor(ident: str) -> bool:
@@ -779,6 +781,12 @@ def file_candidates(path: str, text: str) -> list[Candidate] | None:
     enums = {next(g for g in m.groups() if g): code.count("\n", 0, m.start()) + 1 for m in _ENUM.finditer(code)}
     out: list[Candidate] = []
     referenced: set[str] = set()
+    # a constructor is wiring, not a property candidate, but a table only it reads is used, not an orphan.
+    # scan every constructor, including those under MIN_UNIT_LINES, which never reach the loop below.
+    for u in every:
+        if u.name in CONSTRUCTORS:
+            sig = unit_signals(u, lang, tables=tables, enums=enums)
+            referenced |= {n for n in tables if any(s.signal == "transition_table" and n in s.detail for s in sig)}
     for u in us:
         if u.name in CONSTRUCTORS:  # wiring, not the logic a property would check
             continue
