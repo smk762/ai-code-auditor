@@ -171,14 +171,57 @@ def _files(git_dir: Path, *args: str) -> list[str]:
     return [x for x in r.stdout.splitlines() if x] if r.returncode == 0 else []
 
 
+def _same_sequence(a: list[str], b: list[str]) -> bool:
+    """True when *a* and *b* are the same non-empty sequence, either order (rev-list is newest first;
+    GitHub's ``commit_shas`` are oldest first)."""
+    return bool(a) and all(a) and all(b) and (a == b or a == list(reversed(b)))
+
+
+def _patch_id(git_dir: Path, sha: str) -> str:
+    """Stable patch-id of *sha*'s change, or ``""`` when git can't take one (empty or binary)."""
+    shown = _git(git_dir, "diff-tree", "-r", "-p", "--root", "--no-ext-diff", sha)
+    if shown.returncode != 0 or not shown.stdout.strip():
+        return ""
+    r = subprocess.run(["git", "patch-id", "--stable"], input=shown.stdout, capture_output=True, text=True,
+                       timeout=120, check=False, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
+    parts = r.stdout.split()
+    return parts[0] if r.returncode == 0 and parts else ""
+
+
+def _commit_message(git_dir: Path, sha: str) -> str:
+    r = _git(git_dir, "log", "-1", "--format=%B", sha)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def _rebase_chain_matches(git_dir: Path, chain_shas: list[str], pr_shas: list[str]) -> bool | None:
+    """Whether *chain_shas* are *pr_shas* replayed. None when a PR commit isn't in the cache, so the
+    replay can't be checked — a rebase merge's originals are rarely fetched, and the chain is then
+    still the only record of what landed."""
+    if len(chain_shas) != len(pr_shas) or not pr_shas:
+        return False
+    if not all(_has(git_dir, sha) for sha in pr_shas):
+        return None
+    chain_ids = [_patch_id(git_dir, sha) for sha in chain_shas]
+    pr_ids = [_patch_id(git_dir, sha) for sha in pr_shas]
+    # patch-id is the replay check; messages only when a diff has no id (empty commit, binary)
+    if all(chain_ids) and all(pr_ids):
+        return _same_sequence(chain_ids, pr_ids)
+    return _same_sequence([_commit_message(git_dir, s) for s in chain_shas],
+                          [_commit_message(git_dir, s) for s in pr_shas])
+
+
 def _merge_base_of_pr(git_dir: Path, merge: str, pr: dict[str, Any]) -> tuple[str, list[str]]:
     """``(base, rebased_shas)``: the commit *pr* merged onto, and for a rebase merge the commits it
     landed as. ``("", [])`` when that can't be told from the cache.
 
     A merge commit's first parent is the base; so is a squash commit's. GitHub's "rebase and merge"
     instead replays the PR's N commits onto dev, and ``merge_sha`` is the last of them, so the base
-    is N first-parent steps back. A one-parent merge of a multi-commit PR is taken as a squash when
-    its subject ends with GitHub's ``(#<number>)``, else as a rebase merge.
+    is N first-parent steps back. A one-parent merge of a multi-commit PR is a squash when its
+    subject ends with GitHub's ``(#<number>)``. Otherwise those N commits are a rebase only when each
+    one's patch-id (or message, if the diff has no id) matches the corresponding commit in
+    ``commit_shas``. A mismatch — an edited squash subject, whose walk is unrelated dev history —
+    is unknown. When those commits aren't in the cache the replay can't be checked, and the chain
+    is still taken as the rebase.
     """
     line = _git(git_dir, "rev-list", "--parents", "-n", "1", merge).stdout.split()
     parents = line[1:]
@@ -197,7 +240,11 @@ def _merge_base_of_pr(git_dir: Path, merge: str, pr: dict[str, Any]) -> tuple[st
         return parents[0], []  # a merge commit among them: not a rebase merge of these N commits
     if len(chain) < n or len(chain[-1]) < 2:
         return "", []  # the cache's history is too short to reach the PR's base
-    return chain[-1][1], [c[0] for c in chain]
+    chain_shas = [c[0] for c in chain]
+    # An edited squash subject has no (#N) suffix. Trust the walk only if these commits are the PR's.
+    if _rebase_chain_matches(git_dir, chain_shas, [str(s) for s in (pr.get("commit_shas") or [])]) is False:
+        return "", []
+    return chain[-1][1], chain_shas
 
 
 def fix_patch(git_dir: Path, pr: dict[str, Any], path: str) -> tuple[str, str, list[str]]:
