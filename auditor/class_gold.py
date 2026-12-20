@@ -175,7 +175,8 @@ def _require_complete(q: dict[str, Any] | None, labels: dict[str, dict[str, Any]
     """Every queued item has a label. A count can't tell: a stale label would stand in for a missing one."""
     ids = [it["id"] for it in (q or {}).get("items", [])]
     missing = [pid for pid in ids if pid not in labels]
-    if not q or missing:
+    # a present queue with no items is vacuously labelled; that is not a complete blind set
+    if not q or not ids or missing:
         raise ValueError(f"the blind set isn't complete ({len(ids) - len(missing)} of {len(ids)} labelled; "
                          f"missing: {', '.join(missing[:10])}{' ...' if len(missing) > 10 else ''})")
 

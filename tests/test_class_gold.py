@@ -177,6 +177,27 @@ def test_settling_mixes_misses_with_as_many_agreed_and_is_blind(client, monkeypa
     assert (gold[ids[0]], gold[agreed]) == ("injection", "info_leak")
 
 
+def test_an_empty_blind_set_is_not_complete(tmp_path: Path, monkeypatch) -> None:
+    """``{"items": []}`` is a queue, but not a finished set: promote must not rewrite gold, settle must not score it."""
+    import cli
+
+    ed = tmp_path / "gold"
+    ed.mkdir()
+    monkeypatch.setenv("AI_AUDIT_EVAL_DIR", str(ed))
+    monkeypatch.setattr(cli, "_output_dir_default", lambda: str(tmp_path))
+    cg.queue_path(ed).write_text(json.dumps({"set": "test2", "items": []}), encoding="utf-8")
+    gold = ed / "finding_classes_test.jsonl"
+    before = json.dumps({"id": "p0", "title": "x", "label": "ssrf", "set": "test"}) + "\n"
+    gold.write_text(before, encoding="utf-8")
+
+    parser = cli._build_parser()
+    for argv in (["eval", "classes", "--promote"], ["eval", "classes", "--settle"]):
+        with pytest.raises(SystemExit, match="isn't complete"):
+            cli._run_eval_classes(parser.parse_args(argv))
+    assert gold.read_text(encoding="utf-8") == before
+    assert not (ed / cg.SETTLE_NAME).exists()
+
+
 def test_a_stray_label_cannot_stand_in_for_an_unlabelled_queued_item(tmp_path: Path) -> None:
     out, ed = _world(tmp_path)
     ids = [it["id"] for it in cg.build_queue(out, n=3, directory=ed)["items"]]
