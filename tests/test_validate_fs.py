@@ -172,9 +172,17 @@ def test_the_real_home_and_the_auditors_checkout_are_never_readable(tmp_path, mo
     monkeypatch.setattr(netns.shutil, "which", lambda name: tools.get(name))
     ro, rw = netns.fs_paths(tmp_path / "tree", ["python", "-m", "pytest"])
     assert str((tmp_path / "venv").resolve()) in ro  # the interpreter's venv
+    checkout = Path(netns._SELF).parents[1]
+    # tmp_path may itself live under the real home (pytest's basetemp); the venv and tree there are the run's own.
+    own = tmp_path.resolve()
     for p in [*ro, *rw]:
+        resolved = Path(p).resolve()
         assert p != "/" and not (Path(p) == home or Path(p) in home.parents), p
-        assert not Path(netns._SELF).parents[1].is_relative_to(p), p
+        # not only home and its ancestors: a grant inside home (home/bin, an nvm prefix) is home too
+        if not resolved.is_relative_to(own):
+            assert not resolved.is_relative_to(home), p
+        assert not checkout.is_relative_to(p), p
+        assert not resolved.is_relative_to(checkout), p
 
 
 def test_writable_is_the_tree_the_runs_tmp_and_home_and_dev(tmp_path):
