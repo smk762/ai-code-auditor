@@ -1495,7 +1495,7 @@ def load_validated(output_dir: str | Path) -> tuple[dict[tuple[str, str], list[d
         if not isinstance(rec, dict) or not rec.get("repo") or not rec.get("fingerprint"):
             continue
         out[(str(rec["repo"]), str(rec["fingerprint"]))].append(rec)
-        if rec.get("binary_fingerprint"):
+        if rec.get("binary_fingerprint") and str(rec["binary_fingerprint"]) != str(rec["fingerprint"]):
             out[(str(rec["repo"]), str(rec["binary_fingerprint"]))].append(rec)
         if (at := _parse_ts(rec.get("at"))) and (began is None or at < began):
             began = at
