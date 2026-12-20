@@ -96,6 +96,18 @@ test.describe("flow", () => {
     await expect(page.getByRole("region", { name: "Agent in a tier" })).toHaveCount(0);
   });
 
+  test("a table row opens where it is: the page doesn't jump to the graph", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 500 });
+    await page.goto("/ui/trust/flow");
+    await rows(page).last().scrollIntoViewIfNeeded();
+    await expect(node(page, "agent:claude-code:opus-demo")).not.toBeInViewport();
+    await rows(page).last().getByRole("link").click();
+    await expect(page.getByRole("region", { name: "Agent in a tier" })).toBeVisible();
+    await expect(rows(page).last()).toBeInViewport();
+    await page.keyboard.press("Escape");
+    await expect(rows(page).last().getByRole("link")).toBeFocused();
+  });
+
   test("a repo keeps its own packs, in the address", async ({ page }) => {
     await page.goto("/ui/trust/flow");
     await page.getByLabel("Repo").selectOption("lantern");
