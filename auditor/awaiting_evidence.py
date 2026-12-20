@@ -14,8 +14,10 @@ Each night (``run_quietly``, from the nightly pipeline; ``ai-audit awaiting-evid
    evidence bar as usual and resolves each pack that passes with evidence: nothing here resolves a pack;
 4. acts on the result:
 
-   * **proven** (passed, every pack resolved): comment with each pack's evidence, drop the label, mark
-     the PR ready for review. It never merges: that stays with ``/audit/autonomy/decide``.
+   * **proven** (passed, every pack resolved): drop the label, mark the PR ready for review, then comment
+     with each pack's evidence. The label change goes first so a failed update does not leave a verdict
+     comment on a PR the next night will select again. It never merges: that stays with
+     ``/audit/autonomy/decide``.
    * **env** (timed out or skipped again): leave it labelled and try again next night. After
      ``MAX_ENV_FAILURES`` such runs on the same head commit, hand it to a person (``needs-human``) with
      the reason: retrying one commit on one validator forever changes nothing.
@@ -225,14 +227,16 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
         return o
     slug, n = pr["slug"], o.number
     try:
-        hub.comment(slug, n, _comment(o))
+        # Labels before the comment: a comment posted first survives a failed label update, and the PR
+        # still carries LABEL, so the next night re-validates and posts the same verdict again.
         if o.result == "proven":
             hub.labels(slug, n, add=[], remove=[LABEL])
             if pr.get("draft") and pr.get("node_id"):
                 hub.mark_ready(pr["node_id"])
         else:
             hub.labels(slug, n, add=[NEEDS_HUMAN], remove=[LABEL])
-    except Exception as exc:  # the validation stands; the PR update retries next night
+        hub.comment(slug, n, _comment(o))
+    except Exception as exc:  # a failed label update leaves the PR selected, so the next night retries it
         logger.warning("awaiting-evidence: PR update failed: %s", exc, exc_info=True)
         o.detail = f"{o.detail} (PR update failed: {exc})"[:500]
     return o

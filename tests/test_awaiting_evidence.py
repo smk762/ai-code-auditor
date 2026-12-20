@@ -79,6 +79,40 @@ def test_a_ready_pr_is_not_marked_ready_again(tmp_path):
     assert hub.ready == [] and hub.label_calls == [(7, [], [ae.LABEL])]
 
 
+def test_a_label_failure_posts_no_comment_so_the_next_night_does_not_repeat_it(tmp_path):
+    """Comment used to run before labels. A failed label update left LABEL on the PR, and every later night
+    posted the same verdict again."""
+    order: list[str] = []
+    label_fails = {"n": 1}
+
+    class Hub(FakeHub):
+        def comment(self, slug, number, body):
+            order.append("comment")
+            super().comment(slug, number, body)
+
+        def labels(self, slug, number, *, add, remove):
+            order.append("labels")
+            if label_fails["n"]:
+                label_fails["n"] -= 1
+                raise RuntimeError("labels down")
+            super().labels(slug, number, add=add, remove=remove)
+
+        def mark_ready(self, node_id):
+            order.append("ready")
+            super().mark_ready(node_id)
+
+    hub = Hub([_pr()])
+    rep = _run(tmp_path, hub, lambda b: _passed(PACK))
+    assert rep["counts"] == {"proven": 1}
+    assert order == ["labels"] and hub.comments == [] and hub.ready == []
+    assert "PR update failed" in rep["outcomes"][0]["detail"]
+
+    rep = _run(tmp_path, hub, lambda b: _passed(PACK))
+    assert rep["counts"] == {"proven": 1}
+    assert len(hub.comments) == 1 and hub.label_calls == [(7, [], [ae.LABEL])] and hub.ready == ["PR_7"]
+    assert order == ["labels", "labels", "ready", "comment"]
+
+
 def test_env_failures_retry_quietly_then_escalate_and_a_new_head_resets_the_count(tmp_path):
     hub = FakeHub([_pr()])
     for night in range(1, ae.MAX_ENV_FAILURES):
