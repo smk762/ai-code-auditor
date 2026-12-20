@@ -355,7 +355,7 @@ class Pick:
 class Route:
     """The model a pick goes to, its tier, and why; the comparison that dealt it, if one did."""
     model: str
-    tier: str  # opus | sonnet | compare | forced
+    tier: str  # opus | sonnet | haiku | compare | forced
     why: str
     comparison: str = ""
 
@@ -420,7 +420,7 @@ def route(pick: Pick) -> Route:
         return Route(got.arm.model, "compare", f"{pick.severity}, {got.comparison.name}: {dealt}{held}",
                      got.comparison.name)
     model = TIER_MODEL[tier]
-    kind = "opus" if model == MODEL else "sonnet" if model == SONNET else tier.lower()
+    kind = {MODEL: "opus", SONNET: "sonnet", HAIKU: "haiku"}.get(model, tier.lower())
     return Route(model, kind, pick.severity + held)
 
 
