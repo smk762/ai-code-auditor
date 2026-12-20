@@ -35,6 +35,7 @@ def test_cost_fixture_usd_per_success_is_priced_spend_only() -> None:
         successes = _successes(row)
         usd = row["usd"]
         key = (row["action_type"], row["model"], row["tier"], row["n"], successes, row["priced"])
+        assert key not in by_cohort, ("duplicate efficiency cohort", key)
         if usd is None or successes <= 0:
             assert row["usd_per_success"] is None, key
             by_cohort[key] = None
@@ -47,10 +48,16 @@ def test_cost_fixture_usd_per_success_is_priced_spend_only() -> None:
         assert row["usd_per_success_interval"] == _interval(usd, row["n"], row["success_interval"]), key
         by_cohort[key] = priced
 
+    assert body["cheaper_model"], "fixture has no cheaper_model cells to cross-check"
+    compared = 0
     for cell in body["cheaper_model"]:
         for side_name, model in (("cheaper_side", cell["cheaper"]), ("dearer_side", cell["dearer"])):
             side = cell[side_name]
             key = (cell["action_type"], model, cell["tier"], side["n"], side["successes"], side["priced"])
             if key not in by_cohort:
                 continue
+            compared += 1
             assert side["usd_per_success"] == by_cohort[key], (key, side["usd_per_success"], by_cohort[key])
+
+    # Not every side has an efficiency row, but a drifted key must not make the loop vacuous.
+    assert compared >= 3, f"only {compared} cheaper_model sides matched an efficiency row"
