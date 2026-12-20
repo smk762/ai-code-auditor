@@ -436,6 +436,34 @@ def test_a_table_read_only_by_a_constructor_is_not_an_orphan() -> None:
         assert report["candidates"] == 0 and report["targets"] == []
 
 
+def test_a_shorter_transition_table_name_is_not_referenced_by_a_longer_one() -> None:
+    # `n in detail` treated transitions as read when a unit only mentioned transitions_v2, so the real table
+    # never got its standalone candidate. Match the backticked name the signal actually records.
+    read_by_fn = (
+        "transitions = {\n    'idle': 'run',\n}\n\n"
+        "transitions_v2 = {\n    'idle': 'run',\n}\n\n"
+        "def advance(event, state):\n"
+        "    nxt = transitions_v2.get(event)\n"
+        "    return nxt or state\n"
+    )
+    read_by_ctor = (
+        "transitions = {\n    'idle': 'run',\n}\n\n"
+        "transitions_v2 = {\n    'idle': 'run',\n}\n\n"
+        "class Machine:\n    def __init__(self, start):\n"
+        "        self.state = transitions_v2.get(start, 'idle')\n"
+        "        self.ready = True\n"
+    )
+    for src in (read_by_fn, read_by_ctor):
+        cands = vt.file_candidates("core/machine.py", src)
+        assert cands is not None
+        kept = [c for c in cands if c.symbol == "transitions"]
+        assert len(kept) == 1 and kept[0].signals[0].detail == "the transition table `transitions`"
+        assert all(c.symbol != "transitions_v2" for c in cands)
+    report = vt.assess(DictTree({"core/machine.py": read_by_ctor}))
+    assert report["candidates"] == 1
+    assert [t["symbol"] for t in report["targets"]] == ["transitions"]
+
+
 def test_review_a_local_list_named_transitions_is_no_table() -> None:
     src = ("def log_all(events):\n    transitions = []\n    for e in events:\n        transitions.append(e)\n"
            "    return transitions\n")
