@@ -365,6 +365,28 @@ def test_an_outside_providers_key_is_probed_without_a_paid_call_and_a_dead_one_i
     assert "401" in why and "k-secret" not in why
 
 
+class _Reply:
+    status_code = 200
+
+    def __init__(self, body: str):
+        self._body = body
+
+    def json(self):
+        return json.loads(self._body)
+
+
+@pytest.mark.parametrize("body", ["<html>portal</html>", "[]", '"x"', '{"resources": []}'])
+def test_github_check_survives_a_malformed_200(monkeypatch, body):
+    import auditor.github_auth as ga
+
+    monkeypatch.setattr(ga, "github_token", lambda: "t")
+    monkeypatch.setattr(service_checks.requests, "get", lambda *a, **k: _Reply(body))
+    probe = next(d for d in service_checks.dependencies() if d.id == "github").probe
+    out = probe()
+    assert isinstance(out, str)
+    assert ("not JSON" in out or "not an object" in out) if body != '{"resources": []}' else out == ""
+
+
 def test_a_next_steps_commands_are_apart_from_its_words(tmp_path: Path) -> None:
     """2026-12-20: "journalctl ... -n 100, fix the cause, then systemctl ..." was pasted whole, and journalctl refused it."""
     got = _jobs(tmp_path, _unit("rest", health="fail"), _unit("off", enabled=False, health="warn"))
