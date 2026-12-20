@@ -447,20 +447,34 @@ def test_a_failed_promote_backup_does_not_claim_the_bak_name(
 
 
 def test_gold_write_fsyncs_before_the_rename(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # pack-ai-code-auditor-15398f36d3: write_text + replace left the gold file undurable
+    # pack-ai-code-auditor-15398f36d3: write_text + replace left the gold file undurable.
+    # pack-ai-code-auditor-584881bf3f: os.fsync having been called is not enough. The temp file's own fd
+    # must be fsynced before os.replace; a later fsync of only the parent directory leaves the bytes undurable.
     import os
+    import stat
 
     out, ed = _world(tmp_path)
     q = cg.build_queue(out, n=1, directory=ed)
-    synced: list[int] = []
-    real = os.fsync
+    events: list[tuple] = []
+    real_fsync, real_replace = os.fsync, os.replace
 
-    def spy(fd: int) -> None:
-        synced.append(fd)
-        real(fd)
+    def fsync(fd: int) -> None:
+        st = os.fstat(fd)
+        kind = "fsync-dir" if stat.S_ISDIR(st.st_mode) else "fsync-file"
+        events.append((kind, st.st_dev, st.st_ino))
+        real_fsync(fd)
 
-    monkeypatch.setattr(os, "fsync", spy)
+    def replace(src_name, dst_name) -> None:
+        st = os.stat(src_name)
+        events.append(("replace", Path(src_name), Path(dst_name), st.st_dev, st.st_ino))
+        real_replace(src_name, dst_name)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
     cg.save_label(q["items"][0]["id"], "ssrf", directory=ed)
     gold = cg.labels_path(ed)
     assert gold.is_file() and "ssrf" in gold.read_text(encoding="utf-8")
-    assert synced
+    idx = next(i for i, item in enumerate(events) if item[0] == "replace" and item[2] == gold)
+    _kind, tmp, final, dev, ino = events[idx]
+    assert any(e[0] == "fsync-file" and e[1] == dev and e[2] == ino for e in events[:idx])
+    assert final == gold and tmp.parent == gold.parent and tmp != gold and not tmp.exists()
