@@ -5,14 +5,16 @@ import { useCallback, useSyncExternalStore } from "react";
 
 const listeners = new Set<() => void>();
 const changed = () => listeners.forEach((fn) => fn());
-const mem = new Map<string, string>(); // when localStorage is blocked
+const mem = new Map<string, string>(); // last write, when localStorage is blocked or setItem failed
 
 function read(key: string): string {
-  try { return localStorage.getItem(key) ?? ""; } catch { return mem.get(key) ?? ""; }
+  // setItem can throw (quota, older Safari private mode) while getItem still returns the old value.
+  if (mem.has(key)) return mem.get(key) ?? "";
+  try { return localStorage.getItem(key) ?? ""; } catch { return ""; }
 }
 function write(key: string, value: string) {
   mem.set(key, value);
-  try { if (value) localStorage.setItem(key, value); else localStorage.removeItem(key); } catch { /* blocked */ }
+  try { if (value) localStorage.setItem(key, value); else localStorage.removeItem(key); } catch { /* blocked — read keeps mem */ }
   changed();
 }
 function subscribe(fn: () => void) {
@@ -44,8 +46,11 @@ export function applyRail(rail: string) {
   else document.documentElement.removeAttribute("data-sidebar");
 }
 
-// Chosen in another tab: the buttons here re-read the value (subscribe), so the page must follow it too.
+// Chosen in another tab: that value wins over one this tab cached, then the page follows theme and menu width.
 if (typeof window !== "undefined") window.addEventListener("storage", (e) => {
+  if (e.storageArea && e.storageArea !== localStorage) return;
+  if (e.key === null) mem.clear();
+  else mem.set(e.key, e.newValue ?? "");
   if (e.key === null || e.key === THEME_KEY) { applyTheme(read(THEME_KEY)); document.dispatchEvent(new Event("ui:themechange")); }
   if (e.key === null || e.key === RAIL_KEY) applyRail(read(RAIL_KEY));
 });
