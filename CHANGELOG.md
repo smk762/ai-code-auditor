@@ -87,6 +87,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Lint-only results say why:** when `validate_patch` can only lint a patch, the pack's reason (and the `needs-human`
+  comment on its PR) now names the cause, such as the modules the test env lacks. It used to say only "lint only".
+- The API image has `make`, so a repo's tests of its own Makefile run in `validate_patch`.
 - **`validate_patch` on another Python:** a project that needs a Python the image lacks gets its own test environment on
   the host and in the API container. They shared one whose links only worked where it was built, so such a project was
   only linted. A cached environment whose interpreter doesn't start is now rebuilt (#1294).

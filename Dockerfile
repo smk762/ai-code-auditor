@@ -36,9 +36,10 @@ ARG PYTHON_VERSION
 ENV AI_AUDIT_VALIDATOR_PYTHON=${PYTHON_VERSION}
 
 # git: ecosystem_audit / extraction metrics (subprocess git). wget: compose healthcheck for audit-api.
-# graphviz: `dot` binary, used by service_topology renderer.
+# graphviz: `dot` binary, used by service_topology renderer. make: suite repos test their Makefile recipes, and
+# validate_patch runs those tests here.
 RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git wget ca-certificates graphviz \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git wget ca-certificates graphviz make \
     && rm -rf /var/lib/apt/lists/*
 
 # node + npm: validate_patch runs TS/JS projects' typecheck, lint, *:check and tests (vitest 4 needs node 20+,
