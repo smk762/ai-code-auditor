@@ -12,8 +12,9 @@ const [out, ...shots] = process.argv.slice(2);
 const port = Number(process.env.WEB_TEST_PORT || 3116) + 100;
 const server = spawn("node", [join(root, "scripts/serve.mjs")], { env: { ...process.env, PORT: String(port) } });
 await new Promise((r) => server.stdout.once("data", r));
-const browser = await chromium.launch();
+let browser;
 try {
+  browser = await chromium.launch();
   for (const [i, spec] of shots.entries()) {
     const [, path, w = "1440", h = "900", dark] = /^(.*?)(?:@(\d+)x(\d+))?(#dark)?$/.exec(spec);
     const page = await browser.newPage({ viewport: { width: +w, height: +h }, colorScheme: dark ? "dark" : "light" });
@@ -31,4 +32,4 @@ try {
     await page.screenshot({ path: join(out, `shot-${i}.png`) });
     await page.close();
   }
-} finally { await browser.close(); server.kill(); }
+} finally { await browser?.close(); server.kill(); }
