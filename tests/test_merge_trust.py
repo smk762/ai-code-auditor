@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import action_log, audit_api, autonomy
+from auditor import action_log, audit_api, autonomy, trust_metrics
 from auditor.agent_pack import AgentCodingPack, write_pack
 
 CC = "claude-code:claude-opus-5.5"
@@ -213,9 +213,9 @@ def test_the_record_is_the_change_however_the_patch_was_written(tmp_path: Path, 
 def test_text_git_skips_is_not_in_the_record(tmp_path: Path) -> None:
     tree = _Tree(tmp_path / "t")
     fix = tree.change(x__py=b"a\nc\n")
-    both = tree.change(x__py=b"a\nc\n", y__py=b"evil\n")
+    both = tree.change(x__py=b"a\nc\n", y__py=b"y\n")
     skipped = both.split("diff --git a/y.py")[1]
-    sent = fix + "diff --git a/y.py" + skipped.split("new file mode")[0] + "not a diff\n@@ -0,0 +\u0661 @@\n+evil\n"
+    sent = fix + "diff --git a/y.py" + skipped.split("new file mode")[0] + "not a diff\n@@ -0,0 +\u0661 @@\n+y\n"
     got = tree.recorded(sent)
     assert not (tree.path / "y.py").exists()
     assert merge_trust.fingerprint(got) == merge_trust.fingerprint(fix) != merge_trust.fingerprint(both)
@@ -237,6 +237,35 @@ def test_a_nul_inside_a_line_is_not_a_line_break() -> None:
         return f"diff --git a/x.sh b/x.sh\n--- a/x.sh\n+++ b/x.sh\n@@ -0,0 +1,{n} @@\n{body}"
 
     assert merge_trust.fingerprint(diff("+# a\0+b\n", 1)) != merge_trust.fingerprint(diff("+# a\n+b\n", 2))
+
+
+@pytest.mark.parametrize("char", ["\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"])
+def test_only_a_newline_ends_a_diff_line(char: str) -> None:
+    def diff(last: str, end: str = "\n") -> str:
+        return end.join(["diff --git a/x.py b/x.py", "--- a/x.py", "+++ b/x.py", "@@ -1 +1,4 @@", " a",
+                         f"+b{char} c", "+d = 1", f"+{last}", ""])
+
+    assert merge_trust.fingerprint(diff("e = 1")) != merge_trust.fingerprint(diff("e = 2"))
+    assert merge_trust.fingerprint(diff("e = 1")) == merge_trust.fingerprint(diff("e = 1", end="\r\n"))
+    two = diff("e = 1") + diff("e = 1").replace("x.py", "y.py")
+    assert merge_trust.diff_paths(two) == ["x.py", "y.py"]
+
+
+def test_a_mirrors_diff_keeps_a_carriage_return_inside_a_line(tmp_path: Path) -> None:
+    def git(*args: str) -> bytes:
+        return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=tmp_path, check=True,
+                              capture_output=True, timeout=60).stdout
+
+    git("init", "-q", "-b", "dev")
+    git("config", "core.autocrlf", "false")
+    (tmp_path / "x.py").write_bytes(b"a\n")
+    git("add", ".")
+    git("commit", "-q", "-m", "base")
+    (tmp_path / "x.py").write_bytes(b"a\nb\r c\nd\n")
+    git("commit", "-qam", "change")
+    served = git("diff", "HEAD~1", "HEAD").decode()
+    merged = trust_metrics.merged_fingerprints(tmp_path, git("rev-parse", "HEAD").decode().strip())
+    assert merged == {"fingerprint": merge_trust.fingerprint(served)}
 
 
 def test_a_mode_change_on_another_file_is_another_change() -> None:

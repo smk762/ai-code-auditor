@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from auditor.diff_parser import split_lines
 from auditor.fsutil import host_path
 
 log = logging.getLogger(__name__)
@@ -405,7 +406,7 @@ def _extract_filenames_from_patch(patch_text: str) -> list[str]:
     ``copy to`` lines or, failing those, from the ``diff --git`` header.
     """
     files: list[str] = []
-    lines = patch_text.splitlines()
+    lines = split_lines(patch_text)
     in_git_block = block_is_copy = False
     block_header = ""      # the current "diff --git" line, until the block names a path
     i = 0
