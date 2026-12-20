@@ -794,8 +794,8 @@ def file_candidates(path: str, text: str) -> list[Candidate] | None:
         if not sig:
             continue
         cand = Candidate(path, u.start, u.symbol, lang, sig, lines=u.lines)
-        field_ = next((re.search(r"`([^`]+)`", s.detail) for s in sig if s.signal in ("switch_on_state",
-                                                                                       "state_writes")), None)
+        field_ = next((m for s in sig if s.signal in ("switch_on_state", "state_writes")
+                       for m in [re.search(r"`([^`]+)`", s.detail)] if m), None)
         if field_:
             cand.detail["field"] = field_.group(1)
         referenced |= {n for n in tables if any(s.signal == "transition_table" and n in s.detail for s in sig)}

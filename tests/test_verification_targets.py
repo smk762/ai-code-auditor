@@ -542,3 +542,24 @@ def test_round_trips_pairs_every_unit_of_the_same_shape_and_verb() -> None:
     encode = vt.Unit("encode_packet", "Wire", 1, 4)
     decode = vt.Unit("decode_packet", "Wire", 5, 8)
     assert [(ua.start, ub.start) for ua, ub, _ in vt.round_trips([encode, decode, encode])] == [(1, 5)]
+
+
+def test_an_unnamed_state_signal_does_not_hide_a_later_field(monkeypatch) -> None:
+    # file_candidates must not stop at the first switch_on_state/state_writes detail when it has no `name`.
+    src = (FIXTURES / "python" / "billing" / "orders.py").read_text(encoding="utf-8")
+    real = vt.unit_signals
+
+    def leading_unnamed(u, lang, *, tables, enums):
+        sig = real(u, lang, tables=tables, enums=enums)
+        if u.name == "fire":
+            sig.insert(0, vt.Signal("switch_on_state", vt.STATE_MACHINE, 3, u.start,
+                                    "switch on a state field"))
+        return sig
+
+    monkeypatch.setattr(vt, "unit_signals", leading_unnamed)
+    cands = vt.file_candidates("billing/orders.py", src) or []
+    fire = next(c for c in cands if c.symbol == "Order.fire")
+    first = next(s for s in fire.signals if s.signal in ("switch_on_state", "state_writes"))
+    assert "`" not in first.detail
+    assert fire.detail.get("field") == "self.state"
+    assert "`self.state`" in fire.as_target()["property"]
