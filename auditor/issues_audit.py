@@ -598,10 +598,12 @@ def run(output_dir: str | Path, who: pr_scanner.Bot, cfg: Settings, *, slug: str
         try:
             _run(out, rep, who, cfg, slug=slug, call=call, dev=dev, ask=ask or asker(cfg.model), dry_run=dry_run, now=now,
                  month=month or (lambda: spend_ledger.get_ledger().remaining(LANE)))
+            # an unposted run may have no error: posting skipped or deferred, rather than a raised failure
+            last = next(reversed(rep.errors.values()), "no error recorded")
             if rep.errors and not rep.rows:
-                rep.failed = f"all {len(rep.errors)} issue(s) failed: {list(rep.errors.values())[-1]}"[:500]
+                rep.failed = f"all {len(rep.errors)} issue(s) failed: {last}"[:500]
             elif rep.unposted and not rep.posted:  # or it would pay for the same verdicts every day
-                rep.failed = f"nothing could be posted: {list(rep.errors.values())[-1]}"[:500]
+                rep.failed = f"nothing could be posted: {last}"[:500]
         except Exception as exc:
             logger.exception("%s: the run failed", NAME)
             rep.failed = rep.stopped = f"{type(exc).__name__}: {exc}"[:500]
