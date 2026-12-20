@@ -283,6 +283,48 @@ def test_a_pack_loop_pr_in_unblock_done_is_never_tracked_or_read(prs: Path) -> N
     assert _url(11) not in unblock.tracked(prs)
 
 
+def test_a_pack_loop_pr_the_loop_excluded_is_not_retracked_when_also_registered(prs: Path) -> None:
+    """The pack loop leaves merged, closed and needs_human PRs out of ``got``. The same URL registered through
+    ``POST /audit/prs/opened`` must stay out: otherwise a PR handed to a person is put back into unblocking, and
+    one the loop already knows is ended is read from the forge again until ``unblock_done.json`` catches up."""
+    prs_file = prs / pack_loop.REPORT_DIR / pack_loop.PRS_NAME
+    entries = json.loads(prs_file.read_text(encoding="utf-8"))
+    entries[_url(12)] = {"pack_id": "p-12", "repo": "demo", "checkout": "/x/demo", "branch": "fix/pack-loop-12",
+                         "model": "claude-opus-5-5", "fixes": 0, "state": "merged", "needs_human": False}
+    entries[_url(13)] = {"pack_id": "p-13", "repo": "demo", "checkout": "/x/demo", "branch": "fix/pack-loop-13",
+                         "model": "claude-opus-5-5", "fixes": 0, "state": "closed", "needs_human": False}
+    entries[_url(14)] = {"pack_id": "p-14", "repo": "demo", "checkout": "/x/demo", "branch": "fix/pack-loop-14",
+                         "model": "claude-opus-5-5", "fixes": 0, "state": "red", "needs_human": True,
+                         "source": "registered"}
+    entries[_url(15)] = {"pack_id": "p-15", "repo": "demo", "checkout": "/x/demo", "branch": "fix/pack-loop-15",
+                         "model": "claude-opus-5-5", "fixes": 0, "state": "", "needs_human": False}
+    prs_file.write_text(json.dumps(entries), encoding="utf-8")
+    for n in (12, 13, 14, 15, 16):
+        opened_prs.register(prs, agent=OPUS, repo="demo", pr=n, head="ab" * 20, pack_backed=False)
+
+    got = unblock.tracked(prs)
+    assert _url(12) not in got and _url(13) not in got and _url(14) not in got
+    assert got[_url(15)]["source"] == "pack_loop"  # the loop's open record still wins over the registration
+    assert got[_url(16)]["source"] == "registered" and got[_url(16)]["author"] == OPUS
+
+    asked: list[str] = []
+    views = {12: {"state": "MERGED", "statusCheckRollup": []},
+             13: {"state": "CLOSED", "statusCheckRollup": []},
+             14: {**_red(), "headRefName": "fix/pack-loop-14", "labels": [{"name": "needs-human"}]},
+             15: {**_red(), "headRefName": "fix/pack-loop-15", "commits": _by(OPUS)},
+             16: {**_red(), "headRefName": "fix/pr-16", "commits": _by(OPUS)}}
+
+    def view(url: str) -> dict:
+        asked.append(url)
+        n = int(url.rsplit("/", 1)[1])
+        return views[n] if n in views else VIEWS[n]
+
+    items = unblock.selection(prs, view=view, now=NOW)
+    assert _url(12) not in asked and _url(13) not in asked and _url(14) not in asked
+    assert {12, 13, 14}.isdisjoint({i["number"] for i in items})
+    assert _url(16) in asked and 16 in {i["number"] for i in items}
+
+
 # ── the route, the MCP tools and the page ────────────────────────────────────
 
 def _api(prs: Path, monkeypatch) -> TestClient:
