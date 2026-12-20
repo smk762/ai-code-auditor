@@ -148,10 +148,15 @@ def _contained(path: Path, base: str) -> bool:
 
 
 def _tip_blob(path: Path, base: str, rel: str) -> str:
-    """The blob of *rel* at ``origin/<base>``, or "" when that tip has no such path."""
+    """The blob of *rel* at ``origin/<base>``, or "" when that tip has no such path.
+
+    A missing ``origin/<base>`` raises: "" would look like the path is absent, and a caller
+    could treat the whole tip as empty instead of an unresolvable ref."""
+    ref = f"origin/{base}"
+    _git(path, "rev-parse", "--verify", "--quiet", ref)
     try:
-        return _git(path, "rev-parse", "--verify", "--quiet", f"origin/{base}:{rel}").strip()
-    except (subprocess.SubprocessError, OSError):
+        return _git(path, "rev-parse", "--verify", "--quiet", f"{ref}:{rel}").strip()
+    except subprocess.CalledProcessError:
         return ""
 
 

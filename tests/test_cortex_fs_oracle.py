@@ -266,10 +266,20 @@ def test_cortex_refuses_everything_a_moved_helper_refused(table: dict) -> None:
 
 
 def test_every_difference_is_pinned(table: dict) -> None:
+    # A pin whose helper was renamed, removed, or misspelled is not in the table, so the loop below never
+    # sees it and the pin stops guarding anything. Fail on that orphan instead of skipping it.
+    orphans = (set(GAPS) | set(STRICTER)) - set(table)
+    assert not orphans, f"orphaned pins (no table entry): {sorted(orphans)}"
     for name, rows in table.items():
         stricter, gaps = _diff(rows)
         assert gaps == GAPS.get(name, set()), name
         assert stricter - EITHER == STRICTER.get(name, set()) - EITHER, name
+
+
+def test_orphaned_pin_fails() -> None:
+    """A GAPS/STRICTER key with no table entry must fail, not be skipped by the items() loop."""
+    with pytest.raises(AssertionError, match="orphaned pins"):
+        test_every_difference_is_pinned({})
 
 
 def test_a_kept_helper_is_kept_for_a_gap(table: dict) -> None:

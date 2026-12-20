@@ -187,7 +187,7 @@ def _git(git_dir: Path, *args: str) -> str:
 
 
 def _rel_in_mirror(file_path: str, mirror: Path) -> str | None:
-    """*file_path* relative to the git top of *mirror*, or None when it isn't under it."""
+    """*file_path* relative to the git top of *mirror*, or None when it isn't under it or the prefix can't be read."""
     p = Path(file_path)
     rel = None
     if not p.is_absolute():
@@ -202,14 +202,20 @@ def _rel_in_mirror(file_path: str, mirror: Path) -> str | None:
     try:
         prefix = _git(mirror, "rev-parse", "--show-prefix").strip()
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
-        prefix = ""
+        # An empty prefix is only correct at the git top. Substituting one when the call fails drops the
+        # mirror's offset and hands the caller a plausible path to a different file.
+        return None
     return f"{prefix}{rel.as_posix()}"
 
 
 def _excerpt(text: str, line: int) -> str:
     """The lines around *line*, which is marked ``>``. A line outside the file marks none and says so, rather
     than marking a stand-in a person would then judge."""
-    lines = text.splitlines()
+    # Python and editors break only on \n, \r\n and \r. str.splitlines() also breaks on form feed, \x0b,
+    # \x1c-\x1e, \x85, U+2028 and U+2029, so every later line of the excerpt would be the wrong code.
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if lines and lines[-1] == "":  # a trailing break ends the last line; it is not another one
+        lines.pop()
     if not lines:
         return ""
     inside = 1 <= line <= len(lines)

@@ -149,8 +149,9 @@ def test_a_scan_miss_alone_never_closes_a_pack_whose_file_is_unchanged() -> None
 
 def test_a_changed_file_that_still_holds_the_cited_lines_waits_like_an_unchanged_one() -> None:
     """#656 extended: a change elsewhere in the file doesn't make the scan's silence about these lines mean more.
-    While the cited lines are on dev the pack waits for unchanged_misses; only a pack whose lines can't be checked
-    (no snippet) still closes at misses when its file changed."""
+    While the cited lines are on dev the pack waits for unchanged_misses; a pack whose lines can't be checked
+    (no snippet, or an unreadable file whose cited lines cannot be verified) still closes at misses when its
+    file changed."""
     changed = {"x": FakeMirror({"app/calc.py": ["# new header", *CODE]}, {"app/calc.py": at(5)})}
     p = pack("n", seen=1)
     silent = [scan(f"s{i}", 10 * i) for i in range(1, 11)]
@@ -165,7 +166,19 @@ def test_a_changed_file_that_still_holds_the_cited_lines_waits_like_an_unchanged
     assert ids(r) == {"u": "not_rescanned"} and "the file changed since" in r["closures"][0].reason
     unreadable = {"x": FakeMirror({"app/calc.py": CODE}, {"app/calc.py": at(5)})}
     unreadable["x"]._text = {}  # listed, but its text can't be read
-    assert ids(plan([p], silent[:3], unreadable, now=NOW, misses=3)) == {"n": "not_rescanned"}
+    # Unreadable is the no-snippet case: the pack has a snippet, but the cited lines cannot be verified, so a
+    # file change is the best evidence and the pack closes at misses rather than waiting for unchanged_misses.
+    r = plan([p], silent[:3], unreadable, now=NOW, misses=3)
+    assert ids(r) == {"n": "not_rescanned"} and "the file changed since" in r["closures"][0].reason
+    assert "cited lines" not in r["closures"][0].reason
+
+
+def test_changed_file_rule_documents_the_unreadable_case_it_asserts() -> None:
+    """The changed-file rule's docstring must name the unreadable branch its last assertion locks, or a
+    regression in that handling can pass for a reason the docstring never states."""
+    doc = test_a_changed_file_that_still_holds_the_cited_lines_waits_like_an_unchanged_one.__doc__ or ""
+    assert "unreadable" in doc and "cannot be verified" in doc
+    assert "no snippet" in doc and "closes at misses" in doc
 
 
 def test_not_rescanned_says_when_the_file_changed() -> None:
