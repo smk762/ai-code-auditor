@@ -10,7 +10,8 @@ A hit is shown only when its line is in the file's ``git diff -U0 HEAD`` (or the
 baselined debt never reaches the agent. The output is advice and never evidence: nothing here
 writes a pack, and nothing on the evidence side reads it. A check that can't run (no catalogue, no
 ruff, a crash) exits 0 and shows nothing, so a broken hook never blocks editing; that run is logged
-as ``unavailable`` (or ``partial`` when only some rules ran) and never counts as a fix. A check takes
+as ``unavailable`` (or ``partial`` when only some rules ran, ``error`` when the check itself crashes)
+and never counts as a fix. A check takes
 about 2-3 s per edit and puts nothing in the agent's context unless it finds a hit.
 
 Each run appends to ``<output_dir>/guard_hook_history.jsonl``: every rule's whole-file hit count,
@@ -179,56 +180,69 @@ Runner = Callable[[str, Path, str, Path], "list[Hit] | None"]
 
 def check(file_path: str, cwd: str, *, out: Path | None = None, suite: Runner | None = None,
           rules: list[dict[str, Any]] | None = None, record: bool = True) -> tuple[list[Hit], dict[str, Any]]:
-    """Hits to show for *file_path*, and the history row. Never raises."""
-    out = out or output_dir()
-    path = Path(file_path if os.path.isabs(file_path) else os.path.join(cwd or ".", file_path))
+    """Hits to show for *file_path*, and the history row. Never raises: a crash is an ``error`` row, still written."""
     row: dict[str, Any] = {"at": datetime.now(UTC).isoformat()}
-    if path.suffix != ".py" or not path.is_file():
-        return [], row
     try:
-        top = subprocess.run(["git", "-C", str(path.parent), "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True, timeout=30, check=False)
-        root = Path(top.stdout.strip()) if top.returncode == 0 and top.stdout.strip() else path.parent
-    except (OSError, subprocess.TimeoutExpired):
-        root = path.parent
-    try:
-        rel = str(path.resolve().relative_to(root.resolve()))
-    except ValueError:
-        root, rel = path.parent, path.name
-    repo = root.name
-    row.update({"repo": repo, "file": rel})
+        out = out or output_dir()
+        path = Path(file_path if os.path.isabs(file_path) else os.path.join(cwd or ".", file_path))
+        if path.suffix != ".py" or not path.is_file():
+            return [], row
+        try:
+            top = subprocess.run(["git", "-C", str(path.parent), "rev-parse", "--show-toplevel"],
+                                 capture_output=True, text=True, timeout=30, check=False)
+            root = Path(top.stdout.strip()) if top.returncode == 0 and top.stdout.strip() else path.parent
+        except (OSError, subprocess.TimeoutExpired):
+            root = path.parent
+        try:
+            rel = str(path.resolve().relative_to(root.resolve()))
+        except ValueError:
+            root, rel = path.parent, path.name
+        repo = root.name
+        row.update({"repo": repo, "file": rel})
 
-    found: list[Hit] = []
-    ran = 0
-    s = (suite or suite_hits)(repo, root, rel, out)
-    if s is not None:
-        found += s
-        ran += 1
-    suite_lines = {h.line for h in found}
-    rules = proven_rules(out) if rules is None else rules
-    for rule in rules:
-        r = ruff_hits(path, rule)
-        if r is None:
-            continue
-        ran += 1
-        found += [h for h in r if h.line not in suite_lines]  # one report per line; the suite rule says it best
-    if not ran:
-        row["status"] = "unavailable"
+        found: list[Hit] = []
+        ran = 0
+        s = (suite or suite_hits)(repo, root, rel, out)
+        if s is not None:
+            found += s
+            ran += 1
+        suite_lines = {h.line for h in found}
+        rules = proven_rules(out) if rules is None else rules
+        for rule in rules:
+            r = ruff_hits(path, rule)
+            if r is None:
+                continue
+            ran += 1
+            found += [h for h in r if h.line not in suite_lines]  # one report per line; the suite rule says it best
+        if not ran:
+            row["status"] = "unavailable"
+            _append(out, row, record)
+            return [], row
+
+        changed = changed_lines(root, rel)
+        shown = [h for h in found if changed is None or h.line in changed]
+        counts: dict[str, dict[str, int]] = {}
+        for h in found:
+            counts.setdefault(h.rule, {"total": 0, "shown": 0})["total"] += 1
+        for h in shown:
+            counts[h.rule]["shown"] += 1
+        # "partial": some source couldn't run, so its rules' counts are missing, not zero; the metric
+        # compares "ok" runs only, so a source that failed never reads as the hit being fixed.
+        row.update({"status": "ok" if ran == 1 + len(rules) else "partial", "rules": counts})
         _append(out, row, record)
+        return sorted(shown, key=lambda h: h.line), row
+    except Exception as exc:
+        logger.info("guard hook check failed: %s", exc, exc_info=True)
+        row["status"] = "error"
+        row["error"] = f"{type(exc).__name__}: {exc}"[:300]
+        try:
+            if out is not None:
+                row.setdefault("repo", "")
+                row.setdefault("file", str(file_path))
+                _append(out, row, record)
+        except Exception:
+            logger.info("guard hook: history not written after check failure", exc_info=True)
         return [], row
-
-    changed = changed_lines(root, rel)
-    shown = [h for h in found if changed is None or h.line in changed]
-    counts: dict[str, dict[str, int]] = {}
-    for h in found:
-        counts.setdefault(h.rule, {"total": 0, "shown": 0})["total"] += 1
-    for h in shown:
-        counts[h.rule]["shown"] += 1
-    # "partial": some source couldn't run, so its rules' counts are missing, not zero; the metric
-    # compares "ok" runs only, so a source that failed never reads as the hit being fixed.
-    row.update({"status": "ok" if ran == 1 + len(rules) else "partial", "rules": counts})
-    _append(out, row, record)
-    return sorted(shown, key=lambda h: h.line), row
 
 
 def _append(out: Path, row: dict[str, Any], record: bool) -> None:
@@ -291,7 +305,7 @@ def load_history(out: Path) -> list[dict[str, Any]]:
 def write_time_metric(out: Path, *, now: datetime | None = None, days: int = WINDOW_DAYS) -> dict[str, Any]:
     """Of the hits shown in the window, the share gone by the next ``ok`` check of the same file
     (whole-file count of that rule fell by at least what was shown). A shown hit with no later check
-    yet isn't counted; an ``unavailable`` run is skipped, never read as clean."""
+    yet isn't counted; an ``unavailable`` or ``error`` run is skipped, never read as clean."""
     cutoff = (now or datetime.now(UTC)) - timedelta(days=days)
     by_file: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for r in load_history(out):

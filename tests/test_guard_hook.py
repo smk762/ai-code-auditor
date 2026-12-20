@@ -71,6 +71,38 @@ def test_a_rule_that_cannot_run_shows_nothing_and_exits_zero(repo: Path, tmp_pat
     assert gh.main(io.StringIO(json.dumps({"tool_input": {}}))) == 0
 
 
+@pytest.mark.parametrize("where", ["suite", "rules", "ruff", "changed", "resolve"])
+def test_a_crash_in_check_is_an_error_row_and_never_raises(repo: Path, tmp_path: Path, monkeypatch,
+                                                          where: str) -> None:
+    """pack-ai-code-auditor-ddf7dc091b: suite, rules, ruff, diff and resolve failures stay inside check."""
+    out = tmp_path / "out"
+
+    def crash(*_a, **_k):
+        raise RuntimeError(where)
+
+    suite = crash if where == "suite" else _suite_at(9)
+    rules: list | None = []
+    if where == "rules":
+        rules = None
+        monkeypatch.setattr(gh, "proven_rules", crash)
+    elif where == "ruff":
+        rules = [{"tool": "ruff", "select": ["S113"], "class": "missing_timeout"}]
+        monkeypatch.setattr(gh, "ruff_hits", crash)
+    elif where == "changed":
+        monkeypatch.setattr(gh, "changed_lines", crash)
+    elif where == "resolve":
+        monkeypatch.setattr(Path, "resolve", crash)
+
+    hits, row = gh.check(str(repo / "m.py"), str(repo), out=out, suite=suite, rules=rules)
+    assert hits == []
+    assert row["status"] == "error" and where in row["error"]
+    saved = json.loads((out / gh.HISTORY_NAME).read_text(encoding="utf-8").splitlines()[-1])
+    assert saved["status"] == "error" and where in saved["error"]
+    assert saved["repo"] == ("" if where == "resolve" else repo.name)
+    assert "file" in saved
+    assert gh.write_time_metric(out)["n"] == 0  # an error run never counts as a fix
+
+
 def test_hits_exit_two_with_the_message_on_stderr(repo: Path, tmp_path: Path, monkeypatch, capsys) -> None:
     real = gh.check
     monkeypatch.setattr(gh, "check", lambda fp, cwd: real(fp, cwd, out=tmp_path / "out", suite=_suite_at(9), rules=[]))
