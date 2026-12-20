@@ -107,6 +107,30 @@ def test_a_pack_whose_check_left_a_read_repo_is_obsolete(tmp_path: Path, caps) -
     assert _status(tmp_path, "gone", "linter") == "open"  # absent from the report reads as unread
 
 
+def test_a_pack_this_sync_obsoletes_does_not_count_against_the_active_caps(tmp_path: Path, caps) -> None:
+    """An open pack a read repo's report no longer has is retired tonight, so it must not keep a
+    max_active or max_per_repo slot. A claimed pack, and an open pack on a repo the report didn't
+    read, are not obsolete and still hold theirs."""
+    caps["readiness.packs_max_active"] = 1
+    caps["readiness.packs_max_per_repo"] = 1
+    _write_report(tmp_path, {"demo": {"ci_tests": FAIL}})
+    assert rp.sync_packs(tmp_path)["open"] == 1
+    _write_report(tmp_path, {"demo": {"linter": FAIL}})
+    got = rp.sync_packs(tmp_path)
+    assert got["obsolete"] == 1 and got["waiting"] == 0 and got["open"] == 1
+    assert _status(tmp_path, "demo", "ci_tests") == "obsolete"
+    assert _status(tmp_path, "demo", "linter") == "open"
+
+    fresh = rp.pack_id("demo", "linter")
+    report = {"repos": {"demo": {"dev_sha": SHA, "checks": [_check("linter", FAIL)]}}}
+    claimed = {rp.pack_id("demo", "ci_tests"): {"status": "claimed", "repo": {"name": "demo"}}}
+    held = rp.plan(report, claimed, max_active=1, max_per_repo=1)
+    assert held["obsolete"] == [] and held["open"] == [] and held["waiting"] == [fresh]
+    unread = {rp.pack_id("gone", "ci_tests"): {"status": "open", "repo": {"name": "gone"}}}
+    blocked = rp.plan(report, unread, max_active=1, max_per_repo=1)
+    assert blocked["obsolete"] == [] and blocked["open"] == [] and blocked["waiting"] == [fresh]
+
+
 def test_a_missing_empty_or_partial_report_closes_nothing() -> None:
     existing = {rp.pack_id(repo, "ci_tests"): {"status": "open", "repo": {"name": repo}} for repo in ("a", "b")}
     for report in (None, {}, {"repos": {}}, {"repos": {"c": {"dev_sha": SHA, "checks": [_check("ci_tests", FAIL)]}}}):
