@@ -507,7 +507,10 @@ def test_a_moved_file_is_read_where_it_is_now_and_is_not_gone(root: Path) -> Non
     (root / "app").mkdir()
     (root / "app/old.py").write_text("print('rewritten from scratch, so git sees no move')\n" * 9)
     _commit(root, "rewrite", "2026-12-08T00:00:00+00:00")
-    assert ia.Dev(root).named("pkg/old.py") == ([], [])
+    # The rewrite is a new file, not a move: the earlier chain still resolves, and the new path is itself.
+    # A rename misfire would drop lib/gizmo.py or report app/old.py as gone or as some other file.
+    assert ia.Dev(root).named("pkg/widget.py") == (["lib/gizmo.py"], [])
+    assert ia.Dev(root).named("app/old.py") == (["app/old.py"], [])
 
 
 def test_a_look_at_the_verdicts_leaves_a_request_for_the_run_that_posts(out: Path, root: Path) -> None:
