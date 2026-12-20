@@ -1,4 +1,5 @@
 "use client";
+import { CopyLine } from "@/components/Handoff";
 import { Card, Empty, Grid } from "@/components/ui";
 import { useApi } from "@/lib/api";
 import { ago } from "@/lib/format";
@@ -18,7 +19,10 @@ export function Down() {
                 <td><span className={`status ${a.level}`}>{a.text}</span></td>
                 <td>{a.affects.join(", ") || <span className="muted">—</span>}</td>
                 <td>{a.since ? ago(a.since) : "—"}</td>
-                <td>{a.next_step || <span className="muted">—</span>}</td>
+                <td>
+                  {a.next_step || (!a.commands.length && <span className="muted">—</span>)}
+                  {a.commands.map((c) => <CopyLine key={c} text={c} label={`Command: ${c}`} />)}
+                </td>
               </tr>
             ))}</tbody>
           </table></div>

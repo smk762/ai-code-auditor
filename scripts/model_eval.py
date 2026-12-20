@@ -752,6 +752,34 @@ def sample_units(n: int, seed: int, risky_share: float) -> list[tuple[CodeUnit, 
     return [(u, root, briefings[u.repo]) for u, root in picked]
 
 
+# Shown to the judge. ``line`` may be omitted or null (the reviewer prompt asks for it; models
+# leave it out). The others are required to label the finding; a missing one is flagged, not fatal.
+_LABEL_REQUIRED = ("id", "severity", "title", "description")
+
+
+def _format_labelled_finding(f: object) -> str:
+    """One anonymised finding. Reviewer output is LLM-generated and may omit a key; default and
+    flag that entry so one malformed finding does not abort the prompt for the rest of the cycle."""
+    if not isinstance(f, dict):
+        return ("[?] severity=? line=?\n"
+                "title: (malformed finding)\n"
+                "description: reviewer finding was not an object\n")
+    missing = [k for k in _LABEL_REQUIRED if k not in f]
+    title = f.get("title", "")
+    description = f.get("description", "")
+    if missing:
+        note = f"(malformed finding: missing {', '.join(missing)})"
+        description = f"{description}\n{note}" if description else note
+        if not title:
+            title = "(malformed finding)"
+    # A present null ``line`` stays ``None`` (what a complete finding already printed). Only an
+    # omitted key gets a default: indexing it used to raise and drop every finding in the prompt.
+    return (
+        f"[{f.get('id', '?')}] severity={f.get('severity', '?')} line={f.get('line', '?')}\n"
+        f"title: {title}\ndescription: {description}\n"
+    )
+
+
 def judge_prompt(audit_prompt: str, labelled: list[dict], *, mirror: bool = False) -> str:
     lines = [
         MIRROR_INSTRUCTIONS if mirror else JUDGE_INSTRUCTIONS,
@@ -762,10 +790,7 @@ def judge_prompt(audit_prompt: str, labelled: list[dict], *, mirror: bool = Fals
     if not labelled:
         lines.append("(no reviewer reported any finding)")
     for f in labelled:
-        lines.append(
-            f"[{f['id']}] severity={f['severity']} line={f['line']}\n"
-            f"title: {f['title']}\ndescription: {f['description']}\n"
-        )
+        lines.append(_format_labelled_finding(f))
     return "\n".join(lines)
 
 

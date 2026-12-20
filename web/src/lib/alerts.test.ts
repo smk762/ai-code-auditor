@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { type Alert, barText } from "./alerts";
 
-const alert = (a: Partial<Alert>): Alert => ({ name: "services:x", kind: "service", level: "critical", text: "X is down", next_step: "", affects: [], since: "", ...a });
+const alert = (a: Partial<Alert>): Alert => ({ name: "services:x", kind: "service", level: "critical", text: "X is down", next_step: "", commands: [], affects: [], since: "", ...a });
 
 test("the bar names the first thing that stops work, what it affects, and how many more there are", () => {
   expect(barText([alert({ affects: ["batch-review", "merge-poll"] }), alert({ kind: "job", text: "rest: its timer is off" })]))

@@ -102,6 +102,19 @@ def test_a_test_reaching_the_registry_fails_fast_instead_of_stalling(tmp_path: P
     assert semgrep_registry_config(["bandit", "--config=p/default"]) == ""
 
 
+def test_the_registry_guard_sees_the_space_separated_and_short_config_forms() -> None:
+    # Semgrep takes --config VALUE and -c VALUE as two argv elements, as well as --config=VALUE and -c=VALUE.
+    # The guard in conftest must recognise each, or a registry fetch in those forms slips past it.
+    from tests.conftest import semgrep_registry_config
+
+    for cmd in (["semgrep", "--config", "p/python"], ["semgrep", "-c", "auto"], ["semgrep", "-c=p/default"],
+                ["semgrep", "--json", "--config", "https://x/r.yml"]):
+        assert semgrep_registry_config(cmd), cmd
+    assert semgrep_registry_config(["semgrep", "--config", "/tmp/rules.yaml"]) == ""
+    assert semgrep_registry_config(["semgrep", "-c", "rules/local.yaml"]) == ""
+    assert semgrep_registry_config(["bandit", "-c", "p/default"]) == ""
+
+
 def test_the_local_ruleset_flags_the_canary_where_semgrep_is_installed(local_semgrep_rules, tmp_path: Path) -> None:
     from auditor import watchdog
 

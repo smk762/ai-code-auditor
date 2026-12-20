@@ -153,3 +153,20 @@ def test_excerpts_stop_at_the_cap(tmp_path):
         (tmp_path / f"f{n}.py").write_text("y = 1\n" * 100)
     text = scanner_excerpts(tmp_path, [_Hit(f"f{n}.py", 1) for n in range(5)], max_chars=2000)
     assert "excerpts stop here" in text and "f4.py" not in text
+
+
+def test_scanner_excerpts_never_read_outside_the_repo(tmp_path) -> None:
+    # pack-ai-code-auditor-7d79ffac62
+    from conductor.missions import scanner_excerpts
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "s.py").write_text("SECRET = 'leaked'\n")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "ok.py").write_text("ok = 1\n")
+    text = scanner_excerpts(repo, [_Hit("../outside/s.py", 1), _Hit("ok.py", 1)])
+    assert "SECRET" not in text and "ok = 1" in text
+    from pathlib import Path
+    import conductor.missions as missions
+    assert "safe_join" in Path(missions.__file__).read_text()

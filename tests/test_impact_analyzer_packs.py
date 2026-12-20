@@ -55,6 +55,57 @@ def test_clean_tree_is_cached(repo, monkeypatch):
     assert calls == []
 
 
+def test_hung_rev_parse_does_not_block_impact_analysis(tmp_path, monkeypatch):
+    """A rev-parse that never exits must time out, and the kill must be waited on with a timeout."""
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "base.py").write_text("x = 1\n")
+    spawned = []
+
+    class _HungGit:
+        def __init__(self, args, **kwargs):
+            self.args = args
+            self.returncode = None
+            self.stdout = self.stderr = None
+            self.communicate_timeout = None
+            self.killed = False
+            self.wait_timeouts = []
+
+        def communicate(self, input=None, timeout=None):
+            self.communicate_timeout = timeout
+            raise subprocess.TimeoutExpired(self.args, timeout if timeout is not None else 0)
+
+        def kill(self):
+            self.killed = True
+
+        def wait(self, timeout=None):
+            self.wait_timeouts.append(timeout)
+            if timeout is None:
+                raise RuntimeError("wait without a timeout")
+            self.returncode = -9
+            return self.returncode
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            if self.returncode is None:
+                self.wait()
+            return False
+
+    def popen(args, **kwargs):
+        proc = _HungGit(args, **kwargs)
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(ia.subprocess, "Popen", popen)
+    ia.analyze_impact(tmp_path, ["base.py"])
+    assert spawned, "rev-parse was not run"
+    proc = spawned[0]
+    assert proc.communicate_timeout and proc.communicate_timeout > 0
+    assert proc.killed
+    assert proc.wait_timeouts and all(t and t > 0 for t in proc.wait_timeouts)
+
+
 @pytest.mark.parametrize("exc", [ValueError, RecursionError, MemoryError])
 def test_one_unparsable_file_does_not_abort_the_graph(tmp_path, monkeypatch, exc):
     (tmp_path / "base.py").write_text("X = 1\n")

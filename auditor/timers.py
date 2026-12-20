@@ -366,6 +366,22 @@ def health(svc: dict[str, str], timer: dict[str, str] | None, recent: list[dict[
     return "ok"
 
 
+def median_s(runs: list[dict[str, Any]]) -> int | None:
+    """Median of the successful runs' ``duration_s``: the same samples that populate ``runs[]``.
+
+    None when none of those runs finished successfully. A median of a sample cannot fall outside that
+    sample's ``[min, max]``; a value that does was mixed in from other data and is not reported."""
+    samples = sorted(r["duration_s"] for r in runs
+                     if r.get("duration_s") is not None and r.get("result") == "success")
+    if not samples:
+        return None
+    median = samples[len(samples) // 2]
+    if not samples[0] <= median <= samples[-1]:
+        logger.warning("timers: median_s %s outside its samples [%s, %s]; omitting", median, samples[0], samples[-1])
+        return None
+    return median
+
+
 def collect(output_dir: str | Path, *, runner: Runner = _run, unit_dir: Path = UNIT_DIR) -> dict[str, Any]:
     out = Path(output_dir)
     units = []
@@ -385,7 +401,6 @@ def collect(output_dir: str | Path, *, runner: Runner = _run, unit_dir: Path = U
             times = timer_times(runner)
         recent = runs(name, runner)
         started_by, started_when = ("", "") if timer else _started_by(name, unit_dir)
-        ended = [r for r in recent if r.get("duration_s") is not None and r["result"] == "success"]
         why_paused = paused(name) or opted_out(name, timer)
         units.append({
             "unit": name,
@@ -403,7 +418,7 @@ def collect(output_dir: str | Path, *, runner: Runner = _run, unit_dir: Path = U
             "next_run": times.get(name, ("", ""))[1] if timer else "",
             "runs": recent,
             "counts": dict(Counter(r["result"] for r in recent)),
-            "median_s": sorted(r["duration_s"] for r in ended)[len(ended) // 2] if ended else None,
+            "median_s": median_s(recent),
             "stats": _stats(name, out),
         })
     order = {"fail": 0, "running": 1, "warn": 2, "paused": 3, "ok": 4}

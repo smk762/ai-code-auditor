@@ -79,6 +79,10 @@ def _logical_lines(text: str) -> list[tuple[int, str]]:
             start = n
         elif not line.strip() or line.lstrip().startswith("#"):
             continue  # as Docker does: a comment or blank line inside a continuation doesn't end the instruction
+        # Docker does not treat a trailing \ on a comment as a continuation, so don't swallow the next instruction.
+        if not buf and line.lstrip().startswith("#"):
+            out.append((n, line))
+            continue
         if line.rstrip().endswith("\\"):
             buf += line.rstrip()[:-1] + " "
             continue

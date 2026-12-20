@@ -25,6 +25,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import safe_join
 from argus_cortex.timestamps import utc_now_iso
 
 from auditor import limits
@@ -54,7 +55,8 @@ def _path(output_dir: str | Path) -> Path:
 @contextlib.contextmanager
 def _locked(path: Path) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path.with_name(path.name + ".lock"), "a+", encoding="utf-8") as fh:
+    lock = safe_join(path.parent, path.name + ".lock", label="circuit lock")
+    with open(lock, "a+", encoding="utf-8") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         try:
             yield
@@ -120,7 +122,8 @@ def record(output_dir: str | Path, repo: str, sha: str, *, timed_out_run: bool, 
         if timed_out_run:
             entry["timeouts"] = int(entry.get("timeouts") or 0) + 1
             entry["timeout_s"] = timeout_s
-            entry["pinned"] = pinned
+            # sticky: the same SHA is often a pinned base_ref and the dev tip; a tip run must not demote it
+            entry["pinned"] = bool(entry.get("pinned")) or pinned
             entry["last_at"] = now.isoformat(timespec="seconds")
             if patch_sha:
                 entry["patches"] = [*(entry.get("patches") or []), patch_sha][-10:]

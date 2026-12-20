@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from auditor import agent_tokens, validate_circuit, validator
 from auditor.contracts import ValidationResult
-from tests.test_evidence import FIX, NEW_TEST, _git
+from tests.test_evidence import FIX, NEW_TEST, _git, _head
 
 SHA, OTHER = "a" * 40, "b" * 40
 
@@ -42,6 +42,21 @@ def test_a_new_dev_tip_closes_it_and_a_pinned_commit_keeps_its_own(tmp_path) -> 
     validate_circuit.record(tmp_path, "r", OTHER, timed_out_run=False, timeout_s=1200)  # dev moved on
     assert validate_circuit.refusal(tmp_path, "r", SHA) == ""
     assert validate_circuit.refusal(tmp_path, "r", "c" * 40)
+
+
+def test_a_dev_tip_timeout_on_a_pinned_sha_does_not_drop_its_count(tmp_path, set_limits) -> None:
+    """A merge base is often the current dev tip, so the same SHA is counted pinned and then unpinned.
+    A later tip timeout must not clear pinned, or the next tip move drops the count and an open circuit."""
+    set_limits({"validate.timeout_breaker_runs": 2})
+    _timeouts(tmp_path, pinned=True)
+    _timeouts(tmp_path)  # same SHA, this time as the dev tip
+    [counted] = [e for e in validate_circuit.entries(tmp_path) if e["sha"] == SHA]
+    assert counted["pinned"] is True and counted["timeouts"] == 2
+    assert validate_circuit.refusal(tmp_path, "r", SHA)
+    validate_circuit.record(tmp_path, "r", OTHER, timed_out_run=False, timeout_s=1200)  # dev moved on
+    assert validate_circuit.refusal(tmp_path, "r", SHA)
+    [kept] = [e for e in validate_circuit.entries(tmp_path) if e["sha"] == SHA]
+    assert kept["pinned"] is True and kept["timeouts"] == 2 and kept.get("opened_at")
 
 
 def test_a_person_clears_it(tmp_path) -> None:
@@ -118,6 +133,42 @@ def test_the_route_opens_the_circuit_refuses_fast_and_closes_on_a_new_commit(mon
     assert again["base_sha"] != refused["base_sha"]
 
 
+def test_the_route_keeps_a_pinned_circuits_count_when_the_dev_tip_times_out_on_the_same_sha(
+        mono, monkeypatch, set_limits) -> None:
+    """validate_patch pins when the request sends base_ref. The merge base is often the dev tip, so the next
+    unpinned timeout is the same SHA; a later tip move must not drop that circuit."""
+    from auditor.audit_api import app
+
+    set_limits({"validate.timeout_breaker_runs": 2, "validate.test_timeout_s": 900})
+    runs = _timing_out(monkeypatch)
+    client = TestClient(app)
+    repo = Path(mono["out"]).parent / "mono"
+    pinned = _head(repo)
+
+    def post(**extra) -> dict:
+        r = client.post("/audit/validate_patch", json={"repo": "mono", "patch": FIX + NEW_TEST, **extra})
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    first = post(base_ref=pinned)
+    assert first["base_sha"] == pinned and first.get("circuit") is None and runs == [900]
+    second = post()  # same commit, as the dev tip
+    assert second["base_sha"] == pinned and runs == [900, 900]
+    assert validate_circuit.refusal(mono["out"], "mono", pinned)
+
+    (repo / "README.md").write_text("dev moves on\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "dev moves on")
+    moved = post()  # new tip: this record drops an entry a tip timeout unmarked as pinned
+    assert moved["base_sha"] != pinned and runs == [900, 900, 900]
+
+    started = time.monotonic()
+    still = post(base_ref=pinned)
+    assert time.monotonic() - started < 30 and runs == [900, 900, 900]  # refused before another suite run
+    assert still["circuit"] == "open" and still["base_sha"] == pinned and still["skipped"]
+    assert "timed out 2 run(s)" in still["skipped_reason"]
+
+
 def test_only_a_person_clears_it_through_the_api(mono, monkeypatch) -> None:
     from auditor.audit_api import app
 
@@ -141,3 +192,13 @@ def test_the_route_clamps_to_the_configured_limit(mono, monkeypatch, asked, ran)
     body = {"repo": "mono", "patch": FIX + NEW_TEST, **({"timeout_s": asked} if asked else {})}
     assert TestClient(app).post("/audit/validate_patch", json=body).status_code == 200
     assert runs == [ran]
+
+
+def test_circuit_lock_stays_beside_the_state_file(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-bb9e04e161
+    validate_circuit.record(tmp_path, "r", SHA, timed_out_run=True, timeout_s=1200)
+    assert (tmp_path / "validate_circuit.json.lock").exists()
+    assert not (tmp_path.parent / "validate_circuit.json.lock").exists()
+    from pathlib import Path
+    import auditor.validate_circuit as vc
+    assert "safe_join" in Path(vc.__file__).read_text()

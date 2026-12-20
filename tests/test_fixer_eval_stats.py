@@ -153,6 +153,16 @@ def test_nothing_that_resolves_closes_or_measures_packs_reads_it():
     assert "fixer_eval" not in cli and "fixer-eval" not in cli
 
 
+def test_a_deeply_nested_json_line_is_skipped_and_the_other_runs_still_load(tmp_path):
+    # pack-ai-code-auditor-2e8dfe6273: json.loads raises RecursionError on a pathologically nested line,
+    # which the (UnicodeDecodeError, JSONDecodeError) handler let out, so one line lost every run.
+    log = tmp_path / "results.jsonl"
+    deep = b"[" * 200_000  # same depth as tests/test_merge_state.py: RecursionError, not JSONDecodeError
+    log.write_bytes(json.dumps({"run": "r1"}).encode() + b"\n" + deep + b"\n"
+                    + json.dumps({"run": "r2"}).encode() + b"\n")
+    assert [r["run"] for r in st.load(log)] == ["r1", "r2"]
+
+
 def test_a_line_torn_inside_a_character_costs_that_line_only(tmp_path):
     # pack-ai-code-auditor-420b3487bd: the whole file was decoded at once, so a tail cut mid-character (or one
     # stray byte anywhere) raised UnicodeDecodeError and lost every run

@@ -74,22 +74,57 @@ def test_the_price_uses_the_ledgers_measured_single_shot_mean_and_says_what_it_a
 # The auditor modules that may name the hunter eval: the module itself, the cost report (a report beside the ranks,
 # never in them) and the secret screen's docstring (it lists the eval's judge among the screen's callers).
 MAY_NAME_IT = {"hunter_eval_stats": "the module", "cost_efficiency": "a report", "secret_screen": "a docstring"}
+_NAMES_IT = ("hunter_eval", "hunter-eval")
+_READS_IT = ("hunter_eval_stats", "reports/hunter_eval", "import hunter_eval")
+
+
+def _module_name(root: Path, path: Path) -> str:
+    """Import name from the path relative to *root*. A top-level file stays its stem, so the allowlist still matches;
+    a package ``__init__`` is the package, not a stem every package would share."""
+    rel = path.relative_to(root).with_suffix("")
+    parts = [part for part in rel.parts if part != "__init__"]
+    return ".".join(parts) or rel.as_posix()
+
+
+def _modules_naming_the_eval(root: Path) -> set[str]:
+    return {_module_name(root, p) for p in root.rglob("*.py")
+            if any(n in p.read_text(encoding="utf-8") for n in _NAMES_IT)}
+
+
+def _modules_reading_the_eval(root: Path) -> set[str]:
+    return {_module_name(root, p) for p in root.rglob("*.py")
+            if any(n in p.read_text(encoding="utf-8") for n in _READS_IT)}
 
 
 def test_nothing_that_resolves_closes_or_measures_packs_reads_it():
-    root = SRC / "auditor"
-    naming = {p.stem for p in root.glob("*.py")
-              if any(n in p.read_text(encoding="utf-8") for n in ("hunter_eval", "hunter-eval"))}
-    # every module, so a new one is covered; the allowlist only shrinks (an entry that no longer names it fails)
+    naming = _modules_naming_the_eval(SRC / "auditor")
+    # every module, nested ones included, so a new one is covered; the allowlist only shrinks
     assert naming - set(MAY_NAME_IT) == set(), \
         f"{sorted(naming - set(MAY_NAME_IT))} read the hunter eval: its results are a report, never evidence"
     assert set(MAY_NAME_IT) <= naming, f"drop {sorted(set(MAY_NAME_IT) - naming)} from MAY_NAME_IT"
     cli = (SRC / "cli.py").read_text(encoding="utf-8")
     assert "hunter_eval" not in cli and "hunter-eval" not in cli
-    for p in (SRC / "conductor").rglob("*.py"):  # the conductor may name the script, never read its results
-        src = p.read_text(encoding="utf-8")
-        for name in ("hunter_eval_stats", "reports/hunter_eval", "import hunter_eval"):
-            assert name not in src, f"{p.name} reads the hunter eval"
+    # the conductor may name the script, never read its results
+    reading = _modules_reading_the_eval(SRC / "conductor")
+    assert not reading, f"{sorted(reading)} read the hunter eval"
+
+
+def test_nested_modules_that_name_or_read_the_eval_are_covered(tmp_path):
+    """glob('*.py') never sees a subpackage, and a stem collides across packages. The scan walks with rglob and
+    names each file from its path relative to the package, so a top-level stem still matches the allowlist."""
+    auditor = tmp_path / "auditor"
+    (auditor / "sub").mkdir(parents=True)
+    (auditor / "hunter_eval_stats.py").write_text("the hunter-eval module\n", encoding="utf-8")
+    (auditor / "quiet.py").write_text("unrelated\n", encoding="utf-8")
+    (auditor / "sub" / "hidden.py").write_text("reads hunter_eval results\n", encoding="utf-8")
+    (auditor / "sub" / "__init__.py").write_text("# hunter-eval\n", encoding="utf-8")
+    assert _modules_naming_the_eval(auditor) == {"hunter_eval_stats", "sub.hidden", "sub"}
+
+    conductor = tmp_path / "conductor"
+    (conductor / "pkg").mkdir(parents=True)
+    (conductor / "ok.py").write_text("the script is scripts/hunter_eval.py\n", encoding="utf-8")
+    (conductor / "pkg" / "hidden.py").write_text("from reports/hunter_eval import x\n", encoding="utf-8")
+    assert _modules_reading_the_eval(conductor) == {"pkg.hidden"}
 
 
 def test_a_repo_named_twice_is_one_set_of_tasks(tmp_path, monkeypatch, capsys):

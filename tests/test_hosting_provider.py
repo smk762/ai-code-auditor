@@ -180,8 +180,24 @@ def test_a_hosted_model_is_priced_as_the_model_it_serves(model: str) -> None:
 
 
 def test_a_bare_bedrock_id_is_bedrocks_spend_and_capped_at_nothing() -> None:
+    """A bare Bedrock id is that provider's spend, and its cap of nothing is what refuses the call.
+
+    ``spent_by_provider()["total"]`` is everything that is not an outside provider (Anthropic, manual entries, an
+    unknown host): the figure the total cap counts. Bedrock is an outside provider, so a recorded bare id is absent
+    from ``total`` and present under ``bedrock`` at the cost ``record`` charged. ``total == 0`` alone cannot tell
+    that from spend dropped entirely.
+    """
     led = get_ledger()
-    led.record("conductor", "us.anthropic.claude-opus-5-5-v1:0", 1000, 1000)
-    assert led.spent_by_provider()["total"] == 0
+    model = "us.anthropic.claude-opus-5-5-v1:0"
+    cost = led.record("conductor", model, 1000, 1000)
+    by = led.spent_by_provider()
+    assert cost > 0
+    assert by["bedrock"] == pytest.approx(cost)
+    # total counts only non-outside spend; this call is Bedrock's, so it does not move the total
+    assert by["total"] == 0
+    # the refusal is Bedrock's provider cap of nothing, not a spent lane or the Anthropic total
+    assert led.provider_caps()["bedrock"] == 0.0
+    assert led.remaining("conductor", model) <= 0
+    led.check("conductor", "anthropic/claude-opus-5-5")
     with pytest.raises(BudgetExceeded):
-        led.check("conductor", "us.anthropic.claude-opus-5-5-v1:0")
+        led.check("conductor", model)

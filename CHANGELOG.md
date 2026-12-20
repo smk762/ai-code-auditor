@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Fix loop, extra turns:** a Grok or Gemini session that has edited a file by its 30-turn cap gets 10 more turns, once,
+  to finish and validate the edit. Its dollar cap still applies.
+- **Next steps you can paste:** on `/ui/timers`, each command a failed job needs is in its own copy box, apart from the
+  words (`commands` on `GET /audit/alerts.json`). The nightly pack loop is no longer to be started again once tonight's
+  one run is used. Interrupting that loop now ends it as a normal stop once its running sessions finish, not a failure.
+- The hosted demo serves `robots.txt` and `sitemap.xml`; the sitemap lists each page's canonical link.
+- **Replayable agent sessions:** each pack-loop, CI-fix and review session's conversation is kept, screened for
+  credentials, in `reports/pack_loop/transcripts/` (local only). A boxed session's used to be deleted with its box once
+  its PR was open. The run logs also name the prompt version, the auditor's commit and the models that answered.
 - **Self-judging warning in model evals:** a run where the judge is the same model family as an arm says so before it
   spends, in its summary and in `prompt_gate.json`.
 - **issues_audit_bot:** a daily look at this repo's open issues, once 10 PRs have merged since the last. It comments on
@@ -73,6 +82,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Agent box:** a session rebuilds an out-of-date box image itself instead of refusing its pack, unless another box
+  session is running. The egress proxy takes 512 connections at once (was 64).
+- **Credential screen:** a private key is replaced in `grep` output with a path, a line number or both before each line,
+  on matches and context lines.
 - **Pull requests page:** a private repo whose issues the GitHub token may not read no longer loses its pull requests
   too. The page names such repos in one sentence, and their issue count on the repos page shows as unknown.
 - **Class-pack concurrency and guard proof integrity:** Locked fresh load/write for guard proofs

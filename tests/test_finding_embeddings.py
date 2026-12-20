@@ -453,3 +453,13 @@ def test_ensure_schema_without_permission_to_create_vector_reports_unavailable()
     out = fe.ensure_schema(conn)
     assert out["available"] is False and "may not create it" in out["reason"]
     assert conn.savepoints == 1 and not any("CREATE TABLE" in s for s in conn.sql)
+
+
+def test_the_documented_similar_query_carries_the_repo_wildcard_the_code_runs() -> None:
+    """docs/finding-embeddings.md shows the `similar` SQL; its repo predicate must be the one the code runs."""
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "finding-embeddings.md").read_text(encoding="utf-8")
+    blocks = [b for b in doc.split("```sql")[1:] if "WITH q AS" in b]
+    assert len(blocks) == 1
+    shown = blocks[0].split("```", 1)[0]
+    assert "(:any_repo OR f.repo = :repo)" in shown
+    assert "f.repo = :repo AND" not in shown

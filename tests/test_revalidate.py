@@ -244,3 +244,27 @@ def test_api_poster_refuses_a_non_http_base(monkeypatch) -> None:
     monkeypatch.setattr(rv.urllib.request, "urlopen", lambda *a, **k: pytest.fail("no request to a file: URL"))
     with pytest.raises(ValueError, match="only http"):
         rv.api_poster("file:///etc/passwd#", busy_wait_s=0)({})
+
+
+def test_api_poster_caps_the_validate_patch_response(monkeypatch) -> None:
+    # pack-ai-code-auditor-8132acb6a0
+    from auditor import validate_client
+
+    huge = b'{"passed": true, "pad": "' + b"a" * (10 * 1024 * 1024 + 64) + b'"}'
+    seen: list[int | None] = []
+
+    class _Huge:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n: int | None = None) -> bytes:
+            seen.append(n)
+            return huge if n is None or n < 0 else huge[:n]
+
+    monkeypatch.setattr(validate_client.http_open, "urlopen", lambda req, timeout=None: _Huge())
+    with pytest.raises(ValueError, match="exceeded"):
+        validate_client.api_poster("http://api.test", timeout_s=1, busy_wait_s=0)({})
+    assert seen and seen[0] is not None and seen[0] > 0

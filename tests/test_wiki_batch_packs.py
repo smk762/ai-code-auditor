@@ -1,4 +1,5 @@
 """Regression tests for wiki/batch.py audit packs."""
+import json
 import os
 import stat
 from pathlib import Path
@@ -47,3 +48,17 @@ def test_store_round_trips(tmp_path: Path) -> None:
     runner._store(Result("n-3", text="ok", stop_reason="end_turn", cost=0.1))
     assert runner._stored("n-3") == Result("n-3", text="ok", stop_reason="end_turn", cost=0.1)
     assert [p.name for p in runner.results_dir.iterdir()] == ["n-3.json"]
+
+
+def test_a_custom_id_never_reads_a_result_outside_the_results_dir(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-ce6aa48dab
+    from tests.test_wiki import FakeClient
+    from wiki.batch import Request
+
+    runner = Runner(tmp_path, mode="sync", client=FakeClient(reply=lambda p: "fresh"), poll_s=0)
+    planted = tmp_path / "wiki" / "planted.json"
+    planted.parent.mkdir(parents=True, exist_ok=True)
+    planted.write_text('{"custom_id": "../planted", "text": "LEAK", "stop_reason": "end_turn"}')
+    with pytest.raises(ValueError):
+        runner.run("t", [Request("../planted", {"model": "m", "messages": []}, 0.0, "n")])
+    assert json.loads(planted.read_text())["text"] == "LEAK"

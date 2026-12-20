@@ -89,7 +89,8 @@ with minutes, go on its line, and a breach of the rules is listed there (``breac
 Every pick appends one line to ``pack_loop/<date>.jsonl`` in the output dir: the pack, the session's cost, turns
 and duration, what it ran, the pack's status after, and the PR, with the session token's sha256 prefix and its token
 use (:func:`session_tokens`), so the action record (:mod:`auditor.action_record`) can join the session to its
-requests and price it. Each CI fix session appends one line to ``pack_loop/ci-<date>.jsonl``. Nothing here resolves a
+requests and price it. The line also names the prompt version, this code's commit, the models that answered and the
+kept conversation (:mod:`auditor.session_archive`), so a session can be replayed. Each CI fix session appends one line to ``pack_loop/ci-<date>.jsonl``. Nothing here resolves a
 pack: only ``validate_patch`` does.
 """
 from __future__ import annotations
@@ -134,6 +135,7 @@ from auditor import (
     pr_lease,
     risk,
     rule_hold,
+    session_archive,
     suspension,
     untrusted,
     work,
@@ -453,6 +455,10 @@ class Outcome:
     tokens: dict[str, int] = field(default_factory=dict)  # session_tokens(): what it used, on any billing
     tools: dict[str, Any] = field(default_factory=dict)
     breaches: list[str] = field(default_factory=list)
+    prompt_sha: str = ""      # the version of the prompt template it ran on (session_archive.prompt_sha)
+    harness_commit: str = ""  # the commit of this code (session_archive.harness_commit)
+    served_models: list[str] = field(default_factory=list)  # the models that answered, as the provider names them
+    transcript: str = ""      # its kept conversation, in pack_loop/transcripts/ (auditor/session_archive.py)
     preflight: str = ""  # why the pre-flight skipped this pick without a session (pack_preflight); "" when it ran
 
     @property
@@ -508,6 +514,10 @@ class CiResult:
     tokens: dict[str, int] = field(default_factory=dict)
     tools: dict[str, Any] = field(default_factory=dict)
     breaches: list[str] = field(default_factory=list)
+    prompt_sha: str = ""      # the version of the prompt template it ran on (session_archive.prompt_sha)
+    harness_commit: str = ""  # the commit of this code (session_archive.harness_commit)
+    served_models: list[str] = field(default_factory=list)  # the models that answered, as the provider names them
+    transcript: str = ""      # its kept conversation, in pack_loop/transcripts/ (auditor/session_archive.py)
     bot: str = ""  # the cleanup crew's bot that started it (auditor/pr_scanner.py), "" for the loop's own CI pass
 
 
@@ -886,7 +896,7 @@ def make_box(pick: Pick) -> agent_box.Box:
     from auditor.merge_trust import github_slug
 
     cfg = agent_box.load_config()
-    agent_box.ensure_infra(cfg, agent_box.egress_hosts(cfg), build=False)
+    agent_box.ensure_infra(cfg, agent_box.egress_hosts(cfg), unattended=True)
     slug = github_slug(pick.repo)
     if not slug:
         raise agent_box.BoxRefused(f"{pick.repo} has no GitHub mirror to push to")
@@ -901,7 +911,7 @@ def make_pr_box(repo: str, checkout: str, pack_id: str, branch: str) -> agent_bo
     from auditor.merge_trust import github_slug
 
     cfg = agent_box.load_config()
-    agent_box.ensure_infra(cfg, agent_box.egress_hosts(cfg), build=False)
+    agent_box.ensure_infra(cfg, agent_box.egress_hosts(cfg), unattended=True)
     slug = github_slug(repo)
     if not slug:
         raise agent_box.BoxRefused(f"{repo} has no GitHub mirror to push to")
@@ -1338,6 +1348,18 @@ def transcript_path(session_id: str, home: Path | None = None) -> Path | None:
     return hits[0] if hits else None
 
 
+def _session_transcript(box: agent_box.Box | None, session_id: str) -> Path | None:
+    """The transcript of a session that has ended, in its box or on the host."""
+    if box is None:
+        return transcript_path(session_id)
+    return agent_box.transcript(box, session_id) if session_id else agent_box.only_transcript(box)
+
+
+def _model_usage(res: dict[str, Any]) -> dict[str, Any]:
+    usage = res.get("modelUsage")
+    return usage if isinstance(usage, dict) else {}
+
+
 def session_metrics(path: Path | None) -> tuple[dict[str, Any], list[str]]:
     """Counts and minutes of each kind of command the session ran, and each breach of :data:`TEST_RULES`."""
     counts: dict[str, int] = {}
@@ -1398,6 +1420,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     o = Outcome(pick=pick, started_at=datetime.now(UTC).isoformat(timespec="seconds"), model=r.model,
                 agent=agent_for(r.model, harness), tier=r.tier,
                 route_why=r.why, effort="" if outside else EFFORT, comparison=r.comparison, billing="api" if outside else billing_for(pick.id))
+    o.harness_commit = session_archive.harness_commit()
     t0 = time.monotonic()
     box: agent_box.Box | None = None
     box_ran = False  # the boxed session started: a clone it may have committed to
@@ -1433,6 +1456,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                 str(hand.get("prompt") or "")
             if box is not None:
                 prompt = BOX_NOTE.format(branch=branch) + prompt
+            o.prompt_sha = session_archive.prompt_sha(BOX_NOTE if box is not None else "", PREAMBLE)
             # Before the call: a raise after the session starts (the client dies once it has committed)
             # must not discard the clone. box_refused means the session never started.
             box_ran = box is not None
@@ -1451,10 +1475,14 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         o.token_sha = str(res.get("token_sha") or "")
         if outside:  # the fix loop counts its own tokens and validations: there is no Claude Code transcript
             o.tokens, o.tools = dict(res.get("tokens") or {}), dict(res.get("tools") or {})
+            o.prompt_sha, o.transcript = str(res.get("prompt_sha") or ""), str(res.get("transcript") or "")
+            o.served_models = list(res.get("served_models") or [])
         else:
             o.tokens = session_tokens(res)
-            path = agent_box.transcript(box, o.session_id) if box is not None else transcript_path(o.session_id)
+            path = _session_transcript(box, o.session_id)
             o.tools, o.breaches = session_metrics(path)
+            o.served_models = sorted(_model_usage(res))
+            o.transcript = session_archive.save_transcript(output_dir, path)
         o.result_line = _result_line(res.get("result") or "")
         if o.is_error:
             o.error = str(res.get("result") or "")[:500]
@@ -1721,11 +1749,15 @@ def needs_human(url: str, cwd: Path, why: str) -> None:
         subprocess.run(cmd, cwd=cwd, capture_output=True, **LENIENT_TEXT, timeout=60, check=False)
 
 
+STOPPED = "stopped on request (interrupt)"  # Report.stopped of a run whose *stopping* answered True
+
+
 def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: Callable[..., float],
             wait_s: int = 0, model: str | None = None, view: Callable[[str], dict[str, Any]] = gh_view,
             fixer: Callable[..., CiResult] | None = None, sleep: Callable[[float], None] = time.sleep,
             max_fixes: int = MAX_CI_FIXES, sync: Callable[[str], str] | None = None,
-            urls: Iterable[str] | None = None, states_only: Iterable[str] | None = None) -> list[CiResult]:
+            urls: Iterable[str] | None = None, states_only: Iterable[str] | None = None,
+            stopping: Callable[[], bool] = lambda: False) -> list[CiResult]:
     """Look at every open PR the loop follows (only *urls* of them, when given); send one fix session to each red or
     conflicting one. With *states_only*, a PR that now shows another block gets no session (``action`` ``left``): one
     bot of the cleanup crew (:mod:`auditor.pr_scanner`) works one kind.
@@ -1742,7 +1774,9 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     its author to take through ``GET /audit/work/unblock``. *model* (``pack-loop --model``) picks the packs' sessions
     only, never a PR's. Each session holds the PR's lease (:func:`auditor.pr_lease.claim`), the one interactive
     agents take, so a PR another session holds is passed over (``action`` ``leased``) before anything is written to
-    it. A ``needs-human`` label on the forge stops sessions while it stays on the PR."""
+    it. A ``needs-human`` label on the forge stops sessions while it stays on the PR.
+
+    Once *stopping* answers True (the run was asked to stop) it waits for no check and starts no session."""
     del model  # a PR's sessions run as its author, whatever model the run's packs were forced onto
     out = Path(output_dir)
     prs = _load_prs(out)
@@ -1765,7 +1799,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 states[url] = (st, v)
             except (subprocess.SubprocessError, OSError, ValueError) as exc:
                 states[url] = ("unknown", {"error": str(exc)[:200]})
-        if time.monotonic() >= deadline or not any(st == "pending" for st, _ in states.values()):
+        if stopping() or time.monotonic() >= deadline or not any(st == "pending" for st, _ in states.values()):
             break
         sleep(60)
     results = []
@@ -1786,6 +1820,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             r.action = "needs_human"
         elif kinds is not None and state in COUNTERS and state not in kinds:
             r.action, r.error = "left", f"it is now {state}: another bot's"
+        elif state in ("red", "conflict", "review") and stopping():
+            r.action, r.error = "left", "the run was asked to stop"
         elif state in ("red", "conflict", "review") and (held := pr_lease.leases(out).get(url)):
             # an interactive session (or another run) holds it: no session, and nothing written to the forge under it
             r.action, r.error = "leased", f"lease held: {held.get('agent')} holds it until {held.get('until')}"[:500]
@@ -1882,6 +1918,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
     """One session on the PR's branch to clear its red CI or conflict, or to review it: Claude Code for a Claude model,
     the fix loop (:func:`fix_loop.run_ci_fix`, :func:`fix_loop.run_review`) for an outside one."""
     r.action = "fix"
+    r.harness_commit = session_archive.harness_commit()
     r.started_at = datetime.now(UTC).isoformat(timespec="seconds")
     t0 = time.monotonic()
     box: agent_box.Box | None = None
@@ -1940,6 +1977,8 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
                    else fix_loop.run_ci_fix(**args, state=r.state, detail=detail))
         else:
             # Before the call, as in work_one: a raise after the session starts can leave unpushed commits.
+            r.prompt_sha = session_archive.prompt_sha(BOX_NOTE if box is not None else "",
+                                                      REVIEW if r.state == "review" else CI_FIX)
             ran = box is not None
             res = run_session(binary, prompt, wt, budget_usd=budget_usd, model=model,
                               note=f"{'review' if r.state == 'review' else 'ci-fix'}:{r.pack_id}", billing=r.billing,
@@ -1954,10 +1993,14 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         r.token_sha = str(res.get("token_sha") or "")
         if outside:
             r.tokens, r.tools = dict(res.get("tokens") or {}), dict(res.get("tools") or {})
+            r.prompt_sha, r.transcript = str(res.get("prompt_sha") or ""), str(res.get("transcript") or "")
+            r.served_models = list(res.get("served_models") or [])
         else:
             r.tokens = session_tokens(res)
-            path = agent_box.transcript(box, r.session_id) if box is not None else transcript_path(r.session_id)
+            path = _session_transcript(box, r.session_id)
             r.tools, r.breaches = session_metrics(path)
+            r.served_models = sorted(_model_usage(res))
+            r.transcript = session_archive.save_transcript(output_dir, path)
         if res.get("is_error"):
             r.error = str(res.get("result") or "")[:500]
         finished = True
@@ -2144,7 +2187,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         month_left: Callable[[], float] = lane_left, holds: Callable[[str, str], str] | None = None,
         report: Report | None = None, locked: bool = False,
         order: Callable[[list[Pick]], Iterable[Pick]] | None = None, latest: bool = True,
-        sync: Callable[[str], str] | None = None, parallel: int = 1, per_provider: int = 1) -> Report:
+        sync: Callable[[str], str] | None = None, parallel: int = 1, per_provider: int = 1,
+        stopping: Callable[[], bool] | None = None) -> Report:
     """*limit* caps the sessions of the whole run. *per_severity* caps those of each severity for each model
     provider (``{"anthropic": 20}``: a provider's sessions are counted apart from every other's, and one not named
     has no such cap; None: no such cap at all). A pick whose provider is at its cap for the pick's severity is passed
@@ -2175,7 +2219,10 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
     side) and never two on one file of a repo. Only the sessions run in threads: every choice, budget and count is made
     here, between them, and a running session's whole cap counts as spent until it ends. Two sessions may share a
     repo: each has its own worktree, and the loop's own git steps on the shared checkout hold :func:`repo_git_lock`
-    (a session's commit and push don't). The CI passes run alone, before and after."""
+    (a session's commit and push don't). The CI passes run alone, before and after.
+
+    *stopping*: whether the run was asked to stop. Once it answers True no session starts, the ones running finish and
+    are booked, the last CI pass is left to the next run, and the run ends as any other does, saying so."""
     out = Path(output_dir)
     rep = report if report is not None else Report(started_at=datetime.now(UTC).isoformat(timespec="seconds"))
     if not work._index_entries(out):
@@ -2191,7 +2238,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             return rep
         if not locked:
             rep.recovered = recover(out, api, recover_map if recover_map is not None else checkouts())
-            if agent_box.wanted() and (swept := agent_box.sweep(agent_box.load_config())):
+            if agent_box.wanted() and (swept := agent_box.sweep(
+                    agent_box.load_config(), before=lambda b: session_archive.save_transcript(
+                        out, agent_box.only_transcript(b)))):  # a killed run never got to keep its own
                 logger.info("pack-loop: removed %d leftover agent box(es): %s", len(swept), ", ".join(swept))
         # The kill switch (#273): a suspension of every scope starts nothing, CI fixes included. Every write a
         # session made would be refused (423) after its model had already been paid for. The run still goes
@@ -2216,8 +2265,10 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
 
         # last run's PRs first: a red PR is closer to done than a new pack
         synced = sync if sync is not None else MirrorSync()
+        ci_stop: dict[str, Any] = {"stopping": stopping} if stopping else {}
         if not halted:
-            rep.ci += ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model, sync=synced)
+            rep.ci += ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model, sync=synced,
+                         **ci_stop)
             _append_ci(out, rep.ci)
         misses: Counter[str] = Counter()  # sessions in a row without a decision, per provider
         ended: dict[str, str] = {}        # provider → why it runs no more sessions tonight
@@ -2250,9 +2301,23 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
         def in_flight(provider: str) -> list[_Flight]:
             return [f for f in flying.values() if f.slot[0] == provider]
 
+        def over() -> bool:
+            """Whether no session may start any more: the run was asked to stop, or its deadline passed."""
+            if stopping and stopping():
+                if rep.stopped != STOPPED:
+                    logger.warning("pack-loop: %s; %d running session(s) finish first", STOPPED, len(flying))
+                rep.stopped = STOPPED
+            elif deadline and datetime.now(UTC) >= deadline:
+                rep.stopped = "deadline"
+            else:
+                return False
+            return True
+
         def consider(pick: Pick) -> _Flight | str:
             """Whether *pick* gets a session now: the flight to start, or _SKIP (passed over), _WAIT (only a running
             session holds it back: ask again when one ends) or _STOP (the run stops here)."""
+            if stopping and stopping() and over():
+                return _STOP
             r = None if model else route(pick)
             reached.add(pick.id)
             slot = (provider_of(model or (r.model if r else MODEL)), pick.severity)
@@ -2310,14 +2375,12 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                 ended_code[provider] = "month_budget"
                 passed_over(pick, r, "month_budget", ended[provider])
                 return _SKIP
-            if deadline and datetime.now(UTC) >= deadline:
-                rep.stopped = "deadline"
+            if over():
                 return _STOP
             if why := synced(pick.repo):  # before the pre-flight, which reads the mirror
                 skip_preflight(out, rep, pick, why, feedback=False)
                 return _SKIP  # nothing spent: not a session, not a miss
-            if deadline and datetime.now(UTC) >= deadline:  # again: a repo's first fetch can take minutes
-                rep.stopped = "deadline"
+            if over():  # again: a repo's first fetch can take minutes
                 return _STOP
             if plan_limited and provider == ANTHROPIC and billing_for(pick.id) == "plan":
                 passed_over(pick, r, "plan_limited", "the plan refused a session tonight")
@@ -2325,6 +2388,8 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
             if why := check(pick.id, pick.status):
                 skip_preflight(out, rep, pick, why)
                 return _SKIP  # nothing spent: not a session, not a miss
+            if stopping and stopping() and over():  # asked during the pre-flight
+                return _STOP
             return _Flight(pick, r, slot, agent, session_usd)
 
         def settle(f: _Flight, result: Callable[[], Outcome]) -> None:
@@ -2449,9 +2514,9 @@ def run(output_dir: str | Path, *, api: Api, binary: str, limit: int | None, bud
                            "no packs left to try")
             if suspended:
                 rep.stopped += f"; passed over under autonomy suspension ({', '.join(sorted(suspended))})"
-        if not halted and any(o.pr_url for o in rep.outcomes):  # this run's PRs, once their checks finish (waiting costs nothing)
+        if not halted and not (stopping and stopping()) and any(o.pr_url for o in rep.outcomes):  # this run's PRs, once their checks finish (waiting costs nothing)
             late = ci(out, binary=binary, per_pack_usd=per_pack_usd, budget_left=left, model=model, wait_s=ci_wait_s,
-                      sync=synced)
+                      sync=synced, **ci_stop)
             rep.ci += late
             _append_ci(out, late)
         rep.mirror_sync = mirror_sync_summary(getattr(synced, "failed", {}),

@@ -93,7 +93,8 @@ def test_public_variant_keeps_raw_drafts_and_dropped_claims_out_of_the_export(tm
     assert "RAW SECRET DRAFT" not in blob and "internal claim" not in blob
     assert page["dropped_claims"] == [] and page["dropped_claim_count"] == 1
     assert not (tmp_path / "wiki" / "_raw_public").exists()
-    raw = "".join(p.read_text() for p in (tmp_path / "wiki").rglob("*.md"))
+    # every regular file, not only *.md: INDEX.json and any other extension must not hold the draft or claim
+    raw = "".join(p.read_text() for p in tmp_path.rglob("*") if p.is_file())
     assert "RAW SECRET DRAFT" not in raw and "internal claim" not in raw
 
 
@@ -142,6 +143,24 @@ def test_a_cut_short_draft_is_asked_again_on_the_next_build(ecosystem: Path) -> 
     fake.messages.batches.results = original  # the model answers in full this time
     rep = build_mod.build(["svc"], ecosystem, runner=Runner(ecosystem, client=fake, poll_s=0))
     assert "overview" in rep.repos["svc"].pages_written and not rep.repos["svc"].pages_failed
+
+
+def test_incremental_build_never_reuses_a_page_file_outside_the_wiki(ecosystem: Path) -> None:
+    # pack-ai-code-auditor-aadb2621f4
+    fake = FakeClient()
+    build_mod.build(["svc"], ecosystem, runner=Runner(ecosystem, client=fake, poll_s=0))
+    secret = ecosystem / "secret.md"
+    secret.write_text("LEAKED PAGE\n")
+    idx_path = ecosystem / "wiki" / "svc" / "INDEX.json"
+    idx = json.loads(idx_path.read_text())
+    for page in idx["pages"]:
+        if page["slug"] == "overview":
+            page["file"] = "../../secret.md"
+    idx_path.write_text(json.dumps(idx))
+    build_mod.build(["svc"], ecosystem, runner=Runner(ecosystem, client=fake, poll_s=0),
+                    pages={"svc": {"architecture"}})
+    kept = {p["slug"]: p for p in json.loads(idx_path.read_text())["pages"]}
+    assert kept.get("overview", {}).get("file") != "../../secret.md"
 
 
 def test_requested_page_without_verification_id_is_reported_failed(tmp_path: Path) -> None:

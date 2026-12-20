@@ -750,6 +750,8 @@ def test_the_daytime_unit_spends_only_its_own_claude_budget():
     assert len(start) == 1 and " pack-loop " in start[0]
     for flag in ("--budget-usd 5 ", "--claude-only", "--until "):
         assert flag in start[0], flag
+    # the comparison sample is `ai-audit compare run` (the night's ExecStartPre); this ExecStart must not enable it
+    assert "compare run" not in start[0], "compare run"
     assert "--nightly" not in svc and "--claim-night" not in svc and "ExecStartPre" not in svc and "OnSuccess" not in svc
     assert "OnCalendar=*-*-* 15:00:00" in (units / "ai-audit-pack-loop-day.timer").read_text()
 
@@ -778,17 +780,53 @@ def test_claude_only_gives_the_outside_providers_no_budget(monkeypatch, tmp_path
     assert got["provider_budgets"] == limits.pack_loop_night_usd()
 
 
+def test_only_the_nightly_run_takes_an_interrupt_as_a_request_to_stop(monkeypatch, tmp_path):
+    assert _cli_pack_loop(monkeypatch, tmp_path, "--budget-usd", "5")["stopping"] is None
+    assert _cli_pack_loop(monkeypatch, tmp_path, "--nightly", "--budget-usd", "5")["stopping"]() is False
+
+
+def test_a_ci_pass_asked_to_stop_waits_for_no_check_and_starts_no_session(tmp_path):
+    out = tmp_path / "out"
+    _index(out, [])
+    urls = {"https://h/o/r/pull/1": "red", "https://h/o/r/pull/2": "pending"}
+    prs = out / pack_loop.REPORT_DIR / pack_loop.PRS_NAME
+    prs.parent.mkdir(parents=True, exist_ok=True)
+    prs.write_text(json.dumps({u: {"pack_id": "p", "repo": "r", "checkout": str(tmp_path), "state": "pending"} for u in urls}))
+    views = {"red": {"state": "OPEN", "statusCheckRollup": [{"status": "COMPLETED", "conclusion": "FAILURE"}]},
+             "pending": {"state": "OPEN", "statusCheckRollup": [{"status": "IN_PROGRESS"}]}}
+    res = pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda *_p: 10, wait_s=3600,
+                            view=lambda u: views[urls[u]], stopping=lambda: True, sync=lambda _r: "",
+                            fixer=lambda *_a, **_k: pytest.fail("a session"), sleep=lambda _s: pytest.fail("a wait"))
+    assert {r.state: r.action for r in res}["red"] == "left"
+
+
 def test_a_run_with_no_outside_budget_leaves_their_picks_for_the_night(tmp_path, monkeypatch):
+    """A claude-only run works the Sonnet picks and leaves the comparison's outside picks: no session for them,
+    recorded as passed over, and still open so the night's run can take them."""
     out = tmp_path / "out"
     _index(out, [_e(f"m{i}", severity="MEDIUM", score=1 - i / 100, title="Off-by-one in the page count") for i in range(4)])
     grok = {"m1", "m3"}
     monkeypatch.setattr(pack_loop, "route", lambda p: pack_loop.Route(
         "xai/grok-4.7" if p.id in grok else pack_loop.SONNET, "t", "", "low-cheap" if p.id in grok else ""))
     monkeypatch.setattr(pack_loop, "checkouts", lambda: _checkout(tmp_path))
+    worked: list[str] = []
+
+    def worker(pick, **kw):
+        worked.append(pick.id)
+        return _worker({}, {f"m{i}" for i in range(4)})(pick, **kw)
+
     rep = pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=None, budget_usd=100,
-                        per_pack_usd=5, provider_budgets={}, ci=lambda *_a, **_k: [],
-                        worker=_worker({}, {f"m{i}" for i in range(4)}))
+                        per_pack_usd=5, provider_budgets={}, ci=lambda *_a, **_k: [], worker=worker)
     assert [o.pick.id for o in rep.outcomes] == ["m0", "m2"]
+    assert worked == ["m0", "m2"]  # m1 and m3 were never handed to a session
+    skips_path = out / pack_loop.REPORT_DIR / f"{pack_loop.SKIPS_PREFIX}{rep.started_at[:10]}.jsonl"
+    (line,) = [json.loads(x) for x in skips_path.read_text().splitlines()]
+    deferred = {(g["comparison"], g["reason"]): g for g in line["skips"]}[("low-cheap", "no_budget")]
+    assert deferred["n"] == 2 and set(deferred["packs"]) == grok
+    index = {e["id"]: e["status"] for e in json.loads((out / "agent_packs" / "INDEX.json").read_text())["packs"]}
+    assert index["m1"] == "open" and index["m3"] == "open"
+    again, skipped = pack_loop.select(out, checkout_map=_checkout(tmp_path))
+    assert grok <= {p.id for p in again} and not any(s["id"] in grok for s in skipped)
 
 
 # ── model tiers: which model works a pack ────────────────────────────────────

@@ -181,9 +181,9 @@ def test_egress_is_the_config_and_the_audit_apis_https_host_only():
 
 
 class FakeDocker:
-    def __init__(self, network=None, proxy="", src=None):
+    def __init__(self, network=None, proxy="", src=None, sessions=""):
         self.calls: list[list[str]] = []
-        self.network, self.proxy = network, proxy
+        self.network, self.proxy, self.sessions = network, proxy, sessions
         self.src = agent_box.image_source() if src is None else src  # the images' source label; "" = none
 
     def __call__(self, argv, **_kw):
@@ -199,6 +199,8 @@ class FakeDocker:
             self.network = {"Internal": "--internal" in a, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
         elif a[:2] == ["image", "inspect"]:
             out = self.src
+        elif a[0] == "ps":
+            out = self.sessions
         elif a[0] == "inspect":
             out, code = (self.proxy, 0) if self.proxy else ("", 1)
         return subprocess.CompletedProcess(argv, code, stdout=out, stderr="")
@@ -229,6 +231,23 @@ def test_a_network_with_a_route_out_is_refused_and_a_current_proxy_is_kept(tmp_p
     assert ["rm", "-f", CFG.proxy] in d.calls and [c for c in d.calls if c[0] == "run"]
 
 
+@pytest.mark.parametrize("network", [
+    {"Internal": True, "IPAM": {"Config": []}},
+    {"Internal": True, "IPAM": {"Config": [{}]}},
+    {"Internal": True, "IPAM": {"Config": [{"Subnet": ""}]}},
+    {"Internal": True, "IPAM": {}},
+    {"Internal": True},
+])
+def test_a_network_without_a_subnet_is_refused(tmp_path, network):
+    """Docker network inspect can omit the subnet. ensure_infra must refuse that cleanly, not crash on
+    Config[0], and must not hand an empty subnet to the proxy's BOX_ALLOW rule."""
+    cfg = dataclasses.replace(CFG, root=str(tmp_path))
+    d = FakeDocker(network=network)
+    with pytest.raises(agent_box.BoxRefused, match="recreate it with an explicit subnet"):
+        agent_box.ensure_infra(cfg, ["github.com"], run=d)
+    assert not [c for c in d.calls if c[0] == "run"]
+
+
 def test_a_proxy_in_a_restart_loop_is_replaced_with_a_tmpfs_that_survives_a_restart(tmp_path):
     """After a reboot docker restarted the proxy with its tmpfs 755 root: it failed to start every time and still
     read Running true. ensure_infra replaces it, and the new one's tmpfs mode is said outright."""
@@ -242,13 +261,15 @@ def test_a_proxy_in_a_restart_loop_is_replaced_with_a_tmpfs_that_survives_a_rest
     assert run[run.index("--tmpfs") + 1] == f"{agent_box.BOX_TMP}:mode=1777"
 
 
-def test_an_image_built_from_older_box_files_is_rebuilt_or_refused(tmp_path):
+@pytest.mark.parametrize("unattended", [True, False])
+def test_an_image_built_from_older_box_files_is_rebuilt_unless_that_cuts_off_a_session(tmp_path, unattended):
     cfg = dataclasses.replace(CFG, root=str(tmp_path))
     net = {"Internal": True, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
     with pytest.raises(agent_box.BoxRefused, match="older docker/agent-box files"):
-        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network=net, src="old"), build=False)
+        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network=net, src="old", sessions="c1\n"),
+                               unattended=True)
     d = FakeDocker(network=net, src="old")
-    agent_box.ensure_infra(cfg, ["github.com"], run=d)
+    agent_box.ensure_infra(cfg, ["github.com"], run=d, unattended=unattended)
     builds = [c for c in d.calls if c[0] == "build"]
     assert len(builds) == 2 and all(f"{agent_box.LABEL}.src={agent_box.image_source()}" in b for b in builds)
     assert ["rm", "-f", cfg.proxy] in d.calls  # a proxy from the old image is replaced too
@@ -270,7 +291,8 @@ def test_editing_a_nested_box_file_marks_images_stale(tmp_path, monkeypatch):
     cfg = dataclasses.replace(CFG, root=str(tmp_path / "box"))
     net = {"Internal": True, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
     with pytest.raises(agent_box.BoxRefused, match="older docker/agent-box files"):
-        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network=net, src=before), build=False)
+        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network=net, src=before, sessions="c1\n"),
+                               unattended=True)
     d = FakeDocker(network=net, src=before)
     agent_box.ensure_infra(cfg, ["github.com"], run=d)
     builds = [c for c in d.calls if c[0] == "build"]
@@ -305,7 +327,8 @@ def test_nul_in_box_file_content_cannot_hash_as_another_file_set(tmp_path, monke
     cfg = dataclasses.replace(CFG, root=str(tmp_path / "box"))
     net = {"Internal": True, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
     with pytest.raises(agent_box.BoxRefused, match="older docker/agent-box files"):
-        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network=net, src=labelled), build=False)
+        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network=net, src=labelled, sessions="c1\n"),
+                               unattended=True)
 
 
 def test_the_box_writes_temp_files_to_its_scratch_tmpfs_not_tmp(tmp_path):
@@ -395,6 +418,21 @@ def test_wanted_follows_the_env_then_the_config():
     assert agent_box.wanted(on, {}) and not agent_box.wanted(CFG, {})
     assert not agent_box.wanted(on, {agent_box.ENV_VAR: "0"}) and agent_box.wanted(CFG, {agent_box.ENV_VAR: "1"})
     assert agent_box.load_config().enabled  # a person turned it on (2026-12-16); turning it off is a person's commit too
+
+
+def test_a_quoted_false_does_not_enable_the_box(tmp_path):
+    """The box config is operator YAML. A quoted enabled value stays a string; bool("false") is True."""
+    path = tmp_path / "agent_box.yaml"
+    path.write_text('enabled: "false"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="enabled must be a boolean"):
+        agent_box.load_config(path)
+    path.write_text('enabled: "no"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="enabled must be a boolean"):
+        agent_box.load_config(path)
+    path.write_text("enabled: false\n", encoding="utf-8")
+    assert agent_box.load_config(path).enabled is False
+    path.write_text("enabled: true\n", encoding="utf-8")
+    assert agent_box.load_config(path).enabled is True
 
 
 # ── the pack loop's boxed session ────────────────────────────────────────────

@@ -120,6 +120,13 @@ def test_a_comment_inside_a_continuation_does_not_end_the_instruction(tmp_path: 
     assert cpr.check(tmp_path) == ["Dockerfile:1: image 'node:22' is not pinned to @sha256:<digest>"]
 
 
+def test_a_comment_ending_in_backslash_does_not_swallow_the_next_instruction(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-613697d067: a comment is not a continuation, even when it ends in `\`. Joining the
+    # next instruction onto a line that starts with `#` hid an unpinned FROM from the check.
+    _write(tmp_path, "Dockerfile", "# pin later \\\nFROM python:3.11-slim\n")
+    assert cpr.check(tmp_path) == ["Dockerfile:2: image 'python:3.11-slim' is not pinned to @sha256:<digest>"]
+
+
 def test_a_tracked_file_deleted_from_the_tree_is_not_read(tmp_path: Path) -> None:
     # pack-ai-code-auditor-ee9fbcfdcc, -8e72c9eec5: the index lists an unstaged deletion, and reading it raised
     import subprocess

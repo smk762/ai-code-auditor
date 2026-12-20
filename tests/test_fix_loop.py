@@ -1,6 +1,7 @@
 """The fix loop (auditor/fix_loop.py): an outside model's pack-loop session, with tools and no shell."""
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import subprocess
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import agent_tokens, fix_loop, model_scope
+from auditor import agent_tokens, fix_loop, model_scope, session_archive
 from conductor.hunter_tools import ToolError
 
 GROK = "xai/grok-4.7"
@@ -234,6 +235,8 @@ def test_no_secret_reaches_the_model_or_the_trace(tree: Path, tmp_path: Path, ke
     assert trace and all(b["auth"] == f"Bearer {KEY}" for b in provider.bodies)  # the key goes in the header only
     for secret in (KEY, SHARED, made["token"]):
         assert secret not in sent and secret not in trace and secret not in json.dumps(res)
+    kept = gzip.decompress((tmp_path / "out" / "pack_loop" / "transcripts" / res["transcript"]).read_bytes()).decode()
+    assert not any(secret in kept for secret in (KEY, SHARED, made["token"]))
     assert all(b["url"] == fix_loop.ENDPOINTS["xai"] for b in provider.bodies)
     tools = {t["function"]["name"] for t in json.loads(provider.bodies[0]["body"])["tools"]}
     assert tools == {"list_dir", "grep", "read_file", "write_file", "replace_in_file", "validate", "give_up"}
@@ -386,6 +389,49 @@ def test_a_session_is_told_its_limits_as_the_loop_enforces_them(tree: Path, tmp_
     assert "Few turns" not in sent[2][-1]["content"]
     assert "Few turns are left" in sent[3][-1]["content"] and "validate or give_up" in sent[3][-1]["content"]
     assert res["is_error"]
+
+
+READ = [_call("read_file", path="pkg/m.py")]
+EDIT = [_call("replace_in_file", path="pkg/m.py", old="n // size", new="-(-n // size)")]
+
+
+def _few_turns(monkeypatch) -> None:
+    monkeypatch.setattr(fix_loop, "MAX_TURNS", 3)
+    monkeypatch.setattr(fix_loop, "EXTRA_TURNS", 2)
+
+
+@pytest.mark.parametrize("last", [READ, "thinking aloud"])
+def test_a_session_with_edits_at_the_turn_cap_gets_extra_turns_to_validate(tree: Path, tmp_path: Path, keys,
+                                                                          outside_models_allowed, monkeypatch, last) -> None:
+    _few_turns(monkeypatch)
+    provider = Provider(READ, FIX, last, VALIDATE)
+    res, prs = _run(tree, provider, Api(RESOLVED), tmp_path)
+    assert res["result"].startswith("RESULT: resolved") and len(prs) == 1 and res["num_turns"] == 4
+    told = json.loads(provider.bodies[3]["body"])["messages"][-1]["content"]
+    assert "[loop: 2 of 5 turns left" in told and "extra turns to finish the edits" in told
+    assert "extra turns" not in provider.bodies[2]["body"]  # not promised before the cap
+    trace = next((tmp_path / "out" / "pack_loop" / "fix_loop").glob("*.json"))
+    assert [r for r in json.loads(trace.read_text())["trace"] if "extra_turns" in r] == [{"turn": 3, "extra_turns": 2}]
+
+
+def test_extra_turns_come_once_and_only_after_an_edit_that_worked(tree: Path, tmp_path: Path, keys,
+                                                                  outside_models_allowed, monkeypatch) -> None:
+    _few_turns(monkeypatch)
+    missed = [_call("replace_in_file", path="pkg/m.py", old="not there", new="x")]
+    for turns, used in (([READ] * 9, 3), ([missed] * 9, 3), ([EDIT, *[READ] * 9], 5)):
+        provider = Provider(*turns)
+        res, prs = _run(tree, provider, Api(), tmp_path)
+        assert res["subtype"] == "error_turns" and len(provider.bodies) == used and prs == []
+        assert f"{used} turns" in res["result"]
+        assert _git(tree, "status", "--porcelain") == ""
+
+
+def test_the_dollar_cap_still_binds_an_extra_turn(tree: Path, tmp_path: Path, keys, outside_models_allowed,
+                                                  monkeypatch) -> None:
+    _few_turns(monkeypatch)
+    provider = Provider(EDIT, READ, READ, READ, usage=(100_000, 200))
+    res, _ = _run(tree, provider, Api(), tmp_path, budget_usd=0.85)
+    assert res["subtype"] == "error_budget" and len(provider.bodies) == 3 and res["total_cost_usd"] <= 0.85
 
 
 def test_the_loops_commit_and_push_run_no_hook_and_carry_no_secret(tree: Path, tmp_path: Path, keys,
@@ -1015,3 +1061,27 @@ def test_api_open_caps_oversized_response(monkeypatch) -> None:
     with pytest.raises(ValueError, match="exceeded"):
         api._open("GET", "/audit/packs/p1/brief", None)
     assert seen_args and seen_args[0] is not None and seen_args[0] > 0
+
+
+def test_a_fix_loop_session_keeps_what_a_replay_needs(tree, tmp_path, keys, outside_models_allowed) -> None:
+    provider = Provider(FIX, VALIDATE)
+    res, _ = _run(tree, provider, Api(RESOLVED), tmp_path)
+    kept = json.loads(gzip.decompress(
+        (tmp_path / "out" / "pack_loop" / "transcripts" / res["transcript"]).read_bytes()))
+    last = json.loads(provider.bodies[-1]["body"])
+    assert kept["messages"][:len(last["messages"])] == last["messages"] and kept["tools"] == last["tools"]
+    assert kept["max_tokens"] == last["max_tokens"] and kept["harness_commit"] == session_archive.harness_commit()
+    assert res["prompt_sha"] == kept["prompt_sha"] != ""
+
+
+def test_the_model_the_provider_names_is_recorded(tree, tmp_path, keys, outside_models_allowed) -> None:
+    inner = Provider(FIX, VALIDATE)
+
+    def post(url, **kw):
+        resp = inner(url, **kw)
+        body = {**resp.json(), "model": "grok-4.7-0101"}
+        resp.json = lambda: body
+        return resp
+
+    res, _ = _run(tree, post, Api(RESOLVED), tmp_path)
+    assert res["served_models"] == ["grok-4.7-0101"]

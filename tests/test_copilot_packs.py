@@ -137,3 +137,18 @@ def test_extraction_report_is_read_from_the_configured_output_dir(tmp_path: Path
     monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     resp = CopilotEngine(search=_Search(), graph=None).ask("show the top extraction candidate", enable_notes=False)
     assert resp.answer.startswith("Shared retry is currently top-ranked")
+
+
+def test_notes_tmp_and_lock_stay_beside_the_notes_file(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-8209a223ef
+    import copilot.context_orchestrator as co
+
+    notes = tmp_path / "notes.md"
+    notes.write_text("## old\n" + ("x" * 300_000) + "\n")
+    orch = ContextOrchestrator(ContextOptions(notes_path=str(notes), enable_subagents=False))
+    orch.orchestrate(query="hello", semantic_hits=[])
+    assert notes.exists()
+    assert (tmp_path / "notes.md.lock").exists()
+    src = Path(co.__file__).read_text()
+    assert "safe_join(path.parent, path.name + \".lock\"" in src
+    assert "safe_join(path.parent, path.name + \".tmp\"" in src

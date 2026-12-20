@@ -21,6 +21,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, TypeVar
 
+from argus_cortex.fs import safe_join
+
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -30,18 +32,18 @@ T = TypeVar("T")
 
 def state_path(output_dir: str | Path, name: str = "rotation.json") -> Path:
     """The nightly record by default; the weekly Opus pass keeps its own (``weekly_rotation.json``)."""
-    return Path(output_dir) / "conductor" / name
+    return safe_join(Path(output_dir) / "conductor", name, label="rotation record")
 
 
 def load(output_dir: str | Path, name: str = "rotation.json") -> dict[str, dict[str, str]]:
-    p = state_path(output_dir, name)
     try:
+        p = state_path(output_dir, name)
         data = json.loads(p.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
-    except (OSError, ValueError) as exc:  # ValueError: bad JSON or a non-UTF-8 byte
+    except (OSError, ValueError) as exc:  # ValueError: bad JSON, a non-UTF-8 byte, or a refused name
         # An unreadable record only costs ordering: every repo reads as never hunted.
-        logger.warning("rotation record unreadable (%s): %s", p, exc)
+        logger.warning("rotation record unreadable (%s): %s", name, exc)
         return {}
     return data if isinstance(data, dict) else {}
 

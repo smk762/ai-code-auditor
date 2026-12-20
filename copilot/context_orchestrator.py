@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
+from argus_cortex.fs import safe_join
 from argus_cortex.timestamps import utc_now_iso
 
 
@@ -43,7 +44,8 @@ _NOTES_TAIL_BYTES = 16 * 1024
 @contextmanager
 def _notes_lock(path: Path):
     """Serialise writers of one notes file (a sidecar lock: trimming replaces the file itself)."""
-    with open(path.with_name(path.name + ".lock"), "a") as fh:
+    lock = safe_join(path.parent, path.name + ".lock", label="notes lock")
+    with open(lock, "a") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         try:
             yield
@@ -71,7 +73,7 @@ def _trim_notes(path: Path) -> None:
     header = re.search(r"^## ", tail, re.MULTILINE)
     if header:
         tail = tail[header.start():]
-    tmp = path.with_name(path.name + ".tmp")
+    tmp = safe_join(path.parent, path.name + ".tmp", label="notes tmp")
     tmp.write_text(tail, encoding="utf-8")
     tmp.replace(path)
 

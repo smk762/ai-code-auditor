@@ -37,8 +37,13 @@ export function CycleDetail({ id, onChanged, next }: { id: string; onChanged?: (
     await changed(await save("Not saved", async () => {
       const out = await send("post", "/audit/cycles/{cycle_id}/decision", { path: { cycle_id: id } }, { status, note });
       await reload(); // before the buttons work again, so a second click can't decide on what was there before
-      return status === "approved" && out.pack_id
-        ? <>Approved: pack <a href={packUrl(out.pack_id)}>{out.pack_id}</a> is {out.status}</> : <>Dismissed {id}</>;
+      // Branch on the decision that was saved. A pack is optional: an approval with none is still an approval.
+      if (status === "approved") {
+        return out.pack_id
+          ? <>Approved: pack <a href={packUrl(out.pack_id)}>{out.pack_id}</a> is {out.status}</>
+          : <>Approved {id}</>;
+      }
+      return <>Dismissed {id}</>;
     }));
   };
   const withdraw = async () => changed(await save("Not changed", async () => {

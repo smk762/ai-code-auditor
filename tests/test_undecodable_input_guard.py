@@ -17,8 +17,9 @@ A strict decode is
 
 Three more rules cover what that one can't see. They run on product code only, not on ``tests/`` (#771):
 
-* ``UDI002``: a file decoded whole, then parsed line by line with ``json.loads`` in a ``try`` inside the loop. The
-  loop means to lose one bad line, but one bad byte loses every line (caught outside) or crashes the caller.
+* ``UDI002``: a file decoded whole, then parsed line by line with ``json.loads`` in a ``try`` inside the loop whose
+  handler catches ``ValueError`` or ``json.JSONDecodeError`` and does not re-raise. The loop means to lose one bad
+  line, but one bad byte loses every line (caught outside) or crashes the caller.
 * ``UDI003``: a ``git`` process decoded strictly while it may print repo content (a subcommand in
   ``_GIT_CONTENT``, or one only known at run time), or a runner that decodes whatever command its caller passes
   (``args`` or ``*args``). A command built in a local name is followed to the list assigned to it.
@@ -156,10 +157,41 @@ def _binding(n: ast.AST) -> tuple[str, ast.expr] | None:
     return None
 
 
+def _json_loads(node: ast.AST) -> bool:
+    """``json.loads(...)`` exactly: not ``pickle.loads``, ``yaml.loads``, or a bare ``loads``."""
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "loads"
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == "json")
+
+
+def _reraises(node: ast.AST) -> bool:
+    """A ``raise`` that leaves *node*. One inside a nested function or class does not."""
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, _SCOPES):
+            continue
+        if isinstance(child, ast.Raise) or _reraises(child):
+            return True
+    return False
+
+
+def _swallows_json_error(handler: ast.ExceptHandler) -> bool:
+    """Catches ``ValueError`` or ``json.JSONDecodeError`` and does not re-raise."""
+    t = handler.type
+    if t is None:
+        return False
+    elts = t.elts if isinstance(t, ast.Tuple) else [t]
+    catches = any((isinstance(e, ast.Name) and e.id in {"ValueError", "JSONDecodeError"})
+                  or (isinstance(e, ast.Attribute) and e.attr == "JSONDecodeError"
+                      and isinstance(e.value, ast.Name) and e.value.id == "json")
+                  for e in elts)
+    return catches and not _reraises(handler)
+
+
 def _parses_lines_in_a_try(loop: ast.For | ast.AsyncFor) -> bool:
+    """The loop means to lose one bad JSON line: ``json.loads`` in a ``try`` that swallows the decode error."""
     tries = [t for stmt in loop.body for t in ast.walk(stmt) if isinstance(t, ast.Try)]
-    return any(isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "loads"
-               for t in tries for stmt in t.body for c in ast.walk(stmt))
+    return any(any(_swallows_json_error(h) for h in t.handlers)
+               and any(_json_loads(c) for stmt in t.body for c in ast.walk(stmt))
+               for t in tries)
 
 
 def _whole_file_jsonl(scope: ast.AST) -> list[ast.Call]:
@@ -302,6 +334,62 @@ def test_fires_on_the_unguarded_fixture() -> None:
 
 def test_silent_on_the_guarded_fixture() -> None:
     assert hits(FIXTURES / "guarded.py") == []
+
+
+def test_a_line_loop_is_udi002_only_when_json_loads_is_swallowed(tmp_path: Path) -> None:
+    """A whole-file decode is UDI002 only when the loop skips one bad JSON line. ``pickle.loads``, a handler for
+    another error, or a handler that re-raises is not that loop, so the strict read it iterates must not be flagged."""
+    src = tmp_path / "rows.py"
+    src.write_text(
+        "import json\n"
+        "import pickle\n"
+        "\n"
+        "def pickle_rows(path):\n"
+        "    for line in path.read_text(encoding='utf-8').splitlines():\n"
+        "        try:\n"
+        "            pickle.loads(line)\n"
+        "        except ValueError:\n"
+        "            continue\n"
+        "\n"
+        "def wrong_error(path):\n"
+        "    for line in path.read_text(encoding='utf-8').splitlines():\n"
+        "        try:\n"
+        "            json.loads(line)\n"
+        "        except OSError:\n"
+        "            continue\n"
+        "\n"
+        "def reraises(path):\n"
+        "    for line in path.read_text(encoding='utf-8').splitlines():\n"
+        "        try:\n"
+        "            json.loads(line)\n"
+        "        except json.JSONDecodeError:\n"
+        "            raise\n"
+        "\n"
+        "def raises_other(path):\n"
+        "    for line in path.read_text(encoding='utf-8').splitlines():\n"
+        "        try:\n"
+        "            json.loads(line)\n"
+        "        except ValueError:\n"
+        "            raise RuntimeError('bad line')\n"
+        "\n"
+        "def skips(path):\n"
+        "    out = []\n"
+        "    for line in path.read_text(encoding='utf-8').splitlines():  # expect: UDI002\n"
+        "        try:\n"
+        "            out.append(json.loads(line))\n"
+        "        except (OSError, json.JSONDecodeError):\n"
+        "            continue\n"
+        "    return out\n"
+        "\n"
+        "def skips_value_error(path):\n"
+        "    for line in path.read_text(encoding='utf-8').splitlines():  # expect: UDI002\n"
+        "        try:\n"
+        "            json.loads(line)\n"
+        "        except ValueError:\n"
+        "            continue\n",
+        encoding="utf-8",
+    )
+    assert [(line, code) for line, code, _ in hits(src)] == _expected(src)
 
 
 def test_only_the_first_rule_runs_on_test_code() -> None:

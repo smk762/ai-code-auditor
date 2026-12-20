@@ -340,7 +340,14 @@ def _deps(repo_path: str, sha: str, sub: str) -> set[str]:
         for key in ("dependencies", "peerDependencies", "optionalDependencies"):
             out |= {f"js:{k}" for k in (pkg.get(key) or {}) if isinstance(pkg.get(key), dict)}
         bins = pkg.get("bin")
-        out |= {f"cli:{k}" for k in bins} if isinstance(bins, dict) else set()
+        if isinstance(bins, dict):
+            out |= {f"cli:{k}" for k in bins}
+        elif isinstance(bins, str) and isinstance(name := pkg.get("name"), str):
+            # npm: a string bin is one command, named after the package with an @scope/ prefix removed
+            slash = name.find("/")
+            bare = name[slash + 1:] if name.startswith("@") and slash > 1 else name
+            if bare:
+                out.add(f"cli:{bare}")
     return out
 
 

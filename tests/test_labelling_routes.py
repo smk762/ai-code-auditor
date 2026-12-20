@@ -67,12 +67,14 @@ def test_a_queue_answers_whole_or_as_ids_or_as_one_item(queues, path: str, extra
 
 def test_no_form_of_a_blind_queue_says_what_it_hides(queues) -> None:
     for params in ({}, {"index": "1"}, {"id": "b"}):
-        text = queues.get("/audit/outcome-labels.json", params=params).text
-        assert "validator_gap" not in text and '"cause"' not in text
+        resp = queues.get("/audit/outcome-labels.json", params=params)
+        assert resp.status_code == 200  # a 404/500 body can omit the hidden fields and pass a negative check
+        assert "validator_gap" not in resp.text and '"cause"' not in resp.text
     for params in ({}, {"index": "1"}, {"id": "c>d"}):
         for round_ in ("", "matched"):
-            text = queues.get("/audit/recurrence-labels.json", params={**params, "round": round_}).text
-            assert '"distance"' not in text and '"matched": true' not in text and '"matched":true' not in text
+            resp = queues.get("/audit/recurrence-labels.json", params={**params, "round": round_})
+            assert resp.status_code == 200
+            assert '"distance"' not in resp.text and '"matched": true' not in resp.text and '"matched":true' not in resp.text
 
 
 def test_harm_candidates_read_the_mirror_only_for_the_item_shown(queues) -> None:

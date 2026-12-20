@@ -47,9 +47,20 @@ def test_a_line_of_stitched_module_code_is_placed_in_its_own_run():
     assert [finding_line(n, unit) for n in (1, 2, 3)] == [4, 5, 40]
 
 
-def test_a_cached_reply_follows_a_unit_that_moved():
+def test_a_cached_reply_follows_a_unit_that_moved(tmp_path, monkeypatch):
+    # The review key hashes the unit's text, not its place, so a move is a cache hit. The stored
+    # reply still counts lines from the top of that text; analyze_code must place them in the file
+    # the unit now occupies, not where it sat when the reply was cached.
+    from auditor.llm_cache import ReviewCache
+
     reply = '[{"title": "a", "line": 2}]'
-    assert [_parse_findings_json(reply, _unit(_CODE, start=s))[0].line for s in (10, 500)] == [11, 501]
+    calls = []
+    client = _ollama("http://packs-cache/api/generate")
+    client.cache = ReviewCache(tmp_path / "cache.db", ttl_days=1)
+    monkeypatch.setattr(client, "generate", lambda prompt, **kw: calls.append(prompt) or reply)
+    placed = [client.analyze_code(_unit(_CODE, start=s))[0].line for s in (10, 500)]
+    assert len(calls) == 1 and client.cache_hits == 1
+    assert placed == [11, 501]
 
 
 @pytest.mark.parametrize("text", [

@@ -401,6 +401,8 @@ def _find_sent(llm: LLMClient, cache: ReviewCache, n: int, since: float) -> Any:
         counts = ("processing", "succeeded", "errored", "canceled", "expired")
         found = [b for b in listed if str(b.id) not in seen and b.created_at.timestamp() >= since - 60
                  and sum(int(getattr(b.request_counts, c, 0) or 0) for c in counts) == n]
+    except BatchMaybeSent:
+        raise  # a page cap is a busy account, not a failure to list
     except Exception as exc:
         raise BatchMaybeSent(f"the API's batches can't be listed: {exc}") from exc
     if len(found) > 1:

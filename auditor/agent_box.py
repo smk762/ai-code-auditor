@@ -107,8 +107,12 @@ class BoxConfig:
 
 def load_config(path: Path | None = None) -> BoxConfig:
     raw = yaml.safe_load((path or CONFIG_PATH).read_text(encoding="utf-8")) or {}
+    # YAML leaves a quoted "false"/"no" as a string, and bool("false") is True — that would turn the box on.
+    enabled = raw.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ValueError(f"agent box config: enabled must be a boolean, got {enabled!r}")
     limits = {k: str(v) for k, v in (raw.get("limits") or {}).items()}
-    return BoxConfig(enabled=bool(raw.get("enabled")), image=str(raw.get("image") or BoxConfig.image),
+    return BoxConfig(enabled=enabled, image=str(raw.get("image") or BoxConfig.image),
                      proxy_image=str(raw.get("proxy_image") or BoxConfig.proxy_image),
                      network=str(raw.get("network") or BoxConfig.network),
                      proxy=str(raw.get("proxy") or BoxConfig.proxy), root=str(raw.get("root") or BoxConfig.root),
@@ -220,35 +224,51 @@ def image_source() -> str:
     return h.hexdigest()[:16]
 
 
-def ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner = subprocess.run, build: bool = True) -> None:
+def _sessions_running(run: Runner) -> bool:
+    """Whether any session's container is up. Raises when docker can't say."""
+    return bool(_docker(["ps", "-q", "--filter", f"label={LABEL}.session"], run=run).stdout.strip())
+
+
+def ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner = subprocess.run, unattended: bool = False) -> None:
     """The box network (``--internal``: no route out), both images, and the proxy on it with *hosts* allowed.
+    An image that is missing or built from older ``docker/agent-box/`` files is built here. That replaces the proxy,
+    which cuts off every session using it, so an *unattended* caller (a session about to start) is refused instead
+    while another session runs; its pack stays open for a later run.
     A proxy whose allowlist or subnet differs from *hosts* is replaced. Concurrent lanes take turns (a lock under
     the box root), so one lane never replaces the proxy another has just made current, nor races it for its name."""
     try:
         cfg.root_path.mkdir(mode=0o700, parents=True, exist_ok=True)
         with open(cfg.root_path / ".infra.lock", "a", encoding="utf-8") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            _ensure_infra(cfg, hosts, run=run, build=build)
+            _ensure_infra(cfg, hosts, run=run, unattended=unattended)
     except (subprocess.SubprocessError, OSError, ValueError, KeyError, IndexError) as exc:
         detail = getattr(exc, "stderr", "") or str(exc)
         raise BoxRefused(f"the box network or proxy couldn't be set up: {type(exc).__name__}: {detail}"[:400]) from None
 
 
-def _ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner, build: bool) -> None:
+def _ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner, unattended: bool) -> None:
     if _docker(["network", "inspect", cfg.network], run=run, check=False).returncode != 0:
         _docker(["network", "create", "--internal", "--label", f"{LABEL}=1", cfg.network], run=run)
     net = json.loads(_docker(["network", "inspect", cfg.network], run=run).stdout)[0]
     if not net.get("Internal"):
         raise BoxRefused(f"docker network {cfg.network} exists but isn't --internal: remove it and run again")
-    subnet = net["IPAM"]["Config"][0]["Subnet"]
+    # A network created without an explicit subnet, or whose IPAM was altered, can have an empty Config.
+    # Indexing it would crash; an empty subnet would also be wrong in the proxy's BOX_ALLOW rule.
+    configs = (net.get("IPAM") or {}).get("Config")
+    first = configs[0] if isinstance(configs, list) and configs else None
+    subnet = first.get("Subnet") if isinstance(first, dict) else None
+    if not isinstance(subnet, str) or not subnet:
+        raise BoxRefused(f"docker network {cfg.network} has no subnet: remove it and recreate it with an explicit subnet")
     src = image_source()
     for image, dockerfile in ((cfg.image, "Dockerfile"), (cfg.proxy_image, "proxy.Dockerfile")):
         got = _docker(["image", "inspect", "-f", "{{index .Config.Labels \"" + LABEL + ".src\"}}", image], run=run,
                       check=False)
         if got.returncode != 0 or got.stdout.strip() != src:
-            if not build:
-                state = "missing" if got.returncode != 0 else "built from older docker/agent-box files"
-                raise BoxRefused(f"image {image} is {state}: run `ai-audit agent-box setup`")
+            state = "missing" if got.returncode != 0 else "built from older docker/agent-box files"
+            if unattended and _sessions_running(run):
+                raise BoxRefused(f"image {image} is {state}, and a rebuild would cut off the box session running now: "
+                                 "the next session to start with none running rebuilds it")
+            logger.info("agent-box: image %s is %s: building it", image, state)
             _docker(["build", "-q", "--label", f"{LABEL}.src={src}", "-t", image, "-f", str(DOCKER_DIR / dockerfile),
                      str(DOCKER_DIR)], run=run, timeout=1800)
     want = egress_digest(hosts, subnet, src)
@@ -396,6 +416,13 @@ def transcript(box: Box, session_id: str) -> Path | None:
     return None
 
 
+def only_transcript(box: Box) -> Path | None:
+    """The box's one transcript, for a session that ended without giving its id (a timeout); None when it has none
+    or several. The same checks as :func:`transcript`."""
+    ids = {p.stem for p in (box.state / "projects").glob("*/*.jsonl")}
+    return transcript(box, ids.pop()) if len(ids) == 1 else None
+
+
 PR_CLOCK_SKEW = timedelta(minutes=5)  # GitHub's clock against the host's
 
 
@@ -465,9 +492,11 @@ SWEEP_AGE_S = 6 * 3600  # past any session's timeout: a younger dir may be a box
 KEPT_AGE_S = 7 * 86400  # a kept box (no PR) waits this long for a person
 
 
-def sweep(cfg: BoxConfig, *, run: Runner = subprocess.run, now: float | None = None) -> list[str]:
+def sweep(cfg: BoxConfig, *, run: Runner = subprocess.run, now: float | None = None,
+          before: Callable[[Box], Any] | None = None) -> list[str]:
     """At a loop's start: every box dir older than :data:`SWEEP_AGE_S` with no running container (a killed
-    run), and its stopped container. Their packs' claims expire as stale claims do."""
+    run), and its stopped container. Their packs' claims expire as stale claims do. *before* gets each box just
+    before its dir goes (the loop keeps its conversation)."""
     import time
 
     now = time.time() if now is None else now
@@ -496,6 +525,8 @@ def sweep(cfg: BoxConfig, *, run: Runner = subprocess.run, now: float | None = N
                         logger.info("agent-box: %s is kept (no PR); remove it once looked at", d)
                     continue
                 _docker(["rm", "-f", f"argus-box-{d.name}"], run=run, check=False, timeout=60)
+                if before is not None:
+                    before(Box(name=d.name, dir=d, branch="", slug=""))
                 shutil.rmtree(d, ignore_errors=True)
                 removed.append(d.name)
             except (subprocess.SubprocessError, OSError) as exc:

@@ -286,6 +286,30 @@ def test_get_opens_only_https(check, monkeypatch, url) -> None:
     assert opened == []
 
 
+def test_flow_served_caps_the_response(monkeypatch) -> None:
+    # pack-ai-code-auditor-204d592522
+    m = _migrate()
+    huge = b"# Agent coding packs for argus-x " + b"a" * (1024 * 1024 + 64)
+    seen: list[int | None] = []
+
+    class _Huge:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n: int | None = None) -> bytes:
+            seen.append(n)
+            return huge if n is None or n < 0 else huge[:n]
+
+    from auditor import http_open
+    monkeypatch.setattr(http_open, "urlopen", lambda url, timeout=20: _Huge())
+    why = m.flow_served("argus-x", base="https://audit.example")
+    assert "exceeded" in why
+    assert seen and seen[0] is not None and seen[0] > 0
+
+
 def test_a_redirect_to_another_scheme_is_refused(check) -> None:
     import urllib.request
     req = urllib.request.Request(check.repo_url("o/r"))
