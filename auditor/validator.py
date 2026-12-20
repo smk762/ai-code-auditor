@@ -29,11 +29,12 @@ from packaging.utils import canonicalize_name
 
 from argus_cortex.fs import PathRefused, safe_join
 
+from auditor.change_kinds import is_test_file
 from auditor.config import RepoConfig
 from auditor.contracts import ValidationResult
 from auditor.repo_resolver import resolve_repo_path
 from auditor.safe_paths import tree_file
-from auditor.install_cause import public_cause
+from auditor.install_cause import public_cause, without_passed_retries
 from auditor.proc import child_env, run as proc_run
 from auditor import netns, tripwire, validate_cache, validate_result_cache
 from auditor.validate_base_cache import BaseRuns
@@ -1102,7 +1103,7 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                      env=child_env(PIP_CACHE_DIR=str(pip_cache), PIP_CONFIG_FILE=os.devnull, **own))
         except subprocess.CalledProcessError as exc:
             shutil.rmtree(venv, ignore_errors=True)
-            return None, ((exc.stderr or exc.stdout or "").strip()[-800:] or str(exc))
+            return None, (without_passed_retries(exc.stderr or exc.stdout or "").strip()[-800:] or str(exc))
         except (subprocess.TimeoutExpired, OSError) as exc:
             shutil.rmtree(venv, ignore_errors=True)
             return None, str(exc)
@@ -1714,7 +1715,15 @@ def _env_gap_cause(res: ValidationResult, root: Path, tree: Path, changed: list[
     for p in (Path(f) for f in changed if not (tree / f).is_file()):
         if p.is_relative_to(here):
             parts = p.relative_to(here).with_suffix("").parts
-            removed.append("." + ".".join(parts[1:] if parts[0] == "src" else parts) + ".")
+            removed.append("." + ".".join(parts) + ".")
+            if parts[0] == "src":
+                removed.append("." + ".".join(parts[1:]) + ".")
+            # a package gone whole from beside the tests, whose folder pytest puts on the path (tests/helpers/)
+            gone = tree / p.parent
+            while not gone.parent.exists():
+                gone = gone.parent
+            if not gone.exists() and p.name != "__init__.py" and not is_test_file(p.name) and any(gone.parent.glob("test_*.py")):
+                removed.append(f".{gone.name}.")
     own: list[str] = []
     unsure: list[str] = []
     lacks: list[str] = []

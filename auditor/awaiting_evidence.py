@@ -21,7 +21,7 @@ Each night (``run_quietly``, from the nightly pipeline; ``ai-audit awaiting-evid
      the reason: retrying one commit on one validator forever changes nothing.
    * **failed** (a test failed), **weak** (passed, but a pack wasn't resolved), **unrunnable** (skipped for a
      reason a retry won't change, such as no project to run), **rejected** (a 4xx other than 409 or 429, which
-     retry uncounted like a 5xx, and 408, which counts like a timeout), **no_packs**, **no_patch**: hand it
+     retry uncounted like a 5xx other than 504; 408 and 504 count like a timeout), **no_packs**, **no_patch**: hand it
      to a person.
 
 A new commit on the PR resets its count. The label means "a draft only for want of evidence": an agent
@@ -154,7 +154,9 @@ def _comment(o: Outcome) -> str:
 def _client_timeout(exc: BaseException) -> bool:
     """Whether a POST failed by waiting too long for the answer (the server may still be running it)."""
     if isinstance(exc, urllib.error.HTTPError):
-        return exc.code == 408  # a proxy or server gave up waiting: the run may still be going
+        # 504: a proxy timed out waiting for the upstream, so the run may still be going.
+        # 408: no complete answer; counted the same way so this commit is not retried forever.
+        return exc.code in (504, 408)
     reason = getattr(exc, "reason", None)
     return isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError) or "timed out" in str(exc).lower()
 
@@ -200,8 +202,8 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
             except Exception as exc:  # noqa: BLE001 — the API being down retries next night, uncounted
                 code = exc.code if isinstance(exc, urllib.error.HTTPError) else None
                 if _client_timeout(exc):
-                    # no answer in time (a client timeout or a 408): counted like a run that timed out, so it
-                    # can't retry this commit every night
+                    # no answer in time (a client timeout, a 408, or a proxy 504): counted like a run that
+                    # timed out, so it can't retry this commit every night
                     o.result, o.detail = "env", f"validate_patch didn't answer in time: {exc}"[:300]
                     o.env_failures += 1
                     if o.env_failures >= MAX_ENV_FAILURES:
@@ -211,7 +213,7 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
                     # the request itself is wrong (an unknown pack, a bad diff): resending won't help
                     o.result, o.detail = "rejected", f"validate_patch answered {exc.code}: {_http_detail(exc)}"[:500]
                 else:
-                    # 409/429, a 5xx or the API down: resending next night can succeed
+                    # 409/429, a 5xx other than 504, or the API down: resending next night can succeed
                     o.result = "error"
                     o.detail = f"validate_patch answered {code}" if code else f"validate_patch failed: {exc}"[:300]
                     return o

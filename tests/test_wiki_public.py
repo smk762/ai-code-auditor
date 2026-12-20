@@ -379,6 +379,14 @@ def test_scrubber_keeps_backslashes_in_neutral_descriptions() -> None:
     assert scrub("calls secretsvc") == r"calls an external C:\\svc \\d service"
 
 
+def test_scrubber_unicode_casefold_does_not_raise() -> None:
+    # (?i) folds U+017F (ſ) onto "s" and U+0130 (İ) onto "i", but the span's .lower()
+    # is not the ASCII lookup key, so indexing it raised KeyError and aborted a scrub.
+    scrub = public.Scrubber(["argus-quarry"], {"filehost": "an external service"})
+    out = scrub("see argu\u017f-quarry, f\u0130lehost, Argus-Quarry and FILEHOST")
+    assert out == "see argu\u017f-quarry, f\u0130lehost, an internal host and an external service"
+
+
 def test_pypi_name_without_repo_path_is_none(tmp_path: Path, monkeypatch) -> None:
     (tmp_path / "pyproject.toml").write_text('[project]\nname = "cwd-project"\n')
     monkeypatch.chdir(tmp_path)

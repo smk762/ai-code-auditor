@@ -142,6 +142,22 @@ def gate(text: str, denylist: list[str], private_names: list[str]) -> tuple[str,
 
 # ── scrubbing the inputs of the public variant ("placeholders at the source") ──
 
+def _ascii_ci_term(term: str) -> str:
+    """Escape ``term`` so only ASCII letters fold case.
+
+    ``(?i)`` folds extra Unicode letters onto ASCII (ſ matches s, İ matches i).
+    The matched span's ``.lower()`` is then not a lookup key, and ``re.sub`` raises
+    KeyError. Keys are the lowercased names, so ASCII case classes are enough.
+    """
+    parts: list[str] = []
+    for ch in term:
+        if "a" <= ch <= "z":
+            parts.append(f"[{ch}{ch.upper()}]")
+        else:
+            parts.append(re.escape(ch))
+    return "".join(parts)
+
+
 @dataclass
 class Scrubber:
     """Replaces private names and deny-listed terms in model inputs with neutral wording.
@@ -159,9 +175,11 @@ class Scrubber:
         lookup = {t.lower(): "an internal host" for t in self.denylist if t}
         lookup |= {n.lower(): desc for n, desc in self.private.items() if n}
         if lookup:
-            alt = "|".join(re.escape(t) for t in sorted(lookup, key=len, reverse=True))
-            text = re.sub(rf"(?i)(?<![A-Za-z0-9])(?:{alt})(?![A-Za-z0-9])",
-                          lambda m: lookup[m.group(0).lower()], text)
+            # ASCII case only, and never index a span that is not a key: (?i) can match
+            # a Unicode fold (ſ, İ) whose .lower() is not the lowercased name
+            alt = "|".join(_ascii_ci_term(t) for t in sorted(lookup, key=len, reverse=True))
+            text = re.sub(rf"(?<![A-Za-z0-9])(?:{alt})(?![A-Za-z0-9])",
+                          lambda m: lookup.get(m.group(0).lower(), m.group(0)), text)
         text = _PATHS.sub("<path>", text)
         text = _LAN_HOST.sub("<host>", text)
         # replace exactly the matched spans: str.replace would also hit "10.0.0.1" inside "110.0.0.12"

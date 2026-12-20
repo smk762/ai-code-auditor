@@ -124,6 +124,52 @@ def test_a_failed_rerun_is_not_read_as_found_nothing_and_cannot_pass_the_gate(tm
     assert json.loads((tmp_path / prompt_gate.GATE_NAME).read_text())["status"] == "insufficient"
 
 
+def test_rerun_audit_trail_keeps_identifiers_when_the_payload_repeats_them(tmp_path: Path, monkeypatch) -> None:
+    """A model or judge payload that carries arm, unit, or labels must not replace those fields in
+    raw_rerun.jsonl / judgements_rerun.jsonl. Those files are the gate's audit trail, and the payload is spread
+    into the record."""
+    import json
+
+    from auditor import prompt_gate
+    from auditor.contracts import CodeUnit
+
+    me = _load(monkeypatch)
+    monkeypatch.setattr(prompt_gate, "MIN_MEDIUM", 1)
+    inc, cand = me.Arm("v2", "m", "low", "v2"), me.Arm("v3", "m", "low", "v3")
+    unit = CodeUnit(id="u1", repo="r", file_path="u1.py", symbol="f", kind="function", language="python",
+                    start_line=1, end_line=3, raw_text="def f(x):\n    return run(x)\n")
+    first = {"u1": {"judgement": {"missed_issues": [], "findings": [
+        {"id": "F1", "verdict": "real", "issue_key": "g", "true_severity": "MEDIUM"}]}}}
+    first_labels = {"u1": {"F1": "v3"}}
+    judgements, labels = dict(first), dict(first_labels)
+    real_labels = {"F1": "v3"}
+
+    def fake_call(client, arm, content, max_tokens, schema=None):
+        # the model reply is another service's dict; nothing stops it carrying the record's own field names
+        return {"text": json.dumps([{"title": "g", "severity": "MEDIUM", "line": 2}]), "cost": 0.001,
+                "arm": "spoofed-arm", "unit": "spoofed-unit", "stop_reason": "end_turn"}
+
+    def run_judges(extras, phase):
+        for uid in extras:
+            judgements[uid] = {"judgement": first[uid]["judgement"], "cost": 0.002,
+                               "unit": "spoofed-unit", "labels": {"F1": "spoofed-arm"}, "shown": []}
+            labels[uid] = real_labels
+
+    monkeypatch.setattr(me, "call", fake_call)
+    monkeypatch.setattr(me, "MODE", "sync")
+    me.run_compare(object(), ("v2", "v3"), {"v2": inc, "v3": cand}, [inc, cand], {},
+                   {("v2", "u1"): "p", ("v3", "u1"): "p"}, judgements, labels, first, first_labels,
+                   run_judges, tmp_path, 1, {"u1": unit})
+    rows = [json.loads(line) for line in (tmp_path / "raw_rerun.jsonl").read_text().splitlines()]
+    assert {(r["arm"], r["unit"]) for r in rows} == {("v2", "u1"), ("v3", "u1")}
+    assert all(r["stop_reason"] == "end_turn" and "text" not in r for r in rows)
+    judged = [json.loads(line) for line in (tmp_path / "judgements_rerun.jsonl").read_text().splitlines()]
+    assert len(judged) == 1
+    assert judged[0]["unit"] == "u1"
+    assert judged[0]["labels"] == real_labels
+    assert judged[0]["cost"] == 0.002
+
+
 # ── batched by default (the owner, 2026-12-10: half price; nobody waits on an eval) ───────────────────────────
 
 class _Killed(BaseException):
