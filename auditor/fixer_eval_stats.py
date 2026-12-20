@@ -67,7 +67,8 @@ def load(path: Path) -> list[dict[str, Any]]:
         try:
             line = raw.decode("utf-8")
             row = json.loads(line)
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        # RecursionError: json.loads on a pathologically nested value, not a JSONDecodeError.
+        except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
             logger.warning("%s:%d: skipped a line that isn't JSON: %r", path, n, raw[:80])
             continue
         if isinstance(row, dict):

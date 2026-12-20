@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import validator
+from auditor import netns, validator
 from auditor.contracts import ValidationResult
 from auditor.validator import suggest_test_commands
 
@@ -296,6 +296,18 @@ def test_a_truncated_rerun_never_turns_new_failures_into_flakes(tmp_path: Path, 
     res = validator._against_base(tmp_path, tmp_path, lambda: tmp_path / "base", Path(sys.executable), 30,
                                   _failing(patched), ".", [])
     assert not res.passed and "test_x" in res.raw_output.splitlines()[0]
+
+
+def test_a_network_error_before_the_stored_tail_is_needs_network(tmp_path: Path, monkeypatch) -> None:
+    # pack-ai-code-auditor-94ce5432e2: NETWORK_FAILURE_RE must see the whole command log.
+    # Truncating first drops an early network error and records a real failure.
+    marker = "Temporary failure in name resolution"
+    code = f"import sys; sys.stdout.write({marker!r} + '\\n' + 'x' * 100000); sys.exit(1)"
+    monkeypatch.setattr(netns.Plan, "wrap", lambda self, cmd: list(cmd))
+    res = validator._exec([sys.executable, "-c", code], cwd=tmp_path, tool="pytest", timeout_s=30,
+                          net=netns.Plan(isolate=True))
+    assert not res.passed and res.skipped_reason == netns.NEEDS_NETWORK
+    assert marker not in res.raw_output and len(res.raw_output) < 100000
 
 
 def test_loose_tests_never_lists_tests_outside_the_root(tmp_path: Path) -> None:
