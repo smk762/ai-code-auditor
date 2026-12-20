@@ -293,6 +293,27 @@ def test_a_long_run_tag_still_keeps_phases_apart(tmp_path: Path, monkeypatch) ->
     assert len(client.batches_created) == 2
 
 
+def test_a_malformed_reviewer_finding_does_not_abort_the_judge_prompt(monkeypatch) -> None:
+    """Reviewer JSON can omit a field (``line`` may be null). Indexing ``f['title']`` and the rest
+    raised KeyError and aborted the judge prompt for every finding in the cycle, not just the bad one."""
+    me = _load(monkeypatch)
+    good = {"id": "F1", "severity": "HIGH", "line": 12, "title": "real bug", "description": "null deref"}
+    missing_title = {"id": "F2", "severity": "LOW", "description": "no title, no line"}
+    prompt = me.judge_prompt("CODE", [missing_title, good])
+    assert "[F1] severity=HIGH line=12\ntitle: real bug\ndescription: null deref\n" in prompt
+    assert "[F2] severity=LOW line=?" in prompt
+    assert "malformed finding: missing title" in prompt
+    # a null line on an otherwise complete finding is shown as before, not flagged
+    null_line = {"id": "F3", "severity": "MEDIUM", "line": None, "title": "t", "description": "d"}
+    shown = me.judge_prompt("CODE", [null_line], mirror=True)
+    assert shown.startswith(me.MIRROR_INSTRUCTIONS)
+    assert "[F3] severity=MEDIUM line=None\ntitle: t\ndescription: d\n" in shown
+    assert "malformed" not in shown
+    mixed = me.judge_prompt("CODE", ["nope", good])
+    assert "reviewer finding was not an object" in mixed
+    assert "[F1] severity=HIGH line=12" in mixed
+
+
 def test_a_stored_result_with_a_field_this_version_lacks_is_still_read(tmp_path: Path) -> None:
     """A newer version's stored reply is reused, not read as missing and paid for again."""
     import json
