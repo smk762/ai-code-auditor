@@ -283,7 +283,9 @@ test.describe("cost efficiency", () => {
     await page.goto("/ui/cost");
     const title = "Cost per successful outcome";
     await expect(row(page, title, "Pack-loop session").first()).toContainText("$1.27 [$1.20–$1.40]");
-    await expect(row(page, title, "gemini-4-neon")).toContainText("[$0.68–∞]");
+    // Zero successes: $/success is undefined, not a finite floor with an open upper bound.
+    await expect(row(page, title, "gemini-4-neon")).not.toContainText("$0.68");
+    await expect(row(page, title, "gemini-4-neon")).not.toContainText("∞");
     await expect(row(page, title, "Interactive").first()).toContainText("$29.60 est.");
     await expect(page.getByText("This report was built")).toBeHidden(); // it is from last night
     const basis = page.getByRole("button", { name: "Cost basis and caveats" });
