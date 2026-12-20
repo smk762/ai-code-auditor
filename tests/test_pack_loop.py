@@ -799,16 +799,32 @@ def test_a_ci_pass_asked_to_stop_waits_for_no_check_and_starts_no_session(tmp_pa
 
 
 def test_a_run_with_no_outside_budget_leaves_their_picks_for_the_night(tmp_path, monkeypatch):
+    """A claude-only run works the Sonnet picks and leaves the comparison's outside picks: no session for them,
+    recorded as passed over, and still open so the night's run can take them."""
     out = tmp_path / "out"
     _index(out, [_e(f"m{i}", severity="MEDIUM", score=1 - i / 100, title="Off-by-one in the page count") for i in range(4)])
     grok = {"m1", "m3"}
     monkeypatch.setattr(pack_loop, "route", lambda p: pack_loop.Route(
         "xai/grok-4.7" if p.id in grok else pack_loop.SONNET, "t", "", "low-cheap" if p.id in grok else ""))
     monkeypatch.setattr(pack_loop, "checkouts", lambda: _checkout(tmp_path))
+    worked: list[str] = []
+
+    def worker(pick, **kw):
+        worked.append(pick.id)
+        return _worker({}, {f"m{i}" for i in range(4)})(pick, **kw)
+
     rep = pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=None, budget_usd=100,
-                        per_pack_usd=5, provider_budgets={}, ci=lambda *_a, **_k: [],
-                        worker=_worker({}, {f"m{i}" for i in range(4)}))
+                        per_pack_usd=5, provider_budgets={}, ci=lambda *_a, **_k: [], worker=worker)
     assert [o.pick.id for o in rep.outcomes] == ["m0", "m2"]
+    assert worked == ["m0", "m2"]  # m1 and m3 were never handed to a session
+    skips_path = out / pack_loop.REPORT_DIR / f"{pack_loop.SKIPS_PREFIX}{rep.started_at[:10]}.jsonl"
+    (line,) = [json.loads(x) for x in skips_path.read_text().splitlines()]
+    deferred = {(g["comparison"], g["reason"]): g for g in line["skips"]}[("low-cheap", "no_budget")]
+    assert deferred["n"] == 2 and set(deferred["packs"]) == grok
+    index = {e["id"]: e["status"] for e in json.loads((out / "agent_packs" / "INDEX.json").read_text())["packs"]}
+    assert index["m1"] == "open" and index["m3"] == "open"
+    again, skipped = pack_loop.select(out, checkout_map=_checkout(tmp_path))
+    assert grok <= {p.id for p in again} and not any(s["id"] in grok for s in skipped)
 
 
 # ── model tiers: which model works a pack ────────────────────────────────────
