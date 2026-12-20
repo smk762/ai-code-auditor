@@ -132,6 +132,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Merging onto a moved `dev`:** the merge route refuses a PR when `dev` has since changed the lines next to its changes.
 - **MCP server (`/mcp`):** Exposed the agent coding pack workflow (`packs_bundle`, `pack_set_status`,
   `validate_patch`, `pr_summary`, `search`, `pack_feedback`) as MCP tools with the same token auth
   and validation rules (#244).

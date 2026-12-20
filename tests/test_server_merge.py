@@ -25,6 +25,7 @@ READ_SECRET = "read-token-" + "r" * 30
 HEAD = "a" * 40
 MOVED = "b" * 40
 MERGE_SHA = "c" * 40
+DEV, OLD_DEV, TEST_MERGE = "d" * 40, "e" * 40, "f" * 40
 
 
 def _diff(*files: str) -> str:
@@ -67,6 +68,10 @@ class FakeHub:
         self.change: dict | None = None  # the change pinned to a head; None: the world's own diff
         self.pinned: list[str] = []
         self.held: object = _held()
+        self.dev = DEV
+        self.dev_changed: dict[str, set[str] | None] = {}  # what dev changed since a commit; unnamed: nothing
+        self.test: tuple[str, list[str]] = (TEST_MERGE, [DEV, HEAD])
+        self.on_dev: dict | None = None  # the change the test merge makes; None: the world's own diff
 
     def pull_state(self, slug: str, number: int) -> dict:
         return dict(self.state)
@@ -76,7 +81,19 @@ class FakeHub:
 
     def change_at(self, slug: str, base: str, sha: str) -> dict:
         self.pinned.append(f"{base}...{sha}")
+        if sha == TEST_MERGE:
+            return dict(self.on_dev or {"diff": self.world["diff"], "files": None})
         return dict(self.change or {"diff": self.world["diff"], "files": self.world.get("files")})
+
+    def tip(self, slug: str, branch: str) -> str:
+        return self.dev if branch == "dev" else ""
+
+    def changed_between(self, slug: str, old: str, new: str) -> set[str] | None:
+        assert new == self.dev
+        return self.dev_changed.get(old, set())
+
+    def test_merge(self, slug: str, number: int) -> tuple[str, list[str]]:
+        return self.test
 
     def holds(self, slug: str, number: int) -> object:
         return self.held
@@ -1086,6 +1103,60 @@ def test_the_route_refuses_when_the_diff_decide_judged_is_not_the_heads(world) -
     _refused(world, "diff_not_head")
     world["hub"].change = None  # the same change at that sha
     assert _merge(world)[0] == 200 and world["hub"].merges[0]["sha"] == HEAD
+
+
+def test_the_route_refuses_when_dev_changed_the_lines_around_the_change(world) -> None:
+    hub = world["hub"]
+    hub.dev_changed[HEAD] = {"app/x.py", "README.md"}  # the PR's file, since it branched
+    hub.on_dev = {"diff": FIX.replace(" ctx", " other")}
+    assert "merge dev" in _refused(world, "dev_moved_here")["reasons"][0]
+    assert hub.pinned[-1] == f"{DEV}...{TEST_MERGE}"
+    hub.dev_changed[HEAD] = {"README.md"}  # none of the PR's files: the test merge isn't even asked for
+    hub.test = ("", [])
+    assert _merge(world)[0] == 200
+
+
+def test_a_change_dev_moved_but_left_alone_still_merges(world) -> None:
+    hub = world["hub"]
+    hub.dev_changed[HEAD] = None  # a list GitHub cut short: compared, as a change to the file is
+    hub.on_dev = {"diff": FIX.replace("@@ -1,2 +1,2 @@", "@@ -41,2 +41,2 @@")}
+    hub.test = (TEST_MERGE, [OLD_DEV, HEAD])  # made on an older dev, which left the file alone since
+    assert _merge(world)[0] == 200
+
+
+@pytest.mark.parametrize("test", [("", []), (TEST_MERGE, [DEV, "9" * 40]), (TEST_MERGE, [DEV]),
+                                  (TEST_MERGE, [OLD_DEV, HEAD])])
+def test_no_test_merge_of_this_head_on_this_dev_refuses(world, test) -> None:
+    world["hub"].dev_changed = {HEAD: {"app/x.py"}, OLD_DEV: {"app/x.py"}}
+    world["hub"].test = test
+    _refused(world, "dev_unreadable")
+
+
+def test_a_dev_that_cant_be_read_refuses(world, monkeypatch) -> None:
+    world["hub"].dev = ""
+    _refused(world, "dev_unreadable")
+
+    def boom(*a, **k):
+        raise RuntimeError("compare failed")
+    world["hub"].dev = DEV
+    monkeypatch.setattr(world["hub"], "changed_between", boom)
+    _refused(world, "dev_unreadable")
+
+
+def test_what_github_says_dev_changed_names_both_sides_of_a_rename_and_never_a_cut_list(monkeypatch) -> None:
+    hub = server_merge.GitHubMergeHub("t")
+    answers: dict[str, object] = {}
+    monkeypatch.setattr(hub, "_call", lambda method, path, **kw: next(v for k, v in answers.items() if k in path))
+    answers["/compare/a...b"] = {"files": [{"filename": "n.py", "previous_filename": "o.py"}, {"filename": "x.py"}]}
+    assert hub.changed_between("o/d", "a", "b") == {"n.py", "o.py", "x.py"}
+    for cut in ({}, {"files": [{"filename": f"{i}.py"} for i in range(server_merge.COMPARE_FILES_CAP)]}):
+        answers["/compare/a...b"] = cut
+        assert hub.changed_between("o/d", "a", "b") is None
+    answers.update({"/pulls/7": {"merge_commit_sha": "m"}, "/git/commits/m": {"parents": [{"sha": "d"}, {"sha": "h"}]},
+                    "/branches/dev": {"commit": {"sha": "d"}}})
+    assert hub.test_merge("o/d", 7) == ("m", ["d", "h"]) and hub.tip("o/d", "dev") == "d"
+    answers["/pulls/7"] = {"merge_commit_sha": None}
+    assert hub.test_merge("o/d", 7) == ("", [])
 
 
 @pytest.mark.parametrize("pinned", [{"diff": "", "files": None}, RuntimeError("compare failed")])
