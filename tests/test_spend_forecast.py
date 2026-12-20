@@ -442,6 +442,24 @@ def test_a_started_by_cycle_returns_no_runs() -> None:
     assert spend_forecast.occurrences({"started_by": "me"}, {"me": {"started_by": "me"}}, NOW, DAY) == []
 
 
+def test_a_ledger_file_without_a_spend_table_is_no_ledger_not_a_crash(tmp_path: Path, lim) -> None:
+    """A SQLite file with no spend table (freshly created, or only reservation/credit_reading) is not a ledger.
+    The watchdog forecast must degrade to 'no spend ledger' instead of aborting on SELECT FROM spend."""
+    empty = tmp_path / "empty.sqlite"
+    sqlite3.connect(empty).close()
+    partial = tmp_path / "partial.sqlite"
+    conn = sqlite3.connect(partial)
+    conn.execute("CREATE TABLE reservation (lane TEXT, provider TEXT, profile TEXT, usd REAL, expires_at REAL)")
+    conn.execute("CREATE TABLE credit_reading (provider TEXT, ts REAL, usd REAL)")
+    conn.commit()
+    conn.close()
+    for db in (empty, partial):
+        assert spend_forecast.read_ledger(db, NOW, NOW - DAY) is None
+        w = _warns(watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db,
+                                           snapshot=_snapshot(_batch([]))))
+        assert "no spend ledger" in w["forecast:inputs"].detail
+
+
 def test_a_null_profile_is_blank_not_the_word_none(tmp_path: Path) -> None:
     db = tmp_path / "spend.sqlite"
     conn = sqlite3.connect(db)
