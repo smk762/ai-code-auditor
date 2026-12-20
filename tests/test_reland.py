@@ -241,6 +241,35 @@ def test_endpoint_holds_a_reverted_move_made_again(mono, tmp_path, flag: str) ->
     assert body["pack"]["reason"].startswith("re-lands ")
 
 
+def test_endpoint_holds_a_reverted_move_made_again_beside_a_binary_file(mono, tmp_path) -> None:
+    import random
+
+    repo = tmp_path / "mono"
+    now = time.time()
+    _commit(repo, {"svc/app/extra.py": EXTRA_SRC}, "extras", now - 3 * DAY)
+    _git(repo, "mv", "svc/app/extra.py", "svc/app/moved.py")
+    _git(repo, "commit", "-q", "-m", "move extras", when=now - 2 * DAY)
+    _git(repo, "revert", "--no-edit", "HEAD", when=now - DAY)
+    _git(repo, "mv", "svc/app/extra.py", "svc/app/moved.py")
+    (repo / "svc/app/logo.png").write_bytes(random.Random(1).randbytes(120_000))
+    _git(repo, "add", "-A")
+    move = _git(repo, "diff", "--cached", "-M", "--binary", "HEAD")
+    _git(repo, "reset", "-q", "--hard")
+    body = _post(patch=FIX + NEW_TEST + move, pack_id=mono["pack"])
+    assert body["passed"] and body["pack"]["status"] == "unverified", body["pack"]
+    assert body["pack"]["reason"].startswith("re-lands ")
+
+
+def test_a_binary_files_lines_count_only_where_they_match(tmp_path: Path) -> None:
+    git_dir, sha = _repo(tmp_path)
+    noise = [f"\0 bytes {i} of some picture" for i in range(400)]
+    assert [r["sha"] for r in reland.check(_patch(REWORK) + _patch(noise, "logo.png"), git_dir, "dev")[0]] == [sha]
+    assert [r["sha"] for r in reland.check(_patch(["x = 1  # \0", *REWORK]), git_dir, "dev")[0]] == [sha]
+    assert reland.check(_patch(noise, "logo.png"), git_dir, "dev") == ([], "")
+    padded = _patch(REWORK) + _patch([f"    added_{i} = new_code_for({i})" for i in range(400)], "src/new.py")
+    assert reland.check(padded, git_dir, "dev") == ([], "")  # real code still counts
+
+
 def test_endpoint_reland_guard_reads_past_a_whitespace_repair(mono, tmp_path) -> None:
     repo = tmp_path / "mono"
     now = time.time()

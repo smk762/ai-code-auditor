@@ -107,7 +107,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **What merge trust records:** a validated run is kept by the change git made when it applied the patch, not by the
   patch's text. A patch is applied as sent; whitespace is repaired only when it wouldn't apply otherwise.
   A run that needed the repair is not recorded, and the response says so (`merge_trust_note`). The revert guard reads
-  both the patch as sent and the change git made.
+  both the patch as sent and the change git made, and a binary file's bytes no longer count towards the patch's size.
 - **Reading diffs:** merge trust and patch staging end a diff's lines only where git does.
 
 ## [0.3.0] - 2026-12-01
