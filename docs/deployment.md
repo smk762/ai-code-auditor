@@ -254,8 +254,9 @@ and fetches with the timer host's git credentials.
 ## Server-side merge
 
 `POST /audit/autonomy/merge {repo, pr}` (#546 task 5, `auditor/server_merge.py`) merges an agent's PR with the
-server's own GitHub identity when decide (or a person's merge grant) allows it, CI is green on the head it judged and
-the repo's CI is a merge signal. The trust policy page (`/ui/trust/policy`) lists every condition. Two things make it
+server's own GitHub identity when decide (or a person's merge grant) allows it, CI is green on the head it judged,
+the repo's CI is a merge signal and no person holds the PR (the `needs-human` label, a review requesting changes, an
+unresolved review thread). The trust policy page (`/ui/trust/policy`) lists every condition. Two things make it
 the only way into `dev`, and both are the owner's to set up: nothing in this repo changes a GitHub setting.
 
 **1. A merge identity of its own.** Not the owner's account and not the read token (`GITHUB_TOKEN`), so the forge can
@@ -269,9 +270,10 @@ why. Unset, the route merges nothing; it never falls back to `GITHUB_TOKEN`.
   not installed on the repo, a permission not granted, this host's clock off, GitHub down) refuses the merge with
   its own reason (`merge_credential_failed`).
   1. Create the App (Settings → Developer settings → GitHub Apps → New): no webhook, "Only on this account".
-     Repository permissions: **Contents: Read and write** (the merge itself), **Pull requests: Read**, **Checks:
-     Read**, **Commit statuses: Read**; Metadata: Read comes with it. Nothing else: a PR that changes
-     `.github/workflows/` then can't be merged by the App (that needs Workflows: write), and a person merges it.
+     Repository permissions: **Contents: Read and write** (the merge itself), **Pull requests: Read** (the PR
+     and its labels, reviews and threads), **Checks: Read**, **Commit statuses: Read**; Metadata: Read comes with it.
+     Nothing else: a PR that changes `.github/workflows/` then can't be merged by the App (that needs Workflows:
+     write), and a person merges it.
   2. Generate a private key, and keep it as a file under your home, mode 0600, e.g.
      `~/.config/ai-code-auditor/merge-app.pem`. Never under `/etc`, `/opt` or `/usr`: a confined validate_patch run
      can read those, and the route refuses a key there (`key_exposed`).

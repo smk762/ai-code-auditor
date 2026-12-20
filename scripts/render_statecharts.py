@@ -148,7 +148,9 @@ flowchart TD
     wf -- yes --> person["A person merges it"]
     wf -- no --> forge{"On GitHub now: open, based on dev, mergeable, CI green on the exact head, repo CI counts"}
     forge -- no --> wait
-    forge -- yes --> merged(["The server merges it"])
+    forge -- yes --> held{"A person holds it? needs-human, changes requested, an open review thread"}
+    held -- "yes, or can't tell" --> wait
+    held -- no --> merged(["The server merges it"])
 ```
 """
 

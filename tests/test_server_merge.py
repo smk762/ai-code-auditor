@@ -35,6 +35,26 @@ def _diff(*files: str) -> str:
 FIX = _diff("app/x.py")
 
 
+PERSON = {"__typename": "User", "login": "reviewer"}
+BOT = {"__typename": "Bot", "login": "review-bot"}
+
+
+def _held(labels: tuple[str, ...] = (), reviews: tuple[dict, ...] = (), threads: tuple[dict, ...] = (),
+          cut: str = "") -> dict:
+    """What GitHub answers about a PR's holds; *cut* names the list it gave only part of."""
+    lists = {"labels": [{"name": n} for n in labels], "latestOpinionatedReviews": list(reviews),
+             "reviewThreads": list(threads)}
+    return {k: {"pageInfo": {"hasNextPage": k == cut}, "nodes": v} for k, v in lists.items()}
+
+
+def _review(state: str, author: dict | None = PERSON) -> dict:
+    return {"state": state, "author": author}
+
+
+def _thread(author: dict | None = PERSON, *, resolved: bool = False, outdated: bool = False) -> dict:
+    return {"isResolved": resolved, "isOutdated": outdated, "comments": {"nodes": [{"author": author}]}}
+
+
 class FakeHub:
     """GitHub as the merge identity sees it. ``merges`` records every merge call."""
 
@@ -46,6 +66,7 @@ class FakeHub:
         self.merge_error: Exception | None = None
         self.change: dict | None = None  # the change pinned to a head; None: the world's own diff
         self.pinned: list[str] = []
+        self.held: object = _held()
 
     def pull_state(self, slug: str, number: int) -> dict:
         return dict(self.state)
@@ -56,6 +77,9 @@ class FakeHub:
     def change_at(self, slug: str, base: str, sha: str) -> dict:
         self.pinned.append(f"{base}...{sha}")
         return dict(self.change or {"diff": self.world["diff"], "files": self.world.get("files")})
+
+    def holds(self, slug: str, number: int) -> object:
+        return self.held
 
     def merge(self, slug: str, number: int, *, sha: str, message: str) -> dict:
         self.merges.append({"slug": slug, "number": number, "sha": sha, "message": message})
@@ -280,6 +304,80 @@ def test_ci_that_cant_be_read_is_refused(world, monkeypatch) -> None:
 
     monkeypatch.setattr(world["hub"], "rollup", boom)
     _refused(world, "ci_not_green")
+
+
+# ── a person's hold (#1156) ──────────────────────────────────────────────────
+
+@pytest.mark.parametrize("held, code", [
+    (_held(labels=("bug", "needs-human")), "needs_human"),
+    (_held(labels=("Needs-Human",)), "needs_human"),
+    (_held(reviews=(_review("APPROVED", {"__typename": "User", "login": "other"}), _review("CHANGES_REQUESTED"))),
+     "changes_requested"),
+    (_held(reviews=(_review("CHANGES_REQUESTED", None),)), "changes_requested"),
+    (_held(threads=(_thread(resolved=True), _thread())), "open_thread"),
+    (_held(threads=(_thread(None),)), "open_thread"),
+], ids=["label", "label_case", "changes", "changes_deleted_account", "thread", "thread_deleted_account"])
+def test_a_persons_hold_refuses_and_lifting_it_merges_the_same_head(world, held: dict, code: str) -> None:
+    world["hub"].held = held
+    assert _refused(world, code)["codes"] == [code]
+    assert code in _decide(world)["route"]["not_checked"]
+    world["hub"].held = _held()
+    status, body = _merge(world)
+    assert status == 200 and body["head"] == HEAD, body
+
+
+@pytest.mark.parametrize("held", [
+    _held(labels=("bug", "needs-human-docs")),
+    _held(reviews=(_review("APPROVED"), _review("DISMISSED"))),
+    _held(reviews=(_review("CHANGES_REQUESTED", BOT),)),
+    _held(threads=(_thread(resolved=True), _thread(outdated=True), _thread(BOT))),
+], ids=["other_labels", "approved_or_dismissed", "bot_review", "settled_or_bot_threads"])
+def test_what_holds_nothing_does_not_stop_a_merge(world, held: dict) -> None:
+    world["hub"].held = held
+    status, body = _merge(world)
+    assert status == 200, body
+
+
+@pytest.mark.parametrize("held", [
+    None, {},
+    _held(cut="labels"), _held(cut="latestOpinionatedReviews"), _held(cut="reviewThreads"),
+    {**_held(), "reviewThreads": None},
+    {**_held(), "labels": {"nodes": []}},
+    _held(threads=({"isResolved": None, "isOutdated": False, "comments": {"nodes": []}},)),
+], ids=["no_pr", "empty", "cut_labels", "cut_reviews", "cut_threads", "no_threads", "no_page_info", "thread_unknown"])
+def test_holds_that_cant_be_read_whole_refuse(world, held: object) -> None:
+    world["hub"].held = held
+    assert _refused(world, "holds_unreadable")["codes"] == ["holds_unreadable"]
+
+
+def test_a_failed_read_of_the_holds_refuses(world, monkeypatch) -> None:
+    def boom(slug, n):
+        raise RuntimeError("graphql down")
+
+    monkeypatch.setattr(world["hub"], "holds", boom)
+    _refused(world, "holds_unreadable")
+
+
+def test_the_holds_are_the_last_read_before_the_merge(world, monkeypatch) -> None:
+    """A label put on while the route reads the rest still holds the PR."""
+    hub, calls = world["hub"], []
+    for name in ("pull_state", "rollup", "change_at", "holds", "merge"):
+        monkeypatch.setattr(hub, name, lambda *a, _n=name, _f=getattr(hub, name), **k: calls.append(_n) or _f(*a, **k))
+    assert _merge(world)[0] == 200
+    assert calls[-2:] == ["holds", "merge"] and calls.count("holds") == 1
+
+
+def test_the_hub_asks_for_the_holds_of_the_one_pr(monkeypatch) -> None:
+    from auditor import pr_intel
+
+    asked: list[tuple[str, dict]] = []
+
+    def graphql(token: str):
+        return lambda q, v: asked.append((q, v)) or {"repository": {"pullRequest": _held(labels=("x",))}}
+
+    monkeypatch.setattr(pr_intel, "github_graphql", graphql)
+    assert server_merge.GitHubMergeHub(MERGE_SECRET).holds("owner/demo", 7) == _held(labels=("x",))
+    assert asked == [(server_merge.HOLDS_QUERY, {"owner": "owner", "name": "demo", "number": 7})]
 
 
 def test_a_repo_whose_ci_is_no_merge_signal_is_refused(world) -> None:
