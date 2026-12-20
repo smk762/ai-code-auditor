@@ -100,6 +100,14 @@ def live(output_dir: str | Path | None = None, *, now: datetime | None = None) -
         if not isinstance(repo, str) or not repo or repo == merge_grants.ANY or not is_level(g.get("level")):
             continue
         out.append(g)
+    # Insertion order is the first time an id was seen, not its `at`: a re-recorded id keeps its old slot, and a
+    # log written out of order was never checked. Oldest first is by the grant's own date.
+    def _at(g: dict[str, Any]) -> datetime:
+        when = merge_grants._when(g.get("at"))
+        assert when is not None  # in_window already dropped a grant with no readable at
+        return when
+
+    out.sort(key=_at)
     return out
 
 
