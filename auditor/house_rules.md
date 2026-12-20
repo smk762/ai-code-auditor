@@ -133,6 +133,10 @@ Otherwise, or when the route refuses, leave the PR open (ready for review unless
 and comment one line on it saying why it waits (`route.reasons`, or the refusal's reasons). You're done. A refusal is the answer, not an
 obstacle: ask again only where its reason says to (CI still running, GitHub still working out whether it merges).
 
+The route also refuses while a person holds the PR: the `needs-human` label, a review requesting changes, or an
+unresolved review thread a person started. Do the work the hold asks for, push it and say so on the PR, but leave
+lifting the hold to a person: never remove the label, dismiss the review or resolve the thread to get a merge.
+
 Never merge any other way: no `gh pr merge` (with or without `--admin`), no bypass, no push to `dev` or `main`, no
 change to a ruleset or the merge App's settings, even where your GitHub login would allow it.
 

@@ -264,15 +264,20 @@ def test_the_build_reads_a_revert_that_landed_after_the_mirrors_sync_and_writes_
     subjects = lambda log: [m.splitlines()[0] for _, _, m in log("demo", since)]
     assert subjects(trust_metrics.mirror_git_log({"demo": mirror})) == ["Add a (#7)"]
     assert subjects(trust_metrics.mirror_git_log({"demo": mirror}, tips)) == ['Revert "Add a (#7)"', "Add a (#7)"]
-    # and the recompute hands the build those tips
+    # and the recompute hands the build those tips, without fetching into the mirror
     seen: dict = {}
     real = trust_metrics.mirror_git_log
     trust_metrics.mirror_git_log = lambda paths, dev_tips=None: seen.update(tips=dev_tips) or real(paths, dev_tips)
+    head = _git(mirror, "rev-parse", "HEAD")
+    refs = _git(mirror, "for-each-ref", "--format=%(refname) %(objectname)")
     try:
         assert trust_recompute.run(local)["ok"]
     finally:
         trust_metrics.mirror_git_log = real
     assert seen["tips"]["demo"][1] == tip
+    assert _git(mirror, "rev-parse", "origin/dev") == synced  # the build wrote no mirror
+    assert _git(mirror, "rev-parse", "HEAD") == head
+    assert _git(mirror, "for-each-ref", "--format=%(refname) %(objectname)") == refs
 
 
 def test_a_granted_repo_whose_dev_cant_be_fetched_fails_the_run_and_keeps_the_last_report(granted, local) -> None:

@@ -144,7 +144,12 @@ def resolve_dir(value: str) -> Path:
 def select_from_argv(argv: list[str]) -> str:
     """Set ``AI_AUDIT_PROFILE_DIR`` from ``--profile`` given before the subcommand; returns the dir or "".
 
-    ``cli.py`` calls this before it imports anything that binds the DB, so the flag and the variable act the same."""
+    ``cli.py`` calls this before it imports anything that binds the DB, so the flag and the variable act the same.
+    It also installs the finite-USD type for the spend flags (auditor/cli_usd.py) before that parser is built:
+    ``float`` would accept nan and inf, and a NaN cap never trips."""
+    from auditor.cli_usd import install
+
+    install()
     for i, tok in enumerate(argv):
         if not tok.startswith("-"):
             break  # the subcommand: a later --profile belongs to it, and argparse rejects it there

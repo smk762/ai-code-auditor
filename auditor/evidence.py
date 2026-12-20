@@ -67,6 +67,7 @@ from typing import Any
 from argus_cortex.fs import is_within
 
 from auditor import netns, validate_cache
+from auditor.install_cause import public_cause, without_host_dirs
 from auditor.proc import child_env, run as proc_run
 
 # The path classes live in auditor.change_kinds: the validator reads them too, without importing this module.
@@ -669,7 +670,9 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
             label = str(Path(runnable[0]).parent) if label == "." else f"{label}/{Path(runnable[0]).parent}"
         python, err = ensure_test_venv(root, cache_dir, loose_test_deps(root, runnable) if loose else None)
         if python is None:
-            res.notes.append(f"{label}: test env did not build: {err[:200]}")
+            # Notes reach pack reasons, so public PR comments: an installer's words can name a private index.
+            logger.warning("repro: %s: test env did not build: %s", label, err[:300])
+            res.notes.append(f"{label}: test env did not build{public_cause(err)}")
             continue
         stub_version_files(root)
         # keep_going: one file that doesn't import (on dev: it uses what the patch adds) doesn't stop the rest (#990)
@@ -681,7 +684,7 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
         for f in [f for f in runnable if f not in _files_of(patched)]:  # broken with the fix too: not dev's doing
             why = _collection_error(f, full_p, out_p)
             res.notes.append(f"{label}: {f} gave no result on the patched tree either, so it proves nothing"
-                             + (f". pytest said: {why}" if why else ""))
+                             + (f". pytest said: {without_host_dirs(why)}" if why else ""))
         runnable = [f for f in runnable if f in _files_of(patched)]
         base = base or fresh_base()
         if base is None:
@@ -700,7 +703,7 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
             why = _collection_error(f, full_b, out_b)
             guess = " (it likely imports something the patch adds)" if not why or missing_name(why) else ""
             res.notes.append(f"{label}: {f} couldn't be collected on dev{guess}, so it proves nothing there"
-                             + (f". pytest said: {why}" if why else ""))
+                             + (f". pytest said: {without_host_dirs(why)}" if why else ""))
         compared, cmp_full_b = patched, full_b
         collected = [f for f in runnable if f in _files_of(base_out)]
         if uncollected and collected:
@@ -1221,7 +1224,8 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
                               node_cmd.env if node_cmd else None)
         modules, err = ensure_node_modules(root, cache_dir)
         if modules is None:
-            res.notes.append(f"{label}: npm ci failed: {err[:200]}")
+            logger.warning("repro: %s: npm ci failed: %s", label, err[:300])  # not in the note: see python_repro
+            res.notes.append(f"{label}: npm ci failed{public_cause(err)}")
             continue
         _link_modules(root, modules)
         runnable = []
@@ -1320,6 +1324,18 @@ def _nothing_passed(tests: dict[str, Any] | None) -> str:
         return ""
     reasons = "; ".join(list(tests.get("skip_reasons") or {})[:3])
     return f"no test passed ({tests.get('skipped', 0)} skipped{': ' + reasons if reasons else ''})"
+
+
+def _no_tests(tests: dict[str, Any] | None, lint_only_why: list[str] | None) -> str:
+    """Why no test counted: nothing passed, or lint alone ran, with the cause the validator recorded."""
+    return _nothing_passed(tests) or "no tests ran (lint only)" + _lint_cause(lint_only_why)
+
+
+def _lint_cause(lint_only_why: list[str] | None) -> str:
+    if not lint_only_why:
+        return ""
+    more = f"; and {len(lint_only_why) - 3} more" if len(lint_only_why) > 3 else ""
+    return ": " + "; ".join(lint_only_why[:3]) + more
 
 
 # File stems too common to tie a test to a pack on their own: ``tests`` importing ``main`` could be
@@ -1451,13 +1467,14 @@ def _repro_done(done: Callable[[str, str, str], Decision], repro: ReproResult) -
 def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproResult | None,
            waiver: str = "", base_sha: str = "", structure: dict[str, Any] | None = None,
            tests: dict[str, Any] | None = None, relands: list[dict[str, Any]] | None = None,
-           relands_check: str = "", reland_reviewed: str = "") -> Decision:
+           relands_check: str = "", reland_reviewed: str = "",
+           lint_only_why: list[str] | None = None) -> Decision:
     """Resolved or unverified, for a validate_patch run that passed. *structure* is
     ``structure.judge``'s verdict; a structural pack without one is never resolved.
     *tests* (``validator.pytest_counts``) is recorded, skips included; a run where nothing passed counts as no run.
     *relands* (``reland.check``) are recent reverts the patch puts back: the patch stays unverified, whatever
     the waiver, unless a person passes *reland_reviewed* (``reland.MIN_REVIEW_CHARS``+). *relands_check* is
-    why that check was skipped, if it was."""
+    why that check was skipped, if it was. *lint_only_why* (``ValidationResult.lint_only_why``) only words the reason."""
     ch = classify_changes(changed)
     ev: dict[str, Any] = {
         "tool": tool, "base_sha": base_sha, "changed": {k: len(v) for k, v in ch.items()},
@@ -1490,13 +1507,14 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
             return done("resolved", "structure", f"{verdict.get('reason')}; tests ran and passed")
         if not waiver:  # only a waiver stands in for the tests: not the docs/config or test-only shortcuts
             return done("unverified", "none", f"{verdict.get('reason')}, but "
-                        + (_nothing_passed(tests) or "no tests ran (lint only)"))
+                        + _no_tests(tests, lint_only_why))
     if waiver:
         # A waiver is the last resort: what the run itself shows is stronger and is what gets recorded. A
         # waiver passed "to be safe", or one waiver over a multi-pack patch, used to label every pack waived,
         # the test-only and docs-only ones included (about four in ten of the waivers counted on 2026-12-12).
         shown = decide(pack, tool=tool, changed=changed, repro=repro, base_sha=base_sha, structure=structure,
-                       tests=tests, relands=relands, relands_check=relands_check, reland_reviewed=reland_reviewed)
+                       tests=tests, relands=relands, relands_check=relands_check, reland_reviewed=reland_reviewed,
+                       lint_only_why=lint_only_why)
         if shown.status == "resolved":
             shown.evidence["waiver_unused"] = waiver.strip()[:1000]
             return shown
@@ -1528,8 +1546,7 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
                         "patch doesn't change")
         if tests_ran(tool, tests):
             return done("resolved", "test_only", "the test the pack cites is changed, and the tests ran and passed")
-        return done("unverified", "none", "the cited test is changed, but " + (_nothing_passed(tests) or
-                                                                                 "no tests ran (lint only)"))
+        return done("unverified", "none", "the cited test is changed, but " + _no_tests(tests, lint_only_why))
     if not ch["code"]:
         cited = cited_path(pack)
         cites_code = bool(cited and classify_changes([cited])["code"])
@@ -1551,7 +1568,7 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
                         "cites no code: add a test that fails on dev and passes with the fix, or pass evidence_waiver")
         if tests_ran(tool, tests):
             return done("resolved", "test_only", "test-only change; the tests ran and passed")
-        return done("unverified", "none", "test-only change, but " + (_nothing_passed(tests) or "no tests ran (lint only)"))
+        return done("unverified", "none", "test-only change, but " + _no_tests(tests, lint_only_why))
     if ev["needs_repro"]:
         if repro is not None and repro.repro:
             return _repro_done(done, repro)
@@ -1562,7 +1579,8 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
             return done("unverified", "none", why)
         if repro is None or not repro.ran:
             why = "; ".join(repro.notes) if repro and repro.notes else "the patch's tests didn't run"
-            return done("unverified", "none", f"couldn't run the patch's tests on both trees: {why}")
+            return done("unverified", "none", f"couldn't run the patch's tests on both trees: {why}"
+                        + _lint_cause(lint_only_why))
         return done("unverified", "none", "none of the patch's tests fails on dev, so they don't show the bug: "
                     "make a test fail without the fix")
     if repro is not None and repro.repro:
@@ -1574,4 +1592,4 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
     # The repro ran because the patched run didn't count (a project left to lint): say why it didn't count
     # either, or the agent reads "only lint ran" and waives a pack its own test could prove (#1032).
     return done("unverified", "none", _repro_not_counted(repro) or _nothing_passed(tests)
-                or "only lint ran: no tests or npm checks cover this change")
+                or "only lint ran: no tests or npm checks cover this change" + _lint_cause(lint_only_why))

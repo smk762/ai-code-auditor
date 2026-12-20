@@ -188,8 +188,14 @@ class RepoReader:
         if out.returncode != 0:
             raise ToolError(f"grep failed: {out.stderr.decode('utf-8', 'replace')[:200]}")
         prefix = f"{self.sha}:"
+        # lines end at "\n" only, as read_file counts them: splitlines() also splits on \f, \v, \x1c-\x1e,
+        # \x85, U+2028 and U+2029, so one match became several and the count and the line cap were spent on fragments
+        text = out.stdout.decode("utf-8", "replace")
+        recs = text.split("\n")
+        if recs and recs[-1] == "":
+            recs.pop()
         lines = []
-        for raw in out.stdout.decode("utf-8", "replace").splitlines():
+        for raw in recs:
             line = raw.removeprefix(prefix)
             lines.append(line[:MAX_GREP_LINE_CHARS])
         shown = lines[:MAX_GREP_LINES]

@@ -166,6 +166,10 @@ def _paged(call: Call, path: str) -> list[dict[str, Any]]:
         out += got
         if len(got) < 100:
             return out
+    # Every page was full. That is a complete list when the next page is empty; only a further row is cut.
+    extra = call("GET", f"{path}{'&' if '?' in path else '?'}per_page=100&page={PAGES + 1}") or []
+    if not extra:
+        return out
     raise RuntimeError(f"{path.split('?')[0]}: more than {PAGES} pages")  # a cut list would read as "nothing merged"
 
 

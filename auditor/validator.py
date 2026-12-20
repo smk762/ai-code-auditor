@@ -29,10 +29,12 @@ from packaging.utils import canonicalize_name
 
 from argus_cortex.fs import PathRefused, safe_join
 
+from auditor.change_kinds import is_test_file
 from auditor.config import RepoConfig
 from auditor.contracts import ValidationResult
 from auditor.repo_resolver import resolve_repo_path
 from auditor.safe_paths import tree_file
+from auditor.install_cause import public_cause, without_passed_retries
 from auditor.proc import child_env, run as proc_run
 from auditor import netns, tripwire, validate_cache, validate_result_cache
 from auditor.validate_base_cache import BaseRuns
@@ -1101,7 +1103,7 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                      env=child_env(PIP_CACHE_DIR=str(pip_cache), PIP_CONFIG_FILE=os.devnull, **own))
         except subprocess.CalledProcessError as exc:
             shutil.rmtree(venv, ignore_errors=True)
-            return None, ((exc.stderr or exc.stdout or "").strip()[-800:] or str(exc))
+            return None, (without_passed_retries(exc.stderr or exc.stdout or "").strip()[-800:] or str(exc))
         except (subprocess.TimeoutExpired, OSError) as exc:
             shutil.rmtree(venv, ignore_errors=True)
             return None, str(exc)
@@ -1211,6 +1213,8 @@ def _run_project_tests(root: Path, python: Path, timeout_s: int,
     # only collection errors, at least one from a missing module, and no test ran at all. Judged on
     # the whole output: the first ModuleNotFoundError can fall outside the stored tail.
     if proc.returncode != 0 and _ENV_GAP_RE.search(full) and not _RESULT_COUNTS_RE.search(full):
+        # from the whole output too, for the reason a person reads (_env_gap_cause)
+        res.tests = {**counts, "missing_modules": list(dict.fromkeys(_MISSING_MODULE_RE.findall(full)))}
         return "env_gap", res
     return "ran", res
 
@@ -1497,6 +1501,7 @@ def validate_patch_tree(
     tools: list[str] = []
     duration = 0
     skip_reasons: list[str] = []
+    lint_only: list[str] = []
     if py_projects:
         if py:
             lint = _lint_files(tree, py, timeout_s)
@@ -1504,7 +1509,6 @@ def validate_patch_tree(
                 return lint
             duration += lint.duration_ms
         py_skips: list[str] = []
-        lint_only: list[str] = []
         py_ran = _test_python_projects(tree, py_projects, cache, base_tree, timeout_s, notes, py_skips,
                                        lint_only=lint_only, base_runs=base_runs)
         ran += py_ran
@@ -1577,6 +1581,7 @@ def validate_patch_tree(
                                 skipped_reason=reason[:1000], tests=tests, base_failures=base_failures)
     return ValidationResult(
         passed=True, tool=tool, duration_ms=duration, errors=[], tests=tests, base_failures=base_failures,
+        lint_only_why=lint_only,
         raw_output="\n".join(x for x in (head, note) if x)[-_OUTPUT_LIMIT:],
     )
 
@@ -1588,7 +1593,7 @@ def _test_python_projects(
     """Run the tests of each Python project *py* touches; returns (label, result) for those that ran.
     A project whose tests couldn't be cut off from the network goes on *skips*, never on *notes*: lint
     alone must not pass a patch whose tests were never run (#274). One that falls back to lint (no tests,
-    its env didn't build, a module missing) is noted and its label goes on *lint_only*: the result then
+    its env didn't build, a module missing) is noted and goes on *lint_only* with its cause: the result then
     names ``lint_only`` beside ``pytest``, and the evidence bar doesn't read the other projects' run as
     covering it."""
     lint_only = [] if lint_only is None else lint_only
@@ -1601,16 +1606,16 @@ def _test_python_projects(
             if not groups:
                 notes.append(f"{label}: no project (pyproject, setup.py, requirements or tests/) and no "
                              f"test_*.py beside {', '.join(mine)}; lint only")
-                lint_only.append(label)
+                lint_only.append(f"{label}: no project and no test_*.py beside the code")
                 continue
-            ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips, lint_only, base_runs)
+            ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips, lint_only, py, base_runs)
             continue
         if tests_only_project(root):
             if not (groups := project_test_groups(root)):
                 notes.append(f"{label}: no test_*.py in its tests/ or beside its code, lint only")
-                lint_only.append(label)
+                lint_only.append(f"{label}: no test_*.py in its tests/ or beside its code")
                 continue
-            ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips, lint_only, base_runs,
+            ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips, lint_only, py, base_runs,
                                every_dir=True)
             continue
         if skip := netns.plan_for(root).skip:  # the tests couldn't run isolated: don't build their env either
@@ -1619,7 +1624,7 @@ def _test_python_projects(
         python, err = ensure_test_venv(root, cache)
         if python is None:
             notes.append(f"{label}: test env did not build, lint only: {err[:300]}")
-            lint_only.append(label)
+            lint_only.append(f"{label}: {_ENV_NOT_BUILT}{public_cause(err)}")
             continue
         stubbed = stub_version_files(root)
         if stubbed:
@@ -1629,10 +1634,10 @@ def _test_python_projects(
             skips.append(f"{label}: {res.skipped_reason}")
         elif outcome == "no_tests":
             notes.append(f"{label}: no tests collected, lint only")
-            lint_only.append(label)
+            lint_only.append(f"{label}: no tests collected")
         elif outcome == "env_gap":
             notes.append(f"{label}: tests need a module the env lacks, lint only: {_env_gap_line(res)}")
-            lint_only.append(label)
+            lint_only.append(f"{label}: {_env_gap_cause(res, root, tree, py)}")
         elif not res.passed and base_tree is not None:
             res = _against_base(root, tree, base_tree, python, timeout_s, res, label, notes, kept=base_runs)
             ran.append((label, res))
@@ -1646,7 +1651,7 @@ def _test_python_projects(
 def _test_loose(
     root: Path, tree: Path, groups: dict[str, list[str]], cache: Path,
     base_tree: Callable[[], Path | None] | None, timeout_s: int, notes: list[str], skips: list[str],
-    lint_only: list[str], base_runs: BaseRuns | None = None, *, every_dir: bool = False,
+    lint_only: list[str], changed: list[str], base_runs: BaseRuns | None = None, *, every_dir: bool = False,
 ) -> list[tuple[str, ValidationResult]]:
     """Run a markerless root's loose tests (#102), one pytest run per directory so one file that
     fails to collect doesn't stop the rest. They run from *root*, as the repo's CI runs them.
@@ -1661,7 +1666,8 @@ def _test_loose(
     python, err = ensure_test_venv(root, cache, loose_test_deps(root, [t for ts in groups.values() for t in ts]))
     if python is None:
         notes.append(f"{_label(root, tree)}: test env did not build, lint only: {err[:300]}")
-        lint_only += list(groups) if root == tree.resolve() else [f"{_label(root, tree)}/{d}" for d in groups]
+        lint_only += [f"{d if root == tree.resolve() else f'{_label(root, tree)}/{d}'}: {_ENV_NOT_BUILT}{public_cause(err)}"
+                      for d in groups]
         return ran
     for d, tests in groups.items():
         label = d if root == tree.resolve() else f"{_label(root, tree)}/{d}"
@@ -1672,10 +1678,10 @@ def _test_loose(
             notes.append(f"{label}: no tests collected from {', '.join(tests)}")
         elif outcome == "no_tests":
             notes.append(f"{label}: no tests collected from {', '.join(tests)}, lint only")
-            lint_only.append(label)
+            lint_only.append(f"{label}: no tests collected")
         elif outcome == "env_gap":
             notes.append(f"{label}: tests need a module the env lacks, lint only: {_env_gap_line(res)}")
-            lint_only.append(label)
+            lint_only.append(f"{label}: {_env_gap_cause(res, root, tree, changed)}")
         else:
             if not res.passed and base_tree is not None:
                 res = _against_base(root, tree, base_tree, python, timeout_s, res, label, notes, only=tests,
@@ -1688,6 +1694,67 @@ def _test_loose(
 
 def _label(root: Path, tree: Path) -> str:
     return str(root.relative_to(tree.resolve())) if root != tree.resolve() else "."
+
+
+_ENV_NOT_BUILT = "the test env did not build"
+_MISSING_MODULE_RE = re.compile(r"No module named '([\w.]+)'")
+
+
+def _env_gap_cause(res: ValidationResult, root: Path, tree: Path, changed: list[str]) -> str:
+    """Why an ``env_gap`` run loaded no tests: what the env lacks, or a module of the repo's own the patch broke.
+    Module names and fixed text only: pytest's ImportError line and an OSError can hold this host's paths."""
+    if validate_cache.ENV_GONE in res.errors:
+        return "the cached test env was evicted mid-run; validate again"
+    if "missing_modules" not in res.tests:  # pytest never started
+        return "the test env's interpreter did not start"
+    names = res.tests["missing_modules"]
+    if not names:
+        return "the tests failed at import, not on a missing module"
+    here = root.relative_to(tree.resolve())
+    removed = []  # this project's modules the patch took away, as imported from its root or src/
+    for p in (Path(f) for f in changed if not (tree / f).is_file()):
+        if p.is_relative_to(here):
+            parts = p.relative_to(here).with_suffix("").parts
+            removed.append("." + ".".join(parts) + ".")
+            if parts[0] == "src":
+                removed.append("." + ".".join(parts[1:]) + ".")
+            # a package gone whole from beside the tests, whose folder pytest puts on the path (tests/helpers/)
+            gone = tree / p.parent
+            while not gone.parent.exists():
+                gone = gone.parent
+            if not gone.exists() and p.name != "__init__.py" and not is_test_file(p.name) and any(gone.parent.glob("test_*.py")):
+                removed.append(f".{gone.name}.")
+    own: list[str] = []
+    unsure: list[str] = []
+    lacks: list[str] = []
+    for n in names:
+        if any(r.startswith(f".{n}.") or r.endswith(f".{n}.") for r in removed):
+            own.append(n)
+        else:
+            {"own": own, "folder": unsure, "": lacks}[_in_project(root, n.split(".")[0])].append(n)
+    return "; ".join(text for found, text in (
+        (lacks, f"the env lacks {_listed(lacks)}"),
+        (own, f"the tests can't load {_listed(own)} (repo code, by name)"),
+        (unsure, f"the tests can't load {_listed(unsure)}: either a dependency is missing, or a file in the repo's "
+                 "folder of that name"),
+    ) if found)
+
+
+def _in_project(root: Path, top: str) -> str:
+    """``own`` when *top* is the repo's module or package where the tests' path looks (*root* and its ``src``).
+    ``folder`` for a folder with no ``__init__.py``: it may be the repo's namespace package, or only share the name of
+    a missing dependency, which it then stands in for (``alembic/`` with alembic not installed)."""
+    try:
+        for d in (root, root / "src"):
+            if (d / f"{top}.py").is_file() or (d / top / "__init__.py").is_file():
+                return "own"
+        return "folder" if any((d / top).is_dir() for d in (root, root / "src")) else ""
+    except OSError:  # a name no file can have (too long)
+        return ""
+
+
+def _listed(names: list[str]) -> str:
+    return ", ".join(n[:80] for n in names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
 
 
 def _env_gap_line(res: ValidationResult) -> str:

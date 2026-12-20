@@ -84,16 +84,22 @@ def tracked(output_dir: str | Path) -> dict[str, dict[str, Any]]:
     recorded) and those registered through ``POST /audit/prs/opened`` (the agent its token named). The loop's record
     comes first: it names the model the PR's sessions run on. A registered PR is only a claim of authorship until
     :func:`selection` checks it against the PR's commits (:func:`_authored`). One the forge showed merged or closed
-    (``unblock_done.json``) is left out, so the forge reads don't grow with every PR ever registered."""
+    (``unblock_done.json``) is left out, so the forge reads don't grow with every PR ever registered. A pack-loop PR
+    the loop already has merged, closed, or ``needs_human`` is left out too, even when the same URL was registered."""
     from auditor import opened_prs, pack_loop
     from auditor.trailers import parse_agent, session_agent
 
     out = Path(output_dir)
     done = read_map(out / pack_loop.REPORT_DIR / DONE_NAME)
     got: dict[str, dict[str, Any]] = {}
+    # Never entered ``got``, so ``url in got`` would not drop a registration of the same URL. Without this set a
+    # needs_human PR is put back into unblocking, and one the loop already knows is merged or closed is read again.
+    skipped: set[str] = set()
     for url, p in pack_loop._load_prs(out).items():
-        if (p.get("state") in ("merged", "closed") or p.get("needs_human")
-                or not _PR_URL.match(str(url)) or url in done):
+        if p.get("state") in ("merged", "closed") or p.get("needs_human"):
+            skipped.add(str(url))
+            continue
+        if not _PR_URL.match(str(url)) or url in done:
             continue
         model = str(p.get("model") or "") or pack_loop.MODEL
         # one the scanner took on (pr_scanner.adopt) keeps the author and source it was registered with
@@ -109,7 +115,7 @@ def tracked(output_dir: str | Path) -> dict[str, dict[str, Any]]:
             continue
         # A missing or non-positive pr is not a PR. Re-indexing rec["pr"] KeyErrors when the key is absent
         # and aborts the whole call, so one malformed registration must be skipped, not fatal.
-        if not agent or number < 1 or not url or url in got or url in done:
+        if not agent or number < 1 or not url or url in got or url in done or url in skipped:
             continue
         got[url] = {"repo": str(rec.get("repo")), "number": number, "author": agent, "model": "",
                     "source": "registered"}
@@ -345,18 +351,19 @@ def _claim_path(repo: str, number: int | str) -> str:
     Quoting leaves a dot-segment as itself (``.`` is unreserved), and a client normalises
     ``/audit/work/unblock/../<number>`` or ``.../demo/..`` onto another route. Reject those names before
     the path is built. *number* is int | str (the instructions pass ``<number>``): quote it like the repo,
-    or a ``/``, ``?`` or ``#`` in it rewrites the claim path or query an agent is told to curl. Those two
-    placeholders stay literal; a real name is encoded.
+    or a ``/``, ``?`` or ``#`` in it rewrites the claim path or query an agent is told to curl. Each
+    placeholder stays literal on its own; a real name is encoded.
     """
     name, num = str(repo), str(number)
-    # the generic instructions name the slots; they are not a repo or a PR number from the forge
-    if (name, num) == ("<repo>", "<number>"):
-        return "/audit/work/unblock/<repo>/<number>"
+    # the generic instructions name the slots; they are not a repo or a PR number from the forge.
+    # each stays literal on its own, so a real repo can be paired with <number> (and the reverse)
     if name in {".", ".."}:
         raise ValueError(f"not a repo name: {name!r}")
     if num in {".", ".."}:
         raise ValueError(f"not a PR number: {num!r}")
-    return f"/audit/work/unblock/{quote(name, safe='')}/{quote(num, safe='')}"
+    name_seg = name if name == "<repo>" else quote(name, safe='')
+    num_seg = num if num == "<number>" else quote(num, safe='')
+    return f"/audit/work/unblock/{name_seg}/{num_seg}"
 
 
 def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
@@ -385,8 +392,15 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
               "list, pass over it.")
     work_step = {"red": fix, "conflict": conflict, "review": review}.get(state, " ".join(
         [f"Do what its state asks. {fix}", conflict, review]))
-    # the marker names the head it reviewed, so it comes after the push: a push after it would leave it stale
-    after_push = " Then " + marker if state == "review" else "" if item else " If you reviewed it, " + marker
+    # the marker names the head it reviewed, so it comes after the push: a push after it would leave it stale.
+    # follow work_step: a review always records it; red and conflict never do; any other state (the combined
+    # fallback, whether or not there is an item) records it only if this session reviewed the PR.
+    # parentheses: a bare chain is ``A if review else ("" if item else C)`` and drops the marker for every
+    # real item whose state is not review, even though work_step still includes the review.
+    after_push = (
+        (" Then " + marker) if state == "review"
+        else ("" if state in ("red", "conflict") else (" If you reviewed it, " + marker))
+    )
     return [
         f"Claim it: curl -s -X POST {claim_url}/claim {auth}. Keep the answer's `token`: only it releases the lease. "
         "A 409 means another session holds it (the pack loop, "

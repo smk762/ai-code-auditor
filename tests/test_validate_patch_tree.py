@@ -175,16 +175,87 @@ def test_lint_failure_stops_before_tests(tmp_path: Path, host_python) -> None:
     assert host_python == []
 
 
-@pytest.mark.parametrize("files,note", [
-    ({"svc/app/a.py": "X = 1\n"}, "no tests collected"),
+@pytest.mark.parametrize("files,note,why", [
+    ({"svc/app/a.py": "X = 1\n"}, "no tests collected", "svc: no tests collected"),
     ({"svc/app/a.py": "X = 1\n", "svc/tests/test_a.py": "import not_a_real_module_xyz\n\ndef test_a():\n    pass\n"},
-     "tests need a module the env lacks"),
+     "tests need a module the env lacks", "svc: the env lacks not_a_real_module_xyz"),
 ])
-def test_lint_stands_when_no_tests_can_run(tmp_path: Path, host_python, files, note) -> None:
+def test_lint_stands_when_no_tests_can_run(tmp_path: Path, host_python, files, note, why) -> None:
     _write(tmp_path, {"svc/requirements.txt": "", **files})
     r = validate_patch_tree(_Repo(), tmp_path, ["svc/app/a.py"])
     assert r.passed and r.tool == "lint_only"
     assert "lint passed; no tests ran" in r.raw_output and note in r.raw_output
+    assert r.lint_only_why == [why]  # goes into public PR comments: the module's name, never a path
+
+
+def test_a_patch_that_breaks_its_own_imports_is_not_blamed_on_the_env(tmp_path: Path, host_python) -> None:
+    uses = "from {} import f\n\ndef test_f():\n    assert f\n"
+    _write(tmp_path, {"svc/requirements.txt": "", "svc/app/calc2.py": "def f():\n    pass\n",
+                      "svc/tests/test_a.py": uses.format("app.calc"),  # app/calc.py renamed to calc2.py
+                      "svc/tests/test_b.py": uses.format("helper"),    # helper.py deleted
+                      "svc/tests/test_c.py": uses.format("not_a_real_module_xyz")})
+    r = validate_patch_tree(_Repo(), tmp_path, ["svc/app/calc.py", "svc/app/calc2.py", "svc/helper.py"])
+    assert r.lint_only_why == ["svc: the env lacks not_a_real_module_xyz; the tests can't load app.calc, helper "
+                               "(repo code, by name)"]
+
+
+@pytest.mark.parametrize("files,missing,why", [
+    # alembic not installed, beside the repo's own alembic/: can't tell, so it doesn't call it repo code
+    ({"svc/nodep_xyz/env.py": ""}, "nodep_xyz.config", "the tests can't load nodep_xyz.config: either a dependency is "
+     "missing, or a file in the repo's folder of that name"),
+    ({"svc/pkg/__init__.py": ""}, "pkg.new", "the tests can't load pkg.new (repo code, by name)"),
+    ({"other/nodep_xyz/b.py": ""}, "nodep_xyz", "the env lacks nodep_xyz"),  # the patch deletes a.py beside it, below
+    ({}, "x" * 300, "the env lacks " + "x" * 80),  # longer than a file name may be
+])
+def test_a_missing_module_is_placed_by_what_the_repo_holds(tmp_path: Path, host_python, files, missing, why) -> None:
+    _write(tmp_path, {"svc/requirements.txt": "", "svc/a.py": "X = 1\n", **files,
+                      "svc/tests/test_a.py": f"import {missing}\n\ndef test_a():\n    pass\n"})
+    r = validate_patch_tree(_Repo(), tmp_path, ["svc/a.py", "other/nodep_xyz/a.py"])
+    assert "svc: " + why in r.lint_only_why
+
+
+@pytest.mark.parametrize("deleted,imported", [("svc/tests/helpers/new.py", "helpers"),
+                                              ("svc/tests/helpers/sub/x.py", "helpers"), ("svc/src/foo.py", "src.foo"),
+                                              ("svc/src/foo.py", "foo")])
+def test_a_deleted_module_is_the_patchs_doing_wherever_it_lived(tmp_path: Path, host_python, deleted, imported) -> None:
+    _write(tmp_path, {"svc/requirements.txt": "", "svc/src/keep.txt": "",
+                      "svc/tests/test_a.py": f"import {imported}\n\ndef test_a():\n    pass\n"})
+    r = validate_patch_tree(_Repo(), tmp_path, [deleted, "svc/tests/test_a.py"])
+    assert r.lint_only_why == [f"svc: the tests can't load {imported} (repo code, by name)"]
+
+
+def test_a_deleted_folder_of_tests_is_no_module_of_the_repos(tmp_path: Path, host_python) -> None:
+    _write(tmp_path, {"svc/requirements.txt": "", "svc/tests/test_a.py": "import zzredis\n\ndef test_a():\n    pass\n"})
+    r = validate_patch_tree(_Repo(), tmp_path, ["svc/tests/zzredis/__init__.py", "svc/tests/zzredis/test_c.py",
+                                            "svc/tests/test_a.py"])
+    assert r.lint_only_why == ["svc: the env lacks zzredis"]
+
+
+def test_a_sandbox_that_fails_to_start_is_named_without_host_folders(tmp_path: Path, host_python, monkeypatch, caplog) -> None:
+    from auditor import awaiting_evidence, netns
+
+    _write(tmp_path, {"svc/requirements.txt": "", "svc/tests/test_a.py": "def test_a():\n    pass\n"})
+    real = netns.setup_failed
+    monkeypatch.setattr(netns, "setup_failed", lambda code, out: real(
+        netns.EXIT_SETUP_FAILED, f"{netns.SENTINEL} mount /home/someone/x: EPERM"))
+    r = validate_patch_tree(_Repo(), tmp_path, ["svc/tests/test_a.py"])
+    assert r.tool == "skipped" and "/home/someone" not in r.skipped_reason and "/home/someone" in caplog.text
+    body = {"passed": False, "skipped": True, "skipped_reason": r.skipped_reason, "errors": r.errors}
+    assert awaiting_evidence.classify(body, ["p"])[0] == "env"  # tried again another night
+
+
+def test_a_renamed_symbol_is_not_blamed_on_the_env(tmp_path: Path, host_python) -> None:
+    _write(tmp_path, {"svc/requirements.txt": "", "svc/app/calc.py": "def g():\n    pass\n",
+                      "svc/tests/test_a.py": "from app.calc import f\n\ndef test_f():\n    assert f\n"})
+    r = validate_patch_tree(_Repo(), tmp_path, ["svc/app/calc.py"])
+    assert r.lint_only_why == ["svc: the tests failed at import, not on a missing module"]
+
+
+def test_a_run_that_never_started_says_so(tmp_path: Path, host_python, monkeypatch) -> None:
+    _write(tmp_path, {"svc/requirements.txt": "", "svc/app/a.py": "X = 1\n"})
+    monkeypatch.setattr(validator.validate_cache, "touch_venv", lambda python: False)
+    r = validate_patch_tree(_Repo(), tmp_path, ["svc/app/a.py"])
+    assert r.lint_only_why == ["svc: the cached test env was evicted mid-run; validate again"]
 
 
 def test_env_build_failure_falls_back_to_lint(tmp_path: Path, monkeypatch) -> None:
@@ -192,6 +263,7 @@ def test_env_build_failure_falls_back_to_lint(tmp_path: Path, monkeypatch) -> No
     _write(tmp_path, {"svc/requirements.txt": "nope==9", "svc/app/a.py": "X = 1\n"})
     r = validate_patch_tree(_Repo(), tmp_path, ["svc/app/a.py"])
     assert r.passed and r.tool == "lint_only" and "test env did not build" in r.raw_output
+    assert r.lint_only_why == ["svc: the test env did not build: a package or version was not found"]  # pip's output stays out: it can name private hosts
 
 
 def test_non_python_patch_uses_repo_validator(tmp_path: Path, monkeypatch) -> None:

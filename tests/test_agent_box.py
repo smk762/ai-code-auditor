@@ -52,6 +52,25 @@ def test_a_box_gets_its_own_clone_never_a_worktree_of_the_checkout(tmp_path, che
     assert oct(box.dir.stat().st_mode & 0o777) == "0o700"
 
 
+def test_two_boxes_for_the_same_pack_in_one_second_get_distinct_dirs(tmp_path, checkout, monkeypatch):
+    """A CI-fix session and a review session for one pack can both call prepare within the same second."""
+    fixed = agent_box.datetime(2026, 1, 2, 3, 4, 5, tzinfo=agent_box.UTC)
+
+    class Frozen(agent_box.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed
+
+    monkeypatch.setattr(agent_box, "datetime", Frozen)
+    cfg = agent_box.BoxConfig(root=str(tmp_path / "boxes"))
+    ident = ("argus-agent[bot]", "argus-agent[bot]@users.noreply.github.com")
+    first = agent_box.prepare(checkout, "pack-r-abc", "o/r", "fix/pack-loop-r-abc", cfg, identity=ident)
+    second = agent_box.prepare(checkout, "pack-r-abc", "o/r", "fix/pack-loop-r-abc", cfg, identity=ident)
+    assert first.name != second.name and first.dir != second.dir
+    assert first.dir.is_dir() and second.dir.is_dir()
+    assert "20260102t030405" in first.name and "20260102t030405" in second.name
+
+
 def test_a_slug_that_isnt_owner_name_is_refused(tmp_path, checkout):
     cfg = agent_box.BoxConfig(root=str(tmp_path / "boxes"))
     with pytest.raises(agent_box.BoxRefused):
@@ -767,3 +786,72 @@ def test_the_ci_pass_knows_which_prs_a_box_opened(tmp_path):
     pack_loop.ci_pass(out, binary="c", per_pack_usd=1, budget_left=lambda *_a: 10, view=lambda _u: red, fixer=fixer,
                       sync=lambda _r: "ok")
     assert got["box"] == "p1-box"
+
+
+def _smoke_run(failure, *, allow_github: bool = False):
+    """A docker stand-in: *failure* is ``oserror``, ``timeout`` or a curl/docker exit code."""
+    def run(argv, **_kw):
+        url = argv[-1]
+        via_proxy = any(a.startswith("HTTPS_PROXY=") for a in argv)
+        if allow_github and via_proxy and url == "https://github.com/":
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        if failure == "oserror":
+            raise OSError("docker not found")
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(argv, 60)
+        return subprocess.CompletedProcess(argv, failure, stdout="", stderr="")
+    return run
+
+
+@pytest.mark.parametrize("failure", ["oserror", "timeout", 125, 126, 127])
+def test_a_smoke_probe_that_did_not_run_is_not_a_pass(failure):
+    """A run that raised, or docker's own exit 125/126/127, is an error, not a refusal.
+
+    False used to mean both "curl was blocked" and "docker never ran". A refused probe's False counted as
+    blocked, so ``ok`` was True when every refused probe failed to run — including when an allowed host did
+    answer, which hid a broken probe behind a real reach.
+    """
+    # only api.anthropic.com: reach skips it, so nothing is probed as reachable
+    empty = agent_box.smoke(CFG, ["api.anthropic.com"], run=_smoke_run(failure))
+    assert empty["reach"] == {}
+    assert empty["ok"] is False
+    assert set(empty["refused"].values()) == {"error"}
+
+    answered = agent_box.smoke(CFG, ["github.com", "api.anthropic.com"], run=_smoke_run(failure, allow_github=True))
+    assert answered["reach"] == {"github.com": "reached"}
+    assert answered["ok"] is False
+    assert set(answered["refused"].values()) == {"error"}
+
+    missed = agent_box.smoke(CFG, ["github.com"], run=_smoke_run(failure))
+    assert missed["reach"] == {"github.com": "error"}
+    assert missed["ok"] is False
+
+
+def test_smoke_is_not_ok_when_nothing_was_proven_reachable():
+    """Curl really ran and was blocked, but no allowed host was probed: ``all([])`` must not count as reached."""
+    blocked = agent_box.smoke(CFG, [], run=_smoke_run(7))
+    assert blocked["reach"] == {}
+    assert set(blocked["refused"].values()) == {"refused"}  # curl's own exit, not docker's 125/126/127
+    assert blocked["ok"] is False
+    only_api = agent_box.smoke(CFG, ["api.anthropic.com"], run=_smoke_run(22))
+    assert only_api["reach"] == {} and only_api["ok"] is False
+
+
+def test_smoke_is_ok_when_an_allowed_host_answers_and_the_rest_are_refused():
+    def run(argv, **_kw):
+        url = argv[-1]
+        via_proxy = any(a.startswith("HTTPS_PROXY=") for a in argv)
+        if via_proxy and url == "https://github.com/":
+            code = 0
+        elif via_proxy and url == "http://github.com/":
+            code = 22  # curl -f on the proxy's HTTP 403, not a docker failure
+        else:
+            code = 7
+        return subprocess.CompletedProcess(argv, code, stdout="", stderr="")
+
+    got = agent_box.smoke(CFG, ["github.com", "api.anthropic.com"], run=run)
+    assert got["reach"] == {"github.com": "reached"}  # api.anthropic.com is not a reach probe
+    assert set(got["refused"]) == {"example.com via proxy", "github.com direct",
+                                   "plain http to an allowed host via proxy", "LAN gateway via proxy"}
+    assert set(got["refused"].values()) == {"refused"}
+    assert got["ok"] is True

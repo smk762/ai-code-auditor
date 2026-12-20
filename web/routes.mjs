@@ -58,6 +58,7 @@ export const STATIC = [
   "/ui/repro-labels", "/ui/class-review", "/ui/class-relabel", "/ui/class-gold",
   "/ui/trust",
   "/ui/trust/comparisons",
+  "/ui/trust/flow",
   "/ui/trust/gates",
   "/ui/trust/harness-changes",
   "/ui/trust/policy",

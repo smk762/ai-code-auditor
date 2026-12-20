@@ -94,9 +94,22 @@ def read_map(file: Path) -> dict[str, dict[str, Any]]:
 
 
 def _live(lease: Mapping[str, Any] | None, now: datetime) -> bool:
+    """Whether *lease* still holds at *now*. A missing or unparseable ``until`` is not live. A naive timestamp, or
+    one ending in ``Z``, is UTC: mixing a naive datetime with an aware one raises TypeError, which
+    ``except ValueError`` would miss, and that must not crash the check or drop a lease that is still held."""
+    if not lease:
+        return False
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
     try:
-        return lease is not None and bool(lease) and datetime.fromisoformat(str(lease.get("until"))) > now
-    except ValueError:
+        raw = str(lease.get("until") or "")
+        if raw.endswith("Z"):
+            raw = f"{raw[:-1]}+00:00"
+        until = datetime.fromisoformat(raw)
+        if until.tzinfo is None:
+            until = until.replace(tzinfo=UTC)
+        return until > now
+    except (ValueError, TypeError):
         return False
 
 

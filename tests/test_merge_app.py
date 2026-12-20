@@ -197,6 +197,31 @@ def test_a_key_where_a_confined_validate_run_can_read_it_is_refused_unread(app) 
     assert err.value.reason == "key_exposed" and app["fake"].calls == []
 
 
+def test_a_key_under_the_target_of_a_symlinked_system_root_is_refused(app, tmp_path, monkeypatch) -> None:
+    # pack-ai-code-auditor-4b104da0ba: Landlock opens SYSTEM_RO and follows the symlink. On merged-/usr,
+    # /lib -> /usr/lib, so a key stored at the target (or named through the link) is readable by a confined
+    # run. Comparing the resolved key with the unresolved root used to miss it, and minting went ahead.
+    from auditor import netns
+
+    target = tmp_path / "usr-lib"
+    target.mkdir()
+    link = tmp_path / "lib"
+    link.symlink_to(target, target_is_directory=True)
+    (target / "merge-app.pem").write_bytes(app["pem"])
+    monkeypatch.setattr(netns, "SYSTEM_RO", (str(link),))
+    monkeypatch.setattr(merge_app.sys, "prefix", str(tmp_path / "not-a-prefix"))
+    monkeypatch.setattr(merge_app.sys, "base_prefix", str(tmp_path / "not-a-prefix"))
+
+    reached = link / "merge-app.pem"
+    assert str(target.resolve()) in merge_app.exposed_reason(target / "merge-app.pem")
+    assert str(target.resolve()) in merge_app.exposed_reason(reached)
+    assert not merge_app.exposed_reason(tmp_path / "safe.pem")
+    t = merge_app.AppTokens(merge_app.AppSettings("12345", str(reached)), hub=app["fake"])
+    with pytest.raises(merge_app.MintError) as err:
+        t.token(SLUG)
+    assert err.value.reason == "key_exposed" and app["fake"].calls == []
+
+
 def test_the_clock_skew_message_is_put_by_a_server_date_in_the_header(app) -> None:
     app["fake"].jwt_status = 401
     app["fake"].server_date = datetime.fromtimestamp(NOW - 3600, UTC)

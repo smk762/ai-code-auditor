@@ -283,6 +283,48 @@ def test_a_pack_loop_pr_in_unblock_done_is_never_tracked_or_read(prs: Path) -> N
     assert _url(11) not in unblock.tracked(prs)
 
 
+def test_a_pack_loop_pr_the_loop_excluded_is_not_retracked_when_also_registered(prs: Path) -> None:
+    """The pack loop leaves merged, closed and needs_human PRs out of ``got``. The same URL registered through
+    ``POST /audit/prs/opened`` must stay out: otherwise a PR handed to a person is put back into unblocking, and
+    one the loop already knows is ended is read from the forge again until ``unblock_done.json`` catches up."""
+    prs_file = prs / pack_loop.REPORT_DIR / pack_loop.PRS_NAME
+    entries = json.loads(prs_file.read_text(encoding="utf-8"))
+    entries[_url(12)] = {"pack_id": "p-12", "repo": "demo", "checkout": "/x/demo", "branch": "fix/pack-loop-12",
+                         "model": "claude-opus-5-5", "fixes": 0, "state": "merged", "needs_human": False}
+    entries[_url(13)] = {"pack_id": "p-13", "repo": "demo", "checkout": "/x/demo", "branch": "fix/pack-loop-13",
+                         "model": "claude-opus-5-5", "fixes": 0, "state": "closed", "needs_human": False}
+    entries[_url(14)] = {"pack_id": "p-14", "repo": "demo", "checkout": "/x/demo", "branch": "fix/pack-loop-14",
+                         "model": "claude-opus-5-5", "fixes": 0, "state": "red", "needs_human": True,
+                         "source": "registered"}
+    entries[_url(15)] = {"pack_id": "p-15", "repo": "demo", "checkout": "/x/demo", "branch": "fix/pack-loop-15",
+                         "model": "claude-opus-5-5", "fixes": 0, "state": "", "needs_human": False}
+    prs_file.write_text(json.dumps(entries), encoding="utf-8")
+    for n in (12, 13, 14, 15, 16):
+        opened_prs.register(prs, agent=OPUS, repo="demo", pr=n, head="ab" * 20, pack_backed=False)
+
+    got = unblock.tracked(prs)
+    assert _url(12) not in got and _url(13) not in got and _url(14) not in got
+    assert got[_url(15)]["source"] == "pack_loop"  # the loop's open record still wins over the registration
+    assert got[_url(16)]["source"] == "registered" and got[_url(16)]["author"] == OPUS
+
+    asked: list[str] = []
+    views = {12: {"state": "MERGED", "statusCheckRollup": []},
+             13: {"state": "CLOSED", "statusCheckRollup": []},
+             14: {**_red(), "headRefName": "fix/pack-loop-14", "labels": [{"name": "needs-human"}]},
+             15: {**_red(), "headRefName": "fix/pack-loop-15", "commits": _by(OPUS)},
+             16: {**_red(), "headRefName": "fix/pr-16", "commits": _by(OPUS)}}
+
+    def view(url: str) -> dict:
+        asked.append(url)
+        n = int(url.rsplit("/", 1)[1])
+        return views[n] if n in views else VIEWS[n]
+
+    items = unblock.selection(prs, view=view, now=NOW)
+    assert _url(12) not in asked and _url(13) not in asked and _url(14) not in asked
+    assert {12, 13, 14}.isdisjoint({i["number"] for i in items})
+    assert _url(16) in asked and 16 in {i["number"] for i in items}
+
+
 # ── the route, the MCP tools and the page ────────────────────────────────────
 
 def _api(prs: Path, monkeypatch) -> TestClient:
@@ -503,6 +545,27 @@ def test_a_string_number_cannot_leave_the_claim_path_segment(tmp_path: Path, mon
     assert "/audit/work/unblock/<repo>/<number>/claim" in unblock.steps("https://audit.example")[0]
 
 
+def test_one_placeholder_slot_stays_literal_in_the_claim_curl(tmp_path: Path, monkeypatch) -> None:
+    # GET /audit/work/unblock serves listing(), which puts item repo/number into the claim curl via steps().
+    # A real name paired with one literal slot must leave that slot substitutable, and still quote the other.
+    url = "https://github.com/acme/demo/pull/5"
+    monkeypatch.setattr(unblock, "tracked", lambda _out: {
+        url: {"repo": "acme/demo", "number": "<number>", "author": GROK, "model": "m", "source": "pack_loop"}})
+    listed = unblock.listing(tmp_path, "https://audit.example",
+                             view=lambda _u: {**_red(), "headRefName": "fix/x"}, now=NOW)
+    told = listed["items"][0]["steps"][0]
+    assert "/audit/work/unblock/acme%2Fdemo/<number>/claim" in told
+    assert "%3Cnumber%3E" not in told
+
+    other = unblock.steps("https://audit.example", {
+        "repo": "<repo>", "number": "5/../audit?x=1#frag", "url": url, "branch": "fix/x", "state": "red"})[0]
+    assert "/audit/work/unblock/<repo>/5%2F..%2Faudit%3Fx%3D1%23frag/claim" in other
+    assert "%3Crepo%3E" not in other and "?x=1" not in other and "#frag" not in other
+    plain = unblock.steps("https://audit.example", {
+        "repo": "<repo>", "number": 3, "url": url, "branch": "fix/x", "state": "red"})[0]
+    assert "/audit/work/unblock/<repo>/3/claim" in plain and "%3Crepo%3E" not in plain
+
+
 def test_the_steps_start_from_origin_and_record_a_review_after_the_push() -> None:
     item = {"repo": "demo", "number": 3, "url": _url(3), "branch": "fix/x", "state": "review"}
     s = unblock.steps("https://a", item)
@@ -517,6 +580,37 @@ def test_the_steps_start_from_origin_and_record_a_review_after_the_push() -> Non
     assert "`mine` is false" in text
     # a PR the session pushed review fixes to stays on its list: without this it reviews its own fixes next
     assert "those wait for a second reviewer, so don't take them again" in text
+
+
+def test_a_state_other_than_red_conflict_or_review_still_names_the_marker() -> None:
+    """work_step falls back to the combined text, which includes the review, for any other state. The push
+    step must still tell the agent to record the marker, or that review never lands on the head.
+
+    The old ternary was ``A if state == "review" else ("" if item else C)``: a real item whose state was
+    new, None, pending or anything else got the review in the work step and an empty after_push. red and
+    conflict omit the marker; a review says Then; the item-less template says If you reviewed it.
+    """
+    item = {"repo": "demo", "number": 3, "url": _url(3), "branch": "fix/x", "state": "review"}
+
+    def push(state: object) -> str:
+        return unblock.steps("https://a", {**item, "state": state})[4]
+
+    for state in ("new", None, "pending", "green"):
+        steps = unblock.steps("https://a", {**item, "state": state})
+        step = steps[4]
+        assert "Do what its state asks" in steps[2] and "pre-merge-review" not in steps[2]
+        assert "If you reviewed it, " in step and "pre-merge-review" in step, state
+        assert " Then " not in step
+        assert step.index("push") < step.index("If you reviewed it") < step.index("pre-merge-review")
+        body = step.split('--body "', 1)[1].split('"`', 1)[0].replace("$(git rev-parse HEAD)", "a" * 40)
+        assert pre_merge_review.MARKER_RE.match(body)
+
+    assert "pre-merge-review" not in push("red") and "pre-merge-review" not in push("conflict")
+    review = push("review")
+    assert review.index("push") < review.index(" Then ") < review.index("pre-merge-review")
+    assert "If you reviewed it" not in review
+    bare = unblock.steps("https://a")[4]
+    assert "If you reviewed it, " in bare and "pre-merge-review" in bare
 
 
 def test_an_outside_models_review_runs_in_the_fix_loop_on_that_model(tmp_path: Path, monkeypatch) -> None:

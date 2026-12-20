@@ -104,8 +104,8 @@ def test_a_persons_pr_is_never_read_or_worked(out: Path) -> None:
 
 def test_a_leased_pr_gets_no_second_session(out: Path) -> None:
     _follow(out, {1: "claude-haiku-5-5", 2: "claude-haiku-5-5"})
-    # Selection judges the lease at the scan's frozen NOW, but a later claim drops anything already expired
-    # against the wall clock (LEASE_S after a noon claim). Hold it from whichever of those is later.
+    # Selection judges the lease at the scan's frozen NOW; the loop reads the real clock, and a later claim
+    # drops anything already expired against that clock (LEASE_S after a noon claim). Hold it from whichever is later.
     pr_lease.claim(out, _url(2), HAIKU, now=max(NOW, datetime.now(UTC)))  # an interactive Haiku session holds 2
     ran: list[tuple[str, str, str]] = []
 

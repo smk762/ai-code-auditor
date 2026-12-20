@@ -348,7 +348,7 @@ def test_backfill_embeds_each_finding_pack_once_and_then_only_refreshes_status(p
 
 
 @pg
-def test_similar_finds_an_earlier_resolved_issue_in_another_file_and_filters_in_one_query(pg_env) -> None:
+def test_similar_finds_an_earlier_resolved_issue_in_another_file_and_filters_in_one_query(pg_env, monkeypatch) -> None:
     engine, out, profile, _ = pg_env
     _pack(out, "old-moved", title="Unbounded buffer in the bridge", path="old/stt.py",
           detected="2026-10-01T00:00:00+00:00")
@@ -378,13 +378,13 @@ def test_similar_finds_an_earlier_resolved_issue_in_another_file_and_filters_in_
     # the distance cap: the other topic (distance ~1) is out at the default, in when the cap allows it
     assert "old-other-topic" in {m["pack_id"] for m in fe.similar("new", engine=engine, max_distance=1.5)["matches"]}
 
-    # another profile's rows are invisible, and a pack with no row says so
-    other = fe._profile()
-    try:
-        fe._profile = lambda: "someone-else"
+    # another profile's rows are invisible, and a pack with no row says so.
+    # monkeypatch puts the callable back; a lambda of its value would stay patched
+    orig = fe._profile
+    with monkeypatch.context() as mp:
+        mp.setattr(fe, "_profile", lambda: "someone-else")
         assert fe.similar("new", engine=engine)["embedded"] is False
-    finally:
-        fe._profile = lambda: other
+    assert fe._profile is orig
 
 
 @pg

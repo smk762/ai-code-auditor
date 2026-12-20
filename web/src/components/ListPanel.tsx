@@ -69,7 +69,11 @@ export function SidePanel({ panel, label, full = "Full page", children }: {
   useKeys(openId ? { Escape: close, j: step("next"), k: step("prev") } : {});
 
   useEffect(() => {
-    const rowLink = (id: string) => document.querySelector<HTMLElement>(`[data-row="${CSS.escape(id)}"]`);
+    // An item can be on the page twice (a graph and its table): the one in view is the one it was opened from.
+    const rowLink = (id: string) => {
+      const all = [...document.querySelectorAll<HTMLElement>(`[data-row="${CSS.escape(id)}"]`)];
+      return all.find((e) => { const r = e.getBoundingClientRect(); return r.bottom > 0 && r.top < window.innerHeight; }) ?? all[0];
+    };
     if (openId && openId !== was.current) {
       box.current?.focus({ preventScroll: true });
       box.current?.scrollTo(0, 0);

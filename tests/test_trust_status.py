@@ -150,6 +150,35 @@ def test_a_granted_unit_shows_the_grant_its_expiry_and_what_it_adds(tmp_path: Pa
     assert _cell(trust_status.build(tmp_path, cfg=c, now=NOW), OTHER, "HIGH")["badges"]["grants"]
 
 
+def test_a_grant_or_suspension_without_an_agent_is_not_listed_as_one(tmp_path: Path) -> None:
+    """A grant or suspension row with no agent (missing key, or null) is not an agent named None.
+
+    ``merge_grants.live`` keeps a row that has an id, dates and repos even when ``agent`` is absent.
+    ``trust_status.build`` (``GET /audit/trust/ranks.json`` and ``ai-audit trust status``) passes those
+    rows to ``_agents``, which used to stringify the missing value and keep it.
+    """
+    at = NOW.isoformat(timespec="seconds")
+    exp = (NOW + timedelta(days=2)).isoformat(timespec="seconds")
+    rows = [
+        {"action": "grant", "id": "mg-real", "at": at, "expires": exp, "repos": ["demo"], "agent": CC,
+         "reason": "a named grant", "by": "a person"},
+        {"action": "grant", "id": "mg-missing", "at": at, "expires": exp, "repos": ["demo"],
+         "reason": "written with no agent", "by": "a person"},
+        {"action": "grant", "id": "mg-null", "at": at, "expires": exp, "repos": ["other"], "agent": None,
+         "reason": "agent was null", "by": "a person"},
+    ]
+    (tmp_path / merge_grants.LOG_NAME).write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    (tmp_path / suspension.LOG_NAME).write_text("".join(json.dumps(r) + "\n" for r in (
+        {"action": "suspend", "id": "sus-missing", "at": at, "reason": "no agent key", "by": "a person"},
+        {"action": "suspend", "id": "sus-null", "at": at, "agent": None, "reason": "agent was null", "by": "a person"},
+    )), encoding="utf-8")
+    c = cfg()
+    doc = trust_status.build(tmp_path, cfg=c, now=NOW)
+    assert CC in doc["agents"]
+    assert "none" not in doc["agents"] and "None" not in doc["agents"]
+    assert all(u["agent"] not in {"none", "None"} for u in doc["units"])
+
+
 def test_cli_text_shows_a_granted_unit_that_has_no_history() -> None:
     # pack-ai-code-auditor-16a5b1a65a: only_history hid a grant, pin or suspension with an empty history
     doc = {
@@ -222,7 +251,8 @@ def test_every_rank_and_reason_is_what_decide_answers(tmp_path: Path) -> None:
 
 def test_the_needs_are_promotion_needs_and_place_promotes_exactly_when_there_are_none(tmp_path: Path) -> None:
     """``_place`` and the page read one rule: over random records, a unit's earned rank is merge (from pr) exactly
-    when ``promotion_needs`` is empty, and the page's needs are that list plus the ceiling."""
+    when ``promotion_needs`` is empty, and the page shows merge exactly then too. Otherwise its needs, aside from a
+    ceiling or a pin, are that list."""
     rnd = random.Random(546)
     for trial in range(40):
         c = cfg(earn={"LOW": rnd.randint(1, 5), "MEDIUM": 5, "HIGH": 8},
@@ -237,8 +267,14 @@ def test_the_needs_are_promotion_needs_and_place_promotes_exactly_when_there_are
         needs = au.promotion_needs(unit["n"], unit["run"], len(unit["candidates"]), unit["effectiveness"])
         assert (unit["earned"] == "merge") == (not needs), (trial, unit["reason"], needs)
         cell = _cell(trust_status.build(out, cfg=c, now=NOW), CC, "LOW")
-        if cell["rank"] != "merge":
-            assert [x for x in cell["next"]["needs"] if x["code"] not in ("ceiling", "pinned")] == needs
+        # A ceiling or a pin is not a promotion need. Empty needs must be merge on the page; a non-empty list
+        # must not be, and must be exactly what the page shows once those holds are set aside.
+        shown = [x for x in cell["next"]["needs"] if x["code"] not in ("ceiling", "pinned")]
+        if not needs:
+            assert cell["rank"] == "merge", (trial, cell["rank"], cell["reason"], needs)
+        else:
+            assert cell["rank"] != "merge", (trial, cell["rank"], cell["reason"], needs)
+            assert shown == needs, (trial, cell["rank"], shown, needs)
 
 
 def test_the_state_keeps_the_maturing_prs_and_how_the_last_harm_happened() -> None:

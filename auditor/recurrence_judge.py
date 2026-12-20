@@ -264,7 +264,7 @@ def report(preds: dict[str, str], labels: dict[str, dict[str, str]]) -> dict[str
     precision = tp / (tp + fp) if tp + fp else None
     recall = tp / (tp + fn) if tp + fn else None
     passes = precision is not None and tp + fp >= rl.MIN_AT_THRESHOLD and precision >= rl.TARGET_PRECISION
-    return {"n": len(gold), "answered": sum(1 for pid in gold if preds.get(pid)),
+    return {"n": len(gold), "answered": sum(1 for pid in gold if preds.get(pid) in rl.LABELS),
             "tp": tp, "fp": fp, "fn": fn, "tn": tn,
             "precision": round(precision, 4) if precision is not None else None,
             "precision_ci95": rl.wilson(tp, tp + fp), "recall": round(recall, 4) if recall is not None else None,

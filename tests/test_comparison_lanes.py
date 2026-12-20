@@ -157,6 +157,15 @@ def test_budgets_the_severity_cap_and_the_deadline_still_stop_each_lane(four_way
     assert "budget" in got["lanes"]["xai"]["stopped"]
     assert "per-severity limit" in got["lanes"]["anthropic"]["stopped"]
     assert got["lanes"]["gemini"]["stopped"] == "no packs left to try"
+    # a deadline already past, on a fresh output dir so this phase's spend and caps can't mask it
+    fresh = tmp_path / "past-deadline"
+    (fresh / "agent_packs").mkdir(parents=True)
+    (fresh / "agent_packs" / "INDEX.json").write_text(
+        (tmp_path / "agent_packs" / "INDEX.json").read_text(encoding="utf-8"))
+    late = FakeSessions()
+    stopped = _run(fresh, late, deadline=datetime.now(UTC) - timedelta(minutes=1))
+    assert late.done == []
+    assert stopped["lanes"] and all("deadline" in lane["stopped"] for lane in stopped["lanes"].values())
 
 
 def test_a_deadline_already_past_starts_no_session_in_any_lane(four_way, tmp_path):

@@ -40,6 +40,7 @@ from pathlib import Path, PurePosixPath
 from argus_cortex import fs
 
 from auditor.contracts import ValidationResult
+from auditor.install_cause import public_cause
 from auditor.safe_paths import tree_file
 from auditor import netns, tripwire, validate_cache
 
@@ -234,7 +235,7 @@ def install_refusal(pkg_bytes: bytes, lock_bytes: bytes) -> str:
         for name, spec in (deps.items() if isinstance(deps, dict) else []):
             spec = str(spec).strip()
             if (":" in spec or "/" in spec) and not _registry_alias(spec):  # url, path, git, user/repo
-                return f"{field_} {name!r} is not a registry version ({spec[:80]!r})"
+                return f"{field_} {name[:80]!r} is not a registry version ({spec[:80]!r})"
     packages = lock.get("packages") if isinstance(lock.get("packages"), dict) else {}
     for name in packages:  # "" is the project; anything else outside node_modules is a local dir
         if name and not _lock_key_in_node_modules(str(name)):
@@ -627,7 +628,9 @@ def validate_node_projects(
             continue
         modules, err = ensure_node_modules(root, cache_dir)
         if modules is None:
-            out.unvalidated.append(f"{label}: npm ci failed, so its checks didn't run: {err[:300]}")
+            # The skip reason is posted on public PRs; npm's words, which can name a private registry, go in the notes.
+            out.unvalidated.append(f"{label}: npm ci failed, so its checks didn't run{public_cause(err)}")
+            out.notes.append(f"{label}: npm ci failed: {err[:300]}")
             continue
         if net.note:
             out.notes.append(f"{label}: {net.note}")
@@ -651,7 +654,8 @@ def validate_node_projects(
                     continue
                 if gap is None:
                     out.unvalidated.append(f"{label}: {script} can't start here, and with no base run to "
-                                           f"compare it may be the patch's doing: {line.strip()[:200]}")
+                                           "compare it may be the patch's doing")
+                    out.notes.append(f"{label}: {script} said: {line.strip()[:200]}")  # can hold a host path
                     continue
                 out.notes.append(f"{label}: {script} can't run here, skipped: {line.strip()[:200]}")
                 continue
@@ -669,8 +673,8 @@ def validate_node_projects(
         if failed and all(r.skipped_reason == netns.NEEDS_NETWORK for _, r in failed):
             seen = next((ln.strip() for _, r in failed for ln in r.raw_output.splitlines()
                          if netns.NETWORK_FAILURE_RE.search(ln)), "")
-            out.unvalidated.append(f"{label}: {', '.join(s for s, _ in failed)}: {netns.NEEDS_NETWORK} "
-                                   f"({seen[:200]})")
+            out.unvalidated.append(f"{label}: {', '.join(s for s, _ in failed)}: {netns.NEEDS_NETWORK}")
+            out.notes.append(f"{label}: the tests said: {seen[:200]}")  # can name a private host: not in the reason
             continue
         checks = {s: ids for _, r in results for s, ids in r.base_failures.get(label, {}).get("checks", {}).items()}
         merged = ValidationResult(

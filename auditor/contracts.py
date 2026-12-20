@@ -152,6 +152,9 @@ class ValidationResult:
     # "errored": [...], "flaky": [...]}), and for npm {"checks": {script: [error ids]}}; not counted against the
     # patch, and listed whole (the notes abbreviate)
     base_failures: dict = field(default_factory=dict)
+    # why each Python project (or test directory) that got lint alone ran no tests ("<label>: <cause>"). Goes into pack
+    # reasons, so into public PR comments: module names only, never a path or installer output
+    lint_only_why: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)

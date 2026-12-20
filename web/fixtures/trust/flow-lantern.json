@@ -1,0 +1,96 @@
+{
+ "generated_at": "2026-01-10T06:00:00+00:00",
+ "record": {
+  "generated_at": "2026-01-10T02:30:00+00:00",
+  "since": "2026-01-03T02:30:00+00:00",
+  "until": "2026-01-10T02:30:00+00:00"
+ },
+ "note": "Who merges is today's answer for the pack alone. The merge route also checks the files the PR changed, the other packs in it and its CI, so a PR can still wait for a person.",
+ "repos": {
+  "forge": 118,
+  "harbour": 79,
+  "lantern": 53
+ },
+ "flows": [
+  {
+   "tier": "LOW",
+   "agent": "fix-loop:grok-demo",
+   "merger": "no_pr",
+   "packs": 4
+  },
+  {
+   "tier": "HIGH",
+   "agent": "claude-code:opus-demo",
+   "merger": "person",
+   "packs": 9
+  }
+ ],
+ "results": [
+  {
+   "agent": "claude-code:opus-demo",
+   "tier": "HIGH",
+   "resolved": 6,
+   "unverified": 0,
+   "wontfix": 2,
+   "returned": 1,
+   "none": 0
+  },
+  {
+   "agent": "fix-loop:grok-demo",
+   "tier": "LOW",
+   "resolved": 2,
+   "unverified": 0,
+   "wontfix": 0,
+   "returned": 2,
+   "none": 0
+  }
+ ],
+ "repo": "lantern",
+ "shared_token_packs": 0,
+ "open": {
+  "LOW": 31,
+  "MEDIUM": 12,
+  "HIGH": 2
+ },
+ "grants": [],
+ "reasons": {
+  "no_pr": {
+   "suspended or pinned at report: it opens no PR": 4
+  },
+  "person": {
+   "the agent's rank is pr, and no grant covers it": 9
+  }
+ },
+ "ranks": [
+  {
+   "agent": "claude-code:opus-demo",
+   "tier": "LOW",
+   "rank": "merge"
+  },
+  {
+   "agent": "claude-code:opus-demo",
+   "tier": "MEDIUM",
+   "rank": "pr"
+  },
+  {
+   "agent": "claude-code:opus-demo",
+   "tier": "HIGH",
+   "rank": "pr"
+  },
+  {
+   "agent": "fix-loop:grok-demo",
+   "tier": "LOW",
+   "rank": "pr"
+  },
+  {
+   "agent": "fix-loop:grok-demo",
+   "tier": "MEDIUM",
+   "rank": "pr"
+  },
+  {
+   "agent": "fix-loop:grok-demo",
+   "tier": "HIGH",
+   "rank": "pr"
+  }
+ ]
+}
