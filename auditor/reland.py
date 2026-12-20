@@ -174,11 +174,15 @@ def recent_reverts(git_dir: Path, ref: str = "origin/dev", *, prefix: str = "",
     return reverts
 
 
-def patch_added(patch: str, git: _Git | None = None, ref: str = "", prefix: str = "") -> set[str]:
+def patch_added(patch: str, git: _Git | None = None, ref: str = "", prefix: str = "", *,
+                binary: bool = False) -> set[str]:
     """The patch's added lines, filtered, from files that aren't generated. A file's head is read from
-    *ref* when it exists there, else from the patch's own added lines (a new file)."""
+    *ref* when it exists there, else from the patch's own added lines (a new file). *binary*: only those of files with
+    a NUL byte in what they add (how git tells a binary file), else only those of the others."""
     added: set[str] = set()
     for path, lines in diff_lines(patch, "+").items():
+        if any("\0" in ln for ln in lines) != binary:
+            continue
         if generated_path(path):
             continue
         head = None
@@ -190,15 +194,17 @@ def patch_added(patch: str, git: _Git | None = None, ref: str = "", prefix: str 
     return added
 
 
-def relands(patch: str, reverts: list[Revert], added: set[str] | None = None) -> list[dict[str, object]]:
-    """``[{sha, subject, lines}]`` for each revert the patch re-lands."""
-    added = patch_added(patch) if added is None else added
+def relands(patch: str, reverts: list[Revert], added: set[str] | None = None,
+            binary: set[str] | None = None) -> list[dict[str, object]]:
+    """``[{sha, subject, lines}]`` for each revert the patch re-lands. A *binary* file's lines (:func:`patch_added`)
+    count where they match a revert, but not towards the size of the patch: an image's bytes aren't code."""
+    if added is None:
+        added, binary = patch_added(patch), patch_added(patch, binary=True)
     out: list[dict[str, object]] = []
-    if not added:
-        return out
     for r in reverts:
-        n = len(added & r.removed)
-        if n >= MIN_MATCHED_LINES and n / len(added) >= MIN_MATCHED_SHARE:
+        matched = (added | (binary or set())) & r.removed
+        n = len(matched)
+        if n >= MIN_MATCHED_LINES and n / len(added | matched) >= MIN_MATCHED_SHARE:
             out.append({"sha": r.sha, "subject": r.subject[:200], "lines": n})
     return out
 
@@ -212,7 +218,9 @@ def check(patch: str, git_dir: Path | None, ref: str = "origin/dev", *, prefix: 
         reverts = recent_reverts(git_dir, ref or "origin/dev", prefix=prefix, now=now)
         if not reverts:
             return [], ""
-        return relands(patch, reverts, patch_added(patch, _Git(git_dir), ref or "origin/dev", prefix)), ""
+        git, at = _Git(git_dir), ref or "origin/dev"
+        return relands(patch, reverts, patch_added(patch, git, at, prefix),
+                       patch_added(patch, git, at, prefix, binary=True)), ""
     except Exception as exc:  # fail open: the check never fails a validation by itself
         logger.warning("reland check skipped: %s", exc, exc_info=True)
         return [], f"skipped: {str(exc)[:200]}"
