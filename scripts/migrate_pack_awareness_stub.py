@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -130,14 +131,68 @@ def flow_served(repo: str, base: str | None = None) -> str:
     return ""
 
 
+# gh and git talk to the network. ``subprocess.run(..., timeout=)`` kills the direct child and then
+# waits with no timeout, and using ``Popen`` as a context manager waits again with no timeout on the
+# way out: a child that does not die, or a grandchild still holding the pipe, hangs the caller either way.
+_CMD_TIMEOUT_S = 300.0
+_KILL_WAIT_S = 5.0
+
+
+def _reap(proc: subprocess.Popen, *, timeout: float) -> None:
+    """Kill *proc* and wait, bounded. If it still has not exited, set a return code so nothing else waits."""
+    pid = getattr(proc, "pid", None)
+    if pid:
+        try:
+            os.killpg(pid, signal.SIGKILL)  # the child and whatever it started in its session
+        except OSError:
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.returncode = -signal.SIGKILL
+
+
+def _run_bounded(args: list[str] | tuple[str, ...], *, cwd: Path | None = None, text: bool = False,
+                 env: dict[str, str] | None = None, timeout: float = _CMD_TIMEOUT_S,
+                 ) -> subprocess.CompletedProcess:
+    """Run *args* to completion, or raise. Not a context manager: ``Popen.__exit__`` waits forever."""
+    proc = subprocess.Popen(list(args), cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=text, env=env, start_new_session=True)
+    try:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _reap(proc, timeout=_KILL_WAIT_S)
+            raise
+        except BaseException:
+            _reap(proc, timeout=_KILL_WAIT_S)
+            raise
+    finally:
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+    if proc.returncode:
+        raise subprocess.CalledProcessError(proc.returncode, list(args), output=out, stderr=err)
+    return subprocess.CompletedProcess(list(args), proc.returncode, out, err)
+
+
 def _run(cwd: Path, *args: str) -> str:
     env = {**os.environ, "TZ": "UTC"}
-    return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True, env=env).stdout.strip()
+    out = _run_bounded(args, cwd=cwd, text=True, env=env).stdout
+    return (out or "").strip()
 
 
 def _open_pr(slug: str) -> str:
-    return subprocess.run(["gh", "pr", "list", "-R", slug, "--head", BRANCH, "--state", "open", "--json", "url",
-                           "--jq", ".[0].url // \"\""], check=True, capture_output=True, text=True).stdout.strip()
+    out = _run_bounded(["gh", "pr", "list", "-R", slug, "--head", BRANCH, "--state", "open", "--json", "url",
+                        "--jq", ".[0].url // \"\""], text=True).stdout
+    return (out or "").strip()
 
 
 def migrate(target: drift.Target, *, yes: bool) -> str:
@@ -157,8 +212,8 @@ def migrate(target: drift.Target, *, yes: bool) -> str:
         return f"{target.repo}: skipped ({unserved})"
     with tempfile.TemporaryDirectory(prefix="agent-flow-stub-") as tmp:
         work = Path(tmp) / target.repo
-        subprocess.run(["gh", "repo", "clone", target.slug, str(work), "--", "--depth", "1", "--branch",
-                        target.branch, "--quiet"], check=True, capture_output=True)
+        _run_bounded(["gh", "repo", "clone", target.slug, str(work), "--", "--depth", "1", "--branch",
+                      target.branch, "--quiet"])
         _run(work, "git", "switch", "-q", "-c", BRANCH)
         written, why = write_stub(work, target.repo)
         if not written:
@@ -185,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
     for target in targets:
         try:
             print(migrate(target, yes=args.yes), flush=True)
-        except (subprocess.CalledProcessError, drift.ReadFailure) as exc:
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired, drift.ReadFailure) as exc:
             failed += 1
             err = getattr(exc, "stderr", "") or ""
             print(f"{target.repo}: FAILED ({exc}) {err.strip() if isinstance(err, str) else ''}", flush=True)
