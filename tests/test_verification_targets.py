@@ -467,6 +467,15 @@ def test_review_an_unreadable_mirrors_config_keeps_the_last_report(tmp_path: Pat
     assert exc.value.code not in (0, None) and (tmp_path / "out" / vt.REPORT_NAME).read_text() == before
 
 
+def test_a_single_word_all_caps_constant_is_not_lease_logic() -> None:
+    # A one-word constant is still a constant: the scanner must not treat it as lease logic to check.
+    for name in ("LEASE", "CAS", "SETNX", "FENCING", "_LEASE"):
+        src = f"def configure(limit):\n    cap = {name}\n    return cap + limit\n"
+        assert "lease_or_idempotency" not in _signals("core/cfg.py", src, "configure"), name
+    real = "def configure(limit):\n    cap = lease\n    return cap + limit\n"
+    assert "lease_or_idempotency" in _signals("core/cfg.py", real, "configure")
+
+
 @pytest.mark.parametrize("fn", ["pg_advisory_xact_lock", "pg_try_advisory_xact_lock", "pg_advisory_lock"])
 def test_review_every_postgres_advisory_lock_counts(fn: str) -> None:
     src = (f"def migrate(conn):\n    conn.execute(\"SELECT {fn}(42)\")\n    conn.execute(\"ALTER TABLE t ADD c int\")\n"
