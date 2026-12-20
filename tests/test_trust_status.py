@@ -251,7 +251,8 @@ def test_every_rank_and_reason_is_what_decide_answers(tmp_path: Path) -> None:
 
 def test_the_needs_are_promotion_needs_and_place_promotes_exactly_when_there_are_none(tmp_path: Path) -> None:
     """``_place`` and the page read one rule: over random records, a unit's earned rank is merge (from pr) exactly
-    when ``promotion_needs`` is empty, and the page's needs are that list plus the ceiling."""
+    when ``promotion_needs`` is empty, and the page shows merge exactly then too. Otherwise its needs, aside from a
+    ceiling or a pin, are that list."""
     rnd = random.Random(546)
     for trial in range(40):
         c = cfg(earn={"LOW": rnd.randint(1, 5), "MEDIUM": 5, "HIGH": 8},
@@ -266,8 +267,14 @@ def test_the_needs_are_promotion_needs_and_place_promotes_exactly_when_there_are
         needs = au.promotion_needs(unit["n"], unit["run"], len(unit["candidates"]), unit["effectiveness"])
         assert (unit["earned"] == "merge") == (not needs), (trial, unit["reason"], needs)
         cell = _cell(trust_status.build(out, cfg=c, now=NOW), CC, "LOW")
-        if cell["rank"] != "merge":
-            assert [x for x in cell["next"]["needs"] if x["code"] not in ("ceiling", "pinned")] == needs
+        # A ceiling or a pin is not a promotion need. Empty needs must be merge on the page; a non-empty list
+        # must not be, and must be exactly what the page shows once those holds are set aside.
+        shown = [x for x in cell["next"]["needs"] if x["code"] not in ("ceiling", "pinned")]
+        if not needs:
+            assert cell["rank"] == "merge", (trial, cell["rank"], cell["reason"], needs)
+        else:
+            assert cell["rank"] != "merge", (trial, cell["rank"], cell["reason"], needs)
+            assert shown == needs, (trial, cell["rank"], shown, needs)
 
 
 def test_the_state_keeps_the_maturing_prs_and_how_the_last_harm_happened() -> None:
