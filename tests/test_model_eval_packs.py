@@ -17,6 +17,34 @@ def _load(monkeypatch):
     return mod
 
 
+def test_unknown_arms_is_a_usage_error_before_a_run_dir(tmp_path: Path, monkeypatch, capsys) -> None:
+    """An --arms value that matches no arm (or names one that does not exist) is exit 2, not an IndexError
+    after open_run has already created the run dir."""
+    from auditor.contracts import CodeUnit
+
+    mod = _load(monkeypatch)
+    monkeypatch.setattr(mod, "ROOT", tmp_path)
+    unit = CodeUnit(id="u1", repo="r", file_path="u1.py", symbol="f", kind="function", language="python",
+                    start_line=1, end_line=2, raw_text="def f():\n    return 1\n")
+    # a sampled unit is what used to reach versions[0] on an empty arm list
+    monkeypatch.setattr(mod, "sample_units", lambda *a, **k: [(unit, str(tmp_path), "briefing")])
+
+    def reject(arms: str) -> str:
+        monkeypatch.setattr(sys, "argv", ["model_eval.py", "--n", "1", "--arms", arms, "--dry-run"])
+        assert mod.main() == 2
+        err = capsys.readouterr().err
+        assert "unknown arm" in err
+        assert not (tmp_path / "reports" / "model_eval").exists()
+        return err
+
+    assert "not-an-arm" in reject("not-an-arm")
+    assert "not-an-arm" in reject("haiku-low,not-an-arm")  # a real arm does not excuse an unknown name
+    assert "''" in reject("")  # empty --arms is no arm, not a silent filter
+
+    monkeypatch.setattr(sys, "argv", ["model_eval.py", "--n", "0", "--arms", "haiku-low", "--dry-run"])
+    assert mod.main() == 1  # a known arm is still accepted; nothing sampled is a different error
+
+
 def test_empty_sample_exits_with_a_message(tmp_path: Path, monkeypatch, capsys) -> None:
     mod = _load(monkeypatch)
     monkeypatch.setattr(mod, "ROOT", tmp_path)
