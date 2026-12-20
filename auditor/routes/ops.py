@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Literal
 
@@ -19,6 +20,8 @@ from auditor.api_models.ops import (
     Timers,
 )
 from auditor.routes import UI_TAG, output_dir
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=[UI_TAG])
 
@@ -73,7 +76,9 @@ def get_alerts(out_dir: str = Depends(output_dir)) -> JSONResponse:
     try:
         return JSONResponse(open_alerts(out_dir))
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise HTTPException(status_code=500, detail=f"the watchdog's report can't be read: {exc}") from exc
+        # no auth here: the exception's text (paths, report keys) stays in the log
+        logger.exception("the watchdog's report can't be read")
+        raise HTTPException(status_code=500, detail="the watchdog's report can't be read") from exc
 
 
 @router.get("/audit/standing-agents.json", responses=answers(StandingAgents))

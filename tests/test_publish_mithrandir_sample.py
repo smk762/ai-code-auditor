@@ -16,14 +16,14 @@ def _mod():
     return m
 
 
-def test_sample_publish_does_not_send_live_by_default(monkeypatch) -> None:
+def test_sample_publish_does_not_send_live_by_default(monkeypatch, tmp_path) -> None:
     # pack-ai-code-auditor-14b0e47a33: wrap_up used to send webhook and RAG unless flags turned them off
     m = _mod()
     seen: dict = {}
 
     def fake_wrap(status, **kw):
         seen.update(kw)
-        return {"json_path": "/tmp/LATEST.json", "webhook": {"sent": False}}
+        return {"json_path": str(tmp_path / "LATEST.json"), "webhook": {"sent": False}}
 
     monkeypatch.setattr(m, "wrap_up", fake_wrap)
     monkeypatch.setattr(m, "latest_urls", lambda: ("https://audit.example/LATEST.json",

@@ -115,8 +115,15 @@ def test_a_bad_byte_spoils_only_its_own_line(tmp_path: Path) -> None:
     assert harm_labels.harm_map(tmp_path) == {CAND: "harmful"}
 
 
-@pytest.mark.parametrize("by", ["Agent:bot", "AGENT:bot", " agent:bot", "\tagent:bot\n", "  "])
+@pytest.mark.parametrize("by", ["Agent:bot", "AGENT:bot", " agent:bot", "\tagent:bot\n"])
 def test_the_agent_guard_ignores_case_and_whitespace(api: TestClient, tmp_path: Path, by: str) -> None:
-    with pytest.raises(harm_labels.LabelError):
+    with pytest.raises(harm_labels.LabelError, match="no agent token"):
+        harm_labels.add(CAND, "harmful", by=by, output_dir=tmp_path)
+    assert not (tmp_path / harm_labels.LOG_NAME).exists()
+
+
+@pytest.mark.parametrize("by", ["", "  ", "\t", "\n"])
+def test_a_blank_by_is_refused(api: TestClient, tmp_path: Path, by: str) -> None:
+    with pytest.raises(harm_labels.LabelError, match="by is blank"):
         harm_labels.add(CAND, "harmful", by=by, output_dir=tmp_path)
     assert not (tmp_path / harm_labels.LOG_NAME).exists()

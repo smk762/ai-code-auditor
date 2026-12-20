@@ -39,7 +39,7 @@ def test_the_checked_in_file_loads_with_this_hosts_hand_tuned_values(real_file) 
     assert v["spend.total_usd"] == 600 and v["spend.reset_day"] == 1
     assert v["spend.lanes.audit_batch_usd"] == 200 and v["spend.lanes.wiki_usd"] == 150
     assert v["spend.lanes.prose_rules_usd"] == 15
-    assert v["spend.lanes.pack_loop_usd"] == 450
+    assert v["spend.lanes.pack_loop_usd"] == 650
     assert v["spend.lanes.classes_usd"] == 25 and v["spend.lanes.hunter_loop_usd"] == 25
     assert limits.pack_loop_night_usd() == {"anthropic": 10.0, "gemini": 20.0, "xai": 50.0, "openai": None}
     assert v["validate.max_concurrent"] == 8

@@ -39,6 +39,35 @@ def test_an_anchor_left_only_in_prose_or_after_the_function_does_not_count(tmp_p
     gen.in_order("m.py", "f", ["return 1"])
 
 
+def test_an_anchor_left_only_in_else_or_finally_prose_does_not_count(tmp_path, monkeypatch) -> None:
+    (tmp_path / "m.py").write_text(
+        "def f(x):\n"
+        "    if x:\n"
+        "        return 1\n"
+        "    else:\n"
+        '        "ELSE_ONLY"\n'
+        "    for i in x:\n"
+        "        return 2\n"
+        "    else:\n"
+        '        """FOR_ELSE_ONLY"""\n'
+        "        return 3\n"
+        "    try:\n"
+        "        return 4\n"
+        "    except Exception:\n"
+        "        return 5\n"
+        "    else:\n"
+        '        "TRY_ELSE_ONLY"\n'
+        "    finally:\n"
+        '        "FINALLY_ONLY"\n')
+    monkeypatch.setattr(gen, "ROOT", tmp_path)
+    for anchor in ("ELSE_ONLY", "FOR_ELSE_ONLY", "TRY_ELSE_ONLY", "FINALLY_ONLY"):
+        with pytest.raises(SystemExit, match="is gone"):
+            gen.in_order("m.py", "f", [anchor])
+    # a block that held only prose becomes pass; a real statement beside prose stays, in order
+    gen.in_order("m.py", "f", ["return 1", "else:", "pass", "return 2", "return 3", "return 4",
+                               "return 5", "else:", "pass", "finally:", "pass"])
+
+
 def test_render_refuses_when_every_status_is_claimable(monkeypatch) -> None:
     """lifecycle reads CLAIMABLE_STATUSES from agent_pack. If nothing is held, note right of held[-1] must
     SystemExit like the other consistency checks, not IndexError."""

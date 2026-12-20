@@ -126,6 +126,16 @@ def _header_path(raw: str, prefix: str) -> str:
 _BODY_PREFIXES = ("+", "-", " ", "\\")
 
 
+def split_lines(diff_text: str) -> list[str]:
+    """A diff's lines as git ends them: on ``\\n`` (or ``\\r\\n``) only. ``str.splitlines()`` also breaks on a lone
+    ``\\r``, form feed, ``\\x1c``-``\\x1e``, ``\\x85``, U+2028 and U+2029, which are content inside a hunk line, and would
+    desync the hunk counts. Everything that counts hunk lines splits a diff with this."""
+    lines = diff_text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return [line.removesuffix("\r") for line in lines]
+
+
 def parse_diff(diff_text: str) -> list[FileDiff]:
     """Parse a unified diff string into a list of FileDiff objects.
 
@@ -136,13 +146,7 @@ def parse_diff(diff_text: str) -> list[FileDiff]:
     files: list[FileDiff] = []
     state: _FileState | None = None
 
-    # Split on \n (and \r\n) only: str.splitlines() also breaks on form feed, \x1c-\x1e, \x85, U+2028
-    # and U+2029, which are content characters inside a hunk line, and would desync the hunk counts.
-    lines = diff_text.split("\n")
-    if lines and lines[-1] == "":
-        lines.pop()
-    for line in lines:
-        line = line.removesuffix("\r")
+    for line in split_lines(diff_text):
         # Inside a hunk body (per the header's line counts) every +/-/space line
         # belongs to the hunk, even one that looks like a "--- "/"+++ " header.
         if state is not None and state.in_hunk_body() and (line == "" or line.startswith(_BODY_PREFIXES)):

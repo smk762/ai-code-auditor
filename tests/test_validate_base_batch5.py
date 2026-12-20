@@ -113,3 +113,42 @@ def test_a_plain_copy_drops_link_loops_and_escapes_but_keeps_dangling_links_insi
     for name in ("loop_a", "loop_b", "self", "up"):
         assert not os.path.lexists(tree / name), name
     assert (tree / "inner").read_text() == "A = 1\n" and (tree / "built").is_symlink()
+
+
+def test_a_link_replaced_after_it_is_judged_is_rechecked_before_unlink(tmp_path: Path, monkeypatch) -> None:
+    # Judgment and removal are separate steps. A path swapped between them must be removed or kept
+    # for the link that is there at the unlink, not for the one the walk saw: a safe replacement of
+    # an escaping link stays, an escaping replacement of a safe link goes, and a file that replaced
+    # a link is not deleted.
+    outside = tmp_path / "outside"
+    outside.write_text("secret\n")
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.py").write_text("A = 1\n")
+    (src / "escape").symlink_to(outside)
+    (src / "safe").symlink_to("a.py")
+    (src / "was_link").symlink_to(outside)
+    tree = tmp_path / "tree"
+    real_walk = os.walk
+    swapped = False
+
+    def walk(top, *args, **kwargs):
+        nonlocal swapped
+        yield from real_walk(top, *args, **kwargs)
+        # Runs as the walk generator ends, after every link has been judged and before any unlink.
+        if not swapped and Path(top) == tree:
+            swapped = True
+            (tree / "escape").unlink()
+            (tree / "escape").symlink_to("a.py")
+            (tree / "safe").unlink()
+            (tree / "safe").symlink_to(outside)
+            (tree / "was_link").unlink()
+            (tree / "was_link").write_text("kept\n")
+
+    monkeypatch.setattr(os, "walk", walk)
+    export_tree(validate_base.BaseRef(git_dir=None, ref="copy", source="copy"), src, tree)
+    assert swapped
+    assert os.readlink(tree / "escape") == "a.py" and (tree / "escape").read_text() == "A = 1\n"
+    assert not os.path.lexists(tree / "safe")
+    assert (tree / "was_link").read_text() == "kept\n"
+    assert (tree / "a.py").read_text() == "A = 1\n" and outside.read_text() == "secret\n"

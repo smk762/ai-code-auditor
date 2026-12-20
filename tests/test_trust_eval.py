@@ -512,6 +512,34 @@ def test_regressed_counts_the_same_defect_only_from_a_fresh_measured_share(tmp_p
     assert "older than 60 days" in stale["why"]
 
 
+@pytest.mark.parametrize("generated_at", [
+    "2026-12-12T15:30:00",  # datetime.now().isoformat(), no UTC offset
+    "2026-12-12",           # date-only
+])
+def test_regressed_share_eval_treats_a_naive_generated_at_as_utc(tmp_path: Path, generated_at: str) -> None:
+    """A matched queue written without a UTC offset must not crash the age check.
+
+    The queue's generated_at is read by recurrence_labels.load_queue and parsed in regressed_share_eval.
+    A naive timestamp used to raise TypeError on subtraction from an aware clock instead of returning the share.
+    """
+    import json as _json
+
+    from auditor import recurrence_labels as rl
+
+    now = datetime(2026, 12, 12, 16, 0, tzinfo=UTC)
+    items = [{"pair_id": f"o{i}>n{i}", "repo": "r", "matched": True, "same_file": True,
+              "resolved": {"pack_id": f"o{i}"}, "later": {"pack_id": f"n{i}"}} for i in range(40)]
+    (tmp_path / rl.MATCHED_NAME).write_text(_json.dumps({"generated_at": generated_at, "rate": 0.06,
+                                                         "items": items}))
+    for i in range(40):
+        rl.save_label(f"o{i}>n{i}", "same_issue" if i % 2 else "same_area_other_issue", output_dir=tmp_path,
+                      round_="matched")
+    got = trust_eval.regressed_share_eval(tmp_path, now=now)
+    assert (got["share"], got["n"], got["at"]) == (0.5, 40, "2026-12-12")
+    stale = trust_eval.regressed_share_eval(tmp_path, now=now + timedelta(days=61))
+    assert "older than 60 days" in stale["why"]
+
+
 def test_a_seeded_eval_a_suspension_waits_on_reruns_every_night(tmp_path: Path) -> None:
     """A weekly eval would hold a suspension it caused for up to a week; it should lift within three days."""
     from auditor import suspension

@@ -26,8 +26,8 @@ export type SortKey = keyof typeof SORTS;
 /** Compare two repos on a column; one with no figure sorts below every other. */
 export const by = (key: SortKey, up: boolean) => (a: Repo, b: Repo) => {
   const x = a[key], y = b[key];
-  // String(null) is the word "null", so a missing string would land among real values.
-  if ((typeof x === "string" || typeof y === "string") && (x == null || y == null)) return (x == null ? 1 : 0) - (y == null ? 1 : 0);
-  const order = typeof x === "string" || typeof y === "string" ? String(x).localeCompare(String(y)) : (x ?? -1) - (y ?? -1);
+  // A missing figure goes last in either direction, decided before the `up` flip.
+  if (x == null || y == null) return (x == null ? 1 : 0) - (y == null ? 1 : 0);
+  const order = typeof x === "string" || typeof y === "string" ? String(x).localeCompare(String(y)) : (x as number) - (y as number);
   return up ? order : -order;
 };

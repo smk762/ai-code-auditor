@@ -300,6 +300,16 @@ def test_spent_tonight_skips_an_amount_that_cant_be_dollars(tmp_path, bad):
     assert comparison_sample.night_budgets(tmp_path, anthropic=10.0, now=NOW)["anthropic"] == 3.0
 
 
+def test_spent_tonight_skips_an_int_too_large_for_float(tmp_path):
+    """A JSON number too big for a double is an int; float() raises OverflowError, not ValueError."""
+    log = tmp_path / pack_loop.REPORT_DIR / comparison_sample.RUNS_NAME
+    log.parent.mkdir()
+    good = json.dumps({"ended_at": NOW.isoformat(), "spent": {"anthropic": 3.5}})
+    huge = json.dumps({"ended_at": NOW.isoformat(), "spent": {"anthropic": 10**400, "xai": 1.0}})
+    log.write_text(f"{good}\n{huge}\n{good}\n")
+    assert comparison_sample.spent_tonight(tmp_path, now=NOW) == {"anthropic": 7.0, "xai": 1.0}
+
+
 def test_spent_tonight_skips_a_naive_timestamp_and_keeps_the_other_rows(tmp_path):
     """A naive ended_at parses, then aware-minus-naive used to raise and drop the whole night."""
     log = tmp_path / pack_loop.REPORT_DIR / comparison_sample.RUNS_NAME

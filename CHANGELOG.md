@@ -67,6 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Next.js web UI cutover and live view:** Full web UI cutover replacing legacy HTML templates,
   consolidated Work (merging Packs) and Trust pages, live status view, and one-click agent handoff
   (#984, #1061, #1065, #1067, #1073).
+- **Were fixes corrected before they merged?** `ai-audit trust fixes` shows, per agent, how many pack fixes merged as
+  first committed and validated, how many were changed before that, and who those count against today. Information only.
 
 ### Changed
 
@@ -85,6 +87,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`validate_patch` on another Python:** a project that needs a Python the image lacks gets its own test environment on
   the host and in the API container. They shared one whose links only worked where it was built, so such a project was
   only linted. A cached environment whose interpreter doesn't start is now rebuilt (#1294).
+- **Agent box:** a session rebuilds an out-of-date box image itself instead of refusing its pack, unless another box
+  session is running. The egress proxy takes 512 connections at once (was 64).
 - **Credential screen:** a private key is replaced in `grep` output with a path, a line number or both before each line,
   on matches and context lines.
 - **Pull requests page:** a private repo whose issues the GitHub token may not read no longer loses its pull requests
@@ -97,6 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   code scans (#985, #986, #987, #988, #998, #1005).
 - **Node/TS repro and CI-declared dependencies:** Aligned Node repro runs and declared CI test
   dependencies in `validate_patch` (#839, #1045, #1046).
+- **Reading diffs:** merge trust and patch staging end a diff's lines only where git does.
 
 ## [0.3.0] - 2026-12-01
 
