@@ -2,9 +2,15 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import io
+import logging
+import os
+import stat
 from pathlib import Path
 
 from auditor.contracts import CodeUnit
+
+logger = logging.getLogger(__name__)
 
 
 def _hash_text(value: str) -> str:
@@ -12,15 +18,37 @@ def _hash_text(value: str) -> str:
 
 
 BINARY_SNIFF_BYTES = 8000
+MAX_TEXT_BYTES = 2_000_000
 
 
 def extract_code_units(repo_name: str, file_path: Path) -> list[CodeUnit]:
-    """The file's units, or none for a binary file (a NUL in its first 8,000 bytes, git's own test). A diff audit takes
-    every new file whole: a new video was once sent as millions of characters of "code", which failed on every retry and
-    left its whole merge unaudited, and new images were reviewed as text."""
-    data = file_path.read_bytes()
-    if b"\x00" in data[:BINARY_SNIFF_BYTES]:
+    """The file's units, or none for a binary file (a NUL in its first 8,000 bytes, git's own test) or one over
+    ``MAX_TEXT_BYTES``. A diff audit takes every new file whole: a new video was once sent as millions of characters
+    of "code", which failed on every retry and left its whole merge unaudited, and new images were reviewed as text."""
+    with file_path.open("rb") as fh:
+        head = fh.read(BINARY_SNIFF_BYTES)
+        if b"\x00" in head:
+            return []
+        if len(head) > MAX_TEXT_BYTES:
+            logger.warning("chunker: skipping oversized text file %s (> %d bytes)", file_path, MAX_TEXT_BYTES)
+            return []
+        try:
+            st = os.fstat(fh.fileno())
+            if stat.S_ISREG(st.st_mode) and st.st_size > MAX_TEXT_BYTES:
+                logger.warning(
+                    "chunker: skipping oversized text file %s (%d > %d bytes)",
+                    file_path,
+                    st.st_size,
+                    MAX_TEXT_BYTES,
+                )
+                return []
+        except (OSError, AttributeError, io.UnsupportedOperation):
+            pass
+        rest = b"" if len(head) < BINARY_SNIFF_BYTES else fh.read(MAX_TEXT_BYTES - len(head) + 1)
+    if len(head) + len(rest) > MAX_TEXT_BYTES:
+        logger.warning("chunker: skipping oversized text file %s (> %d bytes)", file_path, MAX_TEXT_BYTES)
         return []
+    data = head + rest
     text = data.decode("utf-8", errors="ignore").replace("\r\n", "\n").replace("\r", "\n")  # as read_text reads it
     return units_from_text(repo_name, file_path, text)
 
