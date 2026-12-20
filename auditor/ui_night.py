@@ -138,7 +138,7 @@ def _mirror_sync_rows(rows: Any) -> list[dict[str, Any]]:
         cause = cause if cause in FETCH_FAILURE_ACTIONS else "other"
         try:
             n = max(0, int(r.get("packs_skipped") or 0))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             n = 0
         out.append({"repo": str(r["repo"]), "cause": cause, "packs_skipped": n, "action": FETCH_FAILURE_ACTIONS[cause]})
     return out
