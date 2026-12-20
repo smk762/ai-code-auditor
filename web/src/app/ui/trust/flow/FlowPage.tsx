@@ -20,9 +20,9 @@ const unitOf = (agent: string, tier: string) => `${agent}/${tier}`;
 const FILTERS = { repo: "" };
 
 /** Each agent and tier's rank, from the same answer as the ranks page. An agent that answer doesn't know has no history:
- *  it is at the policy's default. */
-const standings = (units: Units | undefined, agents: readonly string[]) => new Map<string, Standing>([
-  ...(units ? agents.flatMap((a) => TIERS.map((t) => [unitOf(a, t), { rank: units.policy.default }] as const)) : []),
+ *  its rank is the flow's own (`ranks`, the server's decision for it). */
+const standings = (units: Units | undefined, ranks: Data["ranks"]) => new Map<string, Standing>([
+  ...(units ? ranks.map((r) => [unitOf(r.agent, r.tier), { rank: r.rank }] as const) : []),
   ...(units?.no_history ?? []).map((u) => [unitOf(u.agent, u.tier), { rank: u.rank }] as const),
   ...(units?.units ?? []).map((u) => [u.unit, { rank: u.rank, badges: u.badges }] as const),
 ]);
@@ -159,7 +159,7 @@ export function FlowPage() {
   const { state, set } = useUrlState(FILTERS);
   const { data: d, error } = useApi("/audit/trust/flow.json", { query: { repo: state.repo } });
   const units = useApi("/audit/trust/units.json");
-  const at = useMemo(() => standings(units.data, d?.flows.map((f) => f.agent) ?? []), [units.data, d]);
+  const at = useMemo(() => standings(units.data, d?.ranks ?? []), [units.data, d]);
   const panel = useListPanel("trust-flow", d?.results.map((r) => unitOf(r.agent, r.tier)), (u) => `/ui/trust?open=${encodeURIComponent(u)}`);
   const idle = d && units.data ? [...new Set([...units.data.units, ...units.data.no_history].map((u) => u.agent))].filter((a) => !d.flows.some((f) => f.agent === a)) : [];
   return (

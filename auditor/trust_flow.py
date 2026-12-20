@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -33,16 +33,29 @@ NOTE = ("Who merges is today's answer for the pack alone. The merge route also c
 _ENDS = {"wontfix": "wontfix", "obsolete": "wontfix", "unverified": "unverified", "release": "returned",
          "resolve": "resolved"}
 _OUTCOMES = {"resolved": "resolved", "unverified": "unverified", "wontfix": "wontfix", "open": "returned"}
+# What a pack's own status says of the agent that held it last. An open pack doesn't say who opened it again.
+_SETTLED = {"resolved": "resolved", "unverified": "unverified", "wontfix": "wontfix", "obsolete": "wontfix"}
 
 
-def claimed(records: Iterable[Any]) -> tuple[list[dict[str, Any]], int]:
+def _when(r: Any) -> str:
+    """When record *r*'s result was known: a session is recorded at its start, before the claim it makes."""
+    if r.action_type != "session" or not r.duration_ms:
+        return str(r.at)
+    end = datetime.fromisoformat(r.at) + timedelta(milliseconds=r.duration_ms)
+    return end.astimezone(UTC).isoformat(timespec="seconds")
+
+
+def claimed(records: Iterable[Any], statuses: Mapping[str, str] | None = None) -> tuple[list[dict[str, Any]], int]:
     """One row per agent and pack it claimed, with the last result it left, and how many packs were claimed with the
-    shared token. *records* are the stored action records, oldest first."""
+    shared token. *records* are the stored action records. *statuses* are the packs' own, by id: a validate_patch run
+    over several packs is recorded on the first alone, so a pack with no result recorded takes its status, for the
+    last to claim it."""
     from auditor import autonomy
 
     rows: dict[tuple[str, str], dict[str, Any]] = {}
     shared: set[str] = set()
-    for r in records:
+    holder: dict[str, tuple[str, str]] = {}
+    for r in sorted(records, key=_when):
         if not r.pack_id:
             continue
         agent = autonomy._agent(r.agent) if ":" in r.agent else autonomy.UNKNOWN_AGENT
@@ -50,6 +63,7 @@ def claimed(records: Iterable[Any]) -> tuple[list[dict[str, Any]], int]:
         if r.action_type == "claim":
             if not r.success:
                 continue
+            holder[r.pack_id] = key
             if agent == autonomy.UNKNOWN_AGENT:
                 shared.add(r.pack_id)
                 continue
@@ -63,6 +77,9 @@ def claimed(records: Iterable[Any]) -> tuple[list[dict[str, Any]], int]:
             # a session that ends with its pack open says nothing about a result the agent already left
             if got and not (r.action_type == "session" and got == "returned" and rows[key]["result"] != "none"):
                 rows[key]["result"] = got
+    for pack, key in holder.items():
+        if key in rows and rows[key]["result"] == "none":
+            rows[key]["result"] = _SETTLED.get((statuses or {}).get(pack, ""), "none")
     return list(rows.values()), len(shared)
 
 
@@ -110,6 +127,8 @@ def _merger(out: Path, cfg: Any, now: datetime,
             return PERSON, "sensitive: a person signs it off at every rank"
         if autonomy.policy_reason(paths):
             return PERSON, "it touches the merge policy: a person merges it"
+        if any(p.strip().removeprefix("./").startswith(server_merge.WORKFLOWS_DIR) for p in paths):
+            return PERSON, "it changes a CI workflow: a person merges it"
         if no := refuses(repo):
             return PERSON, f"the server merges nothing in this repo until this holds: {no}"
         return who, why
@@ -132,8 +151,12 @@ def build(output_dir: str | Path, *, repo: str = "", now: datetime | None = None
                           "POST /audit/actions/refresh.")
     meta, records = stored
     in_scope = [r for r in records if not repo or r.repo == repo]
-    rows, shared = claimed(in_scope)
     index = [e for e in work._index_entries(out) if work.is_work(str(e.get("kind") or ""))]
+    # the index is live and the record isn't: a status set after the record may be an agent's it doesn't know of
+    until = work._ts(meta.get("until"))
+    rows, shared = claimed(in_scope, {
+        str(e.get("id")): str(e.get("status") or "") for e in index
+        if until and (at := work._ts(e.get("status_updated_at"))) and at <= until})
     merger = _merger(out, cfg, now, {str(e.get("id")): str(e.get("title") or "") for e in index})
 
     flows: Counter[tuple[str, str, str]] = Counter()
@@ -146,6 +169,9 @@ def build(output_dir: str | Path, *, repo: str = "", now: datetime | None = None
         reasons[who][why] += 1
     waiting = Counter(risk.tier_of(str(e.get("severity") or "")) for e in index
                       if str(e.get("status") or "open") == "open" and (not repo or e.get("repo") == repo))
+    # each drawn agent's rank as trust_status gives it: the ranks answer lists no agent without a history
+    ranks = [{"agent": a, "tier": t, "rank": autonomy.decide("", agent=a, tier=t, output_dir=out, cfg=cfg).rank}
+             for a in sorted({r["agent"] for r in rows}) for t in risk.TIERS]
     grants = [g for g in merge_grants.live(out, now=now) if not repo or repo in g["repos"]]
     return {
         "generated_at": now.isoformat(timespec="seconds"),
@@ -158,6 +184,7 @@ def build(output_dir: str | Path, *, repo: str = "", now: datetime | None = None
         "open": {t: waiting[t] for t in risk.TIERS},
         "flows": [{"tier": t, "agent": a, "merger": w, "packs": n} for (t, a, w), n in sorted(flows.items())],
         "results": [{"agent": a, "tier": t, **{k: c[k] for k in RESULTS}} for (a, t), c in sorted(results.items())],
+        "ranks": ranks,
         "reasons": {w: dict(c.most_common()) for w, c in sorted(reasons.items())},
         "grants": [{k: g.get(k) for k in ("id", "agent", "repos", "tier_ceiling", "reason", "by", "expires")}
                    for g in grants],

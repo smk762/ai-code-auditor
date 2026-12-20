@@ -19,12 +19,12 @@ NOW = datetime.now(UTC)
 
 
 def rec(n: int, kind: str, pack: str, *, agent: str = CC, tier: str = "LOW", repo: str = "a", cls: str = "",
-        path: str = "a/x.py", outcome: str = "done", success: bool = True) -> dict[str, Any]:
+        path: str = "a/x.py", outcome: str = "done", success: bool = True, ms: int = 1) -> dict[str, Any]:
     return {"at": (NOW - timedelta(days=2) + timedelta(minutes=n)).isoformat(timespec="seconds"), "id": f"request:{n}",
             "agent": agent, "model": None, "tier": tier, "security": False, "action_type": kind, "repo": repo,
             "pack_id": pack, "finding_class": cls, "path": path, "outcome": outcome, "success": success,
             "error_class": None, "tokens_in": None, "tokens_out": None, "usd": None, "cost_basis": None,
-            "billing": "unknown", "duration_ms": 1, "request_id": str(n), "session_id": None, "origin": None,
+            "billing": "unknown", "duration_ms": ms, "request_id": str(n), "session_id": None, "origin": None,
             "source": "action_log"}
 
 
@@ -63,6 +63,7 @@ def test_who_merges_is_the_merge_routes_answer(tmp_path: Path, merging: None) ->
         rec(3, "claim", "p3", path="db/migrations/1.py"),  # a sensitive path
         rec(4, "claim", "p4"),  # a sensitive title
         rec(5, "claim", "p5", path="config/autonomy.yaml"),  # the merge policy
+        rec(12, "claim", "p8", path=".github/workflows/ci.yml"),  # the merge App may not change a workflow
         rec(6, "claim", "p6", repo="dark"),  # a repo whose CI is no merge signal
         rec(7, "claim", "p7", tier="MEDIUM"),  # no rank in this tier
         rec(8, "claim", "c1", agent=CURSOR), rec(9, "claim", "c2", agent=CURSOR, repo="b"),  # the grant's repo, another
@@ -71,14 +72,15 @@ def test_who_merges_is_the_merge_routes_answer(tmp_path: Path, merging: None) ->
     ], [{"id": "p4", "title": "Can drop the table", "severity": "LOW", "repo": "a", "status": "open", "kind": "nightly"}])
     doc = trust_flow.build(tmp_path, cfg=cfg())
     assert _mergers(doc) == {
-        (CC, "LOW"): {"earned": 1, "person": 5}, (CC, "MEDIUM"): {"person": 1},
+        (CC, "LOW"): {"earned": 1, "person": 6}, (CC, "MEDIUM"): {"person": 1},
         (CURSOR, "LOW"): {f"grant:{grant['id']}": 1, "person": 2}, (CURSOR, "MEDIUM"): {"person": 1}}
-    assert sum(doc["reasons"]["person"].values()) == 9
+    assert sum(doc["reasons"]["person"].values()) == 10
     assert [g["id"] for g in doc["grants"]] == [grant["id"]]
     assert doc["open"] == {"LOW": 1, "MEDIUM": 0, "HIGH": 0}
 
 
-def test_without_a_merge_identity_nothing_is_the_servers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_without_a_merge_identity_nothing_is_the_servers(tmp_path: Path, merging: None,
+                                                         monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / au.STATE_NAME).write_text(json.dumps({"units": {
         f"{CC}/LOW": {"agent": CC, "tier": "LOW", "rank": "merge", "reason": "earned"}}}))
     for name in ("AI_AUDIT_MERGE_TOKEN", "AI_AUDIT_MERGE_APP_ID", "AI_AUDIT_MERGE_APP_KEY_FILE"):
@@ -110,6 +112,39 @@ def test_a_claim_counts_once_per_agent_with_its_last_result(tmp_path: Path, merg
     assert doc["results"] == [{"agent": CC, "tier": "LOW", **none, "resolved": 1, "none": 1},
                               {"agent": CURSOR, "tier": "LOW", **none, "wontfix": 1}]
     assert sum(f["packs"] for f in doc["flows"]) == 3 == sum(doc["repos"].values()) and doc["shared_token_packs"] == 1
+
+
+def test_a_session_counts_from_its_end_not_its_start(tmp_path: Path, merging: None) -> None:
+    """The record puts a session at its start, before the claim the session makes."""
+    store(tmp_path, [rec(1, "session", "p1", outcome="open", ms=20 * 60_000), rec(2, "claim", "p1")])
+    assert [r["returned"] for r in trust_flow.build(tmp_path, cfg=cfg())["results"]] == [1]
+
+
+def test_a_pack_another_packs_run_resolved_takes_its_own_status(tmp_path: Path, merging: None) -> None:
+    """One validate_patch run over several packs is recorded on the first alone."""
+    def entry(pack: str, status: str, at: datetime) -> dict[str, Any]:
+        return {"id": pack, "status": status, "status_updated_at": at.isoformat(), "severity": "LOW", "repo": "a",
+                "kind": "nightly"}
+
+    before, after = NOW - timedelta(days=1), NOW + timedelta(hours=1)
+    store(tmp_path, [
+        rec(1, "claim", "p1"), rec(2, "claim", "p2"), rec(3, "validate", "p1", outcome="resolved"),
+        rec(4, "claim", "p3"),  # settled after the record: whose result it is isn't known
+        rec(5, "claim", "p4"), rec(6, "claim", "p4", agent=CURSOR),  # the last to claim it holds the result
+    ], [entry("p1", "resolved", before), entry("p2", "resolved", before), entry("p3", "resolved", after),
+        entry("p4", "wontfix", before)])
+    none = dict.fromkeys(trust_flow.RESULTS, 0)
+    assert trust_flow.build(tmp_path, cfg=cfg())["results"] == [
+        {"agent": CC, "tier": "LOW", **none, "resolved": 2, "none": 2},
+        {"agent": CURSOR, "tier": "LOW", **none, "wontfix": 1}]
+
+
+def test_an_agent_with_no_history_shows_the_rank_decide_answers(tmp_path: Path, merging: None) -> None:
+    suspension.suspend(reason="everything stops while we look into it", by="robin", output_dir=tmp_path)
+    store(tmp_path, [rec(1, "claim", "p1")])
+    doc = trust_flow.build(tmp_path, cfg=cfg())
+    assert doc["ranks"] == [{"agent": CC, "tier": t, "rank": "report"} for t in ("LOW", "MEDIUM", "HIGH")]
+    assert _mergers(doc) == {(CC, "LOW"): {"no_pr": 1}}
 
 
 def test_the_route_filters_by_repo_and_parses_no_pack(client: TestClient, tmp_path: Path, merging: None,

@@ -172,6 +172,7 @@ class TrustFlow(Shape):
     open: dict[str, int]
     flows: list[FlowLink]
     results: list[FlowResult]
+    ranks: list[NoHistory]
     reasons: dict[str, dict[str, int]]
     grants: list[FlowGrant]
 

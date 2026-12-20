@@ -9307,6 +9307,8 @@ export interface components {
             open: {
                 [key: string]: number;
             };
+            /** Ranks */
+            ranks: components["schemas"]["NoHistory"][];
             /** Reasons */
             reasons: {
                 [key: string]: {

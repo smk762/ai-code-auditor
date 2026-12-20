@@ -60,5 +60,37 @@
   "person": {
    "the agent's rank is pr, and no grant covers it": 9
   }
- }
+ },
+ "ranks": [
+  {
+   "agent": "claude-code:opus-demo",
+   "tier": "LOW",
+   "rank": "merge"
+  },
+  {
+   "agent": "claude-code:opus-demo",
+   "tier": "MEDIUM",
+   "rank": "pr"
+  },
+  {
+   "agent": "claude-code:opus-demo",
+   "tier": "HIGH",
+   "rank": "pr"
+  },
+  {
+   "agent": "fix-loop:grok-demo",
+   "tier": "LOW",
+   "rank": "pr"
+  },
+  {
+   "agent": "fix-loop:grok-demo",
+   "tier": "MEDIUM",
+   "rank": "pr"
+  },
+  {
+   "agent": "fix-loop:grok-demo",
+   "tier": "HIGH",
+   "rank": "pr"
+  }
+ ]
 }

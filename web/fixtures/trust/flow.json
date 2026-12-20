@@ -158,5 +158,52 @@
    "the agent's rank is pr, and no grant covers it": 167,
    "sensitive: a person signs it off at every rank": 8
   }
- }
+ },
+ "ranks": [
+  {
+   "agent": "claude-code:opus-demo",
+   "tier": "LOW",
+   "rank": "merge"
+  },
+  {
+   "agent": "claude-code:opus-demo",
+   "tier": "MEDIUM",
+   "rank": "pr"
+  },
+  {
+   "agent": "claude-code:opus-demo",
+   "tier": "HIGH",
+   "rank": "pr"
+  },
+  {
+   "agent": "claude-code:sonnet-demo",
+   "tier": "LOW",
+   "rank": "pr"
+  },
+  {
+   "agent": "claude-code:sonnet-demo",
+   "tier": "MEDIUM",
+   "rank": "pr"
+  },
+  {
+   "agent": "claude-code:sonnet-demo",
+   "tier": "HIGH",
+   "rank": "pr"
+  },
+  {
+   "agent": "fix-loop:grok-demo",
+   "tier": "LOW",
+   "rank": "pr"
+  },
+  {
+   "agent": "fix-loop:grok-demo",
+   "tier": "MEDIUM",
+   "rank": "pr"
+  },
+  {
+   "agent": "fix-loop:grok-demo",
+   "tier": "HIGH",
+   "rank": "pr"
+  }
+ ]
 }

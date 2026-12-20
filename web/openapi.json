@@ -22959,6 +22959,13 @@
             "title": "Open",
             "type": "object"
           },
+          "ranks": {
+            "items": {
+              "$ref": "#/components/schemas/NoHistory"
+            },
+            "title": "Ranks",
+            "type": "array"
+          },
           "reasons": {
             "additionalProperties": {
               "additionalProperties": {
@@ -23012,6 +23019,7 @@
           "open",
           "flows",
           "results",
+          "ranks",
           "reasons",
           "grants"
         ],
