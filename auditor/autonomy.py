@@ -812,8 +812,14 @@ def compute(by_unit: Mapping[str, Mapping[str, Any]], cfg: Config, now: datetime
     keys = set(facts)
     for agent, prs in by_agent.items():  # a tier the agent has packs in but no PR of its own yet
         keys |= {unit_key(agent, t) for pr in prs for t in (pr.get("pack_tiers") or {}).values() if risk.is_tier(t)}
-    for new, old in cfg.predecessors.items():  # a successor with no PRs yet still has a rank
-        keys |= {unit_key(new, t) for t in risk.TIERS if unit_key(old, t) in keys}
+    # a successor with no PRs yet still has a rank. One pass drops a successor visited before its
+    # predecessor is in keys, so repeat until a chain (c → b → a) has landed whatever the dict order.
+    while True:
+        before = len(keys)
+        for new, old in cfg.predecessors.items():
+            keys |= {unit_key(new, t) for t in risk.TIERS if unit_key(old, t) in keys}
+        if len(keys) == before:
+            break
     runs: dict[str, tuple[str, Tier, Run, dict[str, Any]]] = {}
     for key in keys:
         agent, tier_s = key.rsplit("/", 1)

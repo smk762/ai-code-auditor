@@ -168,8 +168,10 @@ def _paths(header: str, lines: list[str]) -> list[str]:
         for prefix in ("rename from ", "rename to ", "copy from ", "copy to "):
             if ln.startswith(prefix):
                 found.append(_path_field(ln[len(prefix):]))
-        if ln.startswith(("--- ", "+++ ")) and not ln.endswith("/dev/null"):
-            # unquoted before the tab split, so a quoted name followed by a tab and a timestamp loses no quote
+        if ln.startswith(("--- ", "+++ ")):
+            # unquoted before the tab split, so a quoted name followed by a tab and a timestamp loses no quote.
+            # /dev/null is dropped below by an exact match, after this parse: a suffix test here also drops a
+            # real path that merely ends in /dev/null (tools/dev/null) and misses a timestamped null device.
             p = _path_field(ln[4:])
             found.append(p[2:] if p[:2] in ("a/", "b/") else p)
     if old > 0 or new > 0:  # what it swallowed could name another file

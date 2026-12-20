@@ -235,7 +235,7 @@ def install_refusal(pkg_bytes: bytes, lock_bytes: bytes) -> str:
         for name, spec in (deps.items() if isinstance(deps, dict) else []):
             spec = str(spec).strip()
             if (":" in spec or "/" in spec) and not _registry_alias(spec):  # url, path, git, user/repo
-                return f"{field_} {name!r} is not a registry version ({spec[:80]!r})"
+                return f"{field_} {name[:80]!r} is not a registry version ({spec[:80]!r})"
     packages = lock.get("packages") if isinstance(lock.get("packages"), dict) else {}
     for name in packages:  # "" is the project; anything else outside node_modules is a local dir
         if name and not _lock_key_in_node_modules(str(name)):

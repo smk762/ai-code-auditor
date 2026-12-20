@@ -180,8 +180,14 @@ def test_a_dry_run_writes_nothing_and_a_sync_moves_no_other_pack(tmp_path: Path,
     got = rp.sync_packs(tmp_path, dry_run=True)
     assert got["open"] == 2 and got["would_open"] == [rp.pack_id("demo", "ci_tests"), rp.pack_id("demo", "linter")]
     assert _snapshot(tmp_path) == before  # no pack written (listing packs may build the index)
-    rp.sync_packs(tmp_path)
-    assert _snapshot(tmp_path)["pack-bug.yaml"] == before["pack-bug.yaml"]
+    synced = rp.sync_packs(tmp_path)
+    assert synced["open"] == got["open"] == 2  # the real sync opens what the dry run said it would
+    after = _snapshot(tmp_path)
+    assert after["pack-bug.yaml"] == before["pack-bug.yaml"]
+    opened = {f"{rp.pack_id('demo', check)}.yaml" for check in ("ci_tests", "linter")}
+    assert set(after) == set(before) | opened  # those two packs, and no other
+    for name in opened:
+        assert (tmp_path / "agent_packs" / name).is_file()
 
 
 def test_every_check_has_guidance() -> None:

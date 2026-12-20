@@ -116,6 +116,26 @@ def test_no_answer_in_time_counts_toward_the_commit_so_it_cannot_retry_every_nig
     assert hub.label_calls == [(7, [ae.NEEDS_HUMAN], [ae.LABEL])]
 
 
+def test_a_gateway_timeout_counts_as_still_running_not_an_uncounted_retry(tmp_path):
+    """504: a reverse proxy gave up waiting for the upstream, so the run may still be going.
+
+    It must count like a client timeout. Treating it as a plain 5xx retried the same commit every night
+    and could start a second validate_patch while the first was still running.
+    """
+    hub = FakeHub([_pr()])
+
+    def post(body):
+        raise urllib.error.HTTPError("u", 504, "Gateway Timeout", {}, None)
+
+    for night in range(1, ae.MAX_ENV_FAILURES):
+        rep = _run(tmp_path, hub, post)
+        assert rep["counts"] == {"env": 1} and rep["prs"][_pr()["url"]]["env_failures"] == night
+        assert hub.comments == [] and hub.label_calls == []
+    rep = _run(tmp_path, hub, post)
+    assert rep["counts"] == {"escalated": 1}
+    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN], [ae.LABEL])]
+
+
 def test_a_refusal_by_the_open_timeout_circuit_counts_as_a_timeout(tmp_path):
     from auditor import validate_circuit
 
