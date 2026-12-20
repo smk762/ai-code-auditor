@@ -244,13 +244,52 @@ def test_caller_supplied_class_and_paths_never_earn_auto_merge(client, tmp_path:
     assert body["may_merge"] is False and body["level"] != "auto_merge", body
 
 
+_API_BASE_RE = re.compile(r"(?:audit API base \(`|AI_AUDIT_PUBLIC_BASE_URL=)(\S+?)[`\s]")
+
+
+def _api_base_is_https(base: str) -> bool:
+    """True only for an https base. Quotes are part of the capture (dotenv writes
+    ``AI_AUDIT_PUBLIC_BASE_URL="http://..."``); ``HTTP://`` and a bare ``host:port`` are cleartext too."""
+    return base.strip('"\'').lower().startswith("https://")
+
+
 @pytest.mark.parametrize("doc", ["AGENTS.md", ".env.example"])
 def test_the_documented_api_base_is_https(doc: str) -> None:
     # pack-ai-code-auditor-5f8efcdecf: agents send their token on every write; an http:// base sends it in cleartext
+    # pack-ai-code-auditor-d0ca9f6222: a literal unquoted http:// prefix misses quoted, uppercase and scheme-less bases
     text = (Path(__file__).resolve().parent.parent / doc).read_text(encoding="utf-8")
-    bases = re.findall(r"(?:audit API base \(`|AI_AUDIT_PUBLIC_BASE_URL=)(\S+?)[`\s]", text)
+    bases = _API_BASE_RE.findall(text)
     assert bases, f"{doc}: documents no API base"
-    assert not [b for b in bases if b.startswith("http://")], f"{doc}: the API base must be https://, not {bases}"
+    assert all(_api_base_is_https(b) for b in bases), f"{doc}: the API base must be https://, not {bases}"
+
+
+@pytest.mark.parametrize("snippet", [
+    'AI_AUDIT_PUBLIC_BASE_URL="http://dragon:8080"\n',
+    "AI_AUDIT_PUBLIC_BASE_URL='http://dragon:8080'\n",
+    "AI_AUDIT_PUBLIC_BASE_URL=HTTP://dragon:8080\n",
+    "AI_AUDIT_PUBLIC_BASE_URL=http://dragon:8080\n",
+    "AI_AUDIT_PUBLIC_BASE_URL=dragon:8080\n",
+    "the audit API base (`http://dragon:8080`) leaks the token\n",
+    "the audit API base (`HTTP://dragon:8080`) leaks the token\n",
+    "the audit API base (`dragon:8080`) leaks the token\n",
+], ids=["quoted-http", "single-quoted-http", "uppercase-scheme", "bare-http", "scheme-less",
+        "markdown-http", "markdown-uppercase", "markdown-scheme-less"])
+def test_a_cleartext_documented_api_base_is_rejected(snippet: str) -> None:
+    """pack-ai-code-auditor-d0ca9f6222: quoted, uppercase and scheme-less bases must not pass the https guard."""
+    bases = _API_BASE_RE.findall(snippet)
+    assert bases, snippet
+    assert not all(_api_base_is_https(b) for b in bases), bases
+
+
+@pytest.mark.parametrize("snippet", [
+    "AI_AUDIT_PUBLIC_BASE_URL=https://<AGENT_HOST> \n",
+    'AI_AUDIT_PUBLIC_BASE_URL="https://dragon"\n',
+    "AI_AUDIT_PUBLIC_BASE_URL='HTTPS://dragon'\n",
+    "the audit API base (`https://<AUDIT_HOST>`) stays\n",
+])
+def test_an_https_documented_api_base_is_accepted(snippet: str) -> None:
+    bases = _API_BASE_RE.findall(snippet)
+    assert bases and all(_api_base_is_https(b) for b in bases), bases
 
 
 def test_the_pre_merge_marker_does_not_cover_commits_the_reviewer_just_wrote() -> None:
