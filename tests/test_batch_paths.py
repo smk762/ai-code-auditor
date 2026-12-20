@@ -14,6 +14,7 @@ post) are not matched by call name; a new single-shot sender written as a bare `
 from __future__ import annotations
 
 import ast
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -89,7 +90,8 @@ SYNC_CALLERS: dict[str, str] = {
 def call_sites() -> dict[str, set[str]]:
     """``path::function`` -> the model senders it calls."""
     found: dict[str, set[str]] = {}
-    files = [p for d in DIRS if (ROOT / d).is_dir() for p in sorted((ROOT / d).rglob("*.py"))] + [ROOT / "cli.py"]
+    files = ([p for d in DIRS if (ROOT / d).is_dir() for p in sorted((ROOT / d).rglob("*.py"))]
+             + [p for p in (ROOT / "cli.py",) if p.is_file()])
     for path in files:
         rel = path.relative_to(ROOT).as_posix()
 
@@ -130,3 +132,12 @@ def test_every_model_call_site_is_batched_or_names_why_it_is_sync() -> None:
 def test_the_listed_sync_call_sites_still_exist() -> None:
     gone = sorted(set(SYNC_CALLERS) - set(call_sites()))
     assert not gone, f"SYNC_CALLERS lists call sites that no longer call a model: {gone}; drop them"
+
+
+def test_call_sites_skips_a_missing_cli_py(monkeypatch, tmp_path: Path) -> None:
+    """A checkout with no top-level cli.py must not abort the scan (FileNotFoundError on read_text)."""
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "sender.py").write_text("def run():\n    completion('x')\n", encoding="utf-8")
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+    assert call_sites() == {"scripts/sender.py::run": {"completion"}}
