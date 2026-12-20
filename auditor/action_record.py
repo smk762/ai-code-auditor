@@ -512,11 +512,13 @@ def build(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]],
                 s.ledger_in += lin
                 s.ledger_out += lout
                 continue
+        # only in-window rows are typed or counted: the ledger is loaded from a day earlier so a session's
+        # spend can join it, and an unmapped lane in that extra history must not inflate "couldn't be typed"
+        if not inside(at) or at is None:
+            continue
         atype = LANE_TYPES.get(lane)
         if atype is None:
             unmapped[f"lane {lane}"] += 1
-            continue
-        if not inside(at) or at is None:
             continue
         pid = _note_pack(str(led.get("note") or ""))[1] if lane in SESSION_LANES else ""
         model = str(led.get("model") or "")
