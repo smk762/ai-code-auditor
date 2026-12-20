@@ -58,15 +58,47 @@ def is_feature_pr(body: str | None) -> bool:
 
 
 def added_lines(diff: str) -> dict[str, set[int]]:
-    """Lines each file gains in a ``git diff -U0``, in the new file's numbering."""
+    """Lines each file gains in a ``git diff -U0``, in the new file's numbering.
+
+    ``+++ `` is a file header only on the line right after ``--- ``, and only
+    outside a hunk. An added line whose text starts with ``++ `` shows up as
+    ``+++ ...`` and must not reset the path or retarget later hunks.
+    """
     out: dict[str, set[int]] = {}
     path = ""
+    saw_old = False
+    old_left = new_left = 0
     for line in diff.splitlines():
-        if line.startswith("+++ "):
+        # Hunk body lines are owed by the ``@@`` counts, so a body line that
+        # looks like ``--- ``/``+++ `` is content, not the next file header.
+        if old_left > 0 or new_left > 0:
+            tag = line[:1]
+            if tag == "-":
+                old_left -= 1
+            elif tag == "+":
+                new_left -= 1
+            elif tag in (" ", ""):
+                old_left -= 1
+                new_left -= 1
+            elif tag != "\\":
+                old_left = new_left = 0
+            if tag in ("-", "+", " ", "", "\\"):
+                saw_old = False
+                continue
+        if line.startswith("--- "):
+            saw_old = True
+            continue
+        if saw_old and line.startswith("+++ "):
             path = line[6:] if line.startswith("+++ b/") else ""
-        elif path and (m := re.match(r"@@ -\S+ \+(\d+)(?:,(\d+))? @@", line)):
-            start, count = int(m.group(1)), int(m.group(2) or 1)
-            out.setdefault(path, set()).update(range(start, start + count))
+            saw_old = False
+            continue
+        saw_old = False
+        if m := re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line):
+            old_left = int(m.group(2) or 1)
+            start, count = int(m.group(3)), int(m.group(4) or 1)
+            new_left = count
+            if path:
+                out.setdefault(path, set()).update(range(start, start + count))
     return out
 
 

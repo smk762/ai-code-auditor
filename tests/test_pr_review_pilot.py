@@ -24,7 +24,28 @@ def test_added_lines_are_numbered_in_the_new_file():
 
 
 def test_a_pure_deletion_hunk_adds_no_line():
-    assert pilot.added_lines("+++ b/a.py\n@@ -5,2 +4,0 @@\n-a\n-b\n") == {"a.py": set()}
+    diff = "--- a/a.py\n+++ b/a.py\n@@ -5,2 +4,0 @@\n-a\n-b\n"
+    assert pilot.added_lines(diff) == {"a.py": set()}
+
+
+def test_an_added_line_starting_with_plus_plus_is_not_a_file_header():
+    # git diff writes an added line as "+" plus its text, so content that starts
+    # with "++ " is a "+++ " line. That must not drop later hunks (no "b/") or
+    # credit them to a bogus path ("++ b/..."), including when the previous body
+    # line looks like a "--- " header.
+    dropped = ("--- a/a.py\n+++ b/a.py\n@@ -0,0 +1,1 @@\n+++ not a header\n"
+               "@@ -3,0 +4,1 @@\n+kept\n")
+    assert pilot.added_lines(dropped) == {"a.py": {1, 4}}
+    stolen = ("--- a/a.py\n+++ b/a.py\n@@ -0,0 +1,1 @@\n+++ b/evil.py\n"
+              "@@ -3,0 +4,1 @@\n+kept\n")
+    assert pilot.added_lines(stolen) == {"a.py": {1, 4}}
+    paired = ("--- a/a.py\n+++ b/a.py\n@@ -1,1 +1,1 @@\n--- a/old.py\n"
+              "+++ b/evil.py\n@@ -8,0 +8,1 @@\n+kept\n"
+              "--- a/b.py\n+++ b/b.py\n@@ -0,0 +1,1 @@\n+ok\n")
+    assert pilot.added_lines(paired) == {"a.py": {1, 8}, "b.py": {1}}
+    stray = ("--- a/a.py\n+++ b/a.py\n@@ -0,0 +1,1 @@\n+only\n"
+             "+++ b/evil.py\n@@ -3,0 +4,1 @@\n+kept\n")
+    assert pilot.added_lines(stray) == {"a.py": {1, 4}}
 
 
 def test_pack_paths_are_made_repo_relative():
