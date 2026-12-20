@@ -298,8 +298,14 @@ def entry(*, method: str, route: str, path_params: dict[str, Any], caller: str, 
     for key, value in (("origin", label(origin)), ("session", label(session)), ("ua", user_agent(ua))):
         if value:
             out[key] = value
-    if detail:
+    # Feedback notes its category before the pack check and record's ValueError. The line is written here,
+    # after the status is known, so a refused feedback request keeps the outcome and not that raw category.
+    if detail and not (route == "/audit/packs/{pack_id}/feedback" and 400 <= int(status) < 500 and "category" in detail):
         out["detail"] = dict(sorted(detail.items()))
+    elif detail:
+        kept = {k: v for k, v in detail.items() if k != "category"}
+        if kept:
+            out["detail"] = dict(sorted(kept.items()))
     return out
 
 

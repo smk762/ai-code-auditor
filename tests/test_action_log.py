@@ -337,3 +337,25 @@ def test_the_first_reason_stands_and_an_unnamed_refusal_reads_unlabelled() -> No
         cur = {"id": "x"}
         action_log.close_refusal(cur, status)
         assert cur.get("detail", {}) == want
+
+
+def test_rejected_feedback_does_not_note_the_category(api: TestClient) -> None:
+    """POST /audit/packs/{pack_id}/feedback notes the category only after record accepts it.
+
+    A missing pack (404) or a body record rejects (422) must not leave the client category on the action line.
+    """
+    body = {"category": "false_positive", "message": "The cited query is parameterised; nothing to fix."}
+    missing = api.post("/audit/packs/no-such-pack/feedback", headers={"X-API-Token": TOKEN}, json=body)
+    assert missing.status_code == 404
+    assert "category" not in action_log.read()[-1].get("detail", {})
+
+    rejected = api.post(
+        "/audit/packs/pack-a/feedback", headers={"X-API-Token": TOKEN},
+        json={"category": "root_example", "message": "The cited query is parameterised; nothing to fix."},
+    )
+    assert rejected.status_code == 422
+    assert "category" not in action_log.read()[-1].get("detail", {})
+
+    ok = api.post("/audit/packs/pack-a/feedback", headers={"X-API-Token": TOKEN}, json=body)
+    assert ok.status_code == 200, ok.text
+    assert action_log.read()[-1]["detail"]["category"] == "false_positive"
