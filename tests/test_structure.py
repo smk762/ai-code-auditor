@@ -244,6 +244,21 @@ def test_a_package_that_re_exports_is_run_too() -> None:
     assert "app/one/__init__.py" in c["members"] and "app/core.py" not in c["members"]
 
 
+def _unblock_fifo_writer(path: Path) -> None:
+    """Open the writer end non-blockingly so a stuck reader is released.
+
+    A plain ``open(..., "w")`` returns only once a reader holds the FIFO. If the scan is stuck
+    elsewhere, or has already moved past it, that open hangs the test process itself.
+    """
+    import os
+
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+        os.close(fd)
+    except OSError:
+        pass
+
+
 def test_scan_tree_never_opens_a_fifo(tmp_path: Path) -> None:
     """Opening a FIFO with no writer blocks: the scan must skip it, not hang on it."""
     import os
@@ -256,12 +271,41 @@ def test_scan_tree_never_opens_a_fifo(tmp_path: Path) -> None:
     t = threading.Thread(target=lambda: out.update(structure.scan_tree(tmp_path)), daemon=True)
     t.start()
     t.join(10)
-    if t.is_alive():  # unblock the reader so the thread ends, then fail
-        with open(tmp_path / "pkg/pipe.py", "w"):
-            pass
+    if t.is_alive():  # unblock a stuck reader without blocking when none exists, then fail
+        _unblock_fifo_writer(tmp_path / "pkg/pipe.py")
         t.join(5)
         pytest.fail("scan_tree blocked opening a FIFO")
     assert "pkg/pipe.py" in out["unparsed"] and not out["complete"]
+
+
+def test_fifo_unblock_returns_without_a_reader_and_releases_one(tmp_path: Path) -> None:
+    """The failure-path unblock must fail fast with no reader, and still release a blocked one."""
+    import os
+    import threading
+    import time
+
+    pipe = tmp_path / "pipe.py"
+    os.mkfifo(pipe)
+    started = time.monotonic()
+    _unblock_fifo_writer(pipe)  # no reader: a blocking open would never return
+    assert time.monotonic() - started < 2
+
+    opened = threading.Event()
+
+    def reader() -> None:
+        fd = os.open(pipe, os.O_RDONLY)  # blocks until a writer opens
+        os.close(fd)
+        opened.set()
+
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+    deadline = time.monotonic() + 2
+    while not opened.is_set() and time.monotonic() < deadline:
+        _unblock_fifo_writer(pipe)
+        opened.wait(0.05)
+    assert opened.wait(1), "writer-side open did not release a thread blocked reading the FIFO"
+    t.join(1)
+    assert not t.is_alive()
 
 
 def test_scan_tree_never_reads_through_a_path_swapped_for_a_symlink_after_its_lstat(tmp_path: Path,
