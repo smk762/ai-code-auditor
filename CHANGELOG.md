@@ -112,6 +112,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   A run that needed the repair is not recorded, and the response says so (`merge_trust_note`). The revert guard reads
   both the patch as sent and the change git made, and a binary file's bytes no longer count towards the patch's size.
 - **Reading diffs:** merge trust and patch staging end a diff's lines only where git does.
+- **What merge trust matches:** a PR matches a validated run only when the lines around its changes are the same too. If
+  the branch has since merged a `dev` that changed those lines, the PR is validated again.
 
 ## [0.3.0] - 2026-12-01
 

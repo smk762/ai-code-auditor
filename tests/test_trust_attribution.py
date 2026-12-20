@@ -127,7 +127,7 @@ def test_credited_agent_follows_merge_trust_derive(tmp_path: Path, agents: list[
         assert merge_trust.record(tmp_path, repo="a", patch=diff, agent=a, base_sha="0" * 12,
                                   packs=[{"id": "p1", "class": ""}])
     d = merge_trust.derive("a", 1, tmp_path, fetch=lambda repo, n: {"diff": diff, "messages": []})
-    runs = merge_trust.matching(tmp_path, "a", merge_trust.fingerprint(diff))
+    runs = merge_trust.matching(tmp_path, "a", merge_trust.fingerprint(diff), merge_trust.context_fingerprint(diff))
     assert tm.credited_agent(runs) == (d.agent, "" if d.agent else d.problem)
     # the one-pass index holds exactly what matching returns
     index, began = tm.load_validated(tmp_path)
@@ -236,7 +236,7 @@ def test_a_merge_commits_fingerprint_is_the_prs_diff(tmp_path: Path) -> None:
     patch = _branch(repo, "pr1")
     _git(repo, "merge", "-q", "--no-ff", "-m", "Merge pull request #1", "pr1")
     assert tm.merged_fingerprints(repo, _git(repo, "rev-parse", "HEAD").strip()) == {
-        "fingerprint": merge_trust.fingerprint(patch)}
+        "fingerprint": merge_trust.fingerprint(patch), "context_fingerprint": merge_trust.context_fingerprint(patch)}
 
 
 def test_a_squash_merges_fingerprint_is_the_prs_diff(tmp_path: Path) -> None:
@@ -245,7 +245,7 @@ def test_a_squash_merges_fingerprint_is_the_prs_diff(tmp_path: Path) -> None:
     _git(repo, "merge", "-q", "--squash", "pr2")
     _git(repo, "commit", "-qm", "Fix (#2)")
     assert tm.merged_fingerprints(repo, _git(repo, "rev-parse", "HEAD").strip()) == {
-        "fingerprint": merge_trust.fingerprint(patch)}
+        "fingerprint": merge_trust.fingerprint(patch), "context_fingerprint": merge_trust.context_fingerprint(patch)}
 
 
 def _merged_binary_pr(tmp_path: Path, name: str, blob: bytes) -> tuple[Path, str, str]:
@@ -295,6 +295,24 @@ def test_a_binary_run_recorded_without_blobs_matches_nothing(tmp_path: Path) -> 
         assert tm.attribute_prs(out, [pr], {"a": repo})[pr["url"]]["attribution"] == "unverified"
 
 
+def test_a_run_that_kept_its_context_is_credited_only_where_it_was_made() -> None:
+    at = datetime.now(UTC)
+    rec = {"at": _iso(at), "repo": "a", "fingerprint": "f", "agent": CC, "packs": [{"id": "p1"}]}
+    pr = _pr(5, at + timedelta(minutes=5))
+
+    def credited(run: dict, context: str) -> str:
+        merged = {"fingerprint": "f", "context_fingerprint": context}
+        return tm.attribute([pr], {("a", "f"): [run]}, at, lambda p: merged)[pr["url"]]["attribution"]
+
+    assert credited({**rec, "context_fingerprint": "c"}, "c") == "verified"
+    assert credited({**rec, "context_fingerprint": "c"}, "other") == "unverified"
+    assert credited(rec, "c") == "verified"  # recorded before the context was: merged work keeps its credit
+    # beside a run that kept it, as decide reads the two: the newer one alone
+    both = [{**rec, "agent": "claude-code:claude-sonnet-5.5"}, {**rec, "context_fingerprint": "c"}]
+    got = tm.attribute([pr], {("a", "f"): both}, at, lambda p: {"fingerprint": "f", "context_fingerprint": "c"})[pr["url"]]
+    assert (got["attribution"], got["agent"]) == ("verified", CC)
+
+
 def test_a_commit_the_mirror_lacks_is_none_and_the_cache_spares_the_mirror(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     patch = _branch(repo, "pr4")
@@ -303,10 +321,15 @@ def test_a_commit_the_mirror_lacks_is_none_and_the_cache_spares_the_mirror(tmp_p
     pr = {"repo": "a", "url": "u4", "merge_sha": sha}
     assert tm.mirror_fingerprints({"a": repo})({**pr, "merge_sha": "f" * 40}) is None
     fps = tm.mirror_fingerprints({"a": repo})(pr)
-    assert fps == {"fingerprint": merge_trust.fingerprint(patch)}
+    assert fps == {"fingerprint": merge_trust.fingerprint(patch),
+                   "context_fingerprint": merge_trust.context_fingerprint(patch)}
     gone = tmp_path / "gone"
     assert tm.mirror_fingerprints({"a": gone}, {"u4": {"merge_sha": sha, "merged": fps}})(pr) == fps
     assert tm.mirror_fingerprints({"a": gone}, {"u4": {"merge_sha": "0" * 40, "merged": fps}})(pr) is None
+    # one kept before the lines around the change were: read again, or used as it is when the mirror can't say
+    older = {"u4": {"merge_sha": sha, "merged": {"fingerprint": fps["fingerprint"]}}}
+    assert tm.mirror_fingerprints({"a": repo}, older)(pr) == fps
+    assert tm.mirror_fingerprints({"a": gone}, older)(pr) == {"fingerprint": fps["fingerprint"]}
     # a cache entry from before this format is read again, not trusted
     assert tm.mirror_fingerprints({"a": gone}, {"u4": {"merge_sha": sha, "fingerprints": ["x"]}})(pr) is None
 

@@ -23,9 +23,12 @@ GitHub mirror, a diff that can't be read, no resolving run with this fingerprint
 ``problem``, and ``autonomy.decide_pr`` fails closed on it: never ``merge``.
 
 The fingerprint keeps each file's path, its add/delete/rename/mode markers and its ``+``/``-`` lines in order,
-and drops line numbers, hunk headers, context and ``index`` lines, like ``git patch-id``: the same change still
-matches after ``dev`` moves under it, and any added, dropped or edited line doesn't. This file is merge policy
-(``autonomy.POLICY_PATHS``).
+and drops line numbers, hunk headers, context and ``index`` lines. The :func:`context_fingerprint` beside it adds the
+unchanged lines git shows around each change, and where each hunk ends, so the same lines put among other lines don't
+match. Places whose surrounding lines are equal too still read as one. A change still matches after ``dev`` moves under
+it, until the branch merges a ``dev`` that changed the lines next to it: then it is validated again. GitHub's diff is
+against the merge base, so nothing here sees what ``dev`` changed since. Decide needs both. A run recorded before the second one was kept (2026-12-20) matches no PR there; the
+scope metrics still read it by the first. This file is merge policy (``autonomy.POLICY_PATHS``).
 
 A binary file is written two ways: GitHub's PR diff (and a plain ``git diff``) says ``Binary files a/x and b/x
 differ``, ``git diff --binary`` writes ``GIT binary patch`` and the data. Neither fingerprint sees the bytes (the
@@ -184,8 +187,9 @@ def diff_paths(diff: str) -> list[str]:
     return list(dict.fromkeys(p for h, lines in _sections(diff) for p in _paths(h, lines)))
 
 
-def _change_lines(lines: list[str]) -> list[str]:
-    """Mode and rename markers, and every added or removed line inside a hunk.
+def _change_lines(lines: list[str], *, context: bool = False) -> list[str]:
+    """Mode and rename markers, and every added or removed line inside a hunk. With *context*, also a hunk's start, its
+    unchanged lines and git's "no newline at end of file" note.
 
     ``--- a/file`` and ``+++ b/file`` are headers and are dropped. A hunk line that removes ``-- note`` is
     written ``--- note``, and one that adds ``++ flag`` is written ``+++ flag``: those are content, kept once
@@ -198,12 +202,18 @@ def _change_lines(lines: list[str]) -> list[str]:
         if old > 0 or new > 0:
             if ln[:1] in "+-" and ln:
                 keep.append(ln)
+            elif context:
+                keep.append(ln or " ")  # an empty line is context whose space was stripped
             tag = ln[:1]
             old -= tag in (" ", "-", "")
             new -= tag in (" ", "+", "")
             continue
         if m := _HUNK_RE.match(ln):
             old, new = int(m.group(1) or 1), int(m.group(2) or 1)
+            if context:
+                keep.append("@@")
+        elif context and ln.startswith("\\"):  # after the hunk's last line
+            keep.append(ln)
     return keep
 
 
@@ -214,12 +224,13 @@ def change_lines(diff: str) -> Counter[tuple[str, str]]:
                    if ln[1:].strip())
 
 
-def fingerprint(diff: str, *, binary_marker: bool = False) -> str:
+def fingerprint(diff: str, *, binary_marker: bool = False, context: bool = False) -> str:
     """The change a diff makes, independent of where its hunks sit (see the module docstring). "" for none.
-    *binary_marker* reads either way of writing a binary file as one marker (:func:`binary_fingerprint`)."""
+    *binary_marker* reads either way of writing a binary file as one marker (:func:`binary_fingerprint`); *context*
+    adds the lines around each change (:func:`context_fingerprint`)."""
     files = []
     for header, lines in _sections(diff):
-        keep = _change_lines(lines)
+        keep = _change_lines(lines, context=context)
         if binary_marker:
             keep = ["binary" if ln.startswith(_BINARY) else ln for ln in keep]
         # a NUL inside a line is doubled, so one line can't read as two; a line is never empty, so it stays unambiguous
@@ -227,6 +238,12 @@ def fingerprint(diff: str, *, binary_marker: bool = False) -> str:
     if not files:
         return ""
     return hashlib.sha256("\n\x1e".join(sorted(files)).encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def context_fingerprint(diff: str) -> str:
+    """The :func:`fingerprint` with the unchanged lines around each change: where the change was made, by what is next to
+    it, not by line number. Both sides' diffs show three such lines, git's and GitHub's default."""
+    return fingerprint(diff, binary_marker=True, context=True)
 
 
 def _binary_files(diff: str) -> list[tuple[str, bool, list[str]]]:
@@ -279,10 +296,13 @@ def pr_binary_blobs(diff: str, files: Any) -> dict[str, str] | None:
     return out
 
 
-def run_matches(rec: dict[str, Any], fp: str, bfp: str = "", blobs: dict[str, str] | None = None) -> bool:
+def run_matches(rec: dict[str, Any], fp: str, cfp: str, bfp: str = "", blobs: dict[str, str] | None = None) -> bool:
     """Whether a recorded run is the change a diff with fingerprint *fp* makes. A diff with a binary file (*bfp* set)
     matches only by its binary fingerprint and the exact blob of every binary file (*blobs*, both sides complete and
-    equal); its plain fingerprint, blind to the bytes, never does. A diff without one matches by *fp*."""
+    equal); its plain fingerprint, blind to the bytes, never does. A diff without one matches by *fp*. Either way the
+    lines around the change must be the same (*cfp*, its :func:`context_fingerprint`)."""
+    if not cfp or rec.get("context_fingerprint") != cfp:
+        return False
     if bfp:
         rec_blobs = rec.get("binary_blobs")
         return (rec.get("binary_fingerprint") == bfp and bool(blobs) and isinstance(rec_blobs, dict)
@@ -301,7 +321,7 @@ def binary_fingerprint(diff: str) -> str:
 # As GitHub's PR diff and the mirror's (trust_metrics.merged_diff) are made: no config or driver of the tree's counts.
 _GIT_DIFF = ("-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.algorithm=default",
              "-c", "core.quotePath=true", "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "-M",
-             "--binary", "--full-index", "HEAD", "--")
+             "--binary", "--full-index", "-U3", "--inter-hunk-context=0", "HEAD", "--")
 # For a reader of the code, not a match: every file as text whatever the tree's attributes say, a move as its lines.
 _GIT_READ = ("diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--text",
              "--ignore-space-at-eol", "--src-prefix=a/", "--dst-prefix=b/", "HEAD", "--")
@@ -367,7 +387,7 @@ def record(output_dir: str | Path | None, *, repo: str, patch: str, agent: str, 
     :func:`applied_diff`. *agent* is the token's agent
     (``action_log.agent()``) or "": never the request's own claim. Returns False when there is nothing to keep."""
     try:
-        fp, bfp = fingerprint(patch), binary_fingerprint(patch)
+        fp, cfp, bfp = fingerprint(patch), context_fingerprint(patch), binary_fingerprint(patch)
         blobs = binary_blobs(patch) if bfp else None
     except DiffError as exc:
         logger.info("validated change for %s not recorded: %s", repo, exc)
@@ -375,6 +395,7 @@ def record(output_dir: str | Path | None, *, repo: str, patch: str, agent: str, 
     if not fp or not packs:
         return False
     line = {"at": datetime.now(UTC).isoformat(timespec="seconds"), "repo": repo, "fingerprint": fp,
+            "context_fingerprint": cfp,
             **({"binary_fingerprint": bfp} if bfp else {}), **({"binary_blobs": blobs} if blobs else {}),
             "agent": agent or "", "base_sha": base_sha[:12], "packs": packs, **({"request": request} if request else {})}
     path = _record_path(output_dir)
@@ -384,10 +405,10 @@ def record(output_dir: str | Path | None, *, repo: str, patch: str, agent: str, 
     return True
 
 
-def matching(output_dir: str | Path | None, repo: str, fp: str, bfp: str = "",
+def matching(output_dir: str | Path | None, repo: str, fp: str, cfp: str, bfp: str = "",
              blobs: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """The recorded runs for *repo* that made the change a diff with these fingerprints makes (:func:`run_matches`):
-    *fp* for a text-only diff; for one with a binary file, *bfp* and every binary file's blob (*blobs*)."""
+    *fp* and *cfp* for a text-only diff; for one with a binary file, *cfp*, *bfp* and every binary file's blob (*blobs*)."""
     out = []
     try:
         # strict-decode: a damaged record verifies nothing, so no merge trust comes from part of one
@@ -401,7 +422,7 @@ def matching(output_dir: str | Path | None, repo: str, fp: str, bfp: str = "",
             continue
         if not isinstance(rec, dict) or rec.get("repo") != repo:
             continue
-        if run_matches(rec, fp, bfp, blobs):
+        if run_matches(rec, fp, cfp, bfp, blobs):
             out.append(rec)
     return out
 
@@ -473,6 +494,7 @@ def derive(repo: str, number: int, output_dir: str | Path | None = None,
     diff = str(pr.get("diff") or "")
     try:
         paths, fp, bfp = diff_paths(diff), fingerprint(diff), binary_fingerprint(diff)
+        cfp = context_fingerprint(diff)
     except DiffError as exc:
         d.problem = f"the PR's diff can't be read: {exc}"
         return d
@@ -484,11 +506,12 @@ def derive(repo: str, number: int, output_dir: str | Path | None = None,
     d.claimed_packs = list(dict.fromkeys(p for m in msgs for p in trailers.pack_ids(m)))
     d.claimed_agents = list(dict.fromkeys(a for m in msgs for a in trailers.agents(m)))
     blobs = pr_binary_blobs(diff, pr.get("files")) if bfp else None
-    runs = matching(output_dir, repo, fp, bfp, blobs)
+    runs = matching(output_dir, repo, fp, cfp, bfp, blobs)
     if not runs:
         d.problem = ("the PR changes a binary file whose content GitHub's file list doesn't confirm, so no run can "
                      "be matched to it" if bfp and blobs is None else
-                     "no validate_patch run resolved a pack on this PR's diff (its fingerprint matches none; "
+                     "no validate_patch run resolved a pack on this PR's diff (its fingerprint matches none, "
+                     "or the lines around it differ from those it was validated in; merge `dev` into the branch, then "
                      "validate the exact diff the PR carries)")
         return d
     classes: dict[str, str] = {}
