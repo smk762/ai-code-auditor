@@ -60,7 +60,7 @@ def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
     - HIGH (salt outside-high): 0-10% Neon, 10-35% Carbon, rest Opus.
     - MEDIUM (salt outside-1): 0-10% Neon, 10-20% Grok, 20-45% Hydrogen, 45-70% Helium, rest Sonnet.
     - LOW/INFO (salt outside-1): 0-10% Neon (stopped, falls through), 10-60% Grok, 60-72.5% 3.8 Flash,
-      72.5-85% 3.5 Flash-Lite, rest Haiku/Sonnet 50/50."""
+      72.5-85% 3.5 Flash-Lite, rest Haiku (half Sonnet until its arm stopped, 2026-12-20)."""
     if severity == "HIGH":
         point = _h("outside-high", pid) % 10000 / 100
         if outside_may:
@@ -85,7 +85,7 @@ def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
             return model
     if severity == "MEDIUM":
         return pack_loop.SONNET
-    return (pack_loop.HAIKU, pack_loop.SONNET)[_h("low-haiku-vs-sonnet-1", pid) % 2]
+    return pack_loop.HAIKU
 
 
 # ── the deal ─────────────────────────────────────────────────────────────────

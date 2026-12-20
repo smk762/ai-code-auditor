@@ -322,7 +322,7 @@ def _model_tiers() -> dict[str, Any]:
                 "security_reason, SECURITY_CLASSES, SECURITY_TITLE"),
             *split,
             *(row(f"{t} (severity {' or '.join(risk_severities(t))}) that no comparison deals", (m,),
-                  "opus" if m == pack_loop.MODEL else "sonnet" if m == pack_loop.SONNET else t.lower(), "TIER_MODEL")
+                  pack_loop.tier_label(t), "TIER_MODEL")
               for t, m in pack_loop.TIER_MODEL.items()),
             row("Any other or unknown severity", (pack_loop.MODEL,), "opus", "MODEL"),
         ],
