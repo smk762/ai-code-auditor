@@ -302,12 +302,16 @@ def binary_fingerprint(diff: str) -> str:
 _GIT_DIFF = ("-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c", "diff.algorithm=default",
              "-c", "core.quotePath=true", "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "-M",
              "--binary", "--full-index", "HEAD", "--")
+# For a reader of the code, not a match: every file as text whatever the tree's attributes say, a move as its lines.
+_GIT_READ = ("diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--text",
+             "--ignore-space-at-eol", "--src-prefix=a/", "--dst-prefix=b/", "HEAD", "--")
 # As sent first. Whitespace repair only for a patch that doesn't apply as sent (one whose context lost its trailing
 # blanks on the way here).
 APPLY_MODES = ("--whitespace=nowarn", "--whitespace=fix")
 REPAIRED_NOTE = ("not recorded for merge trust: the patch applied only after git repaired its whitespace, so what was "
                  "tested may differ from your branch. Send `git diff --binary` byte for byte (trailing blanks and "
                  "carriage returns kept) and validate again.")
+NO_DIFF_NOTE = "not recorded for merge trust: git could not make the diff of the applied patch"
 
 
 def apply_patch(tree: Path, patch_file: Path) -> tuple[str, str]:
@@ -339,6 +343,18 @@ def applied_diff(tree: Path, patch_file: Path, mode: str, index: Path) -> str:
         logger.warning("validate_patch: no applied diff, so nothing is recorded for merge trust: %s", detail or exc)
         return ""
     return out.decode("utf-8", "surrogateescape")  # by hand: text mode would turn a lone \r into a line break
+
+
+def readable_diff(tree: Path, index: Path) -> str:
+    """The change :func:`applied_diff` left in *index*, for the revert guard to read: no file is hidden as binary and a
+    move shows its lines. Call it right after, before any of the patch's code has run. "" when git can't make it."""
+    try:
+        out = subprocess.run(["git", "-c", "core.quotePath=true", *_GIT_READ], cwd=tree, capture_output=True,
+                             timeout=120, check=True, env={**os.environ, "GIT_INDEX_FILE": str(index), "LC_ALL": "C"})
+    except (subprocess.SubprocessError, OSError) as exc:
+        logger.warning("validate_patch: no readable diff, so the revert guard reads the patch as sent: %s", exc)
+        return ""
+    return out.stdout.decode("utf-8", "replace")
 
 
 def _record_path(output_dir: str | Path | None) -> Path:

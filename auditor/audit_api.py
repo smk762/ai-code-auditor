@@ -2666,13 +2666,19 @@ def _resolve_pack_after_validation(
     return result
 
 
-def _reland_scan(patch: str, base: Any) -> tuple[list[dict[str, Any]], str]:
-    """Recent reverts on *base* that *patch* re-lands (``auditor.reland``), or why the check was skipped."""
+def _reland_scan(readings: list[str], base: Any) -> tuple[list[dict[str, Any]], str]:
+    """Recent reverts on *base* that any of *readings* (one change, written different ways) re-lands
+    (``auditor.reland``), or why the check was skipped."""
     from auditor import reland
 
     if base is None or base.git_dir is None:
         return [], "skipped: the base isn't a git checkout"
-    return reland.check(patch, base.git_dir, base.sha or base.ref, prefix=base.prefix)
+    found: tuple[list[dict[str, Any]], str] = ([], "")
+    for patch in filter(None, readings):
+        found = reland.check(patch, base.git_dir, base.sha or base.ref, prefix=base.prefix)
+        if found[0]:
+            break
+    return found
 
 
 def _judge_evidence(
@@ -3026,8 +3032,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                          becomes ``unverified`` and ``reason`` says what is missing. A patch that
                          re-lands what a recent revert removed stays ``unverified`` whatever the
                          waiver (``auditor/reland.py``) unless a person passes ``reland_reviewed``.
-        merge_trust_note: present only when the patch applied after a whitespace repair: the run isn't
-                         recorded for merge trust, and how to send it so that it is.
+        merge_trust_note: present only when the run isn't recorded for merge trust because the patch
+                         needed a whitespace repair (and how to send it), or git couldn't diff it.
         evidence:        the evidence record stored on the pack (kind, repro test ids, tool, base_sha).
         reused:          present only when this caller's own passing suite run of this same patch on this same
                          commit, env and validator was reused instead of run again
@@ -3137,8 +3143,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         patch_applied = True
         # now, before any of the patch's code runs: what merge trust records
         applied = merge_trust.applied_diff(repo_copy, patch_file, apply_mode, tmp_root / "applied.index")
-        # what the revert guard and the semantic check read: the change made, as printable text
-        change = applied.encode("utf-8", "surrogateescape").decode("utf-8", "replace") or request.patch
+        # what the revert guard reads: the patch as sent and the change git made. Either one re-landing holds.
+        readings = [request.patch] + ([merge_trust.readable_diff(repo_copy, tmp_root / "applied.index")] if applied else [])
         repaired = apply_mode != merge_trust.APPLY_MODES[0]
         if refused := validate_circuit.refusal(cfg.output_dir, request.repo, base.sha):
             # this commit's suite timed out run after run: refuse now rather than hold a slot for another timeout
@@ -3276,7 +3282,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
 
         refuted: list[dict[str, Any]] = []
         if passed and equivalence.enabled(request.semantic_check):
-            semantic = equivalence.classify_patch(change, repo=request.repo)
+            semantic = equivalence.classify_patch(request.patch, repo=request.repo)
             response["semantic"] = semantic
             refuted = semantic.get("refuted") or []
         from auditor.evidence import reland_hold
@@ -3302,7 +3308,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             elif not evidence_bar_enabled():
                 # The bar off skips the evidence, never the reland guard: a person's revert still stands.
                 if "relands" not in repro_cache:
-                    repro_cache["relands"] = _reland_scan(change, base)
+                    repro_cache["relands"] = _reland_scan(readings, base)
                 relands = repro_cache["relands"][0]
                 if hold := reland_hold(relands, request.reland_reviewed or ""):
                     res = {"pack": {**_resolve_pack_after_validation(
@@ -3322,7 +3328,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                     base_sha=str(base_info.get("base_sha") or ""), venv_cache=venv_cache, node_cache=node_cache,
                     timeout_s=timeout_s, pack_id=pid, repro_cache=repro_cache, multi=len(pack_ids) > 1,
                     structure_scans=_structure_scans, tests=val_result.tests,
-                    reland_scan=lambda: _reland_scan(change, base),
+                    reland_scan=lambda: _reland_scan(readings, base),
                     already_on_dev=lambda when: already_on_dev(dev_tip, request.patch, when),
                 )
             results.append(res)
@@ -3341,6 +3347,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         _record_attempts(request, response, results)
         if repaired:  # the tree tested isn't the patch as sent, so no PR can be matched to this run
             response["merge_trust_note"] = merge_trust.REPAIRED_NOTE
+        elif not applied:
+            response["merge_trust_note"] = merge_trust.NO_DIFF_NOTE
         _record_validated_change(request, response, results, "" if repaired else applied)
         _note_validation(response, results)
         if reused is None and not wire.tripped:

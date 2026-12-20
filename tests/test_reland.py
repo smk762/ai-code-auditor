@@ -204,11 +204,56 @@ def test_endpoint_reads_the_change_git_made_for_the_reland_guard(mono, tmp_path,
     _git(repo, "commit", "-q", "-m", "Revert \"extras\"", when=now - DAY)
     re_add = (f"--- /dev/null\n+++ b/svc/app/extra.py\n@@ -0,0 +1,{len(EXTRA)} @@\n"
               + "".join(f"+{line}\n" for line in EXTRA))
+    def holds(patch: str) -> None:
+        body = _post(patch=FIX + NEW_TEST + patch, pack_id=mono["pack"])
+        assert body["passed"] and body["pack"]["status"] == "unverified", body["pack"]
+        assert body["pack"]["reason"].startswith("re-lands ")
+
     not_applied = "--- a/notes.py\n+++ b/notes.py\n" + "".join(
         f"+    note_{i} = some_other_value({i}, kept=False)\n" for i in range(len(EXTRA) * 4))  # no hunk: git skips it
+    holds(not_applied + re_add)
 
-    body = _post(patch=not_applied + FIX + NEW_TEST + re_add, pack_id=mono["pack"])
+    # an attribute that makes git write the file as binary, in either form of the patch
+    attrs = "--- /dev/null\n+++ b/.gitattributes\n@@ -0,0 +1 @@\n+extra.py -diff\n"
+    holds(attrs + re_add)
+    (repo / ".gitattributes").write_text("extra.py -diff\n")
+    (repo / "svc/app/extra.py").write_text(EXTRA_SRC)
+    _git(repo, "add", "-A")
+    binary = _git(repo, "diff", "--cached", "--binary", "HEAD")
+    _git(repo, "reset", "-q", "--hard")
+    assert "GIT binary patch" in binary
+    holds(binary)
+
+
+@pytest.mark.parametrize("flag", ["-M", "--no-renames"])
+def test_endpoint_holds_a_reverted_move_made_again(mono, tmp_path, flag: str) -> None:
+    repo = tmp_path / "mono"
+    now = time.time()
+    _commit(repo, {"svc/app/extra.py": EXTRA_SRC}, "extras", now - 3 * DAY)
+    _git(repo, "mv", "svc/app/extra.py", "svc/app/moved.py")
+    _git(repo, "commit", "-q", "-m", "move extras", when=now - 2 * DAY)
+    _git(repo, "revert", "--no-edit", "HEAD", when=now - DAY)
+    _git(repo, "mv", "svc/app/extra.py", "svc/app/moved.py")
+    move = _git(repo, "diff", "--cached", flag, "HEAD")
+    _git(repo, "reset", "-q", "--hard")
+    body = _post(patch=FIX + NEW_TEST + move, pack_id=mono["pack"])
     assert body["passed"] and body["pack"]["status"] == "unverified", body["pack"]
+    assert body["pack"]["reason"].startswith("re-lands ")
+
+
+def test_endpoint_reland_guard_reads_past_a_whitespace_repair(mono, tmp_path) -> None:
+    repo = tmp_path / "mono"
+    now = time.time()
+    kept = [f"setting_{i} = some_default_value({i})" for i in range(200)]
+    path = repo / "svc/app/wide.py"
+    for n, lines in enumerate((kept, kept + EXTRA, kept)):
+        path.write_bytes("".join(f"{x}\r\n" for x in lines).encode())
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", ["wide", "extras", "Revert \"extras\""][n], when=now - (3 - n) * DAY)
+    sent = (f"--- a/svc/app/wide.py\n+++ b/svc/app/wide.py\n@@ -1,200 +1,{200 + len(EXTRA)} @@\n"
+            + "".join(f" {x}\n" for x in kept) + "".join(f"+{x}\n" for x in EXTRA))
+    body = _post(patch=FIX + NEW_TEST + sent, pack_id=mono["pack"])
+    assert body["passed"] and body["pack"]["status"] == "unverified" and body["merge_trust_note"], body["pack"]
     assert body["pack"]["reason"].startswith("re-lands ")
 
 
