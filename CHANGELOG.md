@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Next steps you can paste:** on `/ui/timers`, each command a failed job needs is in its own copy box, apart from the
+  words (`commands` on `GET /audit/alerts.json`). The nightly pack loop is no longer to be started again once tonight's
+  one run is used. Interrupting that loop now ends it as a normal stop once its running sessions finish, not a failure.
 - The hosted demo serves `robots.txt` and `sitemap.xml`; the sitemap lists each page's canonical link.
 - **Replayable agent sessions:** each pack-loop, CI-fix and review session's conversation is kept, screened for
   credentials, in `reports/pack_loop/transcripts/` (local only). A boxed session's used to be deleted with its box once

@@ -11,18 +11,22 @@
     "agents' search",
     "wiki search"
    ],
-   "since": "2026-11-20T12:04:00+00:00"
+   "since": "2026-11-20T12:04:00+00:00",
+   "commands": []
   },
   {
    "name": "jobs:ai-audit-rest",
    "kind": "job",
    "level": "critical",
    "text": "rest: its timer is off, so it will not run",
-   "next_step": "systemctl --user enable --now ai-audit-rest.timer",
+   "next_step": "Turn its timer on",
    "affects": [
     "rest"
    ],
-   "since": "2026-11-20T14:04:00+00:00"
+   "since": "2026-11-20T14:04:00+00:00",
+   "commands": [
+    "systemctl --user enable --now ai-audit-rest.timer"
+   ]
   },
   {
    "name": "spend:xai:credit",
@@ -31,7 +35,8 @@
    "text": "xAI credit has run out",
    "next_step": "Top up the account",
    "affects": [],
-   "since": "2026-11-20T14:04:00+00:00"
+   "since": "2026-11-20T14:04:00+00:00",
+   "commands": []
   }
  ]
 }

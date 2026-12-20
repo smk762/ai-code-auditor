@@ -2553,6 +2553,8 @@ export interface components {
         Alert: {
             /** Affects */
             affects: string[];
+            /** Commands */
+            commands: string[];
             /**
              * Kind
              * @enum {string}

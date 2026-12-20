@@ -12,3 +12,4 @@
 .timers table.rows td:nth-child(3), .timers table.rows td:nth-child(7) { min-width: 120px; }
 .timers aside + .grid { margin-top: 12px; }
 .timers #down { margin-bottom: 12px; }
+.timers #down td:last-child { min-width: 280px; }

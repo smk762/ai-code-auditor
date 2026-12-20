@@ -42,7 +42,8 @@ def _stopped(ran_at: str, now: datetime) -> dict[str, Any] | None:
         return None
     return {"name": "watchdog", "kind": "watchdog", "level": "critical", "since": ran_at,
             "text": f"The hourly watchdog last ran {ran_at or 'at an unknown time'}: nothing has been checked since",
-            "next_step": "systemctl --user status ai-audit-watchdog.timer ai-audit-watchdog.service", "affects": []}
+            "next_step": "See why it stopped", "affects": [],
+            "commands": ["systemctl --user status ai-audit-watchdog.timer ai-audit-watchdog.service --no-pager"]}
 
 
 def open_alerts(output_dir: str | Path, *, now: datetime | None = None) -> dict[str, Any]:
@@ -66,13 +67,15 @@ def open_alerts(output_dir: str | Path, *, now: datetime | None = None) -> dict[
                 detail = f"{name}: {detail}" if detail else name
             out.append({"name": name, "kind": kind, "level": "critical" if c["status"] == "fail" else "warn",
                         "text": detail or name, "next_step": str(c.get("next_step") or ""),
+                        "commands": [str(x) for x in c.get("commands") or []],
                         "affects": [str(a) for a in c.get("affects") or []], "since": str(c.get("since") or ran_at)})
     ran = {str(c["name"]).split(":", 1)[0] for c in rep["checks"]}
     for family, kind in (("services", "service"), ("jobs", "job")):
         if family not in ran:  # a host checkout older than this API, or only --only runs so far
             out.append({"name": family, "kind": kind, "level": "warn", "affects": [], "since": ran_at,
                         "text": f"The last watchdog report has no {family} check, so no {kind} was checked",
-                        "next_step": "Update the host's checkout if it is behind, then run ai-audit watchdog there"})
+                        "next_step": "Update the host's checkout if it is behind, then run the watchdog there",
+                        "commands": ["ai-audit watchdog"]})
     if stopped := _stopped(ran_at, now or datetime.now(UTC)):
         out.append(stopped)
     out.sort(key=lambda a: (a["kind"] != "watchdog", a["level"] != "critical", _RANK[a["kind"]]))
