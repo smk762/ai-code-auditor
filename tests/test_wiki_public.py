@@ -297,6 +297,53 @@ def test_publish_refuses_a_symlink_before_touching_the_checkout(wiki: Path, tmp_
     assert not (tmp_path / "co").joinpath("stolen.txt").exists()
 
 
+def test_publish_publishes_validated_bytes_when_a_file_is_swapped_for_a_symlink(
+        wiki: Path, tmp_path: Path, monkeypatch) -> None:
+    """Replacing a checked file with a symlink before the copy must not publish the link target.
+
+    The pre-copy scan and the copy are separate passes. The swap is injected inside the copy of
+    that file, after the scan has already accepted it — the window a later check cannot close.
+    """
+    import shutil
+
+    from wiki import publish as pub
+
+    deny = wiki.parent / "deny.txt"
+    public.export(wiki, denylist_path=deny, visibility=VIS.get)
+    bundle = wiki / "wiki_public"
+    victim = bundle / "argus-good" / "overview.html"
+    original = victim.read_bytes()
+    secret = tmp_path / "host-secret.txt"
+    secret.write_bytes(b"super-secret-key-material\n")
+
+    armed = False
+    real_git = pub._git
+
+    def arm_after_validation(cwd, *args, **kwargs):
+        nonlocal armed
+        armed = True  # verify has returned; the checkout copy has not run
+        return real_git(cwd, *args, **kwargs)
+
+    real_copy = shutil.copyfile
+
+    def copy_after_swap(src, dst, *, follow_symlinks=True):
+        # src is the path the copy already decided was a regular file
+        if armed and Path(src) == victim and not victim.is_symlink():
+            victim.unlink()
+            victim.symlink_to(secret)
+        return real_copy(src, dst, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(pub, "_git", arm_after_validation)
+    monkeypatch.setattr(shutil, "copyfile", copy_after_swap)
+
+    co = tmp_path / "co"
+    pub.publish(bundle, repo=_bare(tmp_path), checkout=co, push=False, denylist_path=deny, visibility=VIS.get)
+    published = co / "argus-good" / "overview.html"
+    assert published.is_file() and not published.is_symlink()
+    assert published.read_bytes() == original
+    assert b"super-secret-key-material" not in published.read_bytes()
+
+
 def test_publish_refuses_tampered_or_leaky_bundles(wiki: Path, tmp_path: Path) -> None:
     from wiki import publish as pub
 
@@ -564,3 +611,46 @@ def test_export_leaves_out_a_repo_whose_index_names_a_page_outside_its_wiki(wiki
     assert "rebuild the wiki index for this repo with `ai-audit wiki build --public --repos argus-good`" in why
     assert str(wiki) not in why and str(secret) not in why and "outside.md" not in why
     assert not any("Outside the wiki" in f.read_text() for f in (wiki / "wiki_public").rglob("*") if f.is_file())
+
+
+def test_export_never_reads_a_wiki_outside_the_wiki_dir(wiki: Path, monkeypatch) -> None:
+    # pack-ai-code-auditor-7d4bbcc52f
+    (wiki / "wiki" / "argus-").mkdir(parents=True, exist_ok=True)
+    outside = wiki / "outside"
+    outside.mkdir()
+    (outside / "overview.md").write_text("# Outside\n\nBuilt by `make`.\n")
+    (outside / "INDEX.json").write_text(json.dumps({
+        "repo": "argus-/../../outside", "pages": [
+            {"slug": "overview", "title": "Overview", "file": "overview.md", "source_sha": "abc123"}]}))
+
+    class _Cfg:
+        repos = [RepoConfig("argus-/../../outside", "/x")]
+
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
+    vis = {"argus-/../../outside": "public"}
+    rep = public.export(wiki, denylist_path=wiki.parent / "deny.txt", visibility=vis.get)
+    assert "argus-/../../outside" not in rep.exported
+    assert not (wiki / "wiki_public" / "outside").exists()
+
+
+def test_github_visibility_caps_the_response(monkeypatch) -> None:
+    # pack-ai-code-auditor-39937e082b
+    from auditor import http_open
+
+    huge = b'{"visibility": "public", "pad": "' + b"a" * (1024 * 1024 + 64) + b'"}'
+    seen: list[int | None] = []
+
+    class _Huge:
+        def read(self, n: int | None = None) -> bytes:
+            seen.append(n)
+            return huge if n is None or n < 0 else huge[:n]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(http_open, "urlopen", lambda req, timeout=15: _Huge())
+    assert public.github_visibility("some-repo") is None
+    assert seen and seen[0] is not None and seen[0] > 0

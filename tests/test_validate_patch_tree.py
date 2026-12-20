@@ -285,6 +285,19 @@ def test_ci_extras_from_install_steps_and_all_extras(tmp_path: Path) -> None:
                                                       "typer>=0.12", "pillow>=11.0"}
 
 
+def test_ci_extras_from_uv_sync_extra_options(tmp_path: Path) -> None:
+    # argus-realms moved from ".[server,dev]" to `uv sync --extra server --extra dev`: the venv lost fastapi,
+    # its tests stopped collecting and every patch was lint-only.
+    _write(tmp_path, {
+        ".github/workflows/ci.yml": (
+            "jobs:\n  python:\n    steps:\n"
+            "      - run: uv sync --locked --python \"$PYTHON\" --extra server --extra=dev --extra-index-url gpu\n"
+            "      - run: make test\n"
+            "  docs:\n    steps:\n      - run: uv sync --extra docs && make docs\n"),
+    })
+    assert validator.ci_test_extras(tmp_path) == ["server", "dev"]  # not the docs job's, nor an index URL
+
+
 def test_venv_build_uses_a_writable_pip_cache(tmp_path: Path, monkeypatch) -> None:
     envs: list[dict] = []
 
@@ -618,6 +631,31 @@ def test_loose_test_deps_follow_the_modules_beside_the_test(tmp_path: Path) -> N
         "scripts/helper.py": "import numpy as np\nimport make_fixture\n",  # a loop is read once
     })
     assert validator.loose_test_deps(tmp_path, ["scripts/test_make.py"]) == ["pillow", "numpy"]
+
+
+def test_loose_test_deps_follow_root_modules_and_packages(tmp_path: Path) -> None:
+    # Sibling ``mod.py`` was the only local hit. A root module (pytest puts the root on sys.path),
+    # a package (``mod/__init__.py``, beside the test or at the root) and a package path
+    # (``auditor.x``) were never scanned, so their third-party imports were never installed.
+    # A root ``yaml.py`` is that module, not PyYAML.
+    _write(tmp_path, {
+        ".git/HEAD": "",
+        "scripts/test_scan.py": (
+            "import rootmod\n"
+            "import helper\n"
+            "import tools\n"
+            "from auditor.x import run\n"
+            "import yaml\n"
+        ),
+        "rootmod.py": "import httpx\n",
+        "scripts/helper/__init__.py": "import numpy\n",
+        "tools/__init__.py": "import requests\n",
+        "auditor/__init__.py": "import toml\n",
+        "auditor/x.py": "from PIL import Image\n",
+        "yaml.py": "VALUE = 1\n",
+    })
+    assert validator.loose_test_deps(tmp_path, ["scripts/test_scan.py"]) == [
+        "pillow", "toml", "requests", "numpy", "httpx"]
 
 
 # argus-ci's shape (#839): a root that is a project only by its tests/ dir, with a check.py and a test_check.py

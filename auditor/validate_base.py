@@ -34,12 +34,15 @@ import fcntl
 import hashlib
 import logging
 import os
+import re
 import subprocess
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+from argus_cortex.fs import PathRefused, safe_name
 
 logger = logging.getLogger(__name__)
 
@@ -360,6 +363,17 @@ def staleness(base: BaseRef, tip: str) -> dict[str, Any]:
     return out
 
 
+def _reap_after_kill(proc: subprocess.Popen[bytes], timeout: float = 2) -> None:
+    """Kill *proc* and wait, bounded. An unbounded wait after kill hangs the caller if the child
+    does not die (uninterruptible sleep, a grandchild still holding a pipe). When that wait expires,
+    set a return code so ``Popen``'s context manager does not wait again with no timeout."""
+    proc.kill()
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.returncode = -9
+
+
 def export_tree(base: BaseRef, repo_path: Path, dest: Path) -> None:
     """Write *base*'s tree (the *repo_path* subtree) to *dest*; a plain copy when not a git checkout."""
     import shutil
@@ -391,15 +405,22 @@ def export_tree(base: BaseRef, repo_path: Path, dest: Path) -> None:
             try:
                 rc = proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+                _reap_after_kill(proc)
                 raise exc from None
             if rc > 0:
                 err.seek(0)
                 raise RuntimeError(f"git archive {base.ref} failed: "
                                    f"{err.read().decode(errors='replace').strip()[:300]}") from exc
             raise
-        if proc.wait() != 0:
+        # The archive was read to EOF, so git should already have exited. Bound the wait, and the
+        # wait after a kill: a child that hangs (a lock, a grandchild holding a pipe) must not hang
+        # the caller. Its -9 is our kill, not a git failure.
+        try:
+            rc = proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            _reap_after_kill(proc)
+            raise RuntimeError(f"git archive {base.ref} timed out") from None
+        if rc != 0:
             err.seek(0)
             raise RuntimeError(f"git archive {base.ref} failed: {err.read().decode(errors='replace').strip()[:300]}")
     attach_head(base, dest)
@@ -421,6 +442,10 @@ def _drop_escaping_links(dest: Path) -> None:
     out: list[Path] = []  # every link is judged before any goes: removing one half of a loop leaves the
     for dirpath, dirnames, filenames in os.walk(dest):  # other dangling, which would then be kept
         for name in [*dirnames, *filenames]:  # (os.walk doesn't descend into linked dirs)
+            try:
+                safe_name(name, pattern=re.compile(r"[^/\\\x00]+"), max_len=255, label="walk name")
+            except PathRefused:
+                continue
             p = Path(dirpath) / name
             if not p.is_symlink():
                 continue

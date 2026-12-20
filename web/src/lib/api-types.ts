@@ -2553,6 +2553,8 @@ export interface components {
         Alert: {
             /** Affects */
             affects: string[];
+            /** Commands */
+            commands: string[];
             /**
              * Kind
              * @enum {string}
@@ -4875,6 +4877,8 @@ export interface components {
             state: "waiting" | "as_expected" | "no_change" | "contrary" | "insufficient";
             /** Type */
             type: string;
+            /** Unjudgeable */
+            unjudgeable: string;
             /** Usd Per Unit */
             usd_per_unit: number | null;
             /** Window */
@@ -6108,12 +6112,17 @@ export interface components {
         /** Observation */
         Observation: {
             after: components["schemas"]["Reading"];
+            /** Also Judged */
+            also_judged?: string[] | null;
             /** At */
             at: string;
+            before?: components["schemas"]["Reading"] | null;
             /** Change Id */
             change_id: string;
             /** Final */
             final?: boolean | null;
+            /** Margin */
+            margin?: number | null;
             /** Source */
             source?: string | null;
             /** Type */

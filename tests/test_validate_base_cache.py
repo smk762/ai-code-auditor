@@ -310,3 +310,12 @@ def test_the_validator_version_changes_with_the_validator(tmp_path, monkeypatch)
     finally:
         validate_base_cache.validator_version.cache_clear()
 
+
+def test_validator_version_joins_module_files_with_safe_join() -> None:
+    # pack-ai-code-auditor-4a8eea744b
+    import inspect
+    src = inspect.getsource(validate_base_cache.validator_version)
+    assert "safe_join" in src
+    validate_base_cache.validator_version.cache_clear()
+    assert len(validate_base_cache.validator_version()) == 16
+

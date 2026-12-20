@@ -263,6 +263,7 @@ class Alert(Shape):
     level: Literal["critical", "warn"]
     text: str
     next_step: str
+    commands: list[str]  # what next_step has you run on the host, each one pasteable
     affects: list[str]
     since: str
 

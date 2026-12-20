@@ -129,7 +129,10 @@ test.describe("what is down", () => {
     await bar.getByRole("link", { name: "What to do" }).click();
     const down = card(page, "Down or failing").locator("tbody tr");
     await expect(down).toHaveCount(3);
-    await expect(down.nth(1)).toContainText("systemctl --user enable --now ai-audit-rest.timer");
+    await expect(down.nth(1)).toContainText("Turn its timer on");
+    await expect(down.nth(1).getByRole("textbox")).toHaveValue("systemctl --user enable --now ai-audit-rest.timer"); // the command alone
+    await expect(down.nth(1).getByRole("button", { name: "Copy" })).toBeVisible();
+    await expect(down.nth(0).getByRole("textbox")).toHaveCount(0);
   });
 
   test("with nothing down there is no bar, and the card says so", async ({ page }) => {

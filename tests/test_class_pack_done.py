@@ -49,6 +49,20 @@ def prove(out: Path, *repos: str, status: str = "proven") -> None:
     write_pack(AgentCodingPack.from_dict(data, fallback_id=PID), out, preserve_status=False)
 
 
+def recorded_open_findings(out: Path) -> dict[str, int]:
+    """Open findings per repo, read from the child packs the class pack lists (the store the nightly counts)."""
+    gov = load_pack(out, PID)["governance"]
+    counts: dict[str, int] = {}
+    for cid in gov.get("children") or []:
+        child_pack = load_pack(out, cid)
+        if child_pack is None or child_pack.get("status", "open") not in cp.ACTIVE:
+            continue
+        repo = str((child_pack.get("repo") or {}).get("name") or "")
+        if repo or not child_pack:  # a readable child with no repo is not a repo, same as the nightly
+            counts[repo] = counts.get(repo, 0) + 1
+    return counts
+
+
 def nightly(out: Path, monkeypatch) -> dict:
     monkeypatch.setattr("auditor.pack_gc.mirror_paths", lambda *_: {})
     monkeypatch.setattr(cp, "_scans_by_repo", lambda *_: {})
@@ -58,7 +72,9 @@ def nightly(out: Path, monkeypatch) -> dict:
 def test_a_guard_in_one_of_three_repos_records_progress_and_does_not_resolve(tmp_path: Path, monkeypatch) -> None:
     three_repos(tmp_path)
     prove(tmp_path, "r1")
-    c = cp.coverage(load_pack(tmp_path, PID)["governance"], {"r1": 2, "r2": 1, "r3": 1})
+    counts = recorded_open_findings(tmp_path)
+    assert counts == {"r1": 2, "r2": 1, "r3": 1}
+    c = cp.coverage(load_pack(tmp_path, PID)["governance"], counts)
     assert (c["covered"], c["remaining"], c["done"]) == (["r1"], ["r2", "r3"], False)
     assert c["repos"]["r1"]["helper_import"] is None  # the field waits for a reference helper (#771 task 3)
 
@@ -98,7 +114,10 @@ def test_a_recorded_exemption_counts_as_covered(tmp_path: Path, monkeypatch) -> 
     with pytest.raises(ValueError, match="no open findings"):
         cp.record_exemption(tmp_path, PID, repo="r9", reason="r9 has none of these findings at all")
     cp.record_exemption(tmp_path, PID, repo="r3", reason="r3 is being retired this month; its findings go with it")
-    c = cp.coverage(load_pack(tmp_path, PID)["governance"], {"r1": 2, "r2": 1, "r3": 1})
+    data = load_pack(tmp_path, PID)
+    counts = recorded_open_findings(tmp_path)
+    assert counts == {"r1": 2, "r2": 1, "r3": 1}
+    c = cp.coverage(data["governance"], counts)
     assert c["done"] and c["repos"]["r3"]["exempt"].startswith("r3 is being retired")
     nightly(tmp_path, monkeypatch)
     assert load_pack(tmp_path, PID)["status"] == "resolved"
@@ -138,6 +157,36 @@ def test_recheck_keeps_a_covered_class_pack_and_a_persons_override(tmp_path: Pat
     assert rep["reopen"] == [] and [k["pack"] for k in rep["kept_override"]] == [other]
 
 
+def test_explicit_null_child_status_is_treated_as_open(tmp_path: Path) -> None:
+    """A child file with ``"status": null`` is an open finding, not closed.
+
+    pack-ai-code-auditor-72ae844c2a: ``dict.get("status", "open")`` only defaults when the key is
+    absent, so an explicit null was not in ACTIVE and ``recheck_resolved`` left a resolved class
+    pack covered while that child was still open.
+    """
+    three_repos(tmp_path)
+    data = load_pack(tmp_path, PID)
+    pack = AgentCodingPack.from_dict(data, fallback_id=PID)
+    pack.apply_status("resolved", "validate_patch passed (repo=r1, tool=pytest, evidence=tests)")
+    write_pack(pack, tmp_path, preserve_status=False)
+    for pid, repo in (("r1-a", "r1"), ("r1-b", "r1"), ("r3-a", "r3")):
+        child(tmp_path, pid, repo, status="resolved")
+    # emit rewrites children as YAML; plant the producer file the job actually reads, with an explicit null.
+    (packs_dir(tmp_path) / "r2-a.yaml").write_text(json.dumps({
+        "work_item_id": "r2-a", "kind": "nightly", "status": None,
+        "priority": {"severity": "HIGH", "score": 0.7}, "repo": {"name": "r2"},
+        "location": {"file_path": "app/a.py", "line": 3, "code_snippet": ""},
+        "narrative": {"title": "r2-a allows the request when the check errors"},
+        "governance": {"finding_class": {"id": "fail_open", "guard": "helper"}}}))
+    assert load_pack(tmp_path, "r2-a")["status"] is None
+
+    done = cp.recheck_resolved(tmp_path)
+    assert [r["pack"] for r in done["reopen"]] == [PID]
+    assert done["reopen"][0]["remaining"] == ["r2"] and done["reopen"][0]["open_findings"] == 1
+    data = load_pack(tmp_path, PID)
+    assert data["status"] == "open" and "r2" in data["status_note"]
+
+
 def test_recheck_leaves_a_resolved_class_pack_with_no_open_findings(tmp_path: Path) -> None:
     three_repos(tmp_path)
     data = load_pack(tmp_path, PID)
@@ -171,3 +220,36 @@ def test_the_api_reports_the_status_a_class_pack_got(tmp_path: Path, monkeypatch
     monkeypatch.setattr("auditor.agent_pack.refresh_pack_rag", lambda *a, **k: None)
     out = audit_api._resolve_pack_after_validation(PID, repo="r1", tool="pytest")
     assert out["updated"] and out["status"] == "in_progress"
+
+
+def test_an_exemption_without_a_reason_does_not_complete_the_class(tmp_path: Path, monkeypatch) -> None:
+    """A stored exemption with an empty reason covers nothing, so it must not mark the class done.
+
+    ``record_exemption`` refuses a blank reason, but the nightly run reads ``class_exemptions`` as already
+    stored and resolves the pack when ``coverage`` says done. An empty reason used to satisfy ``bool(exempt)``.
+    """
+    three_repos(tmp_path)
+    for pid, repo in (("r1-a", "r1"), ("r1-b", "r1"), ("r2-a", "r2"), ("r3-a", "r3")):
+        child(tmp_path, pid, repo, status="resolved")
+    data = load_pack(tmp_path, PID)
+    pack = AgentCodingPack.from_dict(data, fallback_id=PID)
+    pack.governance["class_exemptions"] = {"r1": {"reason": ""}}
+    pack.apply_status("in_progress", "exemption stored without a reason")
+    write_pack(pack, tmp_path, preserve_status=False)
+
+    gov = load_pack(tmp_path, PID)["governance"]
+    assert (gov.get("class_exemptions") or {}).get("r1", {}).get("reason", "") == ""
+    # Nothing open, no proven guard, and the only exemption has no reason: not done, and it covers nothing.
+    empty = cp.coverage(gov, {})
+    assert empty["done"] is False and empty["covered"] == [] and empty["remaining"] == []
+
+    nightly(tmp_path, monkeypatch)
+    after = load_pack(tmp_path, PID)
+    assert after["status"] == "in_progress"
+    assert after["governance"]["class_coverage"]["done"] is False
+
+    # A reason still completes a class with nothing left open; an empty repo key still covers nothing.
+    reasoned = {**gov, "class_exemptions": {"r1": {"reason": "r1 is retired; its findings go with it"}}}
+    assert cp.coverage(reasoned, {})["done"] is True
+    blank_repo = {**gov, "class_exemptions": {"": {"reason": "nowhere for a guard to go, and no repo"}}}
+    assert cp.coverage(blank_repo, {})["done"] is False and cp.coverage(blank_repo, {"": 1})["covered"] == []

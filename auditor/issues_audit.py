@@ -125,7 +125,11 @@ def settings(path: Path | None = None) -> Settings:
     """The bot's own keys in ``config/cleanup_crew.yaml``, and its run cap. ValueError for a bad one."""
     from auditor import limits
 
-    entry = yaml.safe_load((path or pr_scanner.CONFIG).read_text(encoding="utf-8"))["bots"][NAME]
+    data = yaml.safe_load((path or pr_scanner.CONFIG).read_text(encoding="utf-8"))
+    bots = data.get("bots") if isinstance(data, dict) else None
+    entry = bots.get(NAME) if isinstance(bots, dict) else None
+    if not isinstance(entry, dict):
+        raise ValueError(f"{NAME}: config/cleanup_crew.yaml must have a mapping for {NAME} under bots")
     model, comment = entry.get("model"), entry.get("comment")
     least, days = entry.get("min_merged_prs"), entry.get("recheck_days")
     if not isinstance(model, str) or not spend_ledger.is_priced(model):
@@ -187,18 +191,47 @@ def _names_issue(number: int) -> str:
     return f"--grep=(^|[^[:alnum:]_/])#{number}([^0-9]|$)"
 
 
+def _name_status(text: str) -> list[tuple[str, str, str]]:
+    """Rows of ``git show -z --name-status``: status, the path, and a rename or copy's new path (else "").
+
+    Fields are NUL-separated and not C-quoted, so a path with a quote, a backslash or a non-ASCII byte is the
+    path itself. A rename or copy is three fields (``R100``, old, new); anything else is two. An empty field,
+    or a leading newline, is the commit record's end, not a status."""
+    fields = text.split("\0")
+    rows: list[tuple[str, str, str]] = []
+    i = 0
+    while i < len(fields):
+        status = fields[i].lstrip("\n\r")
+        if not status:
+            i += 1
+            continue
+        rename = status[0] in "RC"  # only a rename or a copy carries a second path
+        if i + (2 if rename else 1) >= len(fields):
+            break
+        old, new = fields[i + 1], fields[i + 2] if rename else ""
+        if not old or (rename and not new):
+            break
+        rows.append((status, old, new))
+        i += 3 if rename else 2
+    return rows
+
+
 class Dev:
     """The mirror's dev: read only, at :data:`REF`."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
-        self.files = self._git("ls-tree", "-r", "--name-only", REF).splitlines()
+        # -z, decoded as UTF-8: without -z, core.quotePath wraps a non-ASCII, quoted or backslash path in
+        # C-style quotes, so a mention of the real path never matches and a move of one is read as gone.
+        listed = self._git("ls-tree", "-r", "-z", "--name-only", REF, encoding="utf-8")
+        self.files = [p for p in listed.split("\0") if p]
         if not self.files:
             raise RuntimeError(f"{root.name}: {REF} lists no file")
         self.tip = self._git("rev-parse", REF).strip()
 
-    def _git(self, *args: str, ok: tuple[int, ...] = (0,)) -> str:
-        done = proc.run(["git", "-C", str(self.root), *args], capture_output=True, text=True, errors="replace", timeout=120)
+    def _git(self, *args: str, ok: tuple[int, ...] = (0,), encoding: str | None = None) -> str:
+        done = proc.run(["git", "-C", str(self.root), *args], capture_output=True, text=True, encoding=encoding,
+                        errors="replace", timeout=120)
         if done.returncode not in ok:
             raise RuntimeError(f"git {args[0]}: {str(done.stderr).strip()[:200]}")
         return str(done.stdout)
@@ -231,8 +264,8 @@ class Dev:
                             name).strip()
             if not sha:
                 return "", False
-            rows = [r.split("\t") for r in self._git("show", "-M", "--format=", "--name-status", sha).splitlines()]
-            new = next((r[2] for r in rows if len(r) == 3 and r[0].startswith("R") and r[1] == name), "")
+            rows = _name_status(self._git("show", "-M", "-z", "--format=", "--name-status", sha, encoding="utf-8"))
+            new = next((dst for status, src, dst in rows if status.startswith("R") and src == name), "")
             if not new or new in self.files:
                 return new, True
             name = new
@@ -507,11 +540,23 @@ def _publish(call: Call, slug: str, case: Case, row: dict[str, Any], comments: l
     row["posted"] = True
 
 
+def _verdict_line(body: str) -> str:
+    """The line after this bot's marker, where it writes its verdict. A SAYS label later in the body is only a quote."""
+    lines = body.splitlines()
+    try:
+        i = next(n for n, line in enumerate(lines) if line.strip() == MARK)
+    except StopIteration:
+        return ""
+    return lines[i + 1] if i + 1 < len(lines) else ""
+
+
 def _news(row: dict[str, Any], comments: list[dict[str, Any]]) -> bool:
     """Whether the verdict is another than the last one said, or rests on something merged since it was."""
     ours = [str(c.get("body") or "") for c in comments
             if c.get("author_association") in TRUSTED and MARK in str(c.get("body") or "")]
-    same = bool(ours and SAYS[row["verdict"]] in ours[-1])
+    says = SAYS[row["verdict"]]
+    line = _verdict_line(ours[-1]) if ours else ""
+    same = line == says or line.startswith(f"{says} ")
     if said := row["said"]:
         if same and set(row["evidence"]) <= set(re.findall(r"[^\s,`]+", ours[-1])):
             return False  # posted, though the call that posted it failed and so isn't in the record

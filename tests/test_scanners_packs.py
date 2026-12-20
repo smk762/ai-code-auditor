@@ -59,3 +59,18 @@ def test_non_numeric_start_line_falls_back_to_zero(tmp_path: Path) -> None:
     }]}]}), encoding="utf-8")
     (f,) = sc.sarif_to_findings(p, source="semgrep", repo="r")
     assert f.line == 0 and f.file_path == "a.py"
+
+
+def test_empty_sarif_is_never_written_outside_the_output_dir(tmp_path: Path, monkeypatch) -> None:
+    # pack-ai-code-auditor-36b6e44773
+    out = tmp_path / "out"
+    monkeypatch.setattr(sc, "SCANNER_TOOLS", ("../escaped",))
+    real_exists = Path.exists
+
+    def exists(self: Path) -> bool:
+        return False if self.name == "run-scanners.sh" else real_exists(self)
+
+    monkeypatch.setattr(Path, "exists", exists)
+    with pytest.raises(ValueError):
+        sc.run_scanners(tmp_path, out)
+    assert not (tmp_path / "escaped.sarif").exists()

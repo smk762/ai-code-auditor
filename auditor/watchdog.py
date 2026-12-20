@@ -105,6 +105,14 @@ class Check:
     # warning, what makes it a notice: sent once per key.
     alert_key: str = ""
     affects: list[str] = field(default_factory=list)  # the jobs that stop or lose something while it holds
+    commands: list[str] = field(default_factory=list)  # what next_step has you run on the host, each one pasteable
+
+    @property
+    def step(self) -> str:
+        """The next step with its commands, as one line of text."""
+        from auditor.service_checks import step_text
+
+        return step_text(self.next_step, self.commands)
 
 
 def _int_env(name: str, default: int) -> int:
@@ -442,7 +450,8 @@ def configured_models(root: Path | None = None) -> list[tuple[str, str, bool]]:
 
     for name, entry in (raw.get("providers") or {}).items():
         if isinstance(entry, dict) and entry.get("model") and not local(name, entry):
-            out.append((f"generator.yaml providers.{name}", str(entry["model"]), False))
+            if name != scan.provider:
+                out.append((f"generator.yaml providers.{name}", str(entry["model"]), False))
     if scan.provider != "ollama" and not local(scan.provider, {"endpoint": scan.endpoint}):
         out.append((f"scan ({scan.provider})", scan.model, True))
     models = load_conductor_models(gen)
@@ -1088,8 +1097,8 @@ def alert(checks: list[Check], output_dir: str | Path, *, notify: Callable[[dict
     gone = [n for n in seen if n not in failing and n not in notices and _family(n) in ran]
     recovered = sorted(n for n in gone if not (seen.get(n) or {}).get("notice"))
     if new or recovered or notes:
-        lines = [f"FAIL {c.name}: {c.detail}" + (f" → {c.next_step}" if c.next_step else "") for c in new]
-        lines += [f"NOTE {c.name}: {c.detail}" + (f" → {c.next_step}" if c.next_step else "") for c in notes]
+        lines = [f"FAIL {c.name}: {c.detail}" + (f" → {c.step}" if c.step else "") for c in new]
+        lines += [f"NOTE {c.name}: {c.detail}" + (f" → {c.step}" if c.step else "") for c in notes]
         detail = {c.name: c.detail for c in checks}
         lines += [f"cleared {n}" + (f": {detail[n]}" if n in detail else "") for n in recovered]
         summary = f"Watchdog: {len(new)} failing, {len(recovered)} cleared" + (f", {len(notes)} notice(s)"
@@ -1120,6 +1129,6 @@ def render(checks: list[Check]) -> str:
     lines = []
     for c in checks:
         lines.append(f"{mark.get(c.status, c.status)} {c.name}: {c.detail}")
-        if c.next_step and c.status != "ok":
-            lines.append(f"       → {c.next_step}")
+        if c.step and c.status != "ok":
+            lines.append(f"       → {c.step}")
     return "\n".join(lines)

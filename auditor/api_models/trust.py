@@ -770,6 +770,9 @@ class Observation(Shape):
     after: Reading
     verdict: ChangeState
     final: bool | None = None
+    before: Reading | None = None
+    also_judged: list[str] | None = None
+    margin: float | None = None
 
 
 class ChangeSpend(Shape):
@@ -815,6 +818,7 @@ class HarnessChange(Shape):
     window: str
     give_up_after: str | None
     due: bool
+    unjudgeable: str
     spend: ChangeSpend
     spend_lines: list[SpendLine]
     observed_effect: float | None

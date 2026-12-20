@@ -114,7 +114,7 @@ def _affected(out: Path, children: list[str]) -> dict[str, int]:
     affected: Counter[str] = Counter()
     for cid in children:
         k = _child_pack(out, cid)
-        if k is None or k.get("status", "open") not in ACTIVE:
+        if k is None or (k.get("status") or "open") not in ACTIVE:
             continue
         repo = str((k.get("repo") or {}).get("name") or "")
         if repo or not k:  # a readable child with no repo has nowhere for a guard to go: not a repo

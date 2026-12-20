@@ -177,6 +177,27 @@ def test_settling_mixes_misses_with_as_many_agreed_and_is_blind(client, monkeypa
     assert (gold[ids[0]], gold[agreed]) == ("injection", "info_leak")
 
 
+def test_an_empty_blind_set_is_not_complete(tmp_path: Path, monkeypatch) -> None:
+    """``{"items": []}`` is a queue, but not a finished set: promote must not rewrite gold, settle must not score it."""
+    import cli
+
+    ed = tmp_path / "gold"
+    ed.mkdir()
+    monkeypatch.setenv("AI_AUDIT_EVAL_DIR", str(ed))
+    monkeypatch.setattr(cli, "_output_dir_default", lambda: str(tmp_path))
+    cg.queue_path(ed).write_text(json.dumps({"set": "test2", "items": []}), encoding="utf-8")
+    gold = ed / "finding_classes_test.jsonl"
+    before = json.dumps({"id": "p0", "title": "x", "label": "ssrf", "set": "test"}) + "\n"
+    gold.write_text(before, encoding="utf-8")
+
+    parser = cli._build_parser()
+    for argv in (["eval", "classes", "--promote"], ["eval", "classes", "--settle"]):
+        with pytest.raises(SystemExit, match="isn't complete"):
+            cli._run_eval_classes(parser.parse_args(argv))
+    assert gold.read_text(encoding="utf-8") == before
+    assert not (ed / cg.SETTLE_NAME).exists()
+
+
 def test_a_stray_label_cannot_stand_in_for_an_unlabelled_queued_item(tmp_path: Path) -> None:
     out, ed = _world(tmp_path)
     ids = [it["id"] for it in cg.build_queue(out, n=3, directory=ed)["items"]]
@@ -347,6 +368,82 @@ def test_save_label_during_promote_keeps_both(tmp_path: Path, monkeypatch) -> No
     assert errors == [] and not t_locked.is_alive()
     rows3 = {r["id"]: r for r in review.load_gold(ed3, reviewed=False)}
     assert {rows3[it["id"]]["set"] for it in q3["items"]} == {"test"} and rows3["p0"]["set"] == "dev"
+
+
+def test_promote_backup_keeps_the_source_bytes_including_crlf(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-5f830aad8d: read_text/write_text rewrites CRLF as LF, so the .bak was not the file.
+    out, ed = _world(tmp_path)
+    cg.build_queue(out, n=1, directory=ed)
+    cg.save_label(cg.page_queue(ed)["items"][0]["id"], "ssrf", directory=ed)
+    gold = ed / "finding_classes_test.jsonl"
+    raw = gold.read_bytes().replace(b"\n", b"\r\n")
+    assert b"\r\n" in raw
+    gold.write_bytes(raw)
+    mode = gold.stat().st_mode & 0o777
+    assert cg.promote(ed)["test_to_dev"] >= 1
+    bak = ed / "finding_classes_test.jsonl.bak"
+    assert bak.read_bytes() == raw
+    assert (bak.stat().st_mode & 0o777) == mode
+
+
+def test_promote_backup_fsyncs_bytes_before_replacing_a_temp_in_the_same_directory(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+    import stat
+
+    out, ed = _world(tmp_path)
+    cg.build_queue(out, n=1, directory=ed)
+    cg.save_label(cg.page_queue(ed)["items"][0]["id"], "ssrf", directory=ed)
+    gold = ed / "finding_classes_test.jsonl"
+    raw = gold.read_bytes().replace(b"\n", b"\r\n")
+    gold.write_bytes(raw)
+    events: list[str | tuple[str, Path, Path]] = []
+    real_fsync, real_replace = os.fsync, os.replace
+
+    def fsync(fd: int) -> None:
+        events.append("fsync-dir" if stat.S_ISDIR(os.fstat(fd).st_mode) else "fsync-file")
+        real_fsync(fd)
+
+    def replace(src_name, dst_name) -> None:
+        events.append(("replace", Path(src_name), Path(dst_name)))
+        real_replace(src_name, dst_name)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "replace", replace)
+    assert cg.promote(ed)["test_to_dev"] >= 1
+    bak = ed / "finding_classes_test.jsonl.bak"
+    assert bak.read_bytes() == raw
+    idx = next(i for i, item in enumerate(events) if isinstance(item, tuple) and item[2] == bak)
+    assert "fsync-file" in events[:idx]
+    _kind, tmp, final = events[idx]
+    assert final == bak and tmp.parent == gold.parent and tmp != bak and not tmp.exists()
+
+
+def test_a_failed_promote_backup_does_not_claim_the_bak_name(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A crash after the name is claimed used to leave a partial .bak; the next run skipped to .bak.N+1.
+    import os
+
+    out, ed = _world(tmp_path)
+    cg.build_queue(out, n=1, directory=ed)
+    cg.save_label(cg.page_queue(ed)["items"][0]["id"], "ssrf", directory=ed)
+    gold = ed / "finding_classes_test.jsonl"
+    raw = gold.read_bytes()
+    real_replace = os.replace
+
+    def fail_replace(src_name, dst_name) -> None:
+        raise OSError("backup replace failed")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(OSError, match="backup replace failed"):
+        cg.promote(ed)
+    names = {p.name for p in ed.iterdir()}
+    assert not any(n.endswith(".bak") or ".bak." in n or n.endswith(".tmp") for n in names)
+    assert gold.read_bytes() == raw
+    monkeypatch.setattr(os, "replace", real_replace)
+    cg.promote(ed)
+    assert (ed / "finding_classes_test.jsonl.bak").read_bytes() == raw
+    assert not (ed / "finding_classes_test.jsonl.bak.2").exists()
 
 
 def test_gold_write_fsyncs_before_the_rename(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

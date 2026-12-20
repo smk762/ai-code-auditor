@@ -187,3 +187,16 @@ def test_static_findings_on_a_vendored_copy_are_dropped_and_the_repos_own_are_ke
     # An edited copy is the repo's own code now: its hit is reported.
     (root / copy).write_bytes(COPY + b"// local fix\n")
     assert str(root / copy) in {f.file_path for f in static_tools.run_static_checks("r", str(root))}
+
+
+def test_disk_reader_never_reads_outside_the_checkout(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-e8a857c4d4
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.json").write_bytes(b'{"dest": "x", "files": {}}')
+    root = tmp_path / "root"
+    root.mkdir()
+    read = vendored.disk_reader(root)
+    assert read("../outside/secret.json") is None
+    (root / "ok.json").write_bytes(b"{}")
+    assert read("ok.json") == b"{}"

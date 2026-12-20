@@ -64,3 +64,26 @@ def test_a_pack_id_that_leaves_the_output_dir_is_refused(tmp_path: Path, monkeyp
     with pytest.raises(SystemExit, match="escaped"):
         _build_module().build(tmp_path / "site" / "out", tape)
     assert not (tmp_path / "site" / "escaped").exists() and not (tmp_path / "site" / "out").exists()
+
+
+def test_a_pack_id_is_joined_under_the_packs_dir(tmp_path: Path, monkeypatch) -> None:
+    # pack-ai-code-auditor-f526ac067b: even if the id check is bypassed, the write stays under out/packs
+    monkeypatch.delenv("AI_AUDIT_OPSEC_DENYLIST", raising=False)
+    build = _build_module()
+    monkeypatch.setattr(build, "PACK_ID", type("P", (), {"fullmatch": staticmethod(lambda _s: True)})())
+    tape = json.loads(TAPE.read_text())
+    tape["packs"][0]["id"] = "../../escaped"
+    with pytest.raises((SystemExit, ValueError)):
+        build.build(tmp_path / "site" / "out", tape)
+    assert not (tmp_path / "site" / "escaped").exists()
+
+
+def test_the_sitemap_lists_every_page_by_its_canonical_link_and_robots_names_it(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("AI_AUDIT_OPSEC_DENYLIST", raising=False)
+    build, out = _build_module(), tmp_path / "out"
+    build.build(out, json.loads(TAPE.read_text()))
+    pages = [f.read_text(encoding="utf-8") for f in out.rglob("*.html")]
+    canonical = [url for html in pages for url in re.findall(r'<link rel="canonical" href="([^"]+)">', html)]
+    assert len(canonical) == len(pages) - 1  # every page but the 404
+    assert sorted(re.findall(r"<loc>([^<]+)</loc>", (out / "sitemap.xml").read_text())) == sorted(canonical)
+    assert (out / "robots.txt").read_text() == f"User-agent: *\nAllow: /\n\nSitemap: {build.ORIGIN}/sitemap.xml\n"

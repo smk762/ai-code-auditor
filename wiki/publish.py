@@ -12,10 +12,13 @@ only made when the bundle's content hash changed, so a quiet week makes no commi
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
+import stat
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
@@ -60,6 +63,76 @@ def _refuse_escaped_entries(bundle: Path) -> None:
             raise RuntimeError(f"bundle entry {rel} resolves outside the bundle; refusing to publish it")
 
 
+def _read_bundle_file(bundle: Path, rel: Path) -> bytes:
+    """Bytes of ``bundle / rel``, refusing a symlink at any component (``openat`` + ``O_NOFOLLOW``).
+
+    The open is the use: a file swapped for a symlink after a prior ``lstat`` fails here instead of
+    being followed out of the bundle.
+    """
+    if rel.is_absolute() or any(part in ("", ".", "..") for part in rel.parts):
+        raise RuntimeError(f"bundle entry {rel} escapes the bundle; refusing to publish it")
+    current = -1
+    try:
+        current = os.open(bundle, os.O_RDONLY | os.O_DIRECTORY)
+        for i, part in enumerate(rel.parts):
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            if i != len(rel.parts) - 1:
+                flags |= os.O_DIRECTORY
+            try:
+                nxt = os.open(part, flags, dir_fd=current)
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.EMLINK):
+                    raise RuntimeError(f"bundle entry {rel} is a symlink; refusing to publish it") from None
+                raise
+            os.close(current)
+            current = nxt
+        if not stat.S_ISREG(os.fstat(current).st_mode):
+            raise RuntimeError(f"bundle entry {rel} is not a regular file; refusing to publish it")
+        fd = current
+        current = -1
+        with os.fdopen(fd, "rb") as fh:
+            return fh.read()
+    finally:
+        if current >= 0:
+            os.close(current)
+
+
+def _write_new_file(dest: Path, data: bytes) -> None:
+    """Create ``dest`` and write ``data``. ``O_NOFOLLOW|O_EXCL`` so a planted symlink is not followed."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+    finally:
+        os.close(fd)
+
+
+def _snapshot_bundle(bundle: Path) -> tempfile.TemporaryDirectory[str]:
+    """Private copy of *bundle*. Validation and the checkout copy both use this, not the caller's tree.
+
+    Each file is opened with ``O_NOFOLLOW``, so the bytes in the snapshot are the object that was
+    opened — a later replacement in the caller's directory, including a symlink to an out-of-bundle
+    path, is not what gets published.
+    """
+    _refuse_escaped_entries(bundle)
+    staging = tempfile.TemporaryDirectory(prefix="wiki-publish-")
+    try:
+        root = Path(staging.name)
+        for f in sorted(bundle.rglob("*")):
+            rel = f.relative_to(bundle)
+            if f.is_symlink():
+                raise RuntimeError(f"bundle entry {rel} is a symlink; refusing to publish it")
+            if not f.is_file():
+                continue
+            _write_new_file(root / rel, _read_bundle_file(bundle, rel))
+        return staging
+    except Exception:
+        staging.cleanup()
+        raise
+
+
 def verify_bundle(bundle: Path, *, denylist_path: str | Path | None = None,
                   private_names: list[str] | None = None) -> dict[str, Any]:
     """The bundle's manifest, after checking its hash and gating every file. Raises on failure."""
@@ -100,7 +173,18 @@ def publish(bundle_dir: str | Path, *, repo: str = DEFAULT_REPO, checkout: str |
     from auditor.profile import refuse
 
     refuse("publishing the docs bundle")  # public or suite-only (auditor/profile.py)
-    bundle = Path(bundle_dir)
+    # snapshot before verify: the tree that passes the gate is the tree copied into the checkout
+    staging = _snapshot_bundle(Path(bundle_dir))
+    try:
+        return _publish_staged(Path(staging.name), repo=repo, checkout=checkout, push=push,
+                               denylist_path=denylist_path, visibility=visibility)
+    finally:
+        staging.cleanup()
+
+
+def _publish_staged(bundle: Path, *, repo: str, checkout: str | Path | None, push: bool,
+                    denylist_path: str | Path | None,
+                    visibility: Callable[[str], str | None] | None) -> dict[str, Any]:
     manifest = verify_bundle(bundle, denylist_path=denylist_path, private_names=_private_names(visibility))
     co = Path(checkout or os.getenv("AI_AUDIT_DOCS_CHECKOUT") or DEFAULT_CHECKOUT)
 
@@ -139,9 +223,9 @@ def publish(bundle_dir: str | Path, *, repo: str = DEFAULT_REPO, checkout: str |
         for f in bundle.rglob("*"):
             if f.is_symlink() or not f.is_file():
                 continue
-            dest = co / f.relative_to(bundle)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(f, dest)
+            rel = f.relative_to(bundle)
+            # open again with O_NOFOLLOW: the pre-copy scan is not the object that gets published
+            _write_new_file(co / rel, _read_bundle_file(bundle, rel))
         _git(co, "add", "-A")
         repos = manifest["repos"]  # a mapping: verify_bundle refused anything else before the checkout was touched
         lines = "\n".join(f"- {name} @ {str((info or {}).get('sha') or '')[:10]}" for name, info in sorted(repos.items()))

@@ -21,6 +21,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the repo root: ROOT below reads it back
 
+from argus_cortex.fs import safe_join
+
 from auditor.demo_tape import OUTCOME_LABELS, OUTCOMES, check_public
 
 ROOT = Path(sys.path[0])
@@ -383,8 +385,10 @@ def build(out: Path, tape: dict) -> None:
         shutil.copy2(HERE / f, out / f)
     (out / "index.html").write_text(index_page(tape), encoding="utf-8")
     packs = tape["packs"]
+    packs_dir = out / "packs"
+    packs_dir.mkdir(parents=True, exist_ok=True)
     for i, p in enumerate(packs):
-        d = out / "packs" / p["id"]
+        d = safe_join(packs_dir, str(p["id"]), label="pack id")
         d.mkdir(parents=True)
         (d / "index.html").write_text(pack_page(p, packs[i - 1] if i else None, packs[i + 1] if i + 1 < len(packs) else None, tape),
                                       encoding="utf-8")
@@ -392,6 +396,11 @@ def build(out: Path, tape: dict) -> None:
                                        '<section class="hero"><h1>No such page</h1><p class="lede"><a href="/">Back to the run</a></p></section>',
                                        path=None),
                                   encoding="utf-8")
+    urls = [f"{ORIGIN}/", *(f"{ORIGIN}/packs/{p['id']}/" for p in packs)]  # each page's canonical link
+    (out / "sitemap.xml").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        + "".join(f"  <url><loc>{e(u)}</loc></url>\n" for u in urls) + "</urlset>\n", encoding="utf-8")
+    (out / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {ORIGIN}/sitemap.xml\n", encoding="utf-8")
     (out / "_headers").write_text(
         "/*\n"
         "  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "

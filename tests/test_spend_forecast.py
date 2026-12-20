@@ -490,6 +490,29 @@ def test_a_lane_the_ledger_charged_that_no_job_names_is_a_notice(tmp_path: Path,
     assert w["forecast:unmapped:brand_new"].alert_key == "unmapped"
 
 
+def _forecast_ok(checks: list[watchdog.Check]) -> list[watchdog.Check]:
+    return [c for c in checks if c.name == "forecast" and c.status == "ok"]
+
+
+def test_forecast_ok_is_withheld_when_inputs_or_lanes_already_warned(tmp_path: Path, lim) -> None:
+    """The summary ok must not sit beside warnings that the inputs are broken or a lane was never forecast."""
+    db = _ledger(tmp_path, [])
+    missing = watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db)  # no timers snapshot
+    assert any(c.name == "forecast:inputs" and c.status == "warn" for c in missing)
+    assert _forecast_ok(missing) == []
+    stale = watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db,
+                                    snapshot=_snapshot(_batch([]), at=NOW - DAY))
+    assert any(c.name == "forecast:inputs" and c.status == "warn" for c in stale)
+    assert _forecast_ok(stale) == []
+    unmapped_db = _ledger(tmp_path, [(NOW - DAY, "brand_new", "claude-haiku-5-5", 0.1)], name="unmapped.db")
+    unmapped = watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=unmapped_db,
+                                       snapshot=_snapshot(_batch([])))
+    assert any(c.name == "forecast:unmapped:brand_new" and c.status == "warn" for c in unmapped)
+    assert _forecast_ok(unmapped) == []
+    clean = watchdog.check_forecast(output_dir=tmp_path, now=NOW, ledger_path=db, snapshot=_snapshot(_batch([])))
+    assert _forecast_ok(clean) and "within" in _forecast_ok(clean)[0].detail and "its caps" in _forecast_ok(clean)[0].detail
+
+
 def test_the_watchdog_runs_it_and_the_route_serves_it(tmp_path: Path, lim, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 

@@ -1,0 +1,47 @@
+"""package.json ``bin`` is part of the CLI surface wiki/critical.py reads from a mirror commit."""
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+from auditor.config import RepoConfig
+from wiki import critical
+
+_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid", "PATH": "/usr/bin:/bin"}
+
+
+def _surface(tmp_path: Path, pkg: object) -> dict[str, set[str]]:
+    repo = tmp_path / "repo"
+    repo.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", "-b", "dev", str(repo)], check=True, env=_ENV)
+    (repo / "package.json").write_text(json.dumps(pkg) + "\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, env=_ENV)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "init"], check=True, env=_ENV)
+    sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, env=_ENV,
+                         capture_output=True, text=True).stdout.strip()
+    got = critical.surface(RepoConfig("svc", str(repo)), sha)
+    assert got is not None
+    return got
+
+
+def test_string_bin_is_a_cli_named_after_the_package(tmp_path: Path) -> None:
+    got = _surface(tmp_path, {"name": "my-tool", "bin": "./cli.js", "dependencies": {"left-pad": "1.0.0"}})
+    assert got["cli"] == {"cli:my-tool"}
+    assert "js:left-pad" in got["deps"]
+
+
+def test_scoped_string_bin_drops_the_scope_the_way_npm_does(tmp_path: Path) -> None:
+    got = _surface(tmp_path, {"name": "@acme/my-tool", "bin": "./cli.js"})
+    assert got["cli"] == {"cli:my-tool"}
+
+
+def test_string_bin_without_a_package_name_adds_no_cli(tmp_path: Path) -> None:
+    assert _surface(tmp_path, {"bin": "./cli.js"})["cli"] == set()
+    assert _surface(tmp_path / "noname", {"name": 1, "bin": "./cli.js"})["cli"] == set()
+
+
+def test_dict_bin_still_records_each_command_name(tmp_path: Path) -> None:
+    got = _surface(tmp_path, {"name": "@acme/my-tool", "bin": {"tool": "./cli.js", "tool-extra": "./x.js"}})
+    assert got["cli"] == {"cli:tool", "cli:tool-extra"}

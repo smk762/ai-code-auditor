@@ -5,7 +5,11 @@ type Repo = Exclude<Json<"/audit/pack-savings.json">, { history: unknown }>["rep
 
 export const pct = (x: number | null | undefined) => (x == null ? "—" : `${Math.round(x * 100)}%`);
 /** Tokens, short once they are many: 9,800 · 42k · 1.25M. */
-export const tok = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : int(n));
+export const tok = (n: number) => {
+  // Pick the unit after rounding, so 999,500 is 1.00M and not 1000k.
+  const k = Math.round(n / 1e3);
+  return n >= 1e6 || k >= 1000 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e4 ? `${k}k` : int(n);
+};
 
 export const SORTS = {
   repo: { label: "Repo", num: false },
@@ -13,7 +17,7 @@ export const SORTS = {
   targeted_tokens: { label: "Targeted", num: true },
   source_tokens: { label: "Source", num: true },
   orientation_tokens: { label: "Orientation", num: true },
-  saving_vs_targeted: { label: "Saving vs targeted", num: false },
+  saving_vs_targeted: { label: "Saving vs targeted", num: true },
   saving_vs_source: { label: "vs source", num: true },
   specialists_in_bundle: { label: "Specialists", num: true },
 } as const;

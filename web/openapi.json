@@ -1181,6 +1181,13 @@
             "title": "Affects",
             "type": "array"
           },
+          "commands": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Commands",
+            "type": "array"
+          },
           "kind": {
             "enum": [
               "watchdog",
@@ -1222,6 +1229,7 @@
           "level",
           "text",
           "next_step",
+          "commands",
           "affects",
           "since"
         ],
@@ -8865,6 +8873,10 @@
             "title": "Type",
             "type": "string"
           },
+          "unjudgeable": {
+            "title": "Unjudgeable",
+            "type": "string"
+          },
           "usd_per_unit": {
             "anyOf": [
               {
@@ -8899,6 +8911,7 @@
           "window",
           "give_up_after",
           "due",
+          "unjudgeable",
           "spend",
           "spend_lines",
           "observed_effect",
@@ -12935,9 +12948,33 @@
           "after": {
             "$ref": "#/components/schemas/Reading"
           },
+          "also_judged": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Also Judged"
+          },
           "at": {
             "title": "At",
             "type": "string"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Reading"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "change_id": {
             "title": "Change Id",
@@ -12953,6 +12990,17 @@
               }
             ],
             "title": "Final"
+          },
+          "margin": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Margin"
           },
           "source": {
             "anyOf": [

@@ -26,6 +26,8 @@ from typing import Any, Callable
 
 from packaging.utils import canonicalize_name
 
+from argus_cortex.fs import PathRefused, safe_join
+
 from auditor.config import RepoConfig
 from auditor.contracts import ValidationResult
 from auditor.repo_resolver import resolve_repo_path
@@ -200,7 +202,10 @@ def _exec(
         elapsed = int((time.monotonic() - t0) * 1000)
         if net and (why := netns.setup_failed(proc.returncode, proc.stderr)):
             return _skipped(f"isolation failed, so nothing ran: {why}")
-        combined = (proc.stdout + proc.stderr)[-_OUTPUT_LIMIT:]
+        # Search the whole log, then keep only the tail: a network error early in a long run
+        # falls outside the stored raw_output and must still read as NEEDS_NETWORK (#274).
+        full = proc.stdout + proc.stderr
+        combined = full[-_OUTPUT_LIMIT:]
         passed = proc.returncode == 0
         errors: list[str] = []
         if not passed:
@@ -210,7 +215,7 @@ def _exec(
             if tail:
                 errors.append(tail)
         # the network it doesn't have here, not the patch (#274)
-        cut_off = bool(net and net.isolate and not passed and netns.NETWORK_FAILURE_RE.search(combined))
+        cut_off = bool(net and net.isolate and not passed and netns.NETWORK_FAILURE_RE.search(full))
         return ValidationResult(
             passed=passed,
             tool=tool,
@@ -482,6 +487,8 @@ _CI_TEST_EXTRAS_RE = re.compile(r"^\s*test-extras:\s*[\"']?([A-Za-z0-9_,\s-]+?)[
 # or `pip install -e ".[server,dev]"` / `uv pip install ".[dev,cli]"` (realms, quarry).
 _CI_INSTALL_EXTRAS_RE = re.compile(r"\binstall\b[^\n]*?[\"']?\.\[([A-Za-z0-9_,\s-]+)\]")
 _CI_ALL_EXTRAS_RE = re.compile(r"--all-extras\b")
+# One extra per option: `uv sync --locked --extra server --extra dev` (realms). Not `--extra-index-url`.
+_CI_EXTRA_OPT_RE = re.compile(r"(?<!\S)--extra(?:=|[ \t]+)[\"']?([A-Za-z0-9][A-Za-z0-9._-]*)")
 ALL_EXTRAS = "*"  # in ci_test_extras(): CI installs every extra the project declares
 # Fatal-only lint (syntax errors, undefined names, bad comparisons): what flake8 calls the "E9,F63,F7,F82"
 # set. Style rules are left out on purpose, and --isolated ignores repo config that would add them.
@@ -515,8 +522,8 @@ def project_root(tree: Path, rel_path: str) -> Path:
 
 def ci_test_extras(root: Path) -> list[str]:
     """Extras the repo's CI installs for its tests, from the nearest ``.github/workflows`` at or
-    above *root*: argus-ci's ``test-extras`` input, extras a step installs (``.[a,b]``), and
-    :data:`ALL_EXTRAS` for ``--all-extras``. [] when none is set.
+    above *root*: argus-ci's ``test-extras`` input, extras a step installs (``.[a,b]``,
+    ``--extra a``), and :data:`ALL_EXTRAS` for ``--all-extras``. [] when none is set.
 
     Only jobs that run tests count. argus-proof's ``score-imports`` job installs ``.[score]`` (torch,
     transformers) only to check that it imports; its tests run without it, and with it its scorers
@@ -528,6 +535,7 @@ def ci_test_extras(root: Path) -> list[str]:
                 continue
             for m in [*_CI_TEST_EXTRAS_RE.finditer(job), *_CI_INSTALL_EXTRAS_RE.finditer(job)]:
                 found += [e.strip() for e in m.group(1).split(",") if e.strip()]
+            found += _CI_EXTRA_OPT_RE.findall(job)
             if _CI_ALL_EXTRAS_RE.search(job):
                 found.append(ALL_EXTRAS)
     return list(dict.fromkeys(found))
@@ -584,7 +592,10 @@ _PLAIN_REQ_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9_,-]+\])?
 # A fixed list, never the import name itself: a patch's imports must not pick what pip installs.
 _IMPORT_DISTS = {"yaml": "pyyaml", "toml": "toml", "tomli": "tomli", "requests": "requests",
                  "jsonschema": "jsonschema", "httpx": "httpx", "PIL": "pillow", "numpy": "numpy"}
-_IMPORT_RE = re.compile(r"^\s*(?:import|from)\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
+# Dotted names too (`import auditor.x`, `from auditor.x import run`): the top-level token alone
+# never names the module file under that package.
+_IMPORT_RE = re.compile(
+    r"^\s*(?:import|from)\s+([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)", re.MULTILINE)
 
 
 def _workflow_home(root: Path) -> Path | None:
@@ -683,7 +694,10 @@ def loose_tests(root: Path, files: list[str]) -> dict[str, list[str]]:
     every ``test_*.py`` / ``*_test.py`` in each changed file's directory, grouped by that directory."""
     groups: dict[str, list[str]] = {}
     for d in sorted({str(Path(f).parent) for f in files}):
-        dir_ = root / d
+        try:
+            dir_ = root if d in {".", ""} else safe_join(root, d, label="test dir")
+        except PathRefused:
+            continue
         tests = sorted(str((dir_ / n.name).relative_to(root)) for n in dir_.glob("*.py")
                        if _LOOSE_TEST_RE.match(n.name) and n.is_file()) if dir_.is_dir() else []
         if tests:
@@ -691,13 +705,47 @@ def loose_tests(root: Path, files: list[str]) -> dict[str, list[str]]:
     return groups
 
 
+def _local_import_files(root: Path, importer: Path, mod: str) -> list[Path]:
+    """Files *mod* names under *root*, or ``[]`` when it is not a local import.
+
+    Beside *importer* first (a loose test puts its directory on ``sys.path``): ``mod.py``, then the
+    package ``mod/__init__.py``. Then the same two at the repository root, which pytest and an
+    explicit ``sys.path`` insert make importable, including a package path like ``auditor.x``.
+    Parent ``__init__.py`` files are included because importing the child runs them. A hit wins
+    over the third-party map.
+    """
+    parts = mod.split(".")
+    bases: list[Path] = []
+    parent = importer.parent
+    if parent.parts not in ((), (".",)):  # a test at the root has no distinct sibling directory
+        bases.append(parent)
+    bases.append(Path())
+    for base in bases:
+        acc = base
+        parents: list[Path] = []
+        for part in parts[:-1]:
+            init = acc / part / "__init__.py"
+            if tree_file(root, init):
+                parents.append(init)
+            acc = acc / part
+        leaf_py = acc / f"{parts[-1]}.py"
+        leaf_init = acc / parts[-1] / "__init__.py"
+        if tree_file(root, leaf_py):
+            return [*parents, leaf_py]
+        if tree_file(root, leaf_init):
+            return [*parents, leaf_init]
+    return []
+
+
 def loose_test_deps(root: Path, tests: list[str]) -> list[str]:
     """What a markerless root's tests need: the packages its CI installs by name, plus the
     distributions of known third-party modules the test files import (:data:`_IMPORT_DISTS`)."""
     deps = ci_tool_deps(root)
     have = {_dist_name(d) for d in deps}
-    # The tests, and the modules beside them they import: argus-cull's test_make_fixture imports
+    # The tests, and the modules they import. Beside them: argus-cull's test_make_fixture imports
     # make_fixture, which imports PIL, so reading the test file alone missed Pillow (6 tests skipped).
+    # A package (``mod/__init__.py``) and a root-level module (sys.path, or ``auditor.x``) are local
+    # too; only a name that names neither falls back to the third-party map.
     files = [Path(t) for t in tests]
     seen: set[Path] = set()
     while files:
@@ -711,10 +759,10 @@ def loose_test_deps(root: Path, tests: list[str]) -> list[str]:
         except OSError:
             continue
         for mod in _IMPORT_RE.findall(text):
-            if tree_file(root, rel.parent / f"{mod}.py"):
-                files.append(rel.parent / f"{mod}.py")
+            if local := _local_import_files(root, rel, mod):
+                files.extend(local)
                 continue
-            dist = _IMPORT_DISTS.get(mod)
+            dist = _IMPORT_DISTS.get(mod.split(".", 1)[0])
             if dist and dist not in have:  # a CI pin of the same package wins
                 have.add(dist)
                 deps.append(dist)

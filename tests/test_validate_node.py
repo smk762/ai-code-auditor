@@ -311,3 +311,18 @@ def test_node_test_runner_failures_are_keyed_by_name_not_timing(tmp_path: Path) 
                 f"1..5\n# fail 2\n# duration_ms {ms}\n")
     assert error_ids("test", run("0.14"), tmp_path) == error_ids("test", run("41.26"), tmp_path)
     assert sorted(error_ids("test", run("0.14"), tmp_path)) == ["iceland: bundle matches", "inner case"]
+
+
+def test_node_root_refuses_a_path_that_leaves_the_tree(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-388f77417d
+    import inspect
+    (tmp_path / "web").mkdir()
+    (tmp_path / "web" / "package.json").write_text("{}")
+    (tmp_path / "web" / "a.js").write_text("1\n")
+    assert validate_node.node_root(tmp_path, "web/a.js") == (tmp_path / "web").resolve()
+    assert validate_node.node_root(tmp_path, "../outside/a.js") is None
+    outside = tmp_path.parent / f"{tmp_path.name}-out.js"
+    outside.write_text("1\n")
+    (tmp_path / "web" / "escape.js").symlink_to(outside)
+    assert validate_node.node_root(tmp_path, "web/escape.js") == (tmp_path / "web").resolve()
+    assert "tree / rel_path" not in inspect.getsource(validate_node.node_root)

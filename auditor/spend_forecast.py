@@ -663,7 +663,8 @@ def checks(output_dir: str | Path, **kw: Any) -> list[dict[str, str]]:
             out.append(_check(f"forecast:{r['unit']}:{h['key']}", "warn", detail, step, alert_key=r["timer_at"]))
     if basis is not None:
         out += _morning_checks(basis)
-    if not warned:
+    # problems and unmapped lanes already emitted warn checks; an ok beside them is an all-clear the inputs don't support
+    if not warned and not f["problems"] and not f["unmapped_lanes"]:
         soon = [r for r in f["runs"] if r["warn"]]
         later = sum(1 for r in f["runs"] if not r["warn"] and r["hits"])
         out.append(_check("forecast", "ok",

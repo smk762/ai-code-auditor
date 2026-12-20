@@ -17,9 +17,11 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import os
+import tempfile
 import threading
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -173,18 +175,34 @@ def _require_complete(q: dict[str, Any] | None, labels: dict[str, dict[str, Any]
     """Every queued item has a label. A count can't tell: a stale label would stand in for a missing one."""
     ids = [it["id"] for it in (q or {}).get("items", [])]
     missing = [pid for pid in ids if pid not in labels]
-    if not q or missing:
+    # a present queue with no items is vacuously labelled; that is not a complete blind set
+    if not q or not ids or missing:
         raise ValueError(f"the blind set isn't complete ({len(ids) - len(missing)} of {len(ids)} labelled; "
                          f"missing: {', '.join(missing[:10])}{' ...' if len(missing) > 10 else ''})")
 
 
 def _backup(p: Path) -> Path:
-    """Copy ``p`` to the first free ``.jsonl.bak``, ``.jsonl.bak.2``, ... An earlier backup is never overwritten."""
+    """Copy ``p`` to the first free ``.jsonl.bak``, ``.jsonl.bak.2``, ... An earlier backup is never overwritten.
+
+    The copy is the source bytes, newline endings included. They land in a temp file in the same directory, are
+    fsynced, then renamed into place, so a failed write removes the partial file and does not claim the backup name."""
     dest, n = p.with_suffix(".jsonl.bak"), 1
     while dest.exists():
         n += 1
         dest = p.with_suffix(f".jsonl.bak.{n}")
-    dest.write_text(p.read_text(encoding="utf-8"), encoding="utf-8")
+    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(p.read_bytes())
+            out.flush()
+            os.fchmod(out.fileno(), p.stat().st_mode & 0o777)
+            os.fsync(out.fileno())
+        os.replace(tmp, dest)
+    except BaseException:
+        with suppress(OSError):
+            tmp.unlink()
+        raise
     return dest
 
 

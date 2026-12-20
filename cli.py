@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 from dataclasses import asdict
 import os
@@ -561,7 +562,8 @@ def _build_parser() -> argparse.ArgumentParser:
                           "and the model still slips: examples, a guard or a check)")
     hca.add_argument("--judge-days", type=int, default=None, help="Judge no sooner than this many days (default: 3 for a counted or point gate, 14 for a rolling one)")
     hca.add_argument("--better", choices=["up", "down"], default="", help="Manual metric: which way is good")
-    hca.add_argument("--before", type=float, default=None, help="Manual metric: its value now")
+    hca.add_argument("--before", type=float, default=None, help="Manual metric: its value now (omit it for a metric in "
+                     "auditor/harness_metrics.py: it is computed)")
     hca.add_argument("--n", type=int, default=None, help="Manual metric: sample behind --before")
     hca.add_argument("--min-n", type=int, default=None, help="Manual metric: smallest sample that counts")
     hca.add_argument("--spend-lane", default="", metavar="LANE[,LANE]",
@@ -587,6 +589,8 @@ def _build_parser() -> argparse.ArgumentParser:
     hco.add_argument("--min-n", type=int, default=None, help="Manual metric: smallest sample that counts")
     hcl = hc_sub.add_parser("list", help="Every change with its latest verdict")
     hcl.add_argument("--json", action="store_true", help="Print the report as JSON")
+    hcl.add_argument("--due", action="store_true",
+                     help="Only changes past their judge date with no verdict, and why each has none")
 
     at = sub.add_parser("agent-token", help="Per-agent API tokens (#270, #512): add, revoke, rotate, list (the file "
                         "keeps hashes only; same as /ui/agents/tokens)")
@@ -771,7 +775,9 @@ def _build_parser() -> argparse.ArgumentParser:
     pl.add_argument("--nightly", action="store_true",
                     help="The nightly run (ai-audit-pack-loop.service): the budget, session cap and pack count come "
                          "from config/limits.yaml (spend.pack_loop_night_usd.anthropic, spend.pack_loop_session_usd, "
-                         "pack_loop.night_packs_per_severity) unless given here; a null night budget skips the run")
+                         "pack_loop.night_packs_per_severity) unless given here; a null night budget skips the run. To "
+                         "stop it early: systemctl --user kill --kill-whom=main -s INT ai-audit-pack-loop.service "
+                         "(its running sessions finish first)")
     pl.add_argument("--limit", type=int, default=None,
                     help="Packs to work at most (default 3; --nightly: no total, a cap per provider and severity instead)")
     pl.add_argument("--budget-usd", type=float, required=False, default=None,
@@ -1437,6 +1443,26 @@ def _run_agent_box(args) -> None:
         sys.exit(1)
 
 
+@contextlib.contextmanager
+def stop_on_interrupt():
+    """Within it, a first SIGINT only asks for a stop: yields whether one came. A second one interrupts as usual."""
+    import signal
+    import threading
+
+    asked = threading.Event()
+
+    def ask(_sig, _frame) -> None:
+        if asked.is_set():
+            raise KeyboardInterrupt
+        asked.set()
+
+    before = signal.signal(signal.SIGINT, ask)
+    try:
+        yield asked.is_set
+    finally:
+        signal.signal(signal.SIGINT, before)
+
+
 def _run_pack_loop(args, out: str) -> None:
     from dataclasses import asdict
     from datetime import datetime, timedelta
@@ -1499,15 +1525,19 @@ def _run_pack_loop(args, out: str) -> None:
         from auditor import night_start
 
         night_start.mark_worked(out)  # past its checks: tonight's start holds the night (auditor/night_start.py)
-    rep = pack_loop.run(out, api=api, binary=binary, limit=args.limit, per_severity=per_severity,
-                        # --budget-usd is Claude's; these, the others' (tonight's compare runs taken off)
-                        provider_budgets=provider_budgets if provider_budgets is not None else _limits.pack_loop_night_usd(),
-                        budget_usd=args.budget_usd, per_pack_usd=args.per_pack_usd, deadline=deadline,
-                        stale_days=args.stale_days, severities=args.severity or None, repos=args.repo or None,
-                        ids=[i for i in args.ids.split(",") if i.strip()] or None, dry_run=args.dry_run,
-                        ci_only=args.ci_only, model=args.model or None,
-                        parallel=_limits.count("pack_loop.night_sessions") if args.nightly else 1,
-                        per_provider=_limits.count("pack_loop.night_sessions_per_provider") if args.nightly else 1)
+    # the nightly loop has sessions running beside it: an interrupt lets them finish and ends the run as a success, so
+    # the unit isn't reported as failed. By hand, Ctrl-C reaches the session too, and stops both as before
+    with stop_on_interrupt() if args.nightly and not args.dry_run else contextlib.nullcontext() as stopping:
+        rep = pack_loop.run(out, api=api, binary=binary, limit=args.limit, per_severity=per_severity,
+                            # --budget-usd is Claude's; these, the others' (tonight's compare runs taken off)
+                            provider_budgets=provider_budgets if provider_budgets is not None else _limits.pack_loop_night_usd(),
+                            budget_usd=args.budget_usd, per_pack_usd=args.per_pack_usd, deadline=deadline,
+                            stale_days=args.stale_days, severities=args.severity or None, repos=args.repo or None,
+                            ids=[i for i in args.ids.split(",") if i.strip()] or None, dry_run=args.dry_run,
+                            ci_only=args.ci_only, model=args.model or None,
+                            parallel=_limits.count("pack_loop.night_sessions") if args.nightly else 1,
+                            per_provider=_limits.count("pack_loop.night_sessions_per_provider") if args.nightly else 1,
+                            stopping=stopping)
     print(json.dumps({**asdict(rep), "spent": rep.spent}, indent=1, default=str) if args.json else pack_loop.render(rep))
     if not args.dry_run and (rep.outcomes or rep.ci):  # the API serves these files: show tonight's sessions
         from auditor.usage_store import refresh_quietly
@@ -2649,6 +2679,7 @@ def _run_embeddings(args: argparse.Namespace) -> None:
 
 def _run_harness_change(args: argparse.Namespace) -> None:
     from auditor import harness_changes as hc
+    from auditor import harness_metrics
 
     out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
     try:
@@ -2663,6 +2694,9 @@ def _run_harness_change(args: argparse.Namespace) -> None:
             cost = hc.spend_of({**row, "spend_lines": []})
             print(f"{row['id']}: {row['metric']} expected {row['expect']}, judged after {row['judge_after'][:10]}; "
                   f"spend {_usd_or_unknown(cost['usd'])}")
+            if why := hc.unjudgeable(row, harness_metrics.Logs(Path(out))):
+                print(f"warning: {row['id']} can never get a verdict: {why}. Add it again with a usable baseline.",
+                      file=sys.stderr)
             return
         if args.hc_command == "spend":
             row = hc.add_spend(out, args.id, usd=args.usd, note=args.note)
@@ -2677,8 +2711,19 @@ def _run_harness_change(args: argparse.Namespace) -> None:
     except hc.HarnessChangeError as exc:
         raise SystemExit(f"harness-change: {exc}") from exc
     rep = hc.report(out)
+    if args.due:
+        rep["changes"] = [c for c in rep["changes"] if c["due"] and c["state"] == "waiting"]
     if args.json:
         print(json.dumps(rep, indent=2))
+        return
+    if args.due:
+        logs = harness_metrics.Logs(Path(out))
+        for c in rep["changes"]:
+            why = c["unjudgeable"] or ("waits for its gate" if c["window"] != "manual" else
+                                       "observe it by hand" if hc.computed_baseline(c, logs) is None else
+                                       "the nightly judges it from the logs once there are enough")
+            print(f"  {c['judge_after'][:10]} {c['id']}  {c['metric']}  {why}")
+        print(f"{len(rep['changes'])} due with no verdict")
         return
     print(", ".join(f"{n} {k}" for k, n in rep["counts"].items()))
     for gulf, states in rep["by_gulf"].items():

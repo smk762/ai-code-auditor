@@ -225,6 +225,21 @@ def test_a_lost_record_does_not_say_it_again(out: Path, root: Path) -> None:
     assert len(hub.comments[1]) == 1
 
 
+def test_a_quoted_verdict_in_the_last_comment_is_not_the_one_said(out: Path, root: Path) -> None:
+    """A SAYS label quoted later in the body is not the verdict line, so a changed verdict is said again."""
+    hub = Hub([_issue(1)], [_pr(50, "Fixes #1")])
+    hub.say(1, (
+        f"{ia.MARK}\n"
+        f"{ia.SAYS['stale']} The widget count it asks for is gone.\n\n"
+        "Shown by: #50\n\n"
+        f"Earlier pass: {ia.SAYS['fixed']}\n\n"
+        "An automated check by `issues_audit_bot`, which closes nothing."
+    ))
+    _run(out, hub, root, Model(n1=("fixed", ["#50"])))
+    assert len(hub.comments[1]) == 2
+    assert hub.comments[1][-1]["body"].splitlines()[1].startswith(ia.SAYS["fixed"])
+
+
 def test_a_label_call_that_fails_is_made_next_time_without_a_second_comment(
         out: Path, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     hub = Hub([_issue(1)], [_pr(50, "Fixes #1")])
@@ -302,6 +317,18 @@ def test_the_shipped_settings_are_whole_and_bad_ones_are_refused(tmp_path: Path)
     for entry in ({"model": "nobody-1"}, {"comment": "yes"}, {"min_merged_prs": -1}, {"recheck_days": 0}):
         good = {"model": "claude-sonnet-5-5", "comment": True, "min_merged_prs": 10, "recheck_days": 7}
         bad.write_text(json.dumps({"bots": {ia.NAME: {**good, **entry}}}))
+        with pytest.raises(ValueError, match=ia.NAME):
+            ia.settings(bad)
+
+
+def test_a_crew_config_that_is_not_this_bots_mapping_is_a_value_error(tmp_path: Path) -> None:
+    """settings() documents ValueError for a bad crew file. A missing bots section, a missing bot, or a level that
+    is not a mapping used to raise KeyError, TypeError or AttributeError instead."""
+    bad = tmp_path / "crew.yaml"
+    for text in ("", "[]", "42", "just a string", "other: 1", "bots: {}", "bots: []", "bots: null",
+                 "bots: {other: {model: x}}", f"bots:\n  {ia.NAME}:\n", f"bots:\n  {ia.NAME}: []\n",
+                 f"bots:\n  {ia.NAME}: just-text\n"):
+        bad.write_text(text)
         with pytest.raises(ValueError, match=ia.NAME):
             ia.settings(bad)
 
@@ -484,6 +511,24 @@ def test_runs_whose_every_post_is_refused_fail_and_stop_the_bot(out: Path, root:
     assert "is stopped" in _run(out, hub, root, _never, now=NOW + timedelta(days=3)).stopped
 
 
+def test_a_path_git_would_quote_is_the_file_it_is(root: Path) -> None:
+    _git(root, "config", "core.quotePath", "true")
+    (root / "pkg" / "café.py").write_text("x = 1\n", encoding="utf-8")
+    (root / "pkg" / 'we"ird.py').write_text("y = 2\n", encoding="utf-8")
+    (root / "pkg" / "back\\slash.py").write_text("z = 3\n", encoding="utf-8")
+    _commit(root, "names git quotes", "2026-12-09T00:00:00+00:00")
+    dev = ia.Dev(root)
+    assert {"pkg/café.py", 'pkg/we"ird.py', "pkg/back\\slash.py"} <= set(dev.files)
+    assert dev.named("see pkg/café.py") == (["pkg/café.py"], [])
+    (root / "lib").mkdir()
+    (root / "pkg/widget.py").rename(root / "lib/café_widget.py")
+    _commit(root, "move to a name git quotes", "2026-12-10T00:00:00+00:00")
+    assert ia.Dev(root).named("pkg/widget.py") == (["lib/café_widget.py"], [])
+    (root / "pkg/café.py").rename(root / "lib/cafe.py")
+    _commit(root, "move a name git quotes", "2026-12-11T00:00:00+00:00")
+    assert ia.Dev(root).named("pkg/café.py") == (["lib/cafe.py"], [])
+
+
 def test_a_moved_file_is_read_where_it_is_now_and_is_not_gone(root: Path) -> None:
     (root / "lib").mkdir()
     (root / "pkg/widget.py").rename(root / "lib/gadget.py")
@@ -495,7 +540,10 @@ def test_a_moved_file_is_read_where_it_is_now_and_is_not_gone(root: Path) -> Non
     (root / "app").mkdir()
     (root / "app/old.py").write_text("print('rewritten from scratch, so git sees no move')\n" * 9)
     _commit(root, "rewrite", "2026-12-08T00:00:00+00:00")
-    assert ia.Dev(root).named("pkg/old.py") == ([], [])
+    # The rewrite is a new file, not a move: the earlier chain still resolves, and the new path is itself.
+    # A rename misfire would drop lib/gizmo.py or report app/old.py as gone or as some other file.
+    assert ia.Dev(root).named("pkg/widget.py") == (["lib/gizmo.py"], [])
+    assert ia.Dev(root).named("app/old.py") == (["app/old.py"], [])
 
 
 def test_a_look_at_the_verdicts_leaves_a_request_for_the_run_that_posts(out: Path, root: Path) -> None:

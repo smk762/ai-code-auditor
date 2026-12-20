@@ -40,6 +40,7 @@ RETRY_AFTER_S = 3.0
 LATE_S = 3600.0  # a next run this far in the past never came
 SNAPSHOT_STALE_S = 3 * 3600.0
 WATCHDOG_UNIT = "ai-audit-watchdog"
+NIGHT_LOOP_UNIT = "ai-audit-pack-loop"
 PACK_LOOPS = ("pack-loop", "pack-loop-day")
 BOTS = ("merge-bot", "red-ci-bot", "review-bot", "conflict-resolution-bot")
 
@@ -54,6 +55,12 @@ class Dependency:
     affects: tuple[str, ...]  # the jobs (or pages) that stop or lose something without it
     next_step: str
     needed: bool = True  # False: the jobs go on without it, so it is a warning
+
+
+def step_text(next_step: str, commands: list[str]) -> str:
+    """A next step and its commands as one line, for where they can't be shown apart (a webhook, a terminal)."""
+    said = "; ".join(f"`{c}`" for c in commands)
+    return f"{next_step} ({said})" if next_step and said else next_step or said
 
 
 # ── probes ──────────────────────────────────────────────────────────────────
@@ -80,14 +87,19 @@ def _database() -> str:
 
     url = get_settings().database_url
     args = {"connect_timeout": int(TIMEOUT_S)} if url.startswith("postgres") else {}
-    engine = create_engine(url, connect_args=args)
+    engine = None
     try:
+        try:
+            engine = create_engine(url, connect_args=args)
+        except SQLAlchemyError as exc:  # a bad URL: its message quotes the URL, which can hold the password
+            return f"{type(exc).__name__}: the database URL is not usable"
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
     except SQLAlchemyError as exc:
         return f"{type(exc).__name__}: {str(exc).splitlines()[0][:200]}"
     finally:
-        engine.dispose()
+        if engine is not None:
+            engine.dispose()
     return ""
 
 
@@ -249,8 +261,15 @@ def _when(stamp: Any) -> datetime | None:
     return at if at.tzinfo else at.replace(tzinfo=UTC)
 
 
-def _job_problem(u: dict[str, Any], now: datetime) -> tuple[str, str, str] | None:
-    """What is wrong with one unit of the snapshot, the next step and the alert key, or None."""
+def _night_used(unit: str, output_dir: str | Path, now: datetime) -> bool:
+    """Whether *unit* is the nightly pack loop and tonight's one run is used: its ExecCondition skips a start now."""
+    from auditor.night_start import started_tonight
+
+    return unit == NIGHT_LOOP_UNIT and bool((started_tonight(output_dir, now=now.astimezone()) or {}).get("worked"))
+
+
+def _job_problem(u: dict[str, Any], now: datetime, output_dir: str | Path) -> tuple[str, str, list[str], str] | None:
+    """What is wrong with one unit of the snapshot, the next step, its commands and the alert key, or None."""
     from auditor.timers import last_finished
 
     name = str(u["unit"])
@@ -265,24 +284,36 @@ def _job_problem(u: dict[str, Any], now: datetime) -> tuple[str, str, str] | Non
             last = {}
         at = str(last.get("started_at") or u.get("last_start") or "")
         why = str(last.get("detail") or u.get("result") or "failed")
-        code = "" if running else f", exit {u.get('exit_status') or '?'}"  # while it runs, systemd's is this run's
+        es = u.get('exit_status')
+        shown = '?' if es is None else es
+        code = "" if running else f", exit {shown}"  # while it runs, systemd's is this run's
+        commands = [f"journalctl --user -u {name}.service -n 100 --no-pager"]
+        if running:
+            step = "Read its log. This clears if the run going now succeeds"
+        elif _night_used(name, output_dir, now):
+            step = ("Read its log and fix the cause. Don't start it again: it runs once a night and tonight's run is "
+                    "used, so a start is skipped. This clears when the next night's run succeeds")
+        else:
+            step = "Read its log, fix the cause, then start it again"
+            commands.append(f"systemctl --user start {name}.service")
         return (f"its last run failed ({why}{code})" + (f", started {at}" if at else "")
                 + (", and it is running again now" if running else ""),
-                f"journalctl --user -u {name}.service -n 100, fix the cause, then systemctl --user start {name}.service",
+                step, commands,
                 f"failed:{why}")  # not the start: a job that fails every few minutes would alert every hour
     if u.get("started_by") or running:
         return None
-    restart = f"systemctl --user enable --now {name}.timer"
+    restart = [f"systemctl --user restart {name}.timer"]
     if not u.get("enabled"):
         # ``warn`` is how the snapshot marks a unit that has a timer: one with none of its own is started by hand
-        return ("its timer is off, so it will not run", restart, "off") if u.get("health") == "warn" else None
+        return ("its timer is off, so it will not run", "Turn its timer on",
+                [f"systemctl --user enable --now {name}.timer"], "off") if u.get("health") == "warn" else None
     if not u.get("schedule"):
         return None
     due = _when(u.get("next_run"))
     if due is None:
-        return "its timer is on but has no next run", f"systemctl --user restart {name}.timer", "no-next"
+        return "its timer is on but has no next run", "Restart its timer", restart, "no-next"
     if (now - due).total_seconds() > LATE_S:
-        return f"it was due {due.isoformat()} and has not run", f"systemctl --user restart {name}.timer", "late"
+        return f"it was due {due.isoformat()} and has not run", "Restart its timer", restart, "late"
     return None
 
 
@@ -291,22 +322,23 @@ def check_jobs(output_dir: str | Path, *, now: datetime | None = None) -> list[d
 
     now = now or datetime.now(UTC)
     path = Path(output_dir) / REPORT_NAME
-    step = "Run ai-audit timers on the host and read its error"
+    step = {"next_step": "Take the snapshot on the host and read its error", "commands": ["ai-audit timers"]}
     if not path.is_file():
         return [{"name": "jobs:snapshot", "status": "warn", "detail": "no timers snapshot, so no job was checked",
-                 "next_step": step, "alert_key": "missing"}]
+                 **step, "alert_key": "missing"}]
     snap = json.loads(path.read_text(encoding="utf-8"))
     at = _when(snap.get("generated_at"))
     if at is None or (now - at).total_seconds() > SNAPSHOT_STALE_S:
-        return [{"name": "jobs:snapshot", "status": "fail", "next_step": step, "alert_key": "stale",
+        return [{"name": "jobs:snapshot", "status": "fail", **step, "alert_key": "stale",
                  "detail": f"the timers snapshot is from {snap.get('generated_at')}, so no job was checked"}]
-    units = [u for u in snap.get("units") or [] if u.get("unit") != WATCHDOG_UNIT]
+    units = [u for u in snap.get("units") or [] if u.get("unit") and u.get("unit") != WATCHDOG_UNIT]
     out: list[dict[str, Any]] = []
     for u in units:
-        if problem := _job_problem(u, now):
-            why, next_step, key = problem
+        if problem := _job_problem(u, now, output_dir):
+            why, next_step, commands, key = problem
             short = str(u["unit"]).removeprefix("ai-audit-")
             starts = [str(o["unit"]).removeprefix("ai-audit-") for o in units if o.get("started_by") == u["unit"]]
             out.append({"name": f"jobs:{u['unit']}", "status": "fail", "detail": f"{short}: {why}",
-                        "next_step": next_step, "alert_key": key, "affects": [short, *starts]})
+                        "next_step": next_step, "commands": commands, "alert_key": key,
+                        "affects": [short, *starts]})
     return out or [{"name": "jobs", "status": "ok", "detail": f"{len(units)} job(s), none failed, off or overdue"}]

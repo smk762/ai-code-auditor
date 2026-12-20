@@ -36,7 +36,8 @@ function ChangeDetail({ of: c }: { of: Change }) {
       <h3>What judges it</h3>
       <p><Code>{c.metric}</Code>: expected {c.expect} ({c.better === "down" ? "lower" : "higher"} is better){c.expected_value && `, ${c.expected_value}`}</p>
       <Table heads={["", { num: "Before" }, { num: "After" }, { num: "Expected effect" }, { num: "Observed effect" }]} rows={[c]} empty=""
-        cells={() => ["Metric", <Read key="" of={c.before} />, <Read key="" of={c.latest?.after} />, signed(c.expected_effect), <Observed key="" of={c} />]} />
+        cells={() => ["Metric", <Read key="" of={c.latest?.before ?? c.before} />, <Read key="" of={c.latest?.after} />, signed(c.expected_effect), <Observed key="" of={c} />]} />
+      {c.latest?.margin != null && <p className="muted">A difference of up to {String(c.latest.margin)} is chance in samples like these.</p>}
       {c.latest && <p className="muted">Last observed <On iso={c.latest.at} />, {int(c.observations)} in all.</p>}
       <h3>What it cost</h3>
       <p>{usd(c.spend.usd, "unknown")}{where && <span className="muted"> · {where}</span>}</p>
@@ -89,7 +90,7 @@ export function HarnessChangesPage() {
                     <td className="nowrap">{day(c.at)}</td>
                     <td><State of={c} />{c.state === "waiting" && <div className="muted">{waitingFor(c)}</div>}</td>
                     <td className="mono metric">{c.metric}</td>
-                    <td className="num"><Read of={c.before} /></td>
+                    <td className="num"><Read of={c.latest?.before ?? c.before} /></td>
                     <td className="num"><Read of={c.latest?.after} /></td>
                     <td className="num">{c.expected_effect == null ? c.expect : signed(c.expected_effect)}</td>
                     <td className="num"><Observed of={c} /></td>

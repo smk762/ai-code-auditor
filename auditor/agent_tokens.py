@@ -631,6 +631,11 @@ def _session_store() -> dict[str, str]:
     return {str(k): str(v) for k, v in (data.get("sessions") or {}).items() if v}
 
 
+def session_secrets() -> list[str]:
+    """Every session token this host holds, so a kept transcript can have them removed by value."""
+    return [str(v) for v in _session_store().values() if v]
+
+
 def session_token(agent: str, *, now: datetime | None = None) -> str:
     """A ``work`` token for the sessions this host launches as *agent*: the stored one while it stays live for a
     day more, else a fresh one (the old one revoked), kept 0600 in the session store. Raises ValueError for a

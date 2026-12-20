@@ -47,6 +47,21 @@ function row(html: string, repo: string): string {
   return at < 0 || end < 0 ? "" : html.slice(at, end);
 }
 
+test("a pack-savings token count just under a million renders as 1.00M, not 1000k", () => {
+  const repo = report.repos[0];
+  if (!repo) throw new Error("fixture missing a repo");
+  const saved = repo.bundle_tokens;
+  repo.bundle_tokens = 999_500;
+  try {
+    const html = renderToStaticMarkup(createElement(SavingsPage));
+    const loss = row(html, "loss");
+    expect(loss).toContain("1.00M");
+    expect(loss).not.toContain("1000k");
+  } finally {
+    repo.bundle_tokens = saved;
+  }
+});
+
 test("a repo that costs more than its targeted reading shows a negative bar, not an empty one", () => {
   const html = renderToStaticMarkup(createElement(SavingsPage));
   const loss = row(html, "loss");
@@ -62,6 +77,18 @@ test("a repo that costs more than its targeted reading shows a negative bar, not
   expect(gain).toContain('data-sign="pos"');
   expect(gain).toMatch(/width:\s*50%/);
   expect(gain).not.toContain("fill neg");
+});
+
+test("saving vs targeted aligns as a number, like its sibling saving column", () => {
+  const html = renderToStaticMarkup(createElement(SavingsPage));
+  const head = html.slice(html.indexOf("<thead>"), html.indexOf("</thead>"));
+  const cell = (label: string) => {
+    const at = head.indexOf(`>${label}<`);
+    return head.slice(head.lastIndexOf("<th", at), head.indexOf("</th>", at));
+  };
+  // The header class comes from SORTS[k].num. A false flag drops the numeric alignment the sibling keeps.
+  expect(cell("Saving vs targeted")).toContain('class="num"');
+  expect(cell("vs source")).toContain('class="num"');
 });
 
 test("the negative bar is coloured as a regression, and the width is not clamped at zero", () => {
