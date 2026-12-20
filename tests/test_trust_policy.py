@@ -259,8 +259,34 @@ def test_the_document_follows_the_config_and_the_records(tmp_path: Path, monkeyp
     assert [s["repo"] for s in p["overrides"]["suspensions"]["active"]] == ["r2"]
     gates = {g["id"]: g for g in p["gates"]["gates"]}
     assert (gates["trust.reverted"]["status"], gates["trust.reverted"]["n"]) == ("fail", 30)
-    assert gates["evidence.lint_only"]["status"] is None  # not in the report: not evaluated, never a pass
+    assert gates["evidence.lint_only"]["status"] == "insufficient"  # not in the report: never a pass
     assert p["gates"]["evaluated_at"] == "2026-12-08T00:00:00+00:00"
+
+
+def test_a_gate_missing_from_the_latest_report_is_insufficient_never_a_pass(tmp_path: Path) -> None:
+    """A gate id absent from the latest report, or present with no status, used to be status None. A consumer
+    that treats null as falsy or non-fail could read that unmeasured gate as acceptable. It is insufficient,
+    the same never-a-pass the rule states for a sample below the minimum, and the rule text says so."""
+    defined = [g.id for g in trust_eval.build_gates(None, None)]
+    absent = next(i for i in defined if i != "trust.reverted")
+    (tmp_path / trust_eval.REPORT_NAME).write_text(json.dumps({
+        "at": "2026-12-08T00:00:00+00:00",
+        "gates": [{"id": "trust.reverted", "status": "fail", "value": 0.1, "n": 30},
+                  {"id": absent, "value": 0.2, "n": 3, "note": "measured, but no status"}],
+    }))
+    doc = trust_policy.gates(tmp_path)
+    rows = {g["id"]: g for g in doc["gates"]}
+    assert rows["trust.reverted"]["status"] == "fail"  # a recorded status is kept
+    missing = next(g for i, g in rows.items() if i not in {"trust.reverted", absent})
+    assert missing["status"] == "insufficient"
+    assert missing["value"] is None and missing["n"] is None  # no invented measurement
+    assert rows[absent]["status"] == "insufficient"  # in the report, but no status: still no measurement
+    assert "no measurement in the latest report" in doc["rule"]
+    assert "insufficient" in doc["rule"] and "never a pass" in doc["rule"]
+
+    none = trust_policy.gates(tmp_path / "no-report")
+    assert none["gates"] and all(g["status"] == "insufficient" and g["value"] is None for g in none["gates"])
+    assert "no measurement in the latest report" in none["rule"]
 
 
 def test_zero_tolerance_gates_are_marked_as_suspending(policy: dict) -> None:
@@ -327,6 +353,30 @@ def test_each_outside_models_share_tier_and_agent_are_shown(set_limits, set_comp
     order = [r["tier"] for r in tiers["rules"]]
     assert order.index("compare") > order.index("opus") and order.index("compare") < order.index("sonnet")
     assert "haiku" in order  # LOW's own model, under the name pack_loop.route gives it
+
+
+def test_a_non_object_trust_eval_report_is_no_measurements(client: TestClient, tmp_path: Path) -> None:
+    """GET /audit/trust/policy.json reads trust_eval.json in gates(). Valid JSON that is not an object
+    (a list or a string), or an object whose gates value is not a list, used to raise AttributeError or
+    TypeError. It degrades to no measurements, the same as a missing report."""
+    (tmp_path / trust_eval.REPORT_NAME).write_text("[1, 2]")
+    r = client.get("/audit/trust/policy.json")
+    assert r.status_code == 200
+    gates = r.json()["gates"]
+    assert gates["evaluated_at"] is None
+    assert gates["gates"] and all(
+        g["status"] == "insufficient" and g["value"] is None and g["n"] is None for g in gates["gates"])
+
+    (tmp_path / trust_eval.REPORT_NAME).write_text('"not an object"')
+    r = client.get("/audit/trust/policy.json")
+    assert r.status_code == 200 and r.json()["gates"]["evaluated_at"] is None
+
+    (tmp_path / trust_eval.REPORT_NAME).write_text(json.dumps({"at": "2026-01-01T00:00:00+00:00", "gates": 5}))
+    r = client.get("/audit/trust/policy.json")
+    assert r.status_code == 200
+    gates = r.json()["gates"]
+    assert gates["evaluated_at"] == "2026-01-01T00:00:00+00:00"
+    assert all(g["status"] == "insufficient" for g in gates["gates"])
 
 
 def test_the_policy_file_is_named_relative_to_the_checkout(monkeypatch) -> None:

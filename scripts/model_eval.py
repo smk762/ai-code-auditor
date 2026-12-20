@@ -825,13 +825,15 @@ def run_compare(client: Any, compare: tuple[str, str], by_name: dict[str, Arm], 
         cost += sum(r.get("cost", 0.0) for r in again.values())
         with (out / "raw_rerun.jsonl").open("w") as fh:
             for (name, uid), r in sorted(again.items()):
-                fh.write(json.dumps({"arm": name, "unit": uid, **{k: v for k, v in r.items() if k != "text"}}) + "\n")
+                # identifiers last: a payload key named arm or unit must not reattribute the audit trail
+                fh.write(json.dumps({**{k: v for k, v in r.items() if k != "text"}, "arm": name, "unit": uid}) + "\n")
         run_judges({uid: [{**f, "arm": n} for n in compare for f in again[(n, uid)].get("findings", [])]
                     for uid in sorted(units)}, "judge-rerun")
         cost += sum(judgements[uid].get("cost", 0.0) for uid in units)
         with (out / "judgements_rerun.jsonl").open("w") as fh:
             for uid in sorted(units):
-                fh.write(json.dumps({"unit": uid, "labels": labels.get(uid), **judgements[uid]}) + "\n")
+                # identifiers last: a judge payload must not replace this unit or its label map
+                fh.write(json.dumps({**judgements[uid], "unit": uid, "labels": labels.get(uid)}) + "\n")
         failed = sorted(f"{uid}::{name}" for (name, uid), r in again.items() if r["failed"])
     issues, fps = prompt_gate.item_outcomes(judgements, labels, names)
     result = prompt_gate.decide(issues, fps, *compare, retention=retention, rerun_failures=failed)

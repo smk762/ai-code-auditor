@@ -251,9 +251,28 @@ def test_a_test_named_for_a_symlink_loop_does_not_raise(tmp_path: Path) -> None:
 def test_a_node_test_project_whose_install_fails_is_not_recorded_as_vitest(tmp_path: Path, monkeypatch) -> None:
     _write(tmp_path / "p", {"package.json": PKG, "tests/a.test.mjs": "x"})
     monkeypatch.setattr(evidence.shutil, "which", lambda name: "/usr/bin/" + name)
-    monkeypatch.setattr("auditor.validate_node.ensure_node_modules", lambda root, cache: (None, "no lockfile"))
+    monkeypatch.setattr("auditor.validate_node.ensure_node_modules", lambda root, cache: (None, "GET https://npm.private.example/x"))
     res = evidence.node_repro(tmp_path / "p", lambda: None, ["tests/a.test.mjs"], cache_dir=tmp_path / "nc")
-    assert not res.ran and res.tool == "node:test" and "npm ci failed" in res.notes[0]
+    assert not res.ran and res.tool == "node:test" and res.notes == [".: npm ci failed"]
+
+
+def test_installer_output_stays_out_of_what_a_public_pr_shows(tmp_path: Path, monkeypatch) -> None:
+    """A repro note goes into the pack's reason and a skip reason into the needs-human comment: both are posted."""
+    from auditor import validate_node, validator
+
+    _write(tmp_path / "t", {"svc/requirements.txt": "", "svc/tests/test_a.py": "def test_a():\n    pass\n",
+                            "web/package.json": '{"scripts": {"typecheck": "tsc"}}', "web/a.ts": "export {}\n"})
+    monkeypatch.setattr(validator, "ensure_test_venv",
+                        lambda root, cache, extra=None: (None, "https://pypi.private.example/simple refused"))
+    py = evidence.python_repro(tmp_path / "t", lambda: None, ["svc/tests/test_a.py"], cache_dir=tmp_path / "c")
+    assert py.notes == ["svc: test env did not build"]
+    monkeypatch.setattr(validate_node.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(validate_node, "ensure_node_modules",
+                        lambda root, cache: (None, "GET https://npm.private.example/x"))
+    node = validate_node.validate_node_projects(tmp_path / "t", ["web/a.ts"], timeout_s=30, cache_dir=tmp_path / "nc",
+                                                base_tree=None)
+    assert node.unvalidated == ["web: npm ci failed, so its checks didn't run"]
+    assert any("npm.private.example" in n for n in node.notes)  # still in the answer the agent reads
 
 
 def test_a_runner_the_repro_cannot_read_is_noted(tmp_path: Path, monkeypatch) -> None:

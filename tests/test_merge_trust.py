@@ -149,6 +149,21 @@ def test_diff_paths_name_the_files_of_every_diff_shape(diff: str, paths: list[st
     assert merge_trust.fingerprint(diff)
 
 
+# pack-ai-code-auditor-e25c5a1e8d: a suffix test on the raw ---/+++ line treated any path ending in /dev/null as
+# the null device, so a plain diff never named it (and a one-sided match hid it even when a git header was present).
+def test_a_real_path_ending_in_dev_null_is_named() -> None:
+    plain = "--- a/safe.txt\n+++ b/protected/dev/null\n@@ -1 +1 @@\n-a\n+b\n"
+    assert merge_trust.diff_paths(plain) == ["safe.txt", "protected/dev/null"]
+    both = "--- a/tools/dev/null\n+++ b/tools/dev/null\n@@ -1 +1 @@\n-a\n+b\n"
+    assert merge_trust.diff_paths(both) == ["tools/dev/null"]
+    headed = ("diff --git a/safe.txt b/protected/dev/null\n--- a/safe.txt\n+++ b/protected/dev/null\n"
+              "@@ -1 +1 @@\n-a\n+b\n")
+    assert merge_trust.diff_paths(headed) == ["safe.txt", "protected/dev/null"]
+    # the null device itself is still no path, including when a tab and a timestamp follow it
+    created = "--- /dev/null\t2026-12-01 10:00:00\n+++ b/new.py\t2026-12-02 10:00:00\n@@ -0,0 +1 @@\n+x\n"
+    assert merge_trust.diff_paths(created) == ["new.py"]
+
+
 # pack-ai-code-auditor-7046fceeb5: git C-quotes a path with special bytes and `git apply` decodes it; read raw, the
 # escapes hid the file git writes (auditor/\155erge_trust.py is auditor/merge_trust.py, a merge-policy path).
 @pytest.mark.parametrize("diff, paths", [

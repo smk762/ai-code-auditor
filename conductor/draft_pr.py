@@ -284,6 +284,10 @@ def _draft_pr_in(
         # A slow CLI is not "no PR": the create may have landed, and deleting the branch would close it.
         url = _open_pr_url(repo_path, br.branch)
         error = "" if url else f"gh pr create timed out after {GH_TIMEOUT_S}s"
+    except OSError as exc:
+        # gh can vanish after _gh_available() (removed, or PATH changed). The create never started,
+        # so set error and take the delete path: otherwise the pushed branch is left on the remote.
+        error = f"gh pr create failed: {exc}"[:500]
     else:
         lines = (r.stdout or "").strip().splitlines()
         url = lines[-1].strip() if lines else ""
