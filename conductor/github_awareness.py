@@ -10,8 +10,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from auditor.textio import LENIENT_TEXT
-
 logger = logging.getLogger(__name__)
 
 
@@ -59,7 +57,8 @@ def _gh_json(args: list[str], cwd: Path | None = None) -> Any:
             capture_output=True,
             check=False,
             timeout=GH_TIMEOUT_S,
-            **LENIENT_TEXT,
+            encoding="utf-8",
+            errors="replace",
         )
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f"gh {' '.join(args[:2])} gave no answer in {GH_TIMEOUT_S}s") from exc
