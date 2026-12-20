@@ -296,3 +296,14 @@ def test_a_truncated_rerun_never_turns_new_failures_into_flakes(tmp_path: Path, 
     res = validator._against_base(tmp_path, tmp_path, lambda: tmp_path / "base", Path(sys.executable), 30,
                                   _failing(patched), ".", [])
     assert not res.passed and "test_x" in res.raw_output.splitlines()[0]
+
+
+def test_loose_tests_never_lists_tests_outside_the_root(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-b75a69a713
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (outside / "test_x.py").write_text("import yaml\n")
+    (root / "test_ok.py").write_text("import numpy\n")
+    assert validator.loose_tests(root, ["ok.py"]) == {".": ["test_ok.py"]}
+    assert validator.loose_tests(root, ["../outside/x.py"]) == {}

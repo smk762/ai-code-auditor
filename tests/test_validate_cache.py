@@ -263,3 +263,20 @@ def test_only_an_entry_directly_in_a_cache_this_process_installed_into_counts(tm
     link = tmp_path / "tree/node_modules"
     link.symlink_to(real)  # the link itself is not the entry; fs_paths passes its resolved target
     assert not validate_cache.is_cache_modules(link) and validate_cache.is_cache_modules(link.resolve())
+
+
+def test_cache_markers_are_read_only_inside_the_entry(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-d4cf99f1b4
+    from auditor import validate_cache
+
+    real = _node_entry(tmp_path / "cache")
+    validate_cache.register_root(tmp_path / "cache")
+    assert validate_cache.is_cache_modules(real)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / ".ready").write_text("k")
+    fake = tmp_path / "cache" / "proj-abc" / "node_modules"
+    # a marker reached through a symlink out of the entry is not this entry's .ready
+    (tmp_path / "cache" / "proj-abc" / ".ready").unlink()
+    (tmp_path / "cache" / "proj-abc" / ".ready").symlink_to(outside / ".ready")
+    assert not validate_cache.is_cache_modules(fake)

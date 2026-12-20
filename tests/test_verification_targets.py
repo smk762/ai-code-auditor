@@ -122,12 +122,13 @@ def test_a_crud_setter_and_a_plain_helper_are_not_targets() -> None:
 
 
 @pytest.mark.parametrize("src", [
-    # "currency" is not in "concurrency", "tax" not in "syntax", "fee" not in "feedback"
+    # "currency" is in "concurrency", "tax" is in "syntax", "fee" is in "feedback";
+    # present as substrings, rejected because matching is token-based
     "def f(concurrency, syntax, feedback):\n    a = concurrency + syntax\n    b = feedback * 2 + a\n    return round(b)\n",
-    # "lease" is not in "release", and catching a lease's errors is not lease logic
+    # "lease" is in "release"; matching is token-based, and catching a lease's errors is not lease logic
     ("def f(lock, broker):\n    try:\n        broker.acquire()\n    except GpuLeaseTimeout:\n        lock.release()\n"
      "    finally:\n        lock.release()\n"),
-    # "ttl" is not in "settle"; "tries" is not in "entries"
+    # "ttl" is in "settle" and "tries" is in "entries"; rejected because matching is token-based
     "def f(entries, now):\n    for e in entries:\n        settle(e)\n    return now > 3\n",
     # a status set once, or to a computed value, is no state machine
     "def f(job, status):\n    job.status = status\n    job.status = compute(job)\n    return job\n",
@@ -135,6 +136,35 @@ def test_a_crud_setter_and_a_plain_helper_are_not_targets() -> None:
 def test_substrings_error_handling_and_single_writes_are_not_signals(src: str) -> None:
     cands = vt.file_candidates("core/x.py", src)
     assert cands is not None and vt.rank(cands) == [], [c.signals for c in cands]
+
+
+def test_substring_overlaps_are_present_and_matching_is_token_based() -> None:
+    """The non-signal fixtures contain the signal words. They miss because matching is token-based, not because
+    the letters are absent, which is the claim the comments used to make."""
+    overlaps = (
+        ("concurrency", "currency"), ("syntax", "tax"), ("feedback", "fee"),
+        ("release", "lease"), ("settle", "ttl"), ("entries", "tries"),
+    )
+    for host, needle in overlaps:
+        assert needle in host
+    assert vt.ident_hits(" ".join(host for host, _ in overlaps),
+                         vt.MONEY_WORDS | vt.CONC_WORDS | vt.EXPIRY_WORDS | vt.RETRY_WORDS) == []
+    named = (("concurrency", "currency"), ("release", "lease"), ("syntax", "tax"), ("settle", "ttl"))
+    src = Path(vt.__file__).read_text(encoding="utf-8")
+    matcher = re.sub(r"\s+", " ", src[src.index("never a substring"):src.index("RETRY_WORDS")])
+    for host, needle in named:
+        assert f'"{needle}" is in "{host}"' in matcher
+        assert f'"{needle}" is not in "{host}"' not in matcher
+        assert f'"{needle}" not in "{host}"' not in matcher
+    assert "token-based" in matcher
+    own = Path(__file__).read_text(encoding="utf-8")
+    at = own.index("def test_substrings_error_handling_and_single_writes_are_not_signals")
+    deco = re.sub(r"\s+", " ", own[own.rindex("@pytest.mark.parametrize", 0, at):at])
+    for host, needle in overlaps:
+        assert f'"{needle}" is in "{host}"' in deco
+        assert f'"{needle}" is not in "{host}"' not in deco
+        assert f'"{needle}" not in "{host}"' not in deco
+    assert "token-based" in deco
 
 
 def test_a_lease_kept_in_a_map_is_strong_and_one_only_taken_is_not() -> None:
@@ -451,3 +481,38 @@ def test_round_trips_does_not_dedupe_unrelated_pairs_sharing_start_lines() -> No
         ("CodecA.encode_frame", "CodecA.decode_frame"),
         ("CodecB.encode_packet", "CodecB.decode_packet"),
     ]
+
+
+def test_round_trips_pairs_every_unit_of_the_same_shape_and_verb() -> None:
+    """Same owner and name twice (an overload, or two classes) must each pair, not only the first unit seen."""
+    src = (
+        "class Codec:\n"
+        "    def encode_frame(self, data):\n"
+        "        out = bytes(data)\n"
+        "        return out\n"
+        "\n"
+        "    def encode_frame(self, data):\n"
+        "        out = list(data)\n"
+        "        return out\n"
+        "\n"
+        "    def decode_frame(self, raw):\n"
+        "        out = bytes(raw)\n"
+        "        return out\n"
+        "\n"
+        "    def decode_frame(self, raw):\n"
+        "        out = list(raw)\n"
+        "        return out\n"
+    )
+    cands = vt.file_candidates("wire/codec.py", src)
+    assert cands is not None
+    pairs = [c for c in cands if any(s.signal == "round_trip_pair" for s in c.signals)]
+    assert [(c.line, c.symbol) for c in pairs] == [
+        (2, "Codec.encode_frame / Codec.decode_frame"),
+        (2, "Codec.encode_frame / Codec.decode_frame"),
+        (6, "Codec.encode_frame / Codec.decode_frame"),
+        (6, "Codec.encode_frame / Codec.decode_frame"),
+    ]
+    # a unit object listed twice is still one half: the pair is not emitted again
+    encode = vt.Unit("encode_packet", "Wire", 1, 4)
+    decode = vt.Unit("decode_packet", "Wire", 5, 8)
+    assert [(ua.start, ub.start) for ua, ub, _ in vt.round_trips([encode, decode, encode])] == [(1, 5)]

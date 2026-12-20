@@ -25,7 +25,7 @@ deterministic: the same text always comes out the same, so a prompt-cache prefix
 installs from), run in-process on the text: no subprocess per chunk. Only its pattern plugins for issued tokens and
 keyed values are used (:data:`PLUGINS`): the entropy and keyword plugins flag ordinary code (hashes, test passwords),
 and the private-key plugin matches only the header line, so a private key is found here by its whole PEM block
-(:func:`_key_end`), header to footer, also inside a numbered excerpt (``   12| ``) or a string escaped more than once.
+(:func:`_key_end`), header to footer, also inside a numbered excerpt (``   12| ``), ``grep`` output (``path:``, ``path-12-``) or a string escaped more than once.
 Built in beside them (:data:`BUILTIN`): this project's own providers' key formats that detect-secrets 1.5.0 lacks
 (GitHub fine-grained PATs, Anthropic, Google/Gemini, xAI, and OpenAI project, service-account and admin keys), and a
 URL password after an empty user name (``redis://:<value>@host``) or holding a sub-delimiter (``&``, ``+``, ``=``,
@@ -113,6 +113,9 @@ _KEY_HEAD = re.compile(rf"-{{4,5}} ?BEGIN {_KEY_NAME}(?: ?-{{4,5}})?")
 _KEY_FOOT = re.compile(rf"-{{4,5}} ?END {_KEY_NAME}(?: ?-{{4,5}})?")
 # a line-number gutter: a numbered excerpt's (``   12| ``) or a ``grep -n`` hit's (``path/to/key.pem:12:``)
 _KEY_GUTTER = re.compile(r"(?m)^(?:[^\n:]{1,1024}:)?[ \t]*\d+[ \t]*[|:]")
+# what precedes a key's header on a grep line: a path, a line number or both, each closed by ``:`` or ``-``
+_GREP_PREFIX = re.compile(r"(?P<path>.*?)(?:(?:^|[:-])[ \t]*\d+)?[:-]")
+_GUTTER_MAX = 1100  # characters read back from a header for it
 _KEY_ESCAPED_NEWLINE = re.compile(r"\\+[nr]")  # ``\n`` in a string, escaped once or more: a line start too
 # a line's diff marker (``-`` removed, ``+`` added) or comment prefix (``#``, ``//``, `` * ``, ``;``, ``>``)
 _KEY_LINE_PREFIX = re.compile(r"(?m)^[ \t]*(?:[-+#;>*]|//)[ \t]*")
@@ -232,17 +235,36 @@ def _jwt_end(text: str, start: int, end: int) -> int | None:
     return None
 
 
-def _key_body(between: str) -> int:
-    """How many base64 characters *between* holds when it is nothing but a key body; 0 when it is anything else."""
+def _grep_gutter(text: str, head: int) -> re.Pattern[str] | None:
+    """What ``grep`` puts before each line of the key whose header starts at *head*, read off the header's own line:
+    ``path:`` and ``path-`` (a match, a context line), ``path:12:`` and ``path-12-``, or ``12:`` and ``12-``. None
+    when the header starts its line. The path is matched as it stands there, so ordinary text is never taken for one."""
+    before = text[max(0, head - _GUTTER_MAX):head]
+    # the header's line, from its last newline (real or escaped) or the quote that opens the string it is in
+    before = re.split(r"[\n\"']", _KEY_ESCAPED_NEWLINE.sub("\n", before))[-1].strip(" \t")
+    m = _GREP_PREFIX.fullmatch(before)
+    if m is None:
+        return None
+    number = r"[ \t]*\d+[:-]"
+    path = m["path"]
+    return re.compile(rf"(?m)^[ \t]*{re.escape(path)}[:-](?:{number})?" if path else rf"(?m)^{number}")
+
+
+def _key_body(between: str, gutter: re.Pattern[str] | None = None) -> int:
+    """How many base64 characters *between* holds when it is nothing but a key body; 0 when it is anything else.
+    *gutter*: what precedes each line (:func:`_grep_gutter`)."""
     lines = _KEY_ESCAPED_NEWLINE.sub("\n", between)
+    if gutter is not None:
+        lines = gutter.sub("", lines)
     bare = _KEY_SEPARATORS.sub("", _KEY_FIELD.sub("", _KEY_LINE_PREFIX.sub("", _KEY_GUTTER.sub("", lines))))
     return len(bare) if _BASE64.fullmatch(bare) else 0
 
 
-def _key_end(text: str, head_end: int) -> int | None:
-    """Where the private key whose header ends at *head_end* ends, or None when no key body follows the header."""
+def _key_end(text: str, head: int, head_end: int) -> int | None:
+    """Where the private key whose header is ``text[head:head_end]`` ends, or None when no key body follows it."""
+    gutter = _grep_gutter(text, head)
     foot = _KEY_FOOT.search(text, head_end, head_end + _KEY_MAX)
-    if foot and _key_body(text[head_end:foot.start()]) >= _PEM_MIN_BODY:
+    if foot and _key_body(text[head_end:foot.start()], gutter) >= _PEM_MIN_BODY:
         return foot.end()
     # No footer in the text (it was cut inside the key): the header line's rest and the base64 lines after it.
     end, body, pos = head_end, 0, head_end
@@ -251,6 +273,8 @@ def _key_end(text: str, head_end: int) -> int | None:
         nl = text.find("\n", pos)
         stop = len(text) if nl < 0 else nl
         seg = text[pos:stop]
+        if gutter is not None and not first:
+            seg = gutter.sub("", seg)
         n = _key_body(seg)
         if n >= 16 or (n == 0 and _KEY_FIELD.fullmatch(seg.strip(" \t\"'"))) or (first and not seg.strip()):
             body += n
@@ -275,7 +299,7 @@ def _spans(text: str) -> list[tuple[int, int, str]]:
     """(start, end, kind) of every hit, overlaps merged (the earlier start wins), in text order."""
     found: list[tuple[int, int, str]] = []
     for m in _KEY_HEAD.finditer(text):
-        end = _key_end(text, m.end())
+        end = _key_end(text, m.start(), m.end())
         if end is not None:
             found.append((m.start(), end, "private-key"))
     for kind, rx in (*_patterns(), *BUILTIN):

@@ -21,12 +21,13 @@ describe("numbers", () => {
 });
 
 describe("what a change waits for", () => {
-  const c = { judge_after: "2026-01-20T00:00:00Z", give_up_after: "2026-03-01", before: { min_n: 40 } };
+  const c = { judge_after: "2026-01-20T00:00:00Z", give_up_after: "2026-03-01", before: { min_n: 40 }, unjudgeable: "" };
   it("is work, a run or a date", () => {
     expect(waitingFor({ ...c, window: "since_change" })).toBe("40 resolutions since it, after 2026-01-20, by 2026-03-01");
     expect(waitingFor({ ...c, window: "since_change", before: {} })).toBe("enough resolutions since it, after 2026-01-20, by 2026-03-01");
     expect(waitingFor({ ...c, window: "point", give_up_after: null })).toBe("a run after it, after 2026-01-20");
     expect(waitingFor({ ...c, window: "date" })).toBe("after 2026-01-20");
+    expect(waitingFor({ ...c, window: "manual", unjudgeable: "recorded without --n" })).toBe("can't get a verdict: recorded without --n");
   });
 });
 

@@ -103,7 +103,9 @@ def test_topology_patterns_run_only_on_files_holding_one_of_their_words(monkeypa
 def _branches(pattern: str) -> list[str]:
     """A pattern's top-level alternatives, with every group, set and optional character blanked out."""
     out, depth = [""], 0
-    for ch in re.sub(r"\[[^\]]*\]|\\[bB]|.[?*]", " ", pattern.removeprefix("(?i)").replace("(ql)?", " ")):
+    # `[^)]` not `.`: `)?` / `)*` quantifies a group. Eating the closer leaves depth stuck
+    # above zero, so a later top-level `|` is treated as nested and never split.
+    for ch in re.sub(r"\[[^\]]*\]|\\[bB]|[^)][?*]", " ", pattern.removeprefix("(?i)").replace("(ql)?", " ")):
         depth += (ch == "(") - (ch == ")")
         if ch == "|" and not depth:
             out.append("")
@@ -121,6 +123,12 @@ def test_every_branch_of_a_service_pattern_needs_one_of_its_words(sid: str) -> N
 
 def test_the_branch_check_sees_a_word_that_is_optional_or_in_a_group() -> None:
     assert _branches(r"(?i)a(b|c)|de?\b") == ["a     ", "d  "]
+
+
+def test_quantified_group_close_does_not_hide_a_top_level_alternative() -> None:
+    # `)?` / `)*` must stay a group close plus a quantifier, not an optional character.
+    assert _branches(r"(a|b)?|c") == ["     ?", "c"]
+    assert _branches(r"(a|b)*|c") == ["     *", "c"]
 
 
 def test_topology_rebuilds_outside_the_api_process(monkeypatch, tmp_path: Path) -> None:

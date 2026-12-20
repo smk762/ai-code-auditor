@@ -125,7 +125,11 @@ def settings(path: Path | None = None) -> Settings:
     """The bot's own keys in ``config/cleanup_crew.yaml``, and its run cap. ValueError for a bad one."""
     from auditor import limits
 
-    entry = yaml.safe_load((path or pr_scanner.CONFIG).read_text(encoding="utf-8"))["bots"][NAME]
+    data = yaml.safe_load((path or pr_scanner.CONFIG).read_text(encoding="utf-8"))
+    bots = data.get("bots") if isinstance(data, dict) else None
+    entry = bots.get(NAME) if isinstance(bots, dict) else None
+    if not isinstance(entry, dict):
+        raise ValueError(f"{NAME}: config/cleanup_crew.yaml must have a mapping for {NAME} under bots")
     model, comment = entry.get("model"), entry.get("comment")
     least, days = entry.get("min_merged_prs"), entry.get("recheck_days")
     if not isinstance(model, str) or not spend_ledger.is_priced(model):
@@ -507,11 +511,23 @@ def _publish(call: Call, slug: str, case: Case, row: dict[str, Any], comments: l
     row["posted"] = True
 
 
+def _verdict_line(body: str) -> str:
+    """The line after this bot's marker, where it writes its verdict. A SAYS label later in the body is only a quote."""
+    lines = body.splitlines()
+    try:
+        i = next(n for n, line in enumerate(lines) if line.strip() == MARK)
+    except StopIteration:
+        return ""
+    return lines[i + 1] if i + 1 < len(lines) else ""
+
+
 def _news(row: dict[str, Any], comments: list[dict[str, Any]]) -> bool:
     """Whether the verdict is another than the last one said, or rests on something merged since it was."""
     ours = [str(c.get("body") or "") for c in comments
             if c.get("author_association") in TRUSTED and MARK in str(c.get("body") or "")]
-    same = bool(ours and SAYS[row["verdict"]] in ours[-1])
+    says = SAYS[row["verdict"]]
+    line = _verdict_line(ours[-1]) if ours else ""
+    same = line == says or line.startswith(f"{says} ")
     if said := row["said"]:
         if same and set(row["evidence"]) <= set(re.findall(r"[^\s,`]+", ours[-1])):
             return False  # posted, though the call that posted it failed and so isn't in the record

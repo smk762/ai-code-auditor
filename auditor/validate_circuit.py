@@ -25,6 +25,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import safe_join
 from argus_cortex.timestamps import utc_now_iso
 
 from auditor import limits
@@ -54,7 +55,8 @@ def _path(output_dir: str | Path) -> Path:
 @contextlib.contextmanager
 def _locked(path: Path) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path.with_name(path.name + ".lock"), "a+", encoding="utf-8") as fh:
+    lock = safe_join(path.parent, path.name + ".lock", label="circuit lock")
+    with open(lock, "a+", encoding="utf-8") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         try:
             yield

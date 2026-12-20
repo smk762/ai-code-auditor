@@ -537,6 +537,35 @@ def test_every_configured_default_model_is_priced(monkeypatch) -> None:
     assert unpriced == [], "a model the defaults run is missing from auditor/spend_ledger.PRICES"
 
 
+def test_configured_models_deduplicates_selected_provider(tmp_path: Path, monkeypatch) -> None:
+    gen = tmp_path / "generator.yaml"
+    gen.write_text(
+        "provider: openai\n"
+        "model: gpt-4o\n"
+        "providers:\n"
+        "  openai:\n"
+        "    model: gpt-4o\n"
+        "  anthropic:\n"
+        "    model: claude-3-5-sonnet\n"
+    )
+    monkeypatch.setattr("auditor.profile.REPO_ROOT", tmp_path)
+    # config_path looks relative to REPO_ROOT or config subdirectory
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir(exist_ok=True)
+    gen_config = cfg_dir / "generator.yaml"
+    gen_config.write_text(gen.read_text())
+
+    configured = watchdog.configured_models(root=tmp_path)
+    # Check that openai appears exactly once, with in_use=True
+    openai_entries = [(w, m, u) for w, m, u in configured if "openai" in w]
+    assert len(openai_entries) == 1
+    assert openai_entries[0] == ("scan (openai)", "gpt-4o", True)
+    # Anthropic should appear as not in use
+    anthropic_entries = [(w, m, u) for w, m, u in configured if "anthropic" in w]
+    assert len(anthropic_entries) == 1
+    assert anthropic_entries[0] == ("generator.yaml providers.anthropic", "claude-3-5-sonnet", False)
+
+
 def test_an_open_timeout_circuit_fails_the_watchdog_once_per_commit(tmp_path) -> None:
     from auditor import validate_circuit
 

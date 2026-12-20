@@ -29,8 +29,9 @@ type Change = Json<"/audit/trust/harness-changes.json">["changes"][number];
 export const reading = (r: { value?: number | null } | null | undefined) =>
   r?.value == null ? "—" : r.value <= 1 ? pct(r.value) : String(r.value);
 
-/** What a change still waits for: work since it (a counted gate), a fresh run (a point gate), or a date. */
-export function waitingFor(c: Pick<Change, "window" | "judge_after" | "give_up_after" | "before">): string {
+/** What a change still waits for: work since it (a counted gate), a fresh run (a point gate), or a date; or why it waits for nothing. */
+export function waitingFor(c: Pick<Change, "window" | "judge_after" | "give_up_after" | "before" | "unjudgeable">): string {
+  if (c.unjudgeable) return `can't get a verdict: ${c.unjudgeable}`;
   const by = c.give_up_after ? `, by ${day(c.give_up_after)}` : "";
   if (c.window === "since_change") {
     return `${c.before.min_n ? `${int(c.before.min_n)} resolutions` : "enough resolutions"} since it, after ${day(c.judge_after)}${by}`;

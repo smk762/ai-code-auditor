@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Replayable agent sessions:** each pack-loop, CI-fix and review session's conversation is kept, screened for
+  credentials, in `reports/pack_loop/transcripts/` (local only). A boxed session's used to be deleted with its box once
+  its PR was open. The run logs also name the prompt version, the auditor's commit and the models that answered.
 - **Self-judging warning in model evals:** a run where the judge is the same model family as an arm says so before it
   spends, in its summary and in `prompt_gate.json`.
 - **issues_audit_bot:** a daily look at this repo's open issues, once 10 PRs have merged since the last. It comments on
@@ -73,7 +76,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Reading diffs:** merge trust and patch staging end a diff's lines only where git does.
+- **Credential screen:** a private key is replaced in `grep` output with a path, a line number or both before each line,
+  on matches and context lines.
 - **Pull requests page:** a private repo whose issues the GitHub token may not read no longer loses its pull requests
   too. The page names such repos in one sentence, and their issue count on the repos page shows as unknown.
 - **Class-pack concurrency and guard proof integrity:** Locked fresh load/write for guard proofs
@@ -84,6 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   code scans (#985, #986, #987, #988, #998, #1005).
 - **Node/TS repro and CI-declared dependencies:** Aligned Node repro runs and declared CI test
   dependencies in `validate_patch` (#839, #1045, #1046).
+- **Reading diffs:** merge trust and patch staging end a diff's lines only where git does.
 
 ## [0.3.0] - 2026-12-01
 

@@ -216,6 +216,21 @@ def test_violations_page_filters_counts_everything_and_links_the_pack(client: Te
     assert client.get("/audit/architecture/violations.json?rule=other").json()["violations"] == []
 
 
+def test_violations_page_clamps_negative_limit_and_offset(arch: Path) -> None:
+    """limit=-1 must not drop only the last row, and a negative offset must not wrap from the end."""
+    (arch / "architecture_violations.json").write_text(json.dumps({"generated_at": "t", "violations": [
+        {"rule_name": "ui_in_worker", "repo": f"r{i}", "violating_path": f"r{i}: a.py:{i}", "severity": "medium"}
+        for i in range(5)]}))
+    empty = ui_arch.violations_data(arch, [], limit=-1, offset=0)
+    assert empty["violations"] == [] and empty["total"] == 5
+    assert empty["filters"]["limit"] == 0 and empty["filters"]["offset"] == 0
+    first = ui_arch.violations_data(arch, [], limit=2, offset=-3)
+    assert [v["repo"] for v in first["violations"]] == ["r0", "r1"]
+    assert first["filters"]["limit"] == 2 and first["filters"]["offset"] == 0
+    page = ui_arch.violations_data(arch, [], limit=2, offset=1)
+    assert [v["repo"] for v in page["violations"]] == ["r1", "r2"]
+
+
 def test_patterns_part_fills_missing_fields(client: TestClient, arch: Path) -> None:
     (arch / "pattern_proposals.md").write_text("# P\n\n## requests\n- Status: pending\n")
     assert client.get("/audit/architecture/patterns.json").json() == {

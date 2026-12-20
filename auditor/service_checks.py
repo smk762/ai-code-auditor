@@ -80,14 +80,19 @@ def _database() -> str:
 
     url = get_settings().database_url
     args = {"connect_timeout": int(TIMEOUT_S)} if url.startswith("postgres") else {}
-    engine = create_engine(url, connect_args=args)
+    engine = None
     try:
+        try:
+            engine = create_engine(url, connect_args=args)
+        except SQLAlchemyError as exc:  # a bad URL: its message quotes the URL, which can hold the password
+            return f"{type(exc).__name__}: the database URL is not usable"
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
     except SQLAlchemyError as exc:
         return f"{type(exc).__name__}: {str(exc).splitlines()[0][:200]}"
     finally:
-        engine.dispose()
+        if engine is not None:
+            engine.dispose()
     return ""
 
 
@@ -265,7 +270,9 @@ def _job_problem(u: dict[str, Any], now: datetime) -> tuple[str, str, str] | Non
             last = {}
         at = str(last.get("started_at") or u.get("last_start") or "")
         why = str(last.get("detail") or u.get("result") or "failed")
-        code = "" if running else f", exit {u.get('exit_status') or '?'}"  # while it runs, systemd's is this run's
+        es = u.get('exit_status')
+        shown = '?' if es is None else es
+        code = "" if running else f", exit {shown}"  # while it runs, systemd's is this run's
         return (f"its last run failed ({why}{code})" + (f", started {at}" if at else "")
                 + (", and it is running again now" if running else ""),
                 f"journalctl --user -u {name}.service -n 100, fix the cause, then systemctl --user start {name}.service",
@@ -300,7 +307,7 @@ def check_jobs(output_dir: str | Path, *, now: datetime | None = None) -> list[d
     if at is None or (now - at).total_seconds() > SNAPSHOT_STALE_S:
         return [{"name": "jobs:snapshot", "status": "fail", "next_step": step, "alert_key": "stale",
                  "detail": f"the timers snapshot is from {snap.get('generated_at')}, so no job was checked"}]
-    units = [u for u in snap.get("units") or [] if u.get("unit") != WATCHDOG_UNIT]
+    units = [u for u in snap.get("units") or [] if u.get("unit") and u.get("unit") != WATCHDOG_UNIT]
     out: list[dict[str, Any]] = []
     for u in units:
         if problem := _job_problem(u, now):
