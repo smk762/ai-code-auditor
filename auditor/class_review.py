@@ -171,9 +171,11 @@ def model_answers(output_dir: str | Path) -> dict[str, str]:
 
     out = {}
     for pid, row in pack_classes._load_cache(Path(output_dir)).items():
-        votes = set(((row or {}).get("votes") or {}).values())
-        if len(votes) == 1:
-            out[pid] = votes.pop()
+        # A partial cache row, or a row of failed (None / "") answers, is not three models agreeing.
+        votes_dict = (row or {}).get("votes") or {}
+        vals = [v for v in votes_dict.values() if isinstance(v, str) and v]
+        if len(vals) == 3 and len(set(vals)) == 1:
+            out[pid] = vals[0]
     return out
 
 
