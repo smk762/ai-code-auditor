@@ -446,8 +446,9 @@ _LOOP = {"python": re.compile(r"^[ \t]*(?:async\s+)?(?:for|while)\b", re.MULTILI
 _SLEEP = re.compile(r"\b(?:sleep|setTimeout|Sleep|delay|wait_exponential|jitter)\w*\s*[(!:]|\bsleep\b|\bbackoff\b",
                     re.IGNORECASE)
 _IDENT = re.compile(r"\b[A-Za-z_]\w*\b")
-# Each is matched against the words of an identifier (snake_case and camelCase split), never a substring: "currency"
-# is not in "concurrency", "lease" is not in "release", "tax" is not in "syntax", "ttl" is not in "settle".
+# Each is matched against the words of an identifier (snake_case and camelCase split), never a substring.
+# The substrings are present and rejected because matching is token-based: "currency" is in "concurrency",
+# "lease" is in "release", "tax" is in "syntax", "ttl" is in "settle".
 RETRY_WORDS = frozenset({"retry", "retries", "retrying", "retried", "attempt", "attempts", "backoff", "tries"})
 CONC_WORDS = frozenset({"idempotent", "idempotency", "idempotence", "lease", "leases", "leased", "fencing", "cas",
                         "setnx"})
@@ -615,23 +616,27 @@ def round_trips(us: list[Unit]) -> list[tuple[Unit, Unit, int]]:
     out: list[tuple[Unit, Unit, int]] = []
     seen: set[frozenset[int]] = set()
     for a_verb, b_verb, weight in ROUND_TRIP_PAIRS:
-        # (owner, the name with the verb taken out) -> verb -> the unit: encode_frame and decode_frame meet
-        halves: dict[tuple[str, tuple[str, ...]], dict[str, Unit]] = {}
+        # (owner, the name with the verb taken out) -> verb -> units: encode_frame and decode_frame meet.
+        # Several units can share a shape and a verb (overloads, or the same name twice); each must be able to pair.
+        halves: dict[tuple[str, tuple[str, ...]], dict[str, list[Unit]]] = {}
         for u in us:
             words = _name_words(u.name)
             for verb in (a_verb, b_verb):
                 if verb in words:
                     i = words.index(verb)
                     shape = (u.owner, tuple(words[:i] + ["*"] + words[i + 1:]))
-                    halves.setdefault(shape, {}).setdefault(verb, u)
+                    bucket = halves.setdefault(shape, {}).setdefault(verb, [])
+                    if not any(kept is u for kept in bucket):
+                        bucket.append(u)
         for pair in halves.values():
-            ua, ub = pair.get(a_verb), pair.get(b_verb)
-            if ua is None or ub is None or ua is ub or ua.lines + ub.lines < _MIN_PAIR_LINES:
-                continue
-            ids = frozenset((id(ua), id(ub)))
-            if ids not in seen:
-                seen.add(ids)
-                out.append((ua, ub, weight))
+            for ua in pair.get(a_verb, ()):
+                for ub in pair.get(b_verb, ()):
+                    if ua is ub or ua.lines + ub.lines < _MIN_PAIR_LINES:
+                        continue
+                    ids = frozenset((id(ua), id(ub)))
+                    if ids not in seen:
+                        seen.add(ids)
+                        out.append((ua, ub, weight))
     return out
 
 

@@ -127,3 +127,10 @@ def test_a_repo_cut_by_the_time_budget_or_a_dry_run_keeps_its_place(monkeypatch:
     _night(monkeypatch, tmp_path, ["r0", "r1", "r2"], cap=6, dry_run=True)
     assert set(rotation.load(tmp_path / "out")) == {"r0"}
     assert _night(monkeypatch, tmp_path, ["r0", "r1", "r2"], cap=6)[0] == ["r1", "r2"]
+
+
+def test_rotation_record_name_never_leaves_the_conductor_dir(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-bb9fdc89e4
+    (tmp_path / "conductor").mkdir()
+    (tmp_path / "secret.json").write_text('{"leaked": {"hunted_at": "t", "sha": "x"}}')
+    assert rotation.load(tmp_path, "../secret.json") == {}

@@ -141,3 +141,13 @@ def test_the_route_clamps_to_the_configured_limit(mono, monkeypatch, asked, ran)
     body = {"repo": "mono", "patch": FIX + NEW_TEST, **({"timeout_s": asked} if asked else {})}
     assert TestClient(app).post("/audit/validate_patch", json=body).status_code == 200
     assert runs == [ran]
+
+
+def test_circuit_lock_stays_beside_the_state_file(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-bb9e04e161
+    validate_circuit.record(tmp_path, "r", SHA, timed_out_run=True, timeout_s=1200)
+    assert (tmp_path / "validate_circuit.json.lock").exists()
+    assert not (tmp_path.parent / "validate_circuit.json.lock").exists()
+    from pathlib import Path
+    import auditor.validate_circuit as vc
+    assert "safe_join" in Path(vc.__file__).read_text()

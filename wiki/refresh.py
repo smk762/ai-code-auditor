@@ -66,8 +66,9 @@ def _wiki(out: Path) -> Path:
 
 
 def _index(out: Path, repo: str, public: bool) -> dict[str, Any] | None:
-    p = _wiki(out) / ("_public" if public else "") / repo / "INDEX.json"
+    root = _wiki(out) / "_public" if public else _wiki(out)
     try:
+        p = fs.safe_join(root, f"{repo}/INDEX.json", label="wiki repo")
         return json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None

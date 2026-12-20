@@ -91,7 +91,8 @@ def test_the_judge_never_writes_through_a_link_out_of_its_tree(tmp_path: Path, m
     task = fixer_eval.Task("pack-r-1", "r", "sha", "lib/x.py", "LOW", [])
     with pytest.raises(ValueError):
         fixer_eval.judge(task, candidate, tmp_path, tmp_path / "w", tmp_path / "v", suite=lambda t: {})
-    assert not (outside / "x.py").exists()
+    # Any name through the link (a report, a rename, a sidecar), not only the candidate's x.py.
+    assert list(outside.iterdir()) == []
 
 
 def test_a_test_path_never_reads_files_outside_the_root(trees) -> None:  # 9a3feaed7f
@@ -183,11 +184,13 @@ def test_a_pack_id_never_names_a_worktree_outside_the_checkouts_dir(tmp_path: Pa
 
 
 def test_a_session_id_never_writes_a_trace_outside_its_dir(tmp_path: Path) -> None:  # b73a4a9dad
-    chat = SimpleNamespace(model="m", agent="a", turns=0, spent=0.0, trace=[])
+    chat = SimpleNamespace(model="m", agent="a", turns=0, spent=0.0, trace=[], tools=[], prompt_sha="", served=[],
+                           archived="", messages=[{"role": "user", "content": "x"}])
     out = tmp_path / "a" / "b" / "out"
     fix_loop._write_trace(out, "../x", chat)
     fix_loop._write_trace(out, "fl-1", chat)
     escaped = (out / "../x.json").resolve()
     assert escaped.is_relative_to(tmp_path) and not escaped.exists()
     assert sorted(p.name for p in tmp_path.rglob("*.json")) == ["fl-1.json"]
+    assert sorted(p.name for p in tmp_path.rglob("*.gz")) == ["fl-1.json.gz"]
 

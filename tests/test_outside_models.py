@@ -336,8 +336,14 @@ def test_a_model_name_with_a_slash_caches_and_a_failed_save_keeps_the_reply(monk
     again = om.OutsideClient("gemini/models/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
     assert again.complete("S", "U") == "answer" and len(post.calls) == 1
 
+    writes = {"n": 0}
+
     def broken(*a, **k):
+        writes["n"] += 1
         raise OSError("disk full")
 
     monkeypatch.setattr(om, "atomic_write_text", broken)
-    assert again.complete("S", "other") == "answer" and len(post.calls) == 2
+    reply = again.complete("S", "other")
+    # the patch must actually run: a save through another name would still return the reply
+    assert writes["n"] == 1
+    assert reply == "answer" and len(post.calls) == 2

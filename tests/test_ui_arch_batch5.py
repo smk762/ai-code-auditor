@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 from auditor import ui_arch
 
@@ -26,3 +27,29 @@ def test_an_unreadable_decisions_file_is_reported_with_no_candidates_file(tmp_pa
     assert got is not None and got["decisions_error"] and got["candidates"] == []
     dec.unlink()
     assert ui_arch._candidates(tmp_path, dec) is None
+
+
+def test_extraction_list_clamps_negative_offset_and_limit(tmp_path: Path, monkeypatch) -> None:
+    """A negative offset must not take a trailing row, and a negative limit must not shrink the page."""
+    monkeypatch.setenv("AI_AUDIT_EXTRACTION_DECISIONS_PATH", str(tmp_path / "missing.json"))
+    (tmp_path / "extraction_candidates.yaml").write_text(yaml.safe_dump({
+        "generated_at": "t",
+        "candidates": [{"id": f"c{i}", "title": f"c{i}", "repos_involved": ["r"]} for i in range(3)],
+    }))
+
+    neg_off = ui_arch.extraction_list(tmp_path, offset=-1, limit=50)
+    assert [c["id"] for c in neg_off["candidates"]] == ["c0", "c1", "c2"]
+    assert neg_off["total"] == 3
+    assert neg_off["filters"] == {"view": "", "repo": "", "limit": 50, "offset": 0}
+
+    neg_lim = ui_arch.extraction_list(tmp_path, offset=0, limit=-5)
+    assert [c["id"] for c in neg_lim["candidates"]] == ["c0"]
+    assert neg_lim["filters"]["limit"] == 1 and neg_lim["filters"]["offset"] == 0
+
+    huge = ui_arch.extraction_list(tmp_path, limit=10_000, offset=-3)
+    assert huge["filters"]["limit"] == 500
+    assert [c["id"] for c in huge["candidates"]] == ["c0", "c1", "c2"]
+
+    page = ui_arch.extraction_list(tmp_path, offset=1, limit=1)
+    assert [c["id"] for c in page["candidates"]] == ["c1"]
+    assert page["filters"]["offset"] == 1 and page["filters"]["limit"] == 1

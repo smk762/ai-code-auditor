@@ -166,6 +166,36 @@ def test_a_redetected_wontfix_keeps_its_decision_and_says_it_was_reported_again(
     assert "status" not in hist[-1]  # not a new wontfix decision for the metrics that count those
 
 
+def test_a_padded_override_note_is_not_counted_as_a_bulk_wontfix(tmp_path: Path, monkeypatch) -> None:
+    """A person's override is its own decision. Leading whitespace used to hide the override prefix from
+    ``bulk_wontfix_others`` (the emptiness check stripped, the prefix check did not), so the note was
+    counted toward the bulk threshold and a re-detection reopened the pack."""
+    from auditor.agent_pack import AgentCodingPack, rebuild_index, write_pack
+
+    monkeypatch.setattr(agent_pack, "BULK_WONTFIX_MAX", 2)
+    files = ("a", "b", "c")
+    ids = [_emit(tmp_path, [_f(f"Unchecked return value of save() in {f}", file=f"/m/x/{f}.py")], "run-1")[0]
+           for f in files]
+    note = f"  {agent_pack.OVERRIDE_PREFIX}checked each of these against dev by hand"
+    for pid in ids:
+        pack = AgentCodingPack.from_dict(load_pack(tmp_path, pid))
+        pack.apply_status("wontfix", note)
+        write_pack(pack, tmp_path, preserve_status=False)
+    rebuild_index(tmp_path)
+
+    stored = load_pack(tmp_path, ids[0])
+    closes = agent_pack.wontfix_closes(tmp_path)
+    # the check a re-detection uses, on the note as stored and on one that still has the padding
+    assert agent_pack.bulk_wontfix_others(note, stored["status_updated_at"], closes) == 0
+    assert agent_pack.bulk_wontfix_others(stored["status_note"], stored["status_updated_at"], closes) == 0
+
+    got = _emit(tmp_path, [_f(f"save() return value is not checked in {f}", file=f"/m/x/{f}.py", n=i)
+                           for i, f in enumerate(files)], "diff-2", kind="diff_audit")
+    assert got == ids  # merged, not twins
+    assert [load_pack(tmp_path, i)["status"] for i in ids] == ["wontfix", "wontfix", "wontfix"]
+    assert "bulk wontfix" not in load_pack(tmp_path, ids[0])["status_note"]
+
+
 def test_a_bulk_wontfix_reopens_when_its_finding_is_reported_again(tmp_path: Path, monkeypatch) -> None:
     """#645: one note closed 1,709 packs nobody had checked one by one, and re-detections merged into them
     silently. A wontfix whose note closed BULK_WONTFIX_MAX other packs within BULK_WONTFIX_HOURS (the bar

@@ -283,7 +283,7 @@
     "failed": 0,
     "skipped": 0
    },
-   "median_s": 41,
+   "median_s": 125,
    "stats": {
     "summary": "2 merges audited"
    }

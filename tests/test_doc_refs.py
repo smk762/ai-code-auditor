@@ -179,6 +179,29 @@ def test_a_gitignored_path_is_skipped_from_a_nested_doc_and_by_a_nested_gitignor
     assert _dead("See `../auditor/gone.py`.", files=nested, name="web/CLAUDE.md") == ["../auditor/gone.py"]
 
 
+def test_a_negated_gitignore_pattern_reincludes_what_an_earlier_one_excluded() -> None:
+    """Last matching pattern wins, as git does: ``!keep.log`` after ``*.log`` puts the file back, so a doc
+    that names it is judged. A later positive pattern wins again, a nested ``!`` re-includes only under its
+    own directory, and a file inside an ignored directory stays ignored."""
+    files = {".gitignore": "*.log\n!keep.log\n"}
+    assert _dead("Read `docs/keep.log`.", files=files) == ["docs/keep.log"]
+    skipped = _assess("Read `docs/noise.log`.", files=files)
+    assert skipped["dead"] == [] and skipped["judged"] == 0, skipped
+    # The positive pattern is last: the negation does not survive it.
+    later = {".gitignore": "!keep.log\n*.log\n"}
+    still = _assess("Read `docs/keep.log`.", files=later)
+    assert still["dead"] == [] and still["judged"] == 0, still
+    # A nested .gitignore can re-include what the root excluded, and only under its own directory.
+    nested = {".gitignore": "*.log\n", "web/.gitignore": "!keep.log\n"}
+    assert _dead("See `web/keep.log`.", files=nested) == ["web/keep.log"]
+    held = _assess("See `docs/keep.log`.", files=nested)
+    assert held["dead"] == [] and held["judged"] == 0, held
+    # Nothing re-includes a file whose directory is ignored, not even a later ``!`` in that directory.
+    parent = {".gitignore": "logs/\n", "logs/.gitignore": "!keep.log\n", "logs/readme.md": "x\n"}
+    inside = _assess("Read `logs/keep.log`.", files=parent)
+    assert inside["dead"] == [] and inside["judged"] == 0, inside
+
+
 def test_every_agent_doc_is_read_and_fixture_or_vendored_ones_are_not() -> None:
     docs = {"AGENTS.md": "`auditor/a_gone.py`", "web/CLAUDE.md": "`auditor/b_gone.py` and `src/lib/csp.ts`",
             ".cursor/rules/flow.mdc": "`auditor/c_gone.py`", ".claude/commands/fix.md": "`auditor/d_gone.py`",
@@ -188,6 +211,17 @@ def test_every_agent_doc_is_read_and_fixture_or_vendored_ones_are_not() -> None:
     got = dr.assess(DictTree({**REPO, **docs}), "demo", Mirrors())
     assert sorted(r["text"][8] for r in got["dead"]) == list("abcdef")
     assert {r["doc"] for r in got["dead"]} == set(got["docs"])
+
+
+def test_a_scripts_table_that_is_not_a_mapping_does_not_abort_the_audit() -> None:
+    """project.scripts that isn't a table (an int, a list of tables) must not raise out of scripts()."""
+    doc = "See `auditor/work.py` and `auditor/gone.py`.\n"
+    for body in ("scripts = 1\n", 'scripts = [{name = "demo"}]\n'):
+        tree = DictTree({**REPO, "pyproject.toml": f'[project]\nname = "demo"\n{body}', "AGENTS.md": doc})
+        assert dr.Index(tree).scripts() == frozenset()
+        got = dr.assess(tree, "demo", Mirrors())
+        assert [r["text"] for r in got["dead"]] == ["auditor/gone.py"], body
+        assert rr.check_doc_refs(tree, Ctx("demo", Mirrors(), None)).status == FAIL
 
 
 def test_the_check_fails_on_a_dead_reference_passes_without_one_and_is_unknown_when_a_doc_cant_be_read() -> None:
@@ -333,6 +367,20 @@ def test_a_subcommand_named_by_its_function_resolves() -> None:
     click = {"cli.py": "@main.command()\ndef scan():\n    pass\n\n@main.command()\ndef harness_change():\n    pass\n"}
     assert _dead("Run `demo scan --dry-run`, then `demo harness-change add`.", files=click) == []
     assert _dead("Run `demo gone`.", files=click) == ["demo gone"]
+
+
+def test_a_route_without_a_method_prefix_resolves_instead_of_raising(monkeypatch) -> None:
+    # assess forwards a route ref's text straight to the resolver. A bare path has no method token; indexing
+    # the split used to raise IndexError instead of judging the path.
+    def extract(doc: str, text: str, scripts: frozenset[str] = frozenset()) -> list[dr.Ref]:
+        return [dr.Ref(doc, 1, dr.ROUTE, "/audit/agent-flow"),
+                dr.Ref(doc, 2, dr.ROUTE, "/audit/packs/{pack_id}/guard?x=1"),
+                dr.Ref(doc, 3, dr.ROUTE, "/audit/cycles")]
+
+    monkeypatch.setattr(dr, "extract", extract)
+    got = dr.assess(DictTree({**REPO, "AGENTS.md": "routes\n"}), "demo", Mirrors())
+    assert got["unread"] == [] and got["judged"] == 3
+    assert [r["text"] for r in got["dead"]] == ["/audit/cycles"]
 
 
 def test_a_route_under_a_router_prefix_or_with_an_example_value_resolves() -> None:

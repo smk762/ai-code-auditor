@@ -25,6 +25,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from argus_cortex.fs import PathRefused, safe_join
+
 logger = logging.getLogger(__name__)
 
 MANIFEST_NAMES = frozenset({".dh-shared.json"})
@@ -80,8 +82,8 @@ def manifests_in(paths: Iterable[str]) -> list[str]:
 def disk_reader(root: Path) -> Reader:
     def read(rel: str) -> bytes | None:
         try:
-            return (root / rel).read_bytes()
-        except OSError:
+            return safe_join(root, rel, label="vendored path").read_bytes()
+        except (OSError, PathRefused):
             return None
     return read
 

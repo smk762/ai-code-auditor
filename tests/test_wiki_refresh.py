@@ -524,3 +524,24 @@ def test_a_paused_refresh_spends_nothing_unless_a_person_overrides_it(eco, set_l
     assert "paused" not in dry and dry["estimate_usd"] > 0 and not fake.batches_created
     ran = rf.refresh(out, runner=Runner(out, client=fake, poll_s=0), publish=False, ignore_pause=True)
     assert ran["builds"]["internal"]["repos"]["svc"]["pages_written"] and fake.batches_created
+
+
+def test_plan_never_reads_a_wiki_index_outside_the_wiki_dir(eco, monkeypatch) -> None:
+    # pack-ai-code-auditor-6d3d3defce
+    out, repo = eco
+    (out / "wiki").mkdir(parents=True, exist_ok=True)
+    leaked = out / "leaked"
+    leaked.mkdir()
+    (leaked / "INDEX.json").write_text(json.dumps({
+        "built_at": datetime.now(timezone.utc).isoformat(),
+        "pages": [{"slug": s, "file": f"{s}.md"} for s in ("overview", "architecture", "interfaces", "integration")],
+    }))
+
+    class _Cfg:
+        repos = [RepoConfig("../leaked", str(repo))]
+        output_dir = str(out)
+
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
+    p = rf.plan(out)
+    assert "../leaked/internal" not in p.skipped
+    assert any(i.repo == "../leaked" for i in p.items)
