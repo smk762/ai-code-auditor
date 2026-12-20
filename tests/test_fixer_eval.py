@@ -524,3 +524,7 @@ def test_a_symlink_the_fixer_leaves_is_a_deletion_never_the_file_it_points_at(tm
     assert "SECRET" not in patch and str(outside) not in patch
     fe.apply_patch(base, patch)
     assert not (base / "conf/settings").exists()
+    # not exists() on the deleted path says nothing about the file the link points at
+    target = outside / "settings"
+    assert target.exists() and target.read_text() == "SECRET=1\n"
+    assert not (base / "conf").is_symlink() and (base / "conf").resolve() != outside.resolve()
