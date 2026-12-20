@@ -63,7 +63,7 @@ agents:
         spend.pr_scanner_day_usd, which the three bots share.
     cadence:
       every_hours: 1
-      when: every 5 minutes, all day (the host's clock); a pass with nothing to do is recorded at most hourly
+      when: every 5 minutes, all day, Australia/Perth; a pass with nothing to do is recorded at most hourly
       # a pass is recorded when it ends, and one with two sessions (cleanup_crew.yaml, max_sessions) runs up to ~3 hours
       grace_hours: 3
     key_result:
@@ -92,7 +92,7 @@ agents:
         spend.pr_scanner_day_usd, which the three bots share.
     cadence:
       every_hours: 1
-      when: every 5 minutes, all day (the host's clock); a pass with nothing to do is recorded at most hourly
+      when: every 5 minutes, all day, Australia/Perth; a pass with nothing to do is recorded at most hourly
       # a pass is recorded when it ends, and one with two sessions (cleanup_crew.yaml, max_sessions) runs up to ~3 hours
       grace_hours: 3
     key_result:
@@ -120,7 +120,7 @@ agents:
         spend.pr_scanner_day_usd, which the three bots share.
     cadence:
       every_hours: 1
-      when: every 5 minutes, all day (the host's clock); a pass with nothing to do is recorded at most hourly
+      when: every 5 minutes, all day, Australia/Perth; a pass with nothing to do is recorded at most hourly
       # a pass is recorded when it ends, and one with two sessions (cleanup_crew.yaml, max_sessions) runs up to ~3 hours
       grace_hours: 3
     key_result:
@@ -146,7 +146,7 @@ agents:
       ask_first: Any merge the server's route doesn't make, or any change to a rank, a grant or the merge policy.
     cadence:
       every_hours: 1
-      when: every 5 minutes, all day (the host's clock); a pass that merges nothing is recorded at most hourly
+      when: every 5 minutes, all day, Australia/Perth; a pass that merges nothing is recorded at most hourly
       grace_hours: 2
     key_result:
       done_when: Green PRs an agent may merge no longer wait for a person, and none it merged is reverted; the last run
@@ -171,7 +171,7 @@ agents:
       ask_first: Closing an issue, or any other label or edit to one.
     cadence:
       every_hours: 24
-      when: daily at 08:45 (the host's clock); a run skipped for too few merged PRs is recorded too
+      when: daily at 08:45 Australia/Perth; a run skipped for too few merged PRs is recorded too
       grace_hours: 6
     key_result:
       done_when: Of the issues it labelled closable, at least 9 in 10 were closed and none was reopened as wrong; the last
