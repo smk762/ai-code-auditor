@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from dataclasses import fields
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -97,6 +98,28 @@ def test_an_unknown_action_type_fails_rather_than_passing_through() -> None:
     assert not any(r.id in ("request:r-new", "ledger:9") for r in recs)
     with pytest.raises(ValueError, match="unknown action type"):
         list(action_record.matching([], action_type="reticulate"))
+
+
+def test_unmapped_ledger_lanes_outside_the_window_are_not_counted(tmp_path: Path) -> None:
+    """records() reads the ledger from a day before the window so a session's spend can join it. An unmapped
+    lane in that extra day is not an in-window record, so it must not inflate the "couldn't be typed" count."""
+    db = tmp_path / "spend.db"
+    SpendLedger(db)
+    outside = (SINCE - timedelta(hours=12)).timestamp()  # loaded (since − 1 day) but outside [since, until)
+    inside = (SINCE + timedelta(hours=1)).timestamp()
+    conn = sqlite3.connect(db)
+    conn.executemany(
+        "INSERT INTO spend (ts, lane, model, input_tokens, output_tokens, cost_usd, profile) "
+        "VALUES (?, ?, ?, 1, 1, ?, '')",
+        [(outside, "brand_new_lane", "claude-haiku-5-5", 0.1),
+         (inside, "brand_new_lane", "claude-haiku-5-5", 0.2),
+         (outside, "audit", "claude-haiku-5-5", 0.4),
+         (inside, "audit", "claude-haiku-5-5", 0.5)])
+    conn.commit()
+    conn.close()
+    recs, meta = action_record.records(tmp_path, since=SINCE, until=UNTIL, ledger_path=db)
+    assert meta["unmapped"] == {"lane brand_new_lane": 1}
+    assert [(r.action_type, r.usd) for r in recs if r.source == "ledger"] == [("scan", 0.5)]
 
 
 def test_every_write_route_has_an_action_type() -> None:
