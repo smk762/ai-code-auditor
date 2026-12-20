@@ -275,7 +275,7 @@ def _dollars(usd: Any) -> float | None:
         return None
     try:
         value = float(usd)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if not math.isfinite(value) or value < 0:
         return None
