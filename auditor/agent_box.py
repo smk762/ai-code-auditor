@@ -42,6 +42,7 @@ import re
 import shutil
 import subprocess
 import urllib.parse
+import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -331,7 +332,10 @@ def prepare(checkout: str | Path, pack_id: str, slug: str, branch: str, cfg: Box
         raise BoxRefused(f"{slug!r} isn't an owner/name GitHub slug")
     checkout = Path(checkout)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
-    name = re.sub(r"[^a-z0-9-]", "-", f"{pack_id.removeprefix('pack-')[:40]}-{stamp}".lower())
+    # two sessions for one pack (a CI fix and a review) can start in the same second, and mkdir has no
+    # exist_ok; a short random suffix keeps the dirs apart, as a conductor run id does
+    uniq = uuid.uuid4().hex[:6]
+    name = re.sub(r"[^a-z0-9-]", "-", f"{pack_id.removeprefix('pack-')[:40]}-{stamp}-{uniq}".lower())
     root = cfg.root_path
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     box = Box(name=name, dir=root / name, branch=branch, slug=slug)
