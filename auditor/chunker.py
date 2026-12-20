@@ -19,15 +19,32 @@ def _hash_text(value: str) -> str:
 
 BINARY_SNIFF_BYTES = 8000
 MAX_TEXT_BYTES = 2_000_000
+# Longest first: the UTF-32 LE BOM starts with the UTF-16 LE one.
+_TEXT_BOMS = (
+    (b"\xff\xfe\x00\x00", "utf-32-le"),
+    (b"\x00\x00\xfe\xff", "utf-32-be"),
+    (b"\xff\xfe", "utf-16-le"),
+    (b"\xfe\xff", "utf-16-be"),
+)
+
+
+def _bom_codec(head: bytes) -> tuple[bytes, str] | None:
+    for bom, codec in _TEXT_BOMS:
+        if head.startswith(bom):
+            return bom, codec
+    return None
 
 
 def extract_code_units(repo_name: str, file_path: Path) -> list[CodeUnit]:
     """The file's units, or none for a binary file (a NUL in its first 8,000 bytes, git's own test) or one over
     ``MAX_TEXT_BYTES``. A diff audit takes every new file whole: a new video was once sent as millions of characters
-    of "code", which failed on every retry and left its whole merge unaudited, and new images were reviewed as text."""
+    of "code", which failed on every retry and left its whole merge unaudited, and new images were reviewed as text.
+    A UTF-16/32 file with a BOM (a NUL beside every ASCII character, as some Windows editors save it) is text: it is
+    decoded by its BOM, not skipped."""
     with file_path.open("rb") as fh:
         head = fh.read(BINARY_SNIFF_BYTES)
-        if b"\x00" in head:
+        bom = _bom_codec(head)
+        if bom is None and b"\x00" in head:
             return []
         if len(head) > MAX_TEXT_BYTES:
             logger.warning("chunker: skipping oversized text file %s (> %d bytes)", file_path, MAX_TEXT_BYTES)
@@ -49,7 +66,14 @@ def extract_code_units(repo_name: str, file_path: Path) -> list[CodeUnit]:
         logger.warning("chunker: skipping oversized text file %s (> %d bytes)", file_path, MAX_TEXT_BYTES)
         return []
     data = head + rest
-    text = data.decode("utf-8", errors="ignore").replace("\r\n", "\n").replace("\r", "\n")  # as read_text reads it
+    if bom is not None:
+        marker, codec = bom
+        text = data[len(marker):].decode(codec, errors="replace")
+        if "\x00" in text[:BINARY_SNIFF_BYTES]:  # a NUL character, not the encoding's padding: binary after all
+            return []
+    else:
+        text = data.decode("utf-8", errors="ignore")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")  # as read_text reads it
     return units_from_text(repo_name, file_path, text)
 
 

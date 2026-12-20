@@ -172,6 +172,34 @@ def test_the_routes(client, tmp_path: Path) -> None:
     assert body["evidence_only"] and len(body["split"]) == 1
 
 
+def test_model_answers_requires_three_agreeing_labels(tmp_path: Path) -> None:
+    """A pack_classes cache row is an agreed label only when all three models gave the same non-empty one.
+
+    Partial rows (one or two models so far) and failed rows (None or "") used to pass ``len(set(values)) == 1``
+    and show up as agreed, including ``None``, which is not a ``dict[str, str]`` value.
+    """
+    from auditor import finding_class_llm as llm
+    from auditor import pack_classes
+
+    models = llm.MODELS
+    agreed = dict.fromkeys(models, "logic_error")
+    # The class writer leaves this file; model_answers is what the class-review page reads from it.
+    cache = llm.classes_dir(tmp_path) / pack_classes.CACHE
+    cache.parent.mkdir(parents=True)
+    cache.write_text(json.dumps({
+        "p-agreed": {"sha": "a", "votes": agreed},
+        "p-one": {"sha": "b", "votes": {models[0]: "ssrf"}},
+        "p-two": {"sha": "c", "votes": {models[0]: "ssrf", models[1]: "ssrf"}},
+        "p-null": {"sha": "d", "votes": dict.fromkeys(models, None)},
+        "p-empty": {"sha": "e", "votes": dict.fromkeys(models, "")},
+        "p-one-null": {"sha": "f", "votes": {models[0]: None}},
+        "p-split": {"sha": "g", "votes": {**agreed, models[0]: "injection"}},
+        "p-blank": None,
+        "p-no-votes": {"sha": "h"},
+    }), encoding="utf-8")
+    assert cr.model_answers(tmp_path) == {"p-agreed": "logic_error"}
+
+
 def test_no_class_writer_reads_the_review() -> None:
     root = Path(__file__).resolve().parents[1] / "auditor"
     for mod in ("pack_classes", "finding_class", "class_packs", "agent_pack", "trust_metrics", "autonomy"):

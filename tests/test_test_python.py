@@ -68,13 +68,14 @@ def test_a_project_the_image_cannot_run_builds_its_env_with_uv(tmp_path: Path, m
 
     monkeypatch.setattr(validator, "proc_run", fake_run)
     monkeypatch.setattr(validator.subprocess, "run", lambda *a, **k: pytest.fail("python -m venv used"))
+    monkeypatch.setattr(validator, "_interpreter_starts", lambda python: True)
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "secret")  # set, so the allowlist assertion below can fail
     python, err = validator.ensure_test_venv(root, tmp_path / "cache")
     assert err == "" and python is not None and validator.venv_python_version(python) == "3.99.1"
     uv_cmd, kw = calls[0]
     assert uv_cmd[1:5] == ["venv", "--seed", "--python", "3.99"]
     cache = (tmp_path / "cache").resolve()
-    assert kw["env"]["UV_PYTHON_INSTALL_DIR"] == str(cache / ".uv-python")  # writable, never HOME
+    assert Path(kw["env"]["UV_PYTHON_INSTALL_DIR"]).parent == cache          # writable, never HOME
     assert "AI_AUDIT_API_TOKEN" not in kw["env"]                             # still the child allowlist
     assert "secret" not in kw["env"].values()
     assert calls[1][0][1:4] == ["-m", "pip", "install"]                      # the same install as ever
@@ -160,3 +161,81 @@ def test_a_ci_python_env_is_never_served_once_the_setting_is_off(tmp_path: Path,
     assert validator.test_python(root) == (here, "")
     off, _ = validator.ensure_test_venv(root, tmp_path / "cache")
     assert on is not None and off is not None and on.parent.parent != off.parent.parent
+
+
+def _fake_uv(monkeypatch) -> list[list[str]]:
+    """uv and pip without a network: an env whose interpreter is linked, by absolute path, through uv's directory
+    in the cache it was built in. Returns the uv commands run."""
+    import sys
+
+    built: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        if cmd[1:3] == ["venv", "--seed"]:
+            built.append(list(cmd))
+            base = Path(kw["env"]["UV_PYTHON_INSTALL_DIR"]) / "cpython-3.99" / "python"
+            base.parent.mkdir(parents=True, exist_ok=True)
+            if not base.is_symlink():
+                base.symlink_to(sys.executable)
+            (Path(cmd[-1]) / "bin").mkdir(parents=True)
+            (Path(cmd[-1]) / "bin" / "python").symlink_to(base)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(validator, "TEST_PYTHONS", ("3.99",))
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+    monkeypatch.setattr(validator.netns, "install_wrap", lambda cmd, **kw: (cmd, ""))
+    return built
+
+
+def test_a_cache_seen_under_another_path_builds_its_own_env(tmp_path: Path, monkeypatch) -> None:
+    """The host and the API container share the cache under two paths (#1294): neither is handed the other's env."""
+    built = _fake_uv(monkeypatch)
+    root = _proj(tmp_path / "miso", ">=3.99")
+    host, container = tmp_path / "host", tmp_path / "container"
+    on_host, _ = validator.ensure_test_venv(root, host / "cache")
+    container.mkdir()
+    (host / "cache").rename(container / "cache")  # the same files, and the host's path is gone, as in the container
+    python, err = validator.ensure_test_venv(root, container / "cache")
+    assert err == "" and len(built) == 2
+    assert subprocess.run([str(python), "-c", ""], check=False).returncode == 0
+    assert python.parent.parent.name != on_host.parent.parent.name  # the host's env is left alone
+    assert (container / "cache" / on_host.parent.parent.name / ".ready").exists()
+    assert validator.ensure_test_venv(root, container / "cache") == (python, "") and len(built) == 2
+
+
+def test_an_env_whose_interpreter_is_gone_is_built_again(tmp_path: Path, monkeypatch) -> None:
+    built = _fake_uv(monkeypatch)
+    root = _proj(tmp_path / "miso", ">=3.99")
+    python, _ = validator.ensure_test_venv(root, tmp_path / "cache")
+    python.resolve(strict=True)
+    Path(python.readlink()).unlink()
+    again, err = validator.ensure_test_venv(root, tmp_path / "cache")
+    assert (again, err) == (python, "") and len(built) == 2
+    assert subprocess.run([str(again), "-c", ""], check=False).returncode == 0
+
+
+@pytest.mark.parametrize("outcome", [subprocess.TimeoutExpired("python", 60), OSError(11, "no more processes"),
+                                     subprocess.CompletedProcess([], -9)])
+def test_a_check_that_could_not_run_keeps_the_env(tmp_path: Path, monkeypatch, outcome) -> None:
+    """Another run may be using it: only an interpreter that can't start here is a reason to remove the env."""
+    def run(*a, **k):
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(validator.subprocess, "run", run)
+    assert validator._interpreter_starts(tmp_path / "bin" / "python")
+
+
+def test_the_interpreter_check_runs_no_installed_package_code(tmp_path: Path) -> None:
+    """A .pth file runs at start-up, and the patch under test picks the packages: the check is outside the sandbox."""
+    import sys
+    import venv
+
+    venv.create(tmp_path / "env", with_pip=False)
+    site = next((tmp_path / "env" / "lib").glob("python*/site-packages"))
+    (site / "x.pth").write_text(f"import pathlib; pathlib.Path({str(tmp_path / 'ran')!r}).touch()\n")
+    python = tmp_path / "env" / "bin" / "python"
+    assert validator._interpreter_starts(python) and not (tmp_path / "ran").exists()
+    subprocess.run([str(python), "-c", ""], check=True)
+    assert (tmp_path / "ran").exists(), sys.version  # the file does run in a normal start
