@@ -2,6 +2,7 @@
 unknown, the mirror is only read, and nothing that resolves, closes, gates or decides autonomy reads it."""
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import subprocess
@@ -370,10 +371,103 @@ def test_nothing_that_resolves_closes_gates_or_decides_autonomy_reads_it() -> No
         assert "repo_readiness" not in src, f"{mod}.py reads repo readiness: it is report-only until it predicts outcomes"
     for f in (root.parent / "conductor").rglob("*.py"):
         assert "repo_readiness" not in f.read_text(encoding="utf-8"), f"{f.name} reads repo readiness"
-    # the API only serves it: one GET route reads the report
+    # the API only serves it: every mention is inside the readiness GET, not merely near its decorator
     api = (root / "audit_api.py").read_text(encoding="utf-8")
-    uses = [i for i, line in enumerate(api.splitlines()) if "repo_readiness" in line]
-    assert uses and all('@app.get("/audit/readiness.json")' in "\n".join(api.splitlines()[i - 8:i]) for i in uses)
+    refs = _repo_readiness_ref_routes(api)
+    assert refs and {route for _, route in refs} == {"/audit/readiness.json"}, refs
+
+
+def _has_readiness_get(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """True when *fn* is decorated with ``@app.get("/audit/readiness.json")``."""
+    for dec in fn.decorator_list:
+        if not isinstance(dec, ast.Call) or not dec.args or not isinstance(dec.args[0], ast.Constant):
+            continue
+        func = dec.func
+        if (dec.args[0].value == "/audit/readiness.json" and isinstance(func, ast.Attribute)
+                and func.attr == "get" and isinstance(func.value, ast.Name) and func.value.id == "app"):
+            return True
+    return False
+
+
+def _repo_readiness_ref_routes(src: str) -> list[tuple[int, str]]:
+    """Each line that mentions ``repo_readiness``, and the route of the function that contains it.
+
+    The route is ``/audit/readiness.json`` only for a line inside a function decorated with
+    ``@app.get("/audit/readiness.json")``; otherwise ``""``. An 8-line look-back cannot say this.
+    """
+    tree = ast.parse(src)
+    spans = [(fn.lineno, fn.end_lineno or fn.lineno) for fn in ast.walk(tree)
+             if isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef) and _has_readiness_get(fn)]
+    out = []
+    for lineno, line in enumerate(src.splitlines(), start=1):
+        if "repo_readiness" not in line:
+            continue
+        route = "/audit/readiness.json" if any(start <= lineno <= end for start, end in spans) else ""
+        out.append((lineno, route))
+    return out
+
+
+def _eight_line_window_passes(src: str) -> bool:
+    """The old check: every mention has the readiness decorator in the 8 lines before it."""
+    lines = src.splitlines()
+    uses = [i for i, line in enumerate(lines) if "repo_readiness" in line]
+    return bool(uses) and all(
+        '@app.get("/audit/readiness.json")' in "\n".join(lines[i - 8:i]) for i in uses)
+
+
+def test_readiness_references_are_judged_by_the_handler_not_an_eight_line_window() -> None:
+    """A fixed look-back false-passes a nearby use and false-fails a real one.
+
+    The next route's body, and a module-level import, still see ``@app.get("/audit/readiness.json")``
+    in the 8 lines before them. A use more than 8 lines into the handler does not. A use near the top
+    of a longer file gets an empty window, because ``lines[i - 8:i]`` starts at a negative index.
+    """
+    next_route = "\n".join([
+        '@app.get("/audit/readiness.json")',
+        "def get_readiness_json():",
+        "    return {}",
+        "",
+        '@app.get("/audit/other.json")',
+        "def get_other():",
+        "    a = 1",
+        "    b = 2",
+        "    from auditor.repo_readiness import load_report",
+        "    return load_report()",
+    ])
+    module_level = "\n".join([
+        '@app.get("/audit/readiness.json")',
+        "def get_readiness_json():",
+        "    return {}",
+        "a = 1",
+        "b = 2",
+        "c = 3",
+        "d = 4",
+        "e = 5",
+        "from auditor.repo_readiness import load_report",
+    ])
+    deep = "\n".join([
+        '@app.get("/audit/readiness.json")',
+        "def get_readiness_json():",
+        *[f"    step_{n} = {n}" for n in range(10)],
+        "    from auditor.repo_readiness import load_report",
+        "    return load_report()",
+    ])
+    near_top = "\n".join([
+        '@app.get("/audit/readiness.json")',
+        "def get_readiness_json():",
+        "    from auditor.repo_readiness import load_report",
+        "    return load_report()",
+        *[f"x{n} = {n}" for n in range(20)],
+    ])
+
+    assert _eight_line_window_passes(next_route)
+    assert {route for _, route in _repo_readiness_ref_routes(next_route)} == {""}
+    assert _eight_line_window_passes(module_level)
+    assert {route for _, route in _repo_readiness_ref_routes(module_level)} == {""}
+    assert not _eight_line_window_passes(deep)
+    assert {route for _, route in _repo_readiness_ref_routes(deep)} == {"/audit/readiness.json"}
+    assert not _eight_line_window_passes(near_top)
+    assert {route for _, route in _repo_readiness_ref_routes(near_top)} == {"/audit/readiness.json"}
 
 
 # ── level against outcomes ───────────────────────────────────────────────────
