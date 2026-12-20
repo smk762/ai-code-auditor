@@ -536,8 +536,11 @@ def sweep(cfg: BoxConfig, *, run: Runner = subprocess.run, now: float | None = N
 
 def smoke(cfg: BoxConfig, hosts: list[str], *, run: Runner = subprocess.run) -> dict[str, Any]:
     """What a box can reach: each allowed host through the proxy, and a refused one, a direct route and a LAN
-    address, which must all fail. ``ok`` only when the allowed answer and the rest don't."""
-    def probe(url: str, proxy: bool, *, fail: bool = False) -> bool:
+    address, which must all fail. Each probe is ``reached``, ``refused`` or ``error`` (the docker call raised, or
+    docker itself exited 125/126/127 — its own failure, not curl's). ``ok`` only when at least one allowed host
+    was reached and every other probe was refused: an error isn't a refusal, and an empty reach set (no hosts,
+    or only api.anthropic.com, which isn't probed) isn't proof anything was tested."""
+    def probe(url: str, proxy: bool, *, fail: bool = False) -> str:
         p = f"http://{cfg.proxy}:{PROXY_PORT}"
         env = ["-e", f"HTTPS_PROXY={p}", "-e", f"HTTP_PROXY={p}"] if proxy else []
         try:
@@ -546,8 +549,12 @@ def smoke(cfg: BoxConfig, hosts: list[str], *, run: Runner = subprocess.run) -> 
                          "-o", "/dev/null", url], run=run, check=False, timeout=60)
         except (subprocess.SubprocessError, OSError) as exc:
             logger.warning("agent-box: smoke probe %s failed to run: %s", url, type(exc).__name__)
-            return False  # unknown: never counts as reached, and a refused probe that didn't run isn't proof
-        return r.returncode == 0
+            return "error"  # didn't run: never counts as reached, and isn't proof of a refusal
+        # 125 daemon error, 126 can't invoke, 127 command not found: docker never ran curl.
+        if r.returncode in (125, 126, 127):
+            logger.warning("agent-box: smoke probe %s failed to run: docker exit %s", url, r.returncode)
+            return "error"
+        return "reached" if r.returncode == 0 else "refused"
 
     reach = {h: probe(f"https://{h}/", True) for h in hosts if h not in ("api.anthropic.com",)}
     refused = {"example.com via proxy": probe("https://example.com/", True),
@@ -555,4 +562,6 @@ def smoke(cfg: BoxConfig, hosts: list[str], *, run: Runner = subprocess.run) -> 
                # the proxy's refusal of a plain request is an HTTP 403, hence -f
                "plain http to an allowed host via proxy": probe("http://github.com/", True, fail=True),
                "LAN gateway via proxy": probe("https://192.168.1.1/", True)}
-    return {"reach": reach, "refused": refused, "ok": all(reach.values()) and not any(refused.values())}
+    ok = (bool(reach) and all(v == "reached" for v in reach.values())
+          and all(v == "refused" for v in refused.values()))
+    return {"reach": reach, "refused": refused, "ok": ok}
