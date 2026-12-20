@@ -285,6 +285,19 @@ def test_ci_extras_from_install_steps_and_all_extras(tmp_path: Path) -> None:
                                                       "typer>=0.12", "pillow>=11.0"}
 
 
+def test_ci_extras_from_uv_sync_extra_options(tmp_path: Path) -> None:
+    # argus-realms moved from ".[server,dev]" to `uv sync --extra server --extra dev`: the venv lost fastapi,
+    # its tests stopped collecting and every patch was lint-only.
+    _write(tmp_path, {
+        ".github/workflows/ci.yml": (
+            "jobs:\n  python:\n    steps:\n"
+            "      - run: uv sync --locked --python \"$PYTHON\" --extra server --extra=dev --extra-index-url gpu\n"
+            "      - run: make test\n"
+            "  docs:\n    steps:\n      - run: uv sync --extra docs && make docs\n"),
+    })
+    assert validator.ci_test_extras(tmp_path) == ["server", "dev"]  # not the docs job's, nor an index URL
+
+
 def test_venv_build_uses_a_writable_pip_cache(tmp_path: Path, monkeypatch) -> None:
     envs: list[dict] = []
 
