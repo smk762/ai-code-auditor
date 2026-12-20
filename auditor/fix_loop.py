@@ -229,9 +229,9 @@ def _git(cwd: Path, *args: str, env: dict[str, str] | None = None, timeout: int 
     hook manager runs (``.pre-commit-config.yaml``, ``.husky/``), so the loop's own commit, merge and push must
     never run one. Every call runs without the provider keys and audit tokens (:func:`_commit_env`) unless given
     an *env*: git never needs them."""
-    return subprocess.run(["git", "-C", str(cwd), "-c", f"core.hooksPath={os.devnull}", *args], check=True,
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                          env=_commit_env() if env is None else env).stdout
+    out = subprocess.run(["git", "-C", str(cwd), "-c", f"core.hooksPath={os.devnull}", *args], check=True,
+                         capture_output=True, timeout=timeout, env=_commit_env() if env is None else env).stdout
+    return out.decode("utf-8", "replace")  # by hand: text mode would drop the \r of a CRLF line from a patch
 
 
 _LINES = re.compile(r"lines (\d+)-(\d+) of \d+\n")

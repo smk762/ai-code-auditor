@@ -799,6 +799,25 @@ def _post(**body):
     return resp.json()
 
 
+def test_endpoint_records_no_run_whose_patch_needed_a_whitespace_repair(mono, tmp_path) -> None:
+    from auditor import merge_trust
+
+    repo = tmp_path / "mono"
+    body = "x = 1  \ny = 2\nz = 3\n"
+    (repo / "svc/app/blank.py").write_text(body)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "blanks")
+    sent = "--- a/svc/app/blank.py\n+++ b/svc/app/blank.py\n@@ -1,3 +1,3 @@\n x = 1{}\n-y = 2\n+y = 4\n z = 3\n"
+    record = Path(mono["out"]) / merge_trust.RECORD_NAME
+
+    got = _post(patch=FIX + NEW_TEST + sent.format(""), pack_id=mono["pack"])  # the context lost its trailing blanks
+    assert got["passed"] and got["pack"]["status"] == "resolved", got["pack"]
+    assert got["merge_trust_note"] == merge_trust.REPAIRED_NOTE and not record.exists()
+
+    got = _post(patch=FIX + NEW_TEST + sent.format("  "), pack_id=mono["pack"])
+    assert got["passed"] and "merge_trust_note" not in got and record.exists()
+
+
 def test_endpoint_resolves_with_a_reproducing_test(mono) -> None:
     from auditor.agent_pack import load_pack
 

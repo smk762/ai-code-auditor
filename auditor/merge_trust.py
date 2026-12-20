@@ -305,6 +305,9 @@ _GIT_DIFF = ("-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "-c
 # As sent first. Whitespace repair only for a patch that doesn't apply as sent (one whose context lost its trailing
 # blanks on the way here).
 APPLY_MODES = ("--whitespace=nowarn", "--whitespace=fix")
+REPAIRED_NOTE = ("not recorded for merge trust: the patch applied only after git repaired its whitespace, so what was "
+                 "tested may differ from your branch. Send `git diff --binary` byte for byte (trailing blanks and "
+                 "carriage returns kept) and validate again.")
 
 
 def apply_patch(tree: Path, patch_file: Path) -> tuple[str, str]:

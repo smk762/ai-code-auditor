@@ -166,6 +166,16 @@ def test_a_write_is_refused_anywhere_but_a_plain_file_inside_the_worktree(tree: 
     assert not (tree / "pkg" / "big.py").exists()
 
 
+def test_the_patch_of_a_crlf_file_applies_byte_for_byte(tree: Path) -> None:
+    wt = fix_loop.Worktree(tree)
+    wt.write_file("pkg/crlf.py", "a = 1\r\nb = 2\r\n")
+    patch = wt.patch()
+    assert "+a = 1\r\n+b = 2\r\n" in patch
+    wt.discard()
+    subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], cwd=tree, input=patch.encode(), check=True, timeout=60)
+    assert (tree / "pkg" / "crlf.py").read_bytes() == b"a = 1\r\nb = 2\r\n"
+
+
 def test_reads_show_the_sessions_own_edits_and_an_edit_must_be_unambiguous(tree: Path) -> None:
     wt = fix_loop.Worktree(tree)
     wt.write_file("pkg/new.py", "MARKER_ONE = 1\nMARKER_ONE = 1\n")

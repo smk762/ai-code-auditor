@@ -64,7 +64,8 @@ MAX_AGE_S = 7 * 86400
 _SHA_LENGTHS = (40, 64)
 # The code that runs and judges a patched suite run: any change to it starts afresh. Read, never imported.
 _CODE = ("validator.py", "netns.py", "validate_node.py", "validate_base_cache.py", "contracts.py", "tripwire.py",
-         "validate_result_cache.py", "validate_base.py", "validate_cache.py", "proc.py", "safe_paths.py")
+         "validate_result_cache.py", "validate_base.py", "validate_cache.py", "proc.py", "safe_paths.py",
+         "merge_trust.py")  # merge_trust.apply_patch makes the tree the suite runs on
 
 _envs: contextvars.ContextVar[list[Path] | None] = contextvars.ContextVar("validate_result_envs", default=None)
 

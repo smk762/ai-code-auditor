@@ -193,6 +193,25 @@ def test_endpoint_leaves_a_re_landed_revert_unverified_until_a_person_reviews(mo
     assert reviewed["pack"]["status"] == "resolved" and reviewed["pack"]["evidence"] == "repro", reviewed["pack"]
 
 
+@pytest.mark.parametrize("bar", ["1", "0"])
+def test_endpoint_reads_the_change_git_made_for_the_reland_guard(mono, tmp_path, monkeypatch, bar: str) -> None:
+    monkeypatch.setenv("AI_AUDIT_EVIDENCE_BAR", bar)
+    repo = tmp_path / "mono"
+    now = time.time()
+    _commit(repo, {"svc/app/extra.py": EXTRA_SRC}, "extras", now - 2 * DAY)
+    (repo / "svc/app/extra.py").unlink()
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "Revert \"extras\"", when=now - DAY)
+    re_add = (f"--- /dev/null\n+++ b/svc/app/extra.py\n@@ -0,0 +1,{len(EXTRA)} @@\n"
+              + "".join(f"+{line}\n" for line in EXTRA))
+    not_applied = "--- a/notes.py\n+++ b/notes.py\n" + "".join(
+        f"+    note_{i} = some_other_value({i}, kept=False)\n" for i in range(len(EXTRA) * 4))  # no hunk: git skips it
+
+    body = _post(patch=not_applied + FIX + NEW_TEST + re_add, pack_id=mono["pack"])
+    assert body["passed"] and body["pack"]["status"] == "unverified", body["pack"]
+    assert body["pack"]["reason"].startswith("re-lands ")
+
+
 def test_endpoint_keeps_the_reland_guard_with_the_evidence_bar_off(mono, tmp_path, monkeypatch) -> None:
     # AI_AUDIT_EVIDENCE_BAR=0 skips the evidence, not the guard: a person's revert still stands (audit_api).
     from auditor.agent_pack import load_pack

@@ -97,12 +97,13 @@ def test_a_change_in_the_validator_its_isolation_or_ci_python_is_a_miss(tmp_path
     assert _kept(tmp_path).get() is None
 
 
-def test_the_validator_version_follows_the_validators_code(monkeypatch) -> None:
+@pytest.mark.parametrize("module", ["netns.py", "merge_trust.py"])
+def test_the_validator_version_follows_the_validators_code(monkeypatch, module: str) -> None:
     validate_result_cache.validator_version.cache_clear()
     before = validate_result_cache.validator_version()
     validate_result_cache.validator_version.cache_clear()
     real = Path.read_bytes
-    monkeypatch.setattr(Path, "read_bytes", lambda self: real(self) + (b"#" if self.name == "netns.py" else b""))
+    monkeypatch.setattr(Path, "read_bytes", lambda self: real(self) + (b"#" if self.name == module else b""))
     try:
         assert validate_result_cache.validator_version() != before
     finally:
