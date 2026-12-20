@@ -11,10 +11,19 @@ can be judged later.
 
 Only rates, costs and percentiles over rows belong here. A count per night doesn't: a window that ends during a night
 counts an unfinished one as whole, so a steady loop reads as a falling one.
+
+**Noise.** Two weeks with no change between them still differ, and one night's rows rise and fall together (a refused
+provider, a bad batch), so a margin from the row count is far too small. :func:`margin` resamples whole days. Tried on
+14 real days dealt at random into two weeks (2026-12-20), where any verdict is a false alarm: with no margin about
+half were "worse", with a margin from the rows 23 to 42%, from the days 2.5 to 5%. A metric is listed here only if it
+passes that test at 10%: ``validate_patch_p95_s`` (13 to 20%) and ``validate_patch_429_and_422_share`` (9 to 11%) stay
+a person's to read.
 """
 from __future__ import annotations
 
 import json
+import math
+import random
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -114,11 +123,6 @@ def _usd_per_resolve(rows: list[Row], _since: datetime, _until: datetime) -> Rea
     return (_usd(paid) / n if n else None), n
 
 
-def _p95_s(rows: list[Row], _since: datetime, _until: datetime) -> Reading:
-    ms = sorted(float(r.get("ms") or 0) for r in rows if r.get("status") == 200)
-    return (ms[int(0.95 * (len(ms) - 1))] / 1000 if ms else None), len(ms)
-
-
 def _hours_per_week(rows: list[Row], since: datetime, until: datetime) -> Reading:
     weeks = (until - since) / timedelta(days=7)
     return (sum(float(r.get("ms") or 0) for r in rows) / 3.6e6 / weeks if rows and weeks else None), len(rows)
@@ -142,9 +146,6 @@ METRICS: dict[str, Metric] = {
     "pack_loop_usd_per_session": Metric("sessions", "down", 10, "API spend per API-billed session", _usd_per_session),
     "pack_loop_usd_per_resolve": _RESOLVE_USD,
     "pack_loop_usd_per_resolved_pack": _RESOLVE_USD,
-    "validate_patch_p95_s": Metric("validations", "down", 300, "95th percentile of answered runs, seconds", _p95_s),
-    "validate_patch_429_and_422_share": Metric("validations", "down", 300, "share of requests refused 429 or 422",
-                                               lambda r, _s, _u: _share(r, lambda x: x.get("status") in (422, 429))),
     "validate_patch_hours_per_week": Metric("validations", "down", 500, "hours of validate_patch a week",
                                             _hours_per_week),
 }
@@ -179,3 +180,43 @@ def baseline(logs: Logs, name: str, at: datetime, recorded: Any, min_n: int = 0)
             if got["n"] >= min_n:
                 break
     return found
+
+
+MIN_DAYS = 3  # a side with fewer days of work has no spread to speak of
+RESAMPLES = 400
+# Student's t, one-sided 95%, by degrees of freedom: with a week a side the normal's 1.645 is too small
+_T95 = {4: 2.132, 5: 2.015, 6: 1.943, 7: 1.895, 8: 1.860, 9: 1.833, 10: 1.812, 12: 1.782, 15: 1.753, 20: 1.725, 30: 1.697}
+
+
+def _spread(logs: Logs, name: str, since: datetime, until: datetime) -> tuple[float, int] | None:
+    """(the standard error of a window's reading, its days), from resampling its 24-hour days; None with fewer than
+    :data:`MIN_DAYS` that have rows. A day before the log's first row is no day; a later one with no rows is."""
+    m, day = METRICS[name], timedelta(days=1)
+    days = [getattr(logs, m.kind)(since + i * day, min(since + (i + 1) * day, until))
+            for i in range(math.ceil((until - since) / day))]
+    while days and not days[0]:
+        days.pop(0)
+    if sum(map(bool, days)) < MIN_DAYS:
+        return None
+    rng, values = random.Random(0), []  # seeded: the same logs give the same verdict
+    start, end = until - len(days) * day, until
+    for _ in range(RESAMPLES):
+        value, _n = m.read([r for d in rng.choices(days, k=len(days)) for r in d], start, end)
+        if value is not None:
+            values.append(value)
+    if len(values) < RESAMPLES / 2:
+        return None
+    mean = sum(values) / len(values)
+    k = len(days)
+    # resampling k days understates the spread by (k - 1) / k
+    return math.sqrt(sum((v - mean) ** 2 for v in values) / (len(values) - 1) * k / (k - 1)), k
+
+
+def margin(logs: Logs, name: str, before: tuple[datetime, datetime], after: tuple[datetime, datetime]) -> float | None:
+    """The largest difference between the two windows that chance alone explains (one-sided 95%), or None when either
+    has too few days to tell."""
+    a, b = _spread(logs, name, *before), _spread(logs, name, *after)
+    if a is None or b is None:
+        return None
+    df = a[1] + b[1] - 2
+    return round(_T95[max(k for k in _T95 if k <= max(df, 4))] * math.hypot(a[0], b[0]), 4)

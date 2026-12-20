@@ -281,3 +281,20 @@ def test_an_unknown_gulf_is_refused_and_the_cli_passes_it_through(tmp_path: Path
     monkeypatch.setattr(sys, "argv", ["ai-audit", "harness-change", "list"])
     cli.main()
     assert "specification: 1 waiting" in capsys.readouterr().out
+
+
+SHARE = {"rate": True, "threshold": 0.2}
+
+
+@pytest.mark.parametrize("gate, before, after, want", [
+    (SHARE, (0.0586, 3552), (0.0608, 970), "as_expected"),   # hc-20261216-b286a0, recorded as contrary
+    (SHARE, (0.0875, 2799), (0.1579, 114), "contrary"),      # hc-20261130-271086
+    (SHARE, (0.1438, 1655), (0.1800, 1328), "contrary"),     # hc-20261207-2aa157
+    ({"rate": True, "threshold": 0.0}, (0.0, 18), (0.0556, 18), "contrary"),  # no failure is tolerated: one counts
+    ({"rate": False, "threshold": 0.2}, (0.0586, 3552), (0.0608, 970), "contrary"),
+    (None, (0.0586, 3552), (0.0608, 970), "contrary"),
+])
+def test_a_share_gates_small_move_is_chance_unless_no_failure_is_tolerated(gate, before, after, want) -> None:
+    b, a = ({"value": v, "n": n, "min_n": 5} for v, n in (before, after))
+    change = {"better": "down", "expect": "hold", "before": b}
+    assert hc.verdict(change, a, hc.share_margin(gate, b, a)) == want

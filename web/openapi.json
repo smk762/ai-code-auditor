@@ -12983,6 +12983,17 @@
             ],
             "title": "Final"
           },
+          "margin": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Margin"
+          },
           "source": {
             "anyOf": [
               {
