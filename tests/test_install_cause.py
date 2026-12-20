@@ -23,6 +23,16 @@ HOST = "npm.private.example"
     (f"no package-lock.json at https://{HOST}", ""),  # only the validator's own words, whole
     (f"not installed: lockfile package 'x' resolves outside the allowed registries ('https://{HOST}')",
      ": the lockfile or package.json asks for something validate_patch doesn't install"),
+    ("ERROR: No matching distribution found for pytest-timeout==99", ": a package or version was not found"),
+    ("npm error notarget No matching version found for connect-timeout@99.0.0.", ": a package or version was not found"),
+    ("npm error notarget No matching version found for aws-cdk@2.403.0.", ": a package or version was not found"),
+    ("foo.c:401:12: error: unknown type name 'x'", ""),
+    ("npm error sha512-ab-403/E401/404+timeout== integrity checksum failed", ""),
+    ("ERROR: HTTP error 403 while getting x", ": the package index refused access (401 or 403)"),
+    ("npm error 404 Not Found - GET x", ": a package or version was not found"),
+    (f"NewConnectionError: {HOST}: Temporary failure in name resolution\nERROR: Could not find a version for x",
+     ": the package index could not be reached"),
+    (f"ReadTimeoutError({HOST})\nERROR: No matching distribution found for x", ": the install timed out"),
     (f"something else at https://{HOST}", ""),
 ])
 def test_only_fixed_words_come_out(err: str, cause: str) -> None:
@@ -35,6 +45,9 @@ def test_only_fixed_words_come_out(err: str, cause: str) -> None:
     ("cannot import name 'f' from 'app.calc' (/tmp/x/repo/app/calc.py)",
      "cannot import name 'f' from 'app.calc' (calc.py)"),
     ("svc/tests/test_a.py: no module", "svc/tests/test_a.py: no module"),
+    ("rootdir:/home/someone/repo", "rootdir:repo"),
+    ("No such file: '/home/some one/my repo/a.txt'", "No such file: 'a.txt'"),
+    (f"bad url https://{HOST}/simple/x", "bad url <url>"),
 ])
 def test_host_folders_are_cut(text: str, out: str) -> None:
     assert without_host_dirs(text) == out

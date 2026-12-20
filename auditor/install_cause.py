@@ -15,11 +15,19 @@ _MANIFEST = r"(?:package|package-lock|npm-shrinkwrap)\.json"
 # ensure_node_modules' own refusals, whole: they hold nothing of the installer's
 _OWN_RE = re.compile(rf"no {_MANIFEST}(?: \(yarn and pnpm lockfiles aren't supported\))?|"
                      rf"{_MANIFEST} is a symlink, not followed")
+# Each pattern wants the installer's own wording around a word or number: a package can be named pytest-timeout, and a
+# version, a hash or a compiler's line number can hold 403. The network first: pip that can't reach its index goes on
+# to say it could not find a version.
 _CAUSES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.IGNORECASE), cause) for p, cause in (
-    (r"timed out|time-?out\b|ETIMEDOUT", TIMED_OUT),
-    (r"\b(?:E?401|E?403)\b|ENEEDAUTH", "the package index refused access (401 or 403)"),
-    (r"no matching (?:distribution|version)|could not find a version|\bETARGET\b|\bE?404\b",
-     "a package or version was not found"),
+    (r"\btimed out\b|\bE(?:SOCKET)?TIMEDOUT\b|\b(?:network|read|connect|connection|socket|request|gateway) time-?out\b|"
+     r"Timeout(?:Error|Expired)\b", TIMED_OUT),
+    (r"\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ENETUNREACH)\b|name resolution|name or service not known|"
+     r"getaddrinfo|NewConnectionError|connection (?:refused|reset|aborted)|network is unreachable",
+     "the package index could not be reached"),
+    (r"\bcode E40[13]\b|\berror:? 40[13]\b|\b401 (?:Client Error|Unauthorized)|\b403 (?:Client Error|Forbidden)|"
+     r"\bENEEDAUTH\b", "the package index refused access (401 or 403)"),
+    (r"no matching (?:distribution|version)|could not find a version|\bcode (?:ETARGET|E404)\b|\berror:? 404\b|"
+     r"\b404 (?:Client Error|Not Found)", "a package or version was not found"),
     (r"^not installed: ", "the lockfile or package.json asks for something validate_patch doesn't install"),
 ))
 
@@ -31,9 +39,11 @@ def public_cause(err: str) -> str:
     return next((f": {cause}" for rx, cause in _CAUSES if rx.search(err)), "")
 
 
-_HOST_DIR_RE = re.compile(r"(?<![\w.:/])/(?:[^\s/'\":()]+/)+")
+_URL_RE = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s'\"]+", re.IGNORECASE)
+_QUOTED_DIR_RE = re.compile(r"(?<=['\"(])/[^'\"()\n]*/")  # closed by a quote or bracket, so it may hold spaces
+_HOST_DIR_RE = re.compile(r"(?<![\w./])/(?:[^\s/'\":()]+/)+")
 
 
 def without_host_dirs(text: str) -> str:
-    """*text* with each absolute path cut to its last part: pytest names this host's temp folders."""
-    return _HOST_DIR_RE.sub("", text)
+    """*text* with each absolute path cut to its last part and each URL gone: pytest names this host's folders."""
+    return _HOST_DIR_RE.sub("", _QUOTED_DIR_RE.sub("", _URL_RE.sub("<url>", text)))

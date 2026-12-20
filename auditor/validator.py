@@ -1714,7 +1714,13 @@ def _env_gap_cause(res: ValidationResult, root: Path, tree: Path, changed: list[
     for p in (Path(f) for f in changed if not (tree / f).is_file()):
         if p.is_relative_to(here):
             parts = p.relative_to(here).with_suffix("").parts
-            removed.append("." + ".".join(parts[1:] if parts[0] == "src" else parts) + ".")
+            removed.append("." + ".".join(parts) + ".")
+            if parts[0] == "src":
+                removed.append("." + ".".join(parts[1:]) + ".")
+            # a package gone whole from beside the tests, whose folder pytest puts on the path (tests/helpers/)
+            gone = tree / p.parent
+            if not gone.exists() and any(gone.parent.glob("test_*.py")):
+                removed.append(f".{gone.name}.")
     own: list[str] = []
     unsure: list[str] = []
     lacks: list[str] = []

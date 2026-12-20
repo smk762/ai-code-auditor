@@ -214,6 +214,28 @@ def test_a_missing_module_is_placed_by_what_the_repo_holds(tmp_path: Path, host_
     assert "svc: " + why in r.lint_only_why
 
 
+@pytest.mark.parametrize("deleted,imported", [("svc/tests/helpers/new.py", "helpers"), ("svc/src/foo.py", "src.foo"),
+                                              ("svc/src/foo.py", "foo")])
+def test_a_deleted_module_is_the_patchs_doing_wherever_it_lived(tmp_path: Path, host_python, deleted, imported) -> None:
+    _write(tmp_path, {"svc/requirements.txt": "", "svc/src/keep.txt": "",
+                      "svc/tests/test_a.py": f"import {imported}\n\ndef test_a():\n    pass\n"})
+    r = validate_patch_tree(_Repo(), tmp_path, [deleted, "svc/tests/test_a.py"])
+    assert r.lint_only_why == [f"svc: the tests can't load {imported} (repo code, by name)"]
+
+
+def test_a_sandbox_that_fails_to_start_is_named_without_host_folders(tmp_path: Path, host_python, monkeypatch, caplog) -> None:
+    from auditor import awaiting_evidence, netns
+
+    _write(tmp_path, {"svc/requirements.txt": "", "svc/tests/test_a.py": "def test_a():\n    pass\n"})
+    real = netns.setup_failed
+    monkeypatch.setattr(netns, "setup_failed", lambda code, out: real(
+        netns.EXIT_SETUP_FAILED, f"{netns.SENTINEL} mount /home/someone/x: EPERM"))
+    r = validate_patch_tree(_Repo(), tmp_path, ["svc/tests/test_a.py"])
+    assert r.tool == "skipped" and "/home/someone" not in r.skipped_reason and "/home/someone" in caplog.text
+    body = {"passed": False, "skipped": True, "skipped_reason": r.skipped_reason, "errors": r.errors}
+    assert awaiting_evidence.classify(body, ["p"])[0] == "env"  # tried again another night
+
+
 def test_a_renamed_symbol_is_not_blamed_on_the_env(tmp_path: Path, host_python) -> None:
     _write(tmp_path, {"svc/requirements.txt": "", "svc/app/calc.py": "def g():\n    pass\n",
                       "svc/tests/test_a.py": "from app.calc import f\n\ndef test_f():\n    assert f\n"})

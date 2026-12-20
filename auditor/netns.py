@@ -548,11 +548,17 @@ def plan_for(root: Path) -> Plan:
     return Plan(isolate=isolate, note=note, fs=True, root=Path(root))
 
 def setup_failed(returncode: int, output: str) -> str:
-    """The wrapper's own error when it, not the command, failed (the command never ran), else ``""``."""
+    """The wrapper's own error when it, not the command, failed (the command never ran), else ``""``.
+    Host folders are cut from it (and logged): callers put it in a skip reason, which is posted on PRs."""
+    from auditor.install_cause import without_host_dirs
+
     if returncode != EXIT_SETUP_FAILED:
         return ""
     line = next((ln for ln in (output or "").splitlines() if ln.startswith(SENTINEL)), "")
-    return line[len(SENTINEL):].strip() if line else ""
+    why = line[len(SENTINEL):].strip() if line else ""
+    if why:
+        logger.warning("the sandbox failed to start: %s", why)
+    return without_host_dirs(why)
 
 
 if __name__ == "__main__":
