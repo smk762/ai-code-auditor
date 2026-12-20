@@ -1,13 +1,14 @@
 """auditor/install_cause.py: what a failed install may say in public, and that the readers of it still understand."""
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
 import pytest
 
 from auditor import awaiting_evidence, outcome_causes, validate_node
-from auditor.install_cause import public_cause, without_host_dirs
+from auditor.install_cause import public_cause, without_host_dirs, without_passed_retries
 from auditor.validator import validate_patch_tree
 
 HOST = "npm.private.example"
@@ -68,6 +69,29 @@ def test_a_huge_forged_line_is_cut_before_it_is_cleaned() -> None:
         t0 = time.monotonic()
         assert len(without_host_dirs(line)) <= 1000
         assert time.monotonic() - t0 < 1
+
+
+@pytest.mark.parametrize("text", ["timeout,", "timeout", "no package", "WARNING: Retrying (Retry(", "E_", "a 40"])
+def test_a_huge_install_error_costs_next_to_nothing(text: str) -> None:
+    """A refusal quotes the patch's package.json, and npm quotes names from it."""
+    for err in (text * 100_000, "not installed: " + text * 100_000):
+        t0 = time.monotonic()
+        public_cause(err)
+        assert time.monotonic() - t0 < 1
+
+
+def test_a_refused_dependency_is_quoted_short() -> None:
+    pkg = json.dumps({"dependencies": {"timeout," * 10_000: "file:x"}}).encode()
+    why = validate_node.install_refusal(pkg, b"{}")
+    assert "is not a registry version" in why and len(why) < 300
+
+
+def test_retries_pip_recovered_from_do_not_survive_the_cut_tail() -> None:
+    retry = "WARNING: Retrying (Retry(total={}, connect=None)) after connection broken by 'NewConnectionError(" + "x" * 300
+    out = "\n".join([*(retry.format(n) for n in (4, 3, 2)), "ERROR: No matching distribution found for x"])
+    assert public_cause(without_passed_retries(out).strip()[-800:]) == ": a package or version was not found"
+    out = "\n".join([*(retry.format(n) for n in (1, 0)), "ERROR: No matching distribution found for x"])
+    assert public_cause(without_passed_retries(out).strip()[-800:]) == ": the package index could not be reached"
 
 
 class _Repo:

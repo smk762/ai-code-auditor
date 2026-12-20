@@ -13,6 +13,7 @@ import re
 TIMED_OUT = "the install timed out"
 _MANIFEST = r"(?:package|package-lock|npm-shrinkwrap)\.json"
 # ensure_node_modules' own refusals, whole: they hold nothing of the installer's
+_MAX_ERR, _MAX_CHARS = 2000, 1000
 _OWN_RE = re.compile(rf"no {_MANIFEST}(?: \(yarn and pnpm lockfiles aren't supported\))?|"
                      rf"{_MANIFEST} is a symlink, not followed")
 # Each pattern wants the installer's own wording around a word or number: a package can be named pytest-timeout, and a
@@ -21,7 +22,7 @@ _OWN_RE = re.compile(rf"no {_MANIFEST}(?: \(yarn and pnpm lockfiles aren't suppo
 _CAUSES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.IGNORECASE), cause) for p, cause in (
     # Any "timeout" but a package's name (pytest-timeout, timeout==1): a missed one is never tried again, and npm has
     # many (idle, response, transfer, "Timeout connecting to host").
-    (r"\btimed out\b|\bE[A-Z_]*TIMED?OUT\b|(?<![\w'\"./@-])time-?out\b(?!\S*[=@<>~])|Timeout(?:Error|Expired)\b",
+    (r"\btimed out\b|\bE[A-Z_]*TIMED?OUT\b|(?<![\w'\"./@-])time-?out\b(?!\S{0,80}[=@<>~])|Timeout(?:Error|Expired)\b",
      TIMED_OUT),
     (r"\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ENETUNREACH)\b|name resolution|name or service not known|"
      r"getaddrinfo failed|NewConnectionError|connection (?:refused|reset|aborted)|network is unreachable",
@@ -35,16 +36,22 @@ _CAUSES: tuple[tuple[re.Pattern[str], str], ...] = tuple((re.compile(p, re.IGNOR
 _RETRIED_RE = re.compile(r"^.*WARNING: Retrying \(Retry\(.*$", re.MULTILINE)
 
 
+def without_passed_retries(output: str) -> str:
+    """pip's *output* without its "Retrying" warnings when it got through in the end: they aren't why it failed. Done
+    before a caller keeps only the end of the output, which can start halfway through such a line."""
+    return output if "Retry(total=0" in output else _RETRIED_RE.sub("", output)
+
+
 def public_cause(err: str) -> str:
     """The cause to add after "did not build" or "npm ci failed": ``": <fixed text>"``, or "" for an unknown one."""
-    if _OWN_RE.fullmatch(err.strip()):
-        return f": {err.strip()}"
-    if "Retry(total=0" not in err:  # pip got through in the end: a retry it warned about isn't why it failed
-        err = _RETRIED_RE.sub("", err)
+    # Cut short before any pattern runs: the text can quote a package.json of any size, and this runs in the API
+    # process under no timeout. An installer's error is at its end, the validator's own refusal at its start.
+    err = (err[:_MAX_ERR] if err.startswith("not installed: ") else without_passed_retries(err[-_MAX_ERR:])).strip()
+    if _OWN_RE.fullmatch(err):
+        return f": {err}"
     return next((f": {cause}" for rx, cause in _CAUSES if rx.search(err)), "")
 
 
-_MAX_CHARS = 1000
 _URL_RE = re.compile(r"\b[a-z][a-z0-9+.-]{0,30}://[^\s'\"]+", re.IGNORECASE)
 _QUOTED_DIR_RE = re.compile(r"(?<=['\"(])/[^'\"()\n]*/")  # closed by a quote or bracket, so it may hold spaces
 _HOST_DIR_RE = re.compile(r"(?<![\w./])/(?:[^\s/'\":()]+/)+")

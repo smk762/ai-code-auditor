@@ -226,7 +226,8 @@ def test_a_deleted_module_is_the_patchs_doing_wherever_it_lived(tmp_path: Path, 
 
 def test_a_deleted_folder_of_tests_is_no_module_of_the_repos(tmp_path: Path, host_python) -> None:
     _write(tmp_path, {"svc/requirements.txt": "", "svc/tests/test_a.py": "import zzredis\n\ndef test_a():\n    pass\n"})
-    r = validate_patch_tree(_Repo(), tmp_path, ["svc/tests/zzredis/test_c.py", "svc/tests/test_a.py"])
+    r = validate_patch_tree(_Repo(), tmp_path, ["svc/tests/zzredis/__init__.py", "svc/tests/zzredis/test_c.py",
+                                            "svc/tests/test_a.py"])
     assert r.lint_only_why == ["svc: the env lacks zzredis"]
 
 
