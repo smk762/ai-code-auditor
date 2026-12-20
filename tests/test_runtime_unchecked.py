@@ -93,9 +93,64 @@ def test_the_flag_changes_no_status_headline_or_gate(monkeypatch) -> None:
     assert "runtime_unchecked" not in flagged["headline"]
 
 
+# Modules that may name the runtime-unchecked report. It is for people to read: the report itself, the
+# metrics writer that attaches it (outside the headline and every gate), and the page that shows it.
+# Anything else that resolves, closes or gates packs must not read it. The allowlist only shrinks the
+# scan; a new or renamed module is covered because the scan walks the package, not a fixed tuple.
+MAY_NAME_RUNTIME_UNCHECKED = {
+    "runtime_unchecked": "the report",
+    "trust_metrics": "writes the report",
+    "ui_trust": "shows it to people",
+}
+_SKIP_PARTS = frozenset({"tests", "test", "__pycache__"})
+
+
+def _module_name(root: Path, path: Path) -> str:
+    """Import name from the path relative to *root*. A top-level file stays its stem, so the allowlist
+    still matches; a package ``__init__`` is the package, not a stem every package would share."""
+    rel = path.relative_to(root).with_suffix("")
+    parts = [part for part in rel.parts if part != "__init__"]
+    return ".".join(parts) or rel.as_posix()
+
+
+def _package_modules(root: Path) -> list[Path]:
+    """Every .py file under the package, recursively, excluding a test directory."""
+    return [p for p in root.rglob("*.py") if not _SKIP_PARTS & set(p.relative_to(root).parts)]
+
+
+def _modules_naming_runtime_unchecked(root: Path) -> set[str]:
+    return {_module_name(root, p) for p in _package_modules(root)
+            if "runtime_unchecked" in p.read_text(encoding="utf-8")}
+
+
 def test_nothing_that_resolves_closes_or_gates_packs_reads_it() -> None:
     root = Path(ru.__file__).resolve().parent
-    for mod in ("evidence", "validator", "class_packs", "pack_gc", "revalidate", "agent_pack", "trust_eval",
-                "autonomy", "extraction", "structure_packs", "outcome_causes", "harness_changes", "audit_api"):
-        src = (root / f"{mod}.py").read_text(encoding="utf-8")
-        assert "runtime_unchecked" not in src, f"{mod}.py reads the runtime-unchecked report: it is for people to read"
+    modules = {_module_name(root, p) for p in _package_modules(root)}
+    assert modules, "the package has no modules to scan"
+    # every module is scanned or explicitly exempt: a name not in the allowlist was read
+    naming = _modules_naming_runtime_unchecked(root)
+    assert naming <= modules
+    assert naming - set(MAY_NAME_RUNTIME_UNCHECKED) == set(), (
+        f"{sorted(naming - set(MAY_NAME_RUNTIME_UNCHECKED))} read the runtime-unchecked report: "
+        "it is for people to read")
+    # a stale exemption must not survive a rename: every allowlisted module still names the report
+    assert set(MAY_NAME_RUNTIME_UNCHECKED) <= naming, (
+        f"drop {sorted(set(MAY_NAME_RUNTIME_UNCHECKED) - naming)} from MAY_NAME_RUNTIME_UNCHECKED")
+    # the old fixed tuple is not the scan: nested modules (routes, api_models) are in it too
+    assert {"evidence", "validator", "audit_api", "routes", "api_models"} <= modules
+
+
+def test_nested_modules_that_read_the_report_are_covered(tmp_path: Path) -> None:
+    """A fixed tuple of top-level names never sees a subpackage or a new module. The scan walks every
+    .py file under the package and skips the test directory."""
+    package = tmp_path / "auditor"
+    (package / "gates").mkdir(parents=True)
+    (package / "tests").mkdir()
+    (package / "runtime_unchecked.py").write_text("the runtime_unchecked report\n", encoding="utf-8")
+    (package / "quiet.py").write_text("unrelated\n", encoding="utf-8")
+    (package / "gates" / "new_gate.py").write_text("reads runtime_unchecked\n", encoding="utf-8")
+    (package / "gates" / "__init__.py").write_text("# runtime_unchecked\n", encoding="utf-8")
+    (package / "tests" / "test_skip.py").write_text("runtime_unchecked in a test\n", encoding="utf-8")
+    assert _modules_naming_runtime_unchecked(package) == {"runtime_unchecked", "gates.new_gate", "gates"}
+    assert _module_name(package, package / "quiet.py") in {
+        _module_name(package, p) for p in _package_modules(package)}
