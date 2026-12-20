@@ -3,8 +3,10 @@ check, the routes and the CLI."""
 from __future__ import annotations
 
 import copy
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pytest
 import yaml
@@ -38,6 +40,34 @@ def _record(cfg: Path, out: Path, outcome: str, now: datetime, **kw) -> standing
 
 def test_the_checked_in_jobs_load() -> None:
     assert standing_agents.load(profile.REPO_ROOT / "config/standing_agents.yaml")
+
+
+# cadence.when is words plus a time zone (the file header). UTC/GMT, or an IANA name zoneinfo accepts.
+_ZONE = re.compile(r"\b(?:UTC|GMT|[A-Za-z_]+/[A-Za-z0-9_+-]+)\b")
+
+
+def _names_a_zone(when: str) -> bool:
+    for name in _ZONE.findall(when):
+        if name in ("UTC", "GMT"):
+            return True
+        try:
+            ZoneInfo(name)
+        except ZoneInfoNotFoundError:
+            continue
+        else:
+            return True
+    return False
+
+
+def test_each_cadence_when_names_a_time_zone() -> None:
+    """'the host's clock' is not a zone, so a missed run cannot be read from the config alone."""
+    jobs = standing_agents.load(profile.REPO_ROOT / "config/standing_agents.yaml")
+    assert jobs
+    missing = sorted(agent.id for agent in jobs.values() if "host's clock" in agent.when or not _names_a_zone(agent.when))
+    assert missing == []
+    # The host clock the timers use (docker-compose TZ default) is Australia/Perth, same as agent-box-trial.
+    for aid in ("conflict-resolution-bot", "red-ci-bot", "review-bot", "merge-bot", "issues-audit-bot"):
+        assert "Australia/Perth" in jobs[aid].when
 
 
 LEAVES = [(k,) for k in ("started", "responsibility", "operations", "cadence", "key_result", "engagement", "term")] + [
