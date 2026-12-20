@@ -22,6 +22,7 @@ provider's OpenAI-compatible endpoint. It is built so that a weaker or a misled 
   the full rate, and a full reply) and stops if that would pass the session's cap. A turn is then charged what the
   provider bills: the part of the prompt it read from its cache at the cache rate (``providers.cached_tokens``); the ledger's ``pack_loop`` lane and the provider's
   monthly cap are checked and held per turn (``spend_ledger``), and every turn is recorded with the agent.
+- **A turn cap** (:data:`MAX_TURNS`), with :data:`EXTRA_TURNS` more, once, for a session that has edited a file by then.
 - **Evidence as for anyone.** Only ``validate_patch`` resolves the pack. The model may ask for it
   ``max_validates`` times. A pass that resolves opens a PR ready for review; a pass the evidence bar leaves
   ``unverified``, or a run that couldn't finish, opens a draft that says what it waits for; a fail opens nothing.
@@ -76,6 +77,7 @@ MAX_OUTPUT_TOKENS = 8000
 MAX_TOOL_BYTES = 400_000   # tool output handed to the model over one session
 MAX_READ_BYTES = 8_000     # one tool result: every later turn resends it, so a read is kept to what a fix needs
 MAX_WRITE_BYTES = 200_000  # one file the model writes
+EXTRA_TURNS = 10           # once, for a session that has edited a file by MAX_TURNS (see _edited)
 LOW_TURNS = 5              # from here on the model is told to wrap up
 MAX_NUDGES = 2             # replies without a tool call before the session ends
 MAX_SUMMARY_CHARS = 1500
@@ -190,6 +192,7 @@ WRITE_TOOLS = [
 DIFF_TOOL = _fn("read_diff", "Read what the PR changes in one file, from a line of that diff on.",
                 {"path": _PATH, "start": {"type": "integer", "description": "first line of the diff to show, from 1"}},
                 ["path"])
+WRITE_NAMES = frozenset(t["function"]["name"] for t in WRITE_TOOLS)
 FILE_TOOLS = frozenset(t["function"]["name"] for t in (*READ_TOOLS, *WRITE_TOOLS, DIFF_TOOL))
 _SUMMARY = {"type": "string", "description": "what you changed and why, in a few plain sentences"}
 PACK_TOOLS = [*READ_TOOLS, *WRITE_TOOLS,
@@ -556,10 +559,19 @@ def _read_handlers(wt: Worktree) -> dict[str, Handler]:
     }
 
 
-def _limits(chat: Chat, tools: list[dict[str, Any]]) -> str:
-    """What the session has left, as the loop enforces it: a line for the end of a turn's last message."""
-    left = MAX_TURNS - chat.turns
-    line = (f"\n\n[loop: {left} of {MAX_TURNS} turns left; ${chat.spent:.2f} of the ${chat.budget_usd:.2f} cap spent]")
+def _edited(chat: Chat) -> bool:
+    """The session has written to a file. Most that reached :data:`MAX_TURNS` had made their first edit in the last
+    few turns and were cut off before they could validate it, with the reading paid for. A pack session that succeeds
+    ends a median of 2 turns after its first edit, 97% of them within 10 (245 sessions to 2026-12-20)."""
+    return any(r.get("tool") in WRITE_NAMES and not r.get("error") for r in chat.trace)
+
+
+def _limits(chat: Chat, tools: list[dict[str, Any]], turns: int) -> str:
+    """What the session has left of *turns*, as the loop enforces it: a line for the end of a turn's last message."""
+    left = turns - chat.turns
+    line = (f"\n\n[loop: {left} of {turns} turns left; ${chat.spent:.2f} of the ${chat.budget_usd:.2f} cap spent]")
+    if turns > MAX_TURNS:
+        line += " These are extra turns to finish the edits you have made, not to look further."
     if left <= LOW_TURNS:
         ends = " or ".join(n for n in (t["function"]["name"] for t in tools) if n not in FILE_TOOLS)
         line += f" Few turns are left: finish what you have, then call {ends}."
@@ -568,12 +580,22 @@ def _limits(chat: Chat, tools: list[dict[str, Any]]) -> str:
 
 def converse(chat: Chat, tools: list[dict[str, Any]], handlers: dict[str, Handler]) -> End:
     """Run turns until a handler ends the session, or a cap does: ``budget``, ``turns``, ``tool_bytes``,
-    ``silent`` (the model stopped calling tools) or ``error``."""
+    ``silent`` (the model stopped calling tools) or ``error``. A session that has edited a file by the turn cap gets
+    :data:`EXTRA_TURNS` more, once, to finish and validate it; its dollar cap still binds every turn."""
     chat.tools = tools
     chat.prompt_sha = session_archive.prompt_sha(str(chat.messages[0].get("content") or "") if chat.messages else "",
                                                  json.dumps(tools, sort_keys=True))
     tool_bytes = nudges = 0
-    while chat.turns < MAX_TURNS:
+    turns = MAX_TURNS
+
+    def limits() -> str:
+        nonlocal turns
+        if chat.turns >= turns == MAX_TURNS and _edited(chat):
+            turns += EXTRA_TURNS
+            chat.trace.append({"turn": chat.turns, "extra_turns": EXTRA_TURNS})
+        return _limits(chat, tools, turns)
+
+    while chat.turns < turns:
         try:
             msg = chat.turn(tools)
         except (OverBudget, BudgetExceeded) as exc:
@@ -587,7 +609,7 @@ def converse(chat: Chat, tools: list[dict[str, Any]], handlers: dict[str, Handle
                 return End("silent", "the model stopped calling tools")
             chat.messages.append({"role": "user", "content": "Go on with a tool call: finish the work, or end it "
                                                              "with the tool that says you can't."
-                                                             + _limits(chat, tools)})
+                                                             + limits()})
             continue
         end: End | None = None
         for call in calls:
@@ -631,12 +653,12 @@ def converse(chat: Chat, tools: list[dict[str, Any]], handlers: dict[str, Handle
             chat.messages.append({"role": "tool", "tool_call_id": str(call.get("id") or ""), "content": text})
         if end is not None:
             return end
-        chat.messages[-1]["content"] += _limits(chat, tools)
+        chat.messages[-1]["content"] += limits()
         if tool_bytes >= MAX_TOOL_BYTES and nudges >= MAX_NUDGES:
             return End("tool_bytes", f"{tool_bytes} bytes of tool output")
         if tool_bytes >= MAX_TOOL_BYTES:
             nudges += 1
-    return End("turns", f"{MAX_TURNS} turns")
+    return End("turns", f"{turns} turns")
 
 
 _TRAILER = re.compile(r"(?im)^\s*[A-Za-z][A-Za-z-]*:\s")

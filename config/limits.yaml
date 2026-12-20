@@ -20,8 +20,9 @@ spend:
   # USD a budget month per outside provider (auditor/providers.py), each counted on its own, not in total_usd.
   providers:
     gemini_usd: 100  # Google Gemini; was 30, raised 2026-12-16 for Carbon/Hydrogen/Flash comparison arms
-    xai_usd: 250     # xAI (Grok), at list price: the API draws on the Grok plan's weekly limit first, so this bounds
-                     # usage, not the bill; was 110 from 2026-12-10, 250 from 2026-12-19; re-evaluated in January (#501)
+    xai_usd: 400     # xAI (Grok), at list price: the API draws on the Grok plan's weekly limit first, so this bounds
+                     # usage, not the bill; was 110 from 2026-12-10, 250 from 2026-12-19,
+                     # 400 from 2026-12-20 so one-off bursts leave the nightly loop its share; re-evaluated in January (#501)
     openai_usd: 10   # OpenAI
     # Hosted platforms (#571): a model they serve is their spend, whoever made it (vertex_ai/claude-… is Vertex's,
     # not Anthropic's). 0 refuses every call: none is used today. Default 0.
