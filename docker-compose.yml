@@ -12,12 +12,14 @@ x-auditor-base: &auditor-base
   # The Argus suite file, then .env (auditor/env_loader.py): compose lets a later file win, so a checkout's .env
   # overrides the suite file, as on the host. The person's own suite file comes after the host-wide one, so it wins
   # a clash, as env_loader reads it first; compose reads both on the host, so ${HOME} is the person running it.
+  # A bare string is required and fails startup if the file is missing, so each entry is an optional dict.
   env_file:
     - path: /etc/argus/suite.env
       required: false
     - path: ${HOME}/.config/argus/suite.env
       required: false
-    - .env
+    - path: .env
+      required: false
   volumes:
     - ./reports:/app/reports
     - ./graph:/app/graph

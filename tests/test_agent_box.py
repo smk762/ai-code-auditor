@@ -229,6 +229,23 @@ def test_a_network_with_a_route_out_is_refused_and_a_current_proxy_is_kept(tmp_p
     assert ["rm", "-f", CFG.proxy] in d.calls and [c for c in d.calls if c[0] == "run"]
 
 
+@pytest.mark.parametrize("network", [
+    {"Internal": True, "IPAM": {"Config": []}},
+    {"Internal": True, "IPAM": {"Config": [{}]}},
+    {"Internal": True, "IPAM": {"Config": [{"Subnet": ""}]}},
+    {"Internal": True, "IPAM": {}},
+    {"Internal": True},
+])
+def test_a_network_without_a_subnet_is_refused(tmp_path, network):
+    """Docker network inspect can omit the subnet. ensure_infra must refuse that cleanly, not crash on
+    Config[0], and must not hand an empty subnet to the proxy's BOX_ALLOW rule."""
+    cfg = dataclasses.replace(CFG, root=str(tmp_path))
+    d = FakeDocker(network=network)
+    with pytest.raises(agent_box.BoxRefused, match="recreate it with an explicit subnet"):
+        agent_box.ensure_infra(cfg, ["github.com"], run=d)
+    assert not [c for c in d.calls if c[0] == "run"]
+
+
 def test_a_proxy_in_a_restart_loop_is_replaced_with_a_tmpfs_that_survives_a_restart(tmp_path):
     """After a reboot docker restarted the proxy with its tmpfs 755 root: it failed to start every time and still
     read Running true. ensure_infra replaces it, and the new one's tmpfs mode is said outright."""
@@ -395,6 +412,21 @@ def test_wanted_follows_the_env_then_the_config():
     assert agent_box.wanted(on, {}) and not agent_box.wanted(CFG, {})
     assert not agent_box.wanted(on, {agent_box.ENV_VAR: "0"}) and agent_box.wanted(CFG, {agent_box.ENV_VAR: "1"})
     assert agent_box.load_config().enabled  # a person turned it on (2026-12-16); turning it off is a person's commit too
+
+
+def test_a_quoted_false_does_not_enable_the_box(tmp_path):
+    """The box config is operator YAML. A quoted enabled value stays a string; bool("false") is True."""
+    path = tmp_path / "agent_box.yaml"
+    path.write_text('enabled: "false"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="enabled must be a boolean"):
+        agent_box.load_config(path)
+    path.write_text('enabled: "no"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="enabled must be a boolean"):
+        agent_box.load_config(path)
+    path.write_text("enabled: false\n", encoding="utf-8")
+    assert agent_box.load_config(path).enabled is False
+    path.write_text("enabled: true\n", encoding="utf-8")
+    assert agent_box.load_config(path).enabled is True
 
 
 # ── the pack loop's boxed session ────────────────────────────────────────────

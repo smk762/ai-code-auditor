@@ -26,6 +26,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import safe_join, safe_name
+
 from auditor import secret_screen
 from auditor.fsutil import atomic_write_text
 from auditor.spend_ledger import BudgetExceeded, cost_usd, get_ledger
@@ -259,7 +261,8 @@ class Runner:
             self._save_state(state)
 
     def _result_path(self, custom_id: str) -> Path:
-        return self.results_dir / f"{custom_id}.json"
+        name = f"{safe_name(custom_id, label='custom id')}.json"
+        return safe_join(self.results_dir, name, label="batch result")
 
     def _stored(self, custom_id: str) -> Result | None:
         try:

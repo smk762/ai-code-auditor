@@ -132,7 +132,7 @@ def test_the_run_log_cost_corrects_an_under_priced_ledger_row_and_lists_it() -> 
 
 def test_an_estimate_is_never_backed_money_and_never_in_a_verdict(monkeypatch) -> None:
     """Plan sessions and interactive units get an estimate in its own field: never in usd, the backed totals, the
-    waste's backed column or a cheaper-model cell."""
+    waste's backed column, a cheaper-model cell or a verdict."""
     # The Sonnet cell below comes from routing, not from this data: pin it, so a routing change can't drop the cell
     # (red for no reason) and a comparison can't deal the interactive unit out of it (green for no reason).
     monkeypatch.setattr(cost_efficiency, "tier_models", lambda: {"HIGH": [OPUS], "MEDIUM": [SONNET], "LOW": []})
@@ -163,6 +163,44 @@ def test_an_estimate_is_never_backed_money_and_never_in_a_verdict(monkeypatch) -
     cells = [c for c in cost_efficiency.cheaper_model_cells(work) if c["cheaper"] == SONNET]
     assert cells, "expected a Sonnet cheaper-model cell so the interactive unit is actually checked"
     assert all(c["cheaper_side"]["n"] == 0 for c in cells), "an interactive unit is never compared"
+    # An estimate must not change a verdict, and its figure is not written into one. Clearing every estimate and
+    # rebuilding the cells is the check: a leak that only summed estimates_by_agent_week would not touch this.
+    keys = ("action_type", "tier", "cheaper", "dearer", "verdict", "verdict_success", "verdict_resolved")
+    before = [tuple(c[k] for k in keys) for c in cost_efficiency.cheaper_model_cells(work)]
+    for c in cells:
+        assert c["verdict"]
+        assert f"{unit.usd_estimate:.4f}" not in c["verdict"] and f"{by['p9'].usd_estimate:.4f}" not in c["verdict"]
+    saved = [w.usd_estimate for w in work]
+    for w in work:
+        w.usd_estimate = None
+    cleared = [tuple(c[k] for k in keys) for c in cost_efficiency.cheaper_model_cells(work)]
+    assert cleared == before, "an estimate must not change any verdict"
+    for w, est in zip(work, saved, strict=True):
+        w.usd_estimate = est
+    # The waste output's backed column is priced usd only. The interactive unit is waste, so a leak into that column
+    # shows up here; the week-table sum above does not read this output.
+    spent = cost_efficiency.waste(work)
+    backed = sum(w.usd or 0 for w in work if w.kind in cost_efficiency.SESSION_TYPES)
+    assert spent["session_usd"] == pytest.approx(backed)
+    assert spent["wasted_usd"] == pytest.approx(
+        sum(w.usd or 0 for w in work if w.kind in cost_efficiency.SESSION_TYPES and w.bucket == "nothing"))
+    for row in spent["by_cause"]:
+        priced = [w.usd for w in work if w.bucket == "nothing" and (w.cause or "unknown") == row["cause"]
+                  and w.usd is not None]
+        assert row["usd"] == (pytest.approx(sum(priced)) if priced else None)
+    assert any(row["usd"] is None and row["usd_estimate"] == pytest.approx(unit.usd_estimate)
+               for row in spent["by_cause"])
+    rep = cost_efficiency.build(recs, loop_runs=loop, index=index, feedback={}, excluded_rules=[],
+                                since=SINCE, until=NOW, packs=packs)
+    assert rep["waste"]["session_usd"] == pytest.approx(backed)
+    assert rep["waste"]["wasted_usd"] == pytest.approx(spent["wasted_usd"])
+    for row in rep["waste"]["by_cause"]:
+        assert (row["usd"] or 0) == pytest.approx(sum(
+            w.usd or 0 for w in work if w.bucket == "nothing" and (w.cause or "unknown") == row["cause"]
+            and w.usd is not None))
+    text = cost_efficiency.render(rep)
+    assert f"${rep['waste']['session_usd']:,.2f} backed" in text
+    assert f"${by['p9'].usd_estimate:,.2f} backed" not in text
 
 
 # ── cheaper-model cells ──────────────────────────────────────────────────────

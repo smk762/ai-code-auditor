@@ -267,3 +267,22 @@ def test_cli_pr_summary_title_refuses_ids_the_route_would(tmp_path: Path, monkey
     monkeypatch.setattr(sys, "argv", ["ai-audit", "pr-summary", "--title", "--pack", "pack-l-1"])
     cli.main()
     assert capsys.readouterr().out.strip() == "fix(ssrf): [1]"
+
+
+def test_pr_title_stays_within_the_cap_when_the_head_or_tail_is_long() -> None:
+    """#311: a verb and class that the ident rule allows (40 characters each) make ``room`` negative. The path is
+    dropped, but head and tail used to be returned whole, longer than PR_TITLE_CHARS. The pack loop, pr-summary and
+    the conductor use that string as the PR title with no second cut."""
+    cls = "c" * 40
+    # a max class with a max one-pack suffix still fits, and is left whole
+    assert tr.pr_title(pack_ids=["pack-r-" + "b" * 12], finding_class=cls,
+                       file_path="src/m.py") == f"fix({cls}): src/m.py [{'b' * 12}]"
+    over = tr.pr_title(pack_ids=["pack-r-" + "b" * 12], finding_class=cls, verb="v" * 40,
+                       file_path="src/" + "dir/" * 30 + "handler.py")
+    assert len(over) <= tr.PR_TITLE_CHARS and tr.is_pr_title(over)
+    assert over.startswith("v" * 40 + "(") and "handler.py" not in over and "\n" not in over
+    # the suffix gives way first, so a title that cannot keep the digest whole still names its start
+    kept = tr.pr_title(pack_ids=["pack-r-" + "b" * 12], finding_class="c" * 30, verb="v" * 30,
+                       file_path="src/very/long/handler.py")
+    assert kept == "v" * 30 + "(" + "c" * 30 + "): [" + "b" * 5 + "]"
+    assert len(kept) <= tr.PR_TITLE_CHARS and tr.is_pr_title(kept)

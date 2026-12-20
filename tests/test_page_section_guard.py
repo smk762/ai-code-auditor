@@ -53,7 +53,11 @@ def _broad(h: ast.ExceptHandler) -> bool:
 
 
 def _swallows(h: ast.ExceptHandler) -> bool:
-    return _broad(h) and not any(isinstance(n, ast.Raise) for s in h.body for n in ast.walk(s))
+    # A raise counts only when the handler reaches it on every path: a direct statement in its
+    # body. ``if cond: raise`` still swallows when cond is false, and a raise inside a nested
+    # function, async function, lambda or class is not this handler's code. Walking the body
+    # would treat both as a re-raise.
+    return _broad(h) and not any(isinstance(s, ast.Raise) for s in h.body)
 
 
 def _page(rel: str) -> bool:
@@ -194,6 +198,35 @@ def test_the_flagged_forms_are_caught() -> None:
     assert copies(LOGGED_DEFAULT, "auditor/ui_repos.py") == ["build"]  # no "unavailable": the fallback is enough
     assert copies(LOG_ONLY, "auditor/ui_night.py") == []  # a log that only says "unavailable" assigns no default
     assert copies(INLINED.replace("        packs = None\n", "        raise\n"), "wiki/findings.py") == []
+
+
+# A raise that is not reached on every path is not a re-raise: the handler still swallows when the
+# branch is skipped, and a raise inside a nested def/class never runs as the handler.
+SWALLOWING_NESTED_RAISE = '''
+def build(lines):
+    try:
+        packs = load()
+    except Exception as exc:
+        if exc:
+            raise
+        def later():
+            raise
+        async def later_async():
+            raise
+        class Later:
+            def boom(self):
+                raise
+        packs = None
+        lines.append(type(exc).__name__)
+    return packs
+'''
+
+
+def test_a_conditional_or_nested_raise_still_swallows() -> None:
+    handler = next(n for n in ast.walk(ast.parse(SWALLOWING_NESTED_RAISE)) if isinstance(n, ast.ExceptHandler))
+    assert _swallows(handler)
+    assert copies(SWALLOWING_NESTED_RAISE, "wiki/findings.py") == ["build"]
+    assert copies(SWALLOWING_NESTED_RAISE, "auditor/ui_night.py") == ["build"]
 
 
 WORD_ONLY = '''

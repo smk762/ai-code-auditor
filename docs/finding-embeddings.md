@@ -43,7 +43,7 @@ WITH q AS (SELECT embedding AS v FROM finding_embeddings
 SELECT f.pack_id, f.title, f.file_path, f.status, f.embedding <=> q.v AS distance
 FROM finding_embeddings f, q
 WHERE f.profile = :profile AND f.embedder = :embedder AND f.pack_id <> :id
-  AND f.repo = :repo AND f.status = ANY(:statuses)
+  AND (:any_repo OR f.repo = :repo) AND f.status = ANY(:statuses)
   AND f.detected_at < :before AND f.detected_at >= :after   -- TimescaleDB skips chunks outside the window
   AND f.embedding <=> q.v <= :max_distance
 ORDER BY distance LIMIT :k;

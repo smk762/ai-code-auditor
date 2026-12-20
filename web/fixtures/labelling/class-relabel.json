@@ -86,7 +86,7 @@
    "desc": "read_text() raises on the first byte that can't be decoded and the whole import stops.",
    "label": "unhandled_error",
    "label_first": "missing_validation",
-   "relabel": ""
+   "relabel": "undecodable_input"
   },
   {
    "id": "pack-forge-0000000082",
