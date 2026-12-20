@@ -120,6 +120,29 @@ def test_the_deal_is_the_salt_and_the_id_alone():
     assert [comparisons.deal(other, pid) for pid in ids] != first  # a new salt deals again: a new trial
 
 
+def test_a_whitespace_only_salt_falls_back_to_the_name(set_comparisons):
+    """config/comparisons.yaml defaults a missing salt to the comparison's name. Spaces-only is empty after strip, so
+    it must fall back the same way: otherwise every such comparison shares the empty salt and deals the same packs
+    to the same arms. A real salt is still stripped, not replaced."""
+    arms = ("[{agent: 'claude-code:claude-haiku-5.5', model: claude-haiku-5-5}, "
+            "{agent: 'claude-code:claude-sonnet-5.5', model: claude-sonnet-5-5}]")
+    set_comparisons(
+        "comparisons:\n"
+        f"  - {{name: alpha-trial, tier: LOW, salt: '   ', arms: {arms}}}\n"
+        f"  - {{name: beta-trial, tier: LOW, salt: ' ', arms: {arms}}}\n"
+        f"  - {{name: kept-salt, tier: LOW, salt: '  s-1  ', arms: {arms}}}\n"
+        f"  - {{name: omitted-salt, tier: MEDIUM, arms: {arms}}}\n"
+    )
+    got = {c.name: c for c in comparisons.load()}
+    assert got["alpha-trial"].salt == "alpha-trial"
+    assert got["beta-trial"].salt == "beta-trial"
+    assert got["kept-salt"].salt == "s-1"
+    assert got["omitted-salt"].salt == "omitted-salt"
+    ids = [f"pack-{i}" for i in range(40)]
+    assert [comparisons.deal(got["alpha-trial"], pid).agent for pid in ids] != [
+        comparisons.deal(got["beta-trial"], pid).agent for pid in ids]
+
+
 def test_a_comparison_before_its_start_deals_nothing(set_comparisons):
     set_comparisons(TRIAL_ONLY.replace("    tier: LOW\n", "    tier: LOW\n    start: 2026-12-10\n"))
     before = comparisons.walk("pack-1", "LOW", today=datetime(2026, 12, 9).date())
