@@ -551,3 +551,23 @@ def test_a_look_at_the_verdicts_leaves_a_request_for_the_run_that_posts(out: Pat
     pr_scanner.request(out, ia.NAME, "smk")
     _run(out, hub, root, Model(n1=("fixed", ["#50"])), list_only=True)
     assert _run(out, hub, root, Model(n1=("fixed", ["#50"]))).requested_by == "smk" and hub.labels(1) == {"closable"}
+
+
+def test_unposted_verdicts_with_no_recorded_error_fail_the_run_not_indexerror(
+        out: Path, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``run`` (issues-audit CLI and the daily job) reports a run that posted nothing from the last recorded error.
+    Indexing that map when it is empty used to raise IndexError, which the handler then stored as the crash.
+    ``--list-only`` skips posting; a report that already counts those verdicts unposted is the state that crashed."""
+
+    class Unposted(ia.Report):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self.unposted = 1
+
+    monkeypatch.setattr(ia, "Report", Unposted)
+    quiet = _run(out, Hub([_issue(1)], []), root, Model(), list_only=True)
+    assert quiet.stopped == "" and quiet.rows and not quiet.errors and not quiet.posted
+    assert quiet.failed == "nothing could be posted: no error recorded"
+    # a recorded error is still the one said, in both messages
+    refused = _run(out, Hub([_issue(2)], []), root, lambda _p: ({"error": "cut off"}, 0.01), list_only=True)
+    assert refused.failed == "all 1 issue(s) failed: cut off"
