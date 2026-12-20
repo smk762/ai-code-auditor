@@ -277,6 +277,22 @@ def _load(tmp_path: Path, home: Path, var: str, etc: Path) -> subprocess.Complet
                           env={"HOME": str(home), "PATH": "/usr/bin:/bin"}, cwd=tmp_path, check=False)
 
 
+def test_an_empty_assignment_in_an_earlier_file_does_not_mask_a_later_files_token(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-841c0f77f0: `sed | head` took the first match, so `VAR=` in the user's suite file
+    made the command exit 1 even when a later file held a real token."""
+    home, etc = tmp_path / "home", tmp_path / "etc-suite.env"
+    (home / ".config/argus").mkdir(parents=True)
+    (home / ".config/argus/suite.env").write_text("AUDIT_WORK_OPUS=\nAI_AUDIT_API_TOKEN=shared\n")
+    etc.write_text("AUDIT_WORK_OPUS=aat_etc_opus\n")
+    got = _load(tmp_path, home, "AUDIT_WORK_OPUS", etc)
+    assert got.returncode == 0 and got.stdout == "aat_etc_opus"
+    assert "shared" not in got.stdout + got.stderr
+    etc.write_text("AUDIT_WORK_OPUS=\n")
+    missing = _load(tmp_path, home, "AUDIT_WORK_OPUS", etc)
+    assert missing.returncode != 0 and missing.stdout == "" and "no AUDIT_WORK_OPUS" in missing.stderr
+    assert "shared" not in missing.stdout + missing.stderr
+
+
 def test_the_token_command_reads_the_first_suite_file_that_has_the_models_line(tmp_path: Path) -> None:
     """pack-ai-code-auditor-f912acdfcd: the command read /etc/argus/suite.env only, so a machine whose tokens are in
     the user's own suite file exported an empty token. Run for real, against files of the test's own."""
