@@ -430,3 +430,50 @@ location:
     assert got["pack-quoted"]["file"] == "auditor/b.py"
     assert got["pack-quoted"]["severity"] == "LOW"
 
+
+def test_score_assigns_each_finding_to_at_most_one_oracle_entry(tmp_path, capsys):
+    """pack-ai-code-auditor-f482b30cbc: overlapping oracle lines must not inflate recall.
+
+    One finding within LINE_TOLERANCE of two entries is a single catch. A second PR can cover
+    two entries only if the finding that overlaps both is not spent on the entry the other
+    finding could take: caught is a maximum one-to-one assignment, and it stays <= total.
+    """
+    import argparse
+    import json
+
+    out = tmp_path / "out"
+    out.mkdir()
+
+    def entry(pack_id: str, line: int) -> dict:
+        return {"id": pack_id, "file": "a.py", "line": line, "severity": "HIGH",
+                "status": "resolved", "source": "llm"}
+
+    def finding(line: int) -> dict:
+        return {"file": "a.py", "line": line, "severity": "HIGH", "summary": "bug"}
+
+    # PR 1: one finding sits on two oracle lines (10 and 12 are both within tolerance of 11).
+    # PR 2: finding at 11 matches both entries; finding at 10 matches only line 10. Pairing the
+    # overlapping finding with line 10 would leave line 16 unmatched, so a maximum assignment
+    # is required for both entries to count.
+    plan = [
+        {"number": 1, "oracle": [entry("pack-a", 10), entry("pack-b", 12)]},
+        {"number": 2, "oracle": [entry("pack-c", 10), entry("pack-d", 16)]},
+    ]
+    (out / "plan.json").write_text(json.dumps({"prs": plan}))
+    rows = [
+        {"number": 1, "is_error": False, "cost_usd": 0.1, "findings": [finding(11)]},
+        {"number": 2, "is_error": False, "cost_usd": 0.2,
+         "findings": [finding(11), finding(10)]},
+    ]
+    (out / "results-high.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    args = argparse.Namespace(out=str(out), level="high", min_severity="MEDIUM")
+    assert pilot.cmd_score(args) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["oracle_MEDIUM+"] == 4
+    assert summary["caught"] == 3
+    assert summary["caught"] <= summary["oracle_MEDIUM+"]
+    assert summary["recall"] == 0.75
+    assert summary["recall"] <= 1.0
+    assert summary["resolved_oracle"] == 4
+    assert summary["caught_resolved"] == 3
+

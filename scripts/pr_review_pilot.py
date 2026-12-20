@@ -222,6 +222,33 @@ def matches(finding: dict[str, Any], oracle_pack: dict[str, Any], tol: int = LIN
     return path == oracle_pack["file"] and abs(line - oracle_pack["line"]) <= tol
 
 
+def assign_catches(findings: list[dict[str, Any]], oracle: list[dict[str, Any]]) -> list[bool]:
+    """Which oracle entries a review caught, crediting each finding to at most one entry.
+
+    ``matches`` is true for every oracle line within ``LINE_TOLERANCE``, so one finding can
+    sit on two overlapping entries. Counting each of those as a catch inflates recall and
+    ``caught_resolved``. This is a maximum one-to-one assignment: a finding and an entry are
+    paired at most once, so the number caught cannot exceed either side (and so ``<= total``).
+    """
+    edges = [[j for j, entry in enumerate(oracle) if matches(f, entry)] for f in findings]
+    paired = [-1] * len(oracle)
+
+    def augment(finding_i: int, seen: list[bool]) -> bool:
+        for oracle_i in edges[finding_i]:
+            if seen[oracle_i]:
+                continue
+            seen[oracle_i] = True
+            prior = paired[oracle_i]
+            if prior == -1 or augment(prior, seen):
+                paired[oracle_i] = finding_i
+                return True
+        return False
+
+    for finding_i in range(len(findings)):
+        augment(finding_i, [False] * len(oracle))
+    return [pair != -1 for pair in paired]
+
+
 def _sh(*cmd: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> str:
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, env=env,
                           encoding="utf-8", errors="replace").stdout
@@ -390,7 +417,8 @@ def cmd_score(a: argparse.Namespace) -> int:
         oracle = [p for p in plan[r["number"]]["oracle"]
                   if p["severity"] in SEVERITIES[: min_sev + 1] and p.get("status") != "wontfix"
                   and p.get("source", "llm") == "llm"]
-        hit = [any(matches(f, o) for f in r["findings"]) for o in oracle]
+        # One finding must not count against every overlapping oracle entry.
+        hit = assign_catches(r["findings"], oracle)
         total += len(oracle)
         caught += sum(hit)
         confirmed += sum(o.get("status") == "resolved" for o in oracle)
