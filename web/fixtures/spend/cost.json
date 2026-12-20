@@ -123,10 +123,7 @@
    "usd": 0.96,
    "mean_usd": 0.32,
    "usd_per_success": null,
-   "usd_per_success_interval": [
-    0.6809,
-    null
-   ],
+   "usd_per_success_interval": null,
    "tokens_in": null,
    "tokens_out": null,
    "tokens_per_success": null,

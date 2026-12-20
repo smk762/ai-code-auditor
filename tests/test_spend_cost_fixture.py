@@ -38,6 +38,8 @@ def test_cost_fixture_usd_per_success_is_priced_spend_only() -> None:
         assert key not in by_cohort, ("duplicate efficiency cohort", key)
         if usd is None or successes <= 0:
             assert row["usd_per_success"] is None, key
+            # usd_per_success is null (no successes, or nothing priced): the interval is undefined too.
+            assert row["usd_per_success_interval"] is None, key
             by_cohort[key] = None
             continue
         priced = _priced_per_success(usd, successes)
