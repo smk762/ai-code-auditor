@@ -145,7 +145,8 @@ security fix) or the merge policy itself (`autonomy.yaml`, guard seeds, the evid
 switch, the merge route, these rules), conflict resolutions included, waits for a person whatever `decide` says:
 say so in its body.
 
-**Red.** Read the failure (`gh run view <run> --log-failed`).
+**Red.** Read the failure: `gh api repos/<owner>/<repo>/actions/jobs/<job>/logs | tail -200`, both from the check's URL
+(`gh run view <run> --log-failed` prints nothing for many runs).
 
 - A failure that looks unrelated or intermittent: rerun it once (`gh run rerun <run> --failed`).
 - A real failure: fix it on the same branch and push. Up to 3 attempts.

@@ -87,6 +87,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **CI-fix sessions see the failure:** the pack loop reads each failed job's own log, up to its last error. It used to
+  ask for the run's log, which is empty for many runs, and paid for sessions that had nothing to go on. If no log can be
+  read, no session starts.
+- **A refused session costs a PR no attempt:** when the model's provider turns a session away before it costs anything
+  (no credit, a dead key, a rate limit), the PR keeps its attempt instead of going to a person after three.
+  The alerts bar and the status webhooks say when a provider keeps refusing.
 - **Failed installs in `validate_patch`:** the cause is read from the installer's own wording, so a package named
   `pytest-timeout` no longer reads as a timeout, nor version `2.403.0` as refused access. An index that can't be
   reached is said to be that. The error of a sandbox that fails to start loses this host's folders.

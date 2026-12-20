@@ -11,7 +11,8 @@ its block is known only later, so it is read from two logs:
 green for :data:`HELD` (a PR shows no checks for a moment after a push, which reads as green), or a red or conflicting
 one got as far as waiting only on its review. A session is judged up to the start of the PR's next one, or until the PR
 shows the same block again after it ended, so what a later session or anyone else did is never an earlier one's. Sessions from before the state log are ``unknown``, unless the PR merged
-and no session came after.
+and no session came after. So is one its provider refused before it cost anything: nobody worked on the PR, and it is
+retried for as long as the provider refuses, so counted as failures they would swamp the agent's clear rate.
 
 **Who reads it.** ``GET /audit/prs/fixes.json`` (the page), :mod:`auditor.cost_efficiency` (a push that left the PR
 blocked is waste, not a success) and :mod:`auditor.trust_metrics` (the clear rate per agent, in the report and its
@@ -136,6 +137,8 @@ def judge(run: Mapping[str, Any], line: Line, *, next_start: datetime | None, pr
     word = m.group(1) if (m := _RESULT.match(str(run.get("result_line") or ""))) else ""
     if run.get("action") == "needs_human" or word == "cant_fix":
         return "handed_over", None
+    if (run.get("refused") or run.get("limited")) and not run.get("cost_usd"):  # pack_loop.CiResult.untried
+        return "unknown", None
     if run.get("error") or not word:
         return "failed", None
     start = _at(run.get("started_at"))

@@ -407,6 +407,17 @@ class OverBudget(RuntimeError):
     """The next turn's worst case would pass the session's cap."""
 
 
+# The provider turned the call away: a dead key, no credit, no access, too many calls. It says nothing about the work.
+REFUSED_STATUS = frozenset({401, 402, 403, 429})
+# Google and xAI answer a dead key with 400, the status of a malformed request too: only the body tells them apart.
+_DEAD_KEY = re.compile(r"(?i)\b(?:incorrect|invalid|valid) API key\b|\bAPI key (?:not valid|expired)\b")
+
+
+def _turned_away(resp: Any) -> bool:
+    status = getattr(resp, "status_code", 200)
+    return status in REFUSED_STATUS or (status == 400 and bool(_DEAD_KEY.search(resp.text[:2000])))
+
+
 def _transient(exc: Exception) -> bool:
     import requests
 
@@ -439,6 +450,7 @@ class Chat:
     tools: list[dict[str, Any]] = field(default_factory=list)  # what the session was offered (converse)
     prompt_sha: str = ""    # the version of its system prompt and tools (session_archive.prompt_sha)
     served: list[str] = field(default_factory=list)  # the model names the provider said answered, in order seen
+    refused: bool = False   # the provider turned the last call away (_turned_away)
     archived: str = ""      # the kept conversation's file name (session_archive.save_chat)
 
     def _size(self) -> int:
@@ -478,6 +490,7 @@ class Chat:
         def call() -> dict[str, Any]:
             resp = post(ENDPOINTS[provider], json=body, timeout=300,
                         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+            self.refused = _turned_away(resp)
             resp.raise_for_status()
             return resp.json()
 
@@ -697,6 +710,7 @@ def _result(chat: Chat | None, *, token: str, session: str, line: str, error: st
     """The session's result, in the shape the pack loop reads from a Claude Code session's JSON."""
     return {"is_error": bool(error), "result": f"{error}\n{line}".strip() if error else line, "subtype": subtype,
             "total_cost_usd": round(chat.spent, 6) if chat else 0.0, "num_turns": chat.turns if chat else 0,
+            "refused": bool(error and chat and chat.refused),
             "session_id": session, "token_sha": agent_tokens.digest(token)[:agent_tokens.SHA_SHOWN] if token else "",
             "tokens": {"in": chat.tokens_in, "out": chat.tokens_out, "cache_read": chat.tokens_cached,
                        "cache_write": 0} if chat else {},

@@ -656,6 +656,25 @@ def _ci(tree: Path, tmp_path: Path, provider, state: str):
                                output_dir=tmp_path / "out", post=provider)
 
 
+@pytest.mark.parametrize("status, body, refused", [
+    (401, "", True), (402, "", True), (403, "", True), (400, '{"error": "Messages cannot be empty"}', False),
+    # what Google and xAI answered a made-up key with on 2026-12-21
+    (400, '[{"error": {"code": 400, "message": "Please pass a valid API key", "status": "INVALID_ARGUMENT"}}]', True),
+    (400, '{"code":"invalid-argument","error":"Incorrect API key provided. You can obtain an API key from"}', True)])
+def test_a_session_the_provider_turned_away_says_so(tree, tmp_path, keys, outside_models_allowed, status, body,
+                                                    refused) -> None:
+    import requests
+
+    def post(url, **_kw):
+        resp = requests.Response()
+        resp.status_code, resp.url, resp._content = status, url, body.encode()
+        return resp
+
+    _git(tree, "push", "-q", "-u", "origin", "fix/pack-loop-p1")
+    res = _ci(tree, tmp_path, post, "red")
+    assert res["is_error"] and res["refused"] is refused and res["total_cost_usd"] == 0
+
+
 def test_a_red_pr_is_fixed_committed_and_pushed_by_the_loop(tree: Path, tmp_path: Path, keys,
                                                             outside_models_allowed) -> None:
     _git(tree, "push", "-q", "-u", "origin", "fix/pack-loop-p1")

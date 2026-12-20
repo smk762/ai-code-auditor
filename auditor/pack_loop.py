@@ -79,7 +79,7 @@ log. A PR whose only red check is the house rules' ``pre-merge review`` status, 
 gets a review session instead (:data:`REVIEW`, or :func:`fix_loop.run_review` for an outside model; at most :data:`MAX_REVIEWS`). Every session runs as the PR's author
 (like works on like, :mod:`auditor.unblock`), under the PR's lease; a PR no unattended harness can take as its author
 waits for that agent to take it interactively. After
-:data:`MAX_CI_FIXES` fix sessions, or one that says it can't, the PR is labelled ``needs-human`` with a
+:data:`MAX_CI_FIXES` fix attempts, or one that says it can't, the PR is labelled ``needs-human`` with a
 comment, as the house rules say. The PRs it follows are kept in ``pack_loop/prs.json``.
 
 Tests and ``validate_patch`` run only when a rule in :data:`TEST_RULES` calls for them. Each session's transcript is
@@ -178,6 +178,8 @@ API_KEY_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 SHARED_SECRET_VARS = agent_tokens.SHARED_SECRET_VARS
 # A plan session refused for usage: every later plan session that night would be refused too.
 USAGE_LIMIT = re.compile(r"(?i)usage limit|rate.?limit|limit reached|hit your limit|out of (extra )?usage")
+# Claude Code's words for an API account with no credit: the API answers that with 400, not 402.
+NO_CREDIT = re.compile(r"(?i)credit balance is too low")
 ANTHROPIC = "anthropic"  # the provider of every Claude Code session (auditor/providers.py)
 LANE = "pack_loop"  # the spend-ledger lane every session is recorded in, so `ai-audit budget` and its cap see it
 # The lane a session's spend is recorded in: LANE, except inside :func:`in_lane` (the PR scanner's, auditor/pr_scanner.py)
@@ -288,9 +290,10 @@ decide, act, and finish.
 Your working directory is a git worktree of {repo} on branch {branch}: the branch of {pr_url} (pack {pack_id}). Work
 only here. This is fix session {attempt} of at most {max_fixes} for this PR. The problem: {problem}
 
-- Red CI: read the failure below. If you need more, `gh run view <run> --log-failed | tail -200`, never the whole
-  log uncapped (grep it for a name first if the tail misses it). If it looks unrelated or intermittent,
-  rerun it once (`gh run rerun <run> --failed`) and stop. If it's real, fix it on this branch, commit (TZ=UTC), push.
+- Red CI: read the failure below. If you need more, `gh api repos/<owner>/<repo>/actions/jobs/<job>/logs | tail -200`
+  (both are in the check's URL; `gh run view --log-failed` prints nothing for many runs), never the whole log
+  uncapped (grep it for a name first if the tail misses it). If it looks unrelated or intermittent, rerun it once
+  (`gh run rerun <run> --failed`) and stop. If it's real, fix it on this branch, commit (TZ=UTC), push.
 - Conflict with dev: `git fetch origin && git merge origin/dev` (never rebase, never merge main), resolve it keeping
   both sides' intent, commit, push.
 - Never make CI pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing a guard seed,
@@ -440,6 +443,7 @@ class Outcome:
     comparison: str = ""  # the hash-split comparison that dealt the pick (auditor/comparisons.py), if one did
     billing: str = "api"
     limited: bool = False  # a plan session refused for usage
+    refused: bool = False  # its provider turned it away (provider_refused)
     ended_at: str = ""
     released_stale: bool = False
     cost_usd: float = 0.0
@@ -508,6 +512,7 @@ class CiResult:
     billing: str = "api"
     box: str = ""  # the agent box the session ran in (auditor/agent_box.py), "" on the host
     limited: bool = False
+    refused: bool = False  # its provider turned it away (provider_refused)
     cost_usd: float = 0.0
     turns: int = 0
     duration_s: float = 0.0
@@ -523,6 +528,11 @@ class CiResult:
     served_models: list[str] = field(default_factory=list)  # the models that answered, as the provider names them
     transcript: str = ""      # its kept conversation, in pack_loop/transcripts/ (auditor/session_archive.py)
     bot: str = ""  # the cleanup crew's bot that started it (auditor/pr_scanner.py), "" for the loop's own CI pass
+
+    @property
+    def untried(self) -> bool:
+        """The provider turned the session away before it cost anything, so nobody worked on the PR."""
+        return (self.refused or self.limited) and not self.cost_usd
 
 
 # ── selection: free, from the index, feedback and attempts ───────────────────
@@ -1025,6 +1035,15 @@ def usage_limited(res: dict[str, Any]) -> bool:
     return bool(res.get("is_error")) and bool(USAGE_LIMIT.search(str(res.get("result") or "")))
 
 
+def provider_refused(res: dict[str, Any]) -> bool:
+    """Whether the provider turned the session away: the fix loop says so itself, Claude Code gives the API error's
+    HTTP status (``api_error_status``), which for an account with no credit is a plain 400."""
+    from auditor.fix_loop import REFUSED_STATUS
+
+    return bool(res.get("is_error")) and (bool(res.get("refused")) or res.get("api_error_status") in REFUSED_STATUS
+                                          or bool(NO_CREDIT.search(str(res.get("result") or ""))))
+
+
 def session_env(base: dict[str, str] | None = None, *, billing: str = "api", agent_token: str = "") -> dict[str, str]:
     """The environment a session runs in: the loop's own, with a 1-hour prompt cache unless the host set one,
     without the shared API secrets (people and the CLI only) or the outside providers' keys (a Claude session never
@@ -1473,6 +1492,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         o.pr_url = (agent_box.pr_for(box.slug, branch, since=datetime.fromisoformat(o.started_at))
                     if box is not None else pr_for(wt, branch))
         o.limited = o.billing == "plan" and usage_limited(res)
+        o.refused = provider_refused(res)
         o.cost_usd = float(res.get("total_cost_usd") or 0)
         o.turns = int(res.get("num_turns") or 0)
         o.is_error = bool(res.get("is_error"))
@@ -1524,7 +1544,9 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
 # ── the CI pass: every PR the loop opened, to green or needs-human ───────────
 
 _RED = {"FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"}
-_RUN_ID = re.compile(r"/actions/runs/(\d+)")
+_JOB_URL = re.compile(r"https://github\.com/([\w-][\w.-]*/[\w-][\w.-]*)/actions/runs/\d+/job/(\d+)")
+_LOG_STAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ")
+MAX_JOB_LOGS = 2
 # A PR's head branch comes from its author: it names a git argument, a worktree path and a line of a session prompt,
 # so it must be a plain ref name (no leading dash, no "..", no spaces or control characters).
 _PLAIN_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
@@ -1577,25 +1599,61 @@ def gh_view(url: str) -> dict[str, Any]:
     return json.loads(out or "{}")
 
 
+class LogUnreadable(ValueError):
+    """CI is red and no failed job's log could be read: a session would only guess, so none is paid for."""
+
+
+def _job_log(slug: str, job: str, cwd: Path, tail: int) -> list[str]:
+    """The *tail* lines of a job's log that end at its last error, without what the runner prints after it (cleanup)
+    and its timestamps; [] when it can't be read.
+
+    The job's own log, not ``gh run view --log-failed``: that answers nothing, exit 0, for every failed run of the repos
+    whose CI calls a reusable workflow, and for a run still going (2026-12-20: 12 of 12 sampled)."""
+    try:
+        got = subprocess.run(["gh", "api", f"repos/{slug}/actions/jobs/{job}/logs"], cwd=cwd, capture_output=True,
+                             **LENIENT_TEXT, timeout=120, check=False)
+    except (subprocess.SubprocessError, OSError):
+        return []
+    if got.returncode:  # its stdout is then the API's error, not a log
+        return []
+    lines = [_LOG_STAMP.sub("", ln) for ln in got.stdout.splitlines()]
+    last = max((i for i, ln in enumerate(lines) if ln.startswith("##[error]")), default=len(lines) - 1)
+    return lines[max(0, last + 1 - tail):last + 1]
+
+
 def failure_detail(view: dict[str, Any], cwd: Path, *, tail: int = 80) -> str:
-    """The failed checks and the end of each failed run's log, as untrusted data (CI output quotes the repo)."""
-    failed = [c for c in view.get("statusCheckRollup") or []
-              if str(c.get("conclusion") or c.get("state") or "").upper() in _RED]
-    lines, runs = [], []
-    for c in failed:
-        url = str(c.get("detailsUrl") or c.get("targetUrl") or "")
-        lines.append(f"- {c.get('name') or c.get('context')}: {url}")
-        if (m := _RUN_ID.search(url)) and m.group(1) not in runs:
-            runs.append(m.group(1))
-    for run_id in runs[:2]:
-        try:
-            log = subprocess.run(["gh", "run", "view", run_id, "--log-failed"], cwd=cwd, capture_output=True,
-                                 **LENIENT_TEXT, timeout=120, check=False).stdout
-        except (subprocess.SubprocessError, OSError):
+    """The failed checks and the end of the log of :data:`MAX_JOB_LOGS` failed jobs, as untrusted data (CI output quotes
+    the repo). Jobs of different names come first (one test on three Pythons usually fails one way), cancelled ones
+    last. Raises :class:`LogUnreadable` when jobs failed and not one log could be read; a job that was only cancelled
+    may have none, and wants a rerun."""
+    head: list[str] = []
+    jobs: dict[str, tuple[str, str, bool]] = {}  # job id → its repo, its name, whether it was only cancelled
+    for c in view.get("statusCheckRollup") or []:
+        outcome = str(c.get("conclusion") or c.get("state") or "").upper()
+        if outcome not in _RED:
             continue
-        lines += ["", f"run {run_id}, last {tail} lines of the failed steps:",
-                  *(ln[:DETAIL_LINE_CHARS] for ln in log.splitlines()[-tail:])]
-    text = "\n".join(lines)[-DETAIL_MAX_CHARS:]
+        url, name = str(c.get("detailsUrl") or c.get("targetUrl") or ""), str(c.get("name") or c.get("context") or "")
+        head.append(f"- {name}: {url}")
+        if m := _JOB_URL.match(url):
+            jobs.setdefault(m.group(2), (m.group(1), name, outcome not in ("FAILURE", "TIMED_OUT")))
+    seen: dict[str, int] = {}
+    ranked = []
+    for job, (slug, name, cancelled) in jobs.items():
+        base = name.split(" (")[0]
+        ranked.append((cancelled, seen.get(base, 0), slug, job, name))
+        seen[base] = seen.get(base, 0) + 1
+    logs: list[tuple[str, str]] = []
+    for _, _, slug, job, name in sorted(ranked, key=lambda x: x[:2]):
+        if len(logs) < MAX_JOB_LOGS and (lines := _job_log(slug, job, cwd, tail)):
+            logs.append((f"{name} (job {job}), up to {tail} lines to its last error:",
+                         "\n".join(ln[:DETAIL_LINE_CHARS] for ln in lines)))
+    failed = sum(not cancelled for cancelled, *_ in ranked)
+    if failed and not logs:
+        raise LogUnreadable(f"no log could be read for {failed} failed job(s), so no session was started")
+    text = "\n".join(head)[:DETAIL_MAX_CHARS // 4]  # the list always survives; the logs share the rest
+    room = (DETAIL_MAX_CHARS - len(text)) // max(1, len(logs))
+    for title, log in logs:
+        text += f"\n\n{title[:DETAIL_LINE_CHARS]}\n{log[-room:]}"
     return untrusted.NOTE + "\n\n" + untrusted.block(text or "(no failed check found)")
 
 
@@ -1676,6 +1734,16 @@ def _update_pr(out: Path, url: str, entry: dict[str, Any], *, bump: str = "", mo
             cur["attempts_at"] = entry["attempts_at"] = {**(cur.get("attempts_at") or {}), bump: at}
         _save_prs(out, prs)
     return True
+
+
+def _give_back(out: Path, url: str, entry: dict[str, Any], counter: str) -> None:
+    """Take back the attempt *entry*'s session took: the provider refused it, so nobody tried. When it was taken stays
+    (``attempts_at``), so the next one still waits its turn."""
+    with _prs_locked(out):
+        prs = _load_prs(out)
+        cur = prs.setdefault(url, dict(entry))
+        cur[counter] = entry[counter] = max(0, int(cur.get(counter) or 0) - 1)
+        _save_prs(out, prs)
 
 
 def branch_worktree(checkout: str | Path, branch: str, *, detached: bool = False) -> Path:
@@ -1841,8 +1909,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             want, left = pr_lease.unattended_model({"author": author, "model": recorded, "state": state})
             if int(p.get(counter) or 0) >= most:
                 r.action = "needs_human"
-                why = (f"the pre-merge review is still missing after {p.get(counter)} review sessions"
-                       if state == "review" else f"still {state} after {p.get(counter)} fix sessions")
+                why = (f"the pre-merge review is still missing after {p.get(counter)} review attempts"
+                       if state == "review" else f"still {state} after {p.get(counter)} fix attempts")
                 needs_human(url, Path(str(p.get("checkout"))), why)
                 p["needs_human"] = True
             elif not want and author.startswith(f"{OUTSIDE_TOOL}:"):
@@ -1897,6 +1965,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                                    if p.get("state") in _TERMINAL_PR_STATES else
                                    "another pass handed it to a person" if p.get("needs_human") else
                                    f"another pass took its last {counter} attempt ({p.get(counter)} of {most})")
+                    elif r.untried:
+                        _give_back(out, url, p, counter)
                     spent_on = provider_of(r.model or MODEL)
                     paid[spent_on] = paid.get(spent_on, 0.0) + float(r.cost_usd or 0)
                     if r.result_line.startswith("RESULT: cant_fix"):
@@ -1992,7 +2062,10 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
             if res.get("box_refused"):
                 ran = False
         r.limited = r.billing == "plan" and usage_limited(res)
+        r.refused = provider_refused(res)
         r.cost_usd = float(res.get("total_cost_usd") or 0)
+        if r.refused and not r.cost_usd:  # no turn was answered, so the box holds no work: don't keep one per retry
+            ran = False
         r.turns = int(res.get("num_turns") or 0)
         r.result_line = _result_line(res.get("result") or "")
         r.session_id = str(res.get("session_id") or "")

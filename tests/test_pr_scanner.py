@@ -571,3 +571,17 @@ def test_every_change_of_state_the_scanner_sees_is_logged_once(out: Path) -> Non
     for i, v in enumerate(views):
         _scan(out, Forge({1: v}), ci=_ci(lambda r, p, v, **kw: r), now=NOW + timedelta(minutes=5 * i))
     assert [s for _, s in pr_fixes.timelines(out)[_url(1)]] == ["red", "green"]
+
+
+@pytest.mark.parametrize("refused, cost, failed", [(True, 0.0, False), (True, 0.2, True), (False, 0.0, True)])
+def test_a_provider_turning_sessions_away_never_stops_the_bot(out: Path, refused, cost, failed) -> None:
+    """Three failed passes in a row stop a bot for every provider's PRs, until a person restarts it."""
+    _follow(out, {2: "claude-opus-5-5"})
+
+    def fixer(r, p, v, **kw):
+        r.action, r.refused, r.cost_usd, r.error = "fix", refused, cost, "session ended on error: HTTPError: 402"
+        return r
+
+    assert _scan(out, Forge({2: RED}), ci=_ci(fixer)).todo == [_url(2)]
+    [run] = standing_agents.runs(standing_agents.get(RED_CI.agent_id), out)
+    assert (run["outcome"] == "failed") is failed

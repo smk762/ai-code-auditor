@@ -68,6 +68,21 @@ def test_a_session_that_pushed_nothing_never_clears_a_pr() -> None:
     assert _judge(_run(line="", error="timed out"), *green) == "failed"
 
 
+def test_sessions_a_provider_refused_never_count_against_the_agents_clear_rate(out: Path) -> None:
+    """Their attempt is given back, so they are retried every half hour for as long as the provider refuses."""
+    before = pr_fixes.trust(out, now=NOW)
+    error = {"line": "", "error": "session ended on error: HTTPError: 402", "url": URL.format(2)}
+    with (out / "pack_loop" / "ci-2026-12-20.jsonl").open("a") as fh:
+        for i in range(10):
+            kind = "limited" if i % 2 else "refused"
+            fh.write(json.dumps(_run(_m(120 + 30 * i), session_id=f"r{i}", cost_usd=0.0, **{kind: True}, **error)) + "\n")
+    got = pr_fixes.trust(out, now=NOW)
+    assert (got["judged"], got["cleared_rate"]) == (before["judged"], before["cleared_rate"])
+    assert got["by_agent"][GROK]["cleared_rate"] == 1.0
+    # one that cost money did work on the PR
+    assert _judge(_run(refused=True, **{k: v for k, v in error.items() if k != "url"}), (-60, "red")) == "failed"
+
+
 def test_sessions_from_before_the_state_log_are_unknown_unless_the_pr_merged() -> None:
     assert _judge(_run()) == "unknown"
     assert _judge(_run(), next_start=_m(40), pr={"state": "merged"}) == "unknown"

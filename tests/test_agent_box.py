@@ -704,8 +704,11 @@ def test_a_failed_box_session_keeps_its_box_and_a_refused_one_does_not(tmp_path,
     fate: list = []
     monkeypatch.setattr(agent_box, "keep", lambda b, why: fate.append("keep"))
     monkeypatch.setattr(agent_box, "discard", lambda b: fate.append("discard"))
+    # a refused session gives its attempt back, so it is retried without end: kept, its boxes would fill the disk
+    no_credit = {"is_error": True, "result": "no credit", "api_error_status": 402}
     for res, want in (({"is_error": True, "result": "push failed"}, "keep"),
-                      ({"is_error": True, "result": "agent box: no key", "box_refused": True}, "discard")):
+                      ({"is_error": True, "result": "agent box: no key", "box_refused": True}, "discard"),
+                      (no_credit, "discard"), ({**no_credit, "total_cost_usd": 0.2}, "keep")):
         monkeypatch.setattr(pack_loop, "run_session", lambda *_a, res=res, **_k: res)
         r, p = _red(tmp_path)
         pack_loop.fix_pr(r, p, {}, binary="claude", budget_usd=1.0, model=pack_loop.SONNET, max_fixes=3)
