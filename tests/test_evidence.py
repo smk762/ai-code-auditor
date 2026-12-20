@@ -185,6 +185,12 @@ def test_a_project_that_got_lint_alone_is_not_covered_by_another_ones_tests(tool
     assert (d.status, d.kind) == ("unverified", "none")
 
 
+def test_a_bug_pack_whose_tests_never_loaded_names_the_cause_too() -> None:
+    d = decide(BUG, tool="lint_only", changed=CODE_AND_TEST, repro=_repro({}, {}, ["no results on the patched tree"]),
+               lint_only_why=["svc: the env lacks PIL"])
+    assert d.status == "unverified" and d.reason.endswith("patched tree: svc: the env lacks PIL"), d.reason
+
+
 @pytest.mark.parametrize("cited,changed", [
     ("/m/svc/tests/test_calc.py", ["svc/tests/test_calc.py"]),  # the pack cites the test
     ("", ["svc/tests/test_calc.py"]),  # a test-only change

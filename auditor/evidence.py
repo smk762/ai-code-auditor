@@ -1328,7 +1328,10 @@ def _no_tests(tests: dict[str, Any] | None, lint_only_why: list[str] | None) -> 
 
 
 def _lint_cause(lint_only_why: list[str] | None) -> str:
-    return ": " + "; ".join(lint_only_why[:3]) if lint_only_why else ""
+    if not lint_only_why:
+        return ""
+    more = f"; and {len(lint_only_why) - 3} more" if len(lint_only_why) > 3 else ""
+    return ": " + "; ".join(lint_only_why[:3]) + more
 
 
 # File stems too common to tie a test to a pack on their own: ``tests`` importing ``main`` could be
@@ -1572,7 +1575,8 @@ def decide(pack: dict[str, Any], *, tool: str, changed: list[str], repro: ReproR
             return done("unverified", "none", why)
         if repro is None or not repro.ran:
             why = "; ".join(repro.notes) if repro and repro.notes else "the patch's tests didn't run"
-            return done("unverified", "none", f"couldn't run the patch's tests on both trees: {why}")
+            return done("unverified", "none", f"couldn't run the patch's tests on both trees: {why}"
+                        + _lint_cause(lint_only_why))
         return done("unverified", "none", "none of the patch's tests fails on dev, so they don't show the bug: "
                     "make a test fail without the fix")
     if repro is not None and repro.repro:
