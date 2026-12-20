@@ -25,6 +25,10 @@ of these holds, all checked at call time on the PR's current head:
    reads the head and the diff in parallel, so a push while it read shows here as a different head, or below).
    And the diff and file list decide judged are that head's: read again pinned to the sha (``compare
    dev...sha``), they make the same change (the same fingerprint, the same blob for a binary file).
+   And they make it in the same place on ``dev`` as it is now (:func:`_on_dev`): a PR's diff is against the commit it
+   branched from, so it doesn't show what ``dev`` changed next to it since. Where ``dev`` changed none of the PR's
+   files there is nothing to compare; otherwise GitHub's test merge onto ``dev`` must make the change decide judged,
+   with the same lines around it. The merge call can't pin ``dev``, so a push to it in the seconds after isn't seen.
 6. **CI is green on that head**: the check rollup for that exact sha reads ``SUCCESS`` (``repo_readiness
    .rollup_result``). Pending, missing, failing or unreadable is not green.
 7. **The repo's CI counts as a merge signal** (``repo_readiness.ci_merge_signal``): CI runs the tests and is green
@@ -106,6 +110,9 @@ CONDITIONS: dict[str, str] = {
     "head_moved": "The PR's head on GitHub is the commit decide judged.",
     "diff_not_head": "The diff and file list decide judged are that head's: read again pinned to the head sha, they "
                      "make the same change.",
+    "dev_moved_here": "The lines around the PR's changes are the same on dev now as where they were validated.",
+    "dev_unreadable": "What dev changed since the PR branched can be read from GitHub, and where it changed the PR's "
+                      "files, so can an up-to-date test merge.",
     "not_mergeable": "GitHub says the PR merges cleanly (mergeable true).",
     "mergeable_unknown": "GitHub has worked out whether it merges (mergeable not still null).",
     "ci_not_green": "The check rollup on that exact head sha reads SUCCESS; pending, missing or unreadable is not "
@@ -147,6 +154,9 @@ class MergeHub(Protocol):
     def pull_state(self, slug: str, number: int) -> dict[str, Any]: ...
     def rollup(self, slug: str, sha: str) -> Any: ...
     def change_at(self, slug: str, base: str, sha: str) -> dict[str, Any]: ...
+    def tip(self, slug: str, branch: str) -> str: ...
+    def changed_between(self, slug: str, old: str, new: str) -> set[str] | None: ...
+    def test_merge(self, slug: str, number: int) -> tuple[str, list[str]]: ...
     def holds(self, slug: str, number: int) -> Any: ...
     def merge(self, slug: str, number: int, *, sha: str, message: str) -> dict[str, Any]: ...
 
@@ -257,6 +267,29 @@ class GitHubMergeHub(GitHubRest):
             {"filename": str(f.get("filename") or ""), "status": str(f.get("status") or ""),
              "sha": str(f.get("sha") or "")} for f in got if isinstance(f, dict)]
         return {"diff": str(diff or ""), "files": files}
+
+    def tip(self, slug: str, branch: str) -> str:
+        meta = self._call("GET", f"/repos/{slug}/branches/{quote(branch, safe='')}") or {}
+        return str((meta.get("commit") or {}).get("sha") or "")
+
+    def changed_between(self, slug: str, old: str, new: str) -> set[str] | None:
+        """Every path (both sides of a rename) *new* changed since its merge base with *old*, or None when GitHub's
+        list is missing or cut short."""
+        meta = self._call("GET", f"/repos/{slug}/compare/{quote(old, safe='')}...{quote(new, safe='')}?per_page=100")
+        got = (meta or {}).get("files")
+        if not isinstance(got, list) or len(got) >= COMPARE_FILES_CAP or not all(isinstance(f, dict) for f in got):
+            return None
+        return {str(f[k]) for f in got for k in ("filename", "previous_filename") if f.get(k)}
+
+    def test_merge(self, slug: str, number: int) -> tuple[str, list[str]]:
+        """GitHub's test merge of the PR and its parents (the base commit it was made on, the PR's head); ("", [])
+        when there is none. GitHub makes it again in its own time, so its base can be an older ``dev``."""
+        meta = self._call("GET", f"/repos/{slug}/pulls/{int(number)}") or {}
+        sha = str(meta.get("merge_commit_sha") or "")
+        if not sha:
+            return "", []
+        commit = self._call("GET", f"/repos/{slug}/git/commits/{quote(sha, safe='')}") or {}
+        return sha, [str(p.get("sha") or "") for p in commit.get("parents") or [] if isinstance(p, dict)]
 
     def holds(self, slug: str, number: int) -> Any:
         """The PR's labels, each reviewer's latest review and the review threads, as :data:`HOLDS_QUERY` reads them."""
@@ -511,6 +544,41 @@ def _holds(o: Outcome, hub: MergeHub, slug: str, pr: int) -> None:
                                 f"{'is' if n == 1 else 'are'} unresolved")
 
 
+def _on_dev(o: Outcome, hub: MergeHub, slug: str, pr: int, judged: dict[str, Any]) -> None:
+    """Step 5c: the change decide judged sits among the same lines on ``dev`` as it is now."""
+    from auditor import merge_trust
+
+    def unreadable(why: str) -> None:
+        o.refuse("dev_unreadable", f"whether dev changed the lines around this change couldn't be told: {why}")
+
+    diff = str(judged.get("diff") or "")
+    try:
+        paths = set(merge_trust.diff_paths(diff))
+        tip = hub.tip(slug, BASE_BRANCH)
+        if not tip:
+            return unreadable("GitHub named no dev commit")
+        since = hub.changed_between(slug, o.head, tip)
+        if since is not None and not since & paths:
+            return None
+        sha, parents = hub.test_merge(slug, pr)
+        if not sha or len(parents) != 2 or parents[1] != o.head:
+            return unreadable("GitHub has no test merge of this head yet; ask again in a few minutes")
+        if parents[0] != tip:  # made on an older dev: as good as one made now if dev left the PR's files alone since
+            later = hub.changed_between(slug, parents[0], tip)
+            if later is None or later & paths:
+                return unreadable("dev changed this PR's files and GitHub's test merge is older than that; ask again "
+                                  "in a few minutes, or merge dev into the branch and validate again")
+        merged = str(hub.change_at(slug, parents[0], sha).get("diff") or "")
+        same = bool(merged) and all(p(diff) == p(merged) for p in (merge_trust.fingerprint, merge_trust.context_fingerprint))
+    except Exception as exc:  # a dev that can't be read isn't known to be the one validated on
+        logger.exception("merge route: couldn't compare %s#%s with dev", o.repo, pr)
+        return unreadable(f"{type(exc).__name__}: {exc}")
+    if not same:
+        o.refuse("dev_moved_here", "dev changed the lines next to this PR's changes since they were validated: merge dev "
+                                   "into the branch, then validate the diff again")
+    return None
+
+
 def _message(o: Outcome, title: str) -> str:
     how = f"grant {o.grant}" if o.grant else f"rank {o.rank} ({o.unit})"
     return (f"{title}\n\nMerged by the ai-code-auditor merge route (#546) for {o.agent}, on {how}; "
@@ -624,11 +692,11 @@ def cached_fetch(fetch: Callable[[str, int], dict[str, Any]] | None) -> Callable
 
 
 # What :func:`preview` leaves to the route itself: read on GitHub with the merge identity at call time, so decide
-# would need a token minted and five more reads (PR state, the pinned compare twice, the CI rollup, the holds) to say
-# them.
+# would need a token minted and seven or more reads (PR state, the pinned compare twice, dev and what it changed, the CI
+# rollup, the holds) to say them.
 NOT_PREVIEWED: dict[str, str] = {
     code: CONDITIONS[code] for code in ("merge_credential_failed", "not_open", "base_not_dev", "head_moved",
-                                        "diff_not_head", "not_mergeable", "mergeable_unknown", "ci_not_green",
+                                        "diff_not_head", "dev_moved_here", "dev_unreadable", "not_mergeable", "mergeable_unknown", "ci_not_green",
                                         "needs_human", "changes_requested", "open_thread", "holds_unreadable")}
 
 
@@ -698,6 +766,8 @@ def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: 
     _github(o, hub, slug, pr)
     if not o.codes:
         _pinned(o, hub, slug, once(repo, pr))
+    if not o.codes:
+        _on_dev(o, hub, slug, pr, once(repo, pr))
     _signal(o, repo, output_dir, now)
     _holds(o, hub, slug, pr)  # the last read before the merge, and made on a refusal too: every reason is said at once
     if o.codes:
