@@ -78,15 +78,37 @@ def select_branch(repo: RepoConfig, repo_path: Path | None = None) -> str:
 
 
 def detect_checked_out_branch(repo_path: Path) -> str:
-    """Return the name of the currently checked-out branch, or empty string if not a git repo / detached HEAD."""
+    """Return the name of the currently checked-out branch, or empty string if not a git repo / detached HEAD.
+
+    A git that doesn't finish within ``GIT_LOCAL_TIMEOUT_S`` is killed and reported as unknown. The
+    wait after that kill is timed too: a child stuck where SIGKILL doesn't reap it (or a grandchild
+    still holding the pipe) must not hang the scan the way an untimed ``wait`` would.
+    """
     if not (repo_path / ".git").exists():
         return ""
-    result = subprocess.run(
+    proc = subprocess.Popen(
         ["git", "-C", str(repo_path), "rev-parse", "--abbrev-ref", "HEAD"],
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
     )
-    name = result.stdout.strip()
+    try:
+        out, _err = proc.communicate(timeout=GIT_LOCAL_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=GIT_LOCAL_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            logger.warning("git rev-parse still running after kill for %s; branch unknown", repo_path)
+            return ""
+        finally:
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None:
+                    pipe.close()
+        logger.warning("git rev-parse timed out after %ss for %s; branch unknown",
+                       GIT_LOCAL_TIMEOUT_S, repo_path)
+        return ""
+    name = (out or "").strip()
     return "" if name == "HEAD" else name  # "HEAD" means detached
 
 
