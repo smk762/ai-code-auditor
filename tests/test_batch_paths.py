@@ -86,12 +86,19 @@ SYNC_CALLERS: dict[str, str] = {
 }
 
 
-def call_sites() -> dict[str, set[str]]:
-    """``path::function`` -> the model senders it calls."""
+def call_sites(root: Path | None = None) -> dict[str, set[str]]:
+    """``path::function`` -> the model senders it calls.
+
+    A file that is not UTF-8, or not valid Python, is recorded under ``<unparsed>`` and skipped. One file
+    mid-edit must not abort the inventory of the rest.
+    """
     found: dict[str, set[str]] = {}
-    files = [p for d in DIRS if (ROOT / d).is_dir() for p in sorted((ROOT / d).rglob("*.py"))] + [ROOT / "cli.py"]
+    base = ROOT if root is None else root
+    files = [p for d in DIRS if (base / d).is_dir() for p in sorted((base / d).rglob("*.py"))] + [base / "cli.py"]
     for path in files:
-        rel = path.relative_to(ROOT).as_posix()
+        if not path.is_file():
+            continue
+        rel = path.relative_to(base).as_posix()
 
         def walk(node: ast.AST, fn: str, rel: str = rel) -> None:
             for child in ast.iter_child_nodes(node):
@@ -102,7 +109,12 @@ def call_sites() -> dict[str, set[str]]:
                     found.setdefault(f"{rel}::{fn or '<module>'}", set()).add(what)
                 walk(child, name)
 
-        walk(ast.parse(path.read_text(encoding="utf-8")), "")
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (SyntaxError, UnicodeDecodeError) as exc:
+            found[f"{rel}::<unparsed>"] = {type(exc).__name__}
+            continue
+        walk(tree, "")
     return found
 
 
@@ -121,7 +133,8 @@ def _sender(f: ast.expr) -> str | None:
 
 
 def test_every_model_call_site_is_batched_or_names_why_it_is_sync() -> None:
-    new = {site: sorted(what) for site, what in call_sites().items() if site not in SYNC_CALLERS}
+    new = {site: sorted(what) for site, what in call_sites().items()
+           if site not in SYNC_CALLERS and not site.endswith("::<unparsed>")}
     assert not new, (
         f"model calls outside the batch path: {new}. A single-shot call nobody waits on goes through "
         "wiki.batch.Runner (or auditor/batch_review.py for the scan); otherwise list it in SYNC_CALLERS with why")
@@ -130,3 +143,17 @@ def test_every_model_call_site_is_batched_or_names_why_it_is_sync() -> None:
 def test_the_listed_sync_call_sites_still_exist() -> None:
     gone = sorted(set(SYNC_CALLERS) - set(call_sites()))
     assert not gone, f"SYNC_CALLERS lists call sites that no longer call a model: {gone}; drop them"
+
+
+def test_one_unparseable_file_does_not_abort_the_scan(tmp_path: Path) -> None:
+    """A syntax error or non-UTF-8 bytes in one scanned .py file is recorded and skipped; later files still count."""
+    pkg = tmp_path / "auditor"
+    pkg.mkdir()
+    (pkg / "aa_broken.py").write_text("def (\n", encoding="utf-8")
+    (pkg / "mm_binary.py").write_bytes(b"x = '\xff'\n")
+    (pkg / "zz_good.py").write_text("def run():\n    LLMClient()\n", encoding="utf-8")
+    (tmp_path / "cli.py").write_text("", encoding="utf-8")
+    found = call_sites(tmp_path)
+    assert found["auditor/zz_good.py::run"] == {"LLMClient"}
+    assert found["auditor/aa_broken.py::<unparsed>"] == {"SyntaxError"}
+    assert found["auditor/mm_binary.py::<unparsed>"] == {"UnicodeDecodeError"}
