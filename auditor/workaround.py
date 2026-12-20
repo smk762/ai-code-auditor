@@ -45,7 +45,8 @@ _MARKERS = [
     re.compile(r"\bTODO\b.{0,30}\bremove\b", re.IGNORECASE),
     re.compile(r"\bremove (this |it |me )?(once|when|after)\b", re.IGNORECASE),
     # waiting on someone else's fix, not describing this code's own behaviour
-    re.compile(r"\buntil\b.{0,60}\b(upstream|bug|issue|#\d+|PR|new version|release of)\b", re.IGNORECASE),
+    # '#' is not a word character, so a leading \b never matches an issue number after a space
+    re.compile(r"\buntil\b.{0,60}(?:\b(?:upstream|bug|issue|PR|new version|release of)\b|#\d+\b)", re.IGNORECASE),
     re.compile(r"\b(back(wards)?[- ]?compat(ibility)?|compat(ibility)?)[- ]shim\b", re.IGNORECASE),
 ]
 # "the old workaround is gone": a comment recording that one was removed

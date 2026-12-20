@@ -21,6 +21,7 @@ FLAGGED = [
     "# TODO: remove after the v2 clients are gone",
     "# remove this once every caller passes a timeout",
     "# kept until upstream ships the fix (encode/httpx#123)",
+    "# keep this until #123 lands",
     "# Backwards-compat shim: callers that imported get_pipeline",
 ]
 NOT_FLAGGED = [
