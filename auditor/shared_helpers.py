@@ -72,6 +72,8 @@ class RepoStatus:
 def load_registry(path: str | Path = REGISTRY) -> dict[str, dict[str, Any]]:
     """``{rule: {"since": str, "helpers": [dotted names]}}``. Raises ValueError on a malformed file."""
     data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: top level must be a mapping")
     rules = data.get("rules")
     if not isinstance(rules, dict) or not rules:
         raise ValueError(f"{path}: needs a non-empty `rules` mapping")

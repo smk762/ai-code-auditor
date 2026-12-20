@@ -206,6 +206,13 @@ def test_a_registry_entry_that_is_not_a_mapping_is_a_config_error(tmp_path: Path
         sh.load_registry(tmp_path / "r.yaml")
 
 
+def test_a_registry_whose_top_level_is_not_a_mapping_is_a_config_error(tmp_path: Path) -> None:
+    path = tmp_path / "r.yaml"
+    path.write_text("- not-a-mapping\n")
+    with pytest.raises(ValueError, match="top level must be a mapping"):
+        sh.load_registry(path)
+
+
 def test_nosemgrep_in_docstrings_or_strings_is_not_counted_as_a_copy(suite, tmp_path: Path) -> None:
     suite["docs"] = _repo(tmp_path, "docs", {
         "NAME": "docs\n",
