@@ -86,7 +86,7 @@ def _merger(out: Path, cfg: Any, now: datetime,
         return repos[repo]
 
     def ranked(agent: str, tier: str, repo: str, cls: str) -> tuple[str, str]:
-        d = autonomy.decide(repo, cls, agent=agent, tier=tier, output_dir=out, cfg=cfg)  # type: ignore[arg-type]
+        d = autonomy.decide(repo, cls, agent=agent, severity=tier, output_dir=out, cfg=cfg)
         if d.rank == "report":
             return NO_PR, "suspended or pinned at report: it opens no PR"
         if d.rank == "merge":

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -9,7 +10,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import action_record, agent_usage, merge_grants, repo_readiness, server_merge, suspension, trust_flow, usage_store
+from auditor import action_record, agent_usage, merge_grants, merge_trust, repo_readiness, suspension, trust_flow, usage_store
 from auditor import autonomy as au
 from tests.test_autonomy import CC, cfg
 
@@ -27,7 +28,7 @@ def rec(n: int, kind: str, pack: str, *, agent: str = CC, tier: str = "LOW", rep
             "source": "action_log"}
 
 
-def store(out: Path, records: list[dict[str, Any]], index: list[dict[str, Any]] = ()) -> None:  # type: ignore[assignment]
+def store(out: Path, records: list[dict[str, Any]], index: Sequence[dict[str, Any]] = ()) -> None:
     stamp = NOW.isoformat(timespec="seconds")
     (out / usage_store.RECORDS_NAME).write_text(json.dumps(
         {"generated_at": stamp, "window_days": 7, "since": stamp, "until": stamp, "records": records}))
@@ -38,7 +39,8 @@ def store(out: Path, records: list[dict[str, Any]], index: list[dict[str, Any]] 
 @pytest.fixture
 def merging(monkeypatch: pytest.MonkeyPatch) -> None:
     """The server has a merge identity, and every repo's CI counts but ``dark``'s."""
-    monkeypatch.setattr(server_merge, "_credential", lambda o, repo: ("cred", repo))
+    monkeypatch.setenv("AI_AUDIT_MERGE_TOKEN", "not-a-real-token")
+    monkeypatch.setattr(merge_trust, "github_slug", lambda repo: f"o/{repo}")
     monkeypatch.setattr(repo_readiness, "ci_merge_signal", lambda repo, out=None, now=None: repo_readiness.MergeSignal(
         repo != "dark", "" if repo != "dark" else "red"))
 
@@ -79,7 +81,8 @@ def test_who_merges_is_the_merge_routes_answer(tmp_path: Path, merging: None) ->
 def test_without_a_merge_identity_nothing_is_the_servers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / au.STATE_NAME).write_text(json.dumps({"units": {
         f"{CC}/LOW": {"agent": CC, "tier": "LOW", "rank": "merge", "reason": "earned"}}}))
-    monkeypatch.setattr(server_merge, "_credential", lambda o, repo: o.refuse("no_merge_credential", "none"))
+    for name in ("AI_AUDIT_MERGE_TOKEN", "AI_AUDIT_MERGE_APP_ID", "AI_AUDIT_MERGE_APP_KEY_FILE"):
+        monkeypatch.delenv(name, raising=False)
     store(tmp_path, [rec(1, "claim", "p1")])
     assert _mergers(trust_flow.build(tmp_path, cfg=cfg())) == {(CC, "LOW"): {"person": 1}}
 
