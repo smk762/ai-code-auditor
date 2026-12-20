@@ -38,11 +38,20 @@ def test_install_keeps_the_network_and_confines_files(tmp_path, fs_isolate):
     assert why == ""
     assert "--keep-net" in cmd and cmd[cmd.index("--") + 1:] == [sys.executable, "-m", "pip", "install", "x"]
     rw = _flags(cmd, "--rw")
+    ro = _flags(cmd, "--ro")
     assert str(venv) in rw and str(cache) in rw
-    # never the system temp dir (trees are exported there), HOME or the auditor's checkout
-    assert tempfile.gettempdir() not in rw
-    for path in (*rw, *_flags(cmd, "--ro")):
-        assert Path(path).resolve() not in (Path.home().resolve(), Path(netns._SELF).parents[1])
+    # never the system temp dir (trees are exported there), HOME or the auditor's checkout, nor an
+    # ancestor mount that would expose them. Resolve both sides so a symlink or an unresolved
+    # checkout path cannot hide a hit, and so /tmp vs its real path still matches.
+    home = Path.home().resolve()
+    checkout = Path(netns._SELF).resolve().parents[1]
+    temp = Path(tempfile.gettempdir()).resolve()
+    for path in rw:
+        p = Path(path).resolve()
+        assert not any(protected == p or protected.is_relative_to(p) for protected in (temp, home, checkout)), path
+    for path in ro:
+        p = Path(path).resolve()
+        assert not any(protected == p or protected.is_relative_to(p) for protected in (home, checkout)), path
 
 
 def test_install_under_a_tripwire_writes_its_decoy_home_and_tmp(tmp_path, fs_isolate):
