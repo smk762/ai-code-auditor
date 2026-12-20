@@ -126,12 +126,60 @@ def _comment_lines(text: str) -> list[tuple[int, str]]:
         for tok in tokenize.generate_tokens(io.StringIO(text).readline):
             if tok.type == tokenize.COMMENT:
                 out.append((tok.start[0], tok.string))
-    except (tokenize.TokenError, IndentationError):
-        out = [
-            (lineno, line[line.index("#"):])
-            for lineno, line in enumerate(text.splitlines(), 1)
-            if "#" in line
-        ]
+    except (tokenize.TokenError, IndentationError) as exc:
+        # Keep comments already yielded. Replacing them with a '#' scan of the whole file counts '#' inside
+        # a string or docstring, so prose mentioning nosemgrep becomes a waiver. Only lines the tokenizer
+        # never reached are guessed, and '#' inside quotes on those lines is still not a comment. An
+        # unterminated string runs to EOF, so it contributes nothing.
+        seen = {ln for ln, _ in out}
+        out.extend((ln, c) for ln, c in _comments_from(text, _tokenize_fail_line(exc)) if ln not in seen)
+    return out
+
+
+def _tokenize_fail_line(exc: tokenize.TokenError | IndentationError) -> int:
+    """First 1-based line to guess comments on, or 0 when a guess would read a string as a comment."""
+    if isinstance(exc, tokenize.TokenError):
+        # "EOF in multi-line string": args[1] is where the string started, and the rest of the file is inside it.
+        if not exc.args or "string" in str(exc.args[0]):
+            return 0
+        pos = exc.args[1] if len(exc.args) > 1 else None
+        line = pos[0] if isinstance(pos, tuple) and pos and isinstance(pos[0], int) else 0
+        return line + 1 if line else 0  # that line was consumed; its comments were already yielded
+    lineno = exc.lineno
+    return lineno if isinstance(lineno, int) and lineno > 0 else 0
+
+
+def _comments_from(text: str, start: int) -> list[tuple[int, str]]:
+    """``#`` comments on lines *start*..end. Triple quotes span lines; a '#' inside quotes is not a comment."""
+    if start <= 0:
+        return []
+    out: list[tuple[int, str]] = []
+    quote = ""
+    for lineno, line in enumerate(text.splitlines()[start - 1:], start):
+        i = 0
+        while i < len(line):
+            if quote:
+                if line.startswith(quote, i):
+                    i += len(quote)
+                    quote = ""
+                elif len(quote) == 1 and line[i] == "\\":
+                    i += 2
+                else:
+                    i += 1
+                continue
+            if line[i] == "#":
+                out.append((lineno, line[i:]))
+                break
+            if line.startswith(("'''", '"""'), i):
+                quote = line[i:i + 3]
+                i += 3
+            elif line[i] in "\"'":
+                quote = line[i]
+                i += 1
+            else:
+                i += 1
+        if len(quote) == 1:  # a newline ends a non-triple string; don't swallow the next line
+            quote = ""
     return out
 
 

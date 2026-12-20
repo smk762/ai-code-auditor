@@ -221,3 +221,41 @@ def test_nosemgrep_in_docstrings_or_strings_is_not_counted_as_a_copy(suite, tmp_
     registry = {RULE: {"since": "0.21.0", "helpers": ["argus_cortex.numeric.clamp01"]}}
     row = _rows(sh.report(mirrors=suite, cdir=_catalogue(tmp_path, {}), registry=registry))["docs"]
     assert not row["done"] and row["copies"] == ["app/broken.py:1"] and row["exempt"] == []
+
+
+def test_a_tokenize_failure_does_not_count_hash_inside_a_string_as_a_waiver(suite, tmp_path: Path) -> None:
+    """A file tokenize cannot finish must not turn '#' inside a string or docstring into a nosemgrep waiver.
+
+    Comments already yielded stay, including one before an unclosed string. A real comment on the dedent line
+    (where '#' also sits inside a string) and one after it still count; the string and docstring mentions do not.
+    """
+    suite["untokenized"] = _repo(tmp_path, "untokenized", {
+        "NAME": "untokenized\n",
+        ".github/workflows/ci.yml": _workflow("v1.3.0"),
+        "app/open_string.py": (
+            "x = 1  # nosemgrep: cortex-util-copy\n"
+            'y = """use a waiver below\n'
+            "use # nosemgrep: cortex-util-copy kept on purpose\n"
+        ),
+        "app/open_doc.py": (
+            "def g():\n"
+            '    """use # nosemgrep: cortex-util-copy kept on purpose\n'
+        ),
+        "app/dedent.py": (
+            '"""Doc: use # nosemgrep: cortex-util-copy kept on purpose"""\n'
+            'msg = "use # nosemgrep: cortex-util-copy kept on purpose"\n'
+            "def f():  # nosemgrep: cortex-util-copy\n"
+            "    return 1\n"
+            '  broken = "use # nosemgrep: cortex-util-copy kept"  # nosemgrep: cortex-util-copy\n'
+            "z = 3  # nosemgrep: cortex-util-copy\n"
+        ),
+    })
+    registry = {RULE: {"since": "0.21.0", "helpers": ["argus_cortex.numeric.clamp01"]}}
+    row = _rows(sh.report(mirrors=suite, cdir=_catalogue(tmp_path, {}), registry=registry))["untokenized"]
+    assert row["exempt"] == []
+    assert sorted(row["copies"]) == [
+        "app/dedent.py:3",
+        "app/dedent.py:5",
+        "app/dedent.py:6",
+        "app/open_string.py:1",
+    ]
