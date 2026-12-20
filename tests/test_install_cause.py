@@ -1,0 +1,64 @@
+"""auditor/install_cause.py: what a failed install may say in public, and that the readers of it still understand."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from auditor import awaiting_evidence, outcome_causes, validate_node
+from auditor.install_cause import public_cause, without_host_dirs
+from auditor.validator import validate_patch_tree
+
+HOST = "npm.private.example"
+
+
+@pytest.mark.parametrize("err,cause", [
+    ("Command '['npm', 'ci']' timed out after 600 seconds", ": the install timed out"),
+    (f"npm error network timeout at: https://{HOST}/x", ": the install timed out"),
+    (f"npm error code E401\nnpm error https://{HOST}/x", ": the package index refused access (401 or 403)"),
+    (f"npm error code ETARGET\nnpm error No matching version at https://{HOST}", ": a package or version was not found"),
+    (f"ERROR: No matching distribution found for x ({HOST})", ": a package or version was not found"),
+    ("no package-lock.json (yarn and pnpm lockfiles aren't supported)",
+     ": no package-lock.json (yarn and pnpm lockfiles aren't supported)"),
+    (f"no package-lock.json at https://{HOST}", ""),  # only the validator's own words, whole
+    (f"not installed: lockfile package 'x' resolves outside the allowed registries ('https://{HOST}')",
+     ": the lockfile or package.json asks for something validate_patch doesn't install"),
+    (f"something else at https://{HOST}", ""),
+])
+def test_only_fixed_words_come_out(err: str, cause: str) -> None:
+    assert public_cause(err) == cause
+
+
+@pytest.mark.parametrize("text,out", [
+    ("ImportError while importing test module '/tmp/ai-validate-x/repo/tests/test_a.py'.",
+     "ImportError while importing test module 'test_a.py'."),
+    ("cannot import name 'f' from 'app.calc' (/tmp/x/repo/app/calc.py)",
+     "cannot import name 'f' from 'app.calc' (calc.py)"),
+    ("svc/tests/test_a.py: no module", "svc/tests/test_a.py: no module"),
+])
+def test_host_folders_are_cut(text: str, out: str) -> None:
+    assert without_host_dirs(text) == out
+
+
+class _Repo:
+    name = "repo"
+
+
+@pytest.mark.parametrize("err,result", [("npm error network timeout at: https://x", "env"), ("ETARGET", "unrunnable")])
+def test_an_install_that_timed_out_is_tried_again_another_night(tmp_path: Path, monkeypatch, err, result) -> None:
+    """The needs-human comment says retrying won't help: never for a timeout, whose words the skip reason must keep."""
+    (tmp_path / "web").mkdir()
+    (tmp_path / "web/package.json").write_text('{"scripts": {"typecheck": "tsc"}}')
+    (tmp_path / "web/a.ts").write_text("export {}\n")
+    monkeypatch.setattr(validate_node.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(validate_node, "ensure_node_modules", lambda root, cache: (None, err))
+    r = validate_patch_tree(_Repo(), tmp_path, ["web/a.ts"], cache_dir=tmp_path / "c")
+    body = {"passed": r.passed, "skipped": True, "skipped_reason": r.skipped_reason, "errors": r.errors}
+    assert awaiting_evidence.classify(body, ["p"])[0] == result
+
+
+@pytest.mark.parametrize("err,cause", [("timed out after 900 seconds", "validator"), ("403 Forbidden", "credentials"),
+                                       ("boom", "environment")])
+def test_the_trust_report_still_files_a_failed_install_by_its_cause(err: str, cause: str) -> None:
+    reason = f"couldn't run the patch's tests on both trees: svc: test env did not build{public_cause(err)}"
+    assert outcome_causes.classify("unverified", {"reason": reason})[0] == cause
