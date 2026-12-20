@@ -174,7 +174,9 @@ def _failure_reason(rep: Pass) -> str:
         return rep.stopped
     if rep.stopped == HOLDS_UNREADABLE:  # nothing repairs the file, so a quiet record would hide it from the watchdog
         return rep.stopped
-    attempted = [r for r in rep.ci if r.action in ("fix", "review")]
+    # a session its provider turned away isn't the bot's failure: one provider out of credit must not stop the bot for
+    # every other's PRs (watchdog.check_refusals says so instead)
+    attempted = [r for r in rep.ci if r.action in ("fix", "review") and not r.untried]
     if attempted and all(r.error for r in attempted):
         return f"all {len(attempted)} session(s) failed: {attempted[-1].error}"[:500]
     return ""

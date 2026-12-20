@@ -868,7 +868,7 @@ def test_each_model_signs_as_its_own_agent():
     assert pack_loop.agent_for(pack_loop.HAIKU) == "claude-code:claude-haiku-5.5"
 
 
-def _work_one(tmp_path, monkeypatch, pick, **kw):
+def _work_one(tmp_path, monkeypatch, pick, res=None, **kw):
     seen = {}
 
     class FakeApi:
@@ -879,7 +879,7 @@ def _work_one(tmp_path, monkeypatch, pick, **kw):
 
     def session(_bin, prompt, _cwd, *, budget_usd, model, note="", billing="api"):
         seen.update(prompt=prompt, model=model)
-        return {"total_cost_usd": 0.1, "num_turns": 2, "result": "RESULT: blocked"}
+        return res or {"total_cost_usd": 0.1, "num_turns": 2, "result": "RESULT: blocked"}
 
     monkeypatch.setattr(pack_loop, "make_worktree", lambda _c, pid: (tmp_path / pid, "fix/pack-loop-x"))
     monkeypatch.setattr(pack_loop, "run_session", session)
@@ -890,6 +890,16 @@ def _work_one(tmp_path, monkeypatch, pick, **kw):
     monkeypatch.setattr(ap, "load_pack", lambda _o, _pid: {"status": "open"})
     o = pack_loop.work_one(pick, api=FakeApi(), output_dir=tmp_path, binary="claude", budget_usd=1, stale_days=7, **kw)
     return o, seen
+
+
+def test_a_refused_pack_session_is_on_its_line(tmp_path, monkeypatch):
+    """watchdog.check_refusals reads it there: Claude's error text has no HTTP status to go by."""
+    refused = {"is_error": True, "api_error_status": 400, "result": "Credit balance is too low", "total_cost_usd": 0}
+    o, _ = _work_one(tmp_path, monkeypatch, _p(), res=refused)
+    pack_loop._append(tmp_path, o)
+    [line] = (tmp_path / "pack_loop" / f"{o.started_at[:10]}.jsonl").read_text().splitlines()
+    assert json.loads(line)["refused"] is True
+    assert not _work_one(tmp_path, monkeypatch, _p())[0].refused
 
 
 def test_a_session_runs_on_its_routed_model_and_records_it(tmp_path, monkeypatch):
@@ -1513,6 +1523,8 @@ def test_an_attempt_the_provider_refused_is_given_back_unless_money_was_spent(tm
 @pytest.mark.parametrize("res, refused", [
     ({"is_error": True, "api_error_status": 402, "result": "no credit"}, True),
     ({"is_error": True, "api_error_status": 401, "result": "bad key"}, True),
+    ({"is_error": True, "api_error_status": 400, "result": "Credit balance is too low"}, True),
+    ({"is_error": True, "api_error_status": 400, "result": "API Error: 400 prompt too long"}, False),
     ({"is_error": True, "api_error_status": 500, "result": "server error"}, False),
     ({"is_error": True, "api_error_status": None, "result": "push failed"}, False),
     ({"is_error": False, "api_error_status": 429, "result": "RESULT: pushed"}, False)])

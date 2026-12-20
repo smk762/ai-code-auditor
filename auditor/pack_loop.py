@@ -178,6 +178,8 @@ API_KEY_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 SHARED_SECRET_VARS = agent_tokens.SHARED_SECRET_VARS
 # A plan session refused for usage: every later plan session that night would be refused too.
 USAGE_LIMIT = re.compile(r"(?i)usage limit|rate.?limit|limit reached|hit your limit|out of (extra )?usage")
+# Claude Code's words for an API account with no credit: the API answers that with 400, not 402.
+NO_CREDIT = re.compile(r"(?i)credit balance is too low")
 ANTHROPIC = "anthropic"  # the provider of every Claude Code session (auditor/providers.py)
 LANE = "pack_loop"  # the spend-ledger lane every session is recorded in, so `ai-audit budget` and its cap see it
 # The lane a session's spend is recorded in: LANE, except inside :func:`in_lane` (the PR scanner's, auditor/pr_scanner.py)
@@ -441,6 +443,7 @@ class Outcome:
     comparison: str = ""  # the hash-split comparison that dealt the pick (auditor/comparisons.py), if one did
     billing: str = "api"
     limited: bool = False  # a plan session refused for usage
+    refused: bool = False  # its provider turned it away (provider_refused)
     ended_at: str = ""
     released_stale: bool = False
     cost_usd: float = 0.0
@@ -509,7 +512,7 @@ class CiResult:
     billing: str = "api"
     box: str = ""  # the agent box the session ran in (auditor/agent_box.py), "" on the host
     limited: bool = False
-    refused: bool = False  # its provider turned it away (fix_loop.REFUSED_STATUS)
+    refused: bool = False  # its provider turned it away (provider_refused)
     cost_usd: float = 0.0
     turns: int = 0
     duration_s: float = 0.0
@@ -525,6 +528,11 @@ class CiResult:
     served_models: list[str] = field(default_factory=list)  # the models that answered, as the provider names them
     transcript: str = ""      # its kept conversation, in pack_loop/transcripts/ (auditor/session_archive.py)
     bot: str = ""  # the cleanup crew's bot that started it (auditor/pr_scanner.py), "" for the loop's own CI pass
+
+    @property
+    def untried(self) -> bool:
+        """The provider turned the session away before it cost anything, so nobody worked on the PR."""
+        return (self.refused or self.limited) and not self.cost_usd
 
 
 # ── selection: free, from the index, feedback and attempts ───────────────────
@@ -1027,10 +1035,11 @@ def usage_limited(res: dict[str, Any]) -> bool:
 
 def provider_refused(res: dict[str, Any]) -> bool:
     """Whether the provider turned the session away: the fix loop says so itself, Claude Code gives the API error's
-    HTTP status (``api_error_status``)."""
+    HTTP status (``api_error_status``), which for an account with no credit is a plain 400."""
     from auditor.fix_loop import REFUSED_STATUS
 
-    return bool(res.get("is_error")) and (bool(res.get("refused")) or res.get("api_error_status") in REFUSED_STATUS)
+    return bool(res.get("is_error")) and (bool(res.get("refused")) or res.get("api_error_status") in REFUSED_STATUS
+                                          or bool(NO_CREDIT.search(str(res.get("result") or ""))))
 
 
 def session_env(base: dict[str, str] | None = None, *, billing: str = "api", agent_token: str = "") -> dict[str, str]:
@@ -1481,6 +1490,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
         o.pr_url = (agent_box.pr_for(box.slug, branch, since=datetime.fromisoformat(o.started_at))
                     if box is not None else pr_for(wt, branch))
         o.limited = o.billing == "plan" and usage_limited(res)
+        o.refused = provider_refused(res)
         o.cost_usd = float(res.get("total_cost_usd") or 0)
         o.turns = int(res.get("num_turns") or 0)
         o.is_error = bool(res.get("is_error"))
@@ -1953,7 +1963,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                                    if p.get("state") in _TERMINAL_PR_STATES else
                                    "another pass handed it to a person" if p.get("needs_human") else
                                    f"another pass took its last {counter} attempt ({p.get(counter)} of {most})")
-                    elif (r.refused or r.limited) and not r.cost_usd:
+                    elif r.untried:
                         _give_back(out, url, p, counter)
                     spent_on = provider_of(r.model or MODEL)
                     paid[spent_on] = paid.get(spent_on, 0.0) + float(r.cost_usd or 0)

@@ -1003,7 +1003,7 @@ def check_jobs(*, output_dir: str | Path | None = None, now: datetime | None = N
 
 
 REFUSED_RUN = 2  # refusals in a row before it is an alert: one may be a busy minute
-_REFUSED_ERROR = re.compile(r"HTTPError: (401|402|403|429)\b")  # a pack session's, which has no ``refused`` field
+_REFUSED_ERROR = re.compile(r"HTTPError: (401|402|403|429)\b")  # for the status, and a line with no ``refused``
 
 
 def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None = None) -> list[Check]:
@@ -1046,8 +1046,8 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
                          f"{BY_ID[pid].label} refused its last {len(run)} session(s)"
                          f"{f' (HTTP {code.group(1)})' if code else ''}, since {run[0]['started_at']}"
                          f"{f': {prs} PR(s) wait on it' if prs else ''}",
-                         "Check the account's credit and key: 402 is no credit, 401 or 403 a key or its access, 429 a "
-                         "rate limit. The sessions start again by themselves", alert_key="refused"))
+                         "Check the account's credit and key: 402 is no credit, 400, 401 or 403 a key or its access, "
+                         "429 a rate limit. The sessions start again by themselves", alert_key="refused"))
     return out or [Check("refusals", "ok", "no provider is refusing its sessions")]
 
 
