@@ -280,11 +280,14 @@ def test_revoking_by_agent_matches_the_model_ids_dashed_form() -> None:
 def test_a_blank_agent_is_refused_never_every_agent(blank: str) -> None:
     # `agent-token revoke --agent "$AGENT"` with AGENT a stray space must not read as "no agent filter" and cut off
     # every machine's token at once
-    toks = [agent_tokens.add("claude-code:claude-opus-5.5", "work"), agent_tokens.add("codex", "work")]
+    agents = ("claude-code:claude-opus-5.5", "codex")
+    toks = [agent_tokens.add(agent, "work") for agent in agents]
     with pytest.raises(ValueError, match="name an agent"):
         agent_tokens.revoke(agent=blank)
-    for t in toks:
-        agent_tokens.resolve(t)  # still live
+    for token, agent in zip(toks, agents, strict=True):
+        # A revoked token raises TokenRefused; a missing one returns None. Either must fail this.
+        grant = agent_tokens.resolve(token)
+        assert grant is not None and grant.agent == agent
 
 
 def test_status_credit_file_has_no_workaround_comment() -> None:
