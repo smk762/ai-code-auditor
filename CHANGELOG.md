@@ -96,6 +96,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   code scans (#985, #986, #987, #988, #998, #1005).
 - **Node/TS repro and CI-declared dependencies:** Aligned Node repro runs and declared CI test
   dependencies in `validate_patch` (#839, #1045, #1046).
+- **Reading diffs:** merge trust and patch staging end a diff's lines only where git does.
 
 ## [0.3.0] - 2026-12-01
 
