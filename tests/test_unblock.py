@@ -582,6 +582,37 @@ def test_the_steps_start_from_origin_and_record_a_review_after_the_push() -> Non
     assert "those wait for a second reviewer, so don't take them again" in text
 
 
+def test_a_state_other_than_red_conflict_or_review_still_names_the_marker() -> None:
+    """work_step falls back to the combined text, which includes the review, for any other state. The push
+    step must still tell the agent to record the marker, or that review never lands on the head.
+
+    The old ternary was ``A if state == "review" else ("" if item else C)``: a real item whose state was
+    new, None, pending or anything else got the review in the work step and an empty after_push. red and
+    conflict omit the marker; a review says Then; the item-less template says If you reviewed it.
+    """
+    item = {"repo": "demo", "number": 3, "url": _url(3), "branch": "fix/x", "state": "review"}
+
+    def push(state: object) -> str:
+        return unblock.steps("https://a", {**item, "state": state})[4]
+
+    for state in ("new", None, "pending", "green"):
+        steps = unblock.steps("https://a", {**item, "state": state})
+        step = steps[4]
+        assert "Do what its state asks" in steps[2] and "pre-merge-review" not in steps[2]
+        assert "If you reviewed it, " in step and "pre-merge-review" in step, state
+        assert " Then " not in step
+        assert step.index("push") < step.index("If you reviewed it") < step.index("pre-merge-review")
+        body = step.split('--body "', 1)[1].split('"`', 1)[0].replace("$(git rev-parse HEAD)", "a" * 40)
+        assert pre_merge_review.MARKER_RE.match(body)
+
+    assert "pre-merge-review" not in push("red") and "pre-merge-review" not in push("conflict")
+    review = push("review")
+    assert review.index("push") < review.index(" Then ") < review.index("pre-merge-review")
+    assert "If you reviewed it" not in review
+    bare = unblock.steps("https://a")[4]
+    assert "If you reviewed it, " in bare and "pre-merge-review" in bare
+
+
 def test_an_outside_models_review_runs_in_the_fix_loop_on_that_model(tmp_path: Path, monkeypatch) -> None:
     from auditor import fix_loop
 
