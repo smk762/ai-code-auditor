@@ -1041,7 +1041,17 @@ def _main() -> int:
     global MODE
     MODE = eval_mode(args.sync)
 
-    arms = [a for a in ARMS if a.name in args.arms.split(",")]
+    requested = args.arms.split(",")
+    known = {a.name for a in ARMS}
+    arms = [a for a in ARMS if a.name in requested]
+    unknown = [name for name in requested if name not in known]
+    # a typo or a stale name used to be dropped; with none left, the first unit indexed versions[0] (IndexError)
+    # after open_run. Unknown or empty is a usage error, before any run dir.
+    if unknown or not arms:
+        have = ", ".join(a.name for a in ARMS)
+        bad = ", ".join(repr(name) for name in unknown) if unknown else "(none)"
+        print(f"--arms {args.arms!r}: unknown arm(s) {bad} (have {have})", file=sys.stderr)
+        return 2
     by_name = {a.name: a for a in arms}
     compare: tuple[str, str] | None = None
     if args.compare:
