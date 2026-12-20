@@ -484,6 +484,8 @@ _CI_TEST_EXTRAS_RE = re.compile(r"^\s*test-extras:\s*[\"']?([A-Za-z0-9_,\s-]+?)[
 # or `pip install -e ".[server,dev]"` / `uv pip install ".[dev,cli]"` (realms, quarry).
 _CI_INSTALL_EXTRAS_RE = re.compile(r"\binstall\b[^\n]*?[\"']?\.\[([A-Za-z0-9_,\s-]+)\]")
 _CI_ALL_EXTRAS_RE = re.compile(r"--all-extras\b")
+# One extra per option: `uv sync --locked --extra server --extra dev` (realms). Not `--extra-index-url`.
+_CI_EXTRA_OPT_RE = re.compile(r"(?<!\S)--extra(?:=|[ \t]+)[\"']?([A-Za-z0-9][A-Za-z0-9._-]*)")
 ALL_EXTRAS = "*"  # in ci_test_extras(): CI installs every extra the project declares
 # Fatal-only lint (syntax errors, undefined names, bad comparisons): what flake8 calls the "E9,F63,F7,F82"
 # set. Style rules are left out on purpose, and --isolated ignores repo config that would add them.
@@ -517,8 +519,8 @@ def project_root(tree: Path, rel_path: str) -> Path:
 
 def ci_test_extras(root: Path) -> list[str]:
     """Extras the repo's CI installs for its tests, from the nearest ``.github/workflows`` at or
-    above *root*: argus-ci's ``test-extras`` input, extras a step installs (``.[a,b]``), and
-    :data:`ALL_EXTRAS` for ``--all-extras``. [] when none is set.
+    above *root*: argus-ci's ``test-extras`` input, extras a step installs (``.[a,b]``,
+    ``--extra a``), and :data:`ALL_EXTRAS` for ``--all-extras``. [] when none is set.
 
     Only jobs that run tests count. argus-proof's ``score-imports`` job installs ``.[score]`` (torch,
     transformers) only to check that it imports; its tests run without it, and with it its scorers
@@ -530,6 +532,7 @@ def ci_test_extras(root: Path) -> list[str]:
                 continue
             for m in [*_CI_TEST_EXTRAS_RE.finditer(job), *_CI_INSTALL_EXTRAS_RE.finditer(job)]:
                 found += [e.strip() for e in m.group(1).split(",") if e.strip()]
+            found += _CI_EXTRA_OPT_RE.findall(job)
             if _CI_ALL_EXTRAS_RE.search(job):
                 found.append(ALL_EXTRAS)
     return list(dict.fromkeys(found))
