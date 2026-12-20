@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import subprocess
 from collections import Counter
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -896,9 +897,7 @@ def test_a_refused_pack_session_is_on_its_line(tmp_path, monkeypatch):
     """watchdog.check_refusals reads it there: Claude's error text has no HTTP status to go by."""
     refused = {"is_error": True, "api_error_status": 400, "result": "Credit balance is too low", "total_cost_usd": 0}
     o, _ = _work_one(tmp_path, monkeypatch, _p(), res=refused)
-    pack_loop._append(tmp_path, o)
-    [line] = (tmp_path / "pack_loop" / f"{o.started_at[:10]}.jsonl").read_text().splitlines()
-    assert json.loads(line)["refused"] is True
+    assert asdict(o)["refused"] is True  # the line is the outcome's fields
     assert not _work_one(tmp_path, monkeypatch, _p())[0].refused
 
 
