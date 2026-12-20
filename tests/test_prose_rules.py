@@ -425,6 +425,11 @@ def test_a_check_copied_with_its_kind_word_is_accepted(tmp_path: Path, no_networ
 
 # ── report-only ──────────────────────────────────────────────────────────────
 
+# ``from .prose_rules`` / ``from ..prose_rules`` has no ``auditor.`` prefix, so ``.prose_rules`` is required.
+_PROSE_RULES_READ_RE = re.compile(
+    r"auditor\.prose_rules|\.prose_rules\b|import prose_rules|prose_rules\.json")
+
+
 def test_nothing_that_resolves_closes_gates_or_decides_autonomy_reads_it() -> None:
     root = Path(pr.__file__).resolve().parent
     allowed = {root / "prose_rules.py", root / "audit_api.py"}
@@ -432,10 +437,27 @@ def test_nothing_that_resolves_closes_gates_or_decides_autonomy_reads_it() -> No
         if f in allowed:
             continue
         src = f.read_text(encoding="utf-8")
-        assert not re.search(r"auditor\.prose_rules|import prose_rules|prose_rules\.json", src), \
-            f"{f} reads the prose-rules report"
+        assert not _PROSE_RULES_READ_RE.search(src), f"{f} reads the prose-rules report"
     api = (root / "audit_api.py").read_text(encoding="utf-8")
     assert _prose_rules_readers(api) == ["/audit/prose-rules.json"] and api.count("auditor.prose_rules") == 1
+    # The one allowed import is absolute. A relative import in this file is still a second reader.
+    assert not _PROSE_RULES_READ_RE.search(api.replace("auditor.prose_rules", "", 1))
+
+
+def test_a_relative_import_of_prose_rules_counts_as_reading_it() -> None:
+    for src in (
+        "from .prose_rules import load_report",
+        "from ..prose_rules import load_report",
+        "from ...prose_rules import load_report",
+        "from ..pkg.prose_rules import load_report",
+        "from auditor.prose_rules import load_report",
+        "from . import prose_rules",
+        "import prose_rules",
+        "reports/prose_rules.json",
+    ):
+        assert _PROSE_RULES_READ_RE.search(src), src
+    assert not _PROSE_RULES_READ_RE.search("from .rules import prose")
+    assert not _PROSE_RULES_READ_RE.search("lane = 'prose_rules'")
 
 
 def _prose_rules_readers(src: str) -> list[str]:
