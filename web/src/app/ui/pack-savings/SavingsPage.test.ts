@@ -64,6 +64,18 @@ test("a repo that costs more than its targeted reading shows a negative bar, not
   expect(gain).not.toContain("fill neg");
 });
 
+test("saving vs targeted aligns as a number, like its sibling saving column", () => {
+  const html = renderToStaticMarkup(createElement(SavingsPage));
+  const head = html.slice(html.indexOf("<thead>"), html.indexOf("</thead>"));
+  const cell = (label: string) => {
+    const at = head.indexOf(`>${label}<`);
+    return head.slice(head.lastIndexOf("<th", at), head.indexOf("</th>", at));
+  };
+  // The header class comes from SORTS[k].num. A false flag drops the numeric alignment the sibling keeps.
+  expect(cell("Saving vs targeted")).toContain('class="num"');
+  expect(cell("vs source")).toContain('class="num"');
+});
+
 test("the negative bar is coloured as a regression, and the width is not clamped at zero", () => {
   const dir = import.meta.dirname;
   const page = readFileSync(join(dir, "SavingsPage.tsx"), "utf8");

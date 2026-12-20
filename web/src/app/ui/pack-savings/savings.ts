@@ -13,7 +13,7 @@ export const SORTS = {
   targeted_tokens: { label: "Targeted", num: true },
   source_tokens: { label: "Source", num: true },
   orientation_tokens: { label: "Orientation", num: true },
-  saving_vs_targeted: { label: "Saving vs targeted", num: false },
+  saving_vs_targeted: { label: "Saving vs targeted", num: true },
   saving_vs_source: { label: "vs source", num: true },
   specialists_in_bundle: { label: "Specialists", num: true },
 } as const;
