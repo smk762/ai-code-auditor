@@ -202,7 +202,10 @@ def _exec(
         elapsed = int((time.monotonic() - t0) * 1000)
         if net and (why := netns.setup_failed(proc.returncode, proc.stderr)):
             return _skipped(f"isolation failed, so nothing ran: {why}")
-        combined = (proc.stdout + proc.stderr)[-_OUTPUT_LIMIT:]
+        # Search the whole log, then keep only the tail: a network error early in a long run
+        # falls outside the stored raw_output and must still read as NEEDS_NETWORK (#274).
+        full = proc.stdout + proc.stderr
+        combined = full[-_OUTPUT_LIMIT:]
         passed = proc.returncode == 0
         errors: list[str] = []
         if not passed:
@@ -212,7 +215,7 @@ def _exec(
             if tail:
                 errors.append(tail)
         # the network it doesn't have here, not the patch (#274)
-        cut_off = bool(net and net.isolate and not passed and netns.NETWORK_FAILURE_RE.search(combined))
+        cut_off = bool(net and net.isolate and not passed and netns.NETWORK_FAILURE_RE.search(full))
         return ValidationResult(
             passed=passed,
             tool=tool,
