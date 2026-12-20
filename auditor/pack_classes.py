@@ -162,11 +162,14 @@ def run(output_dir: str | Path, *, dry_run: bool = False, mode: str = "batch", r
                                     runner=runner_factory() if runner_factory else None)
             cost += res.get("cost_usd") or 0.0
             preds = list(res.get("preds") or [])
+            # A short or long reply was still paid for. The overlapping prefix lines up with the packs
+            # sent first (a truncation) and extras past the packs have no row, so keep that prefix.
+            # Packs with no answer here are asked again; a cached vote is not sent again next run.
             if len(preds) != len(need[m]):
-                logger.warning("pack classes: %s returned %d answers for %d packs; asking again next run",
+                logger.warning("pack classes: %s returned %d answers for %d packs; keeping the aligned prefix",
                                m, len(preds), len(need[m]))
-                continue
-            for r, v in zip(need[m], preds, strict=True):
+            n = min(len(preds), len(need[m]))
+            for r, v in zip(need[m][:n], preds[:n], strict=True):
                 if not v:
                     continue  # a failed request: ask again next run rather than cache a non-answer
                 prev = cache.get(r["id"])

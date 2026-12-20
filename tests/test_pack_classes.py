@@ -206,6 +206,44 @@ def test_new_dev_rows_do_not_change_a_frozen_prompt(tmp_path: Path, monkeypatch)
     assert "Short" in llm.frozen_system(tmp_path, promoted)
 
 
+def test_a_short_reply_keeps_the_paid_prefix_and_is_not_asked_again(tmp_path: Path, monkeypatch) -> None:
+    """A model that returns fewer answers than packs sent still keeps the aligned prefix it was paid for.
+
+    The packs past that prefix, and an empty answer in it, are asked again. The kept vote is not.
+    """
+    llm.frozen_system(tmp_path, [{"id": "d", "title": "x", "label": "ssrf", "set": "dev"}])
+    for pid in ("p-a", "p-b", "p-c"):
+        write(tmp_path, pid, f"Callback URL enables SSRF {pid}")
+    truncating = llm.MODELS[0]
+
+    def short(rows, model, output_dir, **kw):
+        if kw.get("dry_run"):
+            return {"est_usd": 0.01, "preds": None}
+        if model == truncating:
+            return {"cost_usd": 0.02, "preds": ["ssrf", ""]}  # two answers for three packs; the second failed
+        return {"cost_usd": 0.02, "preds": ["ssrf"] * len(rows)}
+
+    monkeypatch.setattr(llm, "classify_rows", short)
+    pack_classes.run(tmp_path)
+    # p-a's prefix vote completes the consensus, so the class is written. An empty answer and the pack past
+    # the prefix are not cached, so they stay unclassified.
+    assert load_pack(tmp_path, "p-a")["governance"]["finding_class"]["id"] == "ssrf"
+    assert "finding_class" not in (load_pack(tmp_path, "p-b")["governance"] or {})
+    assert "finding_class" not in (load_pack(tmp_path, "p-c")["governance"] or {})
+
+    asked: list[tuple[str, list[str]]] = []
+
+    def full(rows, model, output_dir, **kw):
+        if kw.get("dry_run"):
+            return {"est_usd": 0.01, "preds": None}
+        asked.append((model, [r["id"] for r in rows]))
+        return {"cost_usd": 0.01, "preds": ["ssrf"] * len(rows)}
+
+    monkeypatch.setattr(llm, "classify_rows", full)
+    pack_classes.run(tmp_path)
+    assert asked == [(truncating, ["p-b", "p-c"])]
+
+
 def test_scoring_one_set_keeps_the_other_sets_answers(tmp_path: Path) -> None:
     for m in llm.MODELS:
         llm.save_gold_preds(tmp_path, [{"id": "a"}], m, ["ssrf"])
