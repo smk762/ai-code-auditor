@@ -584,3 +584,34 @@ def test_a_poll_failure_of_unknown_age_fails_rather_than_waits(tmp_path: Path) -
         state.write_text(json.dumps({"repos": {"argus-x": {"error": "GitHub 404", **since}}}))
         [got] = watchdog.check_poll(state_path=state, now=1e9)
         assert got.status == "fail" and "argus-x (failing since: unknown)" in got.detail
+
+
+def test_a_provider_refusing_its_sessions_is_an_alert_until_it_answers_one(tmp_path: Path) -> None:
+    """2026-12-20: Google answered 402 all day with no alert. A refused PR session gives its attempt back, so the PR
+    no longer reaches a person either."""
+    d = tmp_path / "pack_loop"
+    d.mkdir()
+    now = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
+
+    def row(at: str, model: str = "gemini/gemini-4-hydrogen", **kw) -> str:
+        return json.dumps({"started_at": f"2026-12-{at}:00+00:00", "model": model, "cost_usd": 0.0, **kw}) + "\n"
+
+    def failing() -> dict[str, watchdog.Check]:
+        return _fails(watchdog.check_refusals(output_dir=tmp_path, now=now))
+
+    e402 = "session ended on error: HTTPError: 402 Client Error: Payment Required for url: https://x.example/?key=abc"
+    assert failing() == {}  # no log yet
+    (d / "2026-12-19.jsonl").write_text(row("19T09:00", error=e402) + row("19T21:09", error=e402))  # one is too old
+    assert failing() == {}
+    ci = d / "ci-2026-12-20.jsonl"
+    ci.write_text(row("20T03:24", refused=True, error=e402, url="u/1")
+                  + row("20T04:00", "claude-opus-5-5", refused=True) + row("20T05:00", "claude-opus-5-5", cost_usd=0.4)
+                  + row("20T06:00", "claude-opus-5-5", refused=True) + row("20T06:30", error="LogUnreadable: none")
+                  + "{cut short\n")
+    got = failing()
+    assert list(got) == ["refusals:gemini"]
+    text = got["refusals:gemini"].detail
+    assert "last 2 session(s) (HTTP 402)" in text and "1 PR(s) wait" in text and "key=abc" not in text
+    with ci.open("a") as fh:
+        fh.write(row("20T11:00", cost_usd=0.1))
+    assert failing() == {}

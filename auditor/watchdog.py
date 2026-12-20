@@ -29,6 +29,7 @@ each only logged a warning. So these checks look for a signal that should be the
   provider's monthly total, or recorded credit (``auditor/spend_forecast.py``). A notice, once per run and cap.
   Also one notice a morning when Claude's credit or monthly total won't last until 08:00 local, with about when it
   runs out, and a weekly one when no recent credit reading is recorded (nothing can warn without it).
+- ``refusals``: a provider that refused its latest sessions (:data:`REFUSED_RUN` or more in a row in a day).
 - ``circuits``: an open timeout circuit (``auditor/validate_circuit.py``): a repo whose tests timed out
   ``validate.timeout_breaker_runs`` times in a row on one base commit, so validate_patch refuses it there.
 - ``merges`` (#546 task 5): the nightly merge reconciliation (``auditor/merge_enforcement.py``). A merge into dev
@@ -60,6 +61,7 @@ import json
 import logging
 import math
 import os
+import re
 import sqlite3
 import subprocess
 import tempfile
@@ -79,7 +81,8 @@ REPORT_NAME = "watchdog.json"
 ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
 CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "circuits", "forecast",
-          "merges", "night", "keys", "standing", "suspensions", "services", "jobs")
+          "merges", "night", "keys", "standing", "suspensions", "services", "jobs",
+          "refusals")
 CONTAINER_CHECKS = ("model", "canary")
 DAY = 86400.0
 CLOCK_SKEW_S = 300.0  # a stamp further ahead of now than this is a bad one, not a fast clock
@@ -999,6 +1002,55 @@ def check_jobs(*, output_dir: str | Path | None = None, now: datetime | None = N
     return [Check(**c) for c in service_checks.check_jobs(out_dir, now=now)]
 
 
+REFUSED_RUN = 2  # refusals in a row before it is an alert: one may be a busy minute
+_REFUSED_ERROR = re.compile(r"HTTPError: (401|402|403|429)\b")  # a pack session's, which has no ``refused`` field
+
+
+def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None = None) -> list[Check]:
+    """A provider whose latest sessions were all refused (no credit, a dead key, a rate limit), in the last day of the
+    pack loop's two logs: the packs' and the PR sessions'. A refused PR session costs its PR no attempt, so the PR
+    waits without ever reaching a person, and this is what says so. The next session it answers clears it."""
+    from auditor.pack_loop import MODEL, REPORT_DIR
+    from auditor.provider_credit import account_of
+    from auditor.providers import BY_ID
+    from auditor.textio import read_text_lenient
+
+    at = now or datetime.now(timezone.utc)
+    since = at - timedelta(days=1)
+    root = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports") / REPORT_DIR
+    rows: list[tuple[datetime, dict[str, Any]]] = []
+    for day in (since.date(), at.date()):
+        for name in (f"{day}.jsonl", f"ci-{day}.jsonl"):
+            for line in read_text_lenient(root / name, default="").splitlines():
+                try:
+                    row = json.loads(line)
+                    began = datetime.fromisoformat(str(row["started_at"]))
+                    if since <= began <= at:
+                        rows.append((began, row))
+                except (ValueError, KeyError, TypeError):  # a line cut short, or with no usable time
+                    continue
+    runs: dict[str, list[dict[str, Any]]] = {}
+    for _, row in sorted(rows, key=lambda r: r[0]):
+        run = runs.setdefault(account_of(str(row.get("model") or MODEL)), [])
+        if row.get("refused") or _REFUSED_ERROR.search(str(row.get("error") or "")):
+            run.append(row)
+        elif row.get("cost_usd"):  # it answered
+            run.clear()
+    out = []
+    for pid, run in sorted(runs.items()):
+        if len(run) < REFUSED_RUN:
+            continue
+        code = _REFUSED_ERROR.search(str(run[-1].get("error") or ""))
+        prs = len({r["url"] for r in run if r.get("url")})
+        out.append(Check(f"refusals:{pid}", "fail",
+                         f"{BY_ID[pid].label} refused its last {len(run)} session(s)"
+                         f"{f' (HTTP {code.group(1)})' if code else ''}, since {run[0]['started_at']}"
+                         f"{f': {prs} PR(s) wait on it' if prs else ''}",
+                         "Check the account's credit and key: 402 is no credit, 401 or 403 a key or its access, 429 a "
+                         "rate limit. The sessions start again by themselves", alert_key="refused"))
+    return out or [Check("refusals", "ok", "no provider is refusing its sessions")]
+
+
 RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "model": check_models,
     "lanes": check_lanes,
@@ -1017,6 +1069,7 @@ RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "suspensions": check_suspensions,
     "services": check_services,
     "jobs": check_jobs,
+    "refusals": check_refusals,
 }
 
 
