@@ -82,6 +82,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`validate_patch` on another Python:** a project that needs a Python the image lacks gets its own test environment on
+  the host and in the API container. They shared one whose links only worked where it was built, so such a project was
+  only linted. A cached environment whose interpreter doesn't start is now rebuilt (#1294).
 - **Credential screen:** a private key is replaced in `grep` output with a path, a line number or both before each line,
   on matches and context lines.
 - **Pull requests page:** a private repo whose issues the GitHub token may not read no longer loses its pull requests
