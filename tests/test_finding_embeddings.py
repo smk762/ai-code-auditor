@@ -60,6 +60,37 @@ def test_only_finding_packs_are_embedded() -> None:
 
 # --- the embedder -----------------------------------------------------------------------------------------------
 
+def test_hash_fallback_vectors_of_unrelated_findings_are_near_orthogonal() -> None:
+    """pack-ai-code-auditor-adef00c85c: centred, non-repeating hash bytes, not an all-positive orthant.
+
+    Backfill and any cosine consumer enter through ``embedding_session`` when the embedder is
+    local-hash (the default with no Ollama endpoint). Repeated positive sha256 bytes scored
+    unrelated findings at ~0.75.
+    """
+    texts = [
+        "Unbounded buffer grows without a cap",
+        "SQL injection in the login query",
+        "Missing authentication on the admin route",
+        "Race on the shared counter",
+    ]
+    emb = fe.Embedder("local-hash", "local-hash", fe.DIM)
+    with fe.embedding_session(emb, caller="t") as embed:
+        vecs = embed(texts)
+        again = embed([texts[0]])
+    assert len(vecs) == len(texts) and again[0] == vecs[0]
+    assert fe.DIM > 64
+    for vec in vecs:
+        assert len(vec) == fe.DIM
+        assert abs(sum(v * v for v in vec) - 1.0) < 1e-9
+        assert any(v < 0 for v in vec) and any(v > 0 for v in vec)
+        # one byte per dimension: a 32-byte digest repeated would make these slices equal
+        assert vec[:32] != vec[32:64]
+    for i, left in enumerate(vecs):
+        for right in vecs[i + 1:]:
+            cosine = sum(x * y for x, y in zip(left, right, strict=True))
+            assert abs(cosine) < 0.2, cosine
+
+
 def test_local_hash_is_the_default_and_is_never_matchable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AI_AUDIT_FINDING_EMBEDDER", raising=False)
     emb = fe.load_embedder()
