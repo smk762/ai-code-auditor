@@ -284,7 +284,9 @@ def _job_problem(u: dict[str, Any], now: datetime, output_dir: str | Path) -> tu
             last = {}
         at = str(last.get("started_at") or u.get("last_start") or "")
         why = str(last.get("detail") or u.get("result") or "failed")
-        code = "" if running else f", exit {u.get('exit_status') or '?'}"  # while it runs, systemd's is this run's
+        es = u.get('exit_status')
+        shown = '?' if es is None else es
+        code = "" if running else f", exit {shown}"  # while it runs, systemd's is this run's
         commands = [f"journalctl --user -u {name}.service -n 100 --no-pager"]
         if running:
             step = "Read its log. This clears if the run going now succeeds"

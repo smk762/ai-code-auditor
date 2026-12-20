@@ -201,9 +201,11 @@ def accesses(source: str, packages: set[str]) -> list[tuple[str, str]]:
         if target_node is None:
             continue
         if fname in _PATCH_CALLS and _is_str(target_node):
+            # A private target and private keywords are separate findings: patch.multiple("pkg._mod", _attr=...)
+            # must record both, not only the target prefix.
             if sym := _private_prefix(target_node.value, packages):
                 found.append(("patch", sym))
-            elif fname == "multiple" and ours(target_node.value):
+            if fname == "multiple" and ours(target_node.value):
                 found += [("patch", f"{target_node.value}.{k}") for k in kw if _private(k)]
             continue
         if (target := _dotted(target_node, names)) is None:
@@ -292,6 +294,14 @@ def test_a_spy_on_a_seam_counts_nothing_and_a_direct_call_still_counts() -> None
     assert counted(spy, first_party()) == Counter()
     direct = "from auditor import fix_loop\ndef test_x():\n    fix_loop._git('.', 'status')\n"
     assert counted(direct, first_party()) == Counter({"auditor.fix_loop._git": 1})
+
+
+def test_patch_multiple_with_a_private_string_target_keeps_private_keywords() -> None:
+    source = 'from unittest import mock\nmock.patch.multiple("auditor._limits", _ttl=1, public=2)\n'
+    assert sorted(accesses(source, first_party())) == [
+        ("patch", "auditor._limits"),
+        ("patch", "auditor._limits._ttl"),
+    ]
 
 
 def test_the_flagged_fixture_is_caught_in_every_form() -> None:
