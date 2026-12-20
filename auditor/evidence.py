@@ -669,7 +669,9 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
             label = str(Path(runnable[0]).parent) if label == "." else f"{label}/{Path(runnable[0]).parent}"
         python, err = ensure_test_venv(root, cache_dir, loose_test_deps(root, runnable) if loose else None)
         if python is None:
-            res.notes.append(f"{label}: test env did not build: {err[:200]}")
+            # Notes reach pack reasons, so public PR comments: an installer's words can name a private index.
+            logger.warning("repro: %s: test env did not build: %s", label, err[:300])
+            res.notes.append(f"{label}: test env did not build")
             continue
         stub_version_files(root)
         # keep_going: one file that doesn't import (on dev: it uses what the patch adds) doesn't stop the rest (#990)
@@ -1221,7 +1223,8 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
                               node_cmd.env if node_cmd else None)
         modules, err = ensure_node_modules(root, cache_dir)
         if modules is None:
-            res.notes.append(f"{label}: npm ci failed: {err[:200]}")
+            logger.warning("repro: %s: npm ci failed: %s", label, err[:300])  # not in the note: see python_repro
+            res.notes.append(f"{label}: npm ci failed")
             continue
         _link_modules(root, modules)
         runnable = []

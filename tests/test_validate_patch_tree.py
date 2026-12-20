@@ -199,6 +199,20 @@ def test_a_patch_that_breaks_its_own_imports_is_not_blamed_on_the_env(tmp_path: 
                                "(repo code, by name)"]
 
 
+@pytest.mark.parametrize("files,missing,why", [
+    # alembic not installed, beside the repo's own alembic/: can't tell, so it doesn't call it repo code
+    ({"svc/nodep_xyz/env.py": ""}, "nodep_xyz.config", "the tests can't load nodep_xyz.config: either a dependency is "
+     "missing, or a file in the repo's folder of that name"),
+    ({"svc/pkg/__init__.py": ""}, "pkg.new", "the tests can't load pkg.new (repo code, by name)"),
+    ({}, "x" * 300, "the env lacks " + "x" * 80),  # longer than a file name may be
+])
+def test_a_missing_module_is_placed_by_what_the_repo_holds(tmp_path: Path, host_python, files, missing, why) -> None:
+    _write(tmp_path, {"svc/requirements.txt": "", "svc/a.py": "X = 1\n", **files,
+                      "svc/tests/test_a.py": f"import {missing}\n\ndef test_a():\n    pass\n"})
+    r = validate_patch_tree(_Repo(), tmp_path, ["svc/a.py"])
+    assert r.lint_only_why == ["svc: " + why]
+
+
 def test_a_renamed_symbol_is_not_blamed_on_the_env(tmp_path: Path, host_python) -> None:
     _write(tmp_path, {"svc/requirements.txt": "", "svc/app/calc.py": "def g():\n    pass\n",
                       "svc/tests/test_a.py": "from app.calc import f\n\ndef test_f():\n    assert f\n"})

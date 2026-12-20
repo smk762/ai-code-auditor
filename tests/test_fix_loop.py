@@ -350,6 +350,15 @@ def test_a_patch_that_did_not_apply_goes_back_to_the_model_and_never_opens_a_pr(
     assert len(api.validated) == 3 and res["result"].startswith("RESULT: gave_up fail") and prs == [] and _clean(tree)
 
 
+def test_a_missing_module_named_circuit_is_not_read_as_an_open_circuit(tree: Path, tmp_path: Path, keys,
+                                                                      outside_models_allowed) -> None:
+    lint_only = {"passed": True, "patch_applied": True, "errors": [],
+                 "pack": {"status": "unverified", "reason": "no tests ran (lint only): .: the env lacks circuitbreaker"}}
+    api = Api(lint_only, RESOLVED)
+    res, _ = _run(tree, Provider(FIX, VALIDATE, VALIDATE), api, tmp_path)
+    assert len(api.validated) == 2 and res["result"].startswith("RESULT: resolved")
+
+
 def test_a_test_run_that_timed_out_is_never_run_again(tree: Path, tmp_path: Path, keys,
                                                       outside_models_allowed) -> None:
     api = Api(TIMED_OUT, RESOLVED)

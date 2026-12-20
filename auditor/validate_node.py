@@ -627,7 +627,9 @@ def validate_node_projects(
             continue
         modules, err = ensure_node_modules(root, cache_dir)
         if modules is None:
-            out.unvalidated.append(f"{label}: npm ci failed, so its checks didn't run: {err[:300]}")
+            # The skip reason is posted on public PRs; npm's words, which can name a private registry, go in the notes.
+            out.unvalidated.append(f"{label}: npm ci failed, so its checks didn't run")
+            out.notes.append(f"{label}: npm ci failed: {err[:300]}")
             continue
         if net.note:
             out.notes.append(f"{label}: {net.note}")

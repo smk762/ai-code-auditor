@@ -1708,21 +1708,39 @@ def _env_gap_cause(res: ValidationResult, root: Path, tree: Path, changed: list[
     names = res.tests["missing_modules"]
     if not names:
         return "the tests failed at import, not on a missing module"
-    gone = [(tree / f).resolve() for f in changed if not (tree / f).is_file()]
-    removed = {p.stem for p in gone} | {d for p in gone if p.is_relative_to(root) for d in p.relative_to(root).parts[:-1]}
-    own = [n for n in names if n.split(".")[0] in removed or _in_project(root, n.split(".")[0])]
-    lacks = [n for n in names if n not in own]
-    return "; ".join([*(["the env lacks " + _listed(lacks)] if lacks else []),
-                      *([f"the tests can't load {_listed(own)} (repo code, by name)"] if own else [])])
+    removed = ["." + ".".join(Path(f).with_suffix("").parts) + "."
+               for f in changed if not (tree / f).is_file()]
+    own: list[str] = []
+    unsure: list[str] = []
+    lacks: list[str] = []
+    for n in names:
+        if any(f".{n}." in r for r in removed):
+            own.append(n)
+        else:
+            {"own": own, "folder": unsure, "": lacks}[_in_project(root, n.split(".")[0])].append(n)
+    return "; ".join(text for found, text in (
+        (lacks, f"the env lacks {_listed(lacks)}"),
+        (own, f"the tests can't load {_listed(own)} (repo code, by name)"),
+        (unsure, f"the tests can't load {_listed(unsure)}: either a dependency is missing, or a file in the repo's "
+                 "folder of that name"),
+    ) if found)
 
 
-def _in_project(root: Path, top: str) -> bool:
-    """Whether *top* is a module or a folder of Python files where the tests' path looks (*root* and its ``src``)."""
-    return any((d / f"{top}.py").is_file() or next((d / top).glob("*.py"), None) for d in (root, root / "src"))
+def _in_project(root: Path, top: str) -> str:
+    """``own`` when *top* is the repo's module or package where the tests' path looks (*root* and its ``src``).
+    ``folder`` for a folder with no ``__init__.py``: it may be the repo's namespace package, or only share the name of
+    a missing dependency, which it then stands in for (``alembic/`` with alembic not installed)."""
+    try:
+        for d in (root, root / "src"):
+            if (d / f"{top}.py").is_file() or (d / top / "__init__.py").is_file():
+                return "own"
+        return "folder" if any((d / top).is_dir() for d in (root, root / "src")) else ""
+    except OSError:  # a name no file can have (too long)
+        return ""
 
 
 def _listed(names: list[str]) -> str:
-    return ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+    return ", ".join(n[:80] for n in names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
 
 
 def _env_gap_line(res: ValidationResult) -> str:
