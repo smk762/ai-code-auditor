@@ -181,9 +181,9 @@ def test_egress_is_the_config_and_the_audit_apis_https_host_only():
 
 
 class FakeDocker:
-    def __init__(self, network=None, proxy="", src=None):
+    def __init__(self, network=None, proxy="", src=None, sessions=""):
         self.calls: list[list[str]] = []
-        self.network, self.proxy = network, proxy
+        self.network, self.proxy, self.sessions = network, proxy, sessions
         self.src = agent_box.image_source() if src is None else src  # the images' source label; "" = none
 
     def __call__(self, argv, **_kw):
@@ -199,6 +199,8 @@ class FakeDocker:
             self.network = {"Internal": "--internal" in a, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
         elif a[:2] == ["image", "inspect"]:
             out = self.src
+        elif a[0] == "ps":
+            out = self.sessions
         elif a[0] == "inspect":
             out, code = (self.proxy, 0) if self.proxy else ("", 1)
         return subprocess.CompletedProcess(argv, code, stdout=out, stderr="")
@@ -259,13 +261,15 @@ def test_a_proxy_in_a_restart_loop_is_replaced_with_a_tmpfs_that_survives_a_rest
     assert run[run.index("--tmpfs") + 1] == f"{agent_box.BOX_TMP}:mode=1777"
 
 
-def test_an_image_built_from_older_box_files_is_rebuilt_or_refused(tmp_path):
+@pytest.mark.parametrize("unattended", [True, False])
+def test_an_image_built_from_older_box_files_is_rebuilt_unless_that_cuts_off_a_session(tmp_path, unattended):
     cfg = dataclasses.replace(CFG, root=str(tmp_path))
     net = {"Internal": True, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
     with pytest.raises(agent_box.BoxRefused, match="older docker/agent-box files"):
-        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network=net, src="old"), build=False)
+        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network=net, src="old", sessions="c1\n"),
+                               unattended=True)
     d = FakeDocker(network=net, src="old")
-    agent_box.ensure_infra(cfg, ["github.com"], run=d)
+    agent_box.ensure_infra(cfg, ["github.com"], run=d, unattended=unattended)
     builds = [c for c in d.calls if c[0] == "build"]
     assert len(builds) == 2 and all(f"{agent_box.LABEL}.src={agent_box.image_source()}" in b for b in builds)
     assert ["rm", "-f", cfg.proxy] in d.calls  # a proxy from the old image is replaced too
@@ -287,7 +291,8 @@ def test_editing_a_nested_box_file_marks_images_stale(tmp_path, monkeypatch):
     cfg = dataclasses.replace(CFG, root=str(tmp_path / "box"))
     net = {"Internal": True, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
     with pytest.raises(agent_box.BoxRefused, match="older docker/agent-box files"):
-        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network=net, src=before), build=False)
+        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network=net, src=before, sessions="c1\n"),
+                               unattended=True)
     d = FakeDocker(network=net, src=before)
     agent_box.ensure_infra(cfg, ["github.com"], run=d)
     builds = [c for c in d.calls if c[0] == "build"]
@@ -322,7 +327,8 @@ def test_nul_in_box_file_content_cannot_hash_as_another_file_set(tmp_path, monke
     cfg = dataclasses.replace(CFG, root=str(tmp_path / "box"))
     net = {"Internal": True, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
     with pytest.raises(agent_box.BoxRefused, match="older docker/agent-box files"):
-        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network=net, src=labelled), build=False)
+        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network=net, src=labelled, sessions="c1\n"),
+                               unattended=True)
 
 
 def test_the_box_writes_temp_files_to_its_scratch_tmpfs_not_tmp(tmp_path):
