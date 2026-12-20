@@ -585,6 +585,35 @@ def test_requirements_pins_read_the_requirement_not_its_marker(text: str, pinned
     assert rr._requirements_pinned(text) is pinned
 
 
+@pytest.mark.parametrize("text", [  # pack-ai-code-auditor-1609772503: '==' with a wildcard or a sibling specifier is not a pin
+    "pkg==1.*\n",
+    "pkg==1.2.*\n",
+    "pkg>=1.0,==1.*\n",
+    "pkg>=1.0,==1.2.3\n",
+    "pkg===1.*\n",
+    "flask==3.0.0\nrequests==2.*\n",
+    "pkg==1.* ; python_version == \"3.11\"\n",
+])
+def test_wildcard_equality_is_not_a_pin(text: str) -> None:
+    r = rr.check_deps_pinned(DictTree({"requirements.txt": text}),
+                              rr.Ctx("demo", Mirrors({}, {}, {}), TEST_ENV_READY))
+    assert r.status == FAIL, r.detail
+
+
+@pytest.mark.parametrize("text", [
+    "pkg===1.2.3\n",
+    "pkg[extra]==1.2.3\n",
+    "pkg==1.2.3+local\n",
+    "pkg==1.2.3 --hash=sha256:abc\n",
+    "pkg==1.2.3 \\\n    --hash=sha256:abc\n",
+    "pkg @ https://example.com/pkg-1.2.3.tar.gz\n",
+])
+def test_exact_equality_and_direct_urls_stay_pinned(text: str) -> None:
+    r = rr.check_deps_pinned(DictTree({"requirements.txt": text}),
+                              rr.Ctx("demo", Mirrors({}, {}, {}), TEST_ENV_READY))
+    assert r.status == PASS, r.detail
+
+
 @pytest.mark.parametrize("files,status", [  # pack-ai-code-auditor-656d82e724: '-r' pulls requirements in
     ({"requirements.txt": "flask==3.0.0\n-r base.txt\n", "base.txt": "requests>=2\n"}, FAIL),
     ({"requirements.txt": "flask==3.0.0\n--requirement=base.txt\n", "base.txt": "requests>=2\n"}, FAIL),
