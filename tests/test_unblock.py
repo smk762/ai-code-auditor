@@ -503,6 +503,27 @@ def test_a_string_number_cannot_leave_the_claim_path_segment(tmp_path: Path, mon
     assert "/audit/work/unblock/<repo>/<number>/claim" in unblock.steps("https://audit.example")[0]
 
 
+def test_one_placeholder_slot_stays_literal_in_the_claim_curl(tmp_path: Path, monkeypatch) -> None:
+    # GET /audit/work/unblock serves listing(), which puts item repo/number into the claim curl via steps().
+    # A real name paired with one literal slot must leave that slot substitutable, and still quote the other.
+    url = "https://github.com/acme/demo/pull/5"
+    monkeypatch.setattr(unblock, "tracked", lambda _out: {
+        url: {"repo": "acme/demo", "number": "<number>", "author": GROK, "model": "m", "source": "pack_loop"}})
+    listed = unblock.listing(tmp_path, "https://audit.example",
+                             view=lambda _u: {**_red(), "headRefName": "fix/x"}, now=NOW)
+    told = listed["items"][0]["steps"][0]
+    assert "/audit/work/unblock/acme%2Fdemo/<number>/claim" in told
+    assert "%3Cnumber%3E" not in told
+
+    other = unblock.steps("https://audit.example", {
+        "repo": "<repo>", "number": "5/../audit?x=1#frag", "url": url, "branch": "fix/x", "state": "red"})[0]
+    assert "/audit/work/unblock/<repo>/5%2F..%2Faudit%3Fx%3D1%23frag/claim" in other
+    assert "%3Crepo%3E" not in other and "?x=1" not in other and "#frag" not in other
+    plain = unblock.steps("https://audit.example", {
+        "repo": "<repo>", "number": 3, "url": url, "branch": "fix/x", "state": "red"})[0]
+    assert "/audit/work/unblock/<repo>/3/claim" in plain and "%3Crepo%3E" not in plain
+
+
 def test_the_steps_start_from_origin_and_record_a_review_after_the_push() -> None:
     item = {"repo": "demo", "number": 3, "url": _url(3), "branch": "fix/x", "state": "review"}
     s = unblock.steps("https://a", item)
