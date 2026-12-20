@@ -177,11 +177,12 @@ def handler(meter: Meter, models: str, key: str, client: httpx.Client,
             try:
                 with client.stream("POST", UPSTREAM + m[2], headers=headers, json=sent_body) as r:
                     answered = True
-                    self.send_response(r.status_code)
-                    for h in ("content-type", "request-id", "retry-after"):
-                        if h in r.headers:
-                            self.send_header(h, r.headers[h])
-                    self.end_headers()
+                    with contextlib.suppress(OSError):  # a fixer that hung up is still billed: read on
+                        self.send_response(r.status_code)
+                        for h in ("content-type", "request-id", "retry-after"):
+                            if h in r.headers:
+                                self.send_header(h, r.headers[h])
+                        self.end_headers()
                     sent = r.status_code == 200
                     for chunk in r.iter_bytes():
                         got += chunk
