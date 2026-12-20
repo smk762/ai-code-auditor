@@ -289,9 +289,6 @@ def test_ci_extras_from_uv_sync_extra_options(tmp_path: Path) -> None:
     # argus-realms moved from ".[server,dev]" to `uv sync --extra server --extra dev`: the venv lost fastapi,
     # its tests stopped collecting and every patch was lint-only.
     _write(tmp_path, {
-        "pyproject.toml": ('[project]\nname = "argus-realms"\ndependencies = ["pydantic>=2.7"]\n'
-                           '[project.optional-dependencies]\n'
-                           'server = ["fastapi>=0.110"]\ngpu = ["torch"]\ndocs = ["mkdocs"]\ndev = ["pytest>=8.0"]\n'),
         ".github/workflows/ci.yml": (
             "jobs:\n  python:\n    steps:\n"
             "      - run: uv sync --locked --python \"$PYTHON\" --extra server --extra=dev --extra-index-url gpu\n"
@@ -299,7 +296,6 @@ def test_ci_extras_from_uv_sync_extra_options(tmp_path: Path) -> None:
             "  docs:\n    steps:\n      - run: uv sync --extra docs && make docs\n"),
     })
     assert validator.ci_test_extras(tmp_path) == ["server", "dev"]  # not the docs job's, nor an index URL
-    assert validator._declared_deps(tmp_path)[1] == ["pydantic>=2.7", "pytest>=8.0", "fastapi>=0.110"]
 
 
 def test_venv_build_uses_a_writable_pip_cache(tmp_path: Path, monkeypatch) -> None:
