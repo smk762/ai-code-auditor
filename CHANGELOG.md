@@ -84,6 +84,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`validate_patch` on another Python:** a project that needs a Python the image lacks gets its own test environment on
+  the host and in the API container. They shared one whose links only worked where it was built, so such a project was
+  only linted. A cached environment whose interpreter doesn't start is now rebuilt (#1294).
 - **Agent box:** a session rebuilds an out-of-date box image itself instead of refusing its pack, unless another box
   session is running. The egress proxy takes 512 connections at once (was 64).
 - **Credential screen:** a private key is replaced in `grep` output with a path, a line number or both before each line,

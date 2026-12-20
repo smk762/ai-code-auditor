@@ -22,7 +22,7 @@ an HNSW index is worth it only at far more rows than the thousands of packs here
   (:data:`auditor.gpu_lease.KIND_EMBED`); never a cloud call. It fails open: a refused lease or a
   down node leaves the packs unembedded, and the next backfill picks them up. It never blocks a scan.
 * **Embedder identity per row** (``provider/model/dim``, then ``/<prefix>`` when the embedder has a task prefix). A query compares only rows written by the
-  same embedder, and a ``local-hash`` row (the default in tests and CI, sha256 bytes, no meaning) is
+  same embedder, and a ``local-hash`` row (the default in tests and CI, centred hash bytes, no meaning) is
   never used for matching.
 * **Profiles.** Rows carry the profile's name and are never read across profiles (a profile also has
   its own DB, :func:`auditor.profile.check_db_bound`).
@@ -153,9 +153,16 @@ def load_embedder(path: str | Path | None = None) -> Embedder:
 
 
 def _hash_vector(s: str, dim: int) -> list[float]:
-    raw = hashlib.sha256(s.encode("utf-8")).digest()
-    vec = [raw[i % len(raw)] / 255.0 + 1e-3 for i in range(dim)]
-    norm = sum(v * v for v in vec) ** 0.5
+    """Unit vector from the text. Bytes are centred on 0 and there is one per dimension.
+
+    An all-positive sha256 digest repeated every 32 dims sits in the positive orthant, so unrelated
+    texts have cosine similarity ~0.75 and any threshold treats them as near-duplicates. ``shake_256``
+    fills ``dim`` without repetition; ``b / 127.5 - 1`` centres each component so unrelated texts are
+    near-orthogonal.
+    """
+    raw = hashlib.shake_256(s.encode("utf-8")).digest(dim)
+    vec = [b / 127.5 - 1.0 for b in raw]
+    norm = sum(v * v for v in vec) ** 0.5 or 1.0
     return [v / norm for v in vec]
 
 

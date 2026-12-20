@@ -24,7 +24,8 @@ What is read as a reference, in inline code, link targets and fenced blocks:
              starts: it must be a quoted string in the repo's Python, or a function of that name
 ``route``    ``GET /a/b``: the path up to its first parameter must be in this repo's source (whole, or as
              a router's quoted prefix and the quoted rest), or in another scanned repo's (its API, called
-             from here). An example value (``/packs/pack-123``) stands for a parameter
+             from here). An example value (``/packs/pack-123``) stands for a parameter there, and the
+             rest of that path has to match the route template
 ===========  ==============================================================================================
 
 Precision comes first: a miss costs nothing, a false alarm opens a pack. So a reference is judged only
@@ -503,6 +504,49 @@ def _route_literal(route: str) -> str:
     return "/" + "/".join(out)
 
 
+# Where a route path written in source ends. ``{...}``, ``<...>`` and ``:name`` stay in the path; a YAML
+# key's trailing colon is stripped afterwards.
+_PATH_STOP = frozenset(" \t\r\n\"'`()[]#,;?")
+
+
+def _is_param(seg: str) -> bool:
+    """A parameter segment: ``{name}``, ``<name>`` or ``:name`` — the markers :func:`_route_literal` stops at."""
+    return any(c in seg for c in "{<:>")
+
+
+def _path_at(text: str, i: int) -> str:
+    """The route path in *text* starting at *i* (a ``/``), up to the next delimiter."""
+    k = i + 1
+    while k < len(text) and text[k] not in _PATH_STOP:
+        k += 1
+    return text[i:k].rstrip(":")
+
+
+def _example_route(idx: Index, segs: list[str], cut: int) -> bool:
+    """Whether source writes a route template for *segs*, with a parameter where the example value sits.
+
+    The digit-bearing segment is a wildcard. The template must have a parameter at *cut*, and every other
+    segment must match (equal, or itself a parameter). A shared prefix is not the route: ``/audit/runs/42``
+    matches ``/audit/runs/{run_id}``, not ``/audit/runs/42/nonexistent`` and not a static
+    ``/audit/packs/summary.json``.
+    """
+    if not 2 <= cut < len(segs):
+        return False
+    prefix = "/" + "/".join(segs[:cut]) + "/"
+    text = _source_lines(idx.tree, [prefix], _SOURCE)
+    start = 0
+    while True:
+        i = text.find(prefix, start)
+        if i < 0:
+            return False
+        tsegs = _path_at(text, i).strip("/").split("/")
+        start = i + 1
+        if len(tsegs) != len(segs) or tsegs[:cut] != segs[:cut] or not _is_param(tsegs[cut]):
+            continue
+        if all(t == s or _is_param(t) for t, s in zip(tsegs[cut + 1:], segs[cut + 1:], strict=True)):
+            return True
+
+
 def _resolve_route(ref: Ref, idx: Index, ctx: Run) -> bool | None:
     lit = _route_literal(ref.text)
     head = "/" + lit.strip("/").split("/", 1)[0]
@@ -510,13 +554,13 @@ def _resolve_route(ref: Ref, idx: Index, ctx: Run) -> bool | None:
         return None  # too short to tell, or a service this repo doesn't hold
     if idx.contains(lit) or _mounted(idx, lit):
         return True
-    # An example value where the route has a parameter (``/audit/packs/pack-123``): the part before it,
-    # followed by a parameter, is the route.
+    # An example value where the route has a parameter (``/audit/packs/pack-123/guard``): replace that
+    # segment with a wildcard and match the whole path against a route template.
     segs = lit.strip("/").split("/")
     cut = next((i for i, seg in enumerate(segs) if any(c.isdigit() for c in seg)), len(segs))
-    if 2 <= cut < len(segs) and idx.contains("/" + "/".join(segs[:cut]) + "/"):
+    if _example_route(idx, segs, cut):
         return True
-    return _in_others(ctx, lambda o: o.contains(lit) or _mounted(o, lit))  # another repo's API, called here
+    return _in_others(ctx, lambda o: o.contains(lit) or _mounted(o, lit) or _example_route(o, segs, cut))
 
 
 def _mounted(idx: Index, lit: str) -> bool:

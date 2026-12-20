@@ -156,7 +156,9 @@ def venv_copy(args: argparse.Namespace, task: Task, dest: Path) -> Path:
     cache = args.tasks / "venvs" / task.repo
     shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True)
-    for name in {Path(task.venv).parts[0], ".uv-python"} if task.venv else {p.name for p in cache.iterdir()}:
+    # ".uv-python" in a cache built before #1294, ".uv-python-<hash of its path>" since
+    for name in ({Path(task.venv).parts[0], *(p.name for p in cache.glob(".uv-python*"))} if task.venv
+                 else {p.name for p in cache.iterdir()}):
         if (cache / name).is_dir():
             shutil.copytree(cache / name, dest / name, symlinks=True)
     return dest

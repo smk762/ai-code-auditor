@@ -388,5 +388,28 @@ def test_a_route_under_a_router_prefix_or_with_an_example_value_resolves() -> No
                                  'URL = "/audit/x"\n'}
     assert _dead("Fetch `GET /audit/agent-flow`.", files=mounted) == []
     assert _dead("Fetch `GET /audit/gone-flow`.", files=mounted) == ["GET /audit/gone-flow"]
-    assert _dead("```bash\ncurl -X GET /audit/packs/pack-123\n```") == []
+    # The fixture route is ``/audit/packs/{pack_id}/guard``: the example has to match the whole template.
+    assert _dead("```bash\ncurl -X GET /audit/packs/pack-123/guard\n```") == []
     assert _dead("```bash\ncurl -X GET /audit/gone/pack-123\n```") == ["GET /audit/gone/pack-123"]
+
+
+def test_an_example_value_must_match_the_whole_route_template() -> None:
+    # Agent docs name routes in fenced commands. assess (what check_doc_refs calls) used to accept any
+    # suffix after the first digit segment when the prefix occurred in source, and a static route under
+    # that prefix was enough to pass an example value.
+    routes = {"auditor/api.py":
+              '@app.get("/audit/runs/{run_id}")\n'
+              '@app.get("/audit/runs/{run_id}/repos")\n'
+              '@app.get("/audit/packs/{pack_id}/guard")\n'
+              '@app.get("/audit/packs/summary.json")\n'}
+    assert _dead("```bash\ncurl -X GET /audit/runs/42\n```", files=routes) == []
+    assert _dead("```bash\ncurl -X GET /audit/runs/42/repos\n```", files=routes) == []
+    assert _dead("```bash\ncurl -X GET /audit/packs/pack-123/guard\n```", files=routes) == []
+    assert _dead("```bash\ncurl -X GET /audit/runs/42/nonexistent\n```", files=routes) == [
+        "GET /audit/runs/42/nonexistent"]
+    assert _dead("```bash\ncurl -X GET /audit/packs/pack-1/old-endpoint\n```", files=routes) == [
+        "GET /audit/packs/pack-1/old-endpoint"]
+    # ``/audit/packs/summary.json`` is the same length, but it is not a parameter where the example sits,
+    # and ``/audit/packs/{pack_id}/guard`` does not match a shorter path.
+    assert _dead("```bash\ncurl -X GET /audit/packs/pack-123\n```", files=routes) == [
+        "GET /audit/packs/pack-123"]
