@@ -29,6 +29,7 @@ from packaging.utils import canonicalize_name
 
 from argus_cortex.fs import PathRefused, safe_join
 
+from auditor.change_kinds import is_test_file
 from auditor.config import RepoConfig
 from auditor.contracts import ValidationResult
 from auditor.repo_resolver import resolve_repo_path
@@ -1719,7 +1720,9 @@ def _env_gap_cause(res: ValidationResult, root: Path, tree: Path, changed: list[
                 removed.append("." + ".".join(parts[1:]) + ".")
             # a package gone whole from beside the tests, whose folder pytest puts on the path (tests/helpers/)
             gone = tree / p.parent
-            if not gone.exists() and any(gone.parent.glob("test_*.py")):
+            while not gone.parent.exists():
+                gone = gone.parent
+            if not gone.exists() and not is_test_file(p.name) and any(gone.parent.glob("test_*.py")):
                 removed.append(f".{gone.name}.")
     own: list[str] = []
     unsure: list[str] = []

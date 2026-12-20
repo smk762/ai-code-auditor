@@ -1,6 +1,7 @@
 """auditor/install_cause.py: what a failed install may say in public, and that the readers of it still understand."""
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,14 @@ HOST = "npm.private.example"
     (f"NewConnectionError: {HOST}: Temporary failure in name resolution\nERROR: Could not find a version for x",
      ": the package index could not be reached"),
     (f"ReadTimeoutError({HOST})\nERROR: No matching distribution found for x", ": the install timed out"),
+    ("ERROR: No matching distribution found for timeout==1", ": a package or version was not found"),
+    ("ERROR: 401 Error, Credentials not correct for x\nERROR: No matching distribution found for x",
+     ": the package index refused access (401 or 403)"),
+    ("WARNING: Retrying (Retry(total=4, connect=None)) after connection broken by 'NewConnectionError(...)': /x\n"
+     "ERROR: No matching distribution found for x", ": a package or version was not found"),
+    ("WARNING: Retrying (Retry(total=0, connect=None)) after connection broken by 'NewConnectionError(...)': /x\n"
+     "ERROR: No matching distribution found for x", ": the package index could not be reached"),
+    ("x.c:3: error: implicit declaration of function 'getaddrinfo'", ""),
     (f"something else at https://{HOST}", ""),
 ])
 def test_only_fixed_words_come_out(err: str, cause: str) -> None:
@@ -53,11 +62,28 @@ def test_host_folders_are_cut(text: str, out: str) -> None:
     assert without_host_dirs(text) == out
 
 
+def test_a_huge_forged_line_is_cut_before_it_is_cleaned() -> None:
+    """A patch's test can print the sandbox's marker and any line after it; the cleaning runs in the API process."""
+    for line in ("a." * 500_000, "'/" * 500_000, "/a" * 500_000, "(/a b" * 200_000):
+        t0 = time.monotonic()
+        assert len(without_host_dirs(line)) <= 1000
+        assert time.monotonic() - t0 < 1
+
+
 class _Repo:
     name = "repo"
 
 
-@pytest.mark.parametrize("err,result", [("npm error network timeout at: https://x", "env"), ("ETARGET", "unrunnable")])
+@pytest.mark.parametrize("err,result", [
+    ("npm error network timeout at: https://x", "env"), ("ETARGET", "unrunnable"),
+    # every timeout of npm's own agent (@npmcli/agent/lib/errors.js), by message and by code
+    ("npm error Idle timeout reached for host `x:443`", "env"), ("npm error code EIDLETIMEOUT", "env"),
+    ("npm error Response timeout connecting to host `x:443`", "env"), ("npm error code ERESPONSETIMEOUT", "env"),
+    ("npm error Transfer timeout for `x:443`", "env"), ("npm error code ETRANSFERTIMEOUT", "env"),
+    ("npm error Timeout connecting to host `x:443`", "env"), ("npm error code ECONNECTIONTIMEOUT", "env"),
+    ("npm error code ERR_SOCKET_TIMEOUT", "env"), ("npm error code ETIMEDOUT", "env"),
+    ("504 Gateway Time-out", "env"), ("connect timeout=15", "unrunnable"),
+])
 def test_an_install_that_timed_out_is_tried_again_another_night(tmp_path: Path, monkeypatch, err, result) -> None:
     """The needs-human comment says retrying won't help: never for a timeout, whose words the skip reason must keep."""
     (tmp_path / "web").mkdir()

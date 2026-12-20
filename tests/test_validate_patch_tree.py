@@ -214,13 +214,20 @@ def test_a_missing_module_is_placed_by_what_the_repo_holds(tmp_path: Path, host_
     assert "svc: " + why in r.lint_only_why
 
 
-@pytest.mark.parametrize("deleted,imported", [("svc/tests/helpers/new.py", "helpers"), ("svc/src/foo.py", "src.foo"),
+@pytest.mark.parametrize("deleted,imported", [("svc/tests/helpers/new.py", "helpers"),
+                                              ("svc/tests/helpers/sub/x.py", "helpers"), ("svc/src/foo.py", "src.foo"),
                                               ("svc/src/foo.py", "foo")])
 def test_a_deleted_module_is_the_patchs_doing_wherever_it_lived(tmp_path: Path, host_python, deleted, imported) -> None:
     _write(tmp_path, {"svc/requirements.txt": "", "svc/src/keep.txt": "",
                       "svc/tests/test_a.py": f"import {imported}\n\ndef test_a():\n    pass\n"})
     r = validate_patch_tree(_Repo(), tmp_path, [deleted, "svc/tests/test_a.py"])
     assert r.lint_only_why == [f"svc: the tests can't load {imported} (repo code, by name)"]
+
+
+def test_a_deleted_folder_of_tests_is_no_module_of_the_repos(tmp_path: Path, host_python) -> None:
+    _write(tmp_path, {"svc/requirements.txt": "", "svc/tests/test_a.py": "import zzredis\n\ndef test_a():\n    pass\n"})
+    r = validate_patch_tree(_Repo(), tmp_path, ["svc/tests/zzredis/test_c.py", "svc/tests/test_a.py"])
+    assert r.lint_only_why == ["svc: the env lacks zzredis"]
 
 
 def test_a_sandbox_that_fails_to_start_is_named_without_host_folders(tmp_path: Path, host_python, monkeypatch, caplog) -> None:
