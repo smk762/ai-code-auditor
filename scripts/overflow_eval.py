@@ -149,6 +149,9 @@ def _unit(d: dict[str, Any]) -> CodeUnit:
 
 
 def run_outside(out: Path, prompts: dict[str, dict], models: list[str], pace_s: float) -> dict[tuple[str, str], dict]:
+    # ThreadPoolExecutor(0) raises ValueError; an empty model list has nothing to run.
+    if not models:
+        return {}
     results: dict[tuple[str, str], dict] = {}
     lock = threading.Lock()
 
