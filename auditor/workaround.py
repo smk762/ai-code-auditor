@@ -14,7 +14,9 @@ remove the cause, then the workaround and its comment.
 
 Comments only: Python is read with ``tokenize`` (so a string that mentions HACK never matches);
 JS/TS and shell lines by their comment markers outside quotes. Vendored, generated and lock files
-are skipped, and a line carrying ``workaround: ok`` is an accepted, permanent one.
+are skipped (a file whose first lines say it was auto-generated: its comments are a copy of a
+description, not a workaround to copy), and a line carrying ``workaround: ok`` is an accepted,
+permanent one.
 """
 from __future__ import annotations
 
@@ -35,6 +37,9 @@ SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build", "__pycach
              ".pytest_cache", "vendor", "third_party", ".next", "coverage", "site-packages"}
 MAX_FILE_BYTES = 512_000
 ACCEPTED = re.compile(r"workaround:\s*ok\b", re.IGNORECASE)
+# A generated file says so in its header. openapi-typescript writes "auto-generated" and "Do not make
+# direct changes"; those comments are the source description copied into JSDoc, not a workaround.
+_GENERATED = re.compile(r"auto-generated|do not make direct changes", re.IGNORECASE)
 
 _MARKERS = [
     # upper-case markers opening the comment ("FIXME: …", "HACK - …"): a comment that merely
@@ -157,6 +162,11 @@ def classify(comment: str, lines: list[str], line_no: int) -> str:
     return ""
 
 
+def generated(text: str) -> bool:
+    """Whether *text* opens by saying the file was generated, so its comments are not scanned."""
+    return bool(_GENERATED.search("\n".join(text.splitlines()[:12])))
+
+
 def scanned(rel: str | Path) -> bool:
     """Whether a repo-relative file is one the scan reads: a source suffix, not minified or a type
     declaration, and under no skipped or dot directory. Full walks and explicit paths agree."""
@@ -188,6 +198,8 @@ def scan(repo_name: str, repo_path: str | Path, rel_paths: list[str] | None = No
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue  # gone or unreadable: nothing to flag in it
+        if generated(text):
+            continue  # a copy of a description, not a workaround an agent should copy
         lines = text.splitlines()
         rel = path.relative_to(root).as_posix() if path.is_relative_to(root) else str(path)
         for line_no, comment in comments(path, text):
