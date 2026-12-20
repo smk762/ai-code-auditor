@@ -314,3 +314,62 @@ def test_a_refreshs_range_is_read_once_per_queue(world, tmp_path: Path, monkeypa
     monkeypatch.setattr(merge_credit, "prs_in_range", lambda *a: calls.append(a) or real(*a))
     items = il.queue(out)["items"]
     assert len(items) == 2 and {c["pr_number"] for c in items} == {7} and len(calls) == 1
+
+
+def test_a_failed_git_prefix_is_not_an_empty_offset(tmp_path: Path, monkeypatch) -> None:
+    """A mirror nested under the git top needs --show-prefix. If that call fails, the queue must not treat the
+    mirror-relative path as repo-relative: that shows a different file and blames the wrong line."""
+    import shutil
+    import yaml
+
+    top = tmp_path / "repo"
+    mirror = top / "pkg"
+    mirror.mkdir(parents=True)
+    _git(top, "init", "-q", "-b", "dev")
+    _git(top, "remote", "add", "origin", "https://github.com/o/demo.git")
+    (top / "app.py").write_text("WRONG = 'top-level file'\n")
+    (mirror / "app.py").write_text("RIGHT = 'nested file'\n")
+    _git(top, "add", ".")
+    _git(top, "commit", "-qm", "base")
+    before = _git(top, "rev-parse", "HEAD")
+    _git(top, "checkout", "-qb", "fix")
+    (mirror / "app.py").write_text("RIGHT = 'nested file changed'\n")
+    _git(top, "commit", "-qam", "fix: nested\n\nPack: pack-demo-0000000001")
+    _git(top, "checkout", "-q", "dev")
+    _git(top, "merge", "-q", "--no-ff", "fix", "-m", "Merge pull request #7 from o/fix\n\nfix: nested")
+    after = _git(top, "rev-parse", "HEAD")
+
+    real_git = shutil.which("git")
+    assert real_git
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    wrapper = bindir / "git"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        "for a in \"$@\"; do\n"
+        "  if [ \"$a\" = \"--show-prefix\" ]; then\n"
+        "    echo 'rev-parse --show-prefix failed' >&2\n"
+        "    exit 128\n"
+        "  fi\n"
+        "done\n"
+        f"exec {real_git} \"$@\"\n")
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+
+    out = tmp_path / "out"
+    snippet = "PACK SNIPPET not the top-level file"
+    (out / "agent_packs").mkdir(parents=True)
+    (out / "agent_packs" / "INDEX.json").write_text(json.dumps({"packs": [
+        _entry(1, file_path=str(mirror / "app.py"), line=1)]}))
+    (out / "agent_packs" / "pack-demo-0000000001.yaml").write_text(yaml.safe_dump({
+        "work_item_id": "pack-demo-0000000001", "repo": {"name": "demo", "path": str(mirror)},
+        "location": {"code_snippet": snippet},
+        "narrative": {"title": "t", "description": "d", "recommendation": "r"}}))
+    (out / "merge_audits.jsonl").write_text(json.dumps({"run_id": "merge-demo-1", "repo": "demo",
+                                                        "before": before, "after": after}) + "\n")
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", SHARED)
+    monkeypatch.setattr("auditor.repo_paths.mirror_paths", lambda *a, **k: {"demo": mirror})
+    (c,) = TestClient(audit_api.app, raise_server_exceptions=False).get("/audit/introduced-labels.json").json()["items"]
+    assert "WRONG" not in c["code"] and snippet in c["code"]
+    assert c["code_from"] == "the pack (read at detection)" and c["pr_number"] is None
