@@ -450,6 +450,29 @@ def test_an_unanswered_send_past_the_first_page_is_taken_as_sent(env: Path) -> N
     assert get_ledger().reserved("audit") > 0
 
 
+def test_a_page_capped_listing_is_a_busy_account_not_a_listing_failure(env: Path) -> None:
+    """Hitting the page cap must stay the original BatchMaybeSent, not be re-wrapped as an API listing failure."""
+    after: Any = None
+    pages: dict[Any, Any] = {}
+    for i in range(40):  # more recent pages than the listing cap, so the cap is what stops it
+        last = f"msgbatch_busy_{i}"
+        row = _listed(3)
+        row.id = last
+        pages[after] = SimpleNamespace(data=[row], has_more=True, last_id=last)
+        after = last
+
+    sdk = _SDK()
+    sdk.create_error = _api_error("timeout")
+    sdk.list = lambda **kw: pages[kw.get("after_id")]
+    c = _client(sdk)
+    q = c.batch_queue = br.audit_queue(c)
+    c.analyze_code(_unit(), "/m/r")
+    with pytest.raises(br.BatchMaybeSent, match=r"^more than \d+ pages of batches since the send$") as raised:
+        br.submit_queue(c, q)
+    assert raised.value.__cause__ is None  # not re-wrapped by the listing except
+    assert get_ledger().reserved("audit") > 0
+
+
 def test_an_unanswered_send_the_api_does_not_list_yet_keeps_its_hold(env: Path) -> None:
     sdk = _SDK()  # the create may still land after the listing is read: an empty list settles nothing
     sdk.create_error = _api_error("timeout")
