@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The hosted demo serves `robots.txt` and `sitemap.xml`; the sitemap lists each page's canonical link.
 - **Replayable agent sessions:** each pack-loop, CI-fix and review session's conversation is kept, screened for
   credentials, in `reports/pack_loop/transcripts/` (local only). A boxed session's used to be deleted with its box once
   its PR was open. The run logs also name the prompt version, the auditor's commit and the models that answered.
