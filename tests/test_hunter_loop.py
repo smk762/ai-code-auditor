@@ -15,7 +15,7 @@ from auditor import untrusted
 from auditor.eval_seeded import mutants
 from conductor import hunter_loop, workers
 from conductor.hunter_loop import LoopBudget, run_tool_loop
-from conductor.hunter_tools import RepoReader, ToolError, confine
+from conductor.hunter_tools import MAX_GREP_LINES, RepoReader, ToolError, confine
 from conductor.missions import WorkerTask
 
 CALC = '''"""Age checks."""
@@ -161,6 +161,28 @@ def test_read_file_numbers_lines_as_grep_does(tmp_path):
     assert "m.py:4:" in r.grep("TARGET").text
     out = r.read_file("m.py", 4, 4).text
     assert "4: TARGET = 3" in out and "lines 4-4 of 4" in out
+
+
+@pytest.mark.parametrize("sep", ["\x0c", "\v", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"])
+def test_grep_keeps_a_match_that_holds_a_non_newline_separator(tmp_path, sep):
+    """pack-ai-code-auditor-921ca2d23a: grep split git's output with splitlines(), which also breaks on a form
+    feed and the other non-newline separators, so one hit became several, the count was inflated, and the
+    line no longer matched what read_file shows."""
+    repo = make_repo(tmp_path, {"m.py": f"a = 1\nhello{sep}world TARGET\nb = 2\n"})
+    r = RepoReader(repo)
+    out = r.grep("TARGET")
+    assert out.text.startswith("1 matching lines\n")
+    assert f"m.py:2:hello{sep}world TARGET" in out.text
+    assert f"2: hello{sep}world TARGET" in r.read_file("m.py", 2, 2).text
+
+
+def test_grep_cap_is_not_spent_on_separator_fragments(tmp_path):
+    """A form feed inside a hit must not consume MAX_GREP_LINES, or a later real match is hidden."""
+    boom = "\x0c".join(["x"] * (MAX_GREP_LINES + 1))
+    repo = make_repo(tmp_path, {"m.py": f"FIRST {boom}\nSECOND TARGET\n"})
+    out = RepoReader(repo).grep("TARGET|FIRST")
+    assert out.text.startswith("2 matching lines\n")
+    assert "m.py:2:SECOND TARGET" in out.text
 
 
 def test_tool_output_is_cut_and_stays_inside_its_untrusted_block(tmp_path):
