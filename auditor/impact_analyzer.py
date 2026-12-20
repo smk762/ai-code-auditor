@@ -100,12 +100,27 @@ def _py_tree_dirty(repo_path: Path) -> bool:
 def _git_head_hash(repo_path: Path) -> str:
     if not (repo_path / ".git").exists():
         return ""
-    result = subprocess.run(
+    # Not subprocess.run: its timeout kills the child, then wait()s with no timeout, so a child
+    # that does not die (stalled FS, a lock) or a grandchild holding the pipe hangs the caller.
+    proc = subprocess.Popen(
         ["git", "-C", str(repo_path), "rev-parse", "HEAD"],
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
     )
-    return result.stdout.strip() if result.returncode == 0 else ""
+    try:
+        stdout, _stderr = proc.communicate(timeout=60)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        return ""
+    return stdout.strip() if proc.returncode == 0 else ""
 
 
 _SKIP_DIRS = {
