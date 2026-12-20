@@ -750,6 +750,8 @@ def test_the_daytime_unit_spends_only_its_own_claude_budget():
     assert len(start) == 1 and " pack-loop " in start[0]
     for flag in ("--budget-usd 5 ", "--claude-only", "--until "):
         assert flag in start[0], flag
+    # the comparison sample is `ai-audit compare run` (the night's ExecStartPre); this ExecStart must not enable it
+    assert "compare run" not in start[0], "compare run"
     assert "--nightly" not in svc and "--claim-night" not in svc and "ExecStartPre" not in svc and "OnSuccess" not in svc
     assert "OnCalendar=*-*-* 15:00:00" in (units / "ai-audit-pack-loop-day.timer").read_text()
 
