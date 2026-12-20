@@ -146,7 +146,9 @@ def add(candidate: str, label: str, *, by: str, note: str = "", output_dir: str 
     if label not in LABELS:
         raise LabelError(f"label must be one of {LABELS}, got {label!r}")
     by = str(by or "").strip()
-    if not by or by.casefold().startswith("agent:"):
+    if not by:
+        raise LabelError("only a person labels harm: by is blank")
+    if by.casefold().startswith("agent:"):
         raise LabelError("only a person labels harm: no agent token")
     known = {c["id"] for c in candidates(output_dir, report=report, labels={})}
     if candidate not in known:
