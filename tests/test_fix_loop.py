@@ -391,6 +391,49 @@ def test_a_session_is_told_its_limits_as_the_loop_enforces_them(tree: Path, tmp_
     assert res["is_error"]
 
 
+READ = [_call("read_file", path="pkg/m.py")]
+EDIT = [_call("replace_in_file", path="pkg/m.py", old="n // size", new="-(-n // size)")]
+
+
+def _few_turns(monkeypatch) -> None:
+    monkeypatch.setattr(fix_loop, "MAX_TURNS", 3)
+    monkeypatch.setattr(fix_loop, "EXTRA_TURNS", 2)
+
+
+@pytest.mark.parametrize("last", [READ, "thinking aloud"])
+def test_a_session_with_edits_at_the_turn_cap_gets_extra_turns_to_validate(tree: Path, tmp_path: Path, keys,
+                                                                          outside_models_allowed, monkeypatch, last) -> None:
+    _few_turns(monkeypatch)
+    provider = Provider(READ, FIX, last, VALIDATE)
+    res, prs = _run(tree, provider, Api(RESOLVED), tmp_path)
+    assert res["result"].startswith("RESULT: resolved") and len(prs) == 1 and res["num_turns"] == 4
+    told = json.loads(provider.bodies[3]["body"])["messages"][-1]["content"]
+    assert "[loop: 2 of 5 turns left" in told and "extra turns to finish the edits" in told
+    assert "extra turns" not in provider.bodies[2]["body"]  # not promised before the cap
+    trace = next((tmp_path / "out" / "pack_loop" / "fix_loop").glob("*.json"))
+    assert [r for r in json.loads(trace.read_text())["trace"] if "extra_turns" in r] == [{"turn": 3, "extra_turns": 2}]
+
+
+def test_extra_turns_come_once_and_only_after_an_edit_that_worked(tree: Path, tmp_path: Path, keys,
+                                                                  outside_models_allowed, monkeypatch) -> None:
+    _few_turns(monkeypatch)
+    missed = [_call("replace_in_file", path="pkg/m.py", old="not there", new="x")]
+    for turns, used in (([READ] * 9, 3), ([missed] * 9, 3), ([EDIT, *[READ] * 9], 5)):
+        provider = Provider(*turns)
+        res, prs = _run(tree, provider, Api(), tmp_path)
+        assert res["subtype"] == "error_turns" and len(provider.bodies) == used and prs == []
+        assert f"{used} turns" in res["result"]
+        assert _git(tree, "status", "--porcelain") == ""
+
+
+def test_the_dollar_cap_still_binds_an_extra_turn(tree: Path, tmp_path: Path, keys, outside_models_allowed,
+                                                  monkeypatch) -> None:
+    _few_turns(monkeypatch)
+    provider = Provider(EDIT, READ, READ, READ, usage=(100_000, 200))
+    res, _ = _run(tree, provider, Api(), tmp_path, budget_usd=0.85)
+    assert res["subtype"] == "error_budget" and len(provider.bodies) == 3 and res["total_cost_usd"] <= 0.85
+
+
 def test_the_loops_commit_and_push_run_no_hook_and_carry_no_secret(tree: Path, tmp_path: Path, keys,
                                                                  outside_models_allowed, monkeypatch) -> None:
     """pack-ai-code-auditor-0e4030ef95: the env is read from the git calls the run made, not from _commit_env
