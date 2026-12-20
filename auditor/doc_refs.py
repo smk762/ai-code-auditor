@@ -325,16 +325,29 @@ class Index:
 
 
 def _source_lines(tree: Tree, literals: list[str], pathspecs: tuple[str, ...]) -> str:
-    """The lines of the tree's files (matching *pathspecs*) that hold any of *literals*, as one text."""
+    """The lines of the tree's files (matching *pathspecs*) that hold any of *literals*, as one text.
+
+    Skipped paths (vendored, generated, fixtures) are left out on both backends. A mirror grep must not use
+    ``-h``: that hides the path, so the same ``skipped`` filter the fallback applies could not run, and lines
+    from those files would leak into the match text.
+    """
     if isinstance(tree, MirrorTree):
-        args = ["git", "grep", "-I", "-h", "-F", *(a for s in literals for a in ("-e", s)), tree.sha, "--", *pathspecs]
+        args = ["git", "grep", "-I", "-F", *(a for s in literals for a in ("-e", s)), tree.sha, "--", *pathspecs]
         try:
             r = subprocess.run(args, cwd=tree.path, capture_output=True, timeout=120, check=False)
         except (OSError, subprocess.SubprocessError) as exc:
             raise Unreadable(f"git grep: {exc}"[:300]) from exc
         if r.returncode not in (0, 1):  # 1 is "no match"
             raise Unreadable(f"git grep: {r.stderr.decode(errors='replace').strip()[:200]}")
-        return r.stdout.decode("utf-8", errors="replace")
+        prefix = tree.sha + ":"
+        out = []
+        for raw in r.stdout.decode("utf-8", errors="replace").splitlines():
+            if not raw.startswith(prefix):
+                continue
+            path, _, line = raw[len(prefix):].partition(":")
+            if path and not skipped(path):
+                out.append(line)
+        return "\n".join(out)
     ends = tuple(g.lstrip("*") for g in pathspecs)
     out = []
     for path in sorted(tree.files):

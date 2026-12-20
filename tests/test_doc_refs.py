@@ -12,7 +12,7 @@ import pytest
 from auditor import doc_refs as dr
 from auditor import limits
 from auditor import repo_readiness as rr
-from auditor.repo_readiness import FAIL, PASS, UNKNOWN, Ctx, DictTree, Mirrors
+from auditor.repo_readiness import FAIL, PASS, UNKNOWN, Ctx, DictTree, Mirrors, MirrorTree
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = {
@@ -391,6 +391,47 @@ def test_a_route_under_a_router_prefix_or_with_an_example_value_resolves() -> No
     # The fixture route is ``/audit/packs/{pack_id}/guard``: the example has to match the whole template.
     assert _dead("```bash\ncurl -X GET /audit/packs/pack-123/guard\n```") == []
     assert _dead("```bash\ncurl -X GET /audit/gone/pack-123\n```") == ["GET /audit/gone/pack-123"]
+
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout
+
+
+def test_a_mirror_grep_drops_the_skipped_files_the_fallback_drops(tmp_path: Path) -> None:
+    """Vendored and generated lines must not resolve a doc reference on a mirror.
+
+    ``check_doc_refs`` reads origin/dev through ``MirrorTree``. ``_source_lines`` used to ``git grep -h``,
+    which hid paths, so a command that exists only under ``vendor/`` or ``third_party/`` counted as present.
+    The fallback path already drops those via ``skipped``; the mirror must agree.
+    """
+    repo = tmp_path / "demo"
+    files = {
+        "pyproject.toml": '[project]\nname = "demo"\n[project.scripts]\ndemo = "cli:main"\n',
+        "cli.py": 'sub.add_parser("keep")\n',
+        "AGENTS.md": "Run `demo scan`, `demo vend`, and `demo keep`.\n",
+        "vendor/hidden.py": 'sub.add_parser("scan")\n',
+        "pkg/third_party/lib.py": 'sub.add_parser("vend")\n',
+        "src/fixtures/gen.py": 'sub.add_parser("scan")\n',
+    }
+    for rel, text in files.items():
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    _git(tmp_path, "init", "-q", "-b", "dev", str(repo))
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "x")
+    _git(repo, "update-ref", "refs/remotes/origin/dev", "HEAD")
+    mirror = MirrorTree(repo)
+    # Same bytes the mirror reads, so the only difference is which ``_source_lines`` backend runs.
+    backed = DictTree({p: mirror.text(p) for p in mirror.files}, sha=mirror.sha)
+    ctx = Ctx("demo", Mirrors(), None)
+    mirror_result = rr.check_doc_refs(mirror, ctx)
+    fallback_result = rr.check_doc_refs(backed, ctx)
+    assert mirror_result.status == fallback_result.status == FAIL
+    assert mirror_result.detail == fallback_result.detail
+    assert "`demo scan`" in mirror_result.detail and "`demo vend`" in mirror_result.detail
+    assert "`demo keep`" not in mirror_result.detail
 
 
 def test_an_example_value_must_match_the_whole_route_template() -> None:
