@@ -1160,8 +1160,11 @@ def run_checks(tree: Tree, ctx: Ctx) -> list[dict[str, Any]]:
     out = []
     for c in CHECKS:
         if c.id in ctx.carried:
-            # as it was read, but whether a level counts it is today's code's call, not the old report's
-            kept = {k: v for k, v in ctx.carried[c.id].items() if k != "scored"}
+            # status, detail and checked_at stay as read; id, level, label and whether a level counts it
+            # are today's check, not the old report's (a cadence can be days, and CHECKS may have moved)
+            old = ctx.carried[c.id]
+            kept = {**{k: v for k, v in old.items() if k not in ("scored", "level", "label")},
+                    "id": c.id, "level": c.level, "label": c.label}
             out.append(kept if c.scored else {**kept, "scored": False})
             continue
         try:
