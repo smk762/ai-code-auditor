@@ -16,8 +16,10 @@ the warmed envs under ``<out>/venvs/<repo>``, which the runner copies into each 
 """
 import argparse
 import json
+import os
 import re
 import secrets
+import signal
 import subprocess
 import sys
 from collections import Counter
@@ -56,8 +58,35 @@ def _run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess | None:
     try:
         return subprocess.run(cmd, capture_output=True, **LENIENT_TEXT, timeout=timeout, check=False)
     except subprocess.TimeoutExpired:
-        subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
+        _remove_container(name)
         return None
+
+
+# A stuck docker daemon must not hang admission. Long enough for a live daemon to remove a container.
+_RM_TIMEOUT_S = 60.0
+
+
+def _remove_container(name: str, timeout: float = _RM_TIMEOUT_S) -> None:
+    """``docker rm -f`` *name*, bounded. The wait has a timeout, and so does the wait after the kill: a
+    grandchild holding the pipe (or a client in uninterruptible sleep) must not hang the caller."""
+    # Not a context manager: ``Popen.__exit__`` waits with no timeout, which is the hang this avoids.
+    proc = subprocess.Popen(["docker", "rm", "-f", name], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)  # the client and whatever it started in its group
+        except OSError:
+            pass
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return
 
 
 _REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
