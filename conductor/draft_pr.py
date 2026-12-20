@@ -28,6 +28,10 @@ logger = logging.getLogger(__name__)
 
 # gh must never wait on a prompt or a stalled network: the conductor worker runs unattended.
 GH_TIMEOUT_S = 120
+# Local git in the scratch clone. A lock, or a grandchild holding the pipe, must not stall the worker.
+_GIT_TIMEOUT_S = 30
+# ``subprocess.run(..., timeout=)`` kills the child and then waits with no timeout. Bound that wait too.
+_KILL_WAIT_S = 5
 
 
 @dataclass(slots=True)
@@ -48,6 +52,48 @@ def _gh_available() -> bool:
 def _git_out(args: list[str], cwd: Path) -> str:
     r = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, check=False)
     return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def _bounded_seconds(default: float) -> float:
+    """``AI_AUDIT_DRAFT_GIT_TIMEOUT_S`` overrides *default* (tests, and an operator who must fail faster)."""
+    raw = os.environ.get("AI_AUDIT_DRAFT_GIT_TIMEOUT_S", "")
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+def _run_bounded(args: list[str], *, cwd: str | None = None, check: bool = False,
+                 timeout: float | None = None) -> subprocess.CompletedProcess[bytes]:
+    """Run *args*, and if it overruns *timeout* kill it and wait again with a timeout.
+
+    The second wait is what ``subprocess.run(..., timeout=)`` leaves unbounded: a child that
+    does not die, or a drain blocked on a grandchild still holding the pipe, would hang the caller
+    after the kill just as surely as no timeout at all."""
+    if timeout is None:
+        timeout = _bounded_seconds(_GIT_TIMEOUT_S)
+    proc = subprocess.Popen(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        proc.wait(timeout=_bounded_seconds(_KILL_WAIT_S))
+        raise
+    finally:
+        for pipe in (proc.stdout, proc.stderr):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+    if check and proc.returncode != 0:
+        raise subprocess.CalledProcessError(proc.returncode, args, output=out, stderr=err)
+    return subprocess.CompletedProcess(args, proc.returncode, out, err)
 
 
 def scratch_clone(repo_path: Path, base_branch: str | None) -> Path:
@@ -88,7 +134,7 @@ def scratch_clone(repo_path: Path, base_branch: str | None) -> Path:
                                capture_output=True)
         for key in ("user.name", "user.email"):
             if val := _git_out(["config", "--local", "--get", key], src):
-                subprocess.run(["git", "config", key, val], cwd=str(clone), check=True, capture_output=True)
+                _run_bounded(["git", "config", key, val], cwd=str(clone), check=True)
         return clone
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)
