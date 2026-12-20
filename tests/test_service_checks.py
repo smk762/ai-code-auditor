@@ -235,8 +235,13 @@ def test_a_failed_job_that_is_running_again_has_not_cleared(tmp_path: Path) -> N
     assert _jobs(tmp_path, _unit("merge-poll", health="running", state="activating", runs=again))["jobs"]["status"] == "ok"
 
 
-def test_both_checks_run_hourly() -> None:
+def test_both_checks_are_registered() -> None:
     assert {"services", "jobs"} <= set(watchdog.CHECKS) and {"services", "jobs"} <= set(watchdog.RUNNERS)
+
+
+def test_watchdog_timer_runs_hourly() -> None:
+    timer = Path(__file__).resolve().parent.parent / "contrib/systemd/user/ai-audit-watchdog.timer"
+    assert "OnCalendar=hourly" in timer.read_text().splitlines()
 
 
 def test_since_is_when_it_was_first_found_and_starts_again_after_a_recovery(tmp_path: Path) -> None:
