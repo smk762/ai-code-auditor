@@ -772,6 +772,7 @@ class Observation(Shape):
     final: bool | None = None
     before: Reading | None = None
     also_judged: list[str] | None = None
+    margin: float | None = None
 
 
 class ChangeSpend(Shape):

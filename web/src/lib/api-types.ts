@@ -6121,6 +6121,8 @@ export interface components {
             change_id: string;
             /** Final */
             final?: boolean | null;
+            /** Margin */
+            margin?: number | null;
             /** Source */
             source?: string | null;
             /** Type */

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import random
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -20,8 +21,10 @@ def _sessions(out: Path, start: datetime, n: int, resolved: int, **kw) -> None:
     d.mkdir(parents=True, exist_ok=True)
     with (d / f"{start:%Y-%m-%d}.jsonl").open("a") as fh:
         for i in range(n):
-            fh.write(json.dumps({"started_at": (start + timedelta(minutes=i)).isoformat(), "session_id": f"s{i}",
-                                 "status_after": "resolved" if i < resolved else "open", "cost_usd": 0.5,
+            # over two and a half days, the resolved ones spread evenly
+            hit = (i + 1) * resolved // n > i * resolved // n
+            fh.write(json.dumps({"started_at": (start + i * timedelta(days=2.5) / n).isoformat(), "session_id": f"s{i}",
+                                 "status_after": "resolved" if hit else "open", "cost_usd": 0.5,
                                  "billing": "api", **kw}) + "\n")
 
 
@@ -120,7 +123,7 @@ def test_a_verdict_compares_the_formulas_own_readings(tmp_path: Path) -> None:
     _add(tmp_path, before={"value": 0.5, "n": 40, "min_n": 30})
     hc.observe_due(tmp_path, now=T0 + 8 * DAY)
     [c] = hc.report(tmp_path, now=T0 + 8 * DAY)["changes"]
-    assert (c["state"], c["latest"]["before"]["value"], c["observed_effect"]) == ("as_expected", 0.48, 0.01)
+    assert (c["state"], c["latest"]["before"]["value"], c["observed_effect"]) == ("no_change", 0.48, 0.01)
 
 
 def test_a_thin_week_never_hides_a_fortnight_that_is_enough(tmp_path: Path) -> None:
@@ -137,8 +140,8 @@ def test_plan_sessions_and_preflight_skips_cost_nothing(tmp_path: Path) -> None:
     _sessions(tmp_path, T0, 5, 5, billing="plan", cost_usd=9)
     _sessions(tmp_path, T0, 5, 0, preflight="already fixed")
     logs = hm.Logs(tmp_path)
-    assert hm.read(logs, "pack_loop_usd_per_resolve", T0, T0 + DAY) == {"value": 1.0, "n": 1}
-    assert hm.read(logs, "pack_loop_resolve_rate", T0, T0 + DAY)["n"] == 7
+    assert hm.read(logs, "pack_loop_usd_per_resolve", T0, T0 + 3 * DAY) == {"value": 1.0, "n": 1}
+    assert hm.read(logs, "pack_loop_resolve_rate", T0, T0 + 3 * DAY)["n"] == 7
 
 
 def test_a_session_that_timed_out_counts_as_one_that_failed(tmp_path: Path) -> None:
@@ -148,8 +151,8 @@ def test_a_session_that_timed_out_counts_as_one_that_failed(tmp_path: Path) -> N
               billing="plan")
     _sessions(tmp_path, T0, 4, 0, session_id="", error="BoxRefused: old image", cost_usd=0)  # nothing ran
     logs = hm.Logs(tmp_path)
-    assert hm.read(logs, "pack_loop_resolve_rate", T0, T0 + DAY) == {"value": 0.5, "n": 4}
-    assert hm.read(logs, "pack_loop_usd_per_resolve", T0, T0 + DAY) == {"value": 2.0, "n": 2}
+    assert hm.read(logs, "pack_loop_resolve_rate", T0, T0 + 3 * DAY) == {"value": 0.5, "n": 4}
+    assert hm.read(logs, "pack_loop_usd_per_resolve", T0, T0 + 3 * DAY) == {"value": 2.0, "n": 2}
 
 
 def test_a_reading_by_hand_that_decides_nothing_leaves_it_to_the_logs(tmp_path: Path) -> None:
@@ -180,8 +183,7 @@ def test_validator_metrics_read_the_action_log(tmp_path: Path) -> None:
     rows += [{"at": T0.isoformat(), "route": "/mcp", "status": 200, "ms": 9_999_999}]
     (tmp_path / "api_actions.jsonl").write_text("cut sho\n" + "".join(json.dumps(r) + "\n" for r in rows))
     logs = hm.Logs(tmp_path)
-    assert hm.read(logs, "validate_patch_p95_s", T0, T0 + DAY) == {"value": 95.0, "n": 100}
-    assert hm.read(logs, "validate_patch_429_and_422_share", T0, T0 + DAY) == {"value": 0.5, "n": 200}
+    assert hm.read(logs, "validate_patch_hours_per_week", T0, T0 + 7 * DAY)["value"] == 1.4028
 
 
 def test_a_count_per_night_stays_a_persons_to_read(tmp_path: Path) -> None:
@@ -189,3 +191,81 @@ def test_a_count_per_night_stays_a_persons_to_read(tmp_path: Path) -> None:
     _sessions(tmp_path, T0 - 3 * DAY, 40, 20)
     _add(tmp_path, metric="manual:pack_loop_resolved_per_night", before={"value": 20.0, "n": 7, "min_n": 1})
     assert hc.observe_due(tmp_path, now=T0 + 20 * DAY)["manual"] == 1
+
+
+def _days(out: Path, start: datetime, rates: list[float], n: int = 30) -> None:
+    """*n* sessions a day, each day with its own rate: rows of one night rise and fall together."""
+    for i, rate in enumerate(rates):
+        d = out / "pack_loop"
+        d.mkdir(parents=True, exist_ok=True)
+        with (d / f"{start + i * DAY:%Y-%m-%d}.jsonl").open("a") as fh:
+            for j in range(n):
+                fh.write(json.dumps({"started_at": (start + i * DAY + timedelta(minutes=j)).isoformat(),
+                                     "session_id": f"{i}-{j}", "status_after": "resolved" if j < rate * n else "open",
+                                     "cost_usd": 0.5, "billing": "api"}) + "\n")
+
+
+def _judged(out: Path, before: list[float], after: list[float], expect: str) -> dict:
+    _days(out, T0 - 7 * DAY, before)
+    _days(out, T0, after)
+    _add(out, expect=expect, before={"value": sum(before) / 7, "n": 210, "min_n": 30})
+    hc.observe_due(out, now=T0 + 8 * DAY)
+    return _last(out)
+
+
+@pytest.mark.parametrize("expect, after, want", [
+    ("hold", [0.5, 0.2, 0.7, 0.4, 0.6, 0.3, 0.4], "as_expected"),    # 0.50 to 0.44, on days that swing this much
+    ("better", [0.6, 0.3, 0.8, 0.5, 0.7, 0.4, 0.5], "no_change"),    # and up to 0.54
+    ("hold", [0.1, 0.2, 0.1, 0.2, 0.1, 0.2, 0.1], "contrary"),       # a fall the days can't explain
+    ("better", [0.9, 1.0, 0.9, 1.0, 0.9, 1.0, 0.9], "as_expected"),
+])
+def test_a_move_the_days_explain_is_no_verdict(tmp_path: Path, expect, after, want) -> None:
+    row = _judged(tmp_path, [0.5, 0.2, 0.8, 0.5, 0.7, 0.3, 0.5], after, expect)
+    assert row["verdict"] == want and row["margin"] > 0
+
+
+def test_weeks_with_no_change_between_them_seldom_read_as_one(tmp_path: Path) -> None:
+    """The margin's own test: the same process on both sides, so every verdict of "worse" is false. With no margin half
+    are; the bar for a metric to be judged at all is 10%."""
+    rng, worse, bare = random.Random(3), 0, 0
+    for i in range(60):
+        out = tmp_path / str(i)
+        _days(out, T0 - 7 * DAY, [rng.choice([0.2, 0.4, 0.5, 0.6, 0.8]) for _ in range(14)])
+        logs, name = hm.Logs(out), "pack_loop_resolve_rate"
+        a, b = (T0 - 7 * DAY, T0), (T0, T0 + 7 * DAY)
+        fall = hm.read(logs, name, *a)["value"] - hm.read(logs, name, *b)["value"]
+        bare += fall > 0
+        worse += fall > hm.margin(logs, name, a, b)
+    assert bare > 20 and worse <= 6
+
+
+def test_too_few_days_have_no_margin_so_no_verdict(tmp_path: Path) -> None:
+    _days(tmp_path, T0 - 7 * DAY, [0.5] * 7)
+    _days(tmp_path, T0, [0.1, 0.1], n=60)
+    _add(tmp_path, judge_days=2)
+    assert hc.observe_due(tmp_path, now=T0 + 8 * DAY)["accruing"] == 1
+    assert hc.observe_due(tmp_path, now=T0 + hc.CEILING)["observed"] == 1
+    assert _last(tmp_path)["verdict"] == "insufficient"
+
+
+def test_days_before_the_log_began_are_not_quiet_days(tmp_path: Path) -> None:
+    """A steady four days, then the same: no spread. Counted as quiet, the three days before them would add one."""
+    day = [{"at": (T0 + i * DAY).isoformat(), "route": "/audit/validate_patch", "ms": 3_600_000} for i in range(-4, 7)]
+    (tmp_path / "api_actions.jsonl").write_text("".join(json.dumps(r) + "\n" for r in day))
+    logs = hm.Logs(tmp_path)
+    assert hm.margin(logs, "validate_patch_hours_per_week", (T0 - 7 * DAY, T0), (T0, T0 + 7 * DAY)) == 0.0
+
+
+def test_idle_days_after_a_change_widen_the_margin(tmp_path: Path) -> None:
+    """They count in the hours a week, so they count in its spread: dropped, a quiet start read as a gain."""
+    at = [T0 + i * DAY for i in (*range(-7, 0), 3, 4, 5, 6)]
+    (tmp_path / "api_actions.jsonl").write_text("".join(json.dumps(
+        {"at": t.isoformat(), "route": "/audit/validate_patch", "ms": 3_600_000}) + "\n" for t in at))
+    assert hm.margin(hm.Logs(tmp_path), "validate_patch_hours_per_week", (T0 - 7 * DAY, T0), (T0, T0 + 7 * DAY)) > 1
+
+
+def test_a_baseline_of_too_few_days_is_a_persons_to_judge(tmp_path: Path) -> None:
+    _days(tmp_path, T0 - 2 * DAY, [0.5, 0.5])
+    _days(tmp_path, T0, [0.9] * 7)
+    _add(tmp_path)
+    assert hc.observe_due(tmp_path, now=T0 + 8 * DAY)["manual"] == 1

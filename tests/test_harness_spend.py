@@ -191,3 +191,10 @@ def test_the_route_gives_spend_against_gain(tmp_path: Path, ledger: Path, monkey
     assert priced["state"] == "insufficient" and priced["usd_per_unit"] is None and priced["spend"]["usd"] == 3.0
     assert unpriced["spend"]["usd"] is None
     assert body["spend"] == {"usd": 3.0, "changes_priced": 1, "changes_unknown": 1}
+
+
+def test_a_gain_within_the_margin_has_no_price() -> None:
+    change = {"better": "up", "before": {"value": 0.50}}
+    last = {"verdict": "as_expected", "after": {"value": 0.54}, "margin": 0.1}
+    assert hc.gain_of(change, last, {"usd": 5.0})["usd_per_unit"] is None
+    assert hc.gain_of(change, {**last, "margin": 0.01}, {"usd": 5.0})["usd_per_unit"] == 125.0
