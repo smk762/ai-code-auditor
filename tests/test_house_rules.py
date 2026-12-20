@@ -80,7 +80,113 @@ def test_no_agent_text_tells_an_agent_to_run_gh_pr_merge(client, tmp_path: Path)
     assert not told, f"these name `gh pr merge` outside the house rules' one prohibition: {told}"
 
 
-TAG_MAKING = ("git tag", "push --tags", "--follow-tags", "gh release")
+# Git options that take the next token as their argument, before the subcommand. ``-C <dir>`` and ``-c k=v`` are
+# why a literal ``git tag`` substring misses ``git -C <dir> tag`` and ``git -c k=v tag``.
+_GIT_OPT_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--exec-path"}
+_GIT_OPT_EQ = ("--git-dir=", "--work-tree=", "--namespace=", "--super-prefix=", "--config-env=", "--exec-path=")
+# Tokens are lowercased, so ``-R`` arrives as ``-r`` (``-C`` and ``-c`` both arrive as ``-c``, which already takes an arg).
+_GH_OPT_ARG = {"-r", "--repo", "--hostname", "--jq", "--template"}
+_CMD_BREAK = {"&&", "||", "|", ";"}
+_EDGE = "`\"'()[]{}<>,"
+_SEP_RE = re.compile(r"\|\||&&|;|\|")
+_ARGV_WINDOW = 14
+
+
+def _command_tokens(text: str) -> list[str]:
+    """Shell words of *text*, lowercased. Backticks and ``$(`` are peeled so a named command is argv, not a substring.
+
+    ``&&``, ``||``, ``|``, ``;`` and a sentence end stay as breaks, so one invocation does not inherit the next
+    command's flags (``git push origin main. Use --tags`` is not a tag push)."""
+    cooked = _SEP_RE.sub(lambda m: f" {m.group(0)} ", _flat(text).lower().replace("$(", " ").replace("`", " "))
+    tokens: list[str] = []
+    for raw in cooked.split():
+        if raw in _CMD_BREAK:
+            tokens.append(raw)
+            continue
+        word = raw
+        while word and word[0] in _EDGE:
+            word = word[1:]
+        while word and word[-1] in _EDGE:
+            word = word[:-1]
+        ended = False
+        if word.endswith((";", ":")):
+            word, ended = word[:-1], True
+        elif word.endswith(".") and not re.search(r"\d\.\d", word):
+            word, ended = word[:-1], True
+        if word:
+            tokens.append(word)
+        if ended:
+            tokens.append(";")
+    return tokens
+
+
+def _git_tag_label(argv: list[str]) -> str | None:
+    """*argv* starts at ``git``. The subcommand ``tag``, or ``push`` with ``--tags`` / ``--follow-tags`` as a token."""
+    if not argv or argv[0] != "git":
+        return None
+    i = 1
+    while i < len(argv):
+        tok = argv[i]
+        if tok in _GIT_OPT_ARG:
+            i += 2
+            continue
+        if tok.startswith(_GIT_OPT_EQ) or (tok.startswith("-c") and tok != "-c"):
+            i += 1
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        break
+    if i >= len(argv):
+        return None
+    if argv[i] == "tag":
+        return "git tag"
+    if argv[i] != "push":
+        return None
+    for opt in argv[i + 1:]:
+        if opt == "--follow-tags" or opt.startswith("--follow-tags="):
+            return "git push --follow-tags"
+        if opt == "--tags" or opt.startswith("--tags="):
+            return "git push --tags"
+    return None
+
+
+def _gh_release(argv: list[str]) -> str | None:
+    """*argv* starts at ``gh``. ``release`` is the subcommand even with global options in front (``gh -R repo release``)."""
+    if not argv or argv[0] != "gh":
+        return None
+    i = 1
+    while i < len(argv):
+        tok = argv[i]
+        if tok in _GH_OPT_ARG:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        return "gh release" if tok == "release" else None
+    return None
+
+
+def _tag_making(text: str) -> list[str]:
+    """Tag-creating invocations in *text*, matched on tokenised argv rather than raw substrings.
+
+    ``git push origin --tags`` has no ``push --tags`` substring, and ``git -C <dir> tag`` / ``git -c k=v tag`` have no
+    ``git tag`` substring. A bare ``--follow-tags`` is not enough: it has to be a token of a ``git push``."""
+    tokens = _command_tokens(text)
+    hits: list[str] = []
+    for i, tok in enumerate(tokens):
+        if tok not in {"git", "gh"}:
+            continue
+        window = [tok]
+        for nxt in tokens[i + 1:i + _ARGV_WINDOW]:
+            if nxt in _CMD_BREAK:
+                break
+            window.append(nxt)
+        label = _git_tag_label(window) if tok == "git" else _gh_release(window)
+        if label and label not in hits:
+            hits.append(label)
+    return hits
 
 
 def test_no_agent_text_tells_an_agent_to_make_a_tag(client, tmp_path: Path) -> None:
@@ -117,8 +223,8 @@ def test_no_agent_text_tells_an_agent_to_make_a_tag(client, tmp_path: Path) -> N
         "tag routes": f"{audit_api.get_tag_decide.__doc__} {audit_api.post_autonomy_tag.__doc__}",
         "trust policy": client.get("/audit/trust/policy.json").text,
     }
-    told = {name: [w for w in TAG_MAKING if w in _flat(text).replace(rule, "").lower()]
-            for name, text in surfaces.items()}
+    # argv, not substrings: options and a remote between the words still name a tag (pack-ai-code-auditor-6637977fd0)
+    told = {name: _tag_making(_flat(text).replace(rule, "")) for name, text in surfaces.items()}
     assert not {k: v for k, v in told.items() if v}, f"these name a way to make a tag outside the prohibition: {told}"
     # when an agent may ask: the route takes a work token (it is a work route) and the grant, not the caller, scopes it
     from auditor import agent_tokens
@@ -129,6 +235,56 @@ def test_no_agent_text_tells_an_agent_to_make_a_tag(client, tmp_path: Path) -> N
         assert tag_rule in _flat(surfaces[name]), f"{name} must say when an agent may ask for a tag"
     assert "work token" in rules_md and "tag_decide" in rules_md and "would_tag" in rules_md
     assert "would_tag" in tools["tag_repo"] and "Never make a nightly-* or v* tag any other way" in _flat(tools["tag_repo"])
+
+
+@pytest.mark.parametrize("command", [
+    "git push origin --tags",
+    "git -C <dir> tag",
+    "git -c k=v tag",
+])
+def test_substring_patterns_miss_tag_commands_argv_matching_catches(command: str) -> None:
+    """pack-ai-code-auditor-6637977fd0: ``push --tags`` and ``git tag`` are not substrings of these, so they used to pass."""
+    flat = _flat(command).lower()
+    assert "push --tags" not in flat and "git tag" not in flat, command
+    assert _tag_making(command), command
+
+
+@pytest.mark.parametrize("command, label", [
+    ("git push origin --tags", "git push --tags"),
+    ("git -C <dir> tag", "git tag"),
+    ("git -C repo tag v1.0", "git tag"),
+    ("git -c k=v tag", "git tag"),
+    ("git -c k=v tag v1.0", "git tag"),
+    ("git -C repo -c user.name=Ada tag -a v1.0", "git tag"),
+    ("git --git-dir=repo tag v1", "git tag"),
+    ("git push --follow-tags origin main", "git push --follow-tags"),
+    ("git push --tags", "git push --tags"),
+    ("git tag v1.0", "git tag"),
+    ("$(git tag v1.0)", "git tag"),
+    ("run `git push origin --tags` now", "git push --tags"),
+    ("gh release create v1.0", "gh release"),
+    ("gh -R owner/repo release create v1.0", "gh release"),
+])
+def test_tag_making_is_matched_on_tokenised_argv(command: str, label: str) -> None:
+    assert _tag_making(command) == [label], command
+
+
+@pytest.mark.parametrize("command", [
+    "git push origin main",
+    "git push -u origin HEAD",
+    "git push origin HEAD:<branch>",
+    "git fetch origin && git merge origin/dev",
+    "git worktree add ../repo -b topic origin/dev",
+    "git rev-parse HEAD",
+    "gh pr merge --admin",
+    "gh pr comment 1 --body tag",
+    "prefer --follow-tags only when the server pushes",
+    "git push origin main. The server may use --tags.",
+    "git push origin main && echo --tags",
+    "the tag route, not a hand tag",
+])
+def test_ordinary_git_and_a_bare_follow_tags_token_are_not_tag_making(command: str) -> None:
+    assert not _tag_making(command), command
 
 
 def _state(tmp_path: Path, agent: str, rank: str) -> None:
