@@ -175,3 +175,70 @@ def test_a_request_without_the_access_key_is_refused_unread(meter):
         srv.shutdown()
         srv.server_close()
     assert meter._open == {}
+
+
+def test_a_client_hangup_before_headers_still_records_upstream_usage(meter):
+    # A fixer that leaves before the status line is flushed must not drop usage upstream already accepted.
+    import socket
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    payload = b'data: {"type":"message_delta","usage":{"input_tokens":3,"output_tokens":1}}\n'
+    drained: list[bytes] = []
+
+    class _Resp:
+        status_code = 200
+        headers = {"content-type": "text/event-stream"}
+
+        def iter_bytes(self):
+            drained.append(payload)
+            yield payload
+
+    class _Ctx:
+        def __enter__(self):
+            return _Resp()
+
+        def __exit__(self, *a):
+            return False
+
+    class _Upstream:
+        def stream(self, *a, **k):
+            return _Ctx()
+
+    class _HungUp:
+        """Accepted socket: the request reads, then every send fails as a fixer that already left."""
+
+        def __init__(self, sock):
+            self._sock = sock
+
+        def __getattr__(self, name):
+            return getattr(self._sock, name)
+
+        def send(self, data, *a):
+            raise BrokenPipeError(32, "Broken pipe")
+
+        def sendall(self, data, *a):
+            raise BrokenPipeError(32, "Broken pipe")
+
+    class _Server(ThreadingHTTPServer):
+        def get_request(self):
+            sock, addr = super().get_request()
+            return _HungUp(sock), addr
+
+    srv = _Server(("127.0.0.1", 0), fp.handler(meter, MODEL, "k", _Upstream(), "access-key"))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    body = json.dumps({"model": MODEL, "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]})
+    try:
+        with socket.create_connection(srv.server_address, timeout=5) as s:
+            s.sendall(f"POST /run/r1/v1/messages HTTP/1.1\r\nHost: x\r\nx-api-key: access-key\r\n"
+                      f"Content-Length: {len(body)}\r\n\r\n{body}".encode())
+            try:
+                s.recv(4096)
+            except OSError:
+                pass
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    rows = meter.ledger.rows_since(0)
+    assert drained, "upstream body abandoned when the fixer hung up during response headers"
+    assert rows and rows[0][2] != "manual" and rows[0][4:6] == (3, 1), rows
