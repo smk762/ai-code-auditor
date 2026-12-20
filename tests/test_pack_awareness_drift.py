@@ -209,7 +209,7 @@ def test_the_migration_writes_from_the_clone_not_the_cached_raw_read(monkeypatch
         out = "https://github.com/o/argus-x/pull/1" if list(args[:3]) == ["gh", "pr", "create"] else ""
         return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
 
-    monkeypatch.setattr(m.subprocess, "run", fake_run)
+    monkeypatch.setattr(m, "_run_bounded", fake_run)
     out = m.migrate(m.drift.Target("argus-x", "o/argus-x", "dev"), yes=True)
     assert out.startswith("done argus-x:") and out.endswith("/pull/1"), out
     assert pushed["AGENTS.md"].startswith("# Fresh prose, committed after the cache\n")
@@ -238,6 +238,7 @@ def test_the_migration_pushes_nothing_until_the_api_serves_the_flow(monkeypatch)
     monkeypatch.setattr(m.drift, "fetch_file", lambda *_a: None)
     monkeypatch.setattr(m, "_open_pr", lambda _s: "")
     monkeypatch.setattr(m.subprocess, "run", lambda *a, **k: pytest.fail(f"ran {a}"))
+    monkeypatch.setattr(m, "_run_bounded", lambda *a, **k: pytest.fail(f"ran {a}"))
     assert "unset" in m.flow_served("argus-x", base="")
     monkeypatch.setattr(m, "flow_served", lambda _r: "https://api/audit/agent-flow?repo=argus-x does not serve")
     out = m.migrate(m.drift.Target("argus-x", "o/argus-x", "dev"), yes=True)
