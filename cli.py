@@ -799,7 +799,7 @@ def _build_parser() -> argparse.ArgumentParser:
                          "provider its whole spend.pack_loop_night_usd")
     pl.add_argument("--model", default="", help="Run every session on this model instead of routing by severity "
                     "(Opus for CRITICAL and security packs; HIGH, MEDIUM and LOW by config/comparisons.yaml, else Opus "
-                    "for HIGH and Sonnet below)")
+                    "for HIGH and Sonnet for MEDIUM, Haiku for LOW)")
     pl.add_argument("--json", action="store_true", help="Print the report as JSON")
     pl.add_argument("--box", action=argparse.BooleanOptionalAction, default=None,
                     help="Run Claude sessions in the agent box (auditor/agent_box.py), or not; default "

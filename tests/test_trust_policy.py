@@ -7,7 +7,6 @@ scope, work route, evidence kind, gate or model tier.
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 import json
 from pathlib import Path
 
@@ -202,11 +201,13 @@ def test_the_tier_data_is_what_route_does() -> None:
     for sev in pack_loop.OPUS_SEVERITIES:
         assert pack_loop.route(pick("p", sev)).model == pack_loop.MODEL
     trial = comparisons.by_name("low-haiku-vs-sonnet-1")
+    assert [a.model for a in trial.arms if a.stop] == [pack_loop.SONNET]
     for sev in pack_loop.LOW_SEVERITIES:
-        for i in range(20):
-            pid = f"pack-r-{i}"  # repo r never opted in to outside models: every LOW pick falls to the trial
-            h = int(hashlib.sha256(f"{trial.salt}:{pid}".encode()).hexdigest(), 16)
-            assert pack_loop.route(pick(pid, sev)).model == trial.arms[h % len(trial.arms)].model
+        # repo r never opted in to outside models: every LOW pick falls to the trial, and from its stopped Sonnet arm
+        # on to the tier's model
+        routes = [pack_loop.route(pick(f"pack-r-{i}", sev)) for i in range(20)]
+        assert {r.model for r in routes} == {pack_loop.HAIKU} and len({r.comparison for r in routes}) == 2
+    assert pack_loop.TIER_MODEL["MEDIUM"] == pack_loop.SONNET
 
 
 def test_maturity_earning_and_identity_are_stated_with_their_sources(policy: dict) -> None:

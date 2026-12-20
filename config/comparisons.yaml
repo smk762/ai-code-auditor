@@ -31,7 +31,7 @@
 # Order matters: a pack of a tier goes to the first comparison of that tier that deals it an arm which may take it;
 # one that falls through, or whose arm is held (an outside model in a repo that hasn't set allow_outside_models, its
 # key or night budget missing, or a fix-loop session already failed on the pack), goes on to the next. A pack no
-# comparison deals goes to the tier's model: Sonnet. Spend caps (config/limits.yaml) still bind: an arm whose
+# comparison deals goes to the tier's model: Opus for HIGH, Sonnet for MEDIUM, Haiku for LOW. Spend caps (config/limits.yaml) still bind: an arm whose
 # provider is out of budget skips its packs that night, and the report counts them.
 comparisons:
   # The LOW cheap-model test (owner's go, 2026-12-09): 40 packs per arm, a fixed sample drawn by
@@ -98,9 +98,11 @@ comparisons:
       - {agent: "fix-loop:gemini-3.8-flash", model: gemini/gemini-3.8-flash, share_pct: 12.5}            # 0.75 in / 3.75 out per 1M
       - {agent: "fix-loop:gemini-3.5-flash-lite", model: gemini/gemini-3.5-flash-lite, share_pct: 12.5}  # 0.30 in / 2.50 out per 1M
   # The LOW trial (2026-12): what the outside shares leave of LOW (40% since 2026-12-10, 80% before), half Haiku,
-  # half Sonnet.
+  # half Sonnet. Over every LOW session to 2026-12-20 Haiku resolved 69 of 95 packs at $0.03 each and Sonnet 27 of 36 at
+  # $0.23, so Sonnet's arm stops: its packs go on to the tier's model, now Haiku.
   - name: low-haiku-vs-sonnet-1
     tier: LOW
+    note: "Sonnet stopped 2026-12-20: no gap in resolve rate shown, about 8x the cost a resolve"
     arms:
       - {agent: "claude-code:claude-haiku-5.5", model: claude-haiku-5-5}
-      - {agent: "claude-code:claude-sonnet-5.5", model: claude-sonnet-5-5}
+      - {agent: "claude-code:claude-sonnet-5.5", model: claude-sonnet-5-5, stop: 2026-12-20}

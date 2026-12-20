@@ -31,8 +31,8 @@ the night (pre-flight ``rule_held``) and lists the pack on the rule's one ``rule
 **Model tiers** (:func:`route`): Opus for CRITICAL and for any security pack (a security class, autonomy's
 irreversible areas, or a security word in the title). Every other pack is dealt by the hash-split comparisons of its
 tier (``config/comparisons.yaml``, :mod:`auditor.comparisons`): today Gemini 10% of HIGH, the outside models' shares
-of MEDIUM (10% each) and Grok 50% of LOW, then LOW split between Haiku and Sonnet, so agents can be compared on like
-work; what no comparison deals goes to the tier's model (:data:`TIER_MODEL`: Opus for HIGH, Sonnet below). Each
+of MEDIUM and of LOW, so agents can be compared on like work; what no comparison deals goes to the tier's model
+(:data:`TIER_MODEL`: Opus for HIGH, Sonnet for MEDIUM, Haiku for LOW). Each
 session signs as its own model's agent, so autonomy measures each model separately, and a PR's CI fixes run on the
 model that opened it. ``--model`` overrides.
 
@@ -212,7 +212,7 @@ OPUS_SEVERITIES = tuple(s for s in risk.SEVERITIES["HIGH"] if s not in compariso
 SONNET_SEVERITIES = risk.SEVERITIES["MEDIUM"]
 LOW_SEVERITIES = risk.SEVERITIES["LOW"]
 # What a pack of a split tier goes to when no comparison deals it an arm.
-TIER_MODEL = {"HIGH": MODEL, "MEDIUM": SONNET, "LOW": SONNET}
+TIER_MODEL = {"HIGH": MODEL, "MEDIUM": SONNET, "LOW": HAIKU}
 # The least an outside session's dollar cap may be: under it the cap wouldn't cover a few turns (a turn's worst
 # case is a full reply), so what a provider has left below it is left unspent tonight.
 OUTSIDE_MIN_SESSION_USD = 0.25
