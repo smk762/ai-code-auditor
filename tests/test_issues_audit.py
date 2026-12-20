@@ -571,3 +571,41 @@ def test_unposted_verdicts_with_no_recorded_error_fail_the_run_not_indexerror(
     # a recorded error is still the one said, in both messages
     refused = _run(out, Hub([_issue(2)], []), root, lambda _p: ({"error": "cut off"}, 0.01), list_only=True)
     assert refused.failed == "all 1 issue(s) failed: cut off"
+
+
+def test_exactly_pages_times_100_open_issues_is_complete(out: Path, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The issues-audit job (CLI ``issues-audit`` and the daily run) lists open issues through ``_paged``.
+
+    GitHub's pages hold 100 rows. A complete list of exactly PAGES*100 is PAGES full pages and an empty next one.
+    ``_paged`` used to raise ``more than PAGES pages`` as soon as that loop ended, and the audit aborted on a whole list.
+    """
+    monkeypatch.setattr(ia, "PAGES", 2)
+    last = ia.PAGES * 100
+    issues = [_issue(n, labels=("parked",)) for n in range(1, last)] + [_issue(last)]
+    by_page = {p: issues[(p - 1) * 100:p * 100] for p in range(1, ia.PAGES + 1)}
+    asked: list[int] = []
+
+    class Paged(Hub):
+        def call(self, method: str, path: str, body: Any = None) -> Any:
+            if method == "GET" and "issues?" in path:
+                page = int(path.rsplit("page=", 1)[-1])
+                asked.append(page)
+                return by_page.get(page, [])
+            return super().call(method, path, body)
+
+    rep = _run(out, Paged(issues, []), root, Model(**{f"n{last}": ("open", [])}))
+    assert rep.failed == "" and [r["number"] for r in rep.rows] == [last]
+    assert asked == list(range(1, ia.PAGES + 2))
+
+
+def test_another_page_past_the_cap_still_aborts_the_audit(out: Path, root: Path) -> None:
+    """A non-empty page after PAGES is a cut list: the job must still refuse it, not return what it already has."""
+
+    class Endless(Hub):
+        def call(self, method: str, path: str, body: Any = None) -> Any:
+            if method == "GET" and "issues?" in path:
+                return [_issue(1)] * 100
+            return super().call(method, path, body)
+
+    with pytest.raises(RuntimeError, match=rf"more than {ia.PAGES} pages"):
+        _run(out, Endless([], []), root, _never)
