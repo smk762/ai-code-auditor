@@ -118,7 +118,7 @@ def test_a_units_row_is_what_the_whole_document_says(client: TestClient, tmp_pat
 
 def test_the_gates_are_the_policys_with_the_last_readings(client: TestClient, tmp_path: Path) -> None:
     before = client.get("/audit/trust/gates.json").json()
-    assert before["summary"] is None and before["exit"] is None and before["gates"][0]["status"] is None
+    assert before["summary"] is None and before["exit"] is None and before["gates"][0]["status"] == "insufficient"
     trust_eval.evaluate(tmp_path)
     got = client.get("/audit/trust/gates.json").json()
     read = {g["id"]: g for g in client.get("/audit/trust/eval.json").json()["gates"]}
