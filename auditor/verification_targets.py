@@ -786,7 +786,8 @@ def file_candidates(path: str, text: str) -> list[Candidate] | None:
     for u in every:
         if u.name in CONSTRUCTORS:
             sig = unit_signals(u, lang, tables=tables, enums=enums)
-            referenced |= {n for n in tables if any(s.signal == "transition_table" and n in s.detail for s in sig)}
+            referenced |= {n for n in tables
+                           if any(s.signal == "transition_table" and f"`{n}`" in s.detail for s in sig)}
     for u in us:
         if u.name in CONSTRUCTORS:  # wiring, not the logic a property would check
             continue
@@ -798,7 +799,8 @@ def file_candidates(path: str, text: str) -> list[Candidate] | None:
                                                                                        "state_writes")), None)
         if field_:
             cand.detail["field"] = field_.group(1)
-        referenced |= {n for n in tables if any(s.signal == "transition_table" and n in s.detail for s in sig)}
+        referenced |= {n for n in tables
+                       if any(s.signal == "transition_table" and f"`{n}`" in s.detail for s in sig)}
         out.append(cand)
     for name, line in tables.items():
         if name not in referenced:
