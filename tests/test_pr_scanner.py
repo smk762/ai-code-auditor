@@ -104,7 +104,7 @@ def test_a_persons_pr_is_never_read_or_worked(out: Path) -> None:
 
 def test_a_leased_pr_gets_no_second_session(out: Path) -> None:
     _follow(out, {1: "claude-haiku-5-5", 2: "claude-haiku-5-5"})
-    pr_lease.claim(out, _url(2), HAIKU, now=NOW)  # an interactive Haiku session holds 2
+    pr_lease.claim(out, _url(2), HAIKU)  # an interactive Haiku session holds 2, by the real clock the loop reads
     ran: list[tuple[str, str, str]] = []
 
     def fixer(r, p, v, **kw):
@@ -116,7 +116,7 @@ def test_a_leased_pr_gets_no_second_session(out: Path) -> None:
     assert rep.leased == [_url(2)] and rep.todo == [_url(1)]
     # one session, as its author, holding the PR's lease, its spend in the scanner's own ledger lane
     assert ran == [(_url(1), HAIKU, pr_scanner.LANE)]
-    assert pr_lease.leases(out, now=NOW)[_url(2)]["agent"] == HAIKU and _url(1) not in pr_lease.leases(out, now=NOW)
+    assert pr_lease.leases(out)[_url(2)]["agent"] == HAIKU and _url(1) not in pr_lease.leases(out)
     prs = json.loads((out / "pack_loop" / "prs.json").read_text())
     assert prs[_url(1)]["fixes"] == 1 and prs[_url(2)]["fixes"] == 0
     assert pack_loop.current_lane() == pack_loop.LANE  # the lane is the scanner's only inside its pass
