@@ -221,7 +221,9 @@ def frozen_system(output_dir: str | Path, gold: list[dict[str, Any]] | None = No
 
     A frozen prompt whose instructions and classes are still the current ones is kept, examples and
     all: promoting a blind set changes which rows are dev, and new examples would be a new,
-    unmeasured classifier under the same ``PROMPT_VERSION``.
+    unmeasured classifier under the same ``PROMPT_VERSION``. Without gold to rebuild from, a frozen
+    prompt whose instructions or classes no longer match is not returned: that would be the same
+    unmeasured classifier, and the caller cannot tell it from the measured one.
 
     ``freeze=False`` builds the prompt from *gold* without writing it: a dry run that only prices
     the eval measures nothing, so it must not replace the prompt the pack classifier uses."""
@@ -238,7 +240,12 @@ def frozen_system(output_dir: str | Path, gold: list[dict[str, Any]] | None = No
         if not path.exists() or path.read_text(encoding="utf-8") != system:
             path.write_text(system, encoding="utf-8")
         return system
-    return path.read_text(encoding="utf-8") if path.exists() else None
+    if not path.exists():
+        return None
+    frozen = path.read_text(encoding="utf-8")
+    if frozen.split(EXAMPLES_HEAD)[0] != build_system(taxonomy(), {}):
+        return None
+    return frozen
 
 
 def save_gold_preds(output_dir: str | Path, rows: list[dict[str, Any]], model: str, preds: list[str]) -> None:

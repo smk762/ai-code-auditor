@@ -38,7 +38,32 @@ def test_a_dry_run_does_not_replace_the_frozen_prompt(tmp_path: Path, monkeypatc
     other = [{"id": "e", "title": "Another injection example", "label": "injection", "set": "dev"}]
     priced = llm.frozen_system(tmp_path, other, freeze=False)  # what `eval classes --llm --dry-run` prices
     assert "Another injection example" in priced
-    assert llm.frozen_system(tmp_path) == measured  # the classifier still reads the measured prompt
+    # dry run must not replace the file; a stale prompt is not what the classifier reads (see below)
+    assert (llm.classes_dir(tmp_path) / llm.SYSTEM_FILE).read_text(encoding="utf-8") == measured
+
+
+def test_stale_frozen_prompt_is_not_returned_without_gold(tmp_path: Path, monkeypatch) -> None:
+    """pack_classes.run reads the frozen prompt with no gold. A taxonomy that has moved on since
+    the freeze must not be classified with that file under the same PROMPT_VERSION."""
+    import dataclasses
+
+    from auditor import finding_class as fc
+
+    gold = [{"id": "d", "title": "Dev ssrf example", "label": "ssrf", "set": "dev"}]
+    measured = llm.frozen_system(tmp_path, gold)
+    assert llm.frozen_system(tmp_path) == measured
+
+    def shifted() -> fc.Taxonomy:
+        tax = fc.taxonomy()
+        first = tax.classes[0]
+        changed = dataclasses.replace(first, description=first.description + " (revised)")
+        return dataclasses.replace(tax, classes=[changed if c is first else c for c in tax.classes])
+
+    monkeypatch.setattr(llm, "taxonomy", shifted)
+    assert llm.frozen_system(tmp_path) is None
+    assert llm.frozen_system(tmp_path, []) is None  # empty gold is the same no-gold path
+    write(tmp_path, "p-ssrf", "Callback URL enables SSRF")
+    assert "skipped" in pack_classes.run(tmp_path, dry_run=True)
 
 
 def test_gate_scores_consensus_from_stored_answers(tmp_path: Path, monkeypatch) -> None:
