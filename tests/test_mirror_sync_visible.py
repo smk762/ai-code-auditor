@@ -231,6 +231,19 @@ def test_the_one_liner_keeps_the_pack_count_when_repo_names_are_long() -> None:
     assert len(line) <= 120 and "15 packs skipped" in line
 
 
+def test_the_night_page_treats_a_non_finite_packs_skipped_as_zero(tmp_path) -> None:
+    """``json.loads`` accepts ``Infinity``; ``int(inf)`` raises OverflowError and must not break the page."""
+    out = tmp_path / "out"
+    (out / "pack_loop").mkdir(parents=True)
+    (out / "pack_loop" / "LATEST.json").write_text(json.dumps({
+        "started_at": "2026-12-13T02:00:00+00:00",
+        "mirror_sync": [{"repo": "b", "cause": "auth", "packs_skipped": float("inf")},
+                        {"repo": "c", "cause": "network", "packs_skipped": float("-inf")},
+                        {"repo": "d", "cause": "lock_file", "packs_skipped": 4}]}))
+    (out / "conductor" / "rest-20261213T003000-abc123").mkdir(parents=True)
+    assert _mirror_rows(out) == [("b", "auth", 0), ("c", "network", 0), ("d", "lock_file", 4)]
+
+
 def test_the_night_page_reads_an_unknown_or_malformed_row_safely(tmp_path) -> None:
     out = tmp_path / "out"
     (out / "pack_loop").mkdir(parents=True)
