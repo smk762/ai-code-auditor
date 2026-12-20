@@ -506,6 +506,12 @@ def similar(pack_id: str = "", *, query_text: str = "", repo: str = "", statuses
     ``{"available", "matches": [...], ...}``; each match has its cosine ``distance`` and ``same_file``."""
     if not pack_id and not query_text:
         raise ValueError("similar() needs a pack_id or a query_text")
+    # Callers (cli `embeddings similar`, the similar route) pass fromisoformat through. A value with no
+    # offset is naive; compare it as UTC, as area --outcome does for --since, not in the session time zone.
+    if before is not None and before.tzinfo is None:
+        before = before.replace(tzinfo=timezone.utc)
+    if after is not None and after.tzinfo is None:
+        after = after.replace(tzinfo=timezone.utc)
     eng = engine or _engine()
     profile = _profile()
     k = max(1, min(int(k), 100))
