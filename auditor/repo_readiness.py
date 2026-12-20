@@ -294,8 +294,11 @@ def _resolve_uses(ref: str, tree: Tree, ctx: Ctx) -> tuple[Tree, str] | None:
             return None
         src = ctx.mirrors.tree(name)  # raises Unreadable
     if not path.endswith((".yml", ".yaml")):
-        path = next((f"{path}/{n}" for n in ("action.yml", "action.yaml") if src.has(f"{path}/{n}")),
-                    f"{path}/action.yml")
+        # ``uses: ./`` (and ``.///``) is the action at the repo root. An empty path must not
+        # become ``/action.yml``: tree paths have no leading slash, so the probe would miss.
+        base = f"{path}/" if path else ""
+        path = next((f"{base}{n}" for n in ("action.yml", "action.yaml") if src.has(f"{base}{n}")),
+                    f"{base}action.yml")
     return src, path
 
 
