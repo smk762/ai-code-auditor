@@ -80,6 +80,9 @@ CEILING = timedelta(days=30)  # a counted or point change still short of its sam
 COUNTED = {"evidence.lint_only": "lint_only", "evidence.waiver_rate": "waived"}
 # Gates measured afresh by each run, and the report whose ``at`` says when (None: trust_eval.json itself).
 POINT = GATE_REPORTS
+# Gates counted over everything so far, or a lookback far longer than a change's wait: the rows before a change are
+# still in the reading that judges it.
+RUNNING = frozenset({"trust.regressed", "trust.reverted", "gc.reopen_rate", "scan.persistence"})
 
 
 class HarnessChangeError(ValueError):
@@ -378,10 +381,13 @@ def add_spend(output_dir: str | Path | None, change_id: str, *, usd: float, note
     return row
 
 
-def share_margin(gate: dict[str, Any] | None, before: dict[str, Any], after: dict[str, Any]) -> float | None:
+def share_margin(gate: dict[str, Any] | None, before: dict[str, Any], after: dict[str, Any], *,
+                 running: bool = False) -> float | None:
     """The largest difference between a share gate's two readings that their samples alone explain (one-sided 95%), or
     None for a gate that has none: one that isn't a share, or tolerates no failure (a seeded case that fails is a
-    failure, not a sample). Rows that rise and fall together make the true margin wider: this is its least."""
+    failure, not a sample). *running*: the after side still holds the before side's rows (:data:`RUNNING`), so only
+    the added rows can move it and chance explains much less. Rows are taken as independent; ones that rise and fall
+    together make the true margin wider."""
     if gate is None or not gate.get("rate") or gate.get("threshold") in (None, 0, 0.0, 1, 1.0):
         return None
     sides = [(r.get("value"), r.get("n")) for r in (before, after)]
@@ -389,7 +395,9 @@ def share_margin(gate: dict[str, Any] | None, before: dict[str, Any], after: dic
         return None
     total = sum(n for _, n in sides)
     p = sum(v * n for v, n in sides) / total
-    return round(1.645 * math.sqrt(p * (1 - p) * sum(1 / n for _, n in sides)), 4)
+    inverse = [1 / n for _, n in sides]
+    spread = abs(inverse[0] - inverse[1]) if running else sum(inverse)
+    return round(1.645 * math.sqrt(p * (1 - p) * spread), 4)
 
 
 def verdict(change: dict[str, Any], after: dict[str, Any], margin: float | None = None) -> str:
@@ -430,7 +438,8 @@ def observe(output_dir: str | Path | None, change_id: str, *, after: dict[str, A
             raise HarnessChangeError(f"gate {change['metric']!r} is not in trust_eval.json")
     reading = {k: after.get(k) for k in ("value", "n", "min_n", "status", "since", "measured_at") if k in after}
     noise = None if change["metric"].startswith(MANUAL) else share_margin(
-        _gates(out).get(change["metric"]), change.get("before") or {}, reading)
+        _gates(out).get(change["metric"]), change.get("before") or {}, reading,
+        running=change["metric"] in RUNNING)
     row = {"type": "observation", "change_id": change_id, "at": now.isoformat(), "window": window(change["metric"]),
            "source": source, "after": reading, "verdict": verdict(change, reading, noise)}
     if noise is not None:

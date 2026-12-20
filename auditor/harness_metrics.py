@@ -179,6 +179,9 @@ def baseline(logs: Logs, name: str, at: datetime, recorded: Any, min_n: int = 0)
             found = {**got, "days": days}
             if got["n"] >= min_n:
                 break
+    # with too few days there is no margin to judge by: a person's to read, not a verdict that can only be insufficient
+    if found and not _enough(_days(logs, name, at - timedelta(days=found["days"]), at)):
+        return None
     return found
 
 
@@ -188,18 +191,26 @@ RESAMPLES = 400
 _T95 = {4: 2.132, 5: 2.015, 6: 1.943, 7: 1.895, 8: 1.860, 9: 1.833, 10: 1.812, 12: 1.782, 15: 1.753, 20: 1.725, 30: 1.697}
 
 
+def _days(logs: Logs, name: str, since: datetime, until: datetime) -> list[list[Row]]:
+    """A window's rows by whole 24-hour day (a part day at its end isn't one). A day before the log began is no day; a
+    later one with no rows is."""
+    kind, day = METRICS[name].kind, timedelta(days=1)
+    starts = [since + i * day for i in range((until - since) // day)]
+    return [getattr(logs, kind)(at, at + day) for at in starts if logs.covers(kind, at + day - timedelta(microseconds=1))]
+
+
+def _enough(days: list[list[Row]]) -> bool:
+    return sum(map(bool, days)) >= MIN_DAYS
+
+
 def _spread(logs: Logs, name: str, since: datetime, until: datetime) -> tuple[float, int] | None:
-    """(the standard error of a window's reading, its days), from resampling its 24-hour days; None with fewer than
-    :data:`MIN_DAYS` that have rows. A day before the log's first row is no day; a later one with no rows is."""
-    m, day = METRICS[name], timedelta(days=1)
-    days = [getattr(logs, m.kind)(since + i * day, min(since + (i + 1) * day, until))
-            for i in range(math.ceil((until - since) / day))]
-    while days and not days[0]:
-        days.pop(0)
-    if sum(map(bool, days)) < MIN_DAYS:
+    """(the standard error of a window's reading, its days), from resampling its days; None with fewer than
+    :data:`MIN_DAYS` that have rows."""
+    m, days = METRICS[name], _days(logs, name, since, until)
+    if not _enough(days):
         return None
     rng, values = random.Random(0), []  # seeded: the same logs give the same verdict
-    start, end = until - len(days) * day, until
+    start, end = since, since + timedelta(days=len(days))
     for _ in range(RESAMPLES):
         value, _n = m.read([r for d in rng.choices(days, k=len(days)) for r in d], start, end)
         if value is not None:

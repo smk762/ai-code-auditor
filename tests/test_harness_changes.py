@@ -298,3 +298,17 @@ def test_a_share_gates_small_move_is_chance_unless_no_failure_is_tolerated(gate,
     b, a = ({"value": v, "n": n, "min_n": 5} for v, n in (before, after))
     change = {"better": "down", "expect": "hold", "before": b}
     assert hc.verdict(change, a, hc.share_margin(gate, b, a)) == want
+
+
+@pytest.mark.parametrize("after, want", [((0.0623, 2498), "as_expected"), ((0.0832, 2498), "contrary")])
+def test_a_running_totals_margin_is_only_what_its_added_rows_explain(tmp_path: Path, after, want) -> None:
+    """gc.reopen_rate at 7.24% of 1,519: 979 more rows at 10% take it to 8.3%, which two separate samples would excuse."""
+    _gates(tmp_path, gc__reopen_rate=(0.0724, 1519, 20, "<="))
+    c = _add(tmp_path, metric="gc.reopen_rate", expect="hold")
+    path = tmp_path / REPORT_NAME
+    path.write_text(json.dumps({"gates": [{"id": "gc.reopen_rate", "value": after[0], "n": after[1], "min_n": 20,
+                                           "op": "<=", "threshold": 0.1, "rate": True, "status": "pass"}]}))
+    row = hc.observe(tmp_path, c["id"], now=T0 + timedelta(days=15))
+    assert row["verdict"] == want and 0.005 < row["margin"] < 0.0108
+    b, a = ({"value": v, "n": n} for v, n in ((0.0724, 1519), after))
+    assert hc.share_margin({"rate": True, "threshold": 0.1}, b, a) > 0.0108

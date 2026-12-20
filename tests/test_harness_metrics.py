@@ -254,3 +254,18 @@ def test_days_before_the_log_began_are_not_quiet_days(tmp_path: Path) -> None:
     (tmp_path / "api_actions.jsonl").write_text("".join(json.dumps(r) + "\n" for r in day))
     logs = hm.Logs(tmp_path)
     assert hm.margin(logs, "validate_patch_hours_per_week", (T0 - 7 * DAY, T0), (T0, T0 + 7 * DAY)) == 0.0
+
+
+def test_idle_days_after_a_change_widen_the_margin(tmp_path: Path) -> None:
+    """They count in the hours a week, so they count in its spread: dropped, a quiet start read as a gain."""
+    at = [T0 + i * DAY for i in (*range(-7, 0), 3, 4, 5, 6)]
+    (tmp_path / "api_actions.jsonl").write_text("".join(json.dumps(
+        {"at": t.isoformat(), "route": "/audit/validate_patch", "ms": 3_600_000}) + "\n" for t in at))
+    assert hm.margin(hm.Logs(tmp_path), "validate_patch_hours_per_week", (T0 - 7 * DAY, T0), (T0, T0 + 7 * DAY)) > 1
+
+
+def test_a_baseline_of_too_few_days_is_a_persons_to_judge(tmp_path: Path) -> None:
+    _days(tmp_path, T0 - 2 * DAY, [0.5, 0.5])
+    _days(tmp_path, T0, [0.9] * 7)
+    _add(tmp_path)
+    assert hc.observe_due(tmp_path, now=T0 + 8 * DAY)["manual"] == 1
