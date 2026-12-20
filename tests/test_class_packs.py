@@ -61,6 +61,46 @@ def test_children_without_a_repo_are_not_a_phantom_repo(tmp_path: Path) -> None:
     assert cp.emit(tmp_path)["class_packs"] == []
 
 
+def _instances_by_repo(data: dict) -> str:
+    return next(ln for ln in data["narrative"]["description"].splitlines()
+                if ln.startswith("**Open instances by repo:**"))
+
+
+def test_repo_less_children_are_not_counted_as_a_repo_named_empty(tmp_path: Path) -> None:
+    """Nightly emit reads child packs; a missing repo.name must not be a repo in the class pack."""
+    child(tmp_path, "named", repo="alpha")
+    for i in range(3):
+        child(tmp_path, f"bare{i}", repo="")
+    # scanner output that never set repo at all, not only an empty name
+    (packs_dir(tmp_path) / "norepo.yaml").write_text(json.dumps({
+        "work_item_id": "norepo", "kind": "nightly", "status": "open",
+        "priority": {"severity": "HIGH", "score": 0.7},
+        "location": {"file_path": "app/a.py", "line": 10},
+        "narrative": {"title": "norepo lets the caller pick the URL"},
+        "governance": {"finding_class": {"id": "ssrf", "guard": "helper"}},
+    }))
+    assert cp.emit(tmp_path)["class_packs"] == ["pack-class-ssrf"]
+    data = load_pack(tmp_path, "pack-class-ssrf")
+    assert data["repo"]["name"] == "alpha"  # the empty group is larger, but it is not a repo
+    assert data["impact"]["impacted_repos"] == ["alpha"]
+    assert data["governance"]["children_by_repo"] == {"alpha": 1}
+    assert "in 1 repos" in data["narrative"]["title"]
+    assert _instances_by_repo(data) == "**Open instances by repo:** alpha 1"
+    assert "" not in data["governance"]["children_by_repo"]
+
+
+def test_a_class_pack_with_no_named_repo_falls_back_to_ecosystem(tmp_path: Path) -> None:
+    for i in range(5):
+        child(tmp_path, f"none{i}", repo="")
+    assert cp.emit(tmp_path)["class_packs"] == ["pack-class-ssrf"]
+    data = load_pack(tmp_path, "pack-class-ssrf")
+    assert data["repo"]["name"] == "ecosystem"
+    assert data["impact"]["impacted_repos"] == []
+    assert data["governance"]["children_by_repo"] == {}
+    assert "in 0 repos" in data["narrative"]["title"]
+    assert _instances_by_repo(data) == "**Open instances by repo:** "
+
+
 def test_explicit_zero_thresholds_are_honoured(tmp_path: Path, monkeypatch, set_limits) -> None:
     set_limits({"class_packs.min_instances": 50})
     child(tmp_path, "a", repo="r1")
