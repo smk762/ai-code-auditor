@@ -95,7 +95,7 @@ export function LivePage() {
         </Card>
         <Card span={6} title={`Finished in the last ${WINDOW / 3_600_000} hours (${int(past.length)})`}
           hint={<>{doneCut && <>The {int(doneRuns.length)} pipeline runs started last are listed, and more may have finished. </>}<AppLink href="/ui/runs">Every run</AppLink>.</>}>
-          <Feed items={past} at={(i) => ago(i.at, now)} empty="Nothing finished in the last day." from={[timers, done, agents]} />
+          <Feed items={past} at={(i) => ago(i.at, now)} empty="Nothing finished in the last day." from={[timers, live, done, agents]} />
         </Card>
       </Grid>
     </div>
