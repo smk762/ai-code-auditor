@@ -369,6 +369,21 @@ def test_a_subcommand_named_by_its_function_resolves() -> None:
     assert _dead("Run `demo gone`.", files=click) == ["demo gone"]
 
 
+def test_a_ref_whose_path_part_is_empty_is_not_judged_instead_of_raising(monkeypatch) -> None:
+    # assess forwards a path ref's text straight to the resolver. ``::sym``, ``/`` and ``./`` leave no
+    # segment; indexing parts used to raise IndexError and abort the check instead of skipping them.
+    def extract(doc: str, text: str, scripts: frozenset[str] = frozenset()) -> list[dr.Ref]:
+        return [dr.Ref(doc, 1, dr.PATH, "auditor/work.py"),
+                dr.Ref(doc, 2, dr.PATH, "::sym"),
+                dr.Ref(doc, 3, dr.PATH, "/"),
+                dr.Ref(doc, 4, dr.PATH, "./")]
+
+    monkeypatch.setattr(dr, "extract", extract)
+    tree = DictTree({"AGENTS.md": "x\n", "auditor/work.py": "def handoff():\n    pass\n"})
+    got = dr.assess(tree, "demo", Mirrors())
+    assert got["unread"] == [] and got["dead"] == [] and got["judged"] == 1
+
+
 def test_a_route_without_a_method_prefix_resolves_instead_of_raising(monkeypatch) -> None:
     # assess forwards a route ref's text straight to the resolver. A bare path has no method token; indexing
     # the split used to raise IndexError instead of judging the path.
