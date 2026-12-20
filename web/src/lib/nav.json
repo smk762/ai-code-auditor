@@ -24,6 +24,7 @@
       ] },
       { "href": "/ui/trust", "label": "Trust", "icon": "shield-check", "children": [
         { "href": "/ui/trust", "label": "Ranks" },
+        { "href": "/ui/trust/flow", "label": "Flow" },
         { "href": "/ui/trust/gates", "label": "Gates" },
         { "href": "/ui/trust/harness-changes", "label": "Harness changes" },
         { "href": "/ui/trust/comparisons", "label": "Comparisons" }

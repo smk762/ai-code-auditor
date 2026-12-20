@@ -17,8 +17,8 @@ from fastapi.responses import JSONResponse
 
 from auditor.api_models import answers
 from auditor.api_models.trust import (Comparisons, HarnessChanges, PackArm, TagForecast, Tagging, TrustActivity,
-                                      TrustEvidence, TrustGates, TrustHeadline, TrustHistory, TrustRanks, TrustUnits,
-                                      WriteRequests)
+                                      TrustEvidence, TrustFlow, TrustGates, TrustHeadline, TrustHistory, TrustRanks,
+                                      TrustUnits, WriteRequests)
 from auditor.api_models.trust_policy import PolicyMerge, PolicyRules, PolicyTag
 from auditor.routes import UI_TAG, output_dir
 
@@ -85,6 +85,21 @@ def get_trust_units_json(out_dir: str = Depends(output_dir)) -> JSONResponse:
 
     try:
         return JSONResponse(ui_trust.units(out_dir))
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {exc}") from exc
+
+
+@router.get("/audit/trust/flow.json", responses=answers(TrustFlow))
+def get_trust_flow_json(repo: str = "", out_dir: str = Depends(output_dir)) -> JSONResponse:
+    """Which packs each agent claimed in the stored action record's window (7 days), by risk tier, and who would merge
+    their fixes now: a person, the server on the agent's rank, or the server on a grant. ``repo`` keeps one repo's.
+    404 before the first stored record; 500 when the autonomy config is invalid."""
+    from auditor import trust_flow
+
+    try:
+        return JSONResponse(trust_flow.build(out_dir, repo=repo))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {exc}") from exc
 

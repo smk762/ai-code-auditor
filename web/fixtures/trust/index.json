@@ -6,6 +6,8 @@
   "unit-opus-low.json": "/audit/trust/ranks.json?agent=claude-code:opus-demo&tier=LOW",
   "tagging-state.json": "/audit/trust/tagging/state.json",
   "tagging.json": "/audit/trust/tagging.json",
+  "flow.json": "/audit/trust/flow.json",
+  "flow-lantern.json": "/audit/trust/flow.json?repo=lantern",
   "gates.json": "/audit/trust/gates.json",
   "headline.json": "/audit/trust/headline.json",
   "history.json": "/audit/trust/history.json",
