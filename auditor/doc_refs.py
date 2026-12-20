@@ -396,6 +396,8 @@ def _resolve_path(ref: Ref, idx: Index, ctx: Run) -> bool | None:
     target, _, node = ref.text.partition("::")
     here = list(PurePosixPath(ref.doc).parent.parts)
     parts = [p for p in target.strip("/").split("/") if p not in ("", ".")]
+    if not parts:  # ``::sym``, ``/``, ``./``: nothing to judge, and parts[-1] would raise
+        return None
     if ".." in parts:
         for i, seg in enumerate(parts):
             if seg != "..":
