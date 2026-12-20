@@ -741,6 +741,36 @@ def test_a_tag_grant_needs_a_reason_a_person_an_expiry_within_30_days_one_repo_a
     assert g["id"].startswith("tg-") and tag_grants.live(tmp_path, now=NOW) == [g]
 
 
+def test_live_tag_grants_are_oldest_first_when_an_id_is_rerecorded(tmp_path: Path) -> None:
+    """A grant line that reuses an id, or a log not written in time order, still comes back oldest first."""
+    reason = "tagging levels, said the owner"
+
+    def line(gid: str, at: datetime, level: str = "nightly") -> str:
+        return json.dumps({"action": "grant", "id": gid, "at": at.isoformat(timespec="seconds"), "repo": "demo",
+                            "level": level, "reason": reason, "by": "owner", "recorded_by": "cli",
+                            "expires": (NOW + timedelta(days=10)).isoformat(timespec="seconds")})
+
+    # The log is the record live folds. Re-recording an id without a revoke must sort by the new line's at.
+    (tmp_path / tag_grants.LOG_NAME).write_text("\n".join([
+        line("tg-early", NOW - timedelta(days=5)),
+        line("tg-mid", NOW - timedelta(days=2)),
+        line("tg-early", NOW - timedelta(hours=1), "rc"),
+    ]) + "\n")
+    live = tag_grants.live(tmp_path, now=NOW)
+    assert [g["id"] for g in live] == ["tg-mid", "tg-early"]
+    assert live[1]["at"] == (NOW - timedelta(hours=1)).isoformat(timespec="seconds")
+    assert live[1]["level"] == "rc"
+
+    # A later line with an earlier date must not stay behind the line written first.
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / tag_grants.LOG_NAME).write_text("\n".join([
+        line("tg-late", NOW - timedelta(days=1)),
+        line("tg-soon", NOW - timedelta(days=4)),
+    ]) + "\n")
+    assert [g["id"] for g in tag_grants.live(other, now=NOW)] == ["tg-soon", "tg-late"]
+
+
 def test_only_a_person_can_add_or_revoke_a_tag_grant_never_an_agent_token(world) -> None:
     c, out = world["client"], world["out"]
     body = {"repo": "demo", "level": "nightly", "reason": "tagging levels, said the owner", "by": "owner",
