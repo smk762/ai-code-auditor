@@ -779,6 +779,12 @@ def file_candidates(path: str, text: str) -> list[Candidate] | None:
     enums = {next(g for g in m.groups() if g): code.count("\n", 0, m.start()) + 1 for m in _ENUM.finditer(code)}
     out: list[Candidate] = []
     referenced: set[str] = set()
+    # a constructor is wiring, not a property candidate, but a table only it reads is used, not an orphan.
+    # scan every constructor, including those under MIN_UNIT_LINES, which never reach the loop below.
+    for u in every:
+        if u.name in CONSTRUCTORS:
+            sig = unit_signals(u, lang, tables=tables, enums=enums)
+            referenced |= {n for n in tables if any(s.signal == "transition_table" and n in s.detail for s in sig)}
     for u in us:
         if u.name in CONSTRUCTORS:  # wiring, not the logic a property would check
             continue
