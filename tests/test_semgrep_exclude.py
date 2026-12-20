@@ -17,6 +17,12 @@ def _entries() -> dict:
     return data
 
 
+def _path_glob_ok(glob: object) -> bool:
+    """A path exclude glob must be a non-blank string. YAML null (``glob:`` with no value) is None, and
+    ``str(None)`` is ``"None"``, which a non-empty check would accept."""
+    return isinstance(glob, str) and bool(glob.strip())
+
+
 def test_the_exclude_file_parses_and_every_entry_has_a_reason() -> None:
     data = _entries()
     rules, paths = data.get("rules") or [], data.get("paths") or []
@@ -26,12 +32,21 @@ def test_the_exclude_file_parses_and_every_entry_has_a_reason() -> None:
         # a full semgrep check id, as semgrep prints it in check_id and --exclude-rule matches it
         assert entry["id"].count(".") >= 2 and " " not in entry["id"], entry
     for entry in paths:
-        assert set(entry) == {"glob", "reason"} and str(entry["glob"]).strip(), entry
+        assert set(entry) == {"glob", "reason"} and _path_glob_ok(entry["glob"]), entry
     for entry in [*rules, *paths]:
         assert isinstance(entry["reason"], str) and len(entry["reason"].strip()) >= 10, entry
         assert "\n" not in entry["reason"].strip(), f"a reason is one line: {entry}"
     ids = [e["id"] for e in rules]
     assert len(ids) == len(set(ids)), "a rule is listed twice"
+
+
+def test_a_yaml_null_glob_is_not_a_path_exclude() -> None:
+    """``glob:`` with no value loads as None. ``str(None).strip()`` is ``"None"``, so that cast must not be the check."""
+    entry = yaml.safe_load("glob:\nreason: a null glob must not pass\n")
+    assert entry["glob"] is None and str(entry["glob"]).strip()
+    assert not _path_glob_ok(entry["glob"])
+    assert not _path_glob_ok("") and not _path_glob_ok("   ") and not _path_glob_ok(["vendor"])
+    assert _path_glob_ok("vendor/**")
 
 
 def test_the_scanners_canary_rules_are_never_excluded() -> None:
