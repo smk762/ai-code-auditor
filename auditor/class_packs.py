@@ -157,8 +157,8 @@ def build(cls: str, children: list[dict[str, Any]], prev: dict[str, Any] | None 
     c = taxonomy().get(cls)
     assert c is not None and c.guard in GUARD_PLANS, cls
     pid = class_pack_id(cls)
-    repos = Counter(str((x.get("repo") or {}).get("name") or "") for x in children)
-    with_repo = {r: n for r, n in repos.items() if r}
+    # A missing repo name is not a repo: "" must not count, print, or become the pack's name.
+    with_repo = Counter(n for x in children if (n := str((x.get("repo") or {}).get("name") or "")))
     # Code findings first: a docs page is a poor example of the pattern a guard has to match.
     ranked = sorted(children, key=lambda x: (not _is_code(x), -_SEV_ORDER.get(str((x.get("priority") or {}).get("severity", "")).upper(), 2),
                                              -float((x.get("priority") or {}).get("score") or 0), x["work_item_id"]))
@@ -170,7 +170,7 @@ def build(cls: str, children: list[dict[str, Any]], prev: dict[str, Any] | None 
     guards = dict(prev_gov.get("class_guard") or {})
     exemptions = dict(prev_gov.get("class_exemptions") or {})
     base = public_base_url.rstrip("/")
-    title = f"Eliminate {cls}: one {c.guard} guard for {len(children)} open findings in {len(repos)} repos"
+    title = f"Eliminate {cls}: one {c.guard} guard for {len(children)} open findings in {len(with_repo)} repos"
     scope = (f"**Scope of the guard.** {c.guard_scope} The rest of the class stays as ordinary findings. A repo whose "
              "open findings are all outside this scope needs no guard: record an exemption that says so "
              f"(`ai-audit packs --exempt --id {pid} --repo <repo> --note <reason>`).")
@@ -181,7 +181,7 @@ def build(cls: str, children: list[dict[str, Any]], prev: dict[str, Any] | None 
         "**Proposed guard.** " + GUARD_PLANS[c.guard],
         "",
         *([scope, ""] if c.guard_scope else []),
-        "**Open instances by repo:** " + ", ".join(f"{r} {n}" for r, n in repos.most_common()),
+        "**Open instances by repo:** " + ", ".join(f"{r} {n}" for r, n in with_repo.most_common()),
         "",
         "**Representative instances:**",
         *[_instance_line(x) for x in ranked[:5]],
@@ -206,18 +206,18 @@ def build(cls: str, children: list[dict[str, Any]], prev: dict[str, Any] | None 
     return AgentCodingPack(
         work_item_id=pid, kind=KIND,
         priority={"severity": top_sev, "score": min(1.0, 0.5 + 0.05 * len(children))},
-        repo={"name": repos.most_common(1)[0][0] if repos else "ecosystem", "path": "", "base_branch": "dev"},
+        repo={"name": with_repo.most_common(1)[0][0] if with_repo else "ecosystem", "path": "", "base_branch": "dev"},
         location={"file_path": "", "line": 0, "symbol": cls, "code_snippet": "",
                   "evidence": json.dumps([x["work_item_id"] for x in ranked[:20]])},
         narrative={"title": title, "description": desc,
                    "recommendation": GUARD_PLANS[c.guard], "acceptance_criteria": criteria,
                    "finding_type": "class_guard"},
         impact={"directly_changed": [], "transitively_affected": [], "call_path": [],
-                "impacted_repos": [r for r, _ in repos.most_common()]},
+                "impacted_repos": [r for r, _ in with_repo.most_common()]},
         governance={"architecture_rules_hit": [], "related_findings": [],
                     "class_id": cls, "guard_type": c.guard,
                     "children": sorted(x["work_item_id"] for x in children),
-                    "children_by_repo": dict(repos.most_common()),
+                    "children_by_repo": dict(with_repo.most_common()),
                     "class_guard": guards, "class_exemptions": exemptions,
                     "reference_helper": prev_gov.get("reference_helper") or None,
                     "class_coverage": coverage({"guard_type": c.guard, "class_guard": guards,
