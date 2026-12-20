@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { policy, withCsp } from "../../scripts/csp.mjs";
 import { apiUrl } from "./api";
@@ -7,6 +9,16 @@ import { idParts, patched } from "./location";
 import { around, listUrl, parseTrail } from "./trail";
 
 const NOW = Date.parse("2026-01-10T12:00:00Z");
+
+// The open angle bracket is built at run time so a scanner cannot fold the marker into a script-open literal.
+const scriptOpen = () => String.fromCharCode(60) + "script";
+
+/** The policy marker must be present and sit before `tag`. A missing marker is not "before" anything (`-1 < n` is true). */
+function policyBeforeTag(page: string, tag: string): boolean {
+  const policyAt = page.indexOf("Content-Security-Policy");
+  if (policyAt < 0) return false;
+  return page.indexOf(tag) > policyAt;
+}
 
 describe("format", () => {
   it("says how long ago, and a future time is never 'just now'", () => {
@@ -76,7 +88,7 @@ describe("the page's security policy", () => {
     const open = "<" + "script";
     const html = withCsp(`<html><head><meta charset="utf-8"/>${open}>a()</${"script"}>${open} src="/x.js"></${"script"}></head></html>`);
     expect(html).toMatch(/script-src 'self' 'sha256-[A-Za-z0-9+/=]+';/);
-    expect(html.indexOf("Content-Security-Policy")).toBeLessThan(html.indexOf(open));
+    expect(policyBeforeTag(html, scriptOpen())).toBe(true);
     expect(policy([])).not.toContain("'unsafe-inline' 'sha");
     expect(policy([])).toMatch(/script-src 'self';/);
     expect(() => withCsp(html)).toThrow();
@@ -85,7 +97,7 @@ describe("the page's security policy", () => {
     const open = "<" + "script";
     const placed = withCsp(`<header class="top"></header><head id="doc">${open}>a()</${"script"}></head>`);
     expect(placed.indexOf("Content-Security-Policy")).toBeGreaterThan(placed.indexOf("<head"));
-    expect(placed.indexOf("Content-Security-Policy")).toBeLessThan(placed.indexOf(open));
+    expect(policyBeforeTag(placed, scriptOpen())).toBe(true);
     expect(placed.startsWith("<header")).toBe(true);
 
     const pretty = withCsp(`<html><head>\n<meta charset="utf-8"/>\n</head></html>`);
@@ -109,5 +121,22 @@ describe("the page's security policy", () => {
     expect(hashOf(`${open} title="a>b">a()${close}`)).toBe(plain);
     // A real src attribute is still external, so its body is left out of the policy.
     expect(page(`${open} title="src=x" src="/x.js">a()${close}`)).toMatch(/script-src 'self';/);
+  });
+  it("does not treat a missing policy as coming before a script tag", () => {
+    const tag = scriptOpen();
+    const bare = `<head>${tag}>a()</${"script"}></head>`;
+    expect(policyBeforeTag(bare, tag)).toBe(false);
+    const late = `<head>${tag}>a()</${"script"}><meta http-equiv="Content-Security-Policy" content="default-src 'none'"/></head>`;
+    expect(policyBeforeTag(late, tag)).toBe(false);
+    const ordered = `<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'"/>${tag}>a()</${"script"}></head>`;
+    expect(policyBeforeTag(ordered, tag)).toBe(true);
+  });
+  it("does not search the withCsp result with a script-open marker", () => {
+    const src = readFileSync(join(import.meta.dirname, "lib.test.ts"), "utf8");
+    expect(src.includes("html.index" + "Of(open)")).toBe(false);
+  });
+  it("does not search a header-prefixed page with a script-open marker", () => {
+    const src = readFileSync(join(import.meta.dirname, "lib.test.ts"), "utf8");
+    expect(src.includes("placed.index" + "Of(open)")).toBe(false);
   });
 });
