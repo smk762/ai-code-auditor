@@ -321,3 +321,16 @@ def test_an_outside_providers_key_is_probed_without_a_paid_call_and_a_dead_one_i
     reply.status_code = 401
     why = probe_provider_key("xai")
     assert "401" in why and "k-secret" not in why
+
+
+def test_database_probe_returns_a_status_for_a_bad_url(monkeypatch):
+    import dataclasses
+
+    from auditor import settings
+
+    real = settings.get_settings()
+    monkeypatch.setattr(settings, "get_settings",
+                        lambda: dataclasses.replace(real, database_url="nosuchdialect://user:hunter2@host/db"))
+    probe = next(d for d in service_checks.dependencies() if d.id == "database").probe
+    out = probe()
+    assert out and "hunter2" not in out

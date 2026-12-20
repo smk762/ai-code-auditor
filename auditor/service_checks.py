@@ -80,14 +80,19 @@ def _database() -> str:
 
     url = get_settings().database_url
     args = {"connect_timeout": int(TIMEOUT_S)} if url.startswith("postgres") else {}
-    engine = create_engine(url, connect_args=args)
+    engine = None
     try:
+        try:
+            engine = create_engine(url, connect_args=args)
+        except SQLAlchemyError as exc:  # a bad URL: its message quotes the URL, which can hold the password
+            return f"{type(exc).__name__}: the database URL is not usable"
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
     except SQLAlchemyError as exc:
         return f"{type(exc).__name__}: {str(exc).splitlines()[0][:200]}"
     finally:
-        engine.dispose()
+        if engine is not None:
+            engine.dispose()
     return ""
 
 
