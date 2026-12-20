@@ -52,7 +52,7 @@ The host poll and the API worker share the file through `reports/`, so every wri
 |--------|------|---------|
 | `POST` | `/audit/merge` | Explicit schedule `{repo, before?, after?, force?}` |
 | `GET`  | `/audit/merge` | Pending / running / recent jobs |
-| `POST` | `/audit/hooks/github` | Optional push webhook if you later expose a tunnel (needs the webhook secret) |
+| `POST` | `/audit/hooks/github` | Optional push webhook if you later expose a tunnel (needs the webhook secret). Before enqueueing, ignores any payload `ref` other than `refs/heads/<AI_AUDIT_MERGE_BRANCH>` |
 
 ## Debounce / burst control
 
@@ -76,6 +76,13 @@ tunnel or reverse proxy, never the whole audit-api: the other routes are meant f
 3. Payload URL: your **public** HTTPS URL + `/audit/hooks/github` (a path-restricted tunnel route)  
 4. Secret: the same value  
 5. Events: **Just the push event**
+
+The push subscription covers the whole repo. GitHub delivers every branch and tag; the subscription
+cannot be limited to the watched branch. Before enqueueing, the handler compares payload `ref` to
+`refs/heads/<AI_AUDIT_MERGE_BRANCH>` (`AI_AUDIT_MERGE_BRANCH`, default `dev`, the same branch the poll
+watches). Only that ref is enqueued. A push to any other ref is ignored (`accepted: false`) and is not
+passed to the scheduler, so it does not consume the debounce (`AI_AUDIT_MERGE_DEBOUNCE_S`) or global-gap
+(`AI_AUDIT_MERGE_GLOBAL_GAP_S`) budget and is not audited.
 
 ## CLI
 
