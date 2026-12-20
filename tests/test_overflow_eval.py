@@ -336,3 +336,10 @@ def test_an_interrupted_judge_keeps_paid_judgements_not_yet_reached(tmp_path: Pa
     judge_calls.clear()
     assert oe.step_judge(SimpleNamespace(judge=str(out))) == 0
     assert not any("review u2" in c for c in judge_calls)  # shown survived, so the paid judgement is reused
+
+
+def test_run_outside_empty_models_returns_empty(tmp_path: Path, monkeypatch) -> None:
+    """An empty model list must not start a thread pool (ThreadPoolExecutor(0) raises)."""
+    oe = _load(monkeypatch)
+    prompts = {"u1": {"prompt": "review this", "unit": {"id": "u1"}}}
+    assert oe.run_outside(tmp_path, prompts, [], 0.0) == {}
