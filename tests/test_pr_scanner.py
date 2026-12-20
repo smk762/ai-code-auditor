@@ -429,6 +429,34 @@ def test_the_month_is_read_again_before_each_session(out: Path) -> None:
     assert caps == [1.5]
 
 
+def test_one_bad_hold_until_is_skipped_and_a_naive_one_still_counts(out: Path) -> None:
+    """pack_loop/cleanup_holds.json is what a running session may still spend. One missing, empty or unparseable
+    ``until`` used to raise inside the hold filter and stop the pass; a naive ``until`` raised TypeError against the
+    pass's aware clock. The live holds still count, and the pass still runs."""
+    _follow(out, {1: "claude-haiku-5-5"})
+    # far from the host clock: a new hold is reserved against datetime.now, not the pass's now
+    (out / "pack_loop" / pr_scanner.HOLDS).write_text(json.dumps({
+        "good": {"usd": 1.25, "until": "2099-01-01T00:00:00+00:00"},
+        "naive": {"usd": 2.75, "until": "2099-06-01T00:00:00"},
+        "missing": {"usd": 40},
+        "empty": {"usd": 40, "until": ""},
+        "malformed": {"usd": 40, "until": "not-a-time"},
+        "none": {"usd": 40, "until": None},
+        "expired": {"usd": 9, "until": "2020-01-01T00:00:00+00:00"},
+        "naive_expired": {"usd": 9, "until": "2020-01-01T00:00:00"},
+    }))
+    caps: list[float] = []
+
+    def fixer(r, p, v, *, budget_usd, **kw):
+        caps.append(budget_usd)
+        return r
+
+    # $5 spent, $4 still held (the aware hold and the naive one): $1 left, so the session is capped at $1, not stopped
+    rep = _scan(out, Forge({1: RED}), ci=_ci(fixer), spent=lambda _now: 5.0)
+    assert caps == [1.0] and rep.stopped == "" and rep.todo == [_url(1)], (
+        caps, rep.stopped, [(r.action, r.error) for r in rep.ci])
+
+
 def test_unreadable_holds_count_as_a_failed_pass(out: Path) -> None:
     _follow(out, {1: "claude-haiku-5-5"})
     (out / "pack_loop" / pr_scanner.HOLDS).write_text("not json")
