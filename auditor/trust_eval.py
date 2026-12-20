@@ -158,6 +158,9 @@ def regressed_share_eval(output_dir: str | Path, *, now: datetime | None = None)
     q = recurrence_labels.load_queue(output_dir, "matched") or {}
     try:
         built = datetime.fromisoformat(str(q.get("generated_at")))
+        # datetime.now().isoformat() and a date-only string have no offset; subtracting a naive
+        # datetime from datetime.now(UTC) raises TypeError instead of explaining the age.
+        built = built if built.tzinfo else built.replace(tzinfo=UTC)
     except ValueError:
         built = None
     if same.get("precision") is None or n < REGRESSED_SHARE_MIN_N:
