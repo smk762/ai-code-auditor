@@ -392,8 +392,15 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
               "list, pass over it.")
     work_step = {"red": fix, "conflict": conflict, "review": review}.get(state, " ".join(
         [f"Do what its state asks. {fix}", conflict, review]))
-    # the marker names the head it reviewed, so it comes after the push: a push after it would leave it stale
-    after_push = " Then " + marker if state == "review" else "" if item else " If you reviewed it, " + marker
+    # the marker names the head it reviewed, so it comes after the push: a push after it would leave it stale.
+    # follow work_step: a review always records it; red and conflict never do; any other state (the combined
+    # fallback, whether or not there is an item) records it only if this session reviewed the PR.
+    # parentheses: a bare chain is ``A if review else ("" if item else C)`` and drops the marker for every
+    # real item whose state is not review, even though work_step still includes the review.
+    after_push = (
+        (" Then " + marker) if state == "review"
+        else ("" if state in ("red", "conflict") else (" If you reviewed it, " + marker))
+    )
     return [
         f"Claim it: curl -s -X POST {claim_url}/claim {auth}. Keep the answer's `token`: only it releases the lease. "
         "A 409 means another session holds it (the pack loop, "

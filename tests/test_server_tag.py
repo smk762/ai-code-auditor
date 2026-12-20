@@ -785,10 +785,14 @@ def test_only_a_person_can_add_or_revoke_a_tag_grant_never_an_agent_token(world)
     gid = r.json()["id"]
     listed = c.get("/audit/autonomy/tag-grants.json").json()["grants"]
     assert [g["id"] for g in listed] == [gid] and "would_tag" in listed[0]["decide"]
+    # The empty live set after revoke only means something if this grant was live first, and still live after
+    # every forbidden revoke: a 200 that never persisted, or a 403 that revoked anyway, must fail here.
+    assert [g["id"] for g in tag_grants.live(out)] == [gid]
     rv = {"reason": "the release freeze starts today", "by": "owner"}
     for tok in (world["token"], admin):
         assert c.post(f"/audit/autonomy/tag-grants/{gid}/revoke", json=rv,
                       headers={"X-API-Token": tok}).status_code == 403
+        assert [g["id"] for g in tag_grants.live(out)] == [gid]
     assert c.post(f"/audit/autonomy/tag-grants/{gid}/revoke", json=rv,
                   headers={"X-API-Token": SHARED}).status_code == 200
     assert tag_grants.live(out) == []
@@ -961,12 +965,18 @@ def test_the_tag_check_reads_tags_as_restricted_open_or_unknown() -> None:
         (TagRulesHub([]), "no tag ruleset"),
         (TagRulesHub([_tag_ruleset(include=("refs/tags/nightly-*",))]), "v* tags: nothing restricts creating"),
         (TagRulesHub([_tag_ruleset(rules=("creation", "update"))]), "deleting"),
-        (TagRulesHub([_tag_ruleset(enforcement="evaluate")]), "no"),
         (TagRulesHub([_tag_ruleset(exclude=("refs/tags/v*-rc.*",))]), "v* tags"),
         (TagRulesHub([_tag_ruleset(include=("refs/tags/release-*",))]), "nightly-* tags"),
     ]:
         r = merge_enforcement.check_tags("demo", "owner/demo", hub)
         assert r["status"] == "open" and what in r["detail"], (what, r)
+    # evaluate mode does not enforce. "no" is a substring of "nothing" (and of "not", "known", …), so it
+    # matched almost any open detail; the clause and the ruleset record are the reason it is open.
+    r = merge_enforcement.check_tags("demo", "owner/demo", TagRulesHub([_tag_ruleset(enforcement="evaluate")]))
+    assert r["status"] == "open", r
+    assert "nothing restricts creating, moving, deleting them" in r["detail"], r
+    assert "no tag ruleset" not in r["detail"], r
+    assert r["rulesets"] == [{"id": 1, "name": "tags1", "enforcement": "evaluate", "counted": False}], r
     # two rulesets together cover both
     two = TagRulesHub([_tag_ruleset(1, include=("refs/tags/nightly-*",)), _tag_ruleset(2, include=("refs/tags/v*",))])
     assert merge_enforcement.check_tags("demo", "owner/demo", two)["status"] == "restricted"

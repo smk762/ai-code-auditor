@@ -305,8 +305,9 @@ def test_only_a_check_with_a_cadence_is_ever_carried() -> None:
 
 def test_a_carried_result_is_reported_as_it_was_and_a_fresh_one_is_stamped() -> None:
     tree = DictTree({**REPO, "AGENTS.md": "See `auditor/gone.py`.\n"})
-    kept = {"id": "doc_refs", "level": 3, "label": "x", "status": PASS, "detail": "9 reference(s) resolve",
-            "scored": False, "checked_at": "2026-12-10T00:00:00+00:00"}
+    check = next(c for c in rr.CHECKS if c.id == "doc_refs")
+    kept = {"id": check.id, "level": check.level, "label": check.label, "status": PASS,
+            "detail": "9 reference(s) resolve", "scored": False, "checked_at": "2026-12-10T00:00:00+00:00"}
     carried = rr.run_checks(tree, Ctx("demo", Mirrors(), None, carried={"doc_refs": kept}))
     assert next(c for c in carried if c["id"] == "doc_refs") == kept
     # Whether a level counts it is the check's own word, not the old report's.
@@ -315,6 +316,19 @@ def test_a_carried_result_is_reported_as_it_was_and_a_fresh_one_is_stamped() -> 
     fresh = next(c for c in rr.run_checks(tree, Ctx("demo", Mirrors(), None)) if c["id"] == "doc_refs")
     assert fresh["status"] == FAIL and fresh["scored"] is False
     assert datetime.fromisoformat(fresh["checked_at"]) > datetime(2026, 12, 12, tzinfo=UTC)
+
+
+def test_a_carried_result_takes_todays_level_and_label_not_the_old_reports() -> None:
+    """A carried pass keeps status, detail and checked_at; id, level and label are today's check."""
+    tree = DictTree({**REPO, "AGENTS.md": "See `auditor/gone.py`.\n"})
+    check = next(c for c in rr.CHECKS if c.id == "doc_refs")
+    stale = {"id": "doc_refs", "level": 1 if check.level != 1 else 2, "label": "old label", "status": PASS,
+             "detail": "9 reference(s) resolve", "scored": True, "checked_at": "2026-12-10T00:00:00+00:00"}
+    carried = next(c for c in rr.run_checks(tree, Ctx("demo", Mirrors(), None, carried={"doc_refs": stale}))
+                   if c["id"] == "doc_refs")
+    assert carried["level"] == check.level and carried["label"] == check.label
+    assert carried["status"] == PASS and carried["detail"] == stale["detail"]
+    assert carried["checked_at"] == stale["checked_at"] and carried.get("scored") is False
 
 
 def test_the_nightly_run_carries_a_recent_pass_and_a_run_for_named_repos_reads_again(tmp_path: Path, monkeypatch) -> None:

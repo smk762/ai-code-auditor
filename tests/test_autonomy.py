@@ -305,6 +305,26 @@ def test_a_successor_starts_one_rank_below_its_predecessor_provisionally() -> No
     assert (succ["rank"], succ["provisional"]) == ("merge", False)
 
 
+def test_a_chain_of_successors_keeps_a_rank_when_listed_far_end_first(tmp_path: Path) -> None:
+    """A chain listed far-successor-first must still rank every successor. refresh feeds compute the trust
+    report's by_unit (only the root has PRs) and autonomy.yaml's predecessors; one pass never revisits an agent
+    whose predecessor was added later in that pass."""
+    from dataclasses import replace
+
+    # far end first: codex before cursor before NEXT. One pass adds only NEXT; two still miss codex.
+    chain = {"codex": CUR, CUR: NEXT, NEXT: CC}
+    c = replace(cfg(default="report", floor="report"), predecessors=chain)
+    report = {"by_unit": _units([_pr(i, days_ago=40 - i) for i in range(3)])}  # only CC earns merge in LOW
+    got = au.refresh(tmp_path, trust_report=report, cfg=c, now=NOW, labels={})["units"]
+    assert got[f"{CC}/LOW"]["rank"] == "merge"
+    assert (got[f"{NEXT}/LOW"]["rank"], got[f"{NEXT}/LOW"]["provisional"],
+            got[f"{NEXT}/LOW"]["inherited_from"]) == ("pr", True, CC)
+    assert (got[f"{CUR}/LOW"]["rank"], got[f"{CUR}/LOW"]["provisional"],
+            got[f"{CUR}/LOW"]["inherited_from"]) == ("report", True, NEXT)
+    # nothing above the default left to inherit, but the far end is still a unit
+    assert got["codex/LOW"]["rank"] == "report" and got["codex/LOW"]["agent"] == "codex"
+
+
 def test_no_predecessor_means_the_default() -> None:
     got = au.compute(_units([_pr(1, days_ago=30)], agent=NEXT), cfg(), NOW)[f"{NEXT}/LOW"]
     assert (got["rank"], got["provisional"], got["inherited_from"]) == ("pr", False, None)

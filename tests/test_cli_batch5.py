@@ -2,6 +2,7 @@
 exit, and the merge commands and ``autonomy --refresh|suspend|resume`` need an admin JWT when auth is on."""
 from __future__ import annotations
 
+import ast
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -254,29 +255,104 @@ def test_every_action_of_a_person_only_command_is_gated_or_named_open() -> None:
         assert _choices(command, dest) == set(actions) | OPEN_ACTIONS.get(command, set()), command
 
 
-def test_every_cli_call_to_a_person_only_write_is_behind_the_gate() -> None:
-    import ast
+_FUNC = (ast.FunctionDef, ast.AsyncFunctionDef)
 
+
+def _parent_map(tree: ast.AST) -> dict[ast.AST, ast.AST]:
+    parents: dict[ast.AST, ast.AST] = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+    return parents
+
+
+def _calls_in_own_body(fn: ast.AST) -> list[ast.Call]:
+    """Calls in *fn*'s own body. A nested function is a boundary: its calls belong to it, not to every enclosing function."""
+    found: list[ast.Call] = []
+
+    def visit(node: ast.AST) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, _FUNC):
+                continue
+            if isinstance(child, ast.Call):
+                found.append(child)
+            visit(child)
+
+    visit(fn)
+    return found
+
+
+def _enclosing_handler(fn: ast.AST, parents: dict[ast.AST, ast.AST], handlers: dict[str, str]) -> str | None:
+    """The innermost function in *handlers* that encloses *fn*, including *fn* itself."""
+    node: ast.AST | None = fn
+    while node is not None:
+        if isinstance(node, _FUNC) and node.name in handlers:
+            return node.name
+        node = parents.get(node)
+    return None
+
+
+def _person_only_write_owners(tree: ast.AST, handlers: dict[str, str]) -> list[tuple[str | None, str, tuple[str, str]]]:
+    """Each ``module.attr`` call with the handler that gates it and the innermost function that contains it.
+
+    A call inside a helper nested in a handler is that handler's write, once — not also the outer function's,
+    and not a separate check of ``handlers.get(helper)`` (None)."""
+    parents = _parent_map(tree)
+    owned: list[tuple[str | None, str, tuple[str, str]]] = []
+    for fn in (n for n in ast.walk(tree) if isinstance(n, _FUNC)):
+        owner = _enclosing_handler(fn, parents, handlers)
+        for call in _calls_in_own_body(fn):
+            f = call.func
+            if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name):
+                owned.append((owner, fn.name, (f.value.id, f.attr)))
+    return owned
+
+
+def test_every_cli_call_to_a_person_only_write_is_behind_the_gate() -> None:
     tree = ast.parse((Path(cli.__file__)).read_text(encoding="utf-8"))
     handlers = {"_run_merge_grant": "merge-grant", "_run_tag_grant": "tag-grant", "_run_agent_token": "agent-token",
                 "_run_harm_label": "harm-label", "_run_autonomy_switch": "autonomy",
                 "_run_validate_circuit": "validate-circuit", "_credit": "credit",
                 "_run_approve_extraction": "approve-extraction"}
     found = set()
-    for fn in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)):
-        for call in (n for n in ast.walk(fn) if isinstance(n, ast.Call)):
-            f = call.func
-            key = (f.value.id, f.attr) if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) else None
-            if key in PERSON_ONLY_WRITES:
-                assert handlers.get(fn.name) == PERSON_ONLY_WRITES[key], (
-                    f"{fn.name} calls {key[0]}.{key[1]}, a person-only write: gate it in cli.PERSON_ONLY")
-                assert PERSON_ONLY_WRITES[key] in {c for c, *_ in cli.PERSON_ONLY}
-                found.add(key)
+    for owner, _fn, key in _person_only_write_owners(tree, handlers):
+        if key in PERSON_ONLY_WRITES:
+            assert handlers.get(owner) == PERSON_ONLY_WRITES[key], (
+                f"{_fn} calls {key[0]}.{key[1]}, a person-only write: gate it in cli.PERSON_ONLY")
+            assert PERSON_ONLY_WRITES[key] in {c for c, *_ in cli.PERSON_ONLY}
+            found.add(key)
     assert found == set(PERSON_ONLY_WRITES)  # the list above names writes the CLI really makes
     # A write imported by name (`from auditor.merge_grants import add`) would slip past the check above.
     for node in (n for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)):
         mod = (node.module or "").removeprefix("auditor.")
         assert not [a.name for a in node.names if (mod, a.name) in PERSON_ONLY_WRITES], ast.unparse(node)
+
+
+def test_a_nested_helper_write_is_attributed_to_its_enclosing_handler_only() -> None:
+    # A write inside a helper nested in a gated handler used to be charged to every enclosing function, and the
+    # helper itself failed ``handlers.get(helper)`` (None) instead of being checked against that handler.
+    handlers = {"_run_merge_grant": "merge-grant", "_run_tag_grant": "tag-grant"}
+    tree = ast.parse(
+        "def _run_merge_grant():\n"
+        "    def helper():\n"
+        "        merge_grants.add()\n"
+        "    merge_grants.revoke()\n"
+        "def _run_tag_grant():\n"
+        "    def helper():\n"
+        "        tag_grants.add()\n"
+        "def other():\n"
+        "    merge_grants.add()\n"
+    )
+    owned = [row for row in _person_only_write_owners(tree, handlers) if row[2][0] in {"merge_grants", "tag_grants"}]
+    assert set(owned) == {
+        ("_run_merge_grant", "helper", ("merge_grants", "add")),
+        ("_run_merge_grant", "_run_merge_grant", ("merge_grants", "revoke")),
+        ("_run_tag_grant", "helper", ("tag_grants", "add")),
+        (None, "other", ("merge_grants", "add")),
+    }
+    # once: not also attributed to the outer handler as if ast.walk had descended into the helper
+    assert owned.count(("_run_merge_grant", "helper", ("merge_grants", "add"))) == 1
+    assert ("_run_merge_grant", "_run_merge_grant", ("merge_grants", "add")) not in owned
 
 
 @pytest.mark.parametrize("argv, wrote", [

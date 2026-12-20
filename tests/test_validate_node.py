@@ -142,7 +142,8 @@ def test_failed_install_skips_instead_of_passing(tmp_path: Path, monkeypatch) ->
     monkeypatch.setattr(validate_node, "ensure_node_modules", lambda root, cache: (None, "ETARGET no matching version"))
     _npm_project(tmp_path / "web")
     r = validate_patch_tree(_Repo(), tmp_path, ["web/src/a.ts"], cache_dir=tmp_path / "c")
-    assert not r.passed and r.tool == "skipped" and "ETARGET" in r.skipped_reason
+    assert not r.passed and r.tool == "skipped" and "npm ci failed" in r.skipped_reason
+    assert "ETARGET" in r.raw_output and "ETARGET" not in r.skipped_reason  # the reason is posted on PRs
 
 
 def test_failure_summary_for_a_mixed_patch() -> None:

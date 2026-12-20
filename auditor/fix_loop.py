@@ -858,8 +858,9 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
         errs = res.get("errors")
         late = next((str(e) for e in (errs if isinstance(errs, list) else [])
                      if TIMEOUT_MARK in str(e)), "")
-        if res.get("skipped_reason") or late or "timed out" in reason.lower() or "circuit" in reason.lower():
-            # a suite that ran out of time says nothing about the fix, and another run would time out the same way
+        if res.get("skipped_reason") or late or "timed out" in reason.lower():
+            # a suite that ran out of time says nothing about the fix, and another run would time out the same way.
+            # An open timeout circuit comes as skipped_reason; "circuit" in *reason* can be a module's name.
             state.waits = ("validate_patch could not run the tests: "
                            + _one_line(str(res.get("skipped_reason") or late or reason), 300))
             return End("unverified", state.waits)

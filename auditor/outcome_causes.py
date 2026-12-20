@@ -85,10 +85,11 @@ RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = tuple((rid, cause, re.comp
      r"produced no results on the patched tree|collection error|error(?:s|ed)? at collection"),
     ("validator_gap", "validator", r"validator doesn'?t (?:read|run)|validator does not (?:read|run)|"
                                    r"validate_patch does not run|(?:validator|test run|pytest|run) timed out|"
-                                   r"timed out after|validator (?:bug|crash)|\bflak(?:e|y)\b|"
+                                   r"timed out after|install timed out|validator (?:bug|crash)|\bflak(?:e|y)\b|"
                                    r"produced no results on (?:either|both) tree"),
     ("credentials", "credentials", r"\b(?:401|403)\b|permission denied|credentials? (?:missing|refused|unset)|"
                                    r"authentication (?:failed|required)|token (?:missing|unset|expired)"),
+    ("env_not_built", "environment", r"test env did not build|npm ci failed"),
     ("no_harness", "not_testable",
      r"no (?:dom|js|browser|ui|e2e|unit[- ]test|test) (?:test )?(?:environment|harness|setup|runner)|"
      r"browser[- ]only|browser spec|react component|ui-only|run by hand|checked by hand|by hand against|"

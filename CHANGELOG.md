@@ -87,6 +87,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Failed installs in `validate_patch`:** the cause is read from the installer's own wording, so a package named
+  `pytest-timeout` no longer reads as a timeout, nor version `2.403.0` as refused access. An index that can't be
+  reached is said to be that. The error of a sandbox that fails to start loses this host's folders.
+- **`validate_patch` reasons:** what `pip` or `npm` printed when a test environment failed to build no longer goes into a
+  pack's reason or a skip reason, which are posted on PRs. A missing package that shares its name with a folder in the
+  repo (`alembic/`) is no longer called repo code, and one named like `circuitbreaker` no longer ends a fix session.
 - **Lint-only results say why:** when `validate_patch` can only lint a patch, the pack's reason (and the `needs-human`
   comment on its PR) now names the cause, such as the modules the test env lacks. It used to say only "lint only".
 - The API image has `make`, so a repo's tests of its own Makefile run in `validate_patch`.

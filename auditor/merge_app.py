@@ -125,7 +125,11 @@ def exposed_reason(path: str | Path) -> str:
         return f"{netns.FS_MODE_ENV}={netns.ALLOW} runs validate_patch tests unconfined, so they can read any file"
 
     p = Path(path).expanduser().resolve()
-    roots = [Path(r) for r in netns.SYSTEM_RO] + [Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve()]
+    # Landlock opens each SYSTEM_RO entry and follows symlinks (/lib -> /usr/lib on merged-/usr), so a key
+    # under the target is readable even when the literal root is not a parent of the resolved path. Keep the
+    # unresolved form too: a root that does not resolve must still match.
+    raw = [Path(r) for r in netns.SYSTEM_RO] + [Path(sys.prefix), Path(sys.base_prefix)]
+    roots = list(dict.fromkeys(form for root in raw for form in (root, root.resolve())))
     for root in roots:
         if p == root or root in p.parents:
             return f"it is under {root}"
