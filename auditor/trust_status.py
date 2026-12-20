@@ -73,9 +73,9 @@ def _agents(state_units: Mapping[str, Any], cfg: Any, grants: list[dict[str, Any
     from auditor import autonomy
 
     found = {str(u.get("agent")) for u in state_units.values() if isinstance(u, dict) and u.get("agent")}
-    found |= {str(g.get("agent")) for g in grants}
+    found |= {str(g["agent"]) for g in grants if g.get("agent")}
     found |= {str(o["agent"]) for o in cfg.overrides}
-    found |= {str(s.get("agent")) for s in suspensions}
+    found |= {str(s["agent"]) for s in suspensions if s.get("agent")}
     found |= set(cfg.predecessors) | set(cfg.predecessors.values())
     found |= {str(r.get("unit") or "").rsplit("/", 1)[0] for r in merges}  # the rows are shown by unit
     return sorted(_agent(a) for a in found if a and a != autonomy.ANY)

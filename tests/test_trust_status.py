@@ -150,6 +150,35 @@ def test_a_granted_unit_shows_the_grant_its_expiry_and_what_it_adds(tmp_path: Pa
     assert _cell(trust_status.build(tmp_path, cfg=c, now=NOW), OTHER, "HIGH")["badges"]["grants"]
 
 
+def test_a_grant_or_suspension_without_an_agent_is_not_listed_as_one(tmp_path: Path) -> None:
+    """A grant or suspension row with no agent (missing key, or null) is not an agent named None.
+
+    ``merge_grants.live`` keeps a row that has an id, dates and repos even when ``agent`` is absent.
+    ``trust_status.build`` (``GET /audit/trust/ranks.json`` and ``ai-audit trust status``) passes those
+    rows to ``_agents``, which used to stringify the missing value and keep it.
+    """
+    at = NOW.isoformat(timespec="seconds")
+    exp = (NOW + timedelta(days=2)).isoformat(timespec="seconds")
+    rows = [
+        {"action": "grant", "id": "mg-real", "at": at, "expires": exp, "repos": ["demo"], "agent": CC,
+         "reason": "a named grant", "by": "a person"},
+        {"action": "grant", "id": "mg-missing", "at": at, "expires": exp, "repos": ["demo"],
+         "reason": "written with no agent", "by": "a person"},
+        {"action": "grant", "id": "mg-null", "at": at, "expires": exp, "repos": ["other"], "agent": None,
+         "reason": "agent was null", "by": "a person"},
+    ]
+    (tmp_path / merge_grants.LOG_NAME).write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    (tmp_path / suspension.LOG_NAME).write_text("".join(json.dumps(r) + "\n" for r in (
+        {"action": "suspend", "id": "sus-missing", "at": at, "reason": "no agent key", "by": "a person"},
+        {"action": "suspend", "id": "sus-null", "at": at, "agent": None, "reason": "agent was null", "by": "a person"},
+    )), encoding="utf-8")
+    c = cfg()
+    doc = trust_status.build(tmp_path, cfg=c, now=NOW)
+    assert CC in doc["agents"]
+    assert "none" not in doc["agents"] and "None" not in doc["agents"]
+    assert all(u["agent"] not in {"none", "None"} for u in doc["units"])
+
+
 def test_cli_text_shows_a_granted_unit_that_has_no_history() -> None:
     # pack-ai-code-auditor-16a5b1a65a: only_history hid a grant, pin or suspension with an empty history
     doc = {
