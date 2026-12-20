@@ -726,6 +726,16 @@ def test_a_zero_vitest_threshold_is_no_threshold() -> None:
     assert rr.check_coverage_threshold(DictTree(files), ctx()).status == FAIL
 
 
+@pytest.mark.parametrize("ref", ["./", ".///"])
+@pytest.mark.parametrize("name", ["action.yml", "action.yaml"])
+def test_uses_dot_slash_resolves_an_action_at_the_repo_root(ref: str, name: str) -> None:
+    """GitHub treats ``uses: ./`` (extra trailing slashes too) as the action defined at the repo root."""
+    files = {".github/workflows/ci.yml": f"on: push\njobs:\n  j:\n    steps:\n      - uses: {ref}\n",
+             name: "runs:\n  using: composite\n  steps:\n    - run: ruff check .\n      shell: bash\n"}
+    got = rr.check_ci_lint(DictTree(files), ctx())
+    assert got.status == PASS, got.detail
+
+
 def test_an_action_the_repos_own_reusable_workflow_uses_is_still_read() -> None:
     """Reading a called-only workflow through its caller must not cost a level: before #932 it was read as a
     top-level workflow, so an action an action of it uses was read too."""
