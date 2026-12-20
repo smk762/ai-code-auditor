@@ -477,6 +477,20 @@ def test_rule_hits_ignores_noqa_and_never_reads_a_failure_as_clean(monkeypatch) 
     assert cp.rule_hits(src, "m.py", RULE) is None
 
 
+def test_rule_hits_follows_ruff_rows_not_splitlines() -> None:
+    """A U+2028 in a string, or a form feed, is a line to str.splitlines() but not to ruff.
+
+    The hit's text must be the row ruff numbered. A file ending on \\r, or with no trailing break,
+    must still count that last row: a trailing break ends the line, it is not another one."""
+    zip_line = "    return zip(a, b)"
+    for src in (
+        'x = "a\u2028b"\ndef pairs(a, b):\n' + zip_line + "\n",
+        'x = "a\u2028b"\rdef pairs(a, b):\r' + zip_line + "\r",
+        "x = 1\f\ndef pairs(a, b):\n" + zip_line,  # no trailing break; the last row must still count
+    ):
+        assert cp.rule_hits(src, "m.py", RULE) == [cp.RuleHit(3, "B905", zip_line)]
+
+
 def _no_space(*_a, **_k):
     raise OSError(28, "No space left on device")
 
