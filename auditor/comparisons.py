@@ -254,7 +254,8 @@ def _comparison(raw: Any, i: int, source: str, base: Path | None = None) -> Comp
         raise ComparisonsError(f"{where}: the shares add up to {total:g}%, more than every pack")
     if len({a.model for a in arms}) != len(arms):
         raise ComparisonsError(f"{where}: an arm is listed twice")
-    salt = str(raw.get("salt") or name).strip()
+    # Strip before the fallback: a spaces-only salt is truthy, then strips to "" and every such comparison would share it.
+    salt = str(raw.get("salt") or "").strip() or name
     c = Comparison(name=name, tier=tier, salt=salt, arms=arms, start=_date(raw.get("start"), where),
                    note=str(raw.get("note") or ""), source=source)
     if sample := str(raw.get("sample") or "").strip():
