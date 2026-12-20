@@ -455,6 +455,10 @@ def prove(rec: dict[str, Any], mirror: Path | None, runner: ProofRunner) -> dict
     if not m.ok or m.path is None:
         return {"status": "pending", "note": "no mirror for this repo", "at": now}
     sha = rec["commit"]
+    # the record is re-read from a pack file: a ref name (HEAD, dev, HEAD~3) would resolve in
+    # cat-file / merge-base / show and be proven against whatever that name points at now
+    if not isinstance(sha, str) or re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", sha) is None:
+        return {"status": "failed", "note": "commit is not a full object id", "at": now}
     if _git(m.path, "cat-file", "-e", f"{sha}^{{commit}}").returncode != 0:
         return {"status": "pending", "note": "the mirror doesn't have this commit yet", "at": now}
     if _git(m.path, "merge-base", "--is-ancestor", sha, m.ref).returncode != 0:
