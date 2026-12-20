@@ -99,6 +99,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Node/TS repro and CI-declared dependencies:** Aligned Node repro runs and declared CI test
   dependencies in `validate_patch` (#839, #1045, #1046).
 - **Reading diffs:** merge trust and patch staging end a diff's lines only where git does.
+- **Tests on another Python:** a project whose tests need a Python the image lacks gets its own test environment on the
+  host and in the API container. The container used to be handed the host's, which can't start there (#1294).
 
 ## [0.3.0] - 2026-12-01
 

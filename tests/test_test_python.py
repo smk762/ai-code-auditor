@@ -74,7 +74,7 @@ def test_a_project_the_image_cannot_run_builds_its_env_with_uv(tmp_path: Path, m
     uv_cmd, kw = calls[0]
     assert uv_cmd[1:5] == ["venv", "--seed", "--python", "3.99"]
     cache = (tmp_path / "cache").resolve()
-    assert kw["env"]["UV_PYTHON_INSTALL_DIR"] == str(cache / ".uv-python")  # writable, never HOME
+    assert Path(kw["env"]["UV_PYTHON_INSTALL_DIR"]).parent == cache  # writable, never HOME
     assert "AI_AUDIT_API_TOKEN" not in kw["env"]                             # still the child allowlist
     assert "secret" not in kw["env"].values()
     assert calls[1][0][1:4] == ["-m", "pip", "install"]                      # the same install as ever
@@ -160,3 +160,46 @@ def test_a_ci_python_env_is_never_served_once_the_setting_is_off(tmp_path: Path,
     assert validator.test_python(root) == (here, "")
     off, _ = validator.ensure_test_venv(root, tmp_path / "cache")
     assert on is not None and off is not None and on.parent.parent != off.parent.parent
+
+
+def _fake_builds(monkeypatch) -> list[list[str]]:
+    """Stands in for uv and pip: a uv env's python links into UV_PYTHON_INSTALL_DIR by absolute path, as uv makes it."""
+    built: list[list[str]] = []
+
+    def run(cmd, **kw):
+        if "venv" in cmd and "--python" in cmd:
+            home = Path(kw["env"]["UV_PYTHON_INSTALL_DIR"]) / "cpython" / "bin" / "python"
+            home.parent.mkdir(parents=True, exist_ok=True)
+            home.write_text("")
+            bin_ = Path(cmd[-1]) / "bin"
+            bin_.mkdir(parents=True)
+            (bin_ / "python").symlink_to(home)
+            built.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(validator, "proc_run", run)
+    return built
+
+
+def test_an_env_built_under_another_path_of_the_cache_is_never_reused(tmp_path: Path, monkeypatch) -> None:
+    """#1294: the host and the API container share the cache under two paths."""
+    built = _fake_builds(monkeypatch)
+    monkeypatch.setattr(validator, "test_python", lambda root: ("3.9", ""))
+    proj, host, container = _proj(tmp_path, "==3.9.*"), tmp_path / "host", tmp_path / "container"
+    one, err = validator.ensure_test_venv(proj, host)
+    assert one and one.exists(), err
+    host.rename(container)  # the same files, seen at the other path: the host's links lead nowhere
+    two, err = validator.ensure_test_venv(proj, container)
+    assert two and two.exists() and two.parent.parent.name != one.parent.parent.name, err
+    assert validator.ensure_test_venv(proj, container) == (two, "") and len(built) == 2  # then cached
+
+
+def test_an_env_whose_interpreter_is_gone_is_rebuilt(tmp_path: Path, monkeypatch) -> None:
+    built = _fake_builds(monkeypatch)
+    monkeypatch.setattr(validator, "test_python", lambda root: ("3.9", ""))
+    proj, cache = _proj(tmp_path, "==3.9.*"), tmp_path / "cache"
+    python, _ = validator.ensure_test_venv(proj, cache)
+    python.resolve().unlink()
+    assert not python.exists()
+    again, err = validator.ensure_test_venv(proj, cache)
+    assert again == python and python.exists() and len(built) == 2, err
