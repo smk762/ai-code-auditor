@@ -29,6 +29,11 @@ of these holds, all checked at call time on the PR's current head:
    .rollup_result``). Pending, missing, failing or unreadable is not green.
 7. **The repo's CI counts as a merge signal** (``repo_readiness.ci_merge_signal``): CI runs the tests and is green
    on dev in a fresh readiness report.
+8. **No person holds it** (#1156): the PR carries no ``needs-human`` label (whoever put it there), no person's latest
+   review requests changes (a dismissed one doesn't count), and no review thread a person started is unresolved and
+   not outdated. Read last, in one query, just before the merge call, so a hold put on while the route checks the
+   rest still counts. A bot's review or thread holds nothing: pre-merge review has its own status check. An author
+   GitHub no longer names counts as a person. A list GitHub cut short, or any answer not read whole, refuses.
 
 Then the merge is GitHub's merge-commit method with ``sha`` set to the checked head, so a push after the checks
 makes GitHub refuse the merge (409) instead of merging unchecked commits. Anything not established is a refusal with
@@ -42,7 +47,7 @@ the reasons in words, which the reconciliation reads.
 :func:`preview` answers ahead of time for ``GET /audit/autonomy/decide``'s ``route`` block, by the same steps
 (the credential from its settings, :func:`_decide` with any grant, the merge signal) for the agent decide credits,
 on decide's own read of the PR: it merges, mints and logs nothing, and lists what only the route reads on GitHub
-(steps 5 and 6, and the App's mint) as not checked (:data:`NOT_PREVIEWED`). Decide's own ``may_merge`` stays the
+(steps 5, 6 and 8, and the App's mint) as not checked (:data:`NOT_PREVIEWED`). Decide's own ``may_merge`` stays the
 rank's: a grant lets the route merge, and the route is the only way an agent merges (the house rules). Neither holds a token; any reason text is scrubbed of the
 read token, the static merge token and every App token minted in this process before it is kept or returned. This file is merge policy (``autonomy.POLICY_PATHS``).
 """
@@ -71,6 +76,7 @@ MERGE_METHOD = "merge"  # a merge commit, as the house rules merge
 API = "https://api.github.com"
 REASON_MAX = 400
 WORKFLOWS_DIR = ".github/workflows/"  # the App has no Workflows permission: a change here is a person's to merge
+HOLD_LABEL = "needs-human"
 COMPARE_FILES_CAP = 300  # GitHub's compare lists at most this many files: a list that reaches it may be cut
 
 # Every refusal the route gives, by its code (the action log keeps the codes; the policy page lists these).
@@ -106,6 +112,11 @@ CONDITIONS: dict[str, str] = {
                     "green.",
     "no_merge_signal": "The repo's CI counts as a merge signal (repo_readiness.ci_merge_signal: CI runs the tests and "
                        "is green on dev, in a fresh readiness report).",
+    "needs_human": "The PR doesn't carry the needs-human label.",
+    "changes_requested": "No person's latest review requests changes (a dismissed review and a bot's don't count).",
+    "open_thread": "No review thread a person started is unresolved, unless it is outdated (a bot's doesn't count).",
+    "holds_unreadable": "The PR's labels, reviews and review threads are read whole just before the merge; a failed "
+                        "read or a list cut short refuses.",
     "merge_refused": "GitHub accepts the merge pinned to the checked head (a push after the checks is a 409).",
     "merge_error": "The merge call answers; one that fails is recorded as error and settled nightly by merge sha.",
     "policy_untracked": "The merge policy loads from the checkout's config/autonomy.yaml (in a profile, the "
@@ -114,12 +125,29 @@ CONDITIONS: dict[str, str] = {
 }
 
 
+HOLDS_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      labels(first: 100) { pageInfo { hasNextPage } nodes { name } }
+      latestOpinionatedReviews(first: 100) { pageInfo { hasNextPage } nodes { state author { __typename login } } }
+      reviewThreads(first: 100) {
+        pageInfo { hasNextPage }
+        nodes { isResolved isOutdated comments(first: 1) { nodes { author { __typename login } } } }
+      }
+    }
+  }
+}
+"""
+
+
 class MergeHub(Protocol):
     """The GitHub calls the merge route makes with its own identity; :class:`GitHubMergeHub` is the real one."""
 
     def pull_state(self, slug: str, number: int) -> dict[str, Any]: ...
     def rollup(self, slug: str, sha: str) -> Any: ...
     def change_at(self, slug: str, base: str, sha: str) -> dict[str, Any]: ...
+    def holds(self, slug: str, number: int) -> Any: ...
     def merge(self, slug: str, number: int, *, sha: str, message: str) -> dict[str, Any]: ...
 
 
@@ -194,13 +222,18 @@ class GitHubRest:
             return raw
         return json.loads(raw) if raw.strip() else {}
 
-    def rollup(self, slug: str, sha: str) -> Any:
+    def _repository(self, query: str, slug: str, **variables: Any) -> dict[str, Any]:
+        """What GraphQL *query* answers under ``repository`` for *slug* ({} for nothing)."""
         from auditor.pr_intel import github_graphql
-        from auditor.repo_readiness import ROLLUP_QUERY
 
         owner, name = slug.split("/", 1)
-        data = self._authed(lambda tok: github_graphql(tok)(ROLLUP_QUERY, {"owner": owner, "name": name, "sha": sha}))
-        return ((data or {}).get("repository") or {}).get("object")
+        data = self._authed(lambda tok: github_graphql(tok)(query, {"owner": owner, "name": name, **variables}))
+        return (data or {}).get("repository") or {}
+
+    def rollup(self, slug: str, sha: str) -> Any:
+        from auditor.repo_readiness import ROLLUP_QUERY
+
+        return self._repository(ROLLUP_QUERY, slug, sha=sha).get("object")
 
 
 class GitHubMergeHub(GitHubRest):
@@ -224,6 +257,10 @@ class GitHubMergeHub(GitHubRest):
             {"filename": str(f.get("filename") or ""), "status": str(f.get("status") or ""),
              "sha": str(f.get("sha") or "")} for f in got if isinstance(f, dict)]
         return {"diff": str(diff or ""), "files": files}
+
+    def holds(self, slug: str, number: int) -> Any:
+        """The PR's labels, each reviewer's latest review and the review threads, as :data:`HOLDS_QUERY` reads them."""
+        return self._repository(HOLDS_QUERY, slug, number=int(number)).get("pullRequest")
 
     def merge(self, slug: str, number: int, *, sha: str, message: str) -> dict[str, Any]:
         got = self._call("PUT", f"/repos/{slug}/pulls/{int(number)}/merge",
@@ -426,6 +463,54 @@ def _pinned(o: Outcome, hub: MergeHub, slug: str, judged: dict[str, Any]) -> Non
                                   "the PR was read): ask again once it settles")
 
 
+def _whole(pr: Any, key: str) -> list[dict[str, Any]]:
+    """Every node of the list *key* of :data:`HOLDS_QUERY`'s answer; ValueError when GitHub cut it short or it isn't
+    the shape asked for."""
+    got = pr.get(key) if isinstance(pr, dict) else None
+    nodes = got.get("nodes") if isinstance(got, dict) else None
+    if not isinstance(got, dict) or not isinstance(nodes, list) or not all(isinstance(n, dict) for n in nodes):
+        raise ValueError(f"GitHub gave no readable {key}")
+    page = got.get("pageInfo")
+    if not isinstance(page, dict) or page.get("hasNextPage") is not False:
+        raise ValueError(f"GitHub didn't give all of the PR's {key}")
+    return nodes
+
+
+def _is_bot(author: Any) -> bool:
+    """Whether GitHub says *author* is an app. No author (a deleted account) isn't known to be one."""
+    return isinstance(author, dict) and author.get("__typename") == "Bot"
+
+
+def _holds(o: Outcome, hub: MergeHub, slug: str, pr: int) -> None:
+    """Step 8: nobody asked for the PR to wait. Reasons never quote a review or a thread: their text is the
+    reviewer's, and agents repeat these reasons."""
+    try:
+        got = hub.holds(slug, pr)
+        labels = [n["name"].casefold() for n in _whole(got, "labels")]
+        reviewers = [n["author"] for n in _whole(got, "latestOpinionatedReviews") if n["state"] == "CHANGES_REQUESTED"]
+        threads = []
+        for t in _whole(got, "reviewThreads"):
+            if not isinstance(t["isResolved"], bool) or not isinstance(t["isOutdated"], bool):
+                raise ValueError("GitHub didn't say whether a review thread is resolved")
+            if not t["isResolved"] and not t["isOutdated"]:
+                first = t["comments"]["nodes"]
+                threads.append(first[0]["author"] if first else None)
+    except Exception as exc:  # a hold that can't be ruled out holds
+        logger.exception("merge route: the holds of %s#%s couldn't be read", slug, pr)
+        o.refuse("holds_unreadable", "whether a person holds the PR (label, reviews, review threads) couldn't be "
+                                     f"read: {type(exc).__name__}: {exc}")
+        return
+    if HOLD_LABEL in labels:
+        o.refuse("needs_human", f"the PR is labelled {HOLD_LABEL}: a person decides it")
+    people = [str((a or {}).get("login") or "a deleted account") for a in reviewers if not _is_bot(a)]
+    if people:
+        o.refuse("changes_requested", f"{', '.join(people)} requested changes: it waits until they approve it or the "
+                                      "review is dismissed")
+    if n := sum(not _is_bot(a) for a in threads):
+        o.refuse("open_thread", f"{n} review thread{'' if n == 1 else 's'} a person started "
+                                f"{'is' if n == 1 else 'are'} unresolved")
+
+
 def _message(o: Outcome, title: str) -> str:
     how = f"grant {o.grant}" if o.grant else f"rank {o.rank} ({o.unit})"
     return (f"{title}\n\nMerged by the ai-code-auditor merge route (#546) for {o.agent}, on {how}; "
@@ -539,10 +624,12 @@ def cached_fetch(fetch: Callable[[str, int], dict[str, Any]] | None) -> Callable
 
 
 # What :func:`preview` leaves to the route itself: read on GitHub with the merge identity at call time, so decide
-# would need a token minted and four more reads (PR state, the pinned compare twice, the CI rollup) to say them.
+# would need a token minted and five more reads (PR state, the pinned compare twice, the CI rollup, the holds) to say
+# them.
 NOT_PREVIEWED: dict[str, str] = {
     code: CONDITIONS[code] for code in ("merge_credential_failed", "not_open", "base_not_dev", "head_moved",
-                                        "diff_not_head", "not_mergeable", "mergeable_unknown", "ci_not_green")}
+                                        "diff_not_head", "not_mergeable", "mergeable_unknown", "ci_not_green",
+                                        "needs_human", "changes_requested", "open_thread", "holds_unreadable")}
 
 
 def _policy(o: Outcome, cfg: Any) -> Any:
@@ -612,6 +699,7 @@ def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: 
     if not o.codes:
         _pinned(o, hub, slug, once(repo, pr))
     _signal(o, repo, output_dir, now)
+    _holds(o, hub, slug, pr)  # the last read before the merge, and made on a refusal too: every reason is said at once
     if o.codes:
         return
     title = str(once(repo, pr).get("title") or f"PR #{pr}")
