@@ -82,6 +82,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Agent box:** a session rebuilds an out-of-date box image itself instead of refusing its pack, unless another box
+  session is running. The egress proxy takes 512 connections at once (was 64).
 - **Credential screen:** a private key is replaced in `grep` output with a path, a line number or both before each line,
   on matches and context lines.
 - **Pull requests page:** a private repo whose issues the GitHub token may not read no longer loses its pull requests

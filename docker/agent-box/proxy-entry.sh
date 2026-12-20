@@ -6,6 +6,8 @@ set -eu
 : "${BOX_EGRESS:?BOX_EGRESS (comma-separated hosts) is required}"
 : "${BOX_ALLOW:?BOX_ALLOW (the box network subnet) is required}"
 : "${TMPDIR:?TMPDIR (the proxy's writable tmpfs) is required}"
+# MaxClients is shared by every running session, and one npm install opens hundreds of connections; past it,
+# tinyproxy drops new ones.
 conf="$TMPDIR/tinyproxy.conf"
 filter="$TMPDIR/filter"
 : > "$filter"
@@ -17,7 +19,7 @@ cat > "$conf" <<CONF
 Port 8888
 Listen 0.0.0.0
 Timeout 900
-MaxClients 64
+MaxClients 512
 Allow $BOX_ALLOW
 FilterDefaultDeny Yes
 Filter "$filter"

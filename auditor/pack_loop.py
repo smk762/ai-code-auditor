@@ -896,7 +896,7 @@ def make_box(pick: Pick) -> agent_box.Box:
     from auditor.merge_trust import github_slug
 
     cfg = agent_box.load_config()
-    agent_box.ensure_infra(cfg, agent_box.egress_hosts(cfg), build=False)
+    agent_box.ensure_infra(cfg, agent_box.egress_hosts(cfg), unattended=True)
     slug = github_slug(pick.repo)
     if not slug:
         raise agent_box.BoxRefused(f"{pick.repo} has no GitHub mirror to push to")
@@ -911,7 +911,7 @@ def make_pr_box(repo: str, checkout: str, pack_id: str, branch: str) -> agent_bo
     from auditor.merge_trust import github_slug
 
     cfg = agent_box.load_config()
-    agent_box.ensure_infra(cfg, agent_box.egress_hosts(cfg), build=False)
+    agent_box.ensure_infra(cfg, agent_box.egress_hosts(cfg), unattended=True)
     slug = github_slug(repo)
     if not slug:
         raise agent_box.BoxRefused(f"{repo} has no GitHub mirror to push to")

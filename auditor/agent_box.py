@@ -224,21 +224,29 @@ def image_source() -> str:
     return h.hexdigest()[:16]
 
 
-def ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner = subprocess.run, build: bool = True) -> None:
+def _sessions_running(run: Runner) -> bool:
+    """Whether any session's container is up. Raises when docker can't say."""
+    return bool(_docker(["ps", "-q", "--filter", f"label={LABEL}.session"], run=run).stdout.strip())
+
+
+def ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner = subprocess.run, unattended: bool = False) -> None:
     """The box network (``--internal``: no route out), both images, and the proxy on it with *hosts* allowed.
+    An image that is missing or built from older ``docker/agent-box/`` files is built here. That replaces the proxy,
+    which cuts off every session using it, so an *unattended* caller (a session about to start) is refused instead
+    while another session runs; its pack stays open for a later run.
     A proxy whose allowlist or subnet differs from *hosts* is replaced. Concurrent lanes take turns (a lock under
     the box root), so one lane never replaces the proxy another has just made current, nor races it for its name."""
     try:
         cfg.root_path.mkdir(mode=0o700, parents=True, exist_ok=True)
         with open(cfg.root_path / ".infra.lock", "a", encoding="utf-8") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            _ensure_infra(cfg, hosts, run=run, build=build)
+            _ensure_infra(cfg, hosts, run=run, unattended=unattended)
     except (subprocess.SubprocessError, OSError, ValueError, KeyError, IndexError) as exc:
         detail = getattr(exc, "stderr", "") or str(exc)
         raise BoxRefused(f"the box network or proxy couldn't be set up: {type(exc).__name__}: {detail}"[:400]) from None
 
 
-def _ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner, build: bool) -> None:
+def _ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner, unattended: bool) -> None:
     if _docker(["network", "inspect", cfg.network], run=run, check=False).returncode != 0:
         _docker(["network", "create", "--internal", "--label", f"{LABEL}=1", cfg.network], run=run)
     net = json.loads(_docker(["network", "inspect", cfg.network], run=run).stdout)[0]
@@ -256,9 +264,11 @@ def _ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner, build: bool)
         got = _docker(["image", "inspect", "-f", "{{index .Config.Labels \"" + LABEL + ".src\"}}", image], run=run,
                       check=False)
         if got.returncode != 0 or got.stdout.strip() != src:
-            if not build:
-                state = "missing" if got.returncode != 0 else "built from older docker/agent-box files"
-                raise BoxRefused(f"image {image} is {state}: run `ai-audit agent-box setup`")
+            state = "missing" if got.returncode != 0 else "built from older docker/agent-box files"
+            if unattended and _sessions_running(run):
+                raise BoxRefused(f"image {image} is {state}, and a rebuild would cut off the box session running now: "
+                                 "the next session to start with none running rebuilds it")
+            logger.info("agent-box: image %s is %s: building it", image, state)
             _docker(["build", "-q", "--label", f"{LABEL}.src={src}", "-t", image, "-f", str(DOCKER_DIR / dockerfile),
                      str(DOCKER_DIR)], run=run, timeout=1800)
     want = egress_digest(hosts, subnet, src)
