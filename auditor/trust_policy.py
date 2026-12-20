@@ -482,14 +482,18 @@ def gates(output_dir: str | Path) -> dict[str, Any]:
         m = measured.get(g.id) or {}
         suspends = bool(suspension.zero_tolerance_breaches(
             {"gates": [{"id": g.id, "op": g.op, "threshold": g.threshold, "status": "fail", "informational": info}]}))
+        # Absent from the latest report, or present with no status: not a measurement. A null status is
+        # falsy, so a consumer can read it as acceptable; insufficient is never a pass.
+        recorded = m.get("status") if m else None
         rows.append({"id": g.id, "component": g.component, "issue": g.issue, "description": g.description,
                      "op": g.op, "threshold": g.threshold, "min_n": g.min_n, "informational": info,
-                     "suspends_on_fail": suspends, "status": m.get("status") if m else None,
+                     "suspends_on_fail": suspends, "status": recorded if recorded else "insufficient",
                      "value": m.get("value"), "n": m.get("n"), "note": m.get("note", ""),
                      "source": "auditor/trust_eval.py: build_gates"})
     return {"evaluated_at": (latest or {}).get("at"), "gates": rows,
-            "rule": "A gate below its minimum sample is insufficient, never a pass. A failed gate whose target is "
-                    "perfect (<= 0% or >= 100%) and that isn't informational suspends all autonomy.",
+            "rule": "A gate below its minimum sample, or with no measurement in the latest report, is insufficient, "
+                    "never a pass. A failed gate whose target is perfect (<= 0% or >= 100%) and that isn't "
+                    "informational suspends all autonomy.",
             "source": f"auditor/trust_eval.py: build_gates; latest {trust_eval.REPORT_NAME}"}
 
 
