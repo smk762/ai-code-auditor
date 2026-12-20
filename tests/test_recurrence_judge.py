@@ -216,3 +216,29 @@ def test_an_off_vocabulary_answer_counts_as_no_answer_not_a_crash() -> None:
     r = rj.report({"p1": "Same_Issue", "p2": "unsure"}, labels)
     assert r["confusion"]["same_issue"][""] == 1 and r["confusion"]["unrelated"][""] == 1
     assert (r["tp"], r["fn"], r["tn"]) == (0, 1, 1)
+    assert r["answered"] == 0  # same bucket as the confusion matrix's no-answer column
+
+
+def test_stored_off_vocabulary_preds_do_not_inflate_answered(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-ae4c1201d9: a stored label outside rl.LABELS is no answer in the confusion
+    matrix, so it must not be reported as answered."""
+    labels = {
+        "ok>a": {"label": "same_issue", "at": ""},
+        "garbage>b": {"label": "unrelated", "at": ""},
+        "hyphen>c": {"label": "same_area_other_issue", "at": ""},
+        "sentence>d": {"label": "same_issue", "at": ""},
+        "missing>e": {"label": "unrelated", "at": ""},
+    }
+    rj.save_preds(tmp_path, {"model": "m", "preds": {
+        "ok>a": "same_issue",
+        "garbage>b": "unsure",
+        "hyphen>c": "same-issue",
+        "sentence>d": "I think these are the same issue",
+    }, "reasons": {}})
+    r = rj.report(rj.load_preds(tmp_path)["m"], labels)
+    assert r["n"] == 5 and r["answered"] == 1
+    assert r["confusion"]["same_issue"]["same_issue"] == 1
+    assert r["confusion"]["same_issue"][""] == 1
+    assert r["confusion"]["unrelated"][""] == 2
+    assert r["confusion"]["same_area_other_issue"][""] == 1
+    assert r["answered"] == r["n"] - sum(row[""] for row in r["confusion"].values())
