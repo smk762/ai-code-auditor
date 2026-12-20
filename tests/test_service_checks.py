@@ -235,8 +235,13 @@ def test_a_failed_job_that_is_running_again_has_not_cleared(tmp_path: Path) -> N
     assert _jobs(tmp_path, _unit("merge-poll", health="running", state="activating", runs=again))["jobs"]["status"] == "ok"
 
 
-def test_both_checks_run_hourly() -> None:
+def test_both_checks_are_registered() -> None:
     assert {"services", "jobs"} <= set(watchdog.CHECKS) and {"services", "jobs"} <= set(watchdog.RUNNERS)
+
+
+def test_watchdog_timer_runs_hourly() -> None:
+    timer = Path(__file__).resolve().parent.parent / "contrib/systemd/user/ai-audit-watchdog.timer"
+    assert "OnCalendar=hourly" in timer.read_text().splitlines()
 
 
 def test_since_is_when_it_was_first_found_and_starts_again_after_a_recovery(tmp_path: Path) -> None:
@@ -292,6 +297,27 @@ def test_a_stopped_watchdog_is_the_first_alert(tmp_path: Path) -> None:
     _report(tmp_path, watchdog.Check("services:x", "fail", "down"))
     got = alerts.open_alerts(tmp_path, now=datetime.now(UTC) + timedelta(hours=4))["alerts"]
     assert [a["kind"] for a in got] == ["watchdog", "service"]
+
+
+def test_future_dated_watchdog_is_the_first_alert(tmp_path: Path) -> None:
+    _report(tmp_path, watchdog.Check("services:x", "fail", "down"))
+    got = alerts.open_alerts(tmp_path, now=datetime.now(UTC) - timedelta(hours=1))["alerts"]
+    assert [a["kind"] for a in got] == ["watchdog", "service"]
+
+
+def test_future_dated_watchdog_timestamp_alerts(tmp_path: Path, monkeypatch) -> None:
+    from auditor import audit_api
+
+    future = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+    (tmp_path / "watchdog.json").write_text(json.dumps({
+        "ran_at": future,
+        "checks": [{"name": "services", "status": "ok"}, {"name": "jobs", "status": "ok"}]
+    }))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    client = TestClient(audit_api.app)
+    body = client.get("/audit/alerts.json").json()
+    assert [a["kind"] for a in body["alerts"]] == ["watchdog"]
+    assert body["alerts"][0]["level"] == "critical"
 
 
 def test_the_route_never_reads_a_broken_report_as_all_clear(tmp_path: Path, monkeypatch) -> None:

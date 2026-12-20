@@ -1495,7 +1495,7 @@ def load_validated(output_dir: str | Path) -> tuple[dict[tuple[str, str], list[d
         if not isinstance(rec, dict) or not rec.get("repo") or not rec.get("fingerprint"):
             continue
         out[(str(rec["repo"]), str(rec["fingerprint"]))].append(rec)
-        if rec.get("binary_fingerprint"):
+        if rec.get("binary_fingerprint") and str(rec["binary_fingerprint"]) != str(rec["fingerprint"]):
             out[(str(rec["repo"]), str(rec["binary_fingerprint"]))].append(rec)
         if (at := _parse_ts(rec.get("at"))) and (began is None or at < began):
             began = at
@@ -1530,7 +1530,11 @@ def attribute(prs: list[dict[str, Any]], records: dict[tuple[str, str], list[dic
         got: dict[str, Any] = {"agent": UNKNOWN_AGENT, "claimed_agents": claimed_agents(pr),
                                "merge_sha": str(pr.get("merge_sha") or "")}
         out[url] = got
-        if began is None or merged is None or merged < began:
+        if merged is None:  # a merged PR with no readable merge time can't be dated against the record
+            got["attribution"] = UNVERIFIED
+            got["problem"] = "the PR has no readable merged_at, so its merge can't be dated against validate_patch"
+            continue
+        if began is None or merged < began:
             got["attribution"] = BEFORE_RECORD
             got["problem"] = "merged before validate_patch recorded who validated a diff: only its trailers say"
             continue

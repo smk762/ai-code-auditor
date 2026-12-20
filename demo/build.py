@@ -396,6 +396,11 @@ def build(out: Path, tape: dict) -> None:
                                        '<section class="hero"><h1>No such page</h1><p class="lede"><a href="/">Back to the run</a></p></section>',
                                        path=None),
                                   encoding="utf-8")
+    urls = [f"{ORIGIN}/", *(f"{ORIGIN}/packs/{p['id']}/" for p in packs)]  # each page's canonical link
+    (out / "sitemap.xml").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        + "".join(f"  <url><loc>{e(u)}</loc></url>\n" for u in urls) + "</urlset>\n", encoding="utf-8")
+    (out / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {ORIGIN}/sitemap.xml\n", encoding="utf-8")
     (out / "_headers").write_text(
         "/*\n"
         "  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "

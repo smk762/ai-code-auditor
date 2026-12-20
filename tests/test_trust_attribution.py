@@ -134,6 +134,15 @@ def test_credited_agent_follows_merge_trust_derive(tmp_path: Path, agents: list[
     assert index[("a", merge_trust.fingerprint(diff))] == runs and began is not None
 
 
+def test_a_record_whose_binary_fingerprint_equals_its_fingerprint_is_indexed_once(tmp_path: Path) -> None:
+    """load_validated appended the same record twice under one key when the binary fingerprint equalled the
+    fingerprint, so a counting consumer saw the run twice."""
+    rec = {**_run("fpsame", CC, BEGAN), "binary_fingerprint": "fpsame"}
+    (tmp_path / merge_trust.RECORD_NAME).write_text(json.dumps(rec) + "\n", encoding="utf-8")
+    index, _ = tm.load_validated(tmp_path)
+    assert index[("a", "fpsame")] == [rec]
+
+
 def test_decide_treats_the_two_spellings_as_one_agent(tmp_path: Path) -> None:
     diff = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n"
     for a in (CC_DASH, CC):
@@ -335,3 +344,13 @@ def test_usage_counts_merged_prs_by_trailer_and_by_the_servers_record_apart() ->
     assert (row[f"agent:{CC}"]["prs_merged"], row[f"agent:{CC}"]["prs_merged_verified"]) == (2, 2)
     assert (row[f"agent:{CUR}"]["prs_merged"], row[f"agent:{CUR}"]["prs_merged_verified"]) == (1, 0)
     assert f"agent:{CC_DASH}" not in row  # one agent, one row
+
+
+def test_a_merged_pr_without_a_merge_time_is_not_labelled_before_the_record() -> None:
+    """A merged PR whose merged_at is missing can't be dated against the record: it is unverified with its own
+    problem, never before_record (which means it merged before validate_patch recorded anything)."""
+    pr = _pr(11, BEGAN + timedelta(days=1))
+    pr["merged_at"] = None
+    got = _attribute([pr], _run("fp11", CC, BEGAN + timedelta(hours=1)))[pr["url"]]
+    assert got["attribution"] == "unverified" and got["agent"] == "unknown"
+    assert "merged_at" in got["problem"]

@@ -24,7 +24,7 @@ const NAME = Object.fromEntries(KINDS.map(([k, label]) => [k, label])) as Record
 const REPORTED: Record<string, string> = {
   false_positive: "the finding is wrong", too_big: "too big for one pull request", blocked_by_env: "can't be tested here",
 };
-const isKind = (k: string): k is Kind => k in NAME;
+export const isKind = (k: string): k is Kind => KINDS.some(([key]) => key === k);
 
 export function TriagePage() {
   const { state: f, set } = useUrlState({ repo: "", kind: "", offset: "0" });

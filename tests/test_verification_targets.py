@@ -419,6 +419,23 @@ def test_a_module_level_transition_table_with_no_function_is_kept() -> None:
     assert cands is not None and [c.symbol for c in cands] == ["transitions"]
 
 
+def test_a_table_read_only_by_a_constructor_is_not_an_orphan() -> None:
+    # long enough to be skipped inside the candidate loop, and too short to enter that loop at all
+    bodies = (
+        "TRANSITIONS = {\n    'idle': 'run',\n}\n\n"
+        "class Machine:\n    def __init__(self, start):\n"
+        "        self.state = TRANSITIONS.get(start, 'idle')\n"
+        "        self.ready = True\n",
+        "TRANSITIONS = {\n    'idle': 'run',\n}\n\n"
+        "class Machine:\n    def __init__(self):\n        self.state = TRANSITIONS['idle']\n",
+    )
+    for body in bodies:
+        assert "TRANSITIONS" not in _symbols("core/machine.py", body)
+        assert "Machine.__init__" not in _symbols("core/machine.py", body)
+        report = vt.assess(DictTree({"core/machine.py": body}))
+        assert report["candidates"] == 0 and report["targets"] == []
+
+
 def test_review_a_local_list_named_transitions_is_no_table() -> None:
     src = ("def log_all(events):\n    transitions = []\n    for e in events:\n        transitions.append(e)\n"
            "    return transitions\n")
@@ -448,6 +465,15 @@ def test_review_an_unreadable_mirrors_config_keeps_the_last_report(tmp_path: Pat
     with pytest.raises(SystemExit) as exc:
         cli.main()
     assert exc.value.code not in (0, None) and (tmp_path / "out" / vt.REPORT_NAME).read_text() == before
+
+
+def test_a_single_word_all_caps_constant_is_not_lease_logic() -> None:
+    # A one-word constant is still a constant: the scanner must not treat it as lease logic to check.
+    for name in ("LEASE", "CAS", "SETNX", "FENCING", "_LEASE"):
+        src = f"def configure(limit):\n    cap = {name}\n    return cap + limit\n"
+        assert "lease_or_idempotency" not in _signals("core/cfg.py", src, "configure"), name
+    real = "def configure(limit):\n    cap = lease\n    return cap + limit\n"
+    assert "lease_or_idempotency" in _signals("core/cfg.py", real, "configure")
 
 
 @pytest.mark.parametrize("fn", ["pg_advisory_xact_lock", "pg_try_advisory_xact_lock", "pg_advisory_lock"])
