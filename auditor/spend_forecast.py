@@ -248,19 +248,21 @@ class Ledger:
 
 
 def read_ledger(db: Path, now: float, month_start_ts: float) -> Ledger | None:
-    """What the forecast reads, ``mode=ro``. None when there is no ledger."""
+    """What the forecast reads, ``mode=ro``. None when there is no ledger file, or it has no ``spend`` table."""
     if not db.is_file():
         return None
     since = min(month_start_ts, now - 35 * DAY)
     conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
     try:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "spend" not in tables:
+            return None  # empty file, or only reservation/credit_reading: not a ledger
         cols = {r[1] for r in conn.execute("PRAGMA table_info(spend)")}
         prof = "COALESCE(profile,'')" if "profile" in cols else "''"
         raw = [(float(t), str(ln), str(m), float(c), "" if p is None else str(p), "" if n is None else str(n))
                for t, ln, m, c, p, n in conn.execute(
             f"SELECT ts, lane, model, cost_usd, {prof}, COALESCE(note,'') FROM spend WHERE ts >= ? AND ts < ?",
             (since, now))]
-        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         reserved: dict[tuple[str, str, str], float] = {}
         if "reservation" in tables:
             for ln, pv, pf, usd in conn.execute("SELECT lane, provider, profile, SUM(usd) FROM reservation "
