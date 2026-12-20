@@ -381,10 +381,15 @@ def test_a_path_is_read_as_the_repo_has_it_and_one_gone_before_the_issue_is_no_e
 
 
 def test_a_name_is_looked_up_without_its_colon_or_its_class(root: Path) -> None:
-    assert ia.identifiers("`enabled:` `widget::` `mod::total` `limits:12` `pkg/a.py`") == ["enabled", "widget", "total"]
+    assert ia.identifiers("`enabled:` `widget::` `mod::total` `limits:12` `pkg/a.py`") == ["enabled", "widget", "total", "limits"]
     code = ia.Dev(root).code(["pkg/widget.py"], ["Widget.widget_total", "Widget.never"])
     assert "where Widget.widget_total appears, as `def widget_total`: \npkg/widget.py:1:" in code
     assert "where Widget.never appears: nowhere on dev" in code
+
+
+def test_a_backticked_name_with_a_trailing_line_number_keeps_the_name() -> None:
+    assert ia.identifiers("`identifiers:42` `foo:12:` `mod:name:7` `pkg.mod:widget_total:15`") == [
+        "identifiers", "foo", "name", "widget_total"]
 
 
 def test_no_link_or_mention_gets_round_the_cleaning() -> None:

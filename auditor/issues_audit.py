@@ -356,7 +356,11 @@ def _people(comments: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def identifiers(text: str) -> list[str]:
     """The names *text* has in backticks, each without its trailing colon, module or line number."""
-    parts = (m.group(1).rstrip(":.").split(":")[-1] for m in _NAME.finditer(text) if not _PATH.fullmatch(m.group(1)))
+    def _bare(raw: str) -> str:
+        segs = [s for s in raw.rstrip(":.").split(":") if s and not s.isdigit()]
+        return segs[-1] if segs else ""
+
+    parts = (_bare(m.group(1)) for m in _NAME.finditer(text) if not _PATH.fullmatch(m.group(1)))
     return list(dict.fromkeys(n for n in parts if re.match(r"[A-Za-z_]", n) and len(n) > 2))
 
 
