@@ -204,13 +204,14 @@ def test_a_patch_that_breaks_its_own_imports_is_not_blamed_on_the_env(tmp_path: 
     ({"svc/nodep_xyz/env.py": ""}, "nodep_xyz.config", "the tests can't load nodep_xyz.config: either a dependency is "
      "missing, or a file in the repo's folder of that name"),
     ({"svc/pkg/__init__.py": ""}, "pkg.new", "the tests can't load pkg.new (repo code, by name)"),
+    ({"other/nodep_xyz/b.py": ""}, "nodep_xyz", "the env lacks nodep_xyz"),  # the patch deletes a.py beside it, below
     ({}, "x" * 300, "the env lacks " + "x" * 80),  # longer than a file name may be
 ])
 def test_a_missing_module_is_placed_by_what_the_repo_holds(tmp_path: Path, host_python, files, missing, why) -> None:
     _write(tmp_path, {"svc/requirements.txt": "", "svc/a.py": "X = 1\n", **files,
                       "svc/tests/test_a.py": f"import {missing}\n\ndef test_a():\n    pass\n"})
-    r = validate_patch_tree(_Repo(), tmp_path, ["svc/a.py"])
-    assert r.lint_only_why == ["svc: " + why]
+    r = validate_patch_tree(_Repo(), tmp_path, ["svc/a.py", "other/nodep_xyz/a.py"])
+    assert "svc: " + why in r.lint_only_why
 
 
 def test_a_renamed_symbol_is_not_blamed_on_the_env(tmp_path: Path, host_python) -> None:
@@ -232,7 +233,7 @@ def test_env_build_failure_falls_back_to_lint(tmp_path: Path, monkeypatch) -> No
     _write(tmp_path, {"svc/requirements.txt": "nope==9", "svc/app/a.py": "X = 1\n"})
     r = validate_patch_tree(_Repo(), tmp_path, ["svc/app/a.py"])
     assert r.passed and r.tool == "lint_only" and "test env did not build" in r.raw_output
-    assert r.lint_only_why == ["svc: the test env did not build"]  # pip's output stays out: it can name private hosts
+    assert r.lint_only_why == ["svc: the test env did not build: a package or version was not found"]  # pip's output stays out: it can name private hosts
 
 
 def test_non_python_patch_uses_repo_validator(tmp_path: Path, monkeypatch) -> None:

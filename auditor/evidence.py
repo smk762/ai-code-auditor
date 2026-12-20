@@ -67,6 +67,7 @@ from typing import Any
 from argus_cortex.fs import is_within
 
 from auditor import netns, validate_cache
+from auditor.install_cause import public_cause, without_host_dirs
 from auditor.proc import child_env, run as proc_run
 
 # The path classes live in auditor.change_kinds: the validator reads them too, without importing this module.
@@ -671,7 +672,7 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
         if python is None:
             # Notes reach pack reasons, so public PR comments: an installer's words can name a private index.
             logger.warning("repro: %s: test env did not build: %s", label, err[:300])
-            res.notes.append(f"{label}: test env did not build")
+            res.notes.append(f"{label}: test env did not build{public_cause(err)}")
             continue
         stub_version_files(root)
         # keep_going: one file that doesn't import (on dev: it uses what the patch adds) doesn't stop the rest (#990)
@@ -683,7 +684,7 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
         for f in [f for f in runnable if f not in _files_of(patched)]:  # broken with the fix too: not dev's doing
             why = _collection_error(f, full_p, out_p)
             res.notes.append(f"{label}: {f} gave no result on the patched tree either, so it proves nothing"
-                             + (f". pytest said: {why}" if why else ""))
+                             + (f". pytest said: {without_host_dirs(why)}" if why else ""))
         runnable = [f for f in runnable if f in _files_of(patched)]
         base = base or fresh_base()
         if base is None:
@@ -702,7 +703,7 @@ def python_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[
             why = _collection_error(f, full_b, out_b)
             guess = " (it likely imports something the patch adds)" if not why or missing_name(why) else ""
             res.notes.append(f"{label}: {f} couldn't be collected on dev{guess}, so it proves nothing there"
-                             + (f". pytest said: {why}" if why else ""))
+                             + (f". pytest said: {without_host_dirs(why)}" if why else ""))
         compared, cmp_full_b = patched, full_b
         collected = [f for f in runnable if f in _files_of(base_out)]
         if uncollected and collected:
@@ -1224,7 +1225,7 @@ def node_repro(tree: Path, fresh_base: Callable[[], Path | None], tests: list[st
         modules, err = ensure_node_modules(root, cache_dir)
         if modules is None:
             logger.warning("repro: %s: npm ci failed: %s", label, err[:300])  # not in the note: see python_repro
-            res.notes.append(f"{label}: npm ci failed")
+            res.notes.append(f"{label}: npm ci failed{public_cause(err)}")
             continue
         _link_modules(root, modules)
         runnable = []

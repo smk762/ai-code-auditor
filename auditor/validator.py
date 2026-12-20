@@ -33,6 +33,7 @@ from auditor.config import RepoConfig
 from auditor.contracts import ValidationResult
 from auditor.repo_resolver import resolve_repo_path
 from auditor.safe_paths import tree_file
+from auditor.install_cause import public_cause
 from auditor.proc import child_env, run as proc_run
 from auditor import netns, tripwire, validate_cache, validate_result_cache
 from auditor.validate_base_cache import BaseRuns
@@ -1622,7 +1623,7 @@ def _test_python_projects(
         python, err = ensure_test_venv(root, cache)
         if python is None:
             notes.append(f"{label}: test env did not build, lint only: {err[:300]}")
-            lint_only.append(f"{label}: {_ENV_NOT_BUILT}")
+            lint_only.append(f"{label}: {_ENV_NOT_BUILT}{public_cause(err)}")
             continue
         stubbed = stub_version_files(root)
         if stubbed:
@@ -1664,7 +1665,7 @@ def _test_loose(
     python, err = ensure_test_venv(root, cache, loose_test_deps(root, [t for ts in groups.values() for t in ts]))
     if python is None:
         notes.append(f"{_label(root, tree)}: test env did not build, lint only: {err[:300]}")
-        lint_only += [f"{d if root == tree.resolve() else f'{_label(root, tree)}/{d}'}: {_ENV_NOT_BUILT}"
+        lint_only += [f"{d if root == tree.resolve() else f'{_label(root, tree)}/{d}'}: {_ENV_NOT_BUILT}{public_cause(err)}"
                       for d in groups]
         return ran
     for d, tests in groups.items():
@@ -1708,13 +1709,17 @@ def _env_gap_cause(res: ValidationResult, root: Path, tree: Path, changed: list[
     names = res.tests["missing_modules"]
     if not names:
         return "the tests failed at import, not on a missing module"
-    removed = ["." + ".".join(Path(f).with_suffix("").parts) + "."
-               for f in changed if not (tree / f).is_file()]
+    here = root.relative_to(tree.resolve())
+    removed = []  # this project's modules the patch took away, as imported from its root or src/
+    for p in (Path(f) for f in changed if not (tree / f).is_file()):
+        if p.is_relative_to(here):
+            parts = p.relative_to(here).with_suffix("").parts
+            removed.append("." + ".".join(parts[1:] if parts[0] == "src" else parts) + ".")
     own: list[str] = []
     unsure: list[str] = []
     lacks: list[str] = []
     for n in names:
-        if any(f".{n}." in r for r in removed):
+        if any(r.startswith(f".{n}.") or r.endswith(f".{n}.") for r in removed):
             own.append(n)
         else:
             {"own": own, "folder": unsure, "": lacks}[_in_project(root, n.split(".")[0])].append(n)
