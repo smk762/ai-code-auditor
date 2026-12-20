@@ -200,10 +200,42 @@ def test_not_proven_before_merge_or_without_the_files(mirror) -> None:
         pytest.fail("ran")
 
     assert cp.prove(rec(side), mirror.path, never)["status"] == "pending"
-    assert cp.prove(rec("1234567deadbeef"), mirror.path, never)["status"] == "pending"
+    # a prefix is not an object id: pending would look like a mirror that hasn't synced
+    short = cp.prove(rec("1234567deadbeef"), mirror.path, never)
+    assert short["status"] == "failed" and "object id" in short["note"]
     missing = cp.prove(rec(mirror.guard, fixtures=["tests/gone.py"]), mirror.path, never)
     assert missing["status"] == "failed" and "tests/gone.py" in missing["note"]
     assert cp.prove(rec(mirror.guard), None, never)["status"] == "pending"
+
+
+def test_a_ref_name_commit_read_from_a_pack_is_not_proven(mirror, tmp_path: Path, monkeypatch) -> None:
+    """The nightly run re-reads the guard from the pack file. A symbolic commit must not resolve and be
+    marked proven against whatever that name points at now (HEAD, the branch, HEAD~N)."""
+    out = tmp_path / "reports"
+    child(out, "a", repo="r1")
+    child(out, "b", repo="r2")
+    cp.emit(out)
+    pid = "pack-class-ssrf"
+    monkeypatch.setattr("auditor.pack_gc.mirror_paths", lambda *_: {"r1": mirror.path})
+    called: list[str] = []
+
+    def would_prove(tree, base, tests):
+        called.append(tests[0])
+        t = "tests/test_guard.py::test_fires"
+        return SimpleNamespace(patched={t: "passed"}, repro=[t], notes=[])
+
+    for name in ("HEAD", "dev", "HEAD~3"):
+        called.clear()
+        data = load_pack(out, pid)
+        data["governance"]["class_guard"] = {
+            "r1": {"commit": name, "proof_test": "tests/test_guard.py", "fixtures": ["tests/bad.py"],
+                   "proof": {"status": "pending", "note": "recorded"}}}
+        (packs_dir(out) / f"{pid}.yaml").write_text(json.dumps(data))
+        rep = cp.run(out, runner=would_prove)
+        proof = load_pack(out, pid)["governance"]["class_guard"]["r1"]["proof"]
+        assert proof["status"] == "failed" and "object id" in proof["note"], (name, proof)
+        assert called == [], name
+        assert [(p["repo"], p["status"]) for p in rep["proofs"]] == [("r1", "failed")]
 
 
 @pytest.mark.parametrize("bad", ["../outside_test.py", "/abs/test_x.py", "tests/../../outside_test.py"])
