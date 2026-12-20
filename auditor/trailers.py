@@ -326,24 +326,53 @@ def pack_suffix(pack_id: str) -> str:
     return re.sub(r"[^a-z0-9]", "", str(pack_id or "").lower().rsplit("-", 1)[-1])[:12]
 
 
+def _fit_title_parts(verb: str, cls: str, suffix: str) -> tuple[str, str, str]:
+    """*verb*, *cls* and *suffix* shortened so ``verb(cls): [suffix]`` fits in :data:`PR_TITLE_CHARS`.
+
+    The path is cut separately and gets only the room left. A long ``+N`` gives way before the pack digest,
+    then the class, then the verb; each ident keeps one character so the title keeps its shape (#311)."""
+    def over(v: str, c: str, s: str) -> int:
+        tail = len(s) + 3 if s else 0  # " [" + s + "]"
+        return len(v) + len(c) + 4 + tail - PR_TITLE_CHARS  # "v(c): "
+
+    if suffix and over(verb, cls, suffix) > 0 and "+" in suffix:
+        suffix = suffix.split("+", 1)[0]
+    extra = over(verb, cls, suffix)
+    if extra > 0 and suffix:
+        suffix = suffix[:max(0, len(suffix) - extra)]
+        extra = over(verb, cls, suffix)
+    if extra > 0:
+        cut = min(extra, max(0, len(cls) - 1))
+        cls = cls[:len(cls) - cut]
+        extra -= cut
+    if extra > 0:
+        cut = min(extra, max(0, len(verb) - 1))
+        verb = verb[:len(verb) - cut]
+    return verb, cls, suffix
+
+
 def pr_title(*, pack_ids: list[str], finding_class: str = "", kind: str = "", file_path: str = "", repo: str = "",
              verb: str = "fix") -> str:
     """``<verb>(<class>): <path> [<pack suffix>]``, at most :data:`PR_TITLE_CHARS` characters (#311).
 
     Every part is a server-side fact: the class is a taxonomy id (else the pack's kind, else ``pack``), the path is
     the finding's file relative to its repo in path characters only (its middle cut when long), and the suffix is the
-    pack id's last segment (``+N`` for N more packs). The finding's title never goes in. The path is still the
-    scanned repo's own names: it can't break the line, add a trailer or a mention, but its words are the repo's."""
+    pack id's last segment (``+N`` for N more packs). A verb, class or suffix long enough that those fixed parts pass
+    the cap is shortened (the suffix first) so the total still holds. The finding's title never goes in. The path is
+    still the scanned repo's own names: it can't break the line, add a trailer or a mention, but its words are the repo's."""
     ids = [i for i in dict.fromkeys(str(x).strip() for x in pack_ids) if i]
     cls = next((c for c in (finding_class, kind) if _IDENT_RE.match(str(c or ""))), "pack")
     verb = verb if _IDENT_RE.match(verb) else "fix"
     suffix = pack_suffix(ids[0]) if ids else ""
     if len(ids) > 1:
         suffix += f"+{len(ids) - 1}"
+    # A 40-character verb and class, or a long "+N", make head+tail longer than the cap. Shorten them before the
+    # path gets a budget, and never hand _middle_cut a negative room (#311).
+    verb, cls, suffix = _fit_title_parts(verb, cls, suffix)
     head, tail = f"{verb}({cls}): ", f" [{suffix}]" if suffix else ""
     path = _rel_path(file_path, repo) or (f"{len(ids)} packs" if len(ids) > 1 else "")
-    room = PR_TITLE_CHARS - len(head) - len(tail)
-    return (head + _middle_cut(path, room)).rstrip() + tail
+    room = max(0, PR_TITLE_CHARS - len(head) - len(tail))
+    return ((head + _middle_cut(path, room)).rstrip() + tail)[:PR_TITLE_CHARS]
 
 
 def pack_found(output_dir: str | Path, pack_id: str) -> bool:

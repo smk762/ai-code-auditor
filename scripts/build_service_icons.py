@@ -31,7 +31,7 @@ BRANDS = {
 }
 GENERIC = {  # 24-unit line glyphs for services without a brand icon
     "shield": ["M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z", "M9 12l2 2 4-4"],
-    "braces": ["M8 4C6 4 5 5 5 7v2c0 1-1 2-2 2 1 0 2 1 2 2v2c0 2 1 3 3 3"
+    "braces": ["M8 4C6 4 5 5 5 7v2c0 1-1 2-2 2 1 0 2 1 2 2v2c0 2 1 3 3 3",
                "M16 4c2 0 3 1 3 3v2c0 1 1 2 2 2-1 0-2 1-2 2v2c0 2-1 3-3 3"],
     "cube": ["M12 3l8 4.5v9L12 21l-8-4.5v-9z", "M4 7.5l8 4.5 8-4.5M12 12v9"],
     "bell": ["M6 16v-5a6 6 0 0 1 12 0v5l2 2H4z", "M10 20a2 2 0 0 0 4 0"],
@@ -43,7 +43,10 @@ GENERIC_FOR = {"nudenet": "shield", "singguard": "shield", "openai": "braces", "
 def brand_path(slug: str) -> str:
     url = f"https://cdn.jsdelivr.net/npm/simple-icons@{SIMPLE_ICONS_VERSION}/icons/{slug}.svg"
     with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "ai-code-auditor"}), timeout=20) as r:
-        svg = r.read().decode("utf-8")
+        raw = r.read(256 * 1024 + 1)
+        if len(raw) > 256 * 1024:
+            raise ValueError(f"SVG for {slug} exceeded {256 * 1024} bytes")
+        svg = raw.decode("utf-8")
     m = re.search(r'<path d="([^"]+)"', svg)
     if not m or "<script" in svg:
         raise ValueError(f"unexpected SVG for {slug}")

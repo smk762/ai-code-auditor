@@ -109,6 +109,12 @@ def test_a_paused_running_or_hand_started_job_and_the_watchdog_itself_are_not_al
     assert list(got) == ["jobs"] and got["jobs"]["status"] == "ok"
 
 
+def test_a_snapshot_entry_without_a_unit_name_is_skipped_not_a_crash(tmp_path: Path) -> None:
+    got = _jobs(tmp_path, {"health": "fail", "state": "inactive", "runs": []}, _unit("batch-review", health="fail",
+                                                                                    result="exit-code"))
+    assert list(got) == ["jobs:ai-audit-batch-review"]
+
+
 def test_an_old_snapshot_is_a_failure_not_all_clear(tmp_path: Path) -> None:
     assert _jobs(tmp_path, _unit("fine"), at=NOW - timedelta(hours=4))["jobs:snapshot"]["status"] == "fail"
 
@@ -186,9 +192,15 @@ def test_a_webhook_the_sender_would_skip_is_down(monkeypatch) -> None:
 
 
 def test_a_bad_embedder_setting_is_its_own_failure_and_the_rest_are_still_probed(monkeypatch) -> None:
+    """A bad embedder setting fails only that probe. Services registered before it (the database) and after it
+    (a webhook the sender would skip) are still probed, and their results are not the embedder's."""
     monkeypatch.setenv("AI_AUDIT_FINDING_EMBEDDER", "olama")
+    monkeypatch.delenv("SCOUT_TOKEN", raising=False)
+    monkeypatch.setenv("AI_AUDIT_STATUS_WEBHOOKS", '[{"name": "scout", "url": "https://h.example/x", "token_env": "SCOUT_TOKEN"}]')
     deps = {d.id: d for d in service_checks.dependencies()}
-    assert "database" in deps and "olama" in deps["embedder"].probe()
+    database, embedder, webhook = deps["database"].probe(), deps["embedder"].probe(), deps["webhook-scout"].probe()
+    assert database == "" and "olama" in embedder and "olama" not in database
+    assert "SCOUT_TOKEN is unset" in webhook and "olama" not in webhook and "settings can't be read" not in webhook
 
 
 def test_a_redirect_is_followed_to_the_service_but_not_for_a_webhook(monkeypatch) -> None:
@@ -238,14 +250,37 @@ def test_since_is_when_it_was_first_found_and_starts_again_after_a_recovery(tmp_
 
 
 def test_every_failure_is_an_alert_and_services_come_before_other_checks(tmp_path: Path) -> None:
-    _report(tmp_path, watchdog.Check("spend:xai:credit", "fail", "out of credit"),
+    """Kind rank, not name: a service before a job before another check.
+
+    ``prices:m`` warns with alert_key='unpriced' and is not a service or a job, so it is a notice the webhooks send
+    once, not an alert (auditor/alerts.py). A failure outranks a warning; that order is
+    ``test_every_failure_is_an_alert_and_fails_sort_before_warns_then_by_kind``.
+    """
+    _report(tmp_path, watchdog.Check("aaa:named-first", "fail", "a check that would lead a name sort"),
             watchdog.Check("prices:m", "warn", "no price", alert_key="unpriced"),
+            watchdog.Check("services:redis", "fail", "Redis is down"),
+            watchdog.Check("jobs:ai-audit-rest", "fail", "rest: off"),
+            watchdog.Check("audit-api: reachable", "fail", "no container"),
+            watchdog.Check("spend:xai:credit", "fail", "out of credit"), watchdog.Check("poll", "ok", "fine"))
+    got = alerts.open_alerts(tmp_path)["alerts"]
+    assert [(a["name"], a["kind"]) for a in got] == [
+        ("services:redis", "service"), ("audit-api: reachable", "service"), ("jobs:ai-audit-rest", "job"),
+        ("aaa:named-first", "check"), ("spend:xai:credit", "check")]
+    assert "prices:m" not in {a["name"] for a in got}
+
+
+def test_every_failure_is_an_alert_and_fails_sort_before_warns_then_by_kind(tmp_path: Path) -> None:
+    """Worst first, not services-first and not by name: a failure before a warning, then service, job, check."""
+    _report(tmp_path, watchdog.Check("aaa:would-lead-a-name-sort", "fail", "a check, not a service"),
+            watchdog.Check("spend:xai:credit", "fail", "out of credit"),
             watchdog.Check("services:redis", "warn", "Redis is down"), watchdog.Check("jobs:ai-audit-rest", "fail", "rest: off"),
             watchdog.Check("audit-api: reachable", "fail", "no container"), watchdog.Check("poll", "ok", "fine"))
     got = alerts.open_alerts(tmp_path)["alerts"]
-    assert [(a["name"], a["kind"]) for a in got] == [
-        ("audit-api: reachable", "service"), ("jobs:ai-audit-rest", "job"), ("spend:xai:credit", "check"),
-        ("services:redis", "service")]
+    # critical before warn, then _RANK (service, job, check). aaa would lead a name sort; it does not.
+    assert [(a["name"], a["kind"], a["level"]) for a in got] == [
+        ("audit-api: reachable", "service", "critical"), ("jobs:ai-audit-rest", "job", "critical"),
+        ("aaa:would-lead-a-name-sort", "check", "critical"), ("spend:xai:credit", "check", "critical"),
+        ("services:redis", "service", "warn")]
 
 
 def test_a_stopped_watchdog_is_the_first_alert(tmp_path: Path) -> None:
@@ -286,3 +321,16 @@ def test_an_outside_providers_key_is_probed_without_a_paid_call_and_a_dead_one_i
     reply.status_code = 401
     why = probe_provider_key("xai")
     assert "401" in why and "k-secret" not in why
+
+
+def test_database_probe_returns_a_status_for_a_bad_url(monkeypatch):
+    import dataclasses
+
+    from auditor import settings
+
+    real = settings.get_settings()
+    monkeypatch.setattr(settings, "get_settings",
+                        lambda: dataclasses.replace(real, database_url="nosuchdialect://user:hunter2@host/db"))
+    probe = next(d for d in service_checks.dependencies() if d.id == "database").probe
+    out = probe()
+    assert out and "hunter2" not in out

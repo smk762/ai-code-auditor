@@ -292,3 +292,51 @@ def test_malformed_sidecar_degrades_to_no_policy_data(eco: Path, body: str) -> N
     d = ui_topology.topology_data(eco)
     assert _edges(d, "violation") == [] and d["topology_generated_at"] is None
     assert _edges(d, "flow")  # the rest of the map still builds
+
+
+def test_brand_path_caps_the_svg_download(monkeypatch) -> None:
+    # pack-ai-code-auditor-78ec8109f3
+    huge = b'<svg><path d="M0 0"/></svg>' + b"a" * (256 * 1024)
+    seen: list[int | None] = []
+
+    class _Huge:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n: int | None = None) -> bytes:
+            seen.append(n)
+            return huge if n is None or n < 0 else huge[:n]
+
+    monkeypatch.setattr(build_service_icons.urllib.request, "urlopen", lambda *a, **k: _Huge())
+    with pytest.raises(ValueError, match="exceeded"):
+        build_service_icons.brand_path("ollama")
+    assert seen and seen[0] is not None and seen[0] > 0
+
+
+def test_facets_never_read_a_tracked_symlink_out_of_the_repo(tmp_path: Path, monkeypatch) -> None:
+    # pack-ai-code-auditor-c874b91fbb
+    import subprocess
+    outside = tmp_path / "outside.py"
+    outside.write_text("from fastapi import FastAPI\napp = FastAPI()\n")
+    repo = tmp_path / "mirrors" / "svc"
+    repo.mkdir(parents=True)
+    (repo / "link.py").symlink_to(outside)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "link.py"], check=True)
+
+    class _Cfg:
+        repos = [RepoConfig("svc", str(repo))]
+        output_dir = str(tmp_path / "reports")
+
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
+    doc = tmp_path / "ecosystem.md"
+    doc.write_text("# Eco\n")
+    monkeypatch.setattr(ui_topology, "ECOSYSTEM_DOC", doc)
+    out = tmp_path / "reports"
+    out.mkdir()
+    nodes = {n["id"]: n for n in ui_topology.topology_data(out)["nodes"]}
+    facets = {f["facet"] for f in nodes["svc"].get("facets", [])}
+    assert "API" not in facets

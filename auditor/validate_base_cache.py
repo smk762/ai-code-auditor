@@ -37,6 +37,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import safe_join
+
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -52,7 +54,7 @@ def validator_version() -> str:
     here = Path(__file__).parent  # read, not imported: validator imports this module
     h = hashlib.sha256()
     for name in ("validator.py", "netns.py", Path(__file__).name):
-        h.update((here / name).read_bytes())
+        h.update(safe_join(here, name, label="validator source").read_bytes())
     return h.hexdigest()[:16]
 
 

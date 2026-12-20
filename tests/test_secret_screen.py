@@ -251,6 +251,38 @@ def test_a_key_in_grep_output_or_with_header_fields_in_an_escaped_string_is_repl
         assert out.text.count("\n") == text.count("\n")
 
 
+@pytest.mark.parametrize("first, rest", [
+    ("{p}:", "{p}:"), ("{p}-", "{p}-"),                # a match on every line, or context lines
+    ("{p}:", "{p}-"), ("{p}:{n}:", "{p}-{n}-"),        # the header matched, the body is its context
+    ("{p}-{n}-", "{p}-{n}-"), ("{n}:", "{n}-"),
+])
+def test_a_key_behind_any_grep_prefix_is_replaced(first: str, rest: str) -> None:
+    lines = [(rest if n > 9 else first).format(p="keys/v2-prod-1/id-12.pem", n=n) + ln
+             for n, ln in enumerate(PEM.splitlines(), 9)]
+    whole = "before\n" + "\n".join(lines) + "\nafter"
+    cut = "before\n" + "\n".join(lines[:-1]) + "\n"
+    for text in (whole, cut, json.dumps({"out": whole}), json.dumps(json.dumps({"out": whole}))):
+        out = secret_screen.screen_text(text)
+        assert _leaks(out.text) == [] and [h.kind for h in out.hits] == ["private-key"], text[:60]
+        assert out.text.count("\n") == text.count("\n") and "before" in out.text
+    assert secret_screen.screen_text(whole).text.endswith("\nafter")
+
+
+def test_a_header_behind_a_prefix_with_no_key_after_it_is_not_a_hit() -> None:
+    head = PEM.splitlines()[0]
+    for text in (f"a.py:{head}\na.py:def load(path):\na.py-    return 1\n", f"see the key: {head}\nthen call load()\n",
+                 f"a.py:3:{head}\nb.py:4:def load(path):\n"):
+        assert secret_screen.screen_text(text).text == text
+
+
+def test_many_headers_behind_long_prefixes_are_screened_quickly() -> None:
+    import time
+    text = (":1-2" * 300 + PEM.splitlines()[0] + "\n") * 200
+    start = time.perf_counter()
+    secret_screen.screen_text(text, cache=False)
+    assert time.perf_counter() - start < 5
+
+
 def test_a_long_line_of_double_slashes_is_screened_in_linear_time() -> None:
     import time
     start = time.perf_counter()

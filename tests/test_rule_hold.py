@@ -150,7 +150,24 @@ def test_the_hold_is_gone_the_next_night(loop):
 
 def test_a_pack_not_from_a_scanner_rule_never_holds_anything(loop):
     out, night = loop
-    night(NIGHT1, ["llm"], judged=("llm",))  # its title and feedback both name rules
+    # Written before the session: not a scanner pack, but the title names the rule pack "a" came from, in the
+    # same repo. A hold on that text would skip "a". The session's own false_positive feedback names another rule.
+    llm = yaml.safe_load((out / "agent_packs" / "llm.yaml").read_text())
+    a = yaml.safe_load((out / "agent_packs" / "a.yaml").read_text())
+    assert (out / "agent_packs" / "llm.yaml").is_file()
+    assert llm["provenance"]["source"] == "llm" and rule_hold.scanner_rule(llm) == ("", "")
+    assert rule_hold.scanner_rule(a) == ("suite", RULE) and a["repo"]["name"] == llm["repo"]["name"]
+    assert RULE in llm["narrative"]["title"]
+    rep, worked = night(NIGHT1, ["llm"], judged=("llm",))
+    assert worked == ["llm"] and [o.pick.id for o in rep.outcomes] == ["llm"]
+    assert rep.outcomes[0].status_after == "wontfix" and rep.preflight == []
+    assert yaml.safe_load((out / "agent_packs" / "llm.yaml").read_text())["status"] == "wontfix"
+    fb = pack_feedback.for_pack(out, "llm")
+    assert fb[-1]["category"] == "false_positive" and fb[-1]["agent"] == AGENT
+    assert "wildcard-cors" in fb[-1]["message"]  # feedback names a rule; only provenance may count
+    # judged, and still no hold, before later sessions share this night (they must not be what erases one)
+    assert not (out / "pack_loop" / f"rule-holds-{NIGHT1}.jsonl").exists()
+    assert not list((out / "agent_packs").glob("pack-rule-fix-*.yaml"))
     rep, worked = night(NIGHT1, ["a", "b", "other-rule"])
     assert rep.preflight == [] and worked == ["a", "b", "other-rule"]
     assert not list((out / "agent_packs").glob("pack-rule-fix-*.yaml"))

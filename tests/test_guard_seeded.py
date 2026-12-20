@@ -274,7 +274,9 @@ def test_a_hit_on_the_host_files_own_code_never_moves_a_seed(tmp_path: Path, mon
     out, mirrors, seeds = _rule_only_guard(tmp_path, monkeypatch)
     r = _run(out, mirrors, seeds,
              rule_runner=lambda src, path, rule: [] if "/" in path else [gs_hit(1, "S110", "")])
-    assert all(s["status"] == "missed" and s["skipped_sites"] == [] for s in r["guards"][0]["seeds"])
+    seeds_out = r["guards"][0]["seeds"]
+    assert seeds_out  # all() over an empty list is True and would hide a run that planted nothing
+    assert all(s["status"] == "missed" and s["skipped_sites"] == [] for s in seeds_out)
 
 
 def test_a_fix_left_in_a_file_the_rule_skips_is_not_counted_as_silence(tmp_path: Path, monkeypatch) -> None:
@@ -299,6 +301,26 @@ def test_an_unmerged_guard_is_invalid(tmp_path: Path, monkeypatch) -> None:
     assert g["status"] == "invalid" and "isn't on the mirror" in g["note"]
 
 
+def _replace_present(text: str, old: str, new: str) -> str:
+    # str.replace is a no-op when *old* is missing, and again when it equals *new*. Either leaves a
+    # regression test asserting on a rewrite that never happened.
+    assert old and old in text
+    replaced = text.replace(old, new)
+    assert replaced != text
+    return replaced
+
+
+def test_a_missing_rewrite_target_is_not_a_silent_noop() -> None:
+    marker = '    files = sorted((REPO / "pkg").rglob("*.py"))\n'
+    with pytest.raises(AssertionError):
+        _replace_present("def test_repo_is_clean():\n    pass\n", marker, "listed\n")
+    with pytest.raises(AssertionError):
+        _replace_present("commit: abc\n", "deadbeef", "cafebabe")
+    with pytest.raises(AssertionError):
+        _replace_present("commit: abc\n", "abc", "abc")
+    assert _replace_present(f"keep\n{marker}tail\n", marker, "listed\n") == "keep\nlisted\ntail\n"
+
+
 def test_a_guard_test_that_lists_files_with_git_runs_on_the_export(tmp_path: Path, monkeypatch) -> None:
     # #771: the export is class_packs._export's, which was a bare ``git archive``; a proof test listing the
     # repo with ``git ls-files`` (as ``tests/repo_files.repo_files()`` does) exited 128 there, so the guard read
@@ -310,10 +332,11 @@ def test_a_guard_test_that_lists_files_with_git_runs_on_the_export(tmp_path: Pat
     repo = tmp_path / "mirror" / "demo"
     old = _git(repo, "rev-parse", "HEAD")
     test = repo / "tests/test_guard.py"
-    test.write_text(test.read_text().replace('    files = sorted((REPO / "pkg").rglob("*.py"))\n', listed))
+    marker = '    files = sorted((REPO / "pkg").rglob("*.py"))\n'
+    test.write_text(_replace_present(test.read_text(), marker, listed))
     _git(repo, "commit", "-qam", "list with git")
     pack = out / "agent_packs/pack-class-silent-failure.yaml"
-    pack.write_text(pack.read_text().replace(old, _git(repo, "rev-parse", "HEAD")))
+    pack.write_text(_replace_present(pack.read_text(), old, _git(repo, "rev-parse", "HEAD")))
     g = _run(out, mirrors, seeds)["guards"][0]
     assert g["status"] == "ok", g
     assert {s["seed"]: s["status"] for s in g["seeds"]} == {"t_except_pass": "caught", "t_except_continue": "caught"}

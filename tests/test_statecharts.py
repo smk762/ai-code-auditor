@@ -66,3 +66,26 @@ def test_an_anchor_left_only_in_else_or_finally_prose_does_not_count(tmp_path, m
     # a block that held only prose becomes pass; a real statement beside prose stays, in order
     gen.in_order("m.py", "f", ["return 1", "else:", "pass", "return 2", "return 3", "return 4",
                                "return 5", "else:", "pass", "finally:", "pass"])
+
+
+def test_render_refuses_when_every_status_is_claimable(monkeypatch) -> None:
+    """lifecycle reads CLAIMABLE_STATUSES from agent_pack. If nothing is held, note right of held[-1] must
+    SystemExit like the other consistency checks, not IndexError."""
+    import auditor.agent_pack as agent_pack
+
+    monkeypatch.setattr(agent_pack, "CLAIMABLE_STATUSES", frozenset(agent_pack.PACK_STATUSES))
+    with pytest.raises(SystemExit, match="no status is held"):
+        gen.render()
+
+
+def test_render_refuses_a_resolved_note_when_resolved_is_not_a_status(monkeypatch) -> None:
+    """The note hardcodes 'resolved'. A rename upstream that also updates MEANING and EDGES must still fail
+    the render instead of emitting a phantom state."""
+    import auditor.agent_pack as agent_pack
+
+    statuses = tuple(s for s in agent_pack.PACK_STATUSES if s != "resolved")
+    monkeypatch.setattr(agent_pack, "PACK_STATUSES", statuses)
+    monkeypatch.setattr(gen, "MEANING", {k: v for k, v in gen.MEANING.items() if k != "resolved"})
+    monkeypatch.setattr(gen, "EDGES", tuple(edge for edge in gen.EDGES if "resolved" not in edge[:2]))
+    with pytest.raises(SystemExit, match="note names 'resolved'"):
+        gen.render()

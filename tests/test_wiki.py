@@ -150,6 +150,27 @@ def test_note_key_matches_eval_cache_and_legacy_notes_are_reused(tmp_path: Path)
     assert notes_mod.load_notes(repo, out)[0]["summary"] == "s"
 
 
+def test_notes_never_read_or_write_outside_the_notes_dir(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-b4e6848926
+    repo_dir = tmp_path / "svc"
+    repo_dir.mkdir()
+    (repo_dir / "app.py").write_text(APP)
+    repo = RepoConfig("../outside", str(repo_dir))
+    out = tmp_path / "reports"
+    notes_mod.notes_dir(out).mkdir(parents=True)
+    outside = out / "wiki" / "outside"
+    outside.mkdir(parents=True)
+    key = notes_mod.note_key("app.py", APP)
+    (outside / f"{key}.json").write_text(json.dumps({"path": "app.py", "summary": "leaked", "role": "r",
+                                                     "key_symbols": [], "interfaces": [], "dependencies": []}))
+    jobs, cached, _ = notes_mod.scan_notes(repo, out)
+    assert cached == 0 and jobs
+    job = notes_mod.NoteJob("../outside", "app.py", APP, key)
+    assert notes_mod.save_note(job, json.dumps({"summary": "s", "role": "r", "key_symbols": [],
+                                                "interfaces": [], "dependencies": []}), out) is False
+    assert not (outside / f"{key}.json").read_text().startswith('{"summary": "s"')
+
+
 def test_save_note_rejects_bad_replies(tmp_path: Path) -> None:
     job = notes_mod.NoteJob("svc", "app.py", APP, "k1")
     assert notes_mod.save_note(job, "not json", tmp_path) is False

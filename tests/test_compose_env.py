@@ -49,5 +49,9 @@ def test_suite_file_is_still_an_env_file():
     # and before .env (a checkout's .env still wins over both)
     user = "${HOME}/.config/argus/suite.env"
     assert paths.index("/etc/argus/suite.env") < paths.index(user) < paths.index(".env")
-    assert all(f.get("required") is False for f in env_files if isinstance(f, dict))
+    # A bare string is required by default, so a missing suite file (or .env) would fail compose startup.
+    # Skipping non-dicts let that through; every entry must be an optional dict.
+    assert all(isinstance(f, dict) and f.get("required") is False for f in env_files), (
+        f"every env_file must be a dict with required: false, not a required string: {env_files!r}"
+    )
     assert paths.index("/etc/argus/suite.env") < paths.index(".env"), "a checkout's .env must override the suite file"

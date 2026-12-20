@@ -348,3 +348,23 @@ def test_plain_copy_gets_no_repository(tmp_path) -> None:
     (tmp_path / "plain/a.py").write_text("A = 1\n")
     export_tree(resolve_base(tmp_path / "plain"), tmp_path / "plain", tmp_path / "tree")
     assert (tmp_path / "tree/a.py").exists() and not (tmp_path / "tree/.git").exists()
+
+
+def test_export_never_follows_a_walk_name_out_of_the_tree(tmp_path, monkeypatch) -> None:
+    # pack-ai-code-auditor-3b8a24d838
+    src = tmp_path / "plain"
+    src.mkdir()
+    (src / "a.py").write_text("A = 1\n")
+    escaped = tmp_path / "escaped"
+    escaped.symlink_to(tmp_path / "outside")
+    (tmp_path / "outside").mkdir()
+    real_walk = os.walk
+
+    def walk(path, *a, **k):
+        yield from real_walk(path, *a, **k)
+        if Path(path).resolve() == (tmp_path / "tree").resolve():
+            yield str(tmp_path / "tree"), [], ["../escaped"]
+
+    monkeypatch.setattr(validate_base.os, "walk", walk)
+    export_tree(resolve_base(src), src, tmp_path / "tree")
+    assert escaped.is_symlink()

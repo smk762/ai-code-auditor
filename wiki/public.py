@@ -234,7 +234,10 @@ def github_visibility(repo: str, token: str = "") -> str | None:
                                           **({"Authorization": f"Bearer {token}"} if token else {})})
     try:
         with http_open.urlopen(req, timeout=15) as resp:
-            return json.loads(resp.read().decode("utf-8")).get("visibility")
+            raw = resp.read(1 * 1024 * 1024 + 1)
+        if len(raw) > 1 * 1024 * 1024:
+            return None
+        return json.loads(raw.decode("utf-8")).get("visibility")
     except (urllib.error.URLError, OSError, ValueError):
         return None
 
@@ -328,7 +331,13 @@ def export(output_dir: str | Path, out: str | Path | None = None, *, denylist_pa
                                     "the export")
             continue
         # the public variant (built from scrubbed inputs) wins over the internal pages
-        base = src / "_public" / name if (src / "_public" / name / "INDEX.json").is_file() else src / name
+        try:
+            public_base = safe_join(src, f"_public/{name}", label="wiki repo")
+            internal_base = safe_join(src, name, label="wiki repo")
+        except PathRefused:
+            report.skipped[name] = "repo name is not a safe wiki path"
+            continue
+        base = public_base if (public_base / "INDEX.json").is_file() else internal_base
         # every reason below ends with what to do; a full build rewrites each page's INDEX entry
         rebuild = f"`ai-audit wiki build --public --repos {name}` (--dry-run first; it is paid)"
         try:

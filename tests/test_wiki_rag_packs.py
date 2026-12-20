@@ -91,3 +91,13 @@ def test_unreadable_index_retires_nothing(fake, tmp_path: Path) -> None:
     rag.ingest(tmp_path, {"svc": {"overview"}})
     rag.ingest(tmp_path)
     assert fake.deleted == []
+
+
+def test_documents_never_read_an_index_outside_the_wiki_dir(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-347775234a
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "INDEX.json").write_text(json.dumps({"pages": [{"slug": "overview", "file": "overview.md"}]}))
+    (outside / "overview.md").write_text("# O\n\n## Setup\nleaked\n")
+    (tmp_path / "wiki").mkdir()
+    assert rag.documents_for_repo(tmp_path, "../outside") == []

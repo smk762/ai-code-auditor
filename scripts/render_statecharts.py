@@ -96,8 +96,12 @@ def lifecycle() -> str:
         sources = [s for s in PACK_STATUSES if s in CLAIMABLE_STATUSES] if frm == "CLAIMABLE" else [frm]
         lines += [f"    {s} --> {to} : {how}" for s in sources]
     held = [s for s in PACK_STATUSES if s not in CLAIMABLE_STATUSES]
+    if not held:
+        raise SystemExit("no status is held: update scripts/render_statecharts.py")
     lines += [f"    note right of {held[-1]}", f"        {' and '.join(held)} are held: a claim is refused unless forced",
               "    end note"]
+    if "resolved" not in PACK_STATUSES:
+        raise SystemExit("note names 'resolved', not a pack status: update scripts/render_statecharts.py")
     lines += ["    note left of resolved",
               f"        a person can resolve from any status, with a reason of {MIN_OVERRIDE_CHARS}+ characters",
               "    end note"]

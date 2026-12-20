@@ -80,14 +80,19 @@ def _database() -> str:
 
     url = get_settings().database_url
     args = {"connect_timeout": int(TIMEOUT_S)} if url.startswith("postgres") else {}
-    engine = create_engine(url, connect_args=args)
+    engine = None
     try:
+        try:
+            engine = create_engine(url, connect_args=args)
+        except SQLAlchemyError as exc:  # a bad URL: its message quotes the URL, which can hold the password
+            return f"{type(exc).__name__}: the database URL is not usable"
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
     except SQLAlchemyError as exc:
         return f"{type(exc).__name__}: {str(exc).splitlines()[0][:200]}"
     finally:
-        engine.dispose()
+        if engine is not None:
+            engine.dispose()
     return ""
 
 
@@ -300,7 +305,7 @@ def check_jobs(output_dir: str | Path, *, now: datetime | None = None) -> list[d
     if at is None or (now - at).total_seconds() > SNAPSHOT_STALE_S:
         return [{"name": "jobs:snapshot", "status": "fail", "next_step": step, "alert_key": "stale",
                  "detail": f"the timers snapshot is from {snap.get('generated_at')}, so no job was checked"}]
-    units = [u for u in snap.get("units") or [] if u.get("unit") != WATCHDOG_UNIT]
+    units = [u for u in snap.get("units") or [] if u.get("unit") and u.get("unit") != WATCHDOG_UNIT]
     out: list[dict[str, Any]] = []
     for u in units:
         if problem := _job_problem(u, now):

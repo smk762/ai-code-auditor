@@ -3,6 +3,7 @@ recomputed after the pack loop and just before the nightly tags, with no model c
 (and so the tags' unit), and the tag route refuses on the trust report it left stale."""
 from __future__ import annotations
 
+import ast
 import functools
 import json
 import sys
@@ -149,10 +150,32 @@ def test_trust_metrics_switched_off_fails_the_recompute(local: Path, monkeypatch
     assert "trust_metrics" in rep["failed"] and "AI_AUDIT_TRUST_METRICS" in rep["steps"]["trust_metrics"]["error"]
 
 
+_MODEL_CLIENTS = ("llm_client", "outside_models", "anthropic", "fix_loop", "pack_loop", "conductor")
+
+
+def _model_clients_in(src: str) -> list[str]:
+    """Forbidden model-client names anywhere in *src*.
+
+    The whole text is checked. ``src.split('\"\"\"', 2)[2]`` dropped every line above the first
+    triple-quoted string, so an import written there never reached the assertion, and raised
+    IndexError when the file had fewer than two such quotes — a broken check, not a clean module.
+    """
+    return [name for name in _MODEL_CLIENTS if name in src]
+
+
 def test_the_recompute_imports_no_model_client() -> None:
     src = (ROOT / "auditor/trust_recompute.py").read_text()
-    for name in ("llm_client", "outside_models", "anthropic", "fix_loop", "pack_loop", "conductor"):
-        assert name not in src.split('"""', 2)[2], name
+    assert _model_clients_in(src) == []
+
+
+def test_the_import_guard_sees_a_forbidden_import_above_the_docstring() -> None:
+    """An import above the module docstring is still an import; a file with no docstring is still checked."""
+    for name in _MODEL_CLIENTS:
+        above = f'import {name}\n"""recompute, no model call"""\n\nx = 1\n'
+        assert name in _model_clients_in(above), name
+    # fewer than two """ used to raise IndexError, so the check could not say the module was clean
+    assert _model_clients_in("x = 1\n") == []
+    assert _model_clients_in('from auditor import outside_models\n"""doc"""\n') == ["outside_models"]
 
 
 def test_no_model_fails_loudly_when_conductor_guard_target_is_missing() -> None:
@@ -286,10 +309,21 @@ def test_the_recompute_and_the_batch_tail_hold_one_build_lock(local: Path, monke
     monkeypatch.setattr(autonomy, "refresh_quietly", lambda out: during.append(held()) or {})
     assert trust_recompute.run(local)["ok"] and during == [True] and not held()
     # the batch review's tail takes the same lock around the same five steps
-    tail = (ROOT / "pipelines/nightly_repo_audit.py").read_text()
-    block = tail[tail.index("with build_lock(cfg.output_dir):"):tail.index("# Gates last")]
+    tail = ast.parse((ROOT / "pipelines/nightly_repo_audit.py").read_text())
+    lock_nodes = [
+        node for node in ast.walk(tail)
+        if isinstance(node, ast.With)
+        and any(ast.unparse(item.context_expr) == "build_lock(cfg.output_dir)" for item in node.items)
+    ]
+    assert len(lock_nodes) == 1
+    calls = {
+        ast.unparse(call)
+        for stmt in lock_nodes[0].body
+        for call in ast.walk(stmt)
+        if isinstance(call, ast.Call)
+    }
     for step in ("refresh_trust", "refresh_cost", "refresh_comparisons", "refresh_autonomy", "refresh_usage_store"):
-        assert "        logger.info(" in block and f"{step}(cfg.output_dir)" in block, step
+        assert f"{step}(cfg.output_dir)" in calls, step
 
 
 def test_a_step_no_tag_or_rank_reads_fails_without_stopping_the_tags(local: Path, monkeypatch, capsys) -> None:
