@@ -18,6 +18,18 @@ from auditor.repo_paths import MirrorsUnreadable
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# #921: ``mirror_paths(...) or None`` makes an empty mirror set mean "no filter". The call, a wrapper such as
+# ``set(...)``, and the ``or None`` may sit on different lines. Bounded so a later unrelated ``or None`` is not a hit.
+_MIRROR_OR_NONE = re.compile(
+    r"\bmirror_paths\((?:[^()]|\([^()]*\))*\)(?:\s*\))*\s*or\s+None\b"
+)
+
+
+def _mirror_or_none_lines(text: str) -> list[int]:
+    """1-based lines where ``mirror_paths(...)`` falls back to ``or None``, including when that is split across lines."""
+    return [text.count("\n", 0, m.start()) + 1 for m in _MIRROR_OR_NONE.finditer(text)]
+
+
 CONFIGS = {
     "broken_yaml": "mirrors: [oops\n",
     "not_a_mapping": "- a list\n",
@@ -79,23 +91,35 @@ def test_awaiting_evidence_skips_rather_than_revalidate_every_labelled_pr(tmp_pa
 
 
 def test_no_pass_turns_an_empty_mirror_set_into_no_filter() -> None:
-    """The #921 form: a line that reads ``mirror_paths(...)`` and falls back to ``or None`` makes "no mirrors" mean
-    every repo. Scope to ``suite_repos`` instead. Every first-party file is read, as the waiver ratchet does."""
+    """The #921 form: ``mirror_paths(...) or None`` makes "no mirrors" mean every repo, even when the call and the
+    fallback are split across lines. Scope to ``suite_repos`` instead. Every first-party file is read, as the
+    waiver ratchet does."""
     from tests.repo_files import repo_files
 
-    form = re.compile(r"\bmirror_paths\(.*\bor\s+None\b")
     me = Path(__file__).resolve()
     hits = [f"{p.relative_to(ROOT)}:{n}" for p in repo_files("*.py") if p.resolve() != me
             and "fixtures" not in p.relative_to(ROOT).parts
-            for n, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1) if form.search(line)]
+            for n in _mirror_or_none_lines(p.read_text(encoding="utf-8", errors="replace"))]
     assert not hits, f"no mirrors read as every repo (#921): use repo_paths.suite_repos: {hits}"
 
 
 def test_the_guard_sees_the_nested_and_wrapped_forms() -> None:
-    form = re.compile(r"\bmirror_paths\(.*\bor\s+None\b")
     for line in ("repos = set(mirror_paths(Path(p))) or None", "r = sorted(mirror_paths()) or None",
                  "repos = list(repo_paths.mirror_paths(x)) or None"):
-        assert form.search(line), line
+        assert _MIRROR_OR_NONE.search(line), line
+
+
+def test_the_guard_sees_the_form_split_across_lines() -> None:
+    """The #921 form is still a hit when ``or None`` is on the next line, or the call itself is broken across lines."""
+    for text in (
+        "paths = mirror_paths(cfg)\n    or None",
+        "paths = mirror_paths(\n    cfg\n) or None",
+        "repos = set(mirror_paths(Path(p)))\n    or None",
+        "repos = list(\n    repo_paths.mirror_paths(x)\n) or None",
+    ):
+        assert _mirror_or_none_lines(text), text
+    # a later, unrelated fallback is not this form: the match stays bounded to the call
+    assert not _mirror_or_none_lines("paths = mirror_paths(cfg)\n\ndef f():\n    return name or None\n")
 
 
 def test_an_error_the_loader_does_not_name_is_still_no_mirrors_to_walk(monkeypatch) -> None:
