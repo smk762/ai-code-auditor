@@ -586,7 +586,10 @@ _PLAIN_REQ_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9_,-]+\])?
 # A fixed list, never the import name itself: a patch's imports must not pick what pip installs.
 _IMPORT_DISTS = {"yaml": "pyyaml", "toml": "toml", "tomli": "tomli", "requests": "requests",
                  "jsonschema": "jsonschema", "httpx": "httpx", "PIL": "pillow", "numpy": "numpy"}
-_IMPORT_RE = re.compile(r"^\s*(?:import|from)\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
+# Dotted names too (`import auditor.x`, `from auditor.x import run`): the top-level token alone
+# never names the module file under that package.
+_IMPORT_RE = re.compile(
+    r"^\s*(?:import|from)\s+([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)", re.MULTILINE)
 
 
 def _workflow_home(root: Path) -> Path | None:
@@ -696,13 +699,47 @@ def loose_tests(root: Path, files: list[str]) -> dict[str, list[str]]:
     return groups
 
 
+def _local_import_files(root: Path, importer: Path, mod: str) -> list[Path]:
+    """Files *mod* names under *root*, or ``[]`` when it is not a local import.
+
+    Beside *importer* first (a loose test puts its directory on ``sys.path``): ``mod.py``, then the
+    package ``mod/__init__.py``. Then the same two at the repository root, which pytest and an
+    explicit ``sys.path`` insert make importable, including a package path like ``auditor.x``.
+    Parent ``__init__.py`` files are included because importing the child runs them. A hit wins
+    over the third-party map.
+    """
+    parts = mod.split(".")
+    bases: list[Path] = []
+    parent = importer.parent
+    if parent.parts not in ((), (".",)):  # a test at the root has no distinct sibling directory
+        bases.append(parent)
+    bases.append(Path())
+    for base in bases:
+        acc = base
+        parents: list[Path] = []
+        for part in parts[:-1]:
+            init = acc / part / "__init__.py"
+            if tree_file(root, init):
+                parents.append(init)
+            acc = acc / part
+        leaf_py = acc / f"{parts[-1]}.py"
+        leaf_init = acc / parts[-1] / "__init__.py"
+        if tree_file(root, leaf_py):
+            return [*parents, leaf_py]
+        if tree_file(root, leaf_init):
+            return [*parents, leaf_init]
+    return []
+
+
 def loose_test_deps(root: Path, tests: list[str]) -> list[str]:
     """What a markerless root's tests need: the packages its CI installs by name, plus the
     distributions of known third-party modules the test files import (:data:`_IMPORT_DISTS`)."""
     deps = ci_tool_deps(root)
     have = {_dist_name(d) for d in deps}
-    # The tests, and the modules beside them they import: argus-cull's test_make_fixture imports
+    # The tests, and the modules they import. Beside them: argus-cull's test_make_fixture imports
     # make_fixture, which imports PIL, so reading the test file alone missed Pillow (6 tests skipped).
+    # A package (``mod/__init__.py``) and a root-level module (sys.path, or ``auditor.x``) are local
+    # too; only a name that names neither falls back to the third-party map.
     files = [Path(t) for t in tests]
     seen: set[Path] = set()
     while files:
@@ -716,10 +753,10 @@ def loose_test_deps(root: Path, tests: list[str]) -> list[str]:
         except OSError:
             continue
         for mod in _IMPORT_RE.findall(text):
-            if tree_file(root, rel.parent / f"{mod}.py"):
-                files.append(rel.parent / f"{mod}.py")
+            if local := _local_import_files(root, rel, mod):
+                files.extend(local)
                 continue
-            dist = _IMPORT_DISTS.get(mod)
+            dist = _IMPORT_DISTS.get(mod.split(".", 1)[0])
             if dist and dist not in have:  # a CI pin of the same package wins
                 have.add(dist)
                 deps.append(dist)
