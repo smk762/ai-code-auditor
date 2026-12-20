@@ -161,6 +161,84 @@ def test_a_hunk_line_that_looks_like_a_file_header_stays_in_the_fingerprint() ->
     assert merge_trust.fingerprint(added) != merge_trust.fingerprint(context)
 
 
+class _Tree:
+    """A git checkout of one commit, to apply patches to."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        path.mkdir()
+        self.git("init", "-q", "-b", "dev")
+        self.write("x.py", b"a\nb\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+
+    def git(self, *args: str) -> bytes:
+        return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "core.autocrlf=false", *args],
+                              cwd=self.path, check=True, capture_output=True, timeout=60).stdout
+
+    def write(self, name: str, body: bytes) -> None:
+        (self.path / name).write_bytes(body)
+
+    def change(self, *flags: str, **files: bytes) -> str:
+        """The PR diff of writing *files*, with the tree put back."""
+        for name, body in files.items():
+            self.write(name.replace("__", "."), body)
+        self.git("add", "-A")
+        out = self.git("diff", "--cached", *flags, "HEAD").decode()
+        self.git("reset", "-q", "--hard")
+        return out
+
+    def recorded(self, patch: str) -> str:
+        """What validate_patch fingerprints for *patch* sent to it."""
+        f = self.path.parent / "changes.patch"
+        f.write_bytes(patch.encode())
+        mode, error = merge_trust.apply_patch(self.path, f)
+        assert mode, error
+        return merge_trust.applied_diff(self.path, f, mode, self.path.parent / "applied.index")
+
+
+@pytest.mark.parametrize("flags", [(), ("-U9",), ("--binary", "--full-index"), ("--no-prefix",)])
+def test_the_record_is_the_change_however_the_patch_was_written(tmp_path: Path, flags: tuple[str, ...]) -> None:
+    tree = _Tree(tmp_path / "t")
+    files = {"x__py": b"a\nc\r d\n", "new__py": b"n = 1  \n"}  # trailing blanks and a lone \\r survive
+    pr = tree.change(**files)
+    sent = tree.change(*flags, **files)
+    if flags == ("--no-prefix",):  # a bare diff: no git headers at all
+        sent = sent.replace("--- x.py", "--- a/x.py").replace("+++ x.py", "+++ b/x.py").replace("+++ new.py", "+++ b/new.py")
+        sent = "\n".join(ln for ln in sent.split("\n") if not ln.startswith(("diff --git", "index ", "new file")))
+    assert merge_trust.fingerprint(tree.recorded(sent)) == merge_trust.fingerprint(pr)
+    assert (tree.path / "new.py").read_bytes() == b"n = 1  \n"  # tested as sent
+
+
+def test_text_git_skips_is_not_in_the_record(tmp_path: Path) -> None:
+    tree = _Tree(tmp_path / "t")
+    fix = tree.change(x__py=b"a\nc\n")
+    both = tree.change(x__py=b"a\nc\n", y__py=b"y\n")
+    skipped = both.split("diff --git a/y.py")[1]
+    sent = fix + "diff --git a/y.py" + skipped.split("new file mode")[0] + "not a diff\n@@ -0,0 +\u0661 @@\n+y\n"
+    got = tree.recorded(sent)
+    assert not (tree.path / "y.py").exists()
+    assert merge_trust.fingerprint(got) == merge_trust.fingerprint(fix) != merge_trust.fingerprint(both)
+
+
+def test_nothing_is_recorded_for_a_tree_without_a_commit(tmp_path: Path) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "app").mkdir()
+    patch = tmp_path / "p"
+    patch.write_text("--- /dev/null\n+++ b/app/n.py\n@@ -0,0 +1 @@\n+n\n")
+    mode, _ = merge_trust.apply_patch(plain, patch)
+    assert mode and merge_trust.applied_diff(plain, patch, mode, tmp_path / "i") == ""
+    assert not merge_trust.record(tmp_path, repo="demo", patch="", agent=CC, base_sha="abc", packs=[{"id": "p"}])
+
+
+def test_a_nul_inside_a_line_is_not_a_line_break() -> None:
+    def diff(body: str, n: int) -> str:
+        return f"diff --git a/x.sh b/x.sh\n--- a/x.sh\n+++ b/x.sh\n@@ -0,0 +1,{n} @@\n{body}"
+
+    assert merge_trust.fingerprint(diff("+# a\0+b\n", 1)) != merge_trust.fingerprint(diff("+# a\n+b\n", 2))
+
+
 @pytest.mark.parametrize("char", ["\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"])
 def test_only_a_newline_ends_a_diff_line(char: str) -> None:
     def diff(last: str, end: str = "\n") -> str:
@@ -379,7 +457,8 @@ def test_validate_patch_records_the_tokens_agent_never_the_requests(tmp_path: Pa
     try:
         action_log.set_caller("agent" if token_agent else "token", agent=token_agent, scope="work")
         audit_api._record_validated_change(req, {"passed": True, "base_sha": "abc"},
-                                           [{"pack": {"id": "pack-demo-1", "updated": True, "status": "resolved"}}])
+                                           [{"pack": {"id": "pack-demo-1", "updated": True, "status": "resolved"}}],
+                                           FIX)
     finally:
         action_log.end_request(tok)
     [run] = merge_trust.matching(tmp_path, "demo", merge_trust.fingerprint(FIX))
@@ -393,7 +472,7 @@ def test_a_run_that_resolved_nothing_is_not_recorded(tmp_path: Path, monkeypatch
     req = audit_api._ValidatePatchRequest(repo="demo", patch=FIX, pack_id="pack-demo-1")
     for response, status in (({"passed": True}, "unverified"), ({"passed": False}, "resolved")):
         audit_api._record_validated_change(req, response,
-                                           [{"pack": {"id": "pack-demo-1", "updated": True, "status": status}}])
+                                           [{"pack": {"id": "pack-demo-1", "updated": True, "status": status}}], FIX)
     assert not (tmp_path / merge_trust.RECORD_NAME).exists()
 
 

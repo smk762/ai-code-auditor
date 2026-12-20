@@ -141,6 +141,6 @@ def test_every_fix_loop_git_call_runs_without_provider_keys(tmp_path, monkeypatc
     monkeypatch.setenv("GEMINI_API_KEY", "k")
     seen = {}
     monkeypatch.setattr(fix_loop.subprocess, "run", lambda cmd, **kw: (seen.update(kw),
-                        subprocess.CompletedProcess(cmd, 0, "", ""))[1])
+                        subprocess.CompletedProcess(cmd, 0, b"", b""))[1])
     fix_loop._git(tmp_path, "status")
     assert not set(seen["env"]) & providers.outside_key_vars()

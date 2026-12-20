@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -782,10 +783,39 @@ NEW_TEST = ("--- /dev/null\n+++ b/svc/tests/test_calc.py\n@@ -0,0 +1,5 @@\n+from
             "+def test_add():\n+    assert add(2, 3) == 5\n")
 
 
+def pr_diff(repo: Path, patch: str) -> str:
+    """The diff a PR of *patch* has on GitHub: git's own, of the patch committed on *repo*'s tip."""
+    clone = repo.parent / f"{repo.name}-pr"
+    subprocess.run(["git", "clone", "-q", str(repo), str(clone)], check=True, capture_output=True)
+    subprocess.run(["git", "apply", "--index", "-"], cwd=clone, input=patch.encode(), check=True, capture_output=True)
+    out = subprocess.run(["git", "diff", "--cached", "HEAD"], cwd=clone, check=True, capture_output=True).stdout
+    shutil.rmtree(clone)
+    return out.decode()
+
+
 def _post(**body):
     resp = TestClient(app).post("/audit/validate_patch", json={"repo": "mono", **body})
     assert resp.status_code == 200, resp.text
     return resp.json()
+
+
+def test_endpoint_records_no_run_whose_patch_needed_a_whitespace_repair(mono, tmp_path) -> None:
+    from auditor import merge_trust
+
+    repo = tmp_path / "mono"
+    body = "x = 1  \ny = 2\nz = 3\n"
+    (repo / "svc/app/blank.py").write_text(body)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "blanks")
+    sent = "--- a/svc/app/blank.py\n+++ b/svc/app/blank.py\n@@ -1,3 +1,3 @@\n x = 1{}\n-y = 2\n+y = 4\n z = 3\n"
+    record = Path(mono["out"]) / merge_trust.RECORD_NAME
+
+    got = _post(patch=FIX + NEW_TEST + sent.format(""), pack_id=mono["pack"])  # the context lost its trailing blanks
+    assert got["passed"] and got["pack"]["status"] == "resolved", got["pack"]
+    assert got["merge_trust_note"] == merge_trust.REPAIRED_NOTE and not record.exists()
+
+    got = _post(patch=FIX + NEW_TEST + sent.format("  "), pack_id=mono["pack"])
+    assert got["passed"] and "merge_trust_note" not in got and record.exists()
 
 
 def test_endpoint_resolves_with_a_reproducing_test(mono) -> None:

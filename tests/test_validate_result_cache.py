@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from auditor import agent_tokens, merge_trust, validate_result_cache, validator
 from auditor.contracts import ValidationResult
-from tests.test_evidence import FIX, NEW_TEST
+from tests.test_evidence import FIX, NEW_TEST, pr_diff
 from tests.test_validate_base_cache import _second_pack
 
 SHA = "b" * 40
@@ -97,12 +97,13 @@ def test_a_change_in_the_validator_its_isolation_or_ci_python_is_a_miss(tmp_path
     assert _kept(tmp_path).get() is None
 
 
-def test_the_validator_version_follows_the_validators_code(monkeypatch) -> None:
+@pytest.mark.parametrize("module", ["netns.py", "merge_trust.py"])
+def test_the_validator_version_follows_the_validators_code(monkeypatch, module: str) -> None:
     validate_result_cache.validator_version.cache_clear()
     before = validate_result_cache.validator_version()
     validate_result_cache.validator_version.cache_clear()
     real = Path.read_bytes
-    monkeypatch.setattr(Path, "read_bytes", lambda self: real(self) + (b"#" if self.name == "netns.py" else b""))
+    monkeypatch.setattr(Path, "read_bytes", lambda self: real(self) + (b"#" if self.name == module else b""))
     try:
         assert validate_result_cache.validator_version() != before
     finally:
@@ -262,7 +263,7 @@ def test_the_same_caller_resending_a_passed_patch_reuses_its_suite_run_and_says_
     assert two["attribution"] == {"agent": "cursor"} and two["duration_ms"] == one["duration_ms"]
     attempt = load_pack(mono["out"], other)["verification"]["attempts"][-1]
     assert attempt["reused"] == two["reused"] and attempt["agent"] == "cursor"
-    runs = merge_trust.matching(mono["out"], "mono", merge_trust.fingerprint(FIX + NEW_TEST))
+    runs = merge_trust.matching(mono["out"], "mono", merge_trust.fingerprint(pr_diff(Path(mono["out"]).parent / "mono", FIX + NEW_TEST)))
     assert [(r["agent"], [p["id"] for p in r["packs"]]) for r in runs] == [("cursor", [mono["pack"]]),
                                                                           ("cursor", [other])]
 
