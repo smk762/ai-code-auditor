@@ -401,7 +401,7 @@ test.describe("tag grants", () => {
     await page.goto("/ui/trust/policy/tag-grants");
     const next = page.locator("#tag-next");
     await expect(next).toContainText("nightly-2026-01-10 on 89abcdef0123");
-    await expect(next).toContainText("aged: the nightly is at least 2 nights old");
+    await expect(next).toContainText("aged: no nightly is 2 nights old yet");
     await expect(next).toContainText("Not checked, tag_protection: the read token can't see the repo's rules");
     await expect(next).toContainText("release not granted");
     await expect(page.locator("#tag-nightly")).toContainText("forge rc refused (aged, no_harm)");
