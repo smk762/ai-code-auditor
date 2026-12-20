@@ -1,11 +1,20 @@
 import { expect, test } from "vitest";
-import { by } from "./savings";
+import { by, tok } from "./savings";
 
 test("a repo with no saving sorts below every other", () => {
   const repo = (name: string, saving: number | null) => ({ repo: name, saving_vs_targeted: saving }) as Parameters<ReturnType<typeof by>>[0];
   const rows = [repo("none", null), repo("zero", 0), repo("most", .8)];
   expect([...rows].sort(by("saving_vs_targeted", false)).map((r) => r.repo)).toEqual(["most", "zero", "none"]);
   expect([...rows].sort(by("repo", true)).map((r) => r.repo)).toEqual(["most", "none", "zero"]);
+});
+
+test("a count just under a million rounds up to 1.00M, not 1000k", () => {
+  expect(tok(999_499)).toBe("999k");
+  expect(tok(999_500)).toBe("1.00M");
+  expect(tok(999_999)).toBe("1.00M");
+  expect(tok(1_000_000)).toBe("1.00M");
+  expect(tok(1_250_000)).toBe("1.25M");
+  expect(tok(42_000)).toBe("42k");
 });
 
 test("a missing string sorts below every real value, not as the word null", () => {
