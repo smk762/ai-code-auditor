@@ -263,7 +263,8 @@ def test_the_same_caller_resending_a_passed_patch_reuses_its_suite_run_and_says_
     assert two["attribution"] == {"agent": "cursor"} and two["duration_ms"] == one["duration_ms"]
     attempt = load_pack(mono["out"], other)["verification"]["attempts"][-1]
     assert attempt["reused"] == two["reused"] and attempt["agent"] == "cursor"
-    runs = merge_trust.matching(mono["out"], "mono", merge_trust.fingerprint(pr_diff(Path(mono["out"]).parent / "mono", FIX + NEW_TEST)))
+    pr = pr_diff(Path(mono["out"]).parent / "mono", FIX + NEW_TEST)
+    runs = merge_trust.matching(mono["out"], "mono", merge_trust.fingerprint(pr), merge_trust.context_fingerprint(pr))
     assert [(r["agent"], [p["id"] for p in r["packs"]]) for r in runs] == [("cursor", [mono["pack"]]),
                                                                           ("cursor", [other])]
 

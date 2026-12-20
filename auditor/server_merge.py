@@ -414,8 +414,8 @@ def _pinned(o: Outcome, hub: MergeHub, slug: str, judged: dict[str, Any]) -> Non
         return
     then, pinned = str(judged.get("diff") or ""), str(now.get("diff") or "")
     try:
-        same = bool(pinned) and (merge_trust.fingerprint(then), merge_trust.binary_fingerprint(then)) == (
-            merge_trust.fingerprint(pinned), merge_trust.binary_fingerprint(pinned))
+        prints = (merge_trust.fingerprint, merge_trust.context_fingerprint, merge_trust.binary_fingerprint)
+        same = bool(pinned) and all(p(then) == p(pinned) for p in prints)
         if same and merge_trust.binary_fingerprint(then):  # a binary file: its blob must be the head's as well
             blobs = merge_trust.pr_binary_blobs(then, judged.get("files"))
             same = blobs is not None and blobs == merge_trust.pr_binary_blobs(pinned, now.get("files"))

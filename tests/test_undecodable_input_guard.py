@@ -564,8 +564,8 @@ def test_a_damaged_authority_record_is_never_read_in_part(tmp_path: Path) -> Non
     with (tmp_path / merge_grants.LOG_NAME).open("ab") as fh:
         fh.write(b'{"action": "revoke\xff"}\n')
     assert merge_grants.live(tmp_path) == []
-    (tmp_path / merge_trust.RECORD_NAME).write_bytes(b'{"repo": "r", "fingerprint": "f"}\n\xff\n')
-    assert merge_trust.matching(tmp_path, "r", "f") == []
+    (tmp_path / merge_trust.RECORD_NAME).write_bytes(b'{"repo": "r", "fingerprint": "f", "context_fingerprint": "c"}\n\xff\n')
+    assert merge_trust.matching(tmp_path, "r", "f", "c") == []
     (tmp_path / suspension.LOG_NAME).write_bytes(b'{"action": "suspend\xff", "id": "s"}\n')
     assert [s["id"] for s in suspension.active(tmp_path)] == [suspension.UNREADABLE]
 

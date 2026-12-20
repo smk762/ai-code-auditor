@@ -77,6 +77,40 @@ def test_the_fingerprint_matches_a_moved_change_and_nothing_else() -> None:
     assert merge_trust.fingerprint(_diff("app/y.py")) != merge_trust.fingerprint(FIX)
 
 
+def test_a_pr_matches_a_run_only_with_the_same_lines_around_the_change(tmp_path: Path) -> None:
+    tree = _Tree(tmp_path / "t")
+    lines = [f"v{i} = {i}" for i in range(40)]
+
+    def body(at: int) -> bytes:
+        return "\n".join([*lines[:at], "check = off", *lines[at:], ""]).encode()
+
+    tree.write("x.py", "\n".join([*lines, ""]).encode())
+    tree.git("commit", "-q", "-am", "lines")
+    run = tree.change(x__py=body(10))
+    _validated(tmp_path, tree.recorded(run))
+
+    def agent(diff: str) -> str:
+        return merge_trust.derive("demo", 7, tmp_path, fetch=lambda r, n: {"diff": diff, "title": "t", "head": "h"}).agent
+
+    assert agent(tree.change(x__py=body(10))) == CC
+    elsewhere = tree.change(x__py=body(30))
+    assert merge_trust.fingerprint(elsewhere) == merge_trust.fingerprint(run) and agent(elsewhere) == ""
+    tree.write("x.py", "\n".join(["top = 1", *lines, ""]).encode())  # dev moved, away from the change
+    tree.git("commit", "-q", "-am", "dev")
+    assert agent(tree.change(x__py=b"top = 1\n" + body(10))) == CC
+
+
+def test_the_end_of_file_newline_and_where_a_hunk_ends_are_context() -> None:
+    def diff(body: str) -> str:
+        return f"diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n{body}"
+
+    plain = merge_trust.context_fingerprint(diff("@@ -1 +1,2 @@\n a\n+b\n"))
+    assert plain != merge_trust.context_fingerprint(diff("@@ -1 +1,2 @@\n a\n+b\n\\ No newline at end of file\n"))
+    assert plain == merge_trust.context_fingerprint(diff("@@ -9 +9,2 @@ def f():\n a\n+b\n"))
+    one, two = "@@ -1,2 +1,4 @@\n+b\n a\n c\n+d\n", "@@ -1 +1,2 @@\n+b\n a\n@@ -8 +9,2 @@\n c\n+d\n"
+    assert merge_trust.context_fingerprint(diff(one)) != merge_trust.context_fingerprint(diff(two))
+
+
 def test_diff_paths_name_every_file_and_a_nameless_one_is_refused() -> None:
     rename = "diff --git a/old.py b/new.py\nsimilarity index 100%\nrename from old.py\nrename to new.py\n"
     binary = "diff --git a/img.png b/img.png\nindex 1..2 100644\nBinary files a/img.png and b/img.png differ\n"
@@ -265,7 +299,8 @@ def test_a_mirrors_diff_keeps_a_carriage_return_inside_a_line(tmp_path: Path) ->
     git("commit", "-qam", "change")
     served = git("diff", "HEAD~1", "HEAD").decode()
     merged = trust_metrics.merged_fingerprints(tmp_path, git("rev-parse", "HEAD").decode().strip())
-    assert merged == {"fingerprint": merge_trust.fingerprint(served)}
+    assert merged == {"fingerprint": merge_trust.fingerprint(served),
+                      "context_fingerprint": merge_trust.context_fingerprint(served)}
 
 
 def test_a_mode_change_on_another_file_is_another_change() -> None:
@@ -288,7 +323,8 @@ def test_an_empty_diff_has_no_fingerprint_and_an_undecodable_one_still_has_one()
 def test_a_malformed_record_entry_is_skipped_not_fatal(tmp_path: Path) -> None:
     fp = merge_trust.fingerprint(FIX)
     (tmp_path / merge_trust.RECORD_NAME).write_text(json.dumps({
-        "repo": "demo", "fingerprint": fp, "agent": CC, "packs": ["junk", {"class": "x"}, {"id": "pack-demo-1"}]}) + "\n")
+        "repo": "demo", "fingerprint": fp, "context_fingerprint": merge_trust.context_fingerprint(FIX), "agent": CC,
+        "packs": ["junk", {"class": "x"}, {"id": "pack-demo-1"}]}) + "\n")
     got = merge_trust.derive("demo", 7, tmp_path, fetch=lambda r, n: {"diff": FIX, "title": "t", "head": "abc123"})
     assert got.packs == ["pack-demo-1"] and got.agent == CC and not got.problem
     assert got.head == "abc123"  # returned so the agent can merge with --match-head-commit
@@ -298,7 +334,7 @@ def test_a_corrupt_record_line_hides_no_later_run(tmp_path: Path) -> None:
     _validated(tmp_path)
     good = (tmp_path / merge_trust.RECORD_NAME).read_text()
     (tmp_path / merge_trust.RECORD_NAME).write_text("{not json\n" + good)
-    assert [r["agent"] for r in merge_trust.matching(tmp_path, "demo", merge_trust.fingerprint(FIX))] == [CC]
+    assert [r["agent"] for r in merge_trust.matching(tmp_path, "demo", merge_trust.fingerprint(FIX), merge_trust.context_fingerprint(FIX))] == [CC]
 
 
 # ── decide ───────────────────────────────────────────────────────────────────
@@ -461,7 +497,7 @@ def test_validate_patch_records_the_tokens_agent_never_the_requests(tmp_path: Pa
                                            FIX)
     finally:
         action_log.end_request(tok)
-    [run] = merge_trust.matching(tmp_path, "demo", merge_trust.fingerprint(FIX))
+    [run] = merge_trust.matching(tmp_path, "demo", merge_trust.fingerprint(FIX), merge_trust.context_fingerprint(FIX))
     assert run["agent"] == token_agent and "spoofed" not in json.dumps(run)
     assert run["packs"] == [{"id": "pack-demo-1", "class": "ssrf"}]
 
@@ -583,6 +619,7 @@ def test_a_record_from_553_matches_no_binary_pr_on_the_marker_alone(tmp_path: Pa
     closed, whatever GitHub says the blobs are."""
     patch = _bin_diff("b", binary_patch=True)
     rec = {"at": "2026-12-08T12:30:00+00:00", "repo": "demo", "fingerprint": merge_trust.fingerprint(patch),
+           "context_fingerprint": merge_trust.context_fingerprint(patch),
            "binary_fingerprint": merge_trust.binary_fingerprint(patch), "agent": CC, "base_sha": "0" * 12,
            "packs": [{"id": "pack-demo-1", "class": ""}]}
     (tmp_path / merge_trust.RECORD_NAME).write_text(json.dumps(rec) + "\n")
@@ -591,7 +628,7 @@ def test_a_record_from_553_matches_no_binary_pr_on_the_marker_alone(tmp_path: Pa
         assert d.agent == "" and d.packs == []
 
 
-def test_a_text_only_diff_has_no_binary_fingerprint_and_old_records_still_match(tmp_path: Path) -> None:
+def test_a_text_only_diff_needs_no_file_list_and_a_run_kept_without_context_matches_no_pr(tmp_path: Path) -> None:
     assert merge_trust.binary_fingerprint(FIX) == "" and merge_trust.binary_blobs(FIX) == {}
     _validated(tmp_path, FIX)
     rec = json.loads((tmp_path / merge_trust.RECORD_NAME).read_text())
@@ -601,10 +638,10 @@ def test_a_text_only_diff_has_no_binary_fingerprint_and_old_records_still_match(
            "agent": CC, "base_sha": "0" * 12, "packs": [{"id": "pack-demo-2", "class": ""}]}
     with (tmp_path / merge_trust.RECORD_NAME).open("a") as fh:
         fh.write(json.dumps(old) + "\n")
-    for diff, pack in ((FIX, "pack-demo-1"), (_diff("app/y.py"), "pack-demo-2")):
+    for diff, agent, packs in ((FIX, CC, ["pack-demo-1"]), (_diff("app/y.py"), "", [])):
         for files in (None, FILES):  # a text-only PR never needs GitHub's file list
             d = merge_trust.derive("demo", 9, tmp_path, fetch=_github(diff, files))
-            assert (d.agent, d.packs) == (CC, [pack])
+            assert (d.agent, d.packs) == (agent, packs)
 
 
 @pytest.mark.parametrize("tail", ["", "@@ -1 +1 @@\n-old\n+new\n"])

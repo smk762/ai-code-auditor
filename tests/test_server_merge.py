@@ -984,6 +984,8 @@ def test_the_route_refuses_when_the_diff_decide_judged_is_not_the_heads(world) -
     body = _refused(world, "diff_not_head")
     assert world["hub"].pinned == [f"dev...{HEAD}"], "the change is read pinned to the head sha decide judged"
     assert body["head"] == HEAD
+    world["hub"].change = {"diff": _diff("app/x.py").replace(" ctx", " other"), "files": None}  # the same lines elsewhere
+    _refused(world, "diff_not_head")
     world["hub"].change = None  # the same change at that sha
     assert _merge(world)[0] == 200 and world["hub"].merges[0]["sha"] == HEAD
 

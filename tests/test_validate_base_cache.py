@@ -275,7 +275,8 @@ def test_a_second_agent_on_the_same_commit_reuses_the_base_run_and_is_credited_i
     assert base_calls == [["tests/test_env.py::test_env"]], calls  # the suspect alone, never the suite
     assert any(tree == "repo" for tree, _ in calls)  # its own patched suite still ran
     assert two["attribution"] == {"agent": "codex"} and one["attribution"] == {"agent": "cursor"}
-    runs = merge_trust.matching(mono["out"], "mono", merge_trust.fingerprint(pr_diff(Path(mono["out"]).parent / "mono", FIX + NEW_TEST)))
+    pr = pr_diff(Path(mono["out"]).parent / "mono", FIX + NEW_TEST)
+    runs = merge_trust.matching(mono["out"], "mono", merge_trust.fingerprint(pr), merge_trust.context_fingerprint(pr))
     assert [(r["agent"], [p["id"] for p in r["packs"]]) for r in runs] == [("cursor", [mono["pack"]]),
                                                                           ("codex", [other])]
 
@@ -284,7 +285,8 @@ def test_a_second_agent_on_the_same_commit_reuses_the_base_run_and_is_credited_i
     broken = FIX.replace("+    return a + b\n", "+    return a * b\n") + NEW_TEST
     three = post(second_tok, other, broken)
     assert not three["passed"] and "test_add" in " ".join(three["failure_summary"]), three
-    assert len(merge_trust.matching(mono["out"], "mono", merge_trust.fingerprint(broken))) == 0
+    assert len(merge_trust.matching(mono["out"], "mono", merge_trust.fingerprint(broken),
+                                    merge_trust.context_fingerprint(broken))) == 0
 
 
 def test_the_route_keeps_nothing_when_switched_off(mono, monkeypatch) -> None:

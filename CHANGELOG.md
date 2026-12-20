@@ -108,6 +108,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   patch's text. A patch is applied as sent; whitespace is repaired only when it wouldn't apply otherwise.
   A run that needed the repair is not recorded, and the response says so (`merge_trust_note`). The revert guard reads
   both the patch as sent and the change git made.
+- **What merge trust matches:** a PR matches a validated run only when the lines around its changes are the same too. If
+  `dev` changed the lines next to a change since, it is validated again.
 - **Reading diffs:** merge trust and patch staging end a diff's lines only where git does.
 
 ## [0.3.0] - 2026-12-01

@@ -1393,7 +1393,7 @@ def _git_out(path: Path, *args: str) -> str | None:
 # What `git diff` prints must not depend on the mirror's or the user's config: a/ b/ prefixes, no external or
 # textconv driver, renames detected (as GitHub's PR diff and a default `git diff` do).
 _DIFF = ("-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "diff", "--no-color", "--no-ext-diff",
-         "--no-textconv", "-M")
+         "--no-textconv", "-M", "-U3", "--inter-hunk-context=0")
 
 
 def merged_diff(path: Path, merge_sha: str, *, binary: bool = False) -> str | None:
@@ -1417,16 +1417,16 @@ def merged_diff(path: Path, merge_sha: str, *, binary: bool = False) -> str | No
 
 def merged_fingerprints(path: Path, merge_sha: str) -> dict[str, Any] | None:
     """What ``merge_trust.run_matches`` compares, for the merged diff: ``fingerprint`` (as GitHub and a plain ``git
-    diff`` write it) and, when the PR changes a binary file, ``binary_fingerprint`` and ``binary_blobs`` (each binary
+    diff`` write it), ``context_fingerprint`` and, when the PR changes a binary file, ``binary_fingerprint`` and ``binary_blobs`` (each binary
     file's blob at the PR's head, from the mirror's own ``git diff --binary`` index lines). A diff whose files can't
     be named gets "" (it matches no run); None as :func:`merged_diff`."""
-    from auditor.merge_trust import DiffError, binary_blobs, binary_fingerprint, fingerprint
+    from auditor.merge_trust import DiffError, binary_blobs, binary_fingerprint, context_fingerprint, fingerprint
 
     diff = merged_diff(path, merge_sha)
     if diff is None:
         return None
     try:
-        out: dict[str, Any] = {"fingerprint": fingerprint(diff)}
+        out: dict[str, Any] = {"fingerprint": fingerprint(diff), "context_fingerprint": context_fingerprint(diff)}
     except DiffError:
         return {"fingerprint": ""}
     if "Binary files " in diff:
@@ -1465,12 +1465,16 @@ def mirror_fingerprints(mirrors: dict[str, Path], cache: dict[str, dict[str, Any
         sha = str(pr.get("merge_sha") or "")
         hit = cache.get(str(pr.get("url") or "")) or {}
         got = hit.get("merged")
+        kept: dict[str, Any] | None = None
         if sha and hit.get("merge_sha") == sha and isinstance(got, dict) and isinstance(got.get("fingerprint"), str):
-            return dict(got)
+            kept = dict(got)
+            if "context_fingerprint" in got or not got["fingerprint"]:
+                return kept
+            # kept before context_fingerprint was: read it again, or use it as it is when the mirror can't say
         path = mirrors.get(str(pr.get("repo") or ""))
         if not sha or path is None or not (path / ".git").exists():
-            return None
-        return merged_fingerprints(path, sha)
+            return kept
+        return merged_fingerprints(path, sha) or kept
     return fp
 
 
@@ -1502,11 +1506,14 @@ def load_validated(output_dir: str | Path) -> tuple[dict[tuple[str, str], list[d
     return dict(out), began
 
 
-def run_matches(rec: dict[str, Any], fp: str, bfp: str = "", blobs: dict[str, str] | None = None) -> bool:
-    """``merge_trust.run_matches``: one matching rule for decide and the scope metrics."""
+def run_matches(rec: dict[str, Any], fp: str, cfp: str, bfp: str = "", blobs: dict[str, str] | None = None) -> bool:
+    """``merge_trust.run_matches``: one matching rule for decide and the scope metrics, except that a run recorded
+    before ``context_fingerprint`` was kept still counts here: it credits work already merged, and decide refuses it."""
     from auditor.merge_trust import run_matches as rule
 
-    return rule(rec, fp, bfp, blobs)
+    if "context_fingerprint" not in rec:
+        rec, cfp = {**rec, "context_fingerprint": "not kept"}, "not kept"
+    return rule(rec, fp, cfp, bfp, blobs)
 
 
 def credited_agent(runs: list[dict[str, Any]]) -> tuple[str, str]:
@@ -1551,7 +1558,7 @@ def attribute(prs: list[dict[str, Any]], records: dict[tuple[str, str], list[dic
             got["problem"] = "the PR changes a binary file whose content the mirror's diff can't pin to a blob"
             continue
         runs = [r for r in records.get((repo, bfp or fp), []) if (bfp or fp)
-                and run_matches(r, fp, bfp, blobs if isinstance(blobs, dict) else None)
+                and run_matches(r, fp, str(fps.get("context_fingerprint") or ""), bfp, blobs if isinstance(blobs, dict) else None)
                 and (at := _parse_ts(r.get("at"))) is not None and at <= merged]
         if not runs:
             got["attribution"] = UNVERIFIED
