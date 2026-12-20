@@ -117,6 +117,60 @@ def test_a_label_failure_posts_no_comment_so_the_next_night_does_not_repeat_it(t
     assert order == ["ready", "labels", "labels", "comment"]
 
 
+def test_a_comment_failure_puts_the_label_back_so_the_verdict_is_not_lost(tmp_path):
+    """Comment runs after the label change. A failed comment used to leave the PR unselected: the label already
+    gone, and for a handoff needs-human on, so no later night posted the verdict."""
+    comment_fails = {"n": 1}
+
+    class Hub(FakeHub):
+        def comment(self, slug, number, body):
+            if comment_fails["n"]:
+                comment_fails["n"] -= 1
+                raise RuntimeError("comments down")
+            super().comment(slug, number, body)
+
+        def mark_ready(self, node_id):
+            super().mark_ready(node_id)
+            for pr in self.prs:
+                if pr.get("node_id") == node_id:
+                    pr["draft"] = False
+
+    hub = Hub([_pr()])
+    rep = _run(tmp_path, hub, lambda b: _passed(PACK))
+    assert hub.comments == [] and hub.ready == ["PR_7"]
+    assert hub.label_calls == [(7, [], [ae.LABEL]), (7, [ae.LABEL], [])]
+    assert "PR update failed" in rep["outcomes"][0]["detail"]
+
+    rep = _run(tmp_path, hub, lambda b: _passed(PACK))
+    assert len(hub.comments) == 1 and hub.label_calls[-1] == (7, [], [ae.LABEL])
+    assert rep["counts"] == {"proven": 1}
+
+
+def test_a_failed_handoff_comment_takes_needs_human_back_off(tmp_path):
+    """needs-human alone drops the PR from the nightly selection. A comment that fails after that add must not leave
+    it on, or the reason is never posted."""
+    comment_fails = {"n": 1}
+
+    class Hub(FakeHub):
+        def comment(self, slug, number, body):
+            if comment_fails["n"]:
+                comment_fails["n"] -= 1
+                raise RuntimeError("comments down")
+            super().comment(slug, number, body)
+
+    hub = Hub([_pr()])
+    failed = {"passed": False, "patch_applied": True, "errors": ["assert 1 == 2"],
+              "failure_summary": ["assert 1 == 2"]}
+    rep = _run(tmp_path, hub, lambda b: failed)
+    assert hub.comments == []
+    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN], [ae.LABEL]), (7, [ae.LABEL], [ae.NEEDS_HUMAN])]
+    assert "PR update failed" in rep["outcomes"][0]["detail"]
+
+    rep = _run(tmp_path, hub, lambda b: failed)
+    assert len(hub.comments) == 1 and hub.label_calls[-1] == (7, [ae.NEEDS_HUMAN], [ae.LABEL])
+    assert rep["counts"] == {"failed": 1}
+
+
 def test_a_ready_failure_drops_no_label_and_posts_no_comment(tmp_path):
     """Dropping the label before mark_ready left a proven draft unselected: still a draft, no comment,
     and the next night never saw it."""
@@ -488,6 +542,27 @@ def test_a_failed_label_removal_undoes_the_add_so_the_pr_stays_selectable(monkey
     with pytest.raises(urllib.error.HTTPError):
         hub.labels("o/r", 7, add=[ae.NEEDS_HUMAN], remove=[ae.LABEL])
     assert ("DELETE", "/repos/o/r/issues/7/labels/needs-human") in calls
+    assert ("DELETE", "/repos/o/r/issues/7/labels/awaiting-evidence") in calls
+
+
+def test_a_failed_label_removal_does_not_strip_a_label_already_on_the_pr(monkeypatch) -> None:
+    """A person can add needs-human while validation runs. The add is then a no-op, and undoing it would take
+    their hold off."""
+    hub = ae.GitHubHub(token="t")
+    calls: list[tuple[str, str]] = []
+
+    def call(method, path, body=None, accept="application/vnd.github+json"):
+        calls.append((method, path))
+        if method == "GET":
+            return [{"name": ae.NEEDS_HUMAN}]
+        if method == "DELETE" and path.endswith("/labels/awaiting-evidence"):
+            raise urllib.error.HTTPError("u", 500, "down", {}, io.BytesIO(b""))
+        return {}
+
+    monkeypatch.setattr(hub, "_call", call)
+    with pytest.raises(urllib.error.HTTPError):
+        hub.labels("o/r", 7, add=[ae.NEEDS_HUMAN], remove=[ae.LABEL])
+    assert ("DELETE", "/repos/o/r/issues/7/labels/needs-human") not in calls
     assert ("DELETE", "/repos/o/r/issues/7/labels/awaiting-evidence") in calls
 
 
