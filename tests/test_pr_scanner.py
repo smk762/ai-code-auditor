@@ -211,7 +211,7 @@ def test_a_pr_nobody_can_run_as_goes_to_a_person_when_the_budget_is_spent(out: P
     entry = {**_loop_pr(1, "claude-haiku-5-5"), "author": "fix-loop:gone-1"}  # no harness, and no interactive agent
     (out / "pack_loop" / "prs.json").write_text(json.dumps({_url(1): entry, _url(2): _loop_pr(2, "claude-haiku-5-5")}))
     labelled: list[str] = []
-    monkeypatch.setattr(pack_loop, "needs_human", lambda url, _cwd, why: labelled.append(url))
+    monkeypatch.setattr(pack_loop, "needs_human", lambda url, _cwd, why, **_k: labelled.append(url))
     rep = _scan(out, Forge({1: RED, 2: RED}), ci=_ci(_never), spent=lambda _now: 10.0, preflight=_never)
     assert rep.stopped.startswith("budget") and rep.todo == [_url(1)] and labelled == [_url(1)]
 

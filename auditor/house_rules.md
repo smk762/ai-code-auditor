@@ -81,17 +81,13 @@ hook and the sweep do not count that edit. A change `dev` does not already conta
 it from a fresh worktree off `origin/dev` (§1), not as a commit on the merged branch.
 
 **No evidence yet.** When `validate_patch` can't finish (its test run times out, or its environment can't
-run the tests) and nothing else is wrong, don't retry it by hand or wait on it. Open the PR as a draft
-labelled `awaiting-evidence`, say so in its body, and set the packs back to `open` with `blocked_by_env`
-feedback. Each night `ai-audit awaiting-evidence` re-validates these PRs. On a pass it removes the label
-and marks the PR ready. A test that fails, or 3 timeouts on the same commit, swaps the label for
-`needs-human`. Use the label only for a PR that is a draft for no other reason: one drafted for auth,
-secrets, migrations or data deletion stays a draft for a person.
-
-```bash
-gh label create awaiting-evidence --color FBCA04 --force
-gh pr edit <pr> --add-label awaiting-evidence
-```
+run the tests) and nothing else is wrong, don't retry it by hand or wait on it. Open the PR as a draft, say
+so in its body, and set the packs back to `open` with `blocked_by_env` feedback. Registering the PR labels it
+`needs-evidence` with the reason (§8). Each night `ai-audit awaiting-evidence` re-validates the PRs whose
+reason a re-run can clear. On a pass it removes the evidence labels and marks the PR ready. A test that fails,
+or 3 timeouts on the same commit, adds `needs-human` and keeps `needs-evidence`, so the PR shows both. Only a
+draft that has no other reason to wait is marked ready: one drafted for auth, secrets, migrations or data
+deletion carries `needs-human` and stays a draft until a person acts.
 
 **Waived for want of a test.** A waiver is the last resort: `validate_patch` judges the run first and records
 the evidence it shows, so pass one only when the answer says what is missing. When a pack does resolve on a
@@ -153,11 +149,11 @@ say so in its body.
 - Never make CI pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing
   a guard seed, or `--no-verify`. If those are the only ways to pass, you can't fix it.
 
-**Can't fix it?** Say so on the PR and stop:
+**Can't fix it?** Say so on the PR and stop. Add `needs-human` and the label that says why (§8), through the
+REST API: `gh pr edit --add-label` fails on these repos and changes nothing.
 
 ```bash
-gh label create needs-human --color B60205 --force
-gh pr edit <pr> --add-label needs-human
+gh api repos/<owner>/<repo>/issues/<pr>/labels -f 'labels[]=needs-human' -f 'labels[]=fix-attempts-exhausted'
 gh pr comment <pr> --body-file why.md
 ```
 
@@ -220,3 +216,37 @@ Once your PR has merged, remove its worktree and local branch:
 ```bash
 git worktree remove ../<repo>-<topic> && git branch -d <type>/<topic>
 ```
+
+## 8. Labels
+
+The server labels agent PRs (`auditor/pr_labels.py`). It does this when you register a PR and again each
+night, from the facts: the diff, the title, the packs, and the `validate_patch` runs on the exact diff. You
+don't need to label a PR yourself. You may add a label from this list when you know something the facts
+don't show (with the REST call in §3). Never add a label that isn't listed, and never remove `needs-human` or
+a `touches-*` label: a person lifts a hold. The server removes the evidence labels itself once evidence on the
+head proves the fix.
+
+Each primary label comes with at least one label that says why.
+
+| Label | Means |
+|---|---|
+| `needs-human` | A person must act before this merges; the merge route holds it |
+| `touches-auth` | Changes authentication or authorization (auth paths, the fail-open class, auth words) |
+| `touches-secrets` | Changes secrets, credentials or `.env` files |
+| `touches-security` | A security finding class or word, or another sensitive rule matched |
+| `touches-workflows` | Changes `.github/workflows` or actions: a person merges it |
+| `touches-harness` | Changes the merge policy, prompts, guards or agent instructions |
+| `touches-migrations` | Changes a database migration or SQL |
+| `touches-data-deletion` | Deletes, drops, purges or wipes data |
+| `touches-payments` | Changes payments, billing or checkout |
+| `fix-attempts-exhausted` | Agent sessions ran out of tries on red CI, a conflict or the review |
+| `agent-unavailable` | No agent that may work this PR can run unattended |
+| `needs-evidence` | No `validate_patch` evidence on this head yet: the flag gardener agents look for |
+| `test-missing` | Tests pass, but nothing proves the fix: write a test that fails on dev and passes with it |
+| `test-env-error` | `validate_patch` couldn't run the tests (deps, services, no project) |
+| `test-timeout` | A `validate_patch` test run timed out; the nightly re-validation retries it |
+| `test-failing` | `validate_patch` ran the tests and one failed |
+| `evidence-stale` | No `validate_patch` run on this exact diff: never run, or the PR changed since |
+
+Sensitive matching errs toward false positives: a label on a PR that didn't need it costs a person a look,
+while a sensitive PR without one can merge unread.

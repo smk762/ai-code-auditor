@@ -220,7 +220,7 @@ def instructions(base_url: str, *, repo: str = "", severity: str = "all", count:
         "- A claim or validate_patch answer's `attribution` carries a `warning`: your connection has no agent token, "
         "so nothing you validate counts toward merge trust. Stop and say so; don't work on under the shared token.",
         "- A 401, or validate_patch answers `\"circuit\": \"open\"` (the repo's tests keep timing out on this dev "
-        "commit): open what you have as the draft labelled awaiting-evidence that step 5 says, set the pack back to "
+        "commit): open what you have as the draft that step 5 says (registering it labels it needs-evidence), set the pack back to "
         "open with blocked_by_env feedback, and stop. Don't retry.",
         "",
         "End with a short tally: resolved (ids), PRs opened (URLs, and which merged), wontfix (ids), released with "

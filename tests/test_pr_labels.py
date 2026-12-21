@@ -1,0 +1,393 @@
+"""Labels on agent PRs (#1456, auditor/pr_labels.py): one vocabulary, set by the server from the facts."""
+from __future__ import annotations
+
+import re
+import subprocess
+import urllib.error
+from email.message import Message
+from pathlib import Path
+
+import pytest
+import yaml
+
+from auditor import autonomy, awaiting_evidence, merge_trust, pack_loop, pr_labeller, pr_labels
+
+ROOT = Path(__file__).resolve().parents[1]
+REPO = "lantern"
+PACK = "pack-lantern-0123456789"
+HEAD = "ab" * 20
+
+
+def _diff(path: str = "src/app.py") -> str:
+    return (f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,3 +1,3 @@\n a = 0\n-x = 1\n+x = 2\n"
+            " b = 0\n")
+
+
+def _pack(out: Path, status: str = "resolved", kind: str = "repro", attempts: list | None = None,
+          pack_id: str = PACK, finding_class: str = "", title: str = "Something is off") -> None:
+    data = {"work_item_id": pack_id, "status": status, "kind": "finding",
+            "narrative": {"title": title},
+            "governance": {"finding_class": {"id": finding_class}} if finding_class else {},
+            "verification": {"evidence": {"kind": kind}, "attempts": attempts or []}}
+    p = out / "agent_packs" / f"{pack_id}.yaml"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+def _fetch(diff: str, title: str = "fix(x): src/app.py [0123456789]", body: str = ""):
+    msgs = [f"Fix it\n\nPack: {PACK}\nAgent: claude-code:claude-opus-5.5\n"]
+    return lambda repo, number: {"title": title, "draft": True, "state": "open", "head": HEAD, "body": body,
+                                 "messages": msgs, "diff": diff, "files": []}
+
+
+def _validated(out: Path, diff: str) -> None:
+    assert merge_trust.record(out, repo=REPO, patch=diff, agent="claude-code:claude-opus-5.5", base_sha="c" * 40,
+                              packs=[{"id": PACK, "class": "silent_failure"}])
+
+
+class Hub:
+    """The REST calls ``pr_labels.apply`` and ``ensure`` make, recorded."""
+
+    def __init__(self, existing: tuple[str, ...] = ()) -> None:
+        self.calls: list[tuple[str, str, object]] = []
+        self.existing = set(existing)
+
+    def _call(self, method: str, path: str, body: object = None, *, accept: str = "") -> object:
+        self.calls.append((method, path, body))
+        if method == "POST" and path.endswith("/labels") and "/issues/" not in path:
+            if isinstance(body, dict) and body.get("name") in self.existing:
+                raise urllib.error.HTTPError(path, 422, "exists", Message(), None)
+        return []
+
+
+# ── the vocabulary ───────────────────────────────────────────────────────────
+
+def test_every_sensitive_rule_in_the_autonomy_config_names_a_label() -> None:
+    """A glob added to config/autonomy.yaml without a label here would only ever get touches-security."""
+    cfg = autonomy.load_config()
+    assert set(cfg.sensitive_paths) <= set(pr_labeller.SENSITIVE_PATH_LABEL), "map the new glob in SENSITIVE_PATH_LABEL"
+    assert set(cfg.sensitive_classes) <= set(pr_labeller.CLASS_LABEL)
+    for name, lb in pr_labels.LABELS.items():
+        assert lb.name == name and len(lb.description) <= 100 and re.fullmatch(r"[0-9A-F]{6}", lb.color)
+    assert {n for n, lb in pr_labels.LABELS.items() if lb.primary} == {pr_labels.NEEDS_HUMAN, pr_labels.NEEDS_EVIDENCE}
+
+
+def test_the_house_rules_list_every_label_and_no_other() -> None:
+    text = (ROOT / "auditor" / "house_rules.md").read_text(encoding="utf-8")
+    table = text.split("## 8. Labels", 1)[1]
+    listed = set(re.findall(r"^\| `([a-z-]+)` \|", table, re.MULTILINE))
+    assert listed == set(pr_labels.LABELS)
+
+
+def test_no_agent_text_or_code_adds_a_label_through_gh_pr_edit() -> None:
+    """``gh pr edit --add-label`` exits 1 on these repos and changes nothing: the pack loop's needs-human never
+    landed, and agents told to use it left their PRs unlabelled."""
+    texts = [ROOT / "auditor" / "house_rules.md", ROOT / "AGENTS.md", ROOT / "CLAUDE.md",
+             *sorted((ROOT / "auditor").glob("*.py")), *sorted((ROOT / "docs").glob("*.md"))]
+    # a shell line that runs it, or an argv list that does; prose warning against it is fine
+    run = re.compile(r"^\s*(?:\$ )?gh pr edit\b[^\n]*--(?:add|remove)-label|\"gh\",\s*\"pr\",\s*\"edit\"", re.M)
+    bad = [str(p.relative_to(ROOT)) for p in texts if run.search(p.read_text(encoding="utf-8"))]
+    assert bad == []
+    assert run.search('gh pr edit 7 --add-label needs-human') and run.search('["gh", "pr", "edit", url]')
+
+
+# ── sensitive ────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize(("paths", "title", "classes", "label"), [
+    (["src/auth/session.py"], "", [], pr_labels.TOUCHES_AUTH),
+    (["app.py"], "", ["fail_open"], pr_labels.TOUCHES_AUTH),
+    (["app.py"], "Reject a forged login", [], pr_labels.TOUCHES_AUTH),
+    ([".env.example"], "", [], pr_labels.TOUCHES_SECRETS),
+    (["app.py"], "", ["secret_exposure"], pr_labels.TOUCHES_SECRETS),
+    (["app.py"], "", ["ssrf"], pr_labels.TOUCHES_SECURITY),
+    ([".github/workflows/ci.yml"], "", [], pr_labels.TOUCHES_WORKFLOWS),
+    (["auditor/house_rules.md"], "", [], pr_labels.TOUCHES_HARNESS),
+    (["config/autonomy.yaml"], "", [], pr_labels.TOUCHES_HARNESS),
+    (["AGENTS.md"], "", [], pr_labels.TOUCHES_HARNESS),
+    (["engines/x/CLAUDE.md"], "", [], pr_labels.TOUCHES_HARNESS),
+    (["alembic/versions/1_add.py"], "", [], pr_labels.TOUCHES_MIGRATIONS),
+    (["app.py"], "Purge old rows nightly", [], pr_labels.TOUCHES_DATA_DELETION),
+    (["billing/plan.py"], "", [], pr_labels.TOUCHES_PAYMENTS),
+])
+def test_each_sensitive_area_gets_its_label(paths, title, classes, label) -> None:
+    assert label in pr_labeller.sensitive(paths, title, classes)
+
+
+@pytest.mark.parametrize(("paths", "title", "classes", "pack_titles"), [
+    (["db/migrations/0001.sql"], "", [], []), (["a.py"], "", ["injection"], []), (["a.py"], "", [], ["Wipe the cache"]),
+    (["a.py"], "", [], ["Token checked after use"]), (["src/credentials.py"], "x", ["silent_failure"], []),
+])
+def test_whatever_the_merge_gate_holds_sensitive_gets_a_label(paths, title, classes, pack_titles) -> None:
+    """Labels err toward false positives: never fewer than ``autonomy.sensitive_reason`` holds sensitive."""
+    cfg = autonomy.load_config()
+    assert autonomy.sensitive_reason(cfg, classes, paths, title, pack_titles=pack_titles)
+    assert pr_labeller.sensitive(paths, title, classes, pack_titles, cfg=cfg)
+
+
+def test_an_ordinary_change_gets_no_sensitive_label() -> None:
+    assert pr_labeller.sensitive(["src/app.py", "tests/test_app.py"], "fix(silent_failure): src/app.py") == {}
+
+
+# ── evidence ─────────────────────────────────────────────────────────────────
+
+def _ev(**kw) -> pr_labels.PackEvidence:
+    return pr_labels.PackEvidence(PACK, **kw)
+
+
+@pytest.mark.parametrize(("pack", "label"), [
+    (_ev(status="unverified", kind="none", last_outcome="unverified",
+         last_reason="none of the patch's tests fails on dev"), pr_labels.TEST_MISSING),
+    (_ev(status="in_progress", last_outcome="in_progress", last_reason="only lint ran"), pr_labels.TEST_MISSING),
+    (_ev(status="claimed", last_outcome="in_progress", last_reason="tests timed out after 1200s"),
+     pr_labels.TEST_TIMEOUT),
+    (_ev(status="claimed", last_outcome="skipped", last_tool="skipped",
+         last_reason="no recognised project type"), pr_labels.TEST_ENV_ERROR),
+    (_ev(status="claimed", last_outcome="unverified", last_reason="pip install failed for torch"),
+     pr_labels.TEST_ENV_ERROR),
+    (_ev(status="claimed", last_outcome="failed", last_reason="E AssertionError"), pr_labels.TEST_FAILING),
+    (_ev(status="claimed", last_outcome="not_applied", last_reason="patch failed"), pr_labels.EVIDENCE_STALE),
+    (_ev(status="claimed"), pr_labels.EVIDENCE_STALE),
+    (pr_labels.PackEvidence(PACK, found=False), pr_labels.EVIDENCE_STALE),
+])
+def test_a_pack_without_proof_says_what_is_missing(pack, label) -> None:
+    got = pr_labels.evidence([pack], matched=[PACK])
+    assert set(got) == {pr_labels.NEEDS_EVIDENCE, label}
+
+
+def test_proof_is_what_the_evidence_bar_resolved_on_this_exact_diff() -> None:
+    """A test_only resolution stands: the evidence bar resolves a finding about a test that way, and a stricter
+    rule here would flag PRs no test could ever clear."""
+    for kind in ("repro", "test_only", "tests", "non_code", "waiver"):
+        assert pr_labels.evidence([_ev(status="resolved", kind=kind)], matched=[PACK]) == {}
+    stale = pr_labels.evidence([_ev(status="resolved", kind="repro")], matched=[])
+    assert set(stale) == {pr_labels.NEEDS_EVIDENCE, pr_labels.EVIDENCE_STALE}
+
+
+def test_a_pack_file_is_read_for_its_evidence(tmp_path: Path) -> None:
+    _pack(tmp_path, status="unverified", kind="none", finding_class="fail_open",
+          attempts=[{"outcome": "resolved"}, {"outcome": "failed", "reason": "E boom", "tool": "pytest"}])
+    ev = pr_labels.PackEvidence.load(tmp_path, PACK)
+    assert (ev.status, ev.kind, ev.last_outcome, ev.finding_class) == ("unverified", "none", "failed", "fail_open")
+    assert pr_labels.PackEvidence.load(tmp_path, "pack-lantern-ffffffffff").found is False
+
+
+# ── one PR ───────────────────────────────────────────────────────────────────
+
+def test_a_sensitive_pr_without_a_matching_run_wants_both_flags(tmp_path: Path) -> None:
+    diff = _diff("src/auth.py")
+    _pack(tmp_path)
+    v = pr_labeller.wanted(REPO, 7, tmp_path, fetch=_fetch(diff))
+    assert {pr_labels.NEEDS_HUMAN, pr_labels.TOUCHES_AUTH, pr_labels.NEEDS_EVIDENCE,
+            pr_labels.EVIDENCE_STALE} <= set(v.want) and v.evidence_known
+
+
+def test_a_proven_ordinary_pr_wants_no_label(tmp_path: Path) -> None:
+    diff = _diff()
+    _pack(tmp_path)
+    _validated(tmp_path, diff)
+    assert pr_labeller.wanted(REPO, 7, tmp_path, fetch=_fetch(diff)).want == {}
+
+
+def test_a_pr_no_pack_produced_gets_no_evidence_label(tmp_path: Path) -> None:
+    fetch = _fetch(_diff(".github/workflows/ci.yml"))
+
+    def no_pack(repo: str, number: int) -> dict:
+        return {**fetch(repo, number), "messages": ["chore: ci\n"]}
+
+    v = pr_labeller.wanted(REPO, 7, tmp_path, fetch=no_pack)
+    assert set(v.want) == {pr_labels.NEEDS_HUMAN, pr_labels.TOUCHES_WORKFLOWS} and not v.evidence_known
+
+
+def test_an_unreadable_pr_changes_nothing() -> None:
+    def down(repo, number):
+        raise merge_trust.PrUnavailable("GitHub: 503")
+
+    v = pr_labeller.wanted(REPO, 7, "reports", fetch=down)
+    assert v.want == {} and not v.evidence_known and "503" in v.problem
+    assert pr_labels.plan([pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT], v) == ([], [])
+
+
+def test_code_never_takes_a_hold_off_and_clears_evidence_only_when_it_read_the_evidence() -> None:
+    held = [pr_labels.NEEDS_HUMAN, pr_labels.TOUCHES_AUTH, pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT]
+    proven = pr_labels.Verdict(want={}, evidence_known=True)
+    assert pr_labels.plan(held, proven) == ([], [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT])
+    assert pr_labels.plan(held, pr_labels.Verdict(want={}, evidence_known=False)) == ([], [])
+    hub = Hub()
+    pr_labels.apply(hub, "o/r", 7, add=[], remove=[pr_labels.NEEDS_HUMAN, pr_labels.TOUCHES_AUTH,
+                                                   pr_labels.TEST_TIMEOUT])
+    assert [c[1] for c in hub.calls if c[0] == "DELETE"] == ["/repos/o/r/issues/7/labels/test-timeout"]
+
+
+def test_the_old_evidence_label_is_swapped_for_the_new_one() -> None:
+    v = pr_labels.Verdict(want={pr_labels.NEEDS_EVIDENCE: "x", pr_labels.TEST_MISSING: "x"}, evidence_known=True)
+    assert pr_labels.plan([pr_labels.LEGACY_EVIDENCE], v) == (
+        [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_MISSING], [pr_labels.LEGACY_EVIDENCE])
+    unknown = pr_labels.Verdict()
+    assert pr_labels.plan([pr_labels.LEGACY_EVIDENCE], unknown) == (
+        [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_ENV_ERROR], [pr_labels.LEGACY_EVIDENCE])
+
+
+def test_labels_go_on_through_rest_with_their_meaning() -> None:
+    hub = Hub(existing=(pr_labels.NEEDS_HUMAN,))
+    pr_labels.apply(hub, "o/r", 7, add=[pr_labels.NEEDS_HUMAN, pr_labels.TOUCHES_AUTH])
+    created = {b["name"]: b for _m, path, b in hub.calls if path == "/repos/o/r/labels" and isinstance(b, dict)}
+    assert created["touches-auth"]["description"] == pr_labels.LABELS["touches-auth"].description
+    assert ("PATCH", "/repos/o/r/labels/needs-human") in [(c[0], c[1]) for c in hub.calls]  # corrected, not skipped
+    assert ("POST", "/repos/o/r/issues/7/labels", {"labels": ["needs-human", "touches-auth"]}) in hub.calls
+
+
+def test_label_pr_puts_on_what_the_facts_say(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(merge_trust, "github_slug", lambda repo: "acme/lantern")
+    _pack(tmp_path, status="unverified", kind="none", attempts=[{"outcome": "unverified", "reason": "no repro"}])
+    hub = Hub()
+    got = pr_labeller.label_pr(REPO, 7, tmp_path, hub=hub, current=[], fetch=_fetch(_diff()))
+    assert got["added"] == [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_MISSING]
+    assert ("POST", "/repos/acme/lantern/issues/7/labels", {"labels": got["added"]}) in hub.calls
+    dry = Hub()
+    pr_labeller.label_pr(REPO, 7, tmp_path, hub=dry, current=[], fetch=_fetch(_diff()), dry_run=True)
+    assert dry.calls == []
+
+
+# ── every open agent PR ──────────────────────────────────────────────────────
+
+class SweepHub(Hub):
+    def __init__(self, prs: list[dict]) -> None:
+        super().__init__()
+        self.prs = prs
+
+    def open_prs(self, owner: str, label: str, *, query: str = "") -> list[dict]:
+        assert label == "" and query == "base:dev"
+        return self.prs
+
+
+def _open(n: int, *, body: str = "", messages: tuple[str, ...] = (), repo: str = REPO) -> dict:
+    return {"url": f"https://github.com/acme/{repo}/pull/{n}", "number": n, "repo": repo, "slug": f"acme/{repo}",
+            "body": body, "labels": [], "messages": list(messages), "draft": True, "head": HEAD}
+
+
+def test_the_sweep_labels_agent_prs_only_and_one_failure_spares_the_rest(tmp_path: Path, monkeypatch) -> None:
+    seen: list[int] = []
+
+    def label_pr(repo, number, out, *, hub, current, dry_run):
+        seen.append(number)
+        if number == 2:
+            raise RuntimeError("GitHub 502")
+        return {"added": ["needs-evidence"], "removed": [], "want": {}, "evidence_known": True, "problem": ""}
+
+    monkeypatch.setattr(pr_labeller, "label_pr", label_pr)
+    hub = SweepHub([_open(1, body=f"| `{PACK}` | open |"), _open(2, messages=("x\n\nAgent: cursor:grok-4.7\n",)),
+                    _open(3, body="a person's own change"), _open(4, body=f"Pack: {PACK}", repo="elsewhere")])
+    rep = pr_labeller.sweep(tmp_path, hub=hub, owner="acme", repos={REPO})
+    assert seen == [1, 2] and rep["changed"] == 1 and rep["errors"] == 1
+
+
+def test_the_sweep_never_widens_to_every_repo(tmp_path: Path, monkeypatch) -> None:
+    from auditor import repo_paths
+
+    def unreadable():
+        raise repo_paths.MirrorsUnreadable("no mirrors config")
+
+    monkeypatch.setattr(repo_paths, "suite_repos", unreadable)
+    assert pr_labeller.sweep(tmp_path, hub=SweepHub([_open(1, body=f"Pack: {PACK}")]))["skipped"]
+
+
+# ── the loops that hand a PR over ────────────────────────────────────────────
+
+def test_the_pack_loops_handoff_labels_through_rest_and_still_comments(monkeypatch, tmp_path: Path) -> None:
+    hub, ran = Hub(), []
+    monkeypatch.setattr(awaiting_evidence, "GitHubHub", lambda: hub)
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: ran.append(cmd))
+    pack_loop.needs_human("https://github.com/acme/lantern/pull/9", tmp_path, "still red after 3 fix attempts")
+    assert ("POST", "/repos/acme/lantern/issues/9/labels",
+            {"labels": ["needs-human", "fix-attempts-exhausted"]}) in hub.calls
+    assert [c[:3] for c in ran] == [["gh", "pr", "comment"]]
+
+    def no_token():
+        raise RuntimeError("no GitHub token")
+
+    monkeypatch.setattr(awaiting_evidence, "GitHubHub", no_token)
+    pack_loop.needs_human("https://github.com/acme/lantern/pull/9", tmp_path, "why", reason="agent-unavailable")
+    assert [c[:3] for c in ran][-1] == ["gh", "pr", "comment"]  # the comment still tells a person
+
+
+class EvidenceHub:
+    def __init__(self, prs: list[dict], diff: str = "diff --git a/x.py b/x.py\n") -> None:
+        self.prs, self.diff = prs, diff
+        self.label_calls: list[tuple[int, list[str], list[str]]] = []
+        self.ready: list[str] = []
+        self.comments: list[str] = []
+
+    def open_prs(self, owner, label, *, query=""):
+        return [p for p in self.prs if label in p["labels"]]
+
+    def compare(self, slug, base, head):
+        return "b" * 40, self.diff
+
+    def comment(self, slug, number, body):
+        self.comments.append(body)
+
+    def labels(self, slug, number, *, add, remove):
+        self.label_calls.append((number, add, remove))
+
+    def mark_ready(self, node_id):
+        self.ready.append(node_id)
+
+
+def _ev_pr(labels: tuple[str, ...]) -> dict:
+    return {**_open(7, messages=(f"Fix\n\nPack: {PACK}\n",)), "labels": list(labels), "node_id": "PR_7",
+            "base_branch": "dev"}
+
+
+def _proven(body):
+    return {"passed": True, "patch_applied": True, "packs": [{"id": PACK, "status": "resolved", "evidence": "repro"}]}
+
+
+def test_the_re_validation_selects_what_a_re_run_can_clear(tmp_path: Path) -> None:
+    hub = EvidenceHub([{**_ev_pr((pr_labels.LEGACY_EVIDENCE,)), "number": 1},
+                       {**_ev_pr((pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT)), "number": 2,
+                        "url": "u/2"},
+                       {**_ev_pr((pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_MISSING)), "number": 3, "url": "u/3"},
+                       {**_ev_pr((pr_labels.NEEDS_EVIDENCE, pr_labels.NEEDS_HUMAN)), "number": 4, "url": "u/4"}])
+    rep = awaiting_evidence.run(tmp_path, hub=hub, post=_proven, repos={REPO})
+    assert sorted(o["number"] for o in rep["outcomes"]) == [1, 2]
+    assert sorted(hub.label_calls) == [(1, [], [pr_labels.LEGACY_EVIDENCE]),
+                                       (2, [], [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT])]
+
+
+def test_a_proven_draft_with_a_sensitive_diff_stays_a_draft_for_a_person(tmp_path: Path) -> None:
+    hub = EvidenceHub([_ev_pr((pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT))],
+                      diff=_diff("src/auth/session.py"))
+    rep = awaiting_evidence.run(tmp_path, hub=hub, post=_proven, repos={REPO}, held=pr_labeller.held_for)
+    assert rep["counts"] == {"proven": 1} and hub.ready == []
+    assert hub.label_calls == [(7, [pr_labels.NEEDS_HUMAN, pr_labels.TOUCHES_AUTH],
+                                [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT])]
+    assert "stays a draft for a person" in hub.comments[0]
+
+
+def test_every_caller_of_the_re_validation_reads_the_diff_for_a_hold() -> None:
+    """Without *held* only the PR's own labels hold it: the nightly run and the CLI pass the diff check."""
+    for f in ("pipelines/nightly_repo_audit.py", "cli.py"):
+        assert "held=held_for" in (ROOT / f).read_text(encoding="utf-8") or \
+               "held=pr_labeller.held_for" in (ROOT / f).read_text(encoding="utf-8"), f
+    held = awaiting_evidence.labels_hold({"labels": [pr_labels.TOUCHES_AUTH, pr_labels.NEEDS_EVIDENCE]})
+    assert held("") == {pr_labels.TOUCHES_AUTH: "labelled touches-auth"}
+
+
+# ── registration ─────────────────────────────────────────────────────────────
+
+def test_registering_a_pr_labels_it_and_a_label_failure_never_refuses_it(client, monkeypatch) -> None:
+    from auditor import agent_tokens, opened_prs
+
+    monkeypatch.setattr(opened_prs, "lookup", lambda repo, number: opened_prs.ForgePr(head=HEAD, pack_backed=True))
+    tok = agent_tokens.add("claude-code:claude-opus-5.5", "work")
+    monkeypatch.setattr(pr_labeller, "label_pr", lambda repo, pr, out: {"added": ["needs-human", "touches-auth"],
+                                                                      "removed": [], "problem": ""})
+    r = client.post("/audit/prs/opened", json={"repo": REPO, "pr": 7}, headers={"X-API-Token": tok})
+    assert r.status_code == 200 and r.json()["labels"] == {"added": ["needs-human", "touches-auth"], "removed": []}
+
+    def down(repo, pr, out):
+        raise urllib.error.URLError("GitHub unreachable")
+
+    monkeypatch.setattr(pr_labeller, "label_pr", down)
+    r = client.post("/audit/prs/opened", json={"repo": REPO, "pr": 8}, headers={"X-API-Token": tok})
+    assert r.status_code == 200 and r.json()["recorded"] is True and "unreachable" in r.json()["labels"]["error"]

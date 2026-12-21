@@ -239,10 +239,14 @@ def run() -> None:
     from auditor.revalidate import run_quietly as revalidate
 
     logger.info("revalidate: %s", revalidate(cfg.output_dir))
-    # Open PRs drafted only for want of evidence (label awaiting-evidence): re-validate, mark ready or hand over.
+    # Label every open agent PR from the facts (#1456): first, because the re-validation below selects by them.
+    from auditor.pr_labeller import held_for, sweep_quietly as label_prs
+
+    logger.info("pr labels: %s", label_prs(cfg.output_dir))
+    # Open PRs labelled needs-evidence for a reason a re-run can clear: re-validate, mark ready or hand over.
     from auditor.awaiting_evidence import run_quietly as awaiting_evidence
 
-    logger.info("awaiting evidence: %s", awaiting_evidence(cfg.output_dir))
+    logger.info("awaiting evidence: %s", awaiting_evidence(cfg.output_dir, held=held_for))
     # Merges into dev the server's merge route didn't make (#546 task 5): caught the next morning where the
     # forge doesn't refuse them. Read-only on GitHub.
     from auditor.merge_enforcement import reconcile_quietly as reconcile_merges

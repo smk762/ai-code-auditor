@@ -133,6 +133,7 @@ from auditor import (
     limits,
     pack_feedback,
     pack_preflight,
+    pr_labels,
     pr_lease,
     risk,
     rule_hold,
@@ -1813,16 +1814,30 @@ def _branch_worktree(checkout: Path, branch: str) -> Path:
     return path
 
 
-def needs_human(url: str, cwd: Path, why: str) -> None:
+_PR_SLUG = re.compile(r"^https://github\.com/([^/]+/[^/]+)/pull/(\d+)$")
+
+
+def needs_human(url: str, cwd: Path, why: str, *, reason: str = "") -> None:
+    """Hand PR *url* to a person: ``needs-human`` and *reason* (default ``fix-attempts-exhausted``; #1456) through
+    the REST API, then a comment saying why. ``gh pr edit --add-label`` exits 1 on these repos and changes nothing,
+    so the label never landed while the comment did. A label that can't be put on is logged; the comment still goes."""
     from auditor import secret_screen
 
-    body = (f"**needs-human** (pack loop CI pass): {why}\n\nThe loop stops sending fix sessions to this PR. "
-            "What has to change, or who has to act, is in the failure above and the last session's result.")
+    reason = reason or pr_labels.FIX_ATTEMPTS_EXHAUSTED
+    body = (f"**needs-human** (pack loop CI pass, `{reason}`): {why}\n\nThe loop stops sending fix sessions to this "
+            "PR. What has to change, or who has to act, is in the failure above and the last session's result.")
     body = secret_screen.redact(body, where=f"needs-human comment {url}")  # leaves the host (#759 task 3)
-    for cmd in (["gh", "label", "create", "needs-human", "--color", "B60205", "--force"],
-                ["gh", "pr", "edit", url, "--add-label", "needs-human"],
-                ["gh", "pr", "comment", url, "--body", body]):
-        subprocess.run(cmd, cwd=cwd, capture_output=True, **LENIENT_TEXT, timeout=60, check=False)
+    if m := _PR_SLUG.match(url):
+        try:
+            from auditor.awaiting_evidence import GitHubHub
+
+            pr_labels.apply(GitHubHub(), m.group(1), int(m.group(2)), add=[pr_labels.NEEDS_HUMAN, reason])
+        except Exception:  # the comment still tells a person; the nightly sweep can't add this one
+            logger.warning("pack-loop: couldn't label %s needs-human", url, exc_info=True)
+    else:
+        logger.warning("pack-loop: %s is not a GitHub PR URL; not labelled", url)
+    subprocess.run(["gh", "pr", "comment", url, "--body", body], cwd=cwd, capture_output=True, **LENIENT_TEXT,
+                   timeout=60, check=False)
 
 
 STOPPED = "stopped on request (interrupt)"  # Report.stopped of a run whose *stopping* answered True
@@ -1923,7 +1938,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                        f"{author}, and no interactive agent runs as it either, so a person takes it (or runs the "
                        "review and posts its marker)")
                 r.action, r.error = "needs_human", why[:500]
-                needs_human(url, Path(str(p.get("checkout"))), why)
+                needs_human(url, Path(str(p.get("checkout"))), why, reason=pr_labels.AGENT_UNAVAILABLE)
                 p["needs_human"] = True
             elif not want:
                 r.action, r.error = "left", left[:500]

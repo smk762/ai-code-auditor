@@ -451,14 +451,21 @@ def _build_parser() -> argparse.ArgumentParser:
 
     ae = sub.add_parser(
         "awaiting-evidence",
-        help="Re-validate open PRs labelled awaiting-evidence (drafts only for want of validate_patch evidence); "
-             "marks a proven one ready, hands a failing one to a person",
+        help="Re-validate open PRs labelled needs-evidence for a reason a re-run can clear (test-env-error, "
+             "test-timeout, evidence-stale); marks a proven one ready, hands a failing one to a person",
     )
     ae.add_argument("--limit", type=int, default=0, help="At most this many PRs (0: all)")
     ae.add_argument("--dry-run", action="store_true", help="Find each PR's diff and packs, send nothing, change no PR")
     ae.add_argument("--timeout", type=int, default=None,
                     help="validate_patch timeout per test run, seconds (default: validate.test_timeout_s)")
     ae.add_argument("--json", action="store_true", help="Print the full report as JSON")
+
+    pl = sub.add_parser("pr-labels", help="Label open agent PRs from the facts (#1456): needs-human, needs-evidence "
+                        "and why (house rules §8); the nightly run does every one")
+    pl.add_argument("--repo", default="", help="Only this repo's PR (with --pr)")
+    pl.add_argument("--pr", type=int, default=0, help="Only this PR (with --repo)")
+    pl.add_argument("--dry-run", action="store_true", help="Say what would change; change no PR")
+    pl.add_argument("--json", action="store_true", help="Print the full report as JSON")
 
     vc = sub.add_parser("validate-circuit", help="The timeout circuit: repos validate_patch refuses on a base commit "
                         "whose tests kept timing out; --clear closes a repo's (a person's call)")
@@ -1988,10 +1995,11 @@ def _run_replay(args: argparse.Namespace) -> None:
 
 
 def _run_awaiting_evidence(args: argparse.Namespace) -> None:
-    from auditor import awaiting_evidence
+    from auditor import awaiting_evidence, pr_labeller
 
     out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
-    rep = awaiting_evidence.run(out, limit=args.limit, timeout_s=args.timeout, dry_run=args.dry_run)
+    rep = awaiting_evidence.run(out, limit=args.limit, timeout_s=args.timeout, dry_run=args.dry_run,
+                                held=pr_labeller.held_for)
     if args.json:
         print(json.dumps(rep, indent=2))
     elif rep.get("skipped"):
@@ -2004,6 +2012,31 @@ def _run_awaiting_evidence(args: argparse.Namespace) -> None:
           + (", ".join(f"{n} {k}" for k, n in sorted(rep["counts"].items())) or "none"))
     for o in rep["outcomes"]:
         print(f"  {o['result']:9s} {o['url']}  {o['detail'][:140]}")
+
+
+def _run_pr_labels(args: argparse.Namespace) -> None:
+    from auditor import pr_labeller
+
+    out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+    if bool(args.repo) != bool(args.pr):
+        raise SystemExit("--repo and --pr go together")
+    if args.repo:
+        rep = {"prs": [{"url": f"{args.repo}#{args.pr}",
+                        **pr_labeller.label_pr(args.repo, args.pr, out, dry_run=args.dry_run)}]}
+    else:
+        rep = pr_labeller.sweep(out, dry_run=args.dry_run)
+    if args.json:
+        print(json.dumps(rep, indent=2))
+        return
+    if rep.get("skipped"):
+        print(f"pr-labels skipped: {rep['skipped']}")
+        raise SystemExit(1)
+    verb = "would add" if args.dry_run else "added"
+    for r in rep["prs"]:
+        if r.get("error"):
+            print(f"  error  {r['url']}  {r['error'][:140]}")
+        elif r.get("added") or r.get("removed"):
+            print(f"  {r['url']}  {verb} {', '.join(r['added']) or '-'}; removed {', '.join(r['removed']) or '-'}")
 
 
 def _run_validate_circuit(args: argparse.Namespace) -> None:
@@ -4051,6 +4084,8 @@ def main() -> None:
         _run_revalidate(args)
     elif args.command == "awaiting-evidence":
         _run_awaiting_evidence(args)
+    elif args.command == "pr-labels":
+        _run_pr_labels(args)
     elif args.command == "validate-circuit":
         _run_validate_circuit(args)
     elif args.command == "prompt-gate":

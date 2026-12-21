@@ -97,7 +97,7 @@ def refusal(output_dir: str | Path, repo: str, sha: str) -> str:
             f"{entry.get('timeouts')} run(s) in a row on this commit (limit validate.test_timeout_s = "
             f"{entry.get('timeout_s')} s), so another run would time out too. The circuit opened at "
             f"{entry.get('opened_at')}. Way past: {CLEAR_HINT}. Don't retry by hand: a PR waiting on this stays "
-            f"awaiting-evidence (house rules §2).")
+            f"labelled needs-evidence (house rules §2).")
 
 
 def record(output_dir: str | Path, repo: str, sha: str, *, timed_out_run: bool, timeout_s: int,
