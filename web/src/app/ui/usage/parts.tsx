@@ -1,5 +1,4 @@
 "use client";
-import type { ReactNode } from "react";
 import { PageHead } from "@/components/ui";
 import { int } from "@/lib/format";
 import { useUrlState } from "@/lib/location";
@@ -25,9 +24,4 @@ export function RangeHead({ title, data, range, setRange }: { title: string; dat
       </div>
     </PageHead>
   );
-}
-
-/** A table folded under a chart. New work puts the table behind `ViewData` (components/ViewData.tsx) instead. */
-export function TableView({ label = "Show as table", children }: { label?: string; children: ReactNode }) {
-  return <details className="as-table"><summary>{label}</summary><div className="table-wrap">{children}</div></details>;
 }
