@@ -168,6 +168,30 @@ def test_what_cant_be_screened_or_is_too_big_is_not_kept_and_never_raises(tmp_pa
     assert not list((tmp_path / "out").rglob("*.gz"))
 
 
+def test_transcript_of_exactly_max_bytes_is_kept(tmp_path, monkeypatch) -> None:
+    line = b'{"n": 1}\n'
+    monkeypatch.setattr(session_archive, "MAX_BYTES", len(line))
+    src = tmp_path / f"{SID}.jsonl"
+    src.write_bytes(line)
+    name = session_archive.save_transcript(tmp_path / "out", src)
+    assert name == f"{SID}.jsonl.gz"
+    assert _read(tmp_path / "out" / "pack_loop" / "transcripts" / name) == [{"n": 1}]
+
+    too_big = tmp_path / "too_big.jsonl"
+    too_big.write_bytes(line + b" ")
+    assert session_archive.save_transcript(tmp_path / "out", too_big) == ""
+
+    # Multiple parts summing to exactly MAX_BYTES are also kept
+    sub_line = b'{"n": 2}\n'
+    monkeypatch.setattr(session_archive, "MAX_BYTES", len(line) + len(sub_line))
+    subs = tmp_path / SID / "subagents"
+    subs.mkdir(parents=True)
+    (subs / "agent-a.jsonl").write_bytes(sub_line)
+    name_multi = session_archive.save_transcript(tmp_path / "out_multi", src)
+    assert name_multi == f"{SID}.jsonl.gz"
+    assert [r["n"] for r in _read(tmp_path / "out_multi" / "pack_loop" / "transcripts" / name_multi)] == [1, 2]
+
+
 def test_the_prompt_version_changes_with_the_template_and_not_with_the_pack() -> None:
     sha = session_archive.prompt_sha
     assert sha(fix_loop.SYSTEM, "[]") == sha(fix_loop.SYSTEM, "[]") != sha(fix_loop.SYSTEM + " ", "[]")
