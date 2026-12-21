@@ -16,7 +16,8 @@ bot of the cleanup crew (:mod:`auditor.pr_scanner`) looks at the agent PRs that 
   asked about again after ``retry_minutes``; until then its reason stands in the status the PR fixes page shows.
 * **A PR refused because dev changed the lines next to it** is marked for the conflict bot, which merges dev in
   (:mod:`auditor.dev_moved`). Its new head is then sent to ``validate_patch`` once, as its author, before the merge is
-  asked for: the only call here that isn't a question.
+  asked for, but only where the new diff changes exactly the lines its author's run validated: the only call here
+  that isn't a question. GitHub is read with ``gh``, as everywhere else in the cleanup crew.
 
 It runs no model and costs nothing. Every merge or refusal of the route is in ``server_merges.jsonl``, as ever.
 """
@@ -25,6 +26,7 @@ from __future__ import annotations
 import http.client
 import json
 import logging
+import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -109,44 +111,86 @@ def _why(answer: dict[str, Any]) -> str:
     return ("the server won't merge it: " + "; ".join(reasons) if reasons else "the server gave no reason")[:500]
 
 
-def _revalidate(rep: pr_scanner.Pass, item: dict[str, Any], pack_id: str, *, ask: Api, out: Path) -> None:
-    """Send the PR's diff against dev, at its new head, to validate_patch as its author: once per head. A run longer
-    than this call goes on in the server; the merge is asked for on a later pass, once it is recorded."""
-    from auditor import awaiting_evidence, merge_trust
+def gh_compare(slug: str, head: str) -> tuple[str, str]:
+    """``(merge base, diff)`` of *head* against ``dev`` on GitHub, read with the ``gh`` CLI as the bot's other GitHub
+    reads are. Raises :class:`Unanswered` for anything that stops it."""
+    def get(accept: str) -> str:
+        try:
+            got = subprocess.run(["gh", "api", "-H", f"Accept: {accept}", f"repos/{slug}/compare/dev...{head}"],
+                                 capture_output=True, encoding="utf-8", errors="replace", timeout=120, check=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise Unanswered(f"gh api compare: {type(exc).__name__}") from exc
+        if got.returncode:
+            raise Unanswered(f"gh api compare: {(got.stderr or '').strip()[:200] or got.returncode}")
+        return got.stdout
 
-    url, head = item["url"], str(item.get("head") or "")
-    author = parse_agent(str(item["author"]))
-    slug = merge_trust.github_slug(item["repo"])
-    if not (slug and pack_id and author):
-        rep.left[url] = "dev was merged in, but it can't be validated again here (no GitHub mirror, pack or author)"
-        return
-    base, diff = awaiting_evidence.GitHubHub().compare(slug, "dev", head)
-    if not (base and diff.strip()):
-        rep.left[url] = "dev was merged in, but GitHub gave no diff to validate again"
-        return
-    dev_moved.sent(out, url, head)  # before the call: a run that outlasts it isn't sent twice
     try:
-        got = ask("POST", "/audit/validate_patch", {"repo": item["repo"], "patch": diff, "pack_id": pack_id,
-                                                    "base_ref": base, "agent": author}, author)
-    except Unanswered as exc:
-        rep.left[url] = f"dev was merged in and validate_patch is running on the new diff ({exc}); asked again later"
+        base = str((json.loads(get("application/vnd.github+json")).get("merge_base_commit") or {}).get("sha") or "")
+    except (ValueError, AttributeError) as exc:
+        raise Unanswered("gh api compare answered no object") from exc
+    return base, get("application/vnd.github.diff")
+
+
+def _revalidate(rep: pr_scanner.Pass, item: dict[str, Any], refused: str, *, ask: Api, out: Path) -> None:
+    """Send the PR's diff against dev at its new head to validate_patch as its author, once, where it changes exactly
+    the lines the author's run on the *refused* head validated (:mod:`auditor.dev_moved`). A run longer than this call
+    goes on in the server; the merge is asked for on a later pass, once it is recorded."""
+    from auditor import merge_trust
+
+    url, head, repo = item["url"], str(item.get("head") or ""), item["repo"]
+    author = parse_agent(str(item["author"]))
+    slug = merge_trust.github_slug(repo)
+    if not (slug and author):
+        dev_moved.clear(out, url)
+        rep.left[url] = "its head moved, but it can't be validated again here (no GitHub mirror or author)"
         return
+    try:
+        old = gh_compare(slug, refused)[1]
+        base, new = gh_compare(slug, head)
+        same = bool(new.strip()) and (merge_trust.fingerprint(old), merge_trust.binary_fingerprint(old)) == (
+            merge_trust.fingerprint(new), merge_trust.binary_fingerprint(new))
+    except (Unanswered, merge_trust.DiffError) as exc:
+        again = dev_moved.failed(out, url, str(exc))
+        rep.left[url] = f"its head moved, but GitHub's diff couldn't be read ({exc})" + (
+            "; tried again next pass" if again else "; left for its author to validate")
+        return
+    packs = merge_trust.author_packs(out, repo, old, author) if same else []
+    if not (same and packs and base):
+        dev_moved.clear(out, url)
+        rep.left[url] = ("its head moved and its diff changes other lines than its author validated: the author "
+                         "validates the new diff itself" if not same else
+                         f"its head moved, but no passing run of {author} on the refused diff names its packs: the "
+                         "author validates the new diff itself")
+        return
+    body = {"repo": repo, "patch": new, "base_ref": base, "agent": author,
+            **({"pack_id": packs[0]} if len(packs) == 1 else {"pack_ids": packs})}
+    try:
+        got = ask("POST", "/audit/validate_patch", body, author)
+    except Unanswered as exc:
+        if "Timeout" in str(exc):  # the server has it and goes on with it
+            dev_moved.clear(out, url)
+            rep.left[url] = f"dev was merged in and validate_patch is running on the new diff ({exc}); asked later"
+        else:
+            again = dev_moved.failed(out, url, str(exc))
+            rep.left[url] = f"dev was merged in, but validate_patch gave no answer ({exc})" + (
+                "; tried again next pass" if again else "; left for its author to validate")
+        return
+    dev_moved.clear(out, url)
     rep.left[url] = ("dev was merged in and the new diff validated: the merge is asked for next pass"
-                     if got.get("passed") else f"dev was merged in, and the new diff didn't pass validate_patch: "
-                     f"{'; '.join(map(str, got.get('failure_summary') or []))[:300] or 'no reason given'}")
+                     if got.get("passed") else f"dev was merged in, and the new diff didn't pass validate_patch "
+                     f"(left for its author): {'; '.join(map(str, got.get('failure_summary') or []))[:300] or 'no reason given'}")
 
 
-def _one(rep: pr_scanner.Pass, item: dict[str, Any], *, ask: Api, out: Path, dry_run: bool,
-         pack_id: str = "") -> bool:
+def _one(rep: pr_scanner.Pass, item: dict[str, Any], *, ask: Api, out: Path, dry_run: bool) -> bool:
     """Ask about one PR, and for its merge where the server says it would. Whether that moved the repo's dev, or may
     have (a dry run: would have)."""
     url, repo, number = item["url"], item["repo"], int(item["number"])
     author = parse_agent(str(item["author"]))
-    if dev_moved.due(out, url, str(item.get("head") or "")):
+    if refused := dev_moved.due(out, url, str(item.get("head") or "")):
         if not dry_run:
-            _revalidate(rep, item, pack_id, ask=ask, out=out)
+            _revalidate(rep, item, refused, ask=ask, out=out)
         else:
-            rep.left[url] = "dev was merged in: would send the new diff to validate_patch"
+            rep.left[url] = "its head moved since dev moved next to it: would validate the new diff"
         return False
     route = ask("GET", "/audit/autonomy/decide?" + urllib.parse.urlencode({"repo": repo, "pr": number}), None,
                 "").get("route")
@@ -254,8 +298,7 @@ def _run(out: Path, rep: pr_scanner.Pass, who: pr_scanner.Bot, *, ask: Api, dry_
             if not dry_run:
                 rep.asked[url] = rep.started_at
             try:
-                may_have_moved = _one(rep, item, ask=ask, out=out, dry_run=dry_run,
-                                      pack_id=str((followed.get(url) or {}).get("pack_id") or ""))
+                may_have_moved = _one(rep, item, ask=ask, out=out, dry_run=dry_run)
             except (Unanswered, OSError, ValueError, yaml.YAMLError, agent_tokens.TokenRefused) as exc:
                 may_have_moved = url in rep.todo  # the merge was asked for, and may have gone through
                 rep.left[url] = f"{NO_ANSWER}: {exc}"[:300]

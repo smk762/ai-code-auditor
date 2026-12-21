@@ -9,13 +9,15 @@ head, and the cleanup crew takes it in two steps:
 1. **Merge dev in.** While the PR's head is the one refused, the conflict bot sees the PR as ``conflict``
    (:func:`blocks`): a session as its author merges ``origin/dev`` into the branch and pushes. Its prompt says why
    (:data:`PROBLEM`).
-2. **Validate again.** The new head's diff is against today's ``dev``, so no validated run matches it yet. On its next
-   pass the merge bot sends that diff to ``validate_patch`` once, as the PR's author (:func:`due`, :func:`sent`), then
-   asks for the merge as usual once the run is recorded. A run that takes longer than the bot's call goes on in the
-   server. If the same head is refused again, it is marked again.
+2. **Validate again.** The new head's diff is against today's ``dev``, so no validated run matches it yet. Once the
+   head has moved (:func:`due`), the merge bot sends that diff to ``validate_patch`` once, as the PR's author, and
+   only where the new diff changes exactly the lines the author's own run validated: then the one thing that changed
+   is ``dev``. Anything else pushed to the branch is not credited to the author here. The mark goes after that one
+   try, whatever it answers; a call that fails before the server answers is tried again, :data:`TRIES` times in all.
+   The merge is asked for as usual once the run is recorded.
 
-``pack_loop/dev_moved.json``, ``{url: {head, code, at, validated_head, validated_at}}``. Nothing here merges,
-validates or decides: the merge route and validate_patch do.
+``pack_loop/dev_moved.json``, ``{url: {head, code, at, tries, error}}``. Nothing here merges, validates or decides:
+the merge route and validate_patch do.
 """
 from __future__ import annotations
 
@@ -28,6 +30,7 @@ from auditor.fsutil import atomic_write_text
 from auditor.pr_lease import REPORT_DIR, locked
 
 NAME = "dev_moved.json"
+TRIES = 3  # calls that fail before the server answers, before the mark goes
 CODES = ("dev_moved_here",)  # the merge route's refusals that merging dev in answers
 PROBLEM = ("dev changed the lines next to this PR's changes after they were validated, so the merge route won't "
            "merge it. Merge origin/dev into the branch even if it merges cleanly, commit, and push: the merge bot "
@@ -60,7 +63,7 @@ def _update(out: Path, url: str, **fields: Any) -> None:
 
 def mark(out: Path, url: str, head: str, code: str, *, now: datetime | None = None) -> None:
     """The merge route refused *url* at *head* with *code*: dev is to be merged in."""
-    _update(out, url, head=head, code=code, at=(now or datetime.now(UTC)).isoformat(timespec="seconds"))
+    _update(out, url, head=head, code=code, tries=0, error="", at=(now or datetime.now(UTC)).isoformat(timespec="seconds"))
 
 
 def clear(out: Path, url: str) -> None:
@@ -74,11 +77,20 @@ def blocks(out: Path, url: str, head: str) -> bool:
     return bool(head) and row.get("head") == head
 
 
-def due(out: Path, url: str, head: str) -> bool:
-    """Whether *url*'s new *head* (dev merged in since the refusal) still needs its one validation."""
+def due(out: Path, url: str, head: str) -> str:
+    """The refused head, where *url* has moved on from it to *head* (dev merged in, or anything else pushed) and is
+    to be validated again; else ""."""
     row = load(out).get(url) or {}
-    return bool(row) and bool(head) and row.get("head") != head and row.get("validated_head") != head
+    refused = str(row.get("head") or "")
+    return refused if refused and head and refused != head else ""
 
 
-def sent(out: Path, url: str, head: str, *, now: datetime | None = None) -> None:
-    _update(out, url, validated_head=head, validated_at=(now or datetime.now(UTC)).isoformat(timespec="seconds"))
+def failed(out: Path, url: str, error: str) -> bool:
+    """A try at validating *url* again failed before the server answered. Whether it is tried again: after
+    :data:`TRIES` the mark goes."""
+    tries = int((load(out).get(url) or {}).get("tries") or 0) + 1
+    if tries >= TRIES:
+        clear(out, url)
+        return False
+    _update(out, url, tries=tries, error=error[:300])
+    return True
