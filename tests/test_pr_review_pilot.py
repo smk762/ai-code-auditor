@@ -477,3 +477,18 @@ def test_score_assigns_each_finding_to_at_most_one_oracle_entry(tmp_path, capsys
     assert summary["resolved_oracle"] == 4
     assert summary["caught_resolved"] == 3
 
+
+def test_sh_passes_a_subprocess_timeout(monkeypatch) -> None:
+    """pack-ai-code-auditor-1847877074: _sh() must pass a timeout to subprocess.run."""
+    import subprocess
+
+    seen: list[float | None] = []
+
+    def fake_run(cmd, **kw):
+        seen.append(kw.get("timeout"))
+        return subprocess.CompletedProcess(cmd, 0, stdout="abc\n", stderr="")
+
+    monkeypatch.setattr(pilot.subprocess, "run", fake_run)
+    assert pilot._sh("git", "rev-parse", "HEAD") == "abc\n"
+    assert seen and all(t is not None and t > 0 for t in seen)
+

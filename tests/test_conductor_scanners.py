@@ -165,3 +165,27 @@ def test_the_script_finds_scanners_outside_the_units_path():
     script = Path(sc.__file__).resolve().parents[1] / "scripts" / "security" / "run-scanners.sh"
     text = script.read_text(encoding="utf-8")
     assert '/.venv/bin' in text and '$HOME/.local/bin' in text
+
+
+def test_kill_group_waits_with_a_timeout_after_sigkill(tmp_path: Path, monkeypatch):
+    """pack-ai-code-auditor-23d7f5c28a: _kill_group must pass a timeout to proc.wait() after SIGKILL."""
+    import subprocess
+
+    import conductor.scanners as sc
+
+    timeouts: list[float | None] = []
+
+    class _HungProc:
+        pid = 999999
+
+        def wait(self, timeout=None):
+            timeouts.append(timeout)
+            if timeout is None:
+                raise AssertionError("proc.wait() called without a timeout")
+            raise subprocess.TimeoutExpired(["scanner"], timeout)
+
+    monkeypatch.setattr(sc.subprocess, "Popen", lambda *a, **kw: _HungProc())
+    monkeypatch.setattr(sc.os, "killpg", lambda pid, sig: None)
+    res = sc.run_scanners(tmp_path, tmp_path / "out")
+    assert "timed out" in res.error
+    assert len(timeouts) == 3 and all(t is not None and t > 0 for t in timeouts)
