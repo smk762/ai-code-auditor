@@ -171,12 +171,6 @@ def _files(git_dir: Path, *args: str) -> list[str]:
     return [x for x in r.stdout.splitlines() if x] if r.returncode == 0 else []
 
 
-def _same_sequence(a: list[str], b: list[str]) -> bool:
-    """True when *a* and *b* are the same non-empty sequence, either order (rev-list is newest first;
-    GitHub's ``commit_shas`` are oldest first)."""
-    return bool(a) and all(a) and all(b) and (a == b or a == list(reversed(b)))
-
-
 def _patch_id(git_dir: Path, sha: str) -> str:
     """Stable patch-id of *sha*'s change, or ``""`` when git can't take one (empty or binary)."""
     shown = _git(git_dir, "diff-tree", "-r", "-p", "--root", "--no-ext-diff", sha)
@@ -193,6 +187,14 @@ def _commit_message(git_dir: Path, sha: str) -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
+def _pair_matches(git_dir: Path, chain_sha: str, chain_id: str, pr_sha: str, pr_id: str) -> bool:
+    if chain_id or pr_id:
+        return bool(chain_id and pr_id and chain_id == pr_id)
+    chain_msg = _commit_message(git_dir, chain_sha)
+    pr_msg = _commit_message(git_dir, pr_sha)
+    return bool(chain_msg and pr_msg and chain_msg == pr_msg)
+
+
 def _rebase_chain_matches(git_dir: Path, chain_shas: list[str], pr_shas: list[str]) -> bool | None:
     """Whether *chain_shas* are *pr_shas* replayed. None when a PR commit isn't in the cache, so the
     replay can't be checked — a rebase merge's originals are rarely fetched, and the chain is then
@@ -203,11 +205,12 @@ def _rebase_chain_matches(git_dir: Path, chain_shas: list[str], pr_shas: list[st
         return None
     chain_ids = [_patch_id(git_dir, sha) for sha in chain_shas]
     pr_ids = [_patch_id(git_dir, sha) for sha in pr_shas]
-    # patch-id is the replay check; messages only when a diff has no id (empty commit, binary)
-    if all(chain_ids) and all(pr_ids):
-        return _same_sequence(chain_ids, pr_ids)
-    return _same_sequence([_commit_message(git_dir, s) for s in chain_shas],
-                          [_commit_message(git_dir, s) for s in pr_shas])
+    # patch-id is the replay check per commit; fall back to messages only at positions where both lack an id
+    for ordered_shas, ordered_ids in ((pr_shas, pr_ids), (list(reversed(pr_shas)), list(reversed(pr_ids)))):
+        if all(_pair_matches(git_dir, c_sha, c_id, p_sha, p_id)
+               for c_sha, c_id, p_sha, p_id in zip(chain_shas, chain_ids, ordered_shas, ordered_ids, strict=True)):
+            return True
+    return False
 
 
 def _merge_base_of_pr(git_dir: Path, merge: str, pr: dict[str, Any]) -> tuple[str, list[str]]:
