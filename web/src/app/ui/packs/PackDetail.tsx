@@ -1,6 +1,6 @@
 "use client";
 import "./packs.css";
-import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AppLink } from "@/components/AppLink";
 import { HandoffBox, useHandoff } from "@/components/Handoff";
 import { Markdown } from "@/components/Markdown";
@@ -10,6 +10,7 @@ import { type Json, send, useApi } from "@/lib/api";
 import { ago, int, when, words } from "@/lib/format";
 import type { Term } from "@/lib/glossary";
 import { findingUrl, packsUrl, packUrl, repoUrl, runUrl } from "@/lib/links";
+import { useUrlState } from "@/lib/location";
 import { css, neutral } from "@/lib/palette";
 import type { Column } from "@/lib/table";
 import { GROUP_TOKEN, groupOf } from "../work/show";
@@ -77,13 +78,21 @@ const STEP: Column<Step>[] = [
   { key: "note", label: "Note", wide: true },
 ];
 
+const HISTORY = "history"; // the table's window, as `?data=` names it
+const DATA = { data: "" };
+
 /** The pack's path as a timeline, the newest step first; the same steps are a table behind the link. */
 function History({ rows }: { rows: Detail["history"] }) {
+  const list = useRef<HTMLOListElement>(null);
+  const { state } = useUrlState(DATA);
+  // In the side panel this sits in a fold that starts closed, and a window inside a closed fold holds the page while
+  // showing nothing. One opened by the address (a reload, a shared link) opens the fold first.
+  useLayoutEffect(() => { if (state.data === HISTORY) list.current?.closest("details")?.setAttribute("open", ""); }, [state.data]);
   if (!rows.length) return <p className="muted">No status changes yet.</p>;
   const newest = [...rows].reverse();
   return (
     <>
-      <ol className="timeline" aria-label="Status history">
+      <ol className="timeline" aria-label="Status history" ref={list}>
         {newest.map((h, i) => {
           const group = groupOf(h.status);
           return (
@@ -95,7 +104,7 @@ function History({ rows }: { rows: Detail["history"] }) {
           );
         })}
       </ol>
-      <div className="chart-foot"><div /><ViewData id="history" title="Status history" columns={STEP} rows={newest} note="Every status change, the newest first" /></div>
+      <div className="chart-foot"><div /><ViewData id={HISTORY} title="Status history" columns={STEP} rows={newest} note="Every status change, the newest first" /></div>
     </>
   );
 }

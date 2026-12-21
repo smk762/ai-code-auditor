@@ -19,7 +19,7 @@ import { PackPanel, PackStatus, PrLink } from "../packs";
 import { RepoPick, useRepo } from "../repo";
 import { GROUP_TOKEN, groupOf } from "../show";
 import { useTyped } from "../typed";
-import { acrossBilling, modelsOf, nightsInOrder } from "./nights";
+import { acrossBilling, modelColours, modelsOf, nightsInOrder } from "./nights";
 import { ProviderErrors } from "./ProviderErrors";
 import "../work.css";
 
@@ -228,6 +228,8 @@ const NIGHT: Column<Day>[] = [
   { key: "sessions", label: "Sessions", num: true, info: "Sessions that ran and cost something, one per pack." },
   { key: "resolved", label: "Resolved", num: true, term: "resolved" },
   { key: "prs", label: "PRs", num: true, info: "Sessions that ended with a pull request open." },
+  { key: "by_model", label: "Resolved by model", info: "For each model that ran that night: the sessions that resolved their pack, of the sessions it ran.",
+    value: (d) => Object.entries(d.by_model).map(([m, t]) => `${modelLabel(m.split("/").at(-1) ?? m)} ${t.resolved}/${t.sessions}`).join(" · ") },
   { key: "spent", label: "Spent", num: true, render: (d) => money(d.spent) },
   { key: "preflight_skipped", label: "Skipped at pre-flight", num: true, term: "preflight" },
   { key: "attempts", label: "Attempts", num: true, info: "Sessions tried, counting the ones a plan refused for usage.", value: (d) => acrossBilling(d, "attempts") },
@@ -244,6 +246,7 @@ function Nights({ days }: { days: Loop["days"] }) {
   const labels = nights.map((n) => day(n.date));
   const models = modelsOf(days);
   const named = models.slice(0, TOP_MODELS), rest = models.slice(TOP_MODELS);
+  const colours = modelColours(named, modelToken);
   const spent = (d: Day | undefined, ms: readonly string[]) => (d ? ms.reduce((a, m) => a + (d.by_model[m]?.spent ?? 0), 0) : null);
   const newest = days.toSorted((a, b) => b.date.localeCompare(a.date));
   const gaps = nights.filter((n) => !n.night).length;
@@ -269,7 +272,7 @@ function Nights({ days }: { days: Loop["days"] }) {
         info="A plan-billed session's figure is the tool's own estimate, not money. The night's total is in the table."
         empty="No sessions in the last 14 days." label="Pack-loop spend per night, stacked by model"
         chart={stackedBars({ labels, format: money, tick: (n) => `$${n.toLocaleString()}`, series: [
-          ...named.map((m) => ({ label: modelLabel(m.split("/").at(-1) ?? m), colour: modelToken(m), values: nights.map((n) => spent(n.night, [m])) })),
+          ...named.map((m, i) => ({ label: modelLabel(m.split("/").at(-1) ?? m), colour: colours[i], values: nights.map((n) => spent(n.night, [m])) })),
           ...(rest.length ? [{ label: "Other models", colour: neutral(), values: nights.map((n) => spent(n.night, rest)) }] : []),
         ] })}
         data={{ id: "spend", columns: spendColumns, rows: newest, keyOf: (d) => d.date, note: "US dollars per night and model, the newest night first" }} />

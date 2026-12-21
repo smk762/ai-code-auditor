@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { backlogChange, openOf, recent, totalOf } from "./history/trend";
-import { modelsOf, nightsInOrder } from "./pack-loop/nights";
+import { modelColours, modelsOf, nightsInOrder } from "./pack-loop/nights";
 import { canHandOver } from "./packs";
 import { groupOf, GROUP_TOKEN, GROUPS, groupsOfStatus, OPEN_WORK, shownGroups, toggled } from "./show";
 
@@ -70,6 +70,15 @@ describe("the pack loop's nights", () => {
     expect(days.map((d) => d.date)).toEqual(["2026-12-10", "2026-12-11", "2026-12-12"]);
     expect(days.map((d) => !!d.night)).toEqual([true, false, true]);
     expect(nightsInOrder([])).toEqual([]);
+  });
+  it("give every stacked model a colour of its own", () => {
+    const own = (m: string) => (m.startsWith("gemini-") ? "--series-5" : m.startsWith("opus") ? "--series-1" : "--neutral");
+    // two of one family, and one the app doesn't know: the first by name keeps the family's colour, the others take free ones
+    expect(modelColours(["gemini-neon", "made-up", "gemini-carbon", "opus"], own)).toEqual(["--series-2", "--series-3", "--series-5", "--series-1"]);
+    expect(modelColours(["opus", "gemini-carbon", "made-up", "gemini-neon"], own)).toEqual(["--series-1", "--series-5", "--series-3", "--series-2"]); // whatever the order
+    const many = modelColours(Array.from({ length: 7 }, (_, i) => `gemini-${i}`), own);
+    expect(new Set(many).size).toBe(7);
+    expect(many).not.toContain("--neutral"); // grey is left for "Other models"
   });
   it("list the models by what they spent", () => {
     expect(modelsOf([night("2026-12-10", { a: tally, b: { ...tally, spent: 3 } }), night("2026-12-11", { c: { ...tally, spent: 2 } })])).toEqual(["b", "c", "a"]);

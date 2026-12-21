@@ -1,4 +1,5 @@
 import type { Json } from "@/lib/api";
+import { neutral, series, type Token } from "@/lib/palette";
 
 type Day = Json<"/audit/pack-loop.json">["days"][number];
 
@@ -22,6 +23,23 @@ export function modelsOf(days: readonly Day[]): string[] {
   const spent = new Map<string, number>();
   for (const d of days) for (const [m, t] of Object.entries(d.by_model)) spent.set(m, (spent.get(m) ?? 0) + t.spent);
   return [...spent.keys()].sort((a, b) => (spent.get(b) ?? 0) - (spent.get(a) ?? 0) || a.localeCompare(b));
+}
+
+/** A colour for each model stacked in one bar, in the order given. A model keeps its own (`own`, usage/format.ts)
+ *  unless another has it: two of one family share theirs, and a model with none is grey, which parts stacked on each
+ *  other can't be. Those take the series colours nobody has, and grey once those run out. Colours are dealt by name,
+ *  not by rank, so a model keeps its colour when a night changes the order. */
+export function modelColours(models: readonly string[], own: (model: string) => Token): Token[] {
+  const byName = [...models].sort();
+  const colour = new Map<string, Token>();
+  for (const m of byName) {
+    const t = own(m);
+    if (t !== neutral() && ![...colour.values()].includes(t)) colour.set(m, t);
+  }
+  const free: Token[] = [];
+  for (let i = 0; series(i) !== neutral(); i += 1) if (![...colour.values()].includes(series(i))) free.push(series(i));
+  for (const m of byName) if (!colour.has(m)) colour.set(m, free.shift() ?? neutral());
+  return models.map((m) => colour.get(m) ?? neutral());
 }
 
 /** One figure of a night's billing tallies added up across the ways it was billed. */

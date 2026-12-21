@@ -558,6 +558,7 @@ test("the pack loop draws its nights, and keeps what a run skipped and its CI fi
   const nights = page.locator("section.card").filter({ has: page.getByRole("heading", { name: "Sessions per night", exact: true }) });
   await nights.getByRole("button", { name: "View data" }).click();
   await expect(page.getByRole("dialog").locator("tbody tr")).toHaveCount(loop.days.length);
+  await expect(page.getByRole("dialog").getByRole("row").filter({ hasText: "Tue 15 Dec" })).toContainText("opus-5-5 4/6 · grok-4.7 2/3"); // each model's resolves
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "View skipped packs" }).click();
   await expect(page.getByRole("dialog").getByRole("row").filter({ hasText: loop.last.preflight[0]?.id ?? "" })).toContainText("code_gone");
@@ -580,4 +581,14 @@ test("history with no repo picked draws every repo's open work, and its table le
   await page.getByRole("dialog").getByRole("link", { name: "harbour" }).click();
   await expect(page).toHaveURL(/\/ui\/work\/history\?repo=harbour$/);
   await expect(page.getByText(/Counting since 15 Dec/)).toBeVisible();
+});
+
+test("a pack's history window opened by the address shows in the panel, whose history starts folded", async ({ page }) => {
+  await page.goto("/ui/work?repo=forge&open=pack-forge-0001&data=history");
+  const window = page.getByRole("dialog", { name: "Status history" });
+  await expect(window).toBeVisible(); // a window in a closed fold would hold the page and show nothing
+  await expect(window.locator("tbody tr")).toHaveCount(2);
+  await page.keyboard.press("Escape");
+  await expect(window).toBeHidden();
+  await expect(panelOf(page).getByRole("list", { name: "Status history" })).toBeVisible();
 });
