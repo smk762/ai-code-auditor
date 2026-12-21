@@ -48,6 +48,8 @@ def _pct(v: Any) -> str:
 
 def body(sus: dict[str, Any], gates_report: dict[str, Any] | None) -> str:
     """The issue text: each gate that suspended it, the deadline and the way out."""
+    from auditor import github_schema
+
     gates = {g.get("id"): g for g in (gates_report or {}).get("gates") or [] if isinstance(g, dict)}
     rows = []
     for gid in sus.get("gates") or []:
@@ -55,25 +57,32 @@ def body(sus: dict[str, Any], gates_report: dict[str, Any] | None) -> str:
         rows.append(f"| `{gid}` | {g.get('description', '')} | {_pct(g.get('value'))} (n={g.get('n', '—')}) | "
                     f"{g.get('op', '')} {_pct(g.get('threshold'))} | {g.get('status', 'unknown')} |")
     due = suspension.due(sus)
-    return "\n".join([
+    problem = "\n\n".join([
         (f"Every agent's PRs are held at `report` since {sus.get('at')}: suspension `{sus['id']}`, scope "
          f"`{sus.get('repo')}/{sus.get('finding_class')}/{sus.get('agent')}`."),
-        "",
-        "| Gate | Measures | Value | Bar | Status |",
-        "| --- | --- | --- | --- | --- |",
-        *rows,
-        "",
+        "\n".join(["| Gate | Measures | Value | Bar | Status |", "| --- | --- | --- | --- | --- |", *rows]),
         (f"**Due {due.date().isoformat() if due else 'unknown'}** ({suspension.DEADLINE.days} days). Past that, the "
          "watchdog fails `suspension:overdue`."),
-        "",
-        ("**How it lifts.** A zero-tolerance gate failing means a checker is broken or the eval measuring it is. Find "
-         "which, and fix that: never the seed, so the miss can't simply be tuned away. The evals behind these gates "
-         "re-run every night while the suspension holds. The first night every gate it names passes on a run measured "
-         "after the suspension, it lifts by itself and this issue closes. By hand, after a fresh gate run: "
-         f"`ai-audit autonomy resume --id {sus['id']} --reason \"...\"`."),
-        "",
-        "Gates page: `/ui/trust/gates`. Code: `auditor/suspension.py`.",
     ])
+    how_it_lifts = (
+        "A zero-tolerance gate failing means a checker is broken or the eval measuring it is. Find "
+        "which, and fix that: never the seed, so the miss can't simply be tuned away. The evals behind these gates "
+        "re-run every night while the suspension holds. The first night every gate it names passes on a run measured "
+        "after the suspension, it lifts by itself and this issue closes. By hand, after a fresh gate run: "
+        f"`ai-audit autonomy resume --id {sus['id']} --reason \"...\"`."
+    )
+    return github_schema.render_issue_body(
+        github_schema.IssueDocument(
+            problem=problem,
+            type="ops-incident",
+            priority="P0",
+            areas=("autonomy",),
+            status="open",
+            linked=(f"suspension:{sus['id']}",),
+            extra_sections=(("How it lifts", how_it_lifts),),
+            references=("Gates page: `/ui/trust/gates`", "Code: `auditor/suspension.py`"),
+        )
+    )
 
 
 def _github() -> tuple[str, Call] | None:

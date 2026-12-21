@@ -78,6 +78,14 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 **Read-only.** The commit trailer block (Pack:, Evidence:, Class:, Agent:) for a fix, the title for its commit subject and PR (built from server-side facts, never the finding's title), and the table for the PR's "Audit packs" section. evidence is the kind validate_patch reported (e.g. repro).
 
+### `render_issue_body(problem, type, priority, areas, status, blocked_by, linked, acceptance_criteria, references)`
+
+**Read-only.** Render a v1 structured GitHub issue body with top-of-body metadata table and acceptance criteria (#1458).
+
+### `render_pr_body(summary, kind, draft, draft_reasons, waiting_on, waiting_detail, sensitive, evidence, dependencies, adr, origin, verification, packs, risks)`
+
+**Read-only.** Render a v1 structured PR body with top-of-body status card, draft callout, and derived labels (#1458).
+
 ### `search(q, repo, kind, top_k)`
 
 **Read-only.** Semantic search over the repos' wiki sections (kind "wiki") and agent packs (kind "agent_coding_pack"). Wiki text cites [path:Lx-Ly]: open the cited lines to confirm. For the whole page of a wiki hit fetch its markdown_url; its url is a web page that needs a browser.

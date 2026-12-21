@@ -480,7 +480,22 @@ def finding_to_pr_body(
             items.append(f"- and {more} more in the pack list")
         # Model text: no mentions or links may fire from it, so it reads as code-ish plain text.
         other_lines = "\n### Other findings in this pass (no PR)\n" + "\n".join(items).replace("@", "@\u200b") + "\n"
-    head = "## Night conductor remediation\n\n"
+    from auditor import github_schema
+
+    header = github_schema.render_pr_header(
+        github_schema.PrDocument(
+            summary="",
+            kind="pack-fix",
+            draft=True,
+            draft_reasons=("sensitive",),
+            waiting_on=("human-review",),
+            waiting_detail="Night conductor draft remediation — human review required before merge",
+            sensitive=("touches-security",),
+            evidence="none yet",
+            origin="conductor",
+        )
+    )
+    head = f"{header}\n\n## Summary\n\n"
     tail = (
         "\n\n### Finding\n"
         f"{fence}json\n{payload}\n{fence}\n"

@@ -292,6 +292,97 @@ async def pr_summary(ctx: Context, packs: list[str], evidence: str = "", waiver:
         "packs": ",".join(packs), "evidence": evidence, "waiver": waiver, "agent": agent})).json()
 
 
+@_tool("read")
+async def render_pr_body(
+    ctx: Context,
+    summary: str,
+    kind: str = "feature",
+    draft: bool = False,
+    draft_reasons: list[str] | None = None,
+    waiting_on: list[str] | None = None,
+    waiting_detail: str = "",
+    sensitive: list[str] | None = None,
+    evidence: str = "",
+    dependencies: list[str] | None = None,
+    adr: str = "n/a",
+    origin: str = "",
+    verification: str = "",
+    packs: list[str] | None = None,
+    risks: str = "",
+) -> dict[str, Any]:
+    """Render a v1 structured PR body with top-of-body status card, draft callout, and derived labels (#1458)."""
+    from auditor import github_schema
+
+    packs_md = ""
+    if packs:
+        try:
+            valid_packs = trailers.validate_pack_ids(packs)
+        except ValueError as exc:
+            raise ModelFacingError(str(exc)) from exc
+        resp = (await _call(ctx, "GET", "/audit/pr-summary", params={"packs": ",".join(valid_packs)})).json()
+        packs_md = str(resp.get("markdown") or "")
+    doc = github_schema.PrDocument(
+        summary=summary,
+        kind=kind,
+        draft=draft,
+        draft_reasons=tuple(draft_reasons or ()),
+        waiting_on=tuple(waiting_on or ()),
+        waiting_detail=waiting_detail,
+        sensitive=tuple(sensitive or ()),
+        evidence=evidence,
+        dependencies=tuple(dependencies or ()),
+        adr=adr,
+        origin=origin,
+        verification=verification,
+        audit_packs_markdown=packs_md,
+        risks=risks,
+    )
+    md = github_schema.render_pr_body(doc)
+    derived = list(github_schema.derive_labels(doc))
+    val = github_schema.validate_pr_body(md, is_draft=doc.draft, labels=derived)
+    return {
+        "markdown": md,
+        "labels": derived,
+        "validation": {"ok": val.ok, "errors": list(val.errors), "warnings": list(val.warnings)},
+    }
+
+
+@_tool("read")
+async def render_issue_body(
+    ctx: Context,
+    problem: str,
+    type: str = "enhancement",
+    priority: str = "",
+    areas: list[str] | None = None,
+    status: str = "open",
+    blocked_by: list[str] | None = None,
+    linked: list[str] | None = None,
+    acceptance_criteria: list[str] | None = None,
+    references: list[str] | None = None,
+) -> dict[str, Any]:
+    """Render a v1 structured GitHub issue body with top-of-body metadata table and acceptance criteria (#1458)."""
+    from auditor import github_schema
+
+    _ = ctx
+    doc = github_schema.IssueDocument(
+        problem=problem,
+        type=type,
+        priority=priority,
+        areas=tuple(areas or ()),
+        status=status,
+        blocked_by=tuple(blocked_by or ()),
+        linked=tuple(linked or ()),
+        acceptance_criteria=tuple(acceptance_criteria or ()),
+        references=tuple(references or ()),
+    )
+    md = github_schema.render_issue_body(doc)
+    val = github_schema.validate_issue_body(md)
+    return {
+        "markdown": md,
+        "validation": {"ok": val.ok, "errors": list(val.errors), "warnings": list(val.warnings)},
+    }
+
+
 @_tool("write")
 async def pr_opened(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
     """Register the PR you just opened, with your own agent token. The server takes the agent from the token,

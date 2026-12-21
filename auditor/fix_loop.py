@@ -961,19 +961,11 @@ def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: 
          env=_commit_env())
     if push:
         _git(wt.root, "push", "-q", "-u", "origin", branch, env=_commit_env())
-    finding = trailers.code_span(title, 200, table=False)
-    draft = [r for r, on in ((pr_labels.DRAFT_EVIDENCE, not resolved), (pr_labels.DRAFT_SENSITIVE, bool(sensitive)))
-             if on]
-    body = "\n\n".join(x for x in (
-        f"Draft: {', '.join(draft)}" if draft else "",
-        f"## What\n\n{what}",
-        f"## Finding\n\nThe finding's title, quoted from the scanned repo: {finding}" if finding else "",
-        "## Waits for\n\n" + "\n".join(f"- {w}" for w in waits) if waits else "",
-        f"## Audit packs\n\n{str(summary.get('markdown') or '').strip()}",
-        (f"Written by `{agent}` ({model}) in the ai-code-auditor pack loop's fix loop. The model had no shell: "
-         "the loop validated, committed and opened this PR."),
-    ) if x)
+    finding = trailers.code_span(secret_screen.redact(title, where=f"fix-loop finding {branch}"), 200, table=False)
+    from auditor import github_schema
+
     labels: list[str] = []
+    touches: list[str] = []
     if sensitive:
         try:
             from auditor.pr_labeller import sensitive as touched
@@ -981,9 +973,37 @@ def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: 
             touches = list(touched(paths, subject, [finding_class], [title]))
         except (OSError, ValueError):
             touches = []
-        labels += [pr_labels.NEEDS_HUMAN, *(touches or [pr_labels.TOUCHES_SECURITY])]
+        touches = touches or [pr_labels.TOUCHES_SECURITY]
+        labels += [pr_labels.NEEDS_HUMAN, *touches]
+    ev_reason = ""
     if not resolved:
-        labels += [pr_labels.NEEDS_EVIDENCE, _evidence_reason(state.waits)]
+        ev_reason = _evidence_reason(state.waits)
+        labels += [pr_labels.NEEDS_EVIDENCE, ev_reason]
+
+    draft_reasons = tuple(
+        r for r, on in ((pr_labels.DRAFT_EVIDENCE, not resolved), (pr_labels.DRAFT_SENSITIVE, bool(sensitive))) if on
+    )
+    waiting_on = tuple(x for x in (ev_reason, *touches) if x)
+    body = github_schema.render_pr_body(
+        github_schema.PrDocument(
+            summary=what,
+            kind="pack-fix",
+            draft=bool(waits),
+            draft_reasons=draft_reasons,
+            waiting_on=waiting_on,
+            waiting_detail="; ".join(waits),
+            sensitive=tuple(touches),
+            evidence=state.evidence if resolved and state.evidence else ("resolved" if resolved else "none yet"),
+            origin=f"fix-loop ({agent} / {model})",
+            finding=f"The finding's title, quoted from the scanned repo: {finding}" if finding else "",
+            audit_packs_markdown=str(summary.get("markdown") or "").strip(),
+            extra_sections=(("Waits for", "\n".join(f"- {w}" for w in waits)),) if waits else (),
+            footer=(
+                f"Written by `{agent}` ({model}) in the ai-code-auditor pack loop's fix loop. The model had no shell: "
+                "the loop validated, committed and opened this PR."
+            ),
+        )
+    )
     return pr(wt.root, branch, subject, body, draft=bool(waits), labels=labels)
 
 

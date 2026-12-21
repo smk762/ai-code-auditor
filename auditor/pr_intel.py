@@ -176,6 +176,8 @@ def _is_release(title: str, head: str, base: str) -> bool:
 
 
 def _node_to_intel(repo: str, slug: str, default_branch: str, n: dict[str, Any]) -> PrIntel:
+    from auditor import github_schema
+
     failed, pending = _checks(n)
     owner, name = slug.split("/", 1)
     title = str(n.get("title") or "")
@@ -208,6 +210,7 @@ def _node_to_intel(repo: str, slug: str, default_branch: str, n: dict[str, Any])
             for c in ((n.get("closingIssuesReferences") or {}).get("nodes") or [])
         ],
         cross_repo=bool(n.get("isCrossRepository")),
+        draft_detail=github_schema.draft_detail(body),
     )
 
 
@@ -349,7 +352,8 @@ def classify(
         if p.pending_checks and not p.failed_checks:
             b.append(Blocker("checks_pending", f"{p.pending_checks} check(s) still running"))
         if p.draft:
-            b.append(Blocker("draft", "draft"))
+            detail = f"draft ({p.draft_detail})" if p.draft_detail else "draft"
+            b.append(Blocker("draft", detail))
         b.sort(key=lambda x: BLOCKER_ORDER.index(x.kind))
         p.blockers = b
         p.state = _state(p)
@@ -408,6 +412,8 @@ def _next_action(p: PrIntel) -> str:
     if "changes_requested" in first:
         return "Address review comments"
     if p.draft:
+        if p.draft_detail:
+            return f"Draft — waiting on: {p.draft_detail}"
         return "Finish and mark ready for review"
     if "checks_pending" in kinds:
         return "Wait for CI, then merge"

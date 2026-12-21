@@ -162,7 +162,7 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
 from collections.abc import Callable
-from typing import Any, Literal, get_args
+from typing import Annotated, Any, Literal, get_args
 from urllib.parse import urlsplit
 
 from dataclasses import asdict
@@ -4346,6 +4346,98 @@ def get_pr_summary(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return JSONResponse({"packs": ids, "trailers": block, "title": trailers.pack_pr_title(_output_dir(), ids),
                          "markdown": trailers.summary_markdown(_output_dir(), ids)})
+
+
+_SchemaItem = Annotated[str, Field(max_length=500)]
+
+
+class PrBodyRequest(BaseModel):
+    summary: str = Field(..., min_length=1, max_length=20_000)
+    kind: str = Field(default="feature", max_length=40)
+    draft: bool = False
+    draft_reasons: list[_SchemaItem] = Field(default_factory=list, max_length=10)
+    waiting_on: list[_SchemaItem] = Field(default_factory=list, max_length=20)
+    waiting_detail: str = Field(default="", max_length=500)
+    sensitive: list[_SchemaItem] = Field(default_factory=list, max_length=20)
+    evidence: str = Field(default="", max_length=500)
+    dependencies: list[_SchemaItem] = Field(default_factory=list, max_length=20)
+    adr: str = Field(default="n/a", max_length=300)
+    origin: str = Field(default="", max_length=160)
+    verification: str = Field(default="", max_length=10_000)
+    packs: list[_SchemaItem] = Field(default_factory=list, max_length=100)
+    risks: str = Field(default="", max_length=5_000)
+
+
+class IssueBodyRequest(BaseModel):
+    problem: str = Field(..., min_length=1, max_length=20_000)
+    type: str = Field(default="enhancement", max_length=40)
+    priority: str = Field(default="", max_length=16)
+    areas: list[_SchemaItem] = Field(default_factory=list, max_length=20)
+    status: str = Field(default="open", max_length=200)
+    blocked_by: list[_SchemaItem] = Field(default_factory=list, max_length=20)
+    linked: list[_SchemaItem] = Field(default_factory=list, max_length=50)
+    acceptance_criteria: list[_SchemaItem] = Field(default_factory=list, max_length=50)
+    references: list[_SchemaItem] = Field(default_factory=list, max_length=50)
+
+
+@app.post("/audit/pr-body", dependencies=[Depends(_require_mutating_auth)])
+def post_pr_body(req: PrBodyRequest) -> JSONResponse:
+    """Render a v1 structured PR body with at-a-glance status card and derived labels (#1458)."""
+    from auditor import github_schema, trailers
+
+    try:
+        valid_packs = trailers.validate_pack_ids(req.packs) if req.packs else []
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    packs_md = trailers.summary_markdown(_output_dir(), valid_packs) if valid_packs else ""
+    doc = github_schema.PrDocument(
+        summary=req.summary,
+        kind=req.kind,
+        draft=req.draft,
+        draft_reasons=tuple(req.draft_reasons),
+        waiting_on=tuple(req.waiting_on),
+        waiting_detail=req.waiting_detail,
+        sensitive=tuple(req.sensitive),
+        evidence=req.evidence,
+        dependencies=tuple(req.dependencies),
+        adr=req.adr,
+        origin=req.origin,
+        verification=req.verification,
+        audit_packs_markdown=packs_md,
+        risks=req.risks,
+    )
+    md = github_schema.render_pr_body(doc)
+    derived = list(github_schema.derive_labels(doc))
+    val = github_schema.validate_pr_body(md, is_draft=doc.draft, labels=derived)
+    return JSONResponse({
+        "markdown": md,
+        "labels": derived,
+        "validation": {"ok": val.ok, "errors": list(val.errors), "warnings": list(val.warnings)},
+    })
+
+
+@app.post("/audit/issue-body", dependencies=[Depends(_require_mutating_auth)])
+def post_issue_body(req: IssueBodyRequest) -> JSONResponse:
+    """Render a v1 structured GitHub issue body (#1458)."""
+    from auditor import github_schema
+
+    doc = github_schema.IssueDocument(
+        problem=req.problem,
+        type=req.type,
+        priority=req.priority,
+        areas=tuple(req.areas),
+        status=req.status,
+        blocked_by=tuple(req.blocked_by),
+        linked=tuple(req.linked),
+        acceptance_criteria=tuple(req.acceptance_criteria),
+        references=tuple(req.references),
+    )
+    md = github_schema.render_issue_body(doc)
+    val = github_schema.validate_issue_body(md)
+    return JSONResponse({
+        "markdown": md,
+        "validation": {"ok": val.ok, "errors": list(val.errors), "warnings": list(val.warnings)},
+    })
 
 
 @app.get("/audit/packs/bundle")

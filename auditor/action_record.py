@@ -132,6 +132,8 @@ ROUTE_TYPES: dict[str, ActionType | None] = {
     "POST /audit/autonomy/grants/{grant_id}/revoke": "admin",
     "POST /audit/autonomy/tag": "tag",
     "POST /audit/prs/opened": "pr_open",
+    "POST /audit/pr-body": "pr_open",
+    "POST /audit/issue-body": "pr_open",
     "POST /audit/work/unblock/{repo}/{pr}/claim": "unblock",
     "POST /audit/work/unblock/{repo}/{pr}/release": "unblock",
     "POST /audit/cleanup/{bot}/run": "unblock",

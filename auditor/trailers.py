@@ -226,14 +226,26 @@ def _pack_facts(output_dir: str | Path, pack_id: str) -> dict[str, Any]:
     }
 
 
+def validate_pack_ids(ids: list[str]) -> list[str]:
+    """Deduplicate and validate pack ids against ``_PACK_RE``; raises ValueError on invalid entries."""
+    cleaned: list[str] = []
+    bad: list[str] = []
+    for raw in ids:
+        i = str(raw or "").strip()
+        if not i or not _PACK_RE.match(i):
+            bad.append(str(raw or ""))
+        elif i not in cleaned:
+            cleaned.append(i)
+    if bad:
+        raise ValueError(f"not pack ids: {', '.join(bad)}")
+    return cleaned
+
+
 def render(output_dir: str | Path, ids: list[str], *, evidence: str = "", waiver: str = "", agent: str = "") -> str:
     """The trailer block for a commit fixing *ids*. *evidence* overrides what the packs record
     (the agent knows it from ``validate_patch`` before the pack is updated). *agent* is who made
     the fix (``<tool>[:<model>]``); a bad one raises ValueError rather than be dropped."""
-    ids = list(dict.fromkeys(i.strip() for i in ids if i and i.strip()))
-    bad = [i for i in ids if not _PACK_RE.match(i)]
-    if bad:
-        raise ValueError(f"not pack ids: {', '.join(bad)}")
+    ids = validate_pack_ids([i for i in ids if i and i.strip()])
     facts = [_pack_facts(output_dir, i) for i in ids]
     lines = [f"Pack: {i}" for i in ids]
     kinds = list(dict.fromkeys([evidence] if evidence else [f["evidence"] for f in facts if f["evidence"]]))
@@ -269,7 +281,7 @@ def summary_markdown(output_dir: str | Path, ids: list[str]) -> str:
     rows = ["### Audit packs", "", "| Pack | Class | Evidence | Status |", "|---|---|---|---|"]
     for i in ids:
         f = _pack_facts(output_dir, i)
-        name = f"`{i}`"
+        name = cell(i, 120)
         if not f["found"]:
             rows.append(f"| {name} | | | not found |")
             continue
