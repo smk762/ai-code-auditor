@@ -3,16 +3,7 @@
 .findings .hint { margin-bottom: 0; }
 .findings > .card + .card { margin-top: 12px; }
 .findings [aria-busy="true"] { opacity: .6; }
-.findings .matrix { max-height: 330px; overflow: auto; margin-top: 8px; }
-.findings .matrix thead th { position: sticky; top: 0; z-index: 1; background: var(--surface-1); }
-.findings .matrix th[scope="row"] { font-weight: 500; white-space: nowrap; }
-.findings .matrix td { white-space: nowrap; }
-.findings .matrix tr[data-on] { background: var(--surface-2); }
-.findings .matrix button { font: inherit; color: inherit; background: none; border: 0; border-radius: 4px; padding: 1px 4px; margin: 0 -4px; cursor: pointer; }
-.findings .matrix button:hover { text-decoration: underline; }
-.findings .matrix button[aria-pressed="true"] { outline: 2px solid var(--text-primary); }
-.findings .matrix .small { font-size: 11px; margin-left: 4px; }
-.findings .matrix svg { display: block; }
+
 .findings .hand { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; font-size: 12px; }
 .findings .rows td { vertical-align: top; }
 .findings .rows .path { overflow-wrap: anywhere; min-width: 150px; }
@@ -28,3 +19,60 @@
 .findings details ul { margin: 6px 0; padding-left: 18px; }
 .findings details li { overflow-wrap: anywhere; margin-bottom: 4px; }
 @media (max-width: 900px) { .findings .wide { display: none; } }
+
+/* the change tiles, and the cards under them */
+.findings > .grid + .card, .findings > .card + .grid, .findings > .card + div, .findings > div + .card { margin-top: 12px; }
+.findings button.linkish { font: inherit; padding: 0; border: 0; background: none; color: var(--link); cursor: pointer; text-decoration: underline; }
+.findings .headline .trend { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; margin-left: auto; }
+
+/* severity by repo: a bar per repo on one scale, each part a button */
+.sevrepo .repos { list-style: none; margin: 14px 0 0; padding: 0; max-height: 340px; overflow: auto; }
+.sevrepo .repos li { display: grid; grid-template-columns: minmax(90px, 170px) minmax(0, 1fr) 96px 84px; align-items: center; gap: 4px 12px; padding: 4px 6px; border-radius: 6px; }
+.sevrepo .repos li[data-on] { background: var(--surface-2); }
+.sevrepo .repos li[data-dim] .segs { opacity: .4; }
+.sevrepo .name { font: inherit; color: inherit; background: none; border: 0; border-radius: 4px; padding: 1px 4px; margin: 0 -4px; cursor: pointer; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sevrepo .name:hover { text-decoration: underline; }
+.sevrepo .name[aria-pressed="true"] { font-weight: 650; }
+.sevrepo .bar { display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* never narrower than its parts' least widths: a small repo's bar would run under its total */
+.sevrepo .segs { display: flex; gap: 2px; height: 16px; min-width: min-content; }
+.sevrepo .segs button { flex: 1 0 8px; min-width: 8px; height: 100%; padding: 0; border: 0; border-radius: 2px; cursor: pointer; }
+.sevrepo .segs button:last-child { border-radius: 2px 4px 4px 2px; }
+.sevrepo .segs button:hover { filter: brightness(1.12); }
+.sevrepo .segs button[aria-pressed="true"] { outline: 2px solid var(--text-primary); outline-offset: 1px; }
+.sevrepo .segs button:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+.sevrepo .segs:has([aria-pressed="true"]) button[aria-pressed="false"] { opacity: .4; }
+.sevrepo .total { font-variant-numeric: tabular-nums; font-size: 12px; }
+.sevrepo .change { font-size: 12px; white-space: nowrap; }
+.sevrepo .spark-cell svg { display: block; }
+@media (max-width: 700px) {
+  .sevrepo .repos li { grid-template-columns: minmax(70px, 110px) minmax(0, 1fr); }
+  .sevrepo .change, .sevrepo .spark-cell { display: none; }
+  .findings .headline .trend { margin-left: 0; }
+}
+
+/* where the packs stand */
+.findings .packbar { margin: 12px 0 4px; }
+.findings .packbar .cap { font-size: 12px; color: var(--text-secondary); display: flex; align-items: center; gap: 4px; }
+
+/* the trend's legend marks */
+.findings .legend i.diamond { width: 8px; height: 8px; border-radius: 0; border: 1.5px solid var(--text-secondary); transform: rotate(45deg); margin: 0 2px; }
+.findings .headline .filters { margin-left: auto; }
+
+/* the scan's steps: kept against dropped, a bar per step */
+.findings .steps { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 12px; }
+.findings .steps .top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 12px; font-size: 13px; }
+.findings .steps .name { display: inline-flex; align-items: center; gap: 6px; }
+.findings .steps .n { width: 18px; height: 18px; border-radius: 50%; background: var(--surface-2); color: var(--text-secondary); font-size: 11px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; }
+.findings .steps .amount { font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.findings .steps .track { height: 12px; gap: 2px; background: none; border-radius: 0; overflow: visible; }
+.findings .steps .fill { flex: 1 0 4px; min-width: 4px; border-radius: 2px; }
+.findings .steps .fill:last-child { border-radius: 2px 4px 4px 2px; }
+
+/* a legend's `span` rule would otherwise show a tip's closed text */
+.findings .legend .infotip [role="tooltip"]:not(:popover-open):not([data-open]) { display: none; }
+.findings .legend .infotip [role="tooltip"]:popover-open { display: block; }
+.findings .steps { margin-top: 12px; }
+@media (max-width: 900px) { .findings > .grid > .kpi { grid-column: span 6 !important; } }
+.findings .nowrap { white-space: nowrap; }
+.findings .card .hint + .toolbar { margin-top: 10px; }
