@@ -245,7 +245,10 @@ def test_a_failed_pr_create_deletes_the_pushed_branch(
     assert _git(hub, "for-each-ref") == before
 
 
-@pytest.mark.parametrize("exc", [FileNotFoundError("gh"), PermissionError("gh")])
+@pytest.mark.parametrize("exc", [
+    FileNotFoundError("gh-missing-sentinel"),
+    PermissionError("gh-unexecutable-sentinel"),
+])
 def test_oserror_from_gh_pr_create_deletes_the_pushed_branch(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exc: OSError) -> None:
     """gh removed or unexecutable after the availability check must not leave the pushed branch."""
@@ -268,6 +271,9 @@ def test_oserror_from_gh_pr_create_deletes_the_pushed_branch(
     monkeypatch.setattr(dp.subprocess, "run", fake_run)
     monkeypatch.setattr(dp, "_delete_pushed_branch", spy_delete)
     res = dp.create_draft_pr(mirror, repo_name="r", title="Fix it", body="notes", slug="fix it", base_branch="dev")
-    assert res.draft is None and str(exc) in res.error and res.branch
+    # Exact OSError-path text, including a token that is not the bare "gh" both
+    # fakes used to raise: an unrelated message that merely mentions "gh" or
+    # "github" must not satisfy this.
+    assert res.draft is None and res.error == f"gh pr create failed: {exc}" and res.branch
     assert deleted == [res.branch]
     assert _git(hub, "for-each-ref") == before
