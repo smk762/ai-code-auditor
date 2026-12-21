@@ -264,6 +264,18 @@ def test_d4_a_handed_off_pr_is_re_validated_once_its_head_moves(tmp_path: Path) 
     assert hub.ready == ["PR_7"]
 
 
+def test_a_handed_off_pr_whose_retry_times_out_is_still_retried_on_the_next_head(tmp_path: Path) -> None:
+    pr = {**_ev_pr((pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_FAILING)), "head": "1" * 40}
+    failed = {"passed": False, "patch_applied": True, "errors": [], "failure_summary": ["test_x failed"]}
+    timed_out = {"passed": False, "patch_applied": True, "errors": ["tests timed out after 600s"]}
+    hub = EvidenceHub([{**pr, "labels": [pr_labels.NEEDS_EVIDENCE]}])
+    awaiting_evidence.run(tmp_path, hub=hub, post=lambda b: failed, repos={REPO})
+    hub.prs = [{**pr, "head": "2" * 40}]
+    assert awaiting_evidence.run(tmp_path, hub=hub, post=lambda b: timed_out, repos={REPO})["counts"] == {"env": 1}
+    hub.prs = [{**pr, "head": "3" * 40}]
+    assert awaiting_evidence.run(tmp_path, hub=hub, post=_proven, repos={REPO})["counts"] == {"proven": 1}
+
+
 def test_a_test_missing_label_the_sweep_set_is_never_re_validated(tmp_path: Path) -> None:
     """Only this pass's own handoff is retried on a new head: a sweep's test-missing on a ready PR stays the
     gardener's, or re-validation would hand it to a person."""

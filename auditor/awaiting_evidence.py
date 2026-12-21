@@ -352,7 +352,9 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
     now = datetime.now(UTC).isoformat()
     for o in outcomes:
         if o.result == "env":
-            saved[o.url] = {"head": o.head, "env_failures": o.env_failures, "at": now}
+            # keep a handoff's result: without it, a timed-out retry of a handed-off PR ends its retries for good
+            kept = {"result": (saved.get(o.url) or {}).get("result")} if (saved.get(o.url) or {}).get("result") else {}
+            saved[o.url] = {"head": o.head, "env_failures": o.env_failures, "at": now, **kept}
         elif o.result in ("proven", "dry_run", "error") or dry_run:
             if o.result == "proven":
                 saved.pop(o.url, None)
