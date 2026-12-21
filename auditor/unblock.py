@@ -51,7 +51,7 @@ CACHE_S = 60
 VIEW_WORKERS = 8
 NEEDS_HUMAN = "needs-human"
 _PR_URL = re.compile(r"\Ahttps://github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/pull/(\d{1,9})\Z")
-_FIELDS = "state,mergeable,headRefName,statusCheckRollup,labels,isDraft,isCrossRepository,commits"
+_FIELDS = "state,mergeable,headRefName,headRefOid,statusCheckRollup,labels,isDraft,isCrossRepository,commits"
 # A head branch name that is safe in the shell lines the steps give agents to run: no quoting, no option.
 _BRANCH = re.compile(r"\A[A-Za-z0-9._/][A-Za-z0-9._/-]{0,199}\Z")
 
@@ -126,7 +126,7 @@ def tracked(output_dir: str | Path) -> dict[str, dict[str, Any]]:
 
 _VIEW_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
-    state mergeable headRefName isDraft isCrossRepository
+    state mergeable headRefName headRefOid isDraft isCrossRepository
     labels(first: 50) { nodes { name } }
     commits(last: 100) { nodes { commit { messageHeadline messageBody
       statusCheckRollup { contexts(first: 100) { nodes { __typename
@@ -148,7 +148,7 @@ def _graphql_view(url: str, call: Callable[[str, dict[str, Any]], dict[str, Any]
     commits = [(n or {}).get("commit") or {} for n in (pr.get("commits") or {}).get("nodes") or []]
     head = (commits[-1].get("statusCheckRollup") or {}) if commits else {}
     return {"state": pr.get("state"), "mergeable": pr.get("mergeable"), "headRefName": pr.get("headRefName"),
-            "isDraft": bool(pr.get("isDraft")), "isCrossRepository": bool(pr.get("isCrossRepository")),
+            "headRefOid": str(pr.get("headRefOid") or ""), "isDraft": bool(pr.get("isDraft")), "isCrossRepository": bool(pr.get("isCrossRepository")),
             "labels": [{"name": str((lb or {}).get("name") or "")} for lb in (pr.get("labels") or {}).get("nodes") or []],
             "commits": [{"messageHeadline": c.get("messageHeadline") or "", "messageBody": c.get("messageBody") or ""}
                         for c in commits],
@@ -222,7 +222,7 @@ def _row(v: Mapping[str, Any]) -> dict[str, Any]:
 
     if "error" in v:
         # same keys as a read row: a consumer of branch, fork or agents must not KeyError on a failed lookup
-        return {"state": "unknown", "branch": "", "fork": False, "agents": [], "error": v["error"]}
+        return {"state": "unknown", "branch": "", "head": "", "fork": False, "agents": [], "error": v["error"]}
     branch = str(v.get("headRefName") or "")
     named: list[str] = []
     for c in v.get("commits") or []:
@@ -231,7 +231,8 @@ def _row(v: Mapping[str, Any]) -> dict[str, Any]:
     st = state_of(v)
     if st in STATES and not _BRANCH.match(branch):  # never put into a shell line an agent runs
         st = "bad_branch"
-    return {"state": st, "branch": branch if _BRANCH.match(branch) else "", "fork": bool(v.get("isCrossRepository")),
+    return {"state": st, "branch": branch if _BRANCH.match(branch) else "", "head": str(v.get("headRefOid") or ""),
+            "fork": bool(v.get("isCrossRepository")),
             "agents": sorted(set(named))}
 
 
@@ -324,9 +325,12 @@ def _authored(p: Mapping[str, Any], st: Mapping[str, Any]) -> bool:
 
 def selection(output_dir: str | Path, *, view: Callable[[str], dict[str, Any]] | None = None,
               now: datetime | None = None, max_age_s: int = CACHE_S,
-              states: Sequence[str] = STATES) -> list[dict[str, Any]]:
+              states: Sequence[str] = STATES, with_head: bool = False) -> list[dict[str, Any]]:
     """The blocked agent PRs (or those in *states*: merge_bot's are ``green``), oldest-numbered first within a repo: each with its state, author, the agent that
-    should take it and why, and its live lease (or None)."""
+    should take it and why, and its live lease (or None); with *with_head*, its head commit too. A green PR the merge
+    route refused until dev is merged in is ``conflict`` (:mod:`auditor.dev_moved`)."""
+    from auditor import dev_moved
+
     out = Path(output_dir)
     now = now or datetime.now(UTC)
     prs = tracked(out)
@@ -335,11 +339,15 @@ def selection(output_dir: str | Path, *, view: Callable[[str], dict[str, Any]] |
     items = []
     for url, p in prs.items():
         st = shown.get(url) or {}
-        if st.get("state") not in states or not _authored(p, st):
+        state = st.get("state")
+        if state == "green" and dev_moved.blocks(out, url, str(st.get("head") or "")):
+            state = "conflict"  # the merge route refused it until dev is merged in (auditor/dev_moved.py)
+        if state not in states or not _authored(p, st):
             continue
-        items.append({"url": url, "repo": p["repo"], "number": p["number"], "state": st["state"],
+        items.append({"url": url, "repo": p["repo"], "number": p["number"], "state": state,
                       "branch": st.get("branch") or "", "author": p["author"], "source": p["source"],
-                      "model": p["model"], "take": p["author"], "why": TAKE_WHY, "lease": held.get(url)})
+                      "model": p["model"], "take": p["author"], "why": TAKE_WHY, "lease": held.get(url),
+                      **({"head": str(st.get("head") or "")} if with_head else {})})
     return sorted(items, key=lambda i: (i["repo"], i["number"]))
 
 
