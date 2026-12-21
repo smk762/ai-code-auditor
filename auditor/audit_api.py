@@ -3238,7 +3238,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
                     _export_clean_tree(Path(repo_path), tree, base)
                     if name == "structure_patched":
                         subprocess.run(["git", "apply", apply_mode, str(patch_file)], cwd=tree,
-                                       capture_output=True, check=True, **LENIENT_TEXT)
+                                       capture_output=True, check=True, timeout=timeout_s, **LENIENT_TEXT)
                 except Exception as exc:  # no tree, no verdict: the pack stays unverified
                     logger.warning("validate_patch: no %s tree for %s: %s", name, request.repo, exc, exc_info=True)
                     scans.append({"error": f"could not build the {name} tree", "complete": False})

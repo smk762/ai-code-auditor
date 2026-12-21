@@ -22,7 +22,7 @@ def _unbounded(source: str) -> list[int]:
     return [n.lineno for n in ast.walk(ast.parse(source))
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in WAITS
             and isinstance(n.func.value, ast.Name) and n.func.value.id == "subprocess"
-            and not any(k.arg in ("timeout", None) for k in n.keywords)]
+            and not any(k.arg == "timeout" for k in n.keywords)]
 
 
 def test_every_subprocess_wait_in_the_packages_has_a_timeout() -> None:
@@ -34,7 +34,8 @@ def test_every_subprocess_wait_in_the_packages_has_a_timeout() -> None:
 
 def test_the_check_sees_a_missing_timeout_and_accepts_a_given_one() -> None:
     assert _unbounded("import subprocess\nsubprocess.run(['x'])\nsubprocess.check_output(['x'], text=True)\n") == [2, 3]
-    assert _unbounded("import subprocess\nsubprocess.run(['x'], timeout=5)\nsubprocess.run(['x'], **kw)\n") == []
+    assert _unbounded("import subprocess\nsubprocess.run(['x'], timeout=5)\n") == []
+    assert _unbounded("import subprocess\nsubprocess.run(['x'], **kw)\n") == [2]
 
 
 def _stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, script: str) -> None:
