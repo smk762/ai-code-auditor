@@ -92,6 +92,12 @@ def test_no_changed_unit_means_no_importer_is_reviewed(tmp_path):
 
 
 def test_diff_paths_outside_the_repo_are_never_read(monkeypatch, tmp_path):
+    """A diff may name a file outside the checkout. Containment is not 'the analyzer was handed an
+    inside path': the read itself (open / read_text / read_bytes, including the unit builder, which
+    these fakes do not replace) must not target anything outside the repo."""
+    import builtins
+    import io
+
     root = tmp_path / "repo"
     root.mkdir()
     (root / "ok.py").write_text("def f():\n    return 1\n")
@@ -105,6 +111,43 @@ def test_diff_paths_outside_the_repo_are_never_read(monkeypatch, tmp_path):
     seen_impact: list[list[str]] = []
     seen_static: list[list[str]] = []
     analyzed: list[str] = []
+    reads: list[str] = []
+
+    def _note(path) -> None:
+        if isinstance(path, int):
+            return
+        try:
+            reads.append(os_fspath(path))
+        except TypeError:
+            reads.append(str(path))
+
+    from os import fspath as os_fspath
+
+    real_path_open = Path.open
+    real_read_text = Path.read_text
+    real_read_bytes = Path.read_bytes
+    real_builtin_open = builtins.open
+    real_io_open = io.open
+
+    def path_open(self, *args, **kwargs):
+        _note(self)
+        return real_path_open(self, *args, **kwargs)
+
+    def path_read_text(self, *args, **kwargs):
+        _note(self)
+        return real_read_text(self, *args, **kwargs)
+
+    def path_read_bytes(self, *args, **kwargs):
+        _note(self)
+        return real_read_bytes(self, *args, **kwargs)
+
+    def builtin_open(file, *args, **kwargs):
+        _note(file)
+        return real_builtin_open(file, *args, **kwargs)
+
+    def io_open(file, *args, **kwargs):
+        _note(file)
+        return real_io_open(file, *args, **kwargs)
 
     def fake_impact(repo_path, changed):
         seen_impact.append(list(changed))
@@ -119,6 +162,11 @@ def test_diff_paths_outside_the_repo_are_never_read(monkeypatch, tmp_path):
             analyzed.append(unit.file_path)
             return []
 
+    monkeypatch.setattr(Path, "open", path_open)
+    monkeypatch.setattr(Path, "read_text", path_read_text)
+    monkeypatch.setattr(Path, "read_bytes", path_read_bytes)
+    monkeypatch.setattr(builtins, "open", builtin_open)
+    monkeypatch.setattr(io, "open", io_open)
     monkeypatch.setattr(da.repo_resolver, "resolve_repo_path", lambda repo: root)
     monkeypatch.setattr(da, "analyze_impact", fake_impact)
     monkeypatch.setattr(da, "build_repo_briefing", lambda *a, **k: "")
@@ -131,6 +179,12 @@ def test_diff_paths_outside_the_repo_are_never_read(monkeypatch, tmp_path):
     assert seen_impact == [["ok.py"]]
     assert seen_static == [[str(root / "ok.py")]]
     assert analyzed and all(Path(p).resolve().is_relative_to(root.resolve()) for p in analyzed)
+    root_resolved = root.resolve()
+    opened = [Path(p) for p in reads]
+    # The in-repo unit is actually opened (the recorder is on the read boundary, not only the fakes).
+    assert any(p.resolve() == (root / "ok.py").resolve() for p in opened)
+    outside = [p for p in opened if not p.resolve().is_relative_to(root_resolved)]
+    assert outside == []
 
 
 def _git(root: Path, *args: str) -> None:
