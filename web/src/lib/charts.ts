@@ -42,20 +42,33 @@ const valueAxis = (format: Format, more: object = {}) => ({
   beginAtZero: true, border: { display: false }, ticks: { maxTicksLimit: 6, callback: (v: string | number) => format(Number(v)) }, ...more,
 });
 const categoryAxis = (more: object = {}) => ({ grid: { display: false }, ticks: { maxRotation: 0, autoSkip: true }, ...more });
-/** The names down the side of a horizontal chart: every one shown, and a long one cut short (more so on a phone)
- *  rather than run off the card. The tooltip has it in full. */
+const NAME = 40; // the most characters of a row's name, whatever room it has
+const BESIDE = 16; // what an axis keeps of its width beside the names: the tick mark, and the padding either side
+/** The names down the side of a horizontal chart: every one shown, and a long one cut short rather than run off the
+ *  card. The axis gets at most half the chart (`maxWidth`), so a name is measured against that: a count of
+ *  characters alone still clips the start of a name on a phone. The tooltip has it in full. */
 const rowAxis = (more: object = {}) => categoryAxis({
   ...more,
   ticks: {
     autoSkip: false,
-    callback(this: { chart: Chart; getLabelForValue: (v: number) => string }, v: string | number) {
-      return cut(this.getLabelForValue(Number(v)), this.chart.width < 480 ? 22 : 40);
+    callback(this: { chart: Chart; maxWidth?: number; getLabelForValue: (v: number) => string }, v: string | number) {
+      return fitted(this.chart, this.getLabelForValue(Number(v)), (this.maxWidth || Infinity) - BESIDE);
     },
   },
 });
 /** `name` in at most `max` characters, the last an ellipsis when it was longer. */
 export const cut = (name: string, max: number) => (name.length > max ? `${name.slice(0, max - 1)}…` : name);
 const textFont = (chart: Chart) => `${chart.options.font?.size ?? 12}px ${chart.options.font?.family ?? "sans-serif"}`;
+/** `name` cut to at most NAME characters, and shorter until it is no wider than `room` pixels in the chart's font. */
+function fitted(chart: Chart, name: string, room: number): string {
+  const { ctx } = chart;
+  ctx.save();
+  ctx.font = textFont(chart);
+  let most = Math.min(name.length, NAME);
+  while (most > 2 && ctx.measureText(cut(name, most)).width > room) most -= 1;
+  ctx.restore();
+  return cut(name, most);
+}
 const textWidth = (words: readonly string[]) => Math.min(140, Math.max(0, ...words.map((w) => w.length)) * 7 + 12);
 
 type Tip = { dataset: { label?: string }; parsed: { x: number | null; y: number | null }; dataIndex: number; datasetIndex: number };
