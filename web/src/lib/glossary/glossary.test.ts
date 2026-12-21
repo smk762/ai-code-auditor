@@ -21,8 +21,8 @@ describe("the glossary", () => {
     expect(Object.keys(GLOSSARY).length).toBe(all.length);
   });
 
-  it("keys are lower case words joined by _", () => {
-    for (const { file, key } of all) expect(key, `${file}.ts`).toMatch(/^[a-z]+(_[a-z]+)*$/);
+  it("keys are lower case words joined by _ (a name may hold a digit, as p0 does; a definition may not)", () => {
+    for (const { file, key } of all) expect(key, `${file}.ts`).toMatch(/^[a-z][a-z0-9]*(_[a-z0-9]+)*$/);
   });
 
   it(`each definition is a sentence or two: not empty, at most ${MAX} characters, ending in a full stop`, () => {

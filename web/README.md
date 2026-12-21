@@ -50,11 +50,14 @@ page needs). `Card`, `FoldCard`, `Kpi`, `Th` and a table column all take both; `
 <InfoTip label="About the cap">Words of this page's own.</InfoTip>
 ```
 
-A term used on more than one page goes in the glossary, `src/lib/glossary/`: your area's file (`review.ts`,
-`findings.ts`, `work.ts`, `trust.ts`, `spend.ts`, `ops.ts`, `structure.ts`, `labelling.ts`), or `core.ts` when another
-area uses it too. Keys are `lower_case`, unique across the files. A definition says what the thing is, from the module
-that owns it, in at most 240 characters and with no digits: a threshold is the server's to state
-(`glossary.test.ts` fails otherwise). A tip is not a place for what a reader must see to use the page: that stays on it.
+A term used on more than one page goes in the glossary, `src/lib/glossary/`. Keys are `lower_case`, unique across
+the files. A definition says what the thing is, from the module that owns it, in at most 240 characters and with no
+digits: a threshold is the server's to state (`glossary.test.ts` fails otherwise).
+
+A term used by more than one area lives in `core.ts`; area files (`review.ts`, `findings.ts`, `work.ts`, `trust.ts`,
+`spend.ts`, `ops.ts`, `structure.ts`, `labelling.ts`) hold only terms their own pages use. Look in `core.ts` before
+adding one: the same key in two files fails the test once both are on `dev`. If another area turns out to need a term
+of yours, move it to `core.ts` rather than defining it twice. A tip is not a place for what a reader must see to use the page: that stays on it.
 
 ### Tables: `DataTable` and columns
 
