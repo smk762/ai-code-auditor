@@ -434,8 +434,11 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
         f"Commit (TZ=UTC) and push to {branch}: the PR's own branch, never a new PR. Don't wait for CI.{after_push}",
         f"Release it: curl -s -X POST {claim_url}/release {auth} -H 'Content-Type: application/json' "
         "-d '{\"token\": \"<the claim's token>\"}' (MCP: unblock_claim with release=true and lease_token). "
-        "If you couldn't move it, label it "
-        f"{NEEDS_HUMAN} with a comment saying why and what would unblock it (house rules §3), then release.",
+        "If you couldn't move it, add both "
+        f"{NEEDS_HUMAN} and {pr_labels.FIX_ATTEMPTS_EXHAUSTED} through REST "
+        f"(`gh api repos/<owner>/<repo>/issues/{number}/labels -f 'labels[]={NEEDS_HUMAN}' "
+        f"-f 'labels[]={pr_labels.FIX_ATTEMPTS_EXHAUSTED}'`, so sensitive PRs stop getting sessions too; house rules §3) "
+        "with a comment saying why and what would unblock it, then release.",
     ]
 
 

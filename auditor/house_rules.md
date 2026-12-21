@@ -178,11 +178,11 @@ Keep both sides' intent. Three cases need more than a textual merge:
 - **Files that change behaviour by meaning**: prompts and the like. Resolve them, then say in a PR
   comment how you combined the two sides.
 - **The merge policy**: `autonomy.yaml`, guard seeds, evidence rules. Don't resolve a conflict in
-  them: they decide whether you may merge, so label `needs-human` and comment with both sides. A PR
-  that changes them waits for a person (§3).
+  them: they decide whether you may merge, so add `needs-human` and `fix-attempts-exhausted` (via the REST call in §3)
+  and comment with both sides. A PR that changes them waits for a person (§3).
 
 If a conflict can't be resolved without choosing one side's intent over the other's, treat it like
-red CI you can't fix: label `needs-human` and comment with the choice to be made.
+red CI you can't fix: add `needs-human` and `fix-attempts-exhausted` (via REST) and comment with the choice to be made.
 
 ## 5. Releases: dev into main
 
@@ -225,9 +225,12 @@ git worktree remove ../<repo>-<topic> && git branch -d <type>/<topic>
 The server labels agent PRs (`auditor/pr_labels.py`). It does this when you register a PR and again each
 night, from the facts: the diff, the title, the packs, and the `validate_patch` runs on the exact diff. You
 don't need to label a PR yourself. You may add a label from this list when you know something the facts
-don't show (with the REST call in §3). Never add a label that isn't listed, and never remove `needs-human` or
-a `touches-*` label: a person lifts a hold. The server removes the evidence labels itself once evidence on the
-head proves the fix.
+don't show (with the REST call in §3). Never add a label that isn't listed, and never remove `needs-human`,
+`hold-lifted`, `human-only` or a `touches-*` label: a person controls overrides. To **lift a hold** so the server
+won't re-add `needs-human` or `touches-*` on the next sweep, a person removes those labels and adds `hold-lifted`.
+To **take a PR away from agents** (including a sensitive PR that already carries `needs-human` + `touches-*`), a
+person adds `human-only`. Agents never add or remove `hold-lifted`. The server removes the evidence labels itself
+once evidence on the head proves the fix.
 
 Each primary label comes with at least one label that says why.
 
@@ -244,6 +247,8 @@ Each primary label comes with at least one label that says why.
 | `touches-payments` | Changes payments, billing or checkout |
 | `fix-attempts-exhausted` | Agent sessions ran out of tries on red CI, a conflict or the review |
 | `agent-unavailable` | No agent that may work this PR can run unattended |
+| `human-only` | A person is handling this PR; agents must not push, fix or review it |
+| `hold-lifted` | A person lifted the hold; server will not re-add `needs-human` or `touches-*` |
 | `needs-evidence` | No `validate_patch` evidence on this head yet: the flag gardener agents look for |
 | `test-missing` | Tests pass, but nothing proves the fix: write a test that fails on dev and passes with it |
 | `test-env-error` | `validate_patch` couldn't run the tests (deps, services, no project) |

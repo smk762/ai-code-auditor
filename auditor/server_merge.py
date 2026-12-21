@@ -535,6 +535,8 @@ def _holds(o: Outcome, hub: MergeHub, slug: str, pr: int) -> None:
         return
     if HOLD_LABEL in labels:
         o.refuse("needs_human", f"the PR is labelled {HOLD_LABEL}: a person decides it")
+    elif "human-only" in labels:
+        o.refuse("needs_human", "the PR is labelled human-only: a person is handling it")
     people = [str((a or {}).get("login") or "a deleted account") for a in reviewers if not _is_bot(a)]
     if people:
         o.refuse("changes_requested", f"{', '.join(people)} requested changes: it waits until they approve it or the "

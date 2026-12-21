@@ -339,7 +339,16 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
         from auditor.validate_client import api_poster, request_timeout_s
 
         post = api_poster(timeout_s=request_timeout_s(timeout_s), origin="awaiting-evidence")
-    found = {p["url"]: p for name in (LABEL, LEGACY) for p in hub.open_prs(owner, name)}
+    found: dict[str, dict[str, Any]] = {}
+    for name in (LABEL, LEGACY):
+        batch = (
+            hub.open_prs(owner, name, repos=repos, tolerate_errors=True)
+            if isinstance(hub, GitHubHub)
+            else hub.open_prs(owner, name)
+        )
+        for p in batch:
+            if not p.get("error"):
+                found[p["url"]] = p
     prs = [p for p in found.values() if p.get("repo") in repos]
     prs = [p for p in prs if selected(p, saved)]
     if limit:
@@ -368,12 +377,12 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
 
 
 def selected(pr: dict[str, Any], saved: dict[str, Any]) -> bool:
-    """Whether the pass takes *pr* tonight. Never one a person holds (``needs-human``). One with a reason only a new
-    commit clears (``test-missing``, ``test-failing``) only when this pass handed it over on another head: the
-    handoff says the next night re-validates a new head. A sweep's own such label is never taken, or a re-run would
-    hand a PR it never drafted to a person."""
-    labels = set(pr.get("labels") or [])
-    if NEEDS_HUMAN in labels:
+    """Whether the pass takes *pr* tonight. Never one a person holds (``needs-human`` or ``human-only``). One with a
+    reason only a new commit clears (``test-missing``, ``test-failing``) only when this pass handed it over on another
+    head: the handoff says the next night re-validates a new head. A sweep's own such label is never taken, or a
+    re-run would hand a PR it never drafted to a person."""
+    labels = {str(x).lower() for x in (pr.get("labels") or [])}
+    if NEEDS_HUMAN in labels or pr_labels.HUMAN_ONLY in labels:
         return False
     if NOT_RERUN & labels:
         prev = saved.get(pr["url"]) or {}
@@ -440,32 +449,85 @@ class GitHubHub:
 
         return github_graphql(self.token)(query, variables)
 
-    def open_prs(self, owner: str, label: str, *, query: str = "") -> list[dict[str, Any]]:
-        """Open PRs under *owner* with *label* (none: any), narrowed by *query* (search syntax, e.g. ``base:dev``)."""
+    def open_prs(
+        self,
+        owner: str,
+        label: str,
+        *,
+        query: str = "",
+        repos: set[str] | None = None,
+        tolerate_errors: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Open PRs under *owner* with *label* (none: any), narrowed by *query* and optionally to *repos*.
+        Scoped to ``repo:<owner>/<name>`` batches when *repos* is set so non-suite repos are never queried.
+        With *tolerate_errors*, errors reading one PR's commits or one batch are recorded on the returned rows
+        rather than aborting the rest."""
         found: list[dict[str, Any]] = []
-        cursor = None
-        q = " ".join(x for x in (f"user:{owner} is:pr is:open", f'label:"{label}"' if label else "", query) if x)
-        for _ in range(10):
-            data = self._graphql(_SEARCH, {"q": q, "cursor": cursor})
-            search = data.get("search") or {}
-            for n in search.get("nodes") or []:
-                if not n or not n.get("number"):
-                    continue
-                found.append({
-                    "url": n["url"], "number": n["number"], "node_id": n.get("id") or "",
-                    "draft": bool(n.get("isDraft")), "body": n.get("body") or "",
-                    "head": n.get("headRefOid") or "", "base_branch": n.get("baseRefName") or "dev",
-                    "repo": (n.get("repository") or {}).get("name") or "",
-                    "slug": (n.get("repository") or {}).get("nameWithOwner") or "",
-                    "labels": [x["name"] for x in ((n.get("labels") or {}).get("nodes") or []) if x],
-                    # commits(last: 100) drops older messages with no signal. A Pack: trailer on one of them
-                    # would never be re-validated. A cut page is re-read from REST, which pages and raises at the cap.
-                    "messages": self._search_messages(n),
-                })
-            info = search.get("pageInfo") or {}
-            if not info.get("hasNextPage"):
-                break
-            cursor = info.get("endCursor")
+        seen_urls: set[str] = set()
+        base_parts = [x for x in ("is:pr is:open", f'label:"{label}"' if label else "", query) if x]
+        base_q = " ".join(base_parts)
+        if repos is not None:
+            if not repos:
+                return []
+            scopes: list[str] = []
+            batch = ""
+            for r in sorted(repos):
+                tok = f"repo:{owner}/{r}"
+                cand = f"{batch} {tok}".strip()
+                if batch and len(base_q) + 1 + len(cand) > 220:
+                    scopes.append(batch)
+                    batch = tok
+                else:
+                    batch = cand
+            if batch:
+                scopes.append(batch)
+        else:
+            scopes = [f"user:{owner}"]
+
+        for scope in scopes:
+            q = f"{scope} {base_q}".strip()
+            cursor = None
+            for _ in range(10):
+                try:
+                    data = self._graphql(_SEARCH, {"q": q, "cursor": cursor})
+                except Exception as exc:
+                    if not tolerate_errors:
+                        raise
+                    logger.warning("open_prs search failed for %r: %s", scope, exc, exc_info=True)
+                    found.append({"url": scope, "repo": "", "error": f"search failed: {exc}"[:300]})
+                    break
+                search = data.get("search") or {}
+                for n in search.get("nodes") or []:
+                    if not n or not n.get("number"):
+                        continue
+                    repo_name = (n.get("repository") or {}).get("name") or ""
+                    if repos is not None and repo_name not in repos:
+                        continue
+                    url = n["url"]
+                    if url in seen_urls:
+                        continue
+                    seen_urls.add(url)
+                    try:
+                        msgs = self._search_messages(n)
+                    except Exception as exc:
+                        if not tolerate_errors:
+                            raise
+                        logger.warning("open_prs commits unreadable for %s: %s", url, exc, exc_info=True)
+                        found.append({"url": url, "repo": repo_name, "error": f"commits unreadable: {exc}"[:300]})
+                        continue
+                    found.append({
+                        "url": url, "number": n["number"], "node_id": n.get("id") or "",
+                        "draft": bool(n.get("isDraft")), "body": n.get("body") or "",
+                        "head": n.get("headRefOid") or "", "base_branch": n.get("baseRefName") or "dev",
+                        "repo": repo_name,
+                        "slug": (n.get("repository") or {}).get("nameWithOwner") or "",
+                        "labels": [x["name"] for x in ((n.get("labels") or {}).get("nodes") or []) if x],
+                        "messages": msgs,
+                    })
+                info = search.get("pageInfo") or {}
+                if not info.get("hasNextPage"):
+                    break
+                cursor = info.get("endCursor")
         return found
 
     def compare(self, slug: str, base: str, head: str) -> tuple[str, str]:
