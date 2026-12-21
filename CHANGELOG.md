@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The README compares what the auditor catches with Bandit, Ruff and Skylos.
+- The hosted demo's content security policy allows the Cloudflare Web Analytics script.
 - **Time limits and spread-out retries:** a Grok or Gemini fix session ends after 90 minutes. Retried model calls wait up
   to half as long again at random, so sessions refused together don't all return at once. Every `git` and `gh` call the
   auditor and the conductor wait on has a timeout, kept by a check.

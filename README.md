@@ -34,6 +34,23 @@ release.
 reverted, 0 of the 20 needed). 2.6% of 2,789 resolved issues came back; 2.5% of 2,394 resolutions in 14 days ran no tests
 and 9.4% were waived. The exit criteria are not met. [Every gate, and what they don't prove](#how-it-checks-itself).
 
+## What it catches vs. static checkers
+
+ai-code-auditor runs Bandit and Semgrep alongside a model review each night, then turns findings into work packs that
+require a failing-before / passing-after test to resolve. It complements single-purpose static checkers rather than
+replacing them.
+
+| Tool | What it catches | How false positives are handled | Fix verification |
+|---|---|---|---|
+| ai-code-auditor | Logic bugs, security issues, structural drift across repos (duplicate helpers, boundary leaks), and weak tests. | Known false positives are closed as wontfix with a reason so they stay quiet on future nights. On 10 Dec 2026, a hand-check of 40 "proven" bugs found at least 18 were not ones anyone could hit, which drives stricter pruning and eval separation. | Runs validate_patch on base vs. patched trees; bug/security packs need a test that fails before and passes after (or a recorded waiver). |
+| Bandit | Python security antipatterns (AST-based rules such as shell=True, hardcoded secrets, unsafe deserialization). | Per-line `# nosec` comments or rule configuration. | Reports warnings only; does not apply patches or run tests. |
+| Ruff | Python lint, style, formatting, and common bug patterns (fast AST/token rules). | Per-line `# noqa` comments and pyproject.toml rules. | Can auto-fix mechanical lint rules; does not verify behaviour with tests. |
+| Skylos | Dead code (unused functions, imports, classes, variables) and static code-quality checks. | Allowlists, ignores, and confidence thresholds. | Reports findings; does not write work packs or validate fixes against test suites. |
+
+Figures come from the recorded [23 November scan](https://dragonhound.dev/updates/2026-11-28-auditor-one-night/)
+(22 real, 5 wrong out of 27) and the [10 December hand-check](https://dragonhound.dev/updates/2026-12-16-agents-in-the-weeds/)
+(at least 18 of 40 not hittable).
+
 ## From finding to resolved pack
 
 ```mermaid
