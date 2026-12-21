@@ -47,8 +47,11 @@ export const when = (iso: string | null | undefined) =>
 /** A share as a percent: 0.256 → "26%"; `digits` keeps decimals. Nothing is a dash, never 0%. */
 export const pct = (x: number | null | undefined, digits = 0) => (x == null || !Number.isFinite(x) ? "—" : `${(x * 100).toFixed(digits)}%`);
 
-/** A count short enough for an axis: 950, 1.2K, 12.9K, 4.2M. */
+/** A count short enough for an axis: 950, 1.2K, 12.9K, 129K, 4.2M. One decimal while the number before the letter is
+ *  under 100, whatever the letter: by the count's size alone, 1.5M would read "2M". */
 export function compact(x: number | null | undefined): string {
   if (x == null || !Number.isFinite(x)) return "—";
-  return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: Math.abs(x) < 100_000 ? 1 : 0 }).format(x);
+  const size = Math.abs(x);
+  const shown = size / 1000 ** Math.min(4, Math.floor(Math.log10(Math.max(size, 1)) / 3)); // 4: Intl stops at T
+  return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: shown < 100 ? 1 : 0 }).format(x);
 }
