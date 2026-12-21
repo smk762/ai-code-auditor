@@ -1,0 +1,29 @@
+name: Commits in UTC
+
+# CLAUDE.md "Branches": commit with TZ=UTC. Logic lives in scripts/check_commit_utc.py (tests/test_commit_utc.py).
+# Only PRs into dev: the release PR into main carries commits that were already checked on their way into dev.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]  # edited: a PR retargeted to dev is checked
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  commit-utc:
+    name: Commits dated in UTC
+    if: github.base_ref == 'dev'
+    runs-on: ubuntu-latest
+    steps:
+      # The default ref is the PR's merge commit: its first parent is dev's tip, its second the PR's head.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the dates of the PR's own commits
+        run: python3 scripts/check_commit_utc.py --base 'HEAD^1' --head 'HEAD^2'
