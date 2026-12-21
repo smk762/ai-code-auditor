@@ -48,10 +48,10 @@ def test_install_keeps_the_network_and_confines_files(tmp_path, fs_isolate):
     temp = Path(tempfile.gettempdir()).resolve()
     for path in rw:
         p = Path(path).resolve()
-        assert not any(protected == p or protected.is_relative_to(p) for protected in (temp, home, checkout)), path
+        assert not any(p == temp or temp.is_relative_to(p) or p == home or home.is_relative_to(p) or p.is_relative_to(home) or p == checkout or checkout.is_relative_to(p) or p.is_relative_to(checkout) for protected in (temp, home, checkout) for _ in [0]), path
     for path in ro:
         p = Path(path).resolve()
-        assert not any(protected == p or protected.is_relative_to(p) for protected in (home, checkout)), path
+        assert not any(p == home or home.is_relative_to(p) or p.is_relative_to(home) or p == checkout or checkout.is_relative_to(p) or p.is_relative_to(checkout) for protected in (home, checkout) for _ in [0]), path
 
 
 def test_install_under_a_tripwire_writes_its_decoy_home_and_tmp(tmp_path, fs_isolate):
