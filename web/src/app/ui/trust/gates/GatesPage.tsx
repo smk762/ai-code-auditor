@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { ChartCard } from "@/components/ChartCard";
 import { Sparkline } from "@/components/marks";
 import { StackBar } from "@/components/StackBar";
-import { Card, Grid, Kpi, PageHead, StaleNote, Waiting } from "@/components/ui";
+import { Card, Grid, InfoTip, Kpi, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { timeSeries } from "@/lib/charts";
 import { ago, int, plural, when, words } from "@/lib/format";
@@ -99,7 +99,7 @@ function Exit({ of: d }: { of: Gates }) {
       <div className="facts">
         <span>Gates green two weeks running: <Met met={two.met} /></span>
         <span>Metrics not worse over 4 weeks: <Met met={four.met} />{four.note && <span className="muted"> ({four.note})</span>}</span>
-        <span>Epic done: <Met met={met} /></span>
+        <span>Epic done: <Met met={met} /><InfoTip term="exit_criteria" /></span>
         {four.worse?.map((w) => <span key={w.metric} className="status critical">{words(w.metric)} got worse: {pct1(w.from)} to {pct1(w.to)}</span>)}
       </div>
     </div>

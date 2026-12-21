@@ -37,10 +37,10 @@ export const TRUST = {
   waiting_labels: "Fix-forward commits no person has labelled yet. While they wait they block promotion and never demote.",
   effectiveness: "The share of an agent's recent resolved packs in the tier whose issue came back. It is a rate, kept apart from harm, and judged by its bounds against the tier's tolerance.",
   tolerance: "The came-back rate a tier accepts. Promotion needs the upper bound of an agent's rate below it; an agent at merge is demoted only when the lower bound is above it.",
-  too_few_packs: "Fewer packs than the minimum the effectiveness rate is judged on. It blocks promotion and never demotes.",
-  provisional: "A new model starts one rank below the model it replaces, until its own record earns the rank.",
   pinned: "A rank fixed by an override in the config, whatever the record says.",
-  eligible_for: "The rank the unit's record earns, where the config's ceiling holds it below that.",
+  hysteresis: "Promotion asks for the upper bound of the came-back rate below the tolerance, and demotion waits for the lower bound above it. A rate near the line therefore does not flip the rank back and forth.",
+  old_level: "The name the rank had under the levels that came before ranks. It is still answered beside the rank, so older callers keep working.",
+  never_above: "The highest rank a change of this kind can be given, whatever rank the agent holds.",
   ceiling: "The highest rank the config lets any agent hold. A person raises it by their own commit.",
   unproven: "A merged pull request the server cannot credit to the agent's own token, or whose packs lack evidence. It is shown and never counted.",
   before_last_harm: "Clean pull requests merged before the unit's latest harm. The harm restarted the run, so they no longer count toward it.",
@@ -75,6 +75,5 @@ export const TRUST = {
   gap: "The difference in resolve rate between two arms, with the interval it plausibly lies in. An interval that spans zero shows no gap.",
   detectable_gap: "The smallest gap the current sample could show. A real difference smaller than this would go unseen.",
   // auditor/trust_flow.py
-  given_back: "Claimed, then released without a result, so another agent can take the pack.",
   who_merges: "Who would merge the unit's pull request if one were ready now: a person, or the server where the rank or a live grant allows it.",
 } as const satisfies Terms;

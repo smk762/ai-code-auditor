@@ -2,10 +2,12 @@
 import { type MouseEvent, useMemo, useRef, useState } from "react";
 import { AppLink } from "@/components/AppLink";
 import { type ListPanel, RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
-import { Card, Empty, PageHead, Pick, StaleNote } from "@/components/ui";
+import { StackBar } from "@/components/StackBar";
+import { Card, Empty, PageHead, Pick, StaleNote, Th } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { ago, int, plural } from "@/lib/format";
 import { useUrlState } from "@/lib/location";
+import { css, neutral, series } from "@/lib/palette";
 import { Code, NotYet, RankBadges } from "../parts";
 import { UnitDetail } from "../UnitDetail";
 import { BAR, type Bar, BOX, byModel, fold, harnessOf, type Hot, layout, lit, modelOf, OTHER, type Provider, providerOf, TIERS, WIDTH, X } from "./layout-flow";
@@ -171,29 +173,51 @@ const RESULT = { resolved: "resolved", unverified: "unverified", wontfix: "close
 const KEYS = Object.keys(RESULT) as (keyof typeof RESULT)[];
 const resultWords = (r: Data["results"][number]) => KEYS.filter((k) => r[k]).map((k) => `${int(r[k])} ${RESULT[k]}`).join(", ") || "nothing";
 
+// an outcome keeps the colour it has on the Comparisons page
+const ENDS = [
+  { key: "resolved", label: RESULT.resolved, color: series(0) }, { key: "unverified", label: RESULT.unverified, color: series(1) },
+  { key: "wontfix", label: RESULT.wontfix, color: series(3) }, { key: "returned", label: RESULT.returned, color: series(6) },
+  { key: "none", label: RESULT.none, color: neutral() },
+];
+
 function Numbers({ d, at, panel }: { d: Data; at: Map<string, Standing>; panel: ListPanel }) {
+  const most = Math.max(1, ...d.results.map((r) => KEYS.reduce((n, k) => n + r[k], 0)));
   return (
-    <div className="table-wrap">
-      <table className="rows" id="flow-rows">
-        <thead><tr><th>Agent</th><th>Tier</th><th>Rank</th><th className="num">Packs</th><th>How they ended</th><th>Who would merge now</th></tr></thead>
-        <tbody>
-          {d.results.map((r) => {
-            const unit = unitOf(r.agent, r.tier), s = at.get(unit);
-            const to = d.flows.filter((f) => f.agent === r.agent && f.tier === r.tier);
-            return (
-              <tr key={unit} {...rowProps(panel, unit)}>
-                <td><RowLink panel={panel} id={unit} className="mono nowrap">{r.agent}</RowLink></td>
-                <td>{r.tier}</td>
-                <td><Code>{s?.rank ?? "—"}</Code>{s?.badges && <RankBadges of={s.badges} />}</td>
-                <td className="num">{int(to.reduce((n, f) => n + f.packs, 0))}</td>
-                <td>{resultWords(r)}</td>
-                <td>{to.map((f) => <div key={f.merger}>{int(f.packs)}: {mergerWords(f.merger)}{f.merger.startsWith("grant:") && <> <Code>{f.merger.slice(6)}</Code></>}</div>)}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <>
+      <div className="legend ends-key">{ENDS.map((p) => <span key={p.key}><i style={{ background: css(p.color) }} />{p.label}</span>)}</div>
+      <div className="table-wrap">
+        <table className="rows" id="flow-rows">
+          <thead><tr>
+            <Th>Agent</Th><Th term="tier">Tier</Th><Th term="rank">Rank</Th>
+            <Th num info="Packs the agent claimed in the range, in this tier. A pack two agents claimed counts for each.">Packs</Th>
+            <Th info="Each claimed pack by its result so far, as one bar: its length is the row's packs against the busiest row's. The counts are in the bar's label and on hover. Given back: claimed, then released without a result, so another agent can take the pack.">How they ended</Th>
+            <Th term="who_merges">Who would merge now</Th>
+          </tr></thead>
+          <tbody>
+            {d.results.map((r) => {
+              const unit = unitOf(r.agent, r.tier), s = at.get(unit);
+              const to = d.flows.filter((f) => f.agent === r.agent && f.tier === r.tier);
+              const total = KEYS.reduce((n, k) => n + r[k], 0);
+              return (
+                <tr key={unit} {...rowProps(panel, unit)}>
+                  <td><RowLink panel={panel} id={unit} className="mono nowrap">{r.agent}</RowLink></td>
+                  <td>{r.tier}</td>
+                  <td><Code>{s?.rank ?? "—"}</Code>{s?.badges && <RankBadges of={s.badges} />}</td>
+                  <td className="num">{int(to.reduce((n, f) => n + f.packs, 0))}</td>
+                  <td>
+                    <div className="ends" title={resultWords(r)}>
+                      <div className="room"><div style={{ width: `${(total / most) * 100}%` }}><StackBar parts={ENDS} counts={Object.fromEntries(KEYS.map((k) => [k, r[k]]))} /></div></div>
+                      <span className="muted nowrap">{total ? `${int(r.resolved)} of ${int(total)} resolved` : "nothing"}</span>
+                    </div>
+                  </td>
+                  <td>{to.map((f) => <div key={f.merger}>{int(f.packs)}: {mergerWords(f.merger)}{f.merger.startsWith("grant:") && <> <Code>{f.merger.slice(6)}</Code></>}</div>)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </>
   );
 }
 
