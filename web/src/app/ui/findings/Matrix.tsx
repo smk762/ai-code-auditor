@@ -1,4 +1,5 @@
 "use client";
+import { Sparkline } from "@/components/marks";
 import { Delta, Empty, Severity } from "@/components/ui";
 import type { Json } from "@/lib/api";
 import { int, plural, SEVERITIES } from "@/lib/format";
@@ -9,20 +10,6 @@ const sum = (o: Record<string, number> | undefined) => Object.values(o ?? {}).re
 /** The change since the previous run, small, and nothing when there is none to show. */
 const Change = ({ n }: { n: number | null }) =>
   n ? <span className="small" title={`${int(Math.abs(n))} ${n > 0 ? "more" : "fewer"} than the previous run`}><Delta n={n} /></span> : null;
-
-function Sparkline({ values }: { values: number[] }) {
-  if (values.length < 2) return null;
-  // Spans at least 20% of the highest value, so a small wobble doesn't fill the whole height.
-  const w = 80, h = 20, max = Math.max(...values), min = Math.min(...values), span = Math.max(max - min, max * 0.2, 1);
-  const xy = values.map((v, i) => [i * w / (values.length - 1), h - 3 - (v - min) / span * (h - 6)] as const);
-  const last = xy[xy.length - 1];
-  return (
-    <svg width={w} height={h} viewBox={`-2 0 ${w + 4} ${h}`} role="img" aria-label={`Trend: ${values.map(int).join(", ")}`}>
-      <polyline points={xy.map((p) => p.join(",")).join(" ")} fill="none" stroke="var(--text-secondary)" strokeWidth="1.5" strokeLinejoin="round" />
-      {last && <circle cx={last[0]} cy={last[1]} r="2.5" fill="var(--text-primary)" />}
-    </svg>
-  );
-}
 
 const Resolved = ({ n }: { n: number }) =>
   n ? <span className="small muted" title={`${int(n)} of these have a pack an agent resolved; they drop out when the next scan no longer finds them`}>{int(n)} resolved</span> : null;

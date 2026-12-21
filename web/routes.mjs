@@ -87,6 +87,7 @@ export const STATIC = [
   "/ui/prs/fixes",
   "/ui/wiki",
   "/ui/mcp",
+  "/ui/kit",
   "/ui/agents",
   "/ui/agents/tokens",
   "/ui/work",

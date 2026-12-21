@@ -1,14 +1,5 @@
-.usage .bars { display: grid; gap: 10px; }
-.usage .bars .top { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
-.usage .bars .name { overflow-wrap: anywhere; }
-.usage .bars .amount { color: var(--text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.usage .bars .track { background: none; }
-.usage .bars .track.of-cap { background: var(--surface-2); }
-.usage .bars .fill { border-radius: 0 4px 4px 0; background: var(--seq-5); }
-.usage .bars .fill.warn { background: var(--warn); }
-.usage .bars .fill.critical { background: var(--critical); }
-.usage .in-cell { display: block; height: 6px; margin-top: 4px; border-radius: 0 3px 3px 0; min-width: 1px; }
 .usage td.wide { min-width: 220px; overflow-wrap: anywhere; }
+.usage .in-cell { display: block; height: 6px; margin-top: 4px; border-radius: 0 3px 3px 0; min-width: 1px; }
 
 .usage details.as-table { margin-top: 10px; }
 .usage details.as-table summary { cursor: pointer; font-size: 12px; color: var(--text-secondary); width: fit-content; }

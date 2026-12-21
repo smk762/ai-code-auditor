@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import { expect, fixture, test } from "./mock";
 
@@ -223,6 +224,58 @@ test.describe("by lane and by model", () => {
     release();
     await page.waitForTimeout(200);
     await expect(total).toContainText("$65.73");
+  });
+
+  test("by lane: the daily chart's numbers are behind View data, with a CSV of the same columns", async ({ page }) => {
+    await page.goto("/ui/usage/lanes");
+    const daily = card(page, "Spend per day, by lane");
+    await expect(daily.getByRole("img", { name: /^Spend per day, stacked by lane/ })).toBeVisible();
+    await expect(daily.locator("table")).toHaveCount(0); // the picture is on the page, the table a click away
+    await daily.getByRole("button", { name: "View data" }).click();
+    await expect(page).toHaveURL(/\/ui\/usage\/lanes\?data=daily$/);
+    const window = page.getByRole("dialog", { name: "Spend per day, by lane" });
+    await expect(window.locator("tbody tr")).toHaveCount(20);
+    await expect(window.getByRole("row").filter({ hasText: "Mon 9 Nov" })).toContainText("$4.50");
+    await expect(window.getByRole("row").filter({ hasText: "Mon 9 Nov" })).toContainText("$6.48");
+    const [download] = await Promise.all([page.waitForEvent("download"), window.getByRole("button", { name: "CSV" }).click()]);
+    expect(download.suggestedFilename()).toBe("usage-lanes-daily-2026-11-20.csv");
+    const lines = readFileSync(await download.path(), "utf8").split("\r\n");
+    expect(lines[0]).toBe("\uFEFFDay,Merge audits (Haiku),Nightly batch review,Conductor,Evals / manual,Pack loop,Wiki,Total");
+    expect(lines).toHaveLength(22); // the headings, 20 days, and the last line's end
+    expect(lines.find((l) => l.startsWith("2026-11-09,"))?.split(",")[4]).toBe("4.5"); // a number, not "$4.50"
+    await page.keyboard.press("Escape");
+    await expect(window).toBeHidden();
+    await page.getByRole("button", { name: "7 days" }).click(); // a filter keeps working after the window
+    await expect(page).toHaveURL(/\?range=7d$/);
+  });
+
+  test("by lane: the processes are bars with the table behind them, and a lane is explained where it is named", async ({ page }) => {
+    await page.goto("/ui/usage/lanes");
+    const processes = card(page, "Hungriest processes");
+    await expect(processes.getByRole("img", { name: /^Spend per process, the most expensive first: pack_loop · pack:lantern, \$12\.47/ })).toBeVisible();
+    await processes.getByRole("button", { name: "View data" }).click();
+    const window = page.getByRole("dialog", { name: "Hungriest processes" });
+    await expect(window.getByRole("row").filter({ hasText: "pack_loop · pack:lantern" })).toContainText("$0.28"); // $12.468 over 44 calls
+    await window.getByRole("button", { name: "About $/call" }).hover();
+    await expect(page.getByRole("tooltip").filter({ hasText: "Spend divided by calls" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await window.getByRole("button", { name: "Close" }).click();
+    await page.getByRole("button", { name: "About spend per day, by lane" }).focus();
+    await expect(page.getByRole("tooltip").filter({ hasText: /^What a model call was for/ })).toBeVisible();
+    await card(page, "Hungriest hours").getByRole("button", { name: "About mostly" }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: "The lane that spent the most in that hour." })).toBeVisible();
+  });
+
+  test("by lane fits a phone, with a window open too", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.goto("/ui/usage/lanes");
+    await expect(card(page, "Share by lane").getByText("total")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    await card(page, "Hungriest processes").getByRole("button", { name: "View data" }).click();
+    const box = (await page.getByRole("dialog", { name: "Hungriest processes" }).boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   });
 
   test("a provider's card stays folded after a reload", async ({ page }) => {

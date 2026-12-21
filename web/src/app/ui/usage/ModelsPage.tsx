@@ -1,11 +1,12 @@
 "use client";
 import "./usage.css";
 import { AppLink } from "@/components/AppLink";
+import { Bars, Dot } from "@/components/marks";
 import { Badge, Card, Empty, FoldCard, Grid, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { int, money } from "@/lib/format";
 import { day, laneLabel, modelLabel, modelToken, RANGES, share } from "./format";
-import { Bars, Dot, RangeHead, useRange } from "./parts";
+import { RangeHead, useRange } from "./parts";
 
 type Models = Json<"/audit/usage/models.json">;
 type Counts = Models["range_totals"];
