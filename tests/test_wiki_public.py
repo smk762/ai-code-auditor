@@ -662,3 +662,33 @@ def test_github_visibility_caps_the_response(monkeypatch) -> None:
     monkeypatch.setattr(http_open, "urlopen", lambda req, timeout=15: _Huge())
     assert public.github_visibility("some-repo") is None
     assert seen and seen[0] is not None and seen[0] > 0
+
+
+def test_publish_discards_dirty_checkout_when_remote_branch_does_not_exist(wiki: Path, tmp_path: Path) -> None:
+    """pack-ai-code-auditor-08ce9a9a99: uncommitted manifest.json on a no-remote-branch checkout must not
+    make publish skip the commit and push an older HEAD lacking the bundle."""
+    import subprocess
+
+    from wiki import publish as pub
+
+    deny = wiki.parent / "deny.txt"
+    public.export(wiki, denylist_path=deny, visibility=VIS.get)
+    remote, co = _bare(tmp_path), tmp_path / "co"
+    first = pub.publish(wiki / "wiki_public", repo=remote, checkout=co, push=False, denylist_path=deny,
+                        visibility=VIS.get)
+    assert first["changed"] and not first["pushed"]
+
+    # Export a second distinct bundle and simulate an interrupted run that left only its manifest uncommitted.
+    (wiki / "wiki" / "argus-good" / "overview.md").write_text("# Updated good\n\nNew content.\n")
+    public.export(wiki, denylist_path=deny, visibility=VIS.get)
+    new_manifest = (wiki / "wiki_public" / "manifest.json").read_text(encoding="utf-8")
+    assert json.loads(new_manifest)["bundle_sha256"] != first["bundle_sha256"]
+    (co / "manifest.json").write_text(new_manifest, encoding="utf-8")
+
+    res = pub.publish(wiki / "wiki_public", repo=remote, checkout=co, push=True, denylist_path=deny,
+                      visibility=VIS.get)
+    assert res["changed"] and res["pushed"]
+    pushed_manifest = json.loads(subprocess.run(
+        ["git", "-C", remote, "show", "main:manifest.json"], check=True, capture_output=True, text=True
+    ).stdout)
+    assert pushed_manifest["bundle_sha256"] == res["bundle_sha256"]

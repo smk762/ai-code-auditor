@@ -64,10 +64,10 @@ def claimed(records: Iterable[Any], statuses: Mapping[str, str] | None = None) -
         if r.action_type == "claim":
             if not r.success:
                 continue
-            holder[r.pack_id] = key
             if agent == autonomy.UNKNOWN_AGENT:
                 shared.add(r.pack_id)
                 continue
+            holder[r.pack_id] = key
             rows.setdefault(key, {"agent": agent, "pack": r.pack_id, "repo": r.repo or "", "tier": r.tier or "HIGH",
                                   "finding_class": r.finding_class or "", "path": r.path or "", "result": "none"})
         elif key in rows:
