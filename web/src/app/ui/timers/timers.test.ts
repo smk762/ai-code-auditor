@@ -23,7 +23,10 @@ test("a schedule is put in words only for the plain forms, and left as written f
   expect(readSchedule("Sun *-*-* 06:00")).toBe("every Sunday at 06:00");
   expect(readSchedule("hourly")).toBe("every hour, on the hour");
   expect(readSchedule("*:0/5")).toBe("every 5 minutes");
-  for (const other of ["", "Mon..Fri *-*-* 05:00", "*-*-01 05:00", "*-*-* 05:00:30", "*-*-* 25:00", "*:0/0", "Mon,Thu *-*-* 05:00", "*-*-* 05:00 UTC"]) expect(readSchedule(other)).toBeNull();
+  // the snapshot holds the line as systemd prints it: "hourly" and "*:0/5" come back written out in full
+  expect(readSchedule("*-*-* *:00:00")).toBe("every hour, on the hour");
+  expect(readSchedule("*-*-* *:00/5:00")).toBe("every 5 minutes");
+  for (const other of ["", "Mon..Fri *-*-* 05:00", "*-*-01 05:00", "*-*-* 05:00:30", "*-*-* 25:00", "*:0/0", "*:0/45", "*-*-* *:00/5:30", "*-*-* *:15:00", "Mon,Thu *-*-* 05:00", "*-*-* 05:00 UTC"]) expect(readSchedule(other)).toBeNull();
 });
 
 test("a job's trend is its finished runs' durations, oldest first", () => {

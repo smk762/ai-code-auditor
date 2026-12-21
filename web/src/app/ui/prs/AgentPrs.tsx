@@ -46,7 +46,9 @@ const CREDIT: Part[] = [
   { key: "verified", label: "verified", color: status("ok") }, { key: "unverified", label: "not verified", color: status("warn") },
   { key: "before_record", label: "before the record", color: neutral() }, { key: "pending", label: "not yet in the mirror", color: series(6) },
 ];
-const NOT_VERIFIED = "not verified";
+/** The per-week series for every PR no agent is credited with: not verified, before the record and not yet in the
+ *  mirror together. Not the credit bar's "not verified", which is the first of the three alone. */
+const NOT_VERIFIED = "no agent credited";
 
 const PR: Column<Pr>[] = [
   { key: "pr", label: "PR", wide: true, value: (p) => `${p.repo}#${p.number}`, render: (p) => <div className="long"><ExtLink href={p.url}>{p.repo}#{p.number}</ExtLink> {p.title}</div> },

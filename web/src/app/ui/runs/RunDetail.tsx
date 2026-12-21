@@ -4,7 +4,7 @@ import "./runs.css";
 import { AppLink } from "@/components/AppLink";
 import { ChartCard } from "@/components/ChartCard";
 import { DataTable } from "@/components/DataTable";
-import { SEVERITY_PARTS, StackBar } from "@/components/StackBar";
+import { type Part, SEVERITY_PARTS, StackBar } from "@/components/StackBar";
 import { Badge, Card, Delta, Empty, Grid, InfoTip, Kpi, RunStatus, Severity, StaleNote, Waiting } from "@/components/ui";
 import { ViewData } from "@/components/ViewData";
 import { type Json, useApi } from "@/lib/api";
@@ -47,6 +47,19 @@ function Findings({ list, none }: { list: Finding[] | undefined; none: string })
         </tr>
       ))}
     </tbody></table></div>
+  );
+}
+
+/** One bar split by the time each stage took. Its own bar and not <StackBar>, which says its parts as counts: these
+ *  are times, so each part's words ("scan 2m 30s") say one. */
+function StageBar({ parts, ms }: { parts: Part[]; ms: Record<string, number> }) {
+  const timed = parts.filter((p) => (ms[p.key] ?? 0) > 0);
+  const total = timed.reduce((a, p) => a + (ms[p.key] ?? 0), 0);
+  if (!total) return null;
+  return (
+    <div className="track" role="img" aria-label={timed.map((p) => `${p.label} ${duration(ms[p.key])}`).join(", ")}>
+      {timed.map((p) => <div key={p.key} className="fill" title={`${p.label}: ${duration(ms[p.key])}`} style={{ width: `${((ms[p.key] ?? 0) / total) * 100}%`, background: `var(${p.color})` }} />)}
+    </div>
   );
 }
 
@@ -178,7 +191,7 @@ export function RunDetail({ id, compact = false }: { id: string; compact?: boole
               {!stages.length ? <Empty>No stage timings recorded.</Empty> : (
                 <>
                   <div className="split">
-                    <StackBar parts={stageParts} counts={run.stage_timings_ms} />
+                    <StageBar parts={stageParts} ms={run.stage_timings_ms} />
                     <div className="legend">
                       {stageParts.map((p) => (
                         <span key={p.key}><i style={{ background: `var(${p.color})` }} />{p.label} <b>{duration(run.stage_timings_ms[p.key])}</b>

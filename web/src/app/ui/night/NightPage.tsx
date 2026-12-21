@@ -33,13 +33,17 @@ const MISSION_PARTS: (Part & { color: Token })[] = [
   { key: "COMPLETED", label: "completed", color: status("ok") }, { key: "PARTIAL", label: "partial", color: status("warn") },
   { key: "ESCALATE", label: "escalated", color: series(6) }, { key: "FAILED", label: "failed", color: status("critical") },
 ];
+/** A mission that ended as none of the four (one that left no result, say): grey, and drawn only where there is one,
+ *  so a bar's parts still add up to the night's missions. */
+const MISSION_OTHER: Part & { color: Token } = { key: "OTHER", label: "other", color: neutral() };
+const missionParts = (other: boolean) => (other ? [...MISSION_PARTS, MISSION_OTHER] : MISSION_PARTS);
 
 function Headline({ s }: { s: Session }) {
   const counts = missionCounts(s.mission_counts);
   return (
     <Grid label="Headline numbers">
       <Kpi label="Missions completed" term="mission" value={<>{int(counts.COMPLETED)}<span className="muted"> / {int(s.missions_total)}</span></>}
-        note={<><StackBar parts={MISSION_PARTS} counts={counts} /><Counts of={s.mission_counts} /></>} />
+        note={<><StackBar parts={missionParts(!!counts.OTHER)} counts={counts} /><Counts of={s.mission_counts} /></>} />
       <Kpi label="Findings" term="night_checked" value={int(s.confirmed ?? s.findings_reported)} note={
         <>{s.confirmed != null ? `confirmed · ${int(s.dismissed)} dismissed · ${int(s.manual_review)} for manual review` : "reported by missions"}
           {!!s.scanner_errors.length && <> · <span className="status warn">{plural(s.scanner_errors.length, "scanner error")}: static scan incomplete</span></>}
@@ -128,7 +132,8 @@ const NIGHT: Column<NightRow>[] = [
   { key: "started_at", label: "Started", render: (h) => when(h.started_at) },
   { key: "run_id", label: "Session" },
   { key: "missions_total", label: "Missions", num: true, term: "mission" },
-  ...MISSION_PARTS.map((p): Column<NightRow> => ({ key: p.key.toLowerCase(), label: p.label.charAt(0).toUpperCase() + p.label.slice(1), num: true, value: (h) => missionCounts(h.mission_counts)[p.key] ?? 0 })),
+  ...missionParts(true).map((p): Column<NightRow> => ({ key: p.key.toLowerCase(), label: p.label.charAt(0).toUpperCase() + p.label.slice(1), num: true, value: (h) => missionCounts(h.mission_counts)[p.key] ?? 0,
+    ...(p === MISSION_OTHER ? { info: "Missions that ended as none of the four: one that left no result, or a status this page has no name for." } : {}) })),
   { key: "findings", label: "Findings", num: true, term: "night_checked", value: found },
   { key: "scanner_errors", label: "Scanner errors", num: true, term: "scanner_error", value: (h) => h.scanner_errors.length },
   { key: "draft_prs", label: "Draft PRs", num: true, value: (h) => h.draft_prs.length },
@@ -147,13 +152,14 @@ function History({ nights, shown, open }: { nights: Night["history"]; shown: str
   const byNight = [...nights].reverse();
   const labels = byNight.map((h) => (h.started_at ? new Date(h.started_at).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }) : h.run_id));
   const priced = byNight.some((h) => h.spend);
+  const ended = byNight.map((h) => missionCounts(h.mission_counts));
   return (
     <>
       {byNight.length > 1 && (
         <div className="night-series">
           <h3>Missions, by how they ended</h3>
           <Chart height={170} label={`Missions per night, stacked by how they ended, for the last ${int(byNight.length)} nights. The same numbers are in the table behind “View data”.`}
-            spec={aligned(stackedBars({ labels, format: int, series: MISSION_PARTS.map((p) => ({ label: p.label, colour: p.color, values: byNight.map((h) => missionCounts(h.mission_counts)[p.key] ?? 0) })) }))} />
+            spec={aligned(stackedBars({ labels, format: int, series: missionParts(ended.some((c) => c.OTHER)).map((p) => ({ label: p.label, colour: p.color, values: ended.map((c) => c[p.key] ?? 0) })) }))} />
           {priced && (
             <>
               <h3>Conductor spend<InfoTip label="About conductor spend">The conductor lane of the spend ledger between one session&apos;s start and the next.</InfoTip></h3>

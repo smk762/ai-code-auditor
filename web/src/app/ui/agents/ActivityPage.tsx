@@ -67,7 +67,7 @@ function Aside({ c }: { c: Counts }) {
   ].filter(Boolean);
   return (
     <p className="aside">
-      {parts.length ? parts.join(" · ") : "nothing unverified, refused or failed"}
+      {parts.length ? parts.join(" · ") : "nothing unverified, won't fix or failed"}
       {c.api_calls != null && <><br />{int(c.api_calls)} API calls{c.api_refused ? <>, <span className="status warn">{int(c.api_refused)} refused</span></> : ", none refused"}</>}
     </p>
   );
