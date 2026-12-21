@@ -1,0 +1,31 @@
+import type { Json } from "@/lib/api";
+import { int, SEVERITIES, words } from "@/lib/format";
+
+export type Night = Json<"/audit/night.json">;
+export type Session = NonNullable<Night["session"]>;
+type Mission = Session["missions"][number];
+
+// Workers report ESCALATE; older records and the API's own list say ESCALATED.
+const STATUS: Record<string, { at: number; tone: string; label?: string }> = {
+  FAILED: { at: 0, tone: "critical" }, ESCALATE: { at: 1, tone: "critical", label: "escalated" }, ESCALATED: { at: 1, tone: "critical" },
+  PARTIAL: { at: 2, tone: "warn" }, COMPLETED: { at: 3, tone: "ok" },
+};
+export const statusLabel = (s: string) => STATUS[s]?.label ?? words(s).toLowerCase();
+export const statusTone = (s: string) => STATUS[s]?.tone ?? "";
+
+/** What went wrong first, then by repo. */
+export const byTrouble = (a: Mission, b: Mission) => (STATUS[a.status]?.at ?? 9) - (STATUS[b.status]?.at ?? 9) || a.repo.localeCompare(b.repo);
+
+/** "3 completed · 1 failed" from the counts, the worst last as the API lists them; zeroes left out. */
+export const countParts = (counts: Record<string, number>) =>
+  Object.entries(counts).filter(([, n]) => n).map(([s, n]) => ({ status: s, text: `${int(n)} ${statusLabel(s)}` }));
+
+const rank = (sev: string | null) => { const i = (SEVERITIES as readonly string[]).indexOf(String(sev).toUpperCase()); return i < 0 ? SEVERITIES.length : i; };
+
+type Top = { title: string | null; severity: string | null; repo: string; pr_url?: string | null };
+/** The session's own top findings, or the most severe its missions reported when it named none. */
+export function topFindings(s: Pick<Session, "top_findings" | "missions">): Top[] {
+  if (s.top_findings.length) return s.top_findings;
+  return s.missions.flatMap((m) => m.findings.map((f) => ({ title: f.title, severity: f.severity, repo: m.repo })))
+    .sort((a, b) => rank(a.severity) - rank(b.severity)).slice(0, 8);
+}

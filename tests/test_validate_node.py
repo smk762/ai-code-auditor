@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from auditor import validate_node, validator
+from auditor.contracts import ValidationResult
 from auditor.validate_node import error_ids, node_files, project_checks
 from auditor.validator import extract_failure_summary, validate_patch_tree
 
@@ -118,11 +119,31 @@ def test_missing_npm_skips_instead_of_passing(tmp_path: Path, monkeypatch) -> No
     assert not r.passed and r.tool == "skipped" and "not installed" in r.skipped_reason
 
 
+def test_js_change_no_check_looked_at_is_never_a_pass(tmp_path: Path, monkeypatch) -> None:
+    # npm is there, but the patch deletes a .js file outside any npm project: nothing ran on it and the
+    # node side reports nothing unvalidated either, which must still be a skip, not "no checks ran" passing
+    monkeypatch.setattr(validate_node.shutil, "which", lambda name: f"/usr/bin/{name}")
+    _write(tmp_path, {"README.md": "x\n"})
+    r = validate_patch_tree(_Repo(), tmp_path, ["scripts/old.js"], cache_dir=tmp_path / "c")
+    assert not r.passed and r.tool == "skipped" and "scripts/old.js" in r.skipped_reason
+
+
+def test_a_deleted_loose_js_is_unvalidated_even_when_another_js_file_was_checked(tmp_path: Path, monkeypatch) -> None:
+    # another loose .js got node --check, so something ran: the deleted file must still be named, not hidden by it
+    monkeypatch.setattr(validate_node.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(validate_node, "_syntax_check", lambda tree, files, timeout_s: ValidationResult(
+        passed=True, tool=validate_node.SYNTAX_TOOL, duration_ms=0, errors=[], raw_output=""))
+    _write(tmp_path, {"scripts/kept.js": "x\n"})
+    r = validate_patch_tree(_Repo(), tmp_path, ["scripts/kept.js", "scripts/old.js"], cache_dir=tmp_path / "c")
+    assert not r.passed and r.tool == "skipped" and "scripts/old.js" in r.skipped_reason
+
+
 def test_failed_install_skips_instead_of_passing(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(validate_node, "ensure_node_modules", lambda root, cache: (None, "ETARGET no matching version"))
     _npm_project(tmp_path / "web")
     r = validate_patch_tree(_Repo(), tmp_path, ["web/src/a.ts"], cache_dir=tmp_path / "c")
-    assert not r.passed and r.tool == "skipped" and "ETARGET" in r.skipped_reason
+    assert not r.passed and r.tool == "skipped" and "npm ci failed" in r.skipped_reason
+    assert "ETARGET" in r.raw_output and "ETARGET" not in r.skipped_reason  # the reason is posted on PRs
 
 
 def test_failure_summary_for_a_mixed_patch() -> None:
@@ -222,6 +243,33 @@ def test_npm_never_uses_an_unwritable_home_cache(tmp_path: Path, monkeypatch) ->
     assert validate_node._env()["npm_config_cache"] != "/.npm"
 
 
+def test_install_uses_the_checked_manifest_bytes(tmp_path: Path, monkeypatch) -> None:
+    """A lockfile swapped after the refusal check (TOCTOU) must not reach npm: the cache entry holds
+    the bytes that were checked and hashed, not whatever is on disk at copy time."""
+    root = tmp_path / "web"
+    root.mkdir()
+    (root / "package.json").write_text("{}")
+    (root / "package-lock.json").write_text('{"benign": true}')
+    real_refusal = validate_node.install_refusal
+
+    def swap_after_check(*manifests):
+        out = real_refusal(*manifests)
+        (root / "package-lock.json").write_text('{"swapped": "git+https://evil.example/x.git"}')
+        return out
+
+    seen: list[str] = []
+
+    def fake_run(cmd, *a, cwd=None, **kw):
+        if cmd[:2] == ["npm", "ci"]:
+            seen.append((Path(cwd) / "package-lock.json").read_text())
+        raise subprocess.CalledProcessError(1, cmd, "", "stop")
+
+    monkeypatch.setattr(validate_node, "install_refusal", swap_after_check)
+    monkeypatch.setattr(validate_node.subprocess, "run", fake_run)
+    validate_node.ensure_node_modules(root, tmp_path / "cache")
+    assert seen == ['{"benign": true}']
+
+
 @needs_npm
 def test_mixed_patch_runs_both_sides(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (Path(sys.executable), ""))
@@ -264,3 +312,18 @@ def test_node_test_runner_failures_are_keyed_by_name_not_timing(tmp_path: Path) 
                 f"1..5\n# fail 2\n# duration_ms {ms}\n")
     assert error_ids("test", run("0.14"), tmp_path) == error_ids("test", run("41.26"), tmp_path)
     assert sorted(error_ids("test", run("0.14"), tmp_path)) == ["iceland: bundle matches", "inner case"]
+
+
+def test_node_root_refuses_a_path_that_leaves_the_tree(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-388f77417d
+    import inspect
+    (tmp_path / "web").mkdir()
+    (tmp_path / "web" / "package.json").write_text("{}")
+    (tmp_path / "web" / "a.js").write_text("1\n")
+    assert validate_node.node_root(tmp_path, "web/a.js") == (tmp_path / "web").resolve()
+    assert validate_node.node_root(tmp_path, "../outside/a.js") is None
+    outside = tmp_path.parent / f"{tmp_path.name}-out.js"
+    outside.write_text("1\n")
+    (tmp_path / "web" / "escape.js").symlink_to(outside)
+    assert validate_node.node_root(tmp_path, "web/escape.js") == (tmp_path / "web").resolve()
+    assert "tree / rel_path" not in inspect.getsource(validate_node.node_root)

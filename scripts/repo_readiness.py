@@ -5,6 +5,11 @@
     python scripts/repo_readiness.py --snapshot-dir /tmp/snap --llm      # + Sonnet README-vs-code review
     python scripts/repo_readiness.py --repos argus-cortex,argus-lens --llm
 
+--repos is a comma list; each name is stripped. A requested name that is not an
+enabled configured repo (typo, or disabled), or a list that names no repo, stops the
+run with exit 1 before any snapshot or model call, so a typo never pays for a
+partial audit that looks complete.
+
 Never touches working trees: each repo is `git fetch`ed (remote refs only) and origin/<branch>
 is exported with `git archive` into --snapshot-dir. Writes reports/repo_readiness/<run>/:
 <repo>.json (all findings), issues/<repo>.md (draft issue body), summary.md.
@@ -37,15 +42,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import anthropic
+
+from auditor import secret_screen
+from auditor.config import load_ecosystem_config
+from auditor.llm_client import anthropic_sdk_client, anthropic_stream
+from auditor.repo_resolver import resolve_repo_path
+from auditor.repo_scanner import IGNORE_DIRS, SOURCE_EXTENSIONS
+from auditor.safe_paths import extract_tar
+from auditor.textio import LENIENT_TEXT
+
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-
-import anthropic  # noqa: E402
-
-from auditor.config import load_ecosystem_config  # noqa: E402
-from auditor.repo_resolver import resolve_repo_path  # noqa: E402
-from auditor.repo_scanner import IGNORE_DIRS, SOURCE_EXTENSIONS  # noqa: E402
-from auditor.spend_ledger import get_ledger  # noqa: E402
 
 LANE, NOTE = "wiki", "baseline: repo readiness audit"
 MODEL, EFFORT = "claude-sonnet-5-5", "high"
@@ -116,7 +125,7 @@ Deterministic pre-checks already found (you may confirm, refine or ignore them):
 
 
 def sh(args: list[str], cwd: Path | None = None, check: bool = True) -> str:
-    r = subprocess.run(args, cwd=cwd, capture_output=True, text=True)
+    r = subprocess.run(args, cwd=cwd, capture_output=True, **LENIENT_TEXT)
     if check and r.returncode:
         raise RuntimeError(f"{' '.join(args)}: {r.stderr.strip()[:300]}")
     return r.stdout.strip()
@@ -137,7 +146,7 @@ def snapshot(repo, dest: Path) -> dict:
     # Export the resolved sha, not the ref: a fetch in between would move origin/<branch>.
     data = subprocess.run(["git", "archive", "--format=tar", sha], cwd=src, capture_output=True, check=True).stdout
     with tarfile.open(fileobj=io.BytesIO(data)) as tf:
-        tf.extractall(out, filter="data")
+        extract_tar(tf, out)
     return {"path": out, "sha": sha, "ref": ref, "git": src}
 
 
@@ -274,7 +283,7 @@ def numbered(text: str) -> str:
     return "\n".join(f"{i:>5}| {line}" for i, line in enumerate(text.splitlines(), 1))
 
 
-def llm_review(cl: anthropic.Anthropic, root: Path, pre: dict) -> dict:
+def llm_review(cl: Any, root: Path, pre: dict) -> dict:
     src, docs, _ = walk(root)
     docs_txt = "\n".join(f"===== DOC {d.relative_to(root).as_posix()} =====\n{numbered(d.read_text(encoding='utf-8', errors='replace'))}"
                          for d in docs) or "(no README or docs)"
@@ -284,15 +293,16 @@ def llm_review(cl: anthropic.Anthropic, root: Path, pre: dict) -> dict:
                                              "undocumented_entry_points", "undocumented_subcommands")}, indent=1)
     t0 = time.time()
     try:
-        with cl.messages.stream(
-            model=MODEL, max_tokens=32000,
+        msg, usd = anthropic_stream(
+            LANE, MODEL, note=NOTE, client=cl, max_tokens=32000,
             output_config={"effort": EFFORT, "format": {"type": "json_schema", "schema": REVIEW_SCHEMA}},
-            messages=[{"role": "user", "content": REVIEW_PROMPT.format(prechecks=pre_txt, docs=docs_txt, source=src_txt)}],
-        ) as stream:
-            msg = stream.get_final_message()
+            # every source and doc file of the repo: committed credentials replaced (auditor/secret_screen.py)
+            messages=secret_screen.screen_request(
+                [{"role": "user", "content": REVIEW_PROMPT.format(prechecks=pre_txt, docs=docs_txt, source=src_txt)}],
+                where=f"readiness {root.name}"),
+        )
     except anthropic.APIError as exc:
         return {"error": f"{type(exc).__name__}: {exc}"}
-    usd = get_ledger().record_usage(LANE, MODEL, msg.usage, note=NOTE)
     text = "".join(b.text for b in msg.content if b.type == "text")
     try:
         review = json.loads(text)
@@ -312,43 +322,56 @@ def _opsec_item(hit: str, public: bool) -> str:
     return m.group("where") if m else "(location withheld)"
 
 
+def review_findings(rev: dict | None) -> list[dict]:
+    """The review's findings that can be rendered: a list of dicts, whatever shape the model returned."""
+    found = rev.get("findings") if rev else None
+    return [f for f in found if isinstance(f, dict)] if isinstance(found, list) else []
+
+
 def issue_body(name: str, snap_sha: str, gi: dict, pre: dict, rev: dict | None, public: bool) -> str:
-    L = [f"Audited at `dev` @ `{snap_sha[:10]}` by ai-code-auditor's scan-readiness check "
-         f"(smk762/ai-code-auditor#8). The suite DeepWiki"
-         + (" and the docs imported into the demo UIs (smk762/argus-studio#169) read" if public else " reads")
-         + " this repo's README, docs and code, so drift here shows up there.", ""]
+    from auditor import github_schema
+
+    intro = [
+        f"Audited at `dev` @ `{snap_sha[:10]}` by ai-code-auditor's scan-readiness check "
+        f"(smk762/ai-code-auditor#8). The suite DeepWiki"
+        + (" and the docs imported into the demo UIs (smk762/argus-studio#169) read" if public else " reads")
+        + " this repo's README, docs and code, so drift here shows up there.",
+    ]
     if gi.get("readme"):
-        L.append(f"README last changed {gi.get('readme_last_date', '?')} (`{gi.get('readme_last_commit', '?')}`); "
-                 f"{gi.get('code_commits_since_readme', '?')} code commits on `dev` since.")
+        intro.append(f"README last changed {gi.get('readme_last_date', '?')} (`{gi.get('readme_last_commit', '?')}`); "
+                     f"{gi.get('code_commits_since_readme', '?')} code commits on `dev` since.")
     else:
-        L.append("**No README.**")
+        intro.append("**No README.**")
     if rev and "findings" in rev:
-        L.append(f"README accuracy: {rev['readme_freshness']}/5. {rev['summary']}")
-    L.append("")
-    if rev and rev.get("findings"):
-        L += ["## README / docs vs code", ""]
+        intro.append(f"README accuracy: {rev.get('readme_freshness', '?')}/5. {rev.get('summary', '')}")
+
+    extra: list[tuple[str, str]] = []
+    if findings := review_findings(rev):
         order = {"high": 0, "medium": 1, "low": 2}
-        for f in sorted(rev["findings"], key=lambda f: order.get(str(f.get("severity", "")).lower(), 3)):
-            L.append(f"- [ ] **{f['severity']} · {f['kind']}**: {f['fix']}  \n"
-                     f"  Docs: {f['readme_says']}  \n  Code: {f['code_shows']} (`{f['evidence']}`)")
-        L.append("")
+        lines = [
+            f"- [ ] **{f.get('severity', '?')} · {f.get('kind', '?')}**: {f.get('fix', '?')}  \n"
+            f"  Docs: {f.get('readme_says', '?')}  \n  Code: {f.get('code_shows', '?')} "
+            f"(`{f.get('evidence', '?')}`)"
+            for f in sorted(findings, key=lambda f: order.get(str(f.get("severity", "")).lower(), 3))
+        ]
+        extra.append(("README / docs vs code", "\n".join(lines)))
     if pre["opsec"]:
-        L += ["## Opsec (published docs must pass, see argus-studio#169 Approach 6)", ""]
-        L += [f"- [ ] `{_opsec_item(x, public)}` → replace with a placeholder (`<GPU_HOST>`, `<LAN_HOST>`, `<AGENT_HOST>`)"
-              for x in pre["opsec"]]
-        L.append("")
+        opsec_lines = [
+            f"- [ ] `{_opsec_item(x, public)}` → replace with a placeholder (`<GPU_HOST>`, `<LAN_HOST>`, `<AGENT_HOST>`)"
+            for x in pre["opsec"]
+        ]
+        extra.append(("Opsec (published docs must pass, see argus-studio#169 Approach 6)", "\n".join(opsec_lines)))
     undoc = [("env vars", pre["undocumented_env"]), ("HTTP routes", pre["undocumented_routes"]),
              ("CLI subcommands", pre["undocumented_subcommands"])]
     if any(v for _, v in undoc) or pre["undocumented_entry_points"]:
-        L += ["## Defined in code, not mentioned in any doc", "",
-              "Document the user-facing ones; internal ones can stay undocumented (tick them off).", ""]
+        undoc_lines = ["Document the user-facing ones; internal ones can stay undocumented (tick them off).", ""]
         for label, items in undoc:
             if items:
-                L.append(f"- {label}: " + ", ".join(f"`{k}` ({v})" for k, v in list(items.items())[:25])
-                         + (f" … and {len(items) - 25} more" if len(items) > 25 else ""))
+                undoc_lines.append(f"- {label}: " + ", ".join(f"`{k}` ({v})" for k, v in list(items.items())[:25])
+                                   + (f" … and {len(items) - 25} more" if len(items) > 25 else ""))
         if pre["undocumented_entry_points"]:
-            L.append("- console scripts: " + ", ".join(f"`{s}`" for s in pre["undocumented_entry_points"]))
-        L.append("")
+            undoc_lines.append("- console scripts: " + ", ".join(f"`{s}`" for s in pre["undocumented_entry_points"]))
+        extra.append(("Defined in code, not mentioned in any doc", "\n".join(undoc_lines)))
     struct = []
     if pre["package_init_without_all"]:
         struct.append("Add `__all__` to " + ", ".join(f"`{p}`" for p in pre["package_init_without_all"])
@@ -363,10 +386,21 @@ def issue_body(name: str, snap_sha: str, gi: dict, pre: dict, rev: dict | None, 
         struct.append("Consider a `docs/` folder for reference material (CLI, config, API) so the README "
                       "stays an overview; #169 imports an explicit allowlist of README sections + `docs/*.md`.")
     if struct:
-        L += ["## Make it easier to scan", ""] + [f"- [ ] {s}" for s in struct] + [""]
-    L.append("Agent/planning files (`CLAUDE.md`, `AGENTS.md`, `TODO.md`) are never published or used as wiki input; "
-             "nothing to do for them.")
-    return "\n".join(L)
+        extra.append(("Make it easier to scan", "\n".join(f"- [ ] {s}" for s in struct)))
+    return github_schema.render_issue_body(
+        github_schema.IssueDocument(
+            problem="\n\n".join(intro),
+            type="enhancement",
+            areas=("packs",),
+            status="open",
+            linked=(f"repo:{name}",),
+            extra_sections=tuple(extra),
+            footer=(
+                "Agent/planning files (`CLAUDE.md`, `AGENTS.md`, `TODO.md`) are never published or used as wiki "
+                "input; nothing to do for them."
+            ),
+        )
+    )
 
 
 def _new_run_dir(base: Path) -> Path:
@@ -386,6 +420,33 @@ def _new_run_dir(base: Path) -> Path:
         return run
 
 
+def _select_repos(spec: str, configured) -> tuple[list, list[tuple[str, str]]]:
+    """Enabled repos named by ``--repos``, and requested names that matched none.
+
+    ``all`` (after strip) is every enabled repo. A comma list is stripped, so
+    ``"a, b"`` is ``a`` and ``b`` rather than ``" b"``, which matches nothing and
+    used to be dropped. A typo or a disabled repo is ``(name, "unknown"|"disabled")``;
+    a list naming nothing at all is ``("", "empty")``. main() refuses either before any work.
+    """
+    enabled = [r for r in configured if r.enabled]
+    if spec.strip() == "all":
+        return enabled, []
+    wanted = list(dict.fromkeys(part.strip() for part in spec.split(",") if part.strip()))
+    if not wanted:
+        return [], [("", "empty")]
+    by_name = {r.name: r for r in configured}
+    enabled_names = {r.name for r in enabled}
+    repos = [r for r in enabled if r.name in set(wanted)]
+    missing: list[tuple[str, str]] = []
+    for name in wanted:
+        if name in enabled_names:
+            continue
+        repo = by_name.get(name)
+        why = "disabled" if repo is not None and not repo.enabled else "unknown"
+        missing.append((name, why))
+    return repos, missing
+
+
 def main() -> int:
     global MODEL, EFFORT
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -399,12 +460,17 @@ def main() -> int:
     args = ap.parse_args()
     MODEL, EFFORT = args.model, args.effort
 
-    repos = [r for r in load_ecosystem_config().repos if r.enabled
-             and (args.repos == "all" or r.name in args.repos.split(","))]
-    vis = json.loads(Path(args.visibility).read_text()) if args.visibility else {}
+    repos, missing = _select_repos(args.repos, load_ecosystem_config().repos)
+    if missing:  # before any snapshot or paid call: a rerun with the right name would pay for the rest again
+        for name, why in missing:
+            label = {"disabled": "disabled", "empty": "--repos names no repo"}.get(why, "not a configured repo")
+            print(f"  ! {name}: {label}" if name else f"  ! {label}", file=sys.stderr, flush=True)
+        print("  nothing audited: fix --repos and rerun", file=sys.stderr, flush=True)
+        return 1
+    vis = json.loads(Path(args.visibility).read_text(encoding="utf-8")) if args.visibility else {}
     run = _new_run_dir(ROOT / "reports" / "repo_readiness")
     snapdir = Path(args.snapshot_dir)
-    cl = anthropic.Anthropic(max_retries=4) if args.llm else None
+    cl = anthropic_sdk_client(max_retries=4) if args.llm else None
 
     def work(repo):
         snap = snapshot(repo, snapdir)
@@ -415,6 +481,7 @@ def main() -> int:
 
     rows = []
     failed: dict[str, str] = {}
+    failed_cost = 0.0  # paid reviews whose formatting failed still count toward the run's cost
     with ThreadPoolExecutor(args.concurrency) as pool:
         futures = {pool.submit(work, r): r.name for r in repos}
         for fut in as_completed(futures):
@@ -424,22 +491,33 @@ def main() -> int:
                 failed[futures[fut]] = f"{type(exc).__name__}: {exc}"
                 print(f"  ! {futures[fut]}: {failed[futures[fut]]}", flush=True)
                 continue
-            public = vis.get(name) == "PUBLIC" and name.startswith("argus-")
-            (run / f"{name}.json").write_text(json.dumps({"sha": sha, "git": gi, "prechecks": pre, "review": rev}, indent=1))
-            (run / "issues" / f"{name}.md").write_text(issue_body(name, sha, gi, pre, rev, public))
-            nf = len(rev.get("findings", [])) if rev else 0
-            hi = sum(str(f.get("severity", "")).lower() == "high" for f in rev.get("findings", [])) if rev else 0
+            try:
+                # The raw (paid) result goes to disk first, so a formatting failure below can't lose it.
+                (run / f"{name}.json").write_text(
+                    json.dumps({"sha": sha, "git": gi, "prechecks": pre, "review": rev}, indent=1, default=str))
+                public = vis.get(name) == "PUBLIC" and name.startswith("argus-")
+                (run / "issues" / f"{name}.md").write_text(issue_body(name, sha, gi, pre, rev, public))
+                findings = review_findings(rev)
+                nf = len(findings)
+                hi = sum(str(f.get("severity", "")).lower() == "high" for f in findings)
+                line = (f"  {name:20} files={pre['source_files']:4} opsec={len(pre['opsec'])} "
+                        f"readme={gi.get('readme') or '-'} findings={nf} (high {hi}) "
+                        f"{('$%.2f' % rev.get('cost', 0)) if rev else ''} {rev.get('error', '') if rev else ''}")
+            except Exception as exc:  # noqa: BLE001 — one repo's bad result is its ERROR row, not the run's end
+                failed[name] = f"{type(exc).__name__}: {exc}"
+                print(f"  ! {name}: {failed[name]}", flush=True)
+                cost = rev.get("cost", 0) if isinstance(rev, dict) else 0
+                failed_cost += cost if isinstance(cost, (int, float)) else 0
+                continue
             rows.append((name, sha, gi, pre, rev, nf, hi))
-            print(f"  {name:20} files={pre['source_files']:4} opsec={len(pre['opsec'])} "
-                  f"readme={gi.get('readme') or '-'} findings={nf} (high {hi}) "
-                  f"{('$%.2f' % rev.get('cost', 0)) if rev else ''} {rev.get('error', '') if rev else ''}", flush=True)
+            print(line, flush=True)
 
     rows.sort()
     L = ["# Repo scan-readiness audit\n",
          "| Repo | dev sha | README age | Code commits since | Accuracy | Findings (high) | Opsec | "
          "Undoc env | Undoc routes | Mod docstrings | Oversize |",
          "|---|---|---|---|---|---|---|---|---|---|---|"]
-    total = 0.0
+    total = failed_cost
     for name, sha, gi, pre, rev, nf, hi in rows:
         total += rev.get("cost", 0) if rev else 0
         L.append(f"| {name} | `{sha[:8]}` | {gi.get('days_since_readme', '–')}d | {gi.get('code_commits_since_readme', '–')} | "

@@ -7,7 +7,8 @@ broker placed the work on another node, then the same path on that node. iris de
 placement and what to evict; nothing here polls GPUs or other services.
 
 Only :class:`auditor.llm_client.LLMClient` takes leases, and only when its provider is
-local Ollama: a cloud provider never leases. The nightly repo pass holds one lease per
+local Ollama: a cloud provider never leases. The finding embedder
+(:mod:`auditor.finding_embeddings`) holds one ``KIND_EMBED`` lease per backfill or query. The nightly repo pass holds one lease per
 repo (``KIND_REPO``, taken at the repo's first model call, so an all-cached repo never
 waits); any other Ollama call outside such a scope takes its own (``KIND_CALL``).
 
@@ -18,7 +19,8 @@ Off by default. ``ARGUS_GPU_COORDINATOR=broker`` turns it on, with argus-cortex'
 defaults to ``none`` here, not cortex's ``lease``.
 
 * **Fails open.** An unreachable broker (or a 5xx) is cortex's fallback: no gating, the
-  configured endpoint. A 4xx (a bad token, an incompatible version), a bad config or any
+  configured endpoint. A plain-``http://`` broker URL whose host is neither loopback nor in
+  ``ARGUS_PLAIN_HTTP_KEY_HOSTS`` counts as unreachable (cortex >= 0.20 never sends it the token). A 4xx (a bad token, an incompatible version), a bad config or any
   other error taking the lease is logged and the work goes to the configured endpoint too.
   Either way the grant's ``state`` says so, and the nightly run records it in ``extra``.
 * **Refusals are not backend failures.** A refused or timed-out lease, or a grant whose
@@ -33,7 +35,8 @@ defaults to ``none`` here, not cortex's ``lease``.
   ``ARGUS_GPU_HOME_NODE`` keeps the configured endpoint.
 * **Footprint** comes from ``config/gpu_lease.yaml``: ``vram_mb`` is the whole footprint,
   ``model_mb`` the weights, which iris doesn't ask for again while the model is loaded.
-  ``gpu-tenant.yaml``'s kinds carry the same figures.
+  ``gpu-tenant.yaml``'s kinds carry the same figures. ``qwen2.5-coder:32b`` (about 22 GB) fits
+  neither of the suite's 8 GB Ollama nodes.
 
 Mirrors agent-composer's ``rag-chat/app/gpu_lease.py``, synchronous.
 """
@@ -64,6 +67,7 @@ TENANT = "ai-code-auditor"
 PRIORITY = "batch"  # the nightly run lands in iris's nightly-audit schedule window
 KIND_REPO = "repo-audit"  # one lease per repo in the nightly pass
 KIND_CALL = "review"  # one model call outside a repo scope (diff audits, equivalence, wiki ask)
+KIND_EMBED = "embed"  # one finding-embeddings session (auditor/finding_embeddings.py, #335)
 
 
 class GpuLeaseUnavailable(Exception):
@@ -185,7 +189,7 @@ def vet_node_url(url: str) -> str:
     """
     try:
         parts = urlsplit((url or "").strip())
-        parts.port  # noqa: B018 - raises ValueError on a bad port
+        parts.port  # raises ValueError on a bad port
     except ValueError:
         parts = None
     if (parts is None or parts.scheme not in ("http", "https") or not parts.hostname
@@ -274,9 +278,9 @@ def coordinator() -> Any:
                 manifest_path=manifest,
                 fallback=os.getenv("ARGUS_GPU_BROKER_FALLBACK", "none"),
             )
-        except Exception as exc:  # noqa: BLE001 - a bad GPU config must not stop the audit
+        except Exception as exc:  # a bad GPU config must not stop the audit
             _coordinator_error = f"GPU coordinator {_requested()!r} not built: {exc}"
-            logger.error("%s; calling Ollama unleased", _coordinator_error)
+            logger.error("%s; calling Ollama unleased", _coordinator_error, exc_info=True)
             _coordinator = _OFF
         if _coordinator.name != "none":
             logger.info("GPU leases for Ollama: %s coordinator", _coordinator.name)
@@ -332,7 +336,7 @@ def ollama_lease(model: str, *, kind: str, caller: str, endpoint: str,
             url = endpoint_for(handle, endpoint)
         except GpuLeaseUnavailable:
             raise
-        except Exception as exc:  # noqa: BLE001 - an unresolvable grant is unusable, not a reason to run unleased
+        except Exception as exc:  # an unresolvable grant is unusable, not a reason to run unleased
             raise GpuLeaseUnavailable(f"GPU lease {handle.lease_id} on node {handle.node!r} unusable: {exc}") from exc
         state = {"broker": "granted", "fallback": "fallback"}.get(via, "local")
         detail = "GPU broker unreachable; cortex fallback, no gating" if state == "fallback" else ""

@@ -1,0 +1,12 @@
+[Unit]
+Description=Nightly tags (#608), after the pack loop and CI finish
+
+[Timer]
+# Host-local time, as every timer here (01:30 UTC on the UTC+8 host these were set for). The pack loop starts no session after 08:00 and
+# dev's CI takes minutes, so the night's merges are on dev and checked by then; the tag's date is UTC, and the UTC day
+# began at 08:00 local there, so it names the day the night's work ended.
+OnCalendar=*-*-* 09:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

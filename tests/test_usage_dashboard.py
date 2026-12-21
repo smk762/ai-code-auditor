@@ -8,8 +8,8 @@ from auditor.spend_ledger import get_ledger
 from auditor.usage_dashboard import usage_data
 
 
-def test_usage_data_aggregates_by_lane_process_and_hour(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AI_AUDIT_BUDGET_TOTAL_USD", "100")
+def test_usage_data_aggregates_by_lane_process_and_hour(monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
+    set_limits({"spend.total_usd": 100})
     led = get_ledger()
     led.record("conductor", "claude-opus-5-5", 100_000, 10_000, note="security:t1")  # $0.60
     led.record("audit", "claude-haiku-5-5", 1_000_000, 0, note="argus-cortex")  # $0.10
@@ -28,6 +28,25 @@ def test_usage_data_aggregates_by_lane_process_and_hour(monkeypatch: pytest.Monk
     assert {m["model"] for m in d["models"]} == {"claude-opus-5-5", "claude-haiku-5-5"}
     assert d["top_hours"][0]["top_lane"] == "conductor"
 
+
+
+def test_the_shared_cap_is_measured_against_every_profiles_spend(monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
+    """#986: the total cap counts every profile, so what is left must too. The lane charts stay this profile's."""
+    set_limits({"spend.total_usd": 10})
+    led = get_ledger()
+    led.record("audit", "claude-haiku-5-5", 10_000_000, 0, note="mine")  # $1
+    with monkeypatch.context() as m:
+        m.setattr(type(led), "scope", staticmethod(lambda: "client"))
+        led.record("audit", "claude-haiku-5-5", 40_000_000, 0, note="theirs")  # $4
+
+    d = usage_data("month")
+    assert d["month"]["spent"] == pytest.approx(led.spent_toward_total()) == pytest.approx(5.0)
+    assert d["month"]["other_profiles"] == pytest.approx(4.0)
+    assert d["month"]["burn_per_day"] == pytest.approx(5.0 / min(7, datetime.now().day), abs=1e-4)
+    assert [c["actual"] for c in d["cumulative"] if c["actual"] is not None][-1] == pytest.approx(5.0)
+    assert next(p for p in d["providers"] if p["id"] == "anthropic")["month"]["cost"] == pytest.approx(5.0)
+    assert d["range_totals"]["cost"] == pytest.approx(1.0)
+    assert [p["name"] for p in d["processes"]] == ["audit · mine"]
 
 
 def test_burn_rate_excludes_manual_and_baseline_one_offs() -> None:
@@ -49,10 +68,25 @@ def test_usage_endpoints() -> None:
     from auditor.audit_api import app
 
     client = TestClient(app)
-    page = client.get("/audit/usage")
-    assert page.status_code == 200 and "Claude API usage" in page.text
     assert client.get("/audit/usage.json?range=14d").json()["range"] == "14d"
     assert client.get("/audit/usage.json?range=bogus").status_code == 400
+
+
+def test_each_section_is_that_part_of_the_full_answer() -> None:
+    from fastapi.testclient import TestClient
+
+    from auditor.audit_api import app
+    from auditor.usage_dashboard import SECTIONS
+
+    get_ledger().record("audit", "claude-haiku-5-5", 1_000_000, 0, note="forge")
+    client = TestClient(app)
+    full = client.get("/audit/usage.json?range=7d").json()
+    for name in ("lanes", "models"):
+        part = client.get(f"/audit/usage/{name}.json?range=7d").json()
+        assert part == {k: full[k] for k in ("generated_at", "range", "range_start", *SECTIONS[name])}
+        assert client.get(f"/audit/usage/{name}.json?range=bogus").status_code == 422
+    assert client.get("/audit/usage/budget.json").json()["month"] == full["month"]  # the month, whatever the range
+    assert client.get("/audit/usage/burn.json").json()["cumulative"] == full["cumulative"]
 
 
 def test_next_reset_clamps_to_month_end():
@@ -85,8 +119,8 @@ def _status_input(spent, cap, projected, days_left=9, lanes=()):
             "lanes": [{"lane": n, "month_spent": s, "cap": c} for n, s, c in lanes]}
 
 
-def test_usage_json_carries_a_status_line(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AI_AUDIT_BUDGET_TOTAL_USD", "100")
+def test_usage_json_carries_a_status_line(monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
+    set_limits({"spend.total_usd": 100})
     get_ledger().record("audit", "claude-haiku-5-5", 7_000_000, 0, note="argus-mask")  # $0.70
     d = usage_data("7d")
     assert d["summary"].startswith("Claude API spend this month: $0.70 of $100 cap (1%), projected $")
@@ -104,6 +138,8 @@ def test_usage_json_carries_a_status_line(monkeypatch: pytest.MonkeyPatch) -> No
     ((10, 100, 50, 9, [("audit", 15, 15)]), "warning"),
     ((100, 100, 140), "critical"),
     ((500, None, 900), "info"),
+    ((0, 0, 0), "critical"),  # a total cap of 0 refuses every call: it is a cap, not "no cap"
+    ((10, 100, 50, 9, [("recurrence", 0, 0)]), "info"),  # a lane switched off at 0 is not an alert
 ])
 def test_status_severity_follows_the_dashboard_thresholds(args, severity) -> None:
     from auditor.usage_dashboard import usage_status
@@ -131,3 +167,30 @@ def test_status_text_is_short_and_speakable() -> None:
     assert "cap is reached" in full["spoken"]
     assert usage_status(_status_input(3, None, 9))["summary"] == (
         "Claude API spend this month: $3.00 (no cap), projected $9.00; resets in 9 days")
+
+
+def test_status_text_at_the_edges_of_a_cap() -> None:
+    from auditor.usage_dashboard import usage_status
+
+    zero = usage_status(_status_input(0, 0, 0))
+    assert zero["summary"].startswith("Claude API spend this month: $0.00 of $0 cap (100%)")
+    assert "cap is reached" in zero["spoken"] and "no cap" not in zero["spoken"]
+    off = usage_status(_status_input(5, 100, 9, 9, [("recurrence", 0, 0)]))
+    assert "lane" not in off["summary"] and "lane" not in off["spoken"]
+
+    # just under the cap is never shown as 100%: that figure means calls are refused
+    close = usage_status(_status_input(199.6, 200, 199.9))
+    assert "(99%)" in close["summary"] and "99 percent" in close["spoken"] and close["severity"] == "notice"
+    assert "(100%)" in usage_status(_status_input(200, 200, 200))["summary"]
+    assert "(125%)" in usage_status(_status_input(250, 200, 250))["summary"]
+
+    # a large or fractional cap is written out, not rounded to six digits or put in scientific notation
+    assert "of $1500000 cap" in usage_status(_status_input(10, 1_500_000, 50))["summary"]
+    assert "of $12345.67 cap" in usage_status(_status_input(10, 12345.67, 50))["summary"]
+
+    # a notice raised by a lane says which lane, in the spoken line as in the summary
+    near = usage_status(_status_input(10, 100, 50, 9, [("audit_batch", 13, 15)]))
+    assert near["severity"] == "notice" and "The audit batch lane is close to its cap." in near["spoken"]
+    two = usage_status(_status_input(10, 100, 50, 9, [("audit", 13, 15), ("wiki", 9, 10)]))
+    assert "The audit and wiki lanes are close to their caps." in two["spoken"]
+    assert not set("$%_;:/") & set(two["spoken"])

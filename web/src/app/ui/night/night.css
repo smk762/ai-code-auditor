@@ -1,0 +1,13 @@
+.night .problems { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+.night .problems li { border-left: 3px solid var(--warn); padding: 4px 10px; font-size: 13px; overflow-wrap: anywhere; }
+.night .problems li.failed { border-color: var(--critical); }
+.night .problems li.decision { border-color: var(--series-7); }
+.night .ids { font-size: 11px; color: var(--text-muted); margin-top: 2px; overflow-wrap: anywhere; }
+.night td { vertical-align: top; }
+.night td.why { font-size: 12px; color: var(--text-secondary); min-width: 240px; max-width: 560px; overflow-wrap: anywhere; }
+.night details summary { cursor: pointer; font-size: 12px; color: var(--link); width: fit-content; }
+.night details ul { margin: 6px 0 0; padding-left: 16px; font-size: 12px; }
+.night details li { margin-bottom: 6px; }
+.night tr[data-open] td { background: var(--surface-2); }
+.night .headline { display: block; margin-top: 2px; }
+.night td.fix { min-width: 180px; }

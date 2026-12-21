@@ -1,0 +1,185 @@
+# Standing agents: recurring jobs an agent session works on a schedule (a cron job in Claude Code, a /loop), each
+# stated in the same six parts. auditor/standing_agents.py refuses a job with a part missing, renders the prompt
+# (`ai-audit standing-agent prompt <id>`, GET /audit/standing-agents/<id>/handoff) and reads the runs it records; the
+# hourly watchdog says when one goes missing. The scheduled prompt is only the line that fetches these instructions,
+# so a change here reaches the next run once the API is rebuilt (its image holds a copy of this file).
+#
+#   responsibility  the one outcome the job owns
+#   operations      look_at: what to read and how; ask_first: what it must not do without the user's yes
+#   cadence         every_hours between runs, when (in words, with the time zone), grace_hours before a run is missed
+#   key_result      done_when: what a good run leaves; checked_by: what shows it other than the agent's word
+#   engagement      when to message the user, and when to stay quiet (a quiet run is still recorded)
+#   term            until: the last day (UTC), by when it must end with a verdict; stop_after_failures: failed runs in
+#                   a row that stop it; spend_cap_usd: model spend over the whole term (0: none)
+#
+# `started` is when counting begins (a date or time, UTC; a date is its midnight). To restart a stopped job, fix the
+# cause, move it to a time after the last run, and rebuild the API.
+agents:
+  agent-box-trial:
+    started: 2026-12-17
+    responsibility: Decide, on numbers, whether the agent box stays on for the pack loop.
+    operations:
+      look_at: |
+        Read-only, and never run git in ~/ai-code-auditor (other sessions use that checkout): read its files directly.
+        1. Is the box on for the nightly loop? The ai-audit-pack-loop unit runs ~/ai-code-auditor's code and config, so
+           read `enabled` in its config/agent_box.yaml. If it is off, that is the headline.
+        2. Last night's and the day run's sessions: ~/ai-code-auditor/reports/pack_loop/<date>.jsonl (packs) and
+           ci-<date>.jsonl (CI fixes and reviews). A non-empty `box` field is a boxed session. Per day: boxed and host
+           sessions (and why host), resolve rate, cost, errors, BoxRefused messages, boxes kept in ~/agent-boxes.
+           Then the boxed resolve rate since 2026-12-16 against the 0.778 baseline (n=27).
+        3. `docker ps -a`: leftover session boxes, and argus-agent-box-proxy running.
+        4. PRs by app/argusauditagent since 2026-12-16: CI state, merged, needs-human labels, review results.
+        5. Sessions that failed on a refused host, an expired token (over an hour) or an image rebuild.
+      ask_first: Changing config, labels or PRs, removing a container, or messaging anyone but the user.
+    cadence:
+      every_hours: 24
+      when: daily at 08:43 Australia/Perth
+    key_result:
+      done_when: Every box failure has a cause, a next step and a link to its log or PR; the last run ends with keep or
+        turn off, and the numbers behind it.
+      checked_by: harness change hc-20261215-bfed59 (manual:pack_loop_resolve_rate, expect hold, min n 20) judged after
+        2026-12-22 with its after value and n recorded.
+    engagement: Message the user when the box is off, a session failed because of the box, or a decision is needed.
+      Otherwise one line saying nothing notable.
+    term:
+      until: 2026-12-23
+      stop_after_failures: 3
+      spend_cap_usd: 0
+  # The cleanup crew's three PR bots. Not chat sessions: each one's timer runs `ai-audit pr-scanner --bot NAME` every 5
+  # minutes, which records its passes here itself (auditor/pr_scanner.py) and starts no session once its job is stopped,
+  # ended or expired, or its term spend is over its cap below (together the $140 the one PR scanner had). Opt-in:
+  # `install_overnight_timers.sh --cleanup-crew`.
+  conflict-resolution-bot:
+    started: 2026-12-19
+    responsibility: Every agent PR that conflicts with dev is merged with dev within minutes instead of the next night, as
+      the agent that opened it.
+    operations:
+      look_at: |
+        Each pass: the agent PRs that conflict with dev now, from auditor/unblock.selection.
+        Never a person's PR, one labelled needs-human, or one another session holds. Each session runs as the PR's own
+        author, on its own model; a PR no unattended harness runs as its author for is left, with the reason in the
+        pass's log.
+      ask_first: Running a session on any model but the PR author's, opening a second PR, merging, or spending past
+        spend.pr_scanner_day_usd, which the three bots share.
+    cadence:
+      every_hours: 1
+      when: every 5 minutes, all day, Australia/Perth; a pass with nothing to do is recorded at most hourly
+      # a pass is recorded when it ends, and one with two sessions (cleanup_crew.yaml, max_sessions) runs up to ~3 hours
+      grace_hours: 3
+    key_result:
+      done_when: The median hours an agent PR stays in conflict falls, with no session on another model and no PR worked
+        twice at once; the last run says keep the timer or turn it off.
+      checked_by: harness change hc-20261217-7aed68 (manual:agent_pr_blocked_hours_median, expect better) judged after
+        2026-12-31; the PR fixes page (/ui/prs/fixes) for the median, what it ran, what worked and what it cost.
+    engagement: The bot messages no one. A failed pass is recorded as failed, and three in a row stop it; the
+      watchdog tells the user when it stops or goes missing.
+    term:
+      until: 2026-12-31
+      stop_after_failures: 3
+      spend_cap_usd: 20
+  red-ci-bot:
+    started: 2026-12-19
+    responsibility: Every agent PR with red CI gets a fix session within minutes instead of the next night, as the agent that
+      opened it.
+    operations:
+      look_at: |
+        Each pass: the agent PRs whose CI is red now, from auditor/unblock.selection. One whose only red check is the
+        pre-merge review is review-bot's.
+        Never a person's PR, one labelled needs-human, or one another session holds. Each session runs as the PR's own
+        author, on its own model; a PR no unattended harness runs as its author for is left, with the reason in the
+        pass's log.
+      ask_first: Running a session on any model but the PR author's, opening a second PR, merging, or spending past
+        spend.pr_scanner_day_usd, which the three bots share.
+    cadence:
+      every_hours: 1
+      when: every 5 minutes, all day, Australia/Perth; a pass with nothing to do is recorded at most hourly
+      # a pass is recorded when it ends, and one with two sessions (cleanup_crew.yaml, max_sessions) runs up to ~3 hours
+      grace_hours: 3
+    key_result:
+      done_when: The median hours an agent PR stays red falls, with no session on another model and no PR worked twice at
+        once; the last run says keep the timer or turn it off.
+      checked_by: harness change hc-20261217-7aed68 (manual:agent_pr_blocked_hours_median, expect better) judged after
+        2026-12-31; the PR fixes page (/ui/prs/fixes) for the median, what it ran, what worked and what it cost.
+    engagement: The bot messages no one. A failed pass is recorded as failed, and three in a row stop it; the
+      watchdog tells the user when it stops or goes missing.
+    term:
+      until: 2026-12-31
+      stop_after_failures: 3
+      spend_cap_usd: 70
+  review-bot:
+    started: 2026-12-19
+    responsibility: Every agent PR waiting only on its pre-merge review gets that review within minutes instead of the next
+      night, from its author's own model.
+    operations:
+      look_at: |
+        Each pass: the agent PRs whose only red check is the pre-merge review, from auditor/unblock.selection.
+        Never a person's PR, one labelled needs-human, or one another session holds. Each session runs as the PR's own
+        author, on its own model; a PR no unattended harness runs as its author for is left, with the reason in the
+        pass's log.
+      ask_first: Running a session on any model but the PR author's, opening a second PR, merging, or spending past
+        spend.pr_scanner_day_usd, which the three bots share.
+    cadence:
+      every_hours: 1
+      when: every 5 minutes, all day, Australia/Perth; a pass with nothing to do is recorded at most hourly
+      # a pass is recorded when it ends, and one with two sessions (cleanup_crew.yaml, max_sessions) runs up to ~3 hours
+      grace_hours: 3
+    key_result:
+      done_when: The median hours an agent PR waits on its review falls, with no review by another model; the last run says
+        keep the timer or turn it off.
+      checked_by: harness change hc-20261217-7aed68 (manual:agent_pr_blocked_hours_median, expect better) judged after
+        2026-12-31; the PR fixes page (/ui/prs/fixes) for the median, what it ran, what worked and what it cost.
+    engagement: The bot messages no one. A failed pass is recorded as failed, and three in a row stop it; the
+      watchdog tells the user when it stops or goes missing.
+    term:
+      until: 2026-12-31
+      stop_after_failures: 3
+      spend_cap_usd: 50
+  merge-bot:
+    # Not a chat session either: `ai-audit merge-bot` every 5 minutes (auditor/merge_bot.py). It runs no model.
+    started: 2026-12-19
+    responsibility: A green pack-loop PR its agent may merge is merged within minutes, instead of waiting for a person.
+    operations:
+      look_at: |
+        Each pass: the green PRs in the pack loop's prs.json. For each, GET /audit/autonomy/decide; where it says the
+        merge route would merge the PR, POST /audit/autonomy/merge as the PR's own agent. Every other green PR is left
+        with the server's reason.
+      ask_first: Any merge the server's route doesn't make, or any change to a rank, a grant or the merge policy.
+    cadence:
+      every_hours: 1
+      when: every 5 minutes, all day, Australia/Perth; a pass that merges nothing is recorded at most hourly
+      grace_hours: 2
+    key_result:
+      done_when: Green PRs an agent may merge no longer wait for a person, and none it merged is reverted; the last run
+        says keep the timer or turn it off.
+      checked_by: server_merges.jsonl and the nightly merge reconciliation; the trust report's harm record per agent.
+    engagement: The bot messages no one. A failed pass is recorded as failed, and three in a row stop it; the
+      watchdog tells the user when it stops or goes missing.
+    term:
+      until: 2027-01-31
+      stop_after_failures: 3
+      spend_cap_usd: 0
+  issues-audit-bot:
+    # Not a chat session either: `ai-audit issues-audit`, daily (auditor/issues_audit.py), one Sonnet call per issue read.
+    started: 2026-12-19
+    responsibility: An open issue that merged work already fixed, or that no longer applies, is labelled closable with
+      the PR or commit that shows it, so the open issues are what is left to do.
+    operations:
+      look_at: |
+        Each run, once 10 PRs have merged into dev since the last: the open issues of this repo that changed, that a
+        newly merged PR mentions, whose files changed on dev, or that weren't read for a week. Comment on and label the
+        ones fixed or stale, and comment on what is left of a partly done one.
+      ask_first: Closing an issue, or any other label or edit to one.
+    cadence:
+      every_hours: 24
+      when: daily at 08:45 Australia/Perth; a run skipped for too few merged PRs is recorded too
+      grace_hours: 6
+    key_result:
+      done_when: Of the issues it labelled closable, at least 9 in 10 were closed and none was reopened as wrong; the last
+        run says keep the timer or turn it off.
+      checked_by: The closable label's issues on GitHub, closed or with the label taken off.
+    engagement: It comments on an issue only when its verdict or the evidence is new. A failed run is recorded as failed,
+      and three in a row stop it; the watchdog tells the user when it stops or goes missing.
+    term:
+      until: 2027-01-31
+      stop_after_failures: 3
+      spend_cap_usd: 25

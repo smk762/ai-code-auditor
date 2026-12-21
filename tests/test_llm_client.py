@@ -47,12 +47,12 @@ def test_parse_non_numeric_line_falls_back_to_unit_start() -> None:
 
 def test_clean_llm_answer_skips_heuristics(monkeypatch: pytest.MonkeyPatch) -> None:
     c = _client("ollama")
-    monkeypatch.setattr(c, "generate", lambda prompt: "[]")
+    monkeypatch.setattr(c, "generate", lambda prompt, **kw: "[]")
     monkeypatch.setattr(llm_mod, "_heuristic_findings", lambda unit: pytest.fail("heuristics used"))
     assert c.analyze_code(_unit()) == []
 
 
-def test_openai_compatible_sends_chat_payload(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_openai_compatible_sends_chat_payload(monkeypatch: pytest.MonkeyPatch, outside_models_allowed) -> None:
     c = _client("openai-compatible", endpoint="http://x/v1/chat/completions")
     seen: dict[str, Any] = {}
 

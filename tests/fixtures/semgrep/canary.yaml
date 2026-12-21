@@ -1,0 +1,8 @@
+# A local semgrep ruleset for tests: the registry (p/..., r/..., auto) needs the network, which the validation
+# sandbox doesn't have (each fetch stalled about 97 s there, #545). Matches watchdog.CANARY_PY's shell=True call.
+rules:
+  - id: test-local.subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: subprocess with shell=True
+    pattern: subprocess.$FUNC(..., shell=True, ...)

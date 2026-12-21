@@ -29,16 +29,18 @@ def _commit(repo: Path, text: str) -> str:
 
 
 def _snapshot(root: Path) -> str:
-    """Every path, mode and content under *root*: any write to the mirror changes it."""
+    """Every path, mode and content under *root*, directories and symlink targets too: any write to the mirror
+    changes it."""
     h = hashlib.sha256()
     for dirpath, dirnames, filenames in sorted(os.walk(root)):
-        dirnames.sort()
-        for name in sorted(filenames):
+        for name in sorted(dirnames + filenames):
             p = Path(dirpath) / name
-            h.update(str(p.relative_to(root)).encode())
-            h.update(oct(p.lstat().st_mode).encode())
-            if p.is_file() and not p.is_symlink():
+            h.update(str(p.relative_to(root)).encode() + b"\0" + oct(p.lstat().st_mode).encode() + b"\0")
+            if p.is_symlink():
+                h.update(os.readlink(p).encode())
+            elif p.is_file():
                 h.update(p.read_bytes())
+            h.update(b"\0")
     return h.hexdigest()
 
 
@@ -156,6 +158,31 @@ def test_a_merge_that_cannot_be_reached_is_not_audited(world) -> None:
     assert world.rec["world"] == []  # the world pack is not rebuilt from the unsynced mirror
 
 
+def test_an_audited_merge_runs_its_after_audit_step_and_an_unaudited_one_does_not(world) -> None:
+    """A pack a merge fixed by the way closes when the merge is audited, not at the next nightly GC."""
+    calls: list[dict] = []
+
+    def after(out, repo, **kw):
+        calls.append({"repo": repo, **kw})
+        return {"closed": 1}
+
+    merged = _commit(world.upstream, "x = 2  # merged\n")
+    out = run_merge_refresh(MergeEvent(repo="r", before="", after=merged), sync_mirror=True, after_audit=after)
+    assert out["audited"] is True and out["pack_gc"] == {"closed": 1} and [c["repo"] for c in calls] == ["r"]
+    assert calls[0]["sha"] == merged and calls[0]["git_dir"] is not None  # the fetched merge, not the mirror's dev
+
+    out = run_merge_refresh(MergeEvent(repo="r", before=world.base, after="ab" * 20), sync_mirror=True,
+                            after_audit=after)
+    assert out["audited"] is False and out["pack_gc"] == {} and len(calls) == 1
+    assert run_merge_refresh(MergeEvent(repo="r", before="", after=merged), sync_mirror=True)["pack_gc"] == {}
+
+
+def test_the_api_scheduler_runs_pack_gc_after_each_audited_merge() -> None:
+    from auditor import audit_api, pack_gc
+
+    assert audit_api.merge_scheduler().after_audit is pack_gc.after_merge
+
+
 def test_a_fetch_within_the_ttl_is_redone_for_a_newer_merge(world, monkeypatch: pytest.MonkeyPatch) -> None:
     """A validate_patch fetch a few seconds before the merge leaves a cached dev without it."""
     from auditor.validate_base import resolve_base
@@ -220,6 +247,26 @@ def test_a_force_pushed_before_falls_back_to_the_parent(world) -> None:
     out = run_merge_refresh(MergeEvent(repo="r", before=overwritten, after=merged), sync_mirror=True)
     assert world.rec["ranges"] == [(parent, merged)]
     assert out["fetch"]["before_not_ancestor"] == overwritten
+
+
+def test_a_file_a_scanner_could_not_analyse_is_reported_and_the_merge_is_still_audited(world, monkeypatch) -> None:
+    """A per-file scanner warning is listed (named as the mirror names the file) for a person to triage; unlike a
+    failed scanner it doesn't make the merge's static scan incomplete."""
+    import auditor.diff_auditor as da
+    import auditor.static_tools as st
+
+    def static(repo, files, root=None, exclude=()):
+        st._warn_files("semgrep", [(str(Path(root) / "f.py"), "Syntax error: could not parse")])
+        return []
+
+    monkeypatch.setattr(da, "run_static_checks_on_files", static)
+    merged = _commit(world.upstream, "x = 1\n")
+    out = run_merge_refresh(MergeEvent(repo="r", before=world.base, after=merged), sync_mirror=True)
+    assert out["ok"] is True and out["audited"] is True and out["static_failures"] == [], out
+    assert out["static_warnings"] == [{"tool": "semgrep", "file": str(world.mirror / "f.py"),
+                                       "message": "Syntax error: could not parse"}]
+    assert "1 scanner warning(s) to triage (static_warnings)" in out["message"]
+    assert "static scan incomplete" not in out["message"]
 
 
 def test_a_merge_the_model_reviewed_none_of_is_not_audited(world) -> None:
@@ -311,18 +358,20 @@ def test_a_short_sha_for_the_merge_itself_is_not_an_empty_diff(world) -> None:
     assert out["ok"] is True
 
 
-def test_unreviewed_importers_of_a_change_with_no_code_unit_are_not_audited(world) -> None:
-    """A change to an import line leaves no changed unit; if every importer then goes unreviewed, nothing
-    of the merge was reviewed."""
+def test_an_import_line_change_reviews_the_units_that_use_it(world) -> None:
+    """A change to an import line leaves no changed unit: the file's units naming what it changed are
+    reviewed (not every importer of the file), and their going unreviewed means nothing was audited."""
     (world.upstream / "g.py").write_text("from f import x\n\n\ndef y():\n    return x\n", encoding="utf-8")
     _git(world.upstream, "add", "g.py")
-    body = "\n\n\n\n\n\n\ndef x():\n    return 0\n"
+    body = "\n\n\n\n\n\n\ndef x():\n    return sys.argv\n"
     start = _commit(world.upstream, "import os" + body)
-    world.rec["blind"] = {"g.py"}
+    world.rec["blind"] = {"f.py"}
     merged = _commit(world.upstream, "import sys" + body)  # an import line, far from any def
     out = run_merge_refresh(MergeEvent(repo="r", before=start, after=merged), sync_mirror=True)
-    assert out["unreviewed_files"] == [str(world.mirror / "g.py")], out
-    assert out["ok"] is False and "reviewed none of the 1 file(s) the change affects" in out["error"]
+    reviewed = {Path(a["file_path"]).name for a in world.rec["audits"]}
+    # f.py's x() (it uses sys) went to the blind model; g.py calls x, which didn't change
+    assert reviewed == set(), world.rec["audits"]
+    assert out["ok"] is False and "changed file" in out["error"], out
     assert world.rec["packs"] == [] and world.rec["world"] == []
 
 
@@ -346,3 +395,102 @@ def test_a_shallow_boundary_is_not_a_root(tmp_path: Path, world) -> None:
                    check=True)
     assert _is_root_commit(shallow / ".git", merged) is False
     assert _is_root_commit(world.upstream / ".git", world.base) is True
+
+
+def test_a_subdirectory_repo_never_diffs_a_sibling_with_the_same_prefix(tmp_path: Path) -> None:
+    """git's --relative is a string prefix: --relative=sub also took subway/b.py, printed as way/b.py."""
+    from auditor.diff_auditor import get_diff_between_refs
+
+    repo = tmp_path / "top"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "t")
+    for d in ("sub", "subway"):
+        (repo / d).mkdir()
+        (repo / d / "a.py").write_text("x = 0\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "one")
+    one = _git(repo, "rev-parse", "HEAD")
+    for d in ("sub", "subway"):
+        (repo / d / "a.py").write_text(f"x = 1  # {d}\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "two")
+    two = _git(repo, "rev-parse", "HEAD")
+
+    for prefix in ("sub", "sub/"):
+        diff = get_diff_between_refs(repo, one, two, relative=prefix)
+        assert "# sub\n" in diff and "subway" not in diff and "way/" not in diff, diff
+
+
+def test_a_tar_error_exporting_the_merge_is_not_audited(world, monkeypatch: pytest.MonkeyPatch) -> None:
+    """export_tree re-raises tarfile's own errors (a member data_filter refuses); they are not a crash."""
+    import tarfile
+
+    import auditor.validate_base as vb
+
+    merged = _commit(world.upstream, "x = 1\n")
+
+    def refuse(*_a, **_kw):
+        raise tarfile.TarError("member leaves the tree")
+
+    monkeypatch.setattr(vb, "export_tree", refuse)
+    out = run_merge_refresh(MergeEvent(repo="r", before=world.base, after=merged), sync_mirror=True)
+    assert out["ok"] is False and out["audited"] is False and "export of" in out["error"], out
+    assert world.rec["packs"] == [] and world.rec["world"] == []
+
+
+def test_a_merge_pack_suggests_the_checks_the_merged_code_declares(tmp_path: Path) -> None:
+    """The mirror isn't synced before a refresh: a project the merge adds is read from the export."""
+    import json
+
+    from auditor.agent_pack import build_pack_from_finding
+
+    mirror, tree = tmp_path / "mirror", tmp_path / "export"
+    mirror.mkdir()
+    (tree / "web" / "src").mkdir(parents=True)
+    (tree / "web" / "src" / "x.ts").write_text("export const x = 1\n", encoding="utf-8")
+    (tree / "web" / "package.json").write_text(json.dumps({"scripts": {"typecheck": "tsc --noEmit"}}),
+                                               encoding="utf-8")
+    f = Finding(id="f1", type="bug", severity="MEDIUM", repo="r", file_path=str(mirror / "web" / "src" / "x.ts"),
+                line=1, title="t", description="d", evidence="e", recommendation="r", source="llm")
+    pack = build_pack_from_finding(f, repo_path=mirror, code_root=tree)
+    cmds = pack.verification["suggested_test_commands"]
+    assert any("npm" in c and "typecheck" in c for c in cmds), cmds
+
+
+def test_a_merge_pack_reads_the_export_for_a_path_under_a_symlinked_mirror(tmp_path: Path) -> None:
+    """The mirror is reached through a symlink (the argus-core alias) but the finding names the real
+    path: it still maps into the export, so the snippet is the merged code (#fd207307d1)."""
+    from auditor.agent_pack import build_pack_from_finding
+
+    real, tree = tmp_path / "real", tmp_path / "export"
+    (real / "pkg").mkdir(parents=True)
+    (real / "pkg" / "m.py").write_text("old = 1\n", encoding="utf-8")
+    (tree / "pkg").mkdir(parents=True)
+    (tree / "pkg" / "m.py").write_text("merged = 2\n", encoding="utf-8")
+    alias = tmp_path / "alias"
+    alias.symlink_to(real)
+    f = Finding(id="f1", type="bug", severity="LOW", repo="r", file_path=str(real / "pkg" / "m.py"),
+                line=1, title="t", description="d", evidence="e", recommendation="r", source="llm")
+    pack = build_pack_from_finding(f, repo_path=alias, code_root=tree)
+    assert "merged = 2" in pack.location["code_snippet"], pack.location
+
+
+def test_a_failed_scanner_names_files_as_the_mirror_does_not_as_the_discarded_copy(world, monkeypatch) -> None:
+    """pack-ai-code-auditor-01da88e345: findings and warnings were renamed from the temporary export to the
+    mirror, a failure's text (the tool's stderr) was not."""
+    import auditor.diff_auditor as da
+    import auditor.static_tools as st
+
+    roots = []
+
+    def static(repo, files, root=None, exclude=()):
+        roots.append(str(root))
+        st._record("semgrep", "exit 2", f"could not read {Path(root) / 'f.py'}")
+        return []
+
+    monkeypatch.setattr(da, "run_static_checks_on_files", static)
+    merged = _commit(world.upstream, "x = 1\n")
+    out = run_merge_refresh(MergeEvent(repo="r", before=world.base, after=merged), sync_mirror=True)
+    assert roots and roots[0] != str(world.mirror)
+    assert out["static_failures"] == [f"semgrep: exit 2: could not read {world.mirror / 'f.py'}"], out

@@ -1,0 +1,46 @@
+name: Enhancement or design proposal
+description: Propose a new capability, schema, or workflow improvement
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Priority
+      options:
+        - P1 — Next up
+        - P2 — Planned
+        - P3 — Backlog
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - area:packs
+        - area:evidence
+        - area:autonomy
+        - area:spend
+        - area:security
+        - ui
+        - other
+  - type: input
+    id: blocked_by
+    attributes:
+      label: Blocked by / Related
+      placeholder: "#1234, repo#56"
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem & proposed solution
+      description: What problem this solves and the recommended design
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Concrete checkboxes describing what "done" means
+      placeholder: |
+        - [ ] Implementation complete with unit tests
+        - [ ] Docs / INVARIANTS updated
+    validations:
+      required: true

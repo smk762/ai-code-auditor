@@ -34,6 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from auditor import http_open
 from auditor.pr_model import (
     WAITING,
     PrIntel,
@@ -454,7 +455,7 @@ def _rest(token: str, method: str, path: str, body: dict[str, Any] | None = None
         },
         method=method,
     )
-    with urllib.request.urlopen(req, timeout=timeout_s):
+    with http_open.urlopen(req, timeout=timeout_s):
         pass
 
 
@@ -475,6 +476,9 @@ def apply_labels(
     A ledger that exists but can't be read or isn't a JSON object stops the run before any
     GitHub call, and is left as it is: treating it as empty and rewriting it would forget
     every label this tool added, so none could ever be taken off."""
+    from auditor.profile import refuse
+
+    refuse("P0 labels on GitHub")  # public or suite-only (auditor/profile.py)
     label = label_name()
     call = rest or (lambda method, path, body=None: _rest(token, method, path, body))
     path = _ledger_path(output_dir)
@@ -512,56 +516,60 @@ def apply_labels(
     }
     now = datetime.now(timezone.utc).isoformat()
     enc = urllib.parse.quote(label, safe="")
-    for key, lp in want.items():
-        if label in (lp.get("labels") or []) or key in applied:
-            continue
-        slug, n = key.rsplit("#", 1)
-        try:
-            if not dry_run:
-                call("POST", f"/repos/{slug}/issues/{n}/labels", {"labels": [label]})
-                applied[key] = now
-            out["added"].append(lp["ref"])
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            out["errors"].append({"ref": lp["ref"], "error": str(exc)[:200]})
-    for key in sorted(set(applied) - set(want)):
-        slug, n = key.rsplit("#", 1)
-        try:
-            if not dry_run:
-                call("DELETE", f"/repos/{slug}/issues/{n}/labels/{enc}", None)
-                applied.pop(key, None)
-            out["removed"].append(slug_ref(slug, int(n)))
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:  # label already gone, or the item was deleted
-                applied.pop(key, None)
-                out["removed"].append(slug_ref(slug, int(n)))
-            else:
-                out["errors"].append({"ref": slug_ref(slug, int(n)), "error": str(exc)[:200]})
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            out["errors"].append({"ref": slug_ref(slug, int(n)), "error": str(exc)[:200]})
-    for old, keys in sorted(stale.items()):
-        old_enc = urllib.parse.quote(old, safe="")
-        for key in sorted(keys):
+    try:
+        for key, lp in want.items():
+            if label in (lp.get("labels") or []) or key in applied:
+                continue
             slug, n = key.rsplit("#", 1)
             try:
                 if not dry_run:
-                    call("DELETE", f"/repos/{slug}/issues/{n}/labels/{old_enc}", None)
-                    keys.pop(key, None)
+                    call("POST", f"/repos/{slug}/issues/{n}/labels", {"labels": [label]})
+                    applied[key] = now
+                out["added"].append(lp["ref"])
+            except (urllib.error.URLError, OSError, ValueError) as exc:
+                out["errors"].append({"ref": lp["ref"], "error": str(exc)[:200]})
+        for key in sorted(set(applied) - set(want)):
+            slug, n = key.rsplit("#", 1)
+            try:
+                if not dry_run:
+                    call("DELETE", f"/repos/{slug}/issues/{n}/labels/{enc}", None)
+                    applied.pop(key, None)
                 out["removed"].append(slug_ref(slug, int(n)))
             except urllib.error.HTTPError as exc:
-                if exc.code == 404:
-                    keys.pop(key, None)
+                if exc.code == 404:  # label already gone, or the item was deleted
+                    applied.pop(key, None)
                     out["removed"].append(slug_ref(slug, int(n)))
                 else:
                     out["errors"].append({"ref": slug_ref(slug, int(n)), "error": str(exc)[:200]})
             except (urllib.error.URLError, OSError, ValueError) as exc:
                 out["errors"].append({"ref": slug_ref(slug, int(n)), "error": str(exc)[:200]})
-    stale = {k: v for k, v in stale.items() if v}
-    if not dry_run:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".json.tmp")
-        data: dict[str, Any] = {"label": label, "applied": applied}
-        if stale:
-            data["stale"] = stale
-        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        tmp.replace(path)
+        for old, keys in sorted(stale.items()):
+            old_enc = urllib.parse.quote(old, safe="")
+            for key in sorted(keys):
+                slug, n = key.rsplit("#", 1)
+                try:
+                    if not dry_run:
+                        call("DELETE", f"/repos/{slug}/issues/{n}/labels/{old_enc}", None)
+                        keys.pop(key, None)
+                    out["removed"].append(slug_ref(slug, int(n)))
+                except urllib.error.HTTPError as exc:
+                    if exc.code == 404:
+                        keys.pop(key, None)
+                        out["removed"].append(slug_ref(slug, int(n)))
+                    else:
+                        out["errors"].append({"ref": slug_ref(slug, int(n)), "error": str(exc)[:200]})
+                except (urllib.error.URLError, OSError, ValueError) as exc:
+                    out["errors"].append({"ref": slug_ref(slug, int(n)), "error": str(exc)[:200]})
+    finally:
+        # Written even when a step above raises: a label already put on GitHub but missing from the
+        # ledger would read as hand-applied, and this tool would never take it off.
+        stale = {k: v for k, v in stale.items() if v}
+        if not dry_run:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".json.tmp")
+            data: dict[str, Any] = {"label": label, "applied": applied}
+            if stale:
+                data["stale"] = stale
+            tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            tmp.replace(path)
     return out

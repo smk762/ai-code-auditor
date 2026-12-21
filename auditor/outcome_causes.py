@@ -55,6 +55,7 @@ TEXT_LIMIT = 2000
 _R = re.IGNORECASE
 RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = tuple((rid, cause, re.compile(p, _R)) for rid, cause, p in (
     # the validator's fixed messages (evidence.decide), most specific first
+    ("own_tests_no_dev_result", "no_repro", r"of this pack's own test\(s\) pass with the fix but give no result on dev"),
     ("scoped_out", "no_repro", r"but none is this pack's own"),
     ("new_api_only", "no_repro", r"fail on dev only because they use"),
     ("no_dev_failure", "no_repro", r"none of the patch's tests fails on dev"),
@@ -84,10 +85,11 @@ RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = tuple((rid, cause, re.comp
      r"produced no results on the patched tree|collection error|error(?:s|ed)? at collection"),
     ("validator_gap", "validator", r"validator doesn'?t (?:read|run)|validator does not (?:read|run)|"
                                    r"validate_patch does not run|(?:validator|test run|pytest|run) timed out|"
-                                   r"timed out after|validator (?:bug|crash)|\bflak(?:e|y)\b|"
+                                   r"timed out after|install timed out|validator (?:bug|crash)|\bflak(?:e|y)\b|"
                                    r"produced no results on (?:either|both) tree"),
     ("credentials", "credentials", r"\b(?:401|403)\b|permission denied|credentials? (?:missing|refused|unset)|"
                                    r"authentication (?:failed|required)|token (?:missing|unset|expired)"),
+    ("env_not_built", "environment", r"test env did not build|npm ci failed"),
     ("no_harness", "not_testable",
      r"no (?:dom|js|browser|ui|e2e|unit[- ]test|test) (?:test )?(?:environment|harness|setup|runner)|"
      r"browser[- ]only|browser spec|react component|ui-only|run by hand|checked by hand|by hand against|"

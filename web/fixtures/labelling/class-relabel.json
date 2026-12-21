@@ -1,0 +1,110 @@
+{
+ "version": "v9",
+ "new_classes": [
+  "undecodable_input",
+  "debug_print"
+ ],
+ "choices": [
+  {
+   "id": "undecodable_input",
+   "description": "Bytes that aren't valid text fail where they are decoded.",
+   "guard": "none",
+   "new": true
+  },
+  {
+   "id": "debug_print",
+   "description": "Output left from debugging.",
+   "guard": "regex",
+   "new": true
+  },
+  {
+   "id": "missing_validation",
+   "description": "Input from outside is used without checking its range, type or shape.",
+   "guard": "none",
+   "new": false
+  },
+  {
+   "id": "resource_leak",
+   "description": "A handle, process or connection is opened and not released on every path.",
+   "guard": "regex",
+   "new": false
+  },
+  {
+   "id": "unbounded_resource",
+   "description": "Input, output or work with no upper limit.",
+   "guard": "none",
+   "new": false
+  },
+  {
+   "id": "race_condition",
+   "description": "Two actors read and write the same state with nothing that orders them.",
+   "guard": "none",
+   "new": false
+  },
+  {
+   "id": "silent_failure",
+   "description": "An error is swallowed or turned into a default, and nobody is told.",
+   "guard": "none",
+   "new": false
+  },
+  {
+   "id": "data_integrity",
+   "description": "Stored data ends up wrong, partial or lost.",
+   "guard": "none",
+   "new": false
+  },
+  {
+   "id": "unhandled_error",
+   "description": "An error the code can meet isn't handled, so the caller gets a crash.",
+   "guard": "none",
+   "new": false
+  },
+  {
+   "id": "test_quality",
+   "description": "A test that can't fail, or doesn't check what it says.",
+   "guard": "none",
+   "new": false
+  },
+  {
+   "id": "logic_error",
+   "description": "A plain logic bug (wrong computation, condition or mapping) that fits no other class.",
+   "guard": "none",
+   "new": false
+  },
+  {
+   "id": "unclear",
+   "description": "Can't tell from the text.",
+   "guard": "none",
+   "new": false
+  }
+ ],
+ "items": [
+  {
+   "id": "pack-harbour-0000000081",
+   "set": "test",
+   "title": "Import stops at a file that isn't UTF-8",
+   "desc": "read_text() raises on the first byte that can't be decoded and the whole import stops.",
+   "label": "unhandled_error",
+   "label_first": "missing_validation",
+   "relabel": "undecodable_input"
+  },
+  {
+   "id": "pack-forge-0000000082",
+   "set": null,
+   "title": "Progress is printed inside the library",
+   "desc": "print(step) runs on every call, also when the caller writes JSON to stdout.",
+   "label": "logic_error",
+   "label_first": "logic_error",
+   "relabel": "debug_print"
+  },
+  {
+   "id": "pack-quarry-0000000083",
+   "set": "dev",
+   "title": "Text in the wrong encoding is stored as it is",
+   "desc": "Latin-1 text is stored and read back as UTF-8.",
+   "label": "data_integrity",
+   "label_first": "data_integrity",
+   "relabel": "data_integrity"
+  }
+ ]
+}

@@ -60,8 +60,17 @@ def test_a_proposal_decides_nothing(out: Path) -> None:
 def test_only_a_fresh_confident_fix_is_offered(out: Path) -> None:
     for kw in ({"confidence": "medium"}, {"confidence": "low"}, {"verdict": "leave", "remove": [], "add": []}):
         sp.propose(out, CID, _proposal(out, **kw))
+        assert _row(out)["proposal"]["offered"] is False and _row(out)["decision"] is None
+        # Not offered, so it does not fill the approval. A person can still approve by hand; the
+        # decision then records their note and not the proposal. A falsy decide() must fail here,
+        # not TypeError inside ``in``.
+        decided = sp.decide(out, CID, "approved", note=NOTE)
+        decision = _row(out)["decision"]
+        assert decided is not None and decided["decision"] == "approved"
+        assert decision is not None
+        assert decision["status"] == "approved" and decision["note"] == NOTE
+        assert decision.get("proposal") is None
         assert _row(out)["proposal"]["offered"] is False
-        assert "proposal" not in (sp.decide(out, CID, "approved", note=NOTE) and _row(out)["decision"])
         sp.withdraw(out, CID)
     sp.propose(out, CID, _proposal(out))
     moved = {**BASE, "app/b.py": "\n\n" + BASE["app/b.py"]}
@@ -103,7 +112,7 @@ def test_an_unreadable_proposals_file_never_blocks_a_decision(out: Path) -> None
 
 
 def test_the_endpoint_needs_auth_and_maps_errors(out: Path, monkeypatch) -> None:
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(out))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "s3cret")
     client, auth, url = TestClient(app), {"X-API-Token": "s3cret"}, f"/audit/cycles/{CID}/proposal"
     body = _proposal(out)
@@ -116,7 +125,7 @@ def test_the_endpoint_needs_auth_and_maps_errors(out: Path, monkeypatch) -> None
 
 
 def test_the_read_endpoints_say_where_each_proposal_stands(out: Path, monkeypatch) -> None:
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(out))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     client, url = TestClient(app), f"/audit/cycles/{CID}/proposal"
     got = client.get(url).json()  # nothing proposed yet: still what an agent needs to write one
     assert got["proposal"] is None and got["proposal_state"] == "none"
@@ -130,6 +139,7 @@ def test_the_read_endpoints_say_where_each_proposal_stands(out: Path, monkeypatc
     listed = client.get("/audit/cycles.json").json()["cycles"]
     assert [(c["id"], c["proposal_state"], c["proposal"]["confidence"]) for c in listed] == [(CID, "review", "medium")]
     assert "edges" not in listed[0] and "note" not in listed[0]["proposal"]
+    assert listed[0]["cuts"] == got["cuts"] and got["pack"] is None and listed[0]["decision_note"] == ""
     assert client.get("/audit/cycles.json?proposal=none").json()["cycles"] == []
     assert client.get("/audit/cycles.json?repo=other").json()["cycles"] == []
     assert client.get("/audit/cycles.json?proposal=maybe").status_code == 422

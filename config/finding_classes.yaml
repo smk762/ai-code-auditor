@@ -2,8 +2,11 @@
 # forever. Each class says which kind of guard could eliminate it (#54, #55, #56):
 #   ruff / semgrep  — a lint rule in the suite catalogue (argus-ci)
 #   helper          — a paved-road helper in argus-cortex, plus a rule pointing at it
+#   check           — a repo-wide check in CI (a lint rule, or a test that reads the code), with no shared helper
 #   import_contract — an import-linter contract (#57)
 #   none            — judgment; no mechanical guard (stays a reviewed finding)
+# `guard_scope` (optional) says which part of the class the guard covers when a guard can't cover all of it (#771).
+# It is shown on the class pack; the rest of the class stays as ordinary findings.
 #
 # Classification (auditor/finding_class.py) is rules first: a static tool's rule id, then the
 # `title` patterns below in file order, first match wins. Patterns are case-insensitive Python
@@ -14,6 +17,14 @@
 # Precision matters more than coverage: a wrong class sends a guard after the wrong thing.
 # Leave a finding unclassified rather than guess.
 
+# Families: classes whose boundaries the gold labellers themselves call a coin toss. The precision gate
+# (classes.precision) counts an answer in the same family as right; packs keep the exact class, and the
+# eval still reports exact precision beside it. A family member is a class id or an extra model label
+# (finding_class_llm.EXTRA_LABELS). Decided before the next blind set is labelled (2026-12-10): on the
+# set the decision was read from, exact 54% vs family ~77%, so that set can't confirm it.
+families:
+  correctness: [logic_error, missing_validation, unhandled_error, data_integrity, stale_state, race_condition]
+
 classes:
   - id: workaround
     description: A comment admits the code around it works around a problem (or a timer papers over a race); agents copy it (#60).
@@ -23,7 +34,7 @@ classes:
       - '^Timer or retry papering over a race: '
 
   - id: test_quality
-    description: A test cannot detect the regression it claims to guard, or passes vacuously.
+    description: The finding is in a test file (a tests/ or test/ directory, test_*.py, *_test.py, conftest.py, *.test.ts or *.spec.ts) and the test cannot detect the regression it claims to guard, or passes vacuously. Decided by location - a gap in non-test code is classed by its mechanism, even when it reads as cases the code misses.
     guard: none
     title:
       - '\btest\w*\b.*\b(cannot|can''t|does not|doesn''t|never|can pass|passes even|without checking|ignores)\b'
@@ -39,6 +50,14 @@ classes:
       - '\b(remote|unreviewed|unauthenticated)[- ](pack content|instructions?)\b'
       - '\bAGENTS\.md embeds\b'
       - '\bwithout a trust gate\b'
+
+  - id: debug_print
+    description: A print() left in from debugging writes to stdout in shipped code (log noise, or data where it shouldn't go).
+    guard: ruff  # T201 (print) / T203 (pprint)
+    title:
+      - '^Debug print statements? (present|left)\b'
+      - '\b(leftover|stray) (debug )?print\b'
+      - '\bdebug print\b'
 
   - id: ssrf
     description: The server makes a request to a host or URL the caller controls.
@@ -61,7 +80,8 @@ classes:
       - '\barbitrary (filesystem )?paths?\b'
       - '\b(bypass|escape)\w*\b.*\b(confine|root|fence|sandbox)\b'
       - '\b(symlink\w*|hardlink\w*|O_NOFOLLOW)\b'
-      - '\b(\.\.|dot-dot)\b.*\b(escaped|validated|confined)\b'
+      # no \b before or after '..': it has no word characters, so a boundary there never matches '../'
+      - '((?<!\.)\.\.(?!\.)|\bdot-dot\b).*\b(escaped|validated|confined)\b'
 
   - id: secret_exposure
     description: A secret (token, key, password) is sent, stored, logged or defaulted where others can read or guess it.
@@ -85,6 +105,10 @@ classes:
     description: An auth or safety check allows by default when its configuration, input or dependency is missing.
     cwe: 636
     guard: helper  # cortex.auth dependency that fails closed
+    guard_scope: >-
+      Admin, bearer and write-route checks that let a request through when their token is unset, or on a dev opt-out
+      flag: those go through argus_cortex.auth (admin_bearer, bearer). Trust logic, docs, CI gates and network
+      exposure are out of scope.
     title:
       - '\bfails? open\b'
       - '\bfail-open\b'
@@ -136,9 +160,13 @@ classes:
       - '\brendered as (clickable )?links?\b'
 
   - id: unbounded_resource
-    description: Input size, count or work is unbounded, so memory, GPU or cost can be exhausted.
+    description: Input size, count or work has no upper bound the code sets, so one input or request can exhaust memory, GPU or cost. Something acquired and never released is resource_leak, not this.
     cwe: 400
     guard: helper  # bounded read / bounded queue helpers
+    guard_scope: >-
+      Reads and decodes of outside data with no size cap (a request body, an upload, a response body, an archive
+      member, an image, audio or base64 payload): those go through argus_cortex.limits or net.fetch. Algorithmic cost,
+      growing caches and queues, and count or size parameters are out of scope.
     title:
       - '\bunbounded (read|decode|decompression|memory|growth|queue|cache|image|width|height|n|count|loop)\b'
       - '\bunbounded\b.*\b(exhaustion|amplification|DoS)\b'
@@ -186,7 +214,7 @@ classes:
       - '\bcancellation\b.*\bstill running\b'
 
   - id: resource_leak
-    description: A handle, buffer, file, process or GPU allocation is not released on some path.
+    description: A handle, buffer, file, process, subprocess or GPU allocation is acquired and not released on some path (never closed, left running after a stop or an error).
     cwe: 404
     guard: semgrep
     title:
@@ -233,6 +261,21 @@ classes:
       - '\bpermanently disables\b'
       - '\bbuffer not cleared\b'
 
+  - id: undecodable_input
+    description: >-
+      Bytes that aren't valid in the expected text encoding (non-UTF-8, a BOM) make a strict decode raise, where the
+      input should be skipped, replaced or reported. Only when the decode itself is the failure: when a decode error
+      is one of several ways malformed input fails ("non-UTF-8 or truncated or invalid"), or which exception
+      surfaces depends on the path, it is unhandled_error. Non-JSON bodies are unhandled_error too.
+    cwe: 172
+    guard: check  # decided on #771: no shared helper, the check is what stops new ones
+    title:
+      - '^(?!.*\b(bypass(ed)?|lossy)\b).*\bnon-UTF-?8\b'  # not a bypass, nor the lossy-decode opposite
+      - '\b(invalid|strict|corrupt|undecodable) UTF-?8\b'
+      - '\bUnicode(De|En)codeError\b'
+      - '\bundecodable\b'
+      - '\bUTF-?8 BOM\b|\bBOM-prefixed\b'
+
   - id: unhandled_error
     description: An edge input (empty, missing, malformed, zero) raises an uncaught exception or crash.
     cwe: 755
@@ -241,7 +284,7 @@ classes:
       - '\b(crash(es)?|raises?)\b'
       - '\bunhandled\b'
       - '\buncaught\b'
-      - '\b(ValueError|KeyError|ZeroDivisionError|AttributeError|UnicodeDecodeError|TypeError)\b'
+      - '\b(ValueError|KeyError|ZeroDivisionError|AttributeError|TypeError)\b'
       - '\boutside the try\b'
       - '\bno error handling\b'
       - '\bescape the (fallback|error)\b'
@@ -285,9 +328,43 @@ static_rules:
     missing-timeout: missing_timeout
     predictable-tmp: path_traversal
     request-path-to-fs: path_traversal
+    data-path-join: path_traversal
+    inter-path-join: path_traversal  # #791, argus-ci#135
     request-url-outbound: ssrf
+    urllib-scheme-allowlist: ssrf
     token-compare: secret_exposure
+    admin-fail-open: fail_open
     agpl-import: licence_violation
+    blocking-in-async: blocking_io_async
+    handler-scans-all: unbounded_resource
+  # auditor/secret_screen.py scan (#759): secrets:<kind>:<path>:<line>, one per secret_screen.kinds()
+  secrets:
+    anthropic-key: secret_exposure
+    aws-key: secret_exposure
+    azure-storage-key: secret_exposure
+    cloudant-key: secret_exposure
+    discord-token: secret_exposure
+    github-pat: secret_exposure
+    github-token: secret_exposure
+    gitlab-token: secret_exposure
+    google-api-key: secret_exposure
+    ibm-cloud-key: secret_exposure
+    ibm-cos-key: secret_exposure
+    jwt: secret_exposure
+    mailchimp-key: secret_exposure
+    npm-token: secret_exposure
+    openai-key: secret_exposure
+    private-key: secret_exposure
+    pypi-token: secret_exposure
+    sendgrid-key: secret_exposure
+    slack-token: secret_exposure
+    softlayer-key: secret_exposure
+    square-key: secret_exposure
+    stripe-key: secret_exposure
+    telegram-token: secret_exposure
+    twilio-key: secret_exposure
+    url-password: secret_exposure
+    xai-key: secret_exposure
   # auditor/workaround.py (#60): workaround:<kind>:<path>:<line>
   workaround:
     marker: workaround

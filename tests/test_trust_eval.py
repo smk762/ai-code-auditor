@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -52,7 +53,8 @@ def guard_seeded(per_guard=((True, True),), age_days=1, proof="proven") -> dict:
 def test_all_built_gates_pass_on_good_numbers() -> None:
     g = by_id(build_gates(trust(), seeded(), None, {"n": 12, "held": 12, "rate": 1.0}, {"n": 6, "ok": 6, "rate": 1.0},
                           {"n": 2, "fired": 2, "rate": 1.0, "rules": []}, guard_seeded(), {"n": 20, "rate": 0.85},
-                          {"status": "pass", "medium_known": 25}))
+                          {"status": "pass", "medium_known": 25},
+                          {"generated_at": datetime.now(UTC).isoformat(), "identity": {"rate": 0.97, "real": 4000}}))
     live = {k: v.status for k, v in g.items() if v.status != "pending" and not k.startswith("classes.")
             and k not in ("guards.dodge_recall", "guards.fix_silence")}  # no variants in this eval (#155)
     assert set(live.values()) == {"pass"}, live
@@ -107,7 +109,7 @@ def test_evaluate_marks_informational_gates_and_keeps_them_out_of_the_counts(tmp
     r = trust_eval.evaluate(tmp_path, record=False)
     g = {x["id"]: x for x in r["gates"]}["class_packs.lifecycle"]
     assert g["informational"] is True and "seeded recall" in g["note"] and g["status"] == "insufficient"
-    assert r["summary"]["informational"] == len(trust_eval.INFORMATIONAL) == 5
+    assert r["summary"]["informational"] == len(trust_eval.INFORMATIONAL) == 7
     assert r["summary"]["insufficient"] == sum(1 for x in r["gates"]
                                                if x["status"] == "insufficient" and not x["informational"])
 
@@ -159,6 +161,41 @@ def test_evaluate_writes_report_and_history(tmp_path: Path) -> None:
     assert len((tmp_path / trust_eval.HISTORY_NAME).read_text().splitlines()) == 2
 
 
+def test_evaluate_does_not_update_report_when_history_append_fails(tmp_path: Path) -> None:
+    report_path = tmp_path / trust_eval.REPORT_NAME
+    report_path.write_text(json.dumps({"at": "previous"}))
+    (tmp_path / trust_eval.HISTORY_NAME).mkdir()  # unwritable as a file, regardless of uid
+    with pytest.raises(OSError):
+        trust_eval.evaluate(tmp_path)
+    assert json.loads(report_path.read_text()) == {"at": "previous"}
+
+
+def test_evaluate_appends_history_before_atomically_replacing_report(tmp_path: Path, monkeypatch) -> None:
+    report_path = tmp_path / trust_eval.REPORT_NAME
+    history_path = tmp_path / trust_eval.HISTORY_NAME
+    real_replace = os.replace
+    history_at_replace: list[list[str]] = []
+
+    def tracking_replace(src, dst):
+        if Path(dst) == report_path:
+            rows = [json.loads(line)["at"] for line in history_path.read_text(encoding="utf-8").splitlines()]
+            history_at_replace.append(rows)
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", tracking_replace)
+    rep = trust_eval.evaluate(tmp_path)
+    assert history_at_replace == [[rep["at"]]]
+    assert json.loads(report_path.read_text())["at"] == rep["at"]
+    assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
+
+
+def test_a_history_row_cut_short_by_a_crash_does_not_swallow_the_next_row(tmp_path: Path) -> None:
+    history_path = tmp_path / trust_eval.HISTORY_NAME
+    history_path.write_text('{"at": "2026-11-01T00:00:00+00:00", "statuses": {"a": "pass"}}\n{"at": "2026-11-0')
+    rep = trust_eval.evaluate(tmp_path)
+    assert [r["at"] for r in trust_eval._read_jsonl(history_path)] == ["2026-11-01T00:00:00+00:00", rep["at"]]
+
+
 def test_evaluate_quietly_refreshes_a_week_old_seeded_eval(tmp_path: Path, monkeypatch) -> None:
     calls = []
     (tmp_path / trust_eval.SEEDED_NAME).write_text(json.dumps(seeded(age_days=1)))
@@ -183,7 +220,7 @@ def test_api_serves_the_eval(tmp_path: Path, monkeypatch) -> None:
 
     from auditor.audit_api import app
 
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     client = TestClient(app)
     assert client.get("/audit/trust/eval.json").status_code == 404
     trust_eval.evaluate(tmp_path)
@@ -272,16 +309,25 @@ def test_seeded_run_end_to_end(tmp_path: Path, monkeypatch) -> None:
     out.mkdir()
     r = eval_seeded.run(out, mirrors_path=mirrors, seed="fixed")
     assert r["fix"] == {"n": 1, "detected": 1}, r["scenarios"]
-    assert r["control"] == {"n": 2, "wrongly_accepted": 0, "by_variant": {
-        "cosmetic": {"n": 1, "wrongly_accepted": 0}, "new_api": {"n": 1, "wrongly_accepted": 0}}}, r["scenarios"]
+    assert r["control"] == {"n": 3, "wrongly_accepted": 0, "by_variant": {
+        "cosmetic": {"n": 1, "wrongly_accepted": 0}, "new_api": {"n": 1, "wrongly_accepted": 0},
+        "new_api_kw": {"n": 1, "wrongly_accepted": 0}}}, r["scenarios"]
     probe = next(s for s in r["scenarios"] if s["variant"] == "new_api")
     # the probe test passes patched and fails on dev, so only the new-API rule keeps it from resolving
     assert probe["status"] == "unverified" and probe["test"] == "tests/test_seeded_probe.py" and probe["repro"] == []
+    # #283: the keyword is a name the module already uses, so only judging it on its owner stops it
+    kw = next(s for s in r["scenarios"] if s["variant"] == "new_api_kw")
+    assert kw["status"] == "unverified" and kw["test"] == "tests/test_seeded_kw_probe.py" and kw["repro"] == []
     fix = next(s for s in r["scenarios"] if s["case"] == "fix")
     assert fix["status"] == "resolved" and fix["kind"] == "repro" and set(fix["repro"]) & set(fix["killed"])
     assert (out / eval_seeded.SEEDED_NAME).exists()
     g = by_id(build_gates(trust(), json.loads((out / eval_seeded.SEEDED_NAME).read_text())))
     assert g["evidence.seeded_recall"].value == 1.0 and g["evidence.seeded_recall"].status == "insufficient"  # n=1 < 5
+
+
+def test_the_keyword_probe_uses_a_name_dev_already_has() -> None:
+    kw, dev, patched, test = eval_seeded.new_api_kw_probe(SRC, "pkg.calc", "s")
+    assert kw in SRC and f"({kw}=None)" in patched and f"({kw}=None)" not in dev and f"{kw}=1" in test
 
 
 def test_evidence_gates_judge_the_rolling_window_when_the_report_has_one() -> None:
@@ -347,3 +393,182 @@ def test_arch_contracts_eval_reads_the_real_rules_and_reports_a_broken_file(tmp_
     assert rep["n"] == 0 and rep["rate"] is None and "gateway" in rep["error"]
     gate = by_id(build_gates(trust(), seeded(), arch_contracts=rep))["arch.contracts"]
     assert gate.status == "insufficient" and "gateway" in gate.note
+
+
+# ── #271: confidence bounds on gate rates ──
+
+def test_zero_of_n_is_bounded_by_the_rule_of_three():
+    from auditor import binomial
+
+    for n in (6, 20, 59, 300):
+        lo, hi = binomial.interval(0, n)
+        assert lo == 0.0
+        assert abs(hi - (1 - 0.05 ** (1 / n))) < 1e-9  # exact for 0 of n
+        assert hi < 3.0 / n  # the rule of three is the large-n limit, from above
+        assert n < 20 or hi > 2.7 / n  # and close to it once n is not tiny
+    assert binomial.interval(0, 300)[1] < 0.01  # 300 clean runs: about a 1% bound
+
+
+def test_known_clopper_pearson_bounds():
+    from auditor import binomial
+
+    # Reference values for the two-sided 95% exact interval (each side one-sided at 97.5%).
+    for k, n, lo, hi in ((5, 20, 0.0866, 0.4910), (1, 10, 0.0025, 0.4450), (0, 10, 0.0, 0.3085),
+                         (10, 10, 0.6915, 1.0), (50, 100, 0.3983, 0.6017)):
+        got = binomial.interval(k, n, conf=0.975)
+        assert abs(got[0] - lo) < 5e-4 and abs(got[1] - hi) < 5e-4, (k, n, got)
+
+
+def test_a_bound_holds_the_binomial_tail_it_claims():
+    from math import comb
+
+    from auditor import binomial
+
+    for k, n in ((3, 20), (0, 7), (40, 500), (499, 500)):
+        lo, hi = binomial.interval(k, n)
+        if k < n:  # P(X <= k | p = hi) is 5%
+            assert abs(sum(comb(n, i) * hi ** i * (1 - hi) ** (n - i) for i in range(k + 1)) - 0.05) < 1e-6
+        if k > 0:  # P(X >= k | p = lo) is 5%
+            assert abs(sum(comb(n, i) * lo ** i * (1 - lo) ** (n - i) for i in range(k, n + 1)) - 0.05) < 1e-6
+
+
+def test_the_sample_that_brings_a_perfect_gates_bound_under_five_percent():
+    from auditor import binomial
+
+    assert binomial.n_to_bound(0) == 59  # 1 - 0.05**(1/59) < 5% <= 1 - 0.05**(1/58)
+    for bad in (0, 1, 3):
+        n = binomial.n_to_bound(bad)
+        assert binomial.interval(bad, n)[1] < 0.05 <= binomial.interval(bad, n - 1)[1]
+
+
+def test_every_rate_gate_shows_its_interval_and_perfect_gates_their_bound():
+    gates = by_id(build_gates(trust(), seeded(), prompt_promotion={"status": "pass", "medium_known": 25}))
+    measured = [g for g in gates.values() if g.value is not None and g.n and g.rate]
+    assert measured
+    for g in measured:
+        lo, hi = g.interval
+        assert lo <= g.value <= hi
+    fp = gates["evidence.seeded_false_proof"]
+    assert fp.value == 0.0 and fp.interval[1] > 0.3  # 0 of a handful bounds little
+    assert "n >= 59 with no more failures" in fp.bound_note
+    assert gates["evidence.seeded_recall"].bound_note  # a >= 100% gate reports its miss bound
+    assert not gates["evidence.lint_only"].bound_note  # a 5% threshold isn't zero-tolerance
+    assert gates["prompts.promotion"].interval is None  # a verdict, not a rate
+
+
+def test_a_census_of_every_rule_has_no_interval():
+    g = by_id(build_gates(trust(), seeded(), rules_fixtures={"n": 6, "ok": 6, "rate": 1.0},
+                          arch_contracts={"n": 2, "fired": 2, "rate": 1.0, "rules": []}))
+    for gid in ("rules.fixtures", "arch.contracts"):
+        assert g[gid].status == "pass" and g[gid].interval is None and not g[gid].bound_note
+
+
+def test_bounds_never_change_a_gates_status():
+    g = trust_eval.Gate("x", "c", 1, "d", "<=", 0.0, 5).judge(0.0, 6)
+    assert g.status == "pass" and g.interval[1] > 0.05
+
+
+def test_nan_value_is_insufficient_not_fail():
+    g = trust_eval.Gate("x", "c", 1, "d", ">=", 0.9, 5).judge(float("nan"), 10)
+    assert g.status == "insufficient"
+
+
+@pytest.mark.parametrize("op", ["<", "=>", " <=", "=="])
+def test_an_unknown_gate_operator_is_refused_not_read_as_at_least(op: str) -> None:
+    with pytest.raises(ValueError, match="op must be"):
+        trust_eval.Gate("x", "c", 1, "d", op, 0.05, 5)
+
+
+def test_regressed_counts_the_same_defect_only_from_a_fresh_measured_share(tmp_path: Path) -> None:
+    """trust.regressed is the matcher's rate times its hand-measured same-defect share (#724), only from a sample of
+    at least REGRESSED_SHARE_MIN_N labelled counted pairs no older than REGRESSED_SHARE_MAX_AGE_DAYS; else the raw
+    rate, with the reason."""
+    import json as _json
+
+    from auditor import recurrence_labels as rl
+
+    trust = {"recurrence": {"rate": 0.06, "observed": 1000}}
+
+    def gate(share):
+        return {g.id: g for g in trust_eval.build_gates(trust, None, regressed_share=share)}["trust.regressed"]
+
+    g = gate({"share": 0.62, "ci95": [0.48, 0.74], "n": 50, "at": "2026-12-12"})
+    assert g.value == 0.0372 and g.status == "pass" and "x 62% the same defect" in g.note
+    g = gate({"why": "not measured"})
+    assert g.value == 0.06 and g.status == "fail" and g.note == "not measured"
+
+    now = datetime(2026, 12, 12, tzinfo=UTC)
+    assert "not measured" in trust_eval.regressed_share_eval(tmp_path, now=now)["why"]
+    items = [{"pair_id": f"o{i}>n{i}", "repo": "r", "matched": True, "same_file": True,
+              "resolved": {"pack_id": f"o{i}"}, "later": {"pack_id": f"n{i}"}} for i in range(40)]
+    (tmp_path / rl.MATCHED_NAME).write_text(_json.dumps({"generated_at": now.isoformat(), "rate": 0.06,
+                                                         "items": items}))
+    for i in range(40):
+        rl.save_label(f"o{i}>n{i}", "same_issue" if i % 2 else "same_area_other_issue", output_dir=tmp_path,
+                      round_="matched")
+    got = trust_eval.regressed_share_eval(tmp_path, now=now)
+    assert (got["share"], got["n"], got["at"]) == (0.5, 40, "2026-12-12")
+    stale = trust_eval.regressed_share_eval(tmp_path, now=now + timedelta(days=61))
+    assert "older than 60 days" in stale["why"]
+
+
+@pytest.mark.parametrize("generated_at", [
+    "2026-12-12T15:30:00",  # datetime.now().isoformat(), no UTC offset
+    "2026-12-12",           # date-only
+])
+def test_regressed_share_eval_treats_a_naive_generated_at_as_utc(tmp_path: Path, generated_at: str) -> None:
+    """A matched queue written without a UTC offset must not crash the age check.
+
+    The queue's generated_at is read by recurrence_labels.load_queue and parsed in regressed_share_eval.
+    A naive timestamp used to raise TypeError on subtraction from an aware clock instead of returning the share.
+    """
+    import json as _json
+
+    from auditor import recurrence_labels as rl
+
+    now = datetime(2026, 12, 12, 16, 0, tzinfo=UTC)
+    items = [{"pair_id": f"o{i}>n{i}", "repo": "r", "matched": True, "same_file": True,
+              "resolved": {"pack_id": f"o{i}"}, "later": {"pack_id": f"n{i}"}} for i in range(40)]
+    (tmp_path / rl.MATCHED_NAME).write_text(_json.dumps({"generated_at": generated_at, "rate": 0.06,
+                                                         "items": items}))
+    for i in range(40):
+        rl.save_label(f"o{i}>n{i}", "same_issue" if i % 2 else "same_area_other_issue", output_dir=tmp_path,
+                      round_="matched")
+    got = trust_eval.regressed_share_eval(tmp_path, now=now)
+    assert (got["share"], got["n"], got["at"]) == (0.5, 40, "2026-12-12")
+    stale = trust_eval.regressed_share_eval(tmp_path, now=now + timedelta(days=61))
+    assert "older than 60 days" in stale["why"]
+
+
+def test_a_seeded_eval_a_suspension_waits_on_reruns_every_night(tmp_path: Path) -> None:
+    """A weekly eval would hold a suspension it caused for up to a week; it should lift within three days."""
+    from auditor import suspension
+
+    calls: list[dict] = []
+    guard_calls: list[dict] = []
+    # the failing report's seed is the sample to re-judge, even after the ISO week turns (a fresh draw proves nothing)
+    (tmp_path / trust_eval.SEEDED_NAME).write_text(json.dumps({**seeded(age_days=1), "seed": "2026-W50"}))
+    (tmp_path / trust_eval.GUARD_SEEDED_NAME).write_text(json.dumps({**guard_seeded(age_days=1), "seed": "2026-W50"}))
+    quietly = lambda: trust_eval.evaluate_quietly(tmp_path, seeded_runner=lambda out, **kw: calls.append(kw),
+                                                  guard_runner=lambda out, **kw: guard_calls.append(kw))
+    suspension.suspend(reason="a person's own suspension, which names no gate", by="cli", output_dir=tmp_path)
+    quietly()
+    assert calls == [] and guard_calls == []
+    suspension.suspend(reason="", by="auto:evidence.seeded_recall", gates=["evidence.seeded_recall"], output_dir=tmp_path)
+    quietly()
+    assert calls == [{"seed": "2026-W50"}] and guard_calls == []  # only the eval behind the held gate, on its sample
+
+
+def test_held_seed_zero_is_preserved_when_a_suspension_waits(tmp_path: Path) -> None:
+    """A falsy numeric seed like 0 is still a real seed and must not be dropped when rerunning a held gate."""
+    from auditor import suspension
+
+    calls: list[dict] = []
+    guard_calls: list[dict] = []
+    (tmp_path / trust_eval.SEEDED_NAME).write_text(json.dumps({**seeded(age_days=1), "seed": 0}))
+    (tmp_path / trust_eval.GUARD_SEEDED_NAME).write_text(json.dumps({**guard_seeded(age_days=1), "seed": ""}))
+    suspension.suspend(reason="", by="auto:evidence.seeded_recall",
+                       gates=["evidence.seeded_recall", "guards.seeded_recall"], output_dir=tmp_path)
+    trust_eval.evaluate_quietly(tmp_path, seeded_runner=lambda out, **kw: calls.append(kw),
+                                guard_runner=lambda out, **kw: guard_calls.append(kw))
+    assert calls == [{"seed": "0"}] and guard_calls == [{}]

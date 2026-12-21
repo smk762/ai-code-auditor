@@ -1,0 +1,6 @@
+{
+  "usage.json": "/audit/agents/usage.json",
+  "tokens.json": "/audit/agents/tokens.json",
+  "tokens-read.json": "/audit/agents/tokens.json?scope=read",
+  "actions.json": "/audit/actions.json"
+}

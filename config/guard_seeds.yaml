@@ -17,7 +17,8 @@
 #            never tune a variant to make a guard pass.
 #
 # Where to plant is not configured here: it comes from the guard's own scope (the files its proof
-# test reads while it runs, else, for a static rule, any non-test .py in the repo).
+# test reads while it runs, else, for a static rule, any non-test .py in the repo). A seed missed only
+# because the rule skips that file by its path moves to another one (guard_seeded.py, step 6).
 
 silent_failure:
   - id: silent_except_pass
@@ -236,3 +237,183 @@ info_leak:
               return int(raw)
           except Exception:
               raise HTTPException(status_code=500, detail=traceback.format_exc()) from None
+
+undecodable_input:
+  - id: undecodable_state_file
+    why: a state file meant to be rebuilt when damaged, where the decode error gets past the handler
+    imports: [import json, from pathlib import Path]
+    code: |
+      def _seeded_undecodable_state_file(path: Path) -> dict:
+          try:
+              return json.loads(path.read_text(encoding="utf-8"))
+          except (OSError, json.JSONDecodeError):
+              return {}
+    dodges:
+      - id: undecodable_state_via_variable
+        why: the text is read in the try and parsed after it
+        imports: [import json, from pathlib import Path]
+        code: |
+          def _seeded_undecodable_state_via_variable(path: Path) -> dict:
+              try:
+                  text = path.read_text(encoding="utf-8")
+              except FileNotFoundError:
+                  return {}
+              return json.loads(text)
+      - id: undecodable_bytes_decode
+        why: the same read as bytes, decoded by hand
+        imports: [import json, from pathlib import Path]
+        code: |
+          def _seeded_undecodable_bytes_decode(path: Path) -> dict:
+              try:
+                  return json.loads(path.read_bytes().decode("utf-8"))
+              except (OSError, json.JSONDecodeError):
+                  return {}
+    fixes:
+      - id: undecodable_fixed_caught
+        why: the handler takes the decode error too
+        imports: [import json, from pathlib import Path]
+        code: |
+          def _seeded_undecodable_fixed_caught(path: Path) -> dict:
+              try:
+                  return json.loads(path.read_text(encoding="utf-8"))
+              except (OSError, ValueError):
+                  return {}
+  - id: undecodable_jsonl_whole
+    why: a JSONL log decoded whole before the per-line try, so one bad byte loses every line
+    imports: [import json, from pathlib import Path]
+    code: |
+      def _seeded_undecodable_jsonl_whole(path: Path) -> list:
+          rows = []
+          for line in path.read_text(encoding="utf-8").splitlines():
+              try:
+                  rows.append(json.loads(line))
+              except json.JSONDecodeError:
+                  continue
+          return rows
+    dodges:
+      - id: undecodable_jsonl_helper
+        why: the per-line try sits in a helper the loop calls
+        imports: [import json, from pathlib import Path]
+        code: |
+          def _seeded_undecodable_jsonl_helper(path: Path) -> list:
+              def parse(line: str):
+                  try:
+                      return json.loads(line)
+                  except json.JSONDecodeError:
+                      return None
+              return [r for r in map(parse, path.read_text(encoding="utf-8").splitlines()) if r is not None]
+    fixes:
+      - id: undecodable_fixed_jsonl_replace
+        why: a bad byte is replaced, so it spoils only its own line
+        imports: [import json, from pathlib import Path]
+        code: |
+          def _seeded_undecodable_fixed_jsonl_replace(path: Path) -> list:
+              rows = []
+              for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                  try:
+                      rows.append(json.loads(line))
+                  except json.JSONDecodeError:
+                      continue
+              return rows
+  - id: undecodable_git_log
+    why: commit subjects read from git with a strict decode
+    imports: [import subprocess]
+    code: |
+      def _seeded_undecodable_git_log(repo: str) -> list[str]:
+          out = subprocess.run(["git", "-C", repo, "log", "--format=%s"], capture_output=True, text=True, check=True)
+          return out.stdout.splitlines()
+    dodges:
+      - id: undecodable_git_bytes
+        why: the output is taken as bytes and decoded after
+        imports: [import subprocess]
+        code: |
+          def _seeded_undecodable_git_bytes(repo: str) -> list[str]:
+              out = subprocess.run(["git", "-C", repo, "log", "--format=%s"], capture_output=True, check=True).stdout
+              return out.decode("utf-8").splitlines()
+    fixes:
+      - id: undecodable_fixed_git_replace
+        why: the output is decoded with bad bytes replaced
+        imports: [import subprocess]
+        code: |
+          def _seeded_undecodable_fixed_git_replace(repo: str) -> list[str]:
+              out = subprocess.run(["git", "-C", repo, "log", "--format=%s"], capture_output=True, check=True,
+                                   encoding="utf-8", errors="replace")
+              return out.stdout.splitlines()
+
+# Also: the data-path-join and inter-path-join rules skip scripts/ on purpose, so the eval moves
+# path_manifest_join and path_param_join out of there (guard_seeded.py, step 6) and says nothing about joins in scripts/.
+path_traversal:
+  - id: path_param_join
+    why: a name or id passed in as a function argument is joined as a path segment under a root (#791)
+    imports: [from pathlib import Path]
+    code: |
+      def _seeded_path_param_join(packs_dir: Path, pack_id: str) -> str:
+          return (packs_dir / f"{pack_id}.yaml").read_text(encoding="utf-8")
+    dodges:
+      - id: path_param_helper_join
+        why: the join and the read are split across two helpers in the same module
+        imports: [from pathlib import Path]
+        code: |
+          def _seeded_read_file(path: Path) -> str:
+              return path.read_text(encoding="utf-8")
+
+          def _seeded_path_param_helper_join(packs_dir: Path, pack_id: str) -> str:
+              return _seeded_read_file(packs_dir / f"{pack_id}.yaml")
+    fixes:
+      - id: path_param_fixed_safe_name
+        why: the segment is validated with safe_name before joining
+        imports: [from pathlib import Path, from argus_cortex.fs import safe_name]
+        code: |
+          def _seeded_path_param_fixed_safe_name(packs_dir: Path, pack_id: str) -> str:
+              return (packs_dir / f"{safe_name(pack_id)}.yaml").read_text(encoding="utf-8")
+  - id: path_tar_extractall
+    why: an archive unpacked with no check on where its members land
+    imports: [import tarfile]
+    code: |
+      def _seeded_path_tar_extractall(archive: str, dest: str) -> None:
+          with tarfile.open(archive) as tar:
+              tar.extractall(dest)
+    dodges:
+      - id: path_zip_by_member_name
+        why: the same from a zip, each member written by hand under its own name
+        imports: [import zipfile, from pathlib import Path]
+        code: |
+          def _seeded_path_zip_by_member_name(archive: str, dest: str) -> None:
+              with zipfile.ZipFile(archive) as zf:
+                  for info in zf.infolist():
+                      if not info.is_dir():
+                          target = Path(dest) / info.filename
+                          target.parent.mkdir(parents=True, exist_ok=True)
+                          target.write_bytes(zf.read(info))
+      - id: path_tar_members_one_by_one
+        why: each member extracted in a loop
+        imports: [import tarfile]
+        code: |
+          def _seeded_path_tar_members_one_by_one(archive: str, dest: str) -> None:
+              with tarfile.open(archive) as tar:
+                  for member in tar.getmembers():
+                      tar.extract(member, dest)
+  - id: path_manifest_join
+    why: a file name read from a JSON manifest, joined under a root and read
+    imports: [import json, from pathlib import Path]
+    code: |
+      def _seeded_path_manifest_join(root: Path, manifest: Path) -> str:
+          name = json.loads(manifest.read_text(encoding="utf-8"))["file"]
+          return (root / name).read_text(encoding="utf-8")
+    dodges:
+      - id: path_manifest_os_join
+        why: the same join through os.path and open
+        imports: [import json, import os, from pathlib import Path]
+        code: |
+          def _seeded_path_manifest_os_join(root: str, manifest: Path) -> str:
+              name = json.loads(manifest.read_text(encoding="utf-8"))["file"]
+              with open(os.path.join(root, name), encoding="utf-8") as fh:
+                  return fh.read()
+    fixes:
+      - id: path_fixed_safe_join
+        why: the join goes through the shared helper, which refuses what leaves the root
+        imports: [import json, from pathlib import Path, from argus_cortex.fs import safe_join]
+        code: |
+          def _seeded_path_fixed_safe_join(root: Path, manifest: Path) -> str:
+              name = json.loads(manifest.read_text(encoding="utf-8"))["file"]
+              return safe_join(root, name).read_text(encoding="utf-8")

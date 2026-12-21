@@ -1,0 +1,115 @@
+"""Spend: usage by section, the forecast, cost efficiency and pack savings."""
+from __future__ import annotations
+
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
+
+from auditor.api_models import answers
+from auditor.api_models.spend import (
+    CostReport,
+    Forecast,
+    GoogleUsage,
+    SavingsHistory,
+    SavingsReport,
+    UsageBudget,
+    UsageBurn,
+    UsageLanes,
+    UsageModels,
+)
+from auditor.routes import UI_TAG, output_dir
+
+router = APIRouter(tags=[UI_TAG])
+
+UsageRange = Literal["month", "7d", "14d", "30d", "90d"]
+
+
+@router.get("/audit/usage/budget.json", responses=answers(UsageBudget))
+def get_usage_budget() -> JSONResponse:
+    """This budget month against its cap, budget and credit left per provider account, and each lane against its cap:
+    those fields of ``/audit/usage.json``, as it serves them."""
+    from auditor.usage_dashboard import usage_section
+
+    return JSONResponse(usage_section("budget"))
+
+
+@router.get("/audit/usage/burn.json", responses=answers(UsageBurn))
+def get_usage_burn() -> JSONResponse:
+    """Cumulative spend per day of the budget month and its projection to the reset, from ``/audit/usage.json``."""
+    from auditor.usage_dashboard import usage_section
+
+    return JSONResponse(usage_section("burn"))
+
+
+@router.get("/audit/usage/lanes.json", responses=answers(UsageLanes))
+def get_usage_lanes(range: UsageRange = "month") -> JSONResponse:
+    """Spend per day and lane, per hour, and the processes and hours that spent most, from ``/audit/usage.json``."""
+    from auditor.usage_dashboard import usage_section
+
+    return JSONResponse(usage_section("lanes", range))
+
+
+@router.get("/audit/usage/models.json", responses=answers(UsageModels))
+def get_usage_models(range: UsageRange = "month") -> JSONResponse:
+    """Spend per provider and model, this budget month, last and in the range, from ``/audit/usage.json``."""
+    from auditor.usage_dashboard import usage_section
+
+    return JSONResponse(usage_section("models", range))
+
+
+@router.get("/audit/usage/google.json", responses=answers(GoogleUsage))
+def get_usage_google() -> JSONResponse:
+    """What Google says was billed and used, and Antigravity's quota windows, as ``ai-audit provider-usage sync`` last
+    read them on the host (``auditor/provider_usage.py``), with each source's state. Read-only: it asks Google nothing."""
+    from auditor.provider_usage import report
+
+    return JSONResponse(report())
+
+
+@router.get("/audit/usage/forecast.json", responses=answers(Forecast))
+def get_usage_forecast(out_dir: str = Depends(output_dir)) -> JSONResponse:
+    """Each scheduled paid run in the next 7 days, its expected cost per stage and basis, and the caps it would
+    breach (``auditor/spend_forecast.py``); the watchdog warns of those within ``spend.warn_hours_before``.
+    Read-only, like usage.json."""
+    from auditor.spend_forecast import forecast
+
+    return JSONResponse(forecast(out_dir))
+
+
+@router.get("/audit/cost/efficiency.json", responses=answers(CostReport))
+def get_cost_efficiency_json(since: str | None = None, until: str | None = None,
+                             out_dir: str = Depends(output_dir)) -> JSONResponse:
+    """Cost efficiency (#546 task 7): cost per successful outcome by action type, model and tier, the spend that
+    achieved nothing by cause, cheaper-model cells with their verdicts, lanes that spend with no outcome measure, and
+    estimates for unpriced work (``auditor/cost_efficiency.py``). Serves the report the nightly tail and
+    ``POST /audit/cost/refresh`` write (the last 30 days, with ``generated_at``): building one is seconds of CPU, which
+    never runs in this process. Another window is the CLI's: ``ai-audit cost-efficiency --since … --until …``.
+    Read-only and display only: cost never moves a rank."""
+    from auditor import cost_efficiency
+
+    if since or until:
+        raise HTTPException(status_code=400, detail=(
+            "The API serves the stored report for the last 30 days only: building another window is seconds of CPU "
+            "the API doesn't run. Use `ai-audit cost-efficiency --since <date> --until <date>` on the host."))
+    rep = cost_efficiency.load_report(out_dir)
+    if rep is None:
+        raise HTTPException(status_code=404, detail=(
+            "No cost efficiency report yet: it is written after each nightly audit, or POST /audit/cost/refresh."))
+    return JSONResponse(rep)
+
+
+@router.get("/audit/pack-savings.json", responses=answers(SavingsReport | SavingsHistory))
+def get_pack_savings_json(history: bool = False, out_dir: str = Depends(output_dir)) -> JSONResponse:
+    """Estimated token savings from agent packs (latest report, or the trend with ?history=1)."""
+    from auditor.pack_savings import load_history, load_report
+
+    if history:
+        return JSONResponse({"history": load_history(out_dir)})
+    report = load_report(out_dir)
+    if report is None:
+        raise HTTPException(
+            status_code=404,
+            detail="No pack savings yet: run `ai-audit pack-savings` or POST /audit/pack-savings/refresh.",
+        )
+    return JSONResponse(report)

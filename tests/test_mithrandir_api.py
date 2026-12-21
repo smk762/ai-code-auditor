@@ -11,7 +11,7 @@ from conductor.wrapup import wrap_up
 
 
 def test_latest_endpoints(tmp_path: Path, monkeypatch):
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     status = MithrandirStatus(
         run_id="api-test-1",
         generated_at=datetime.now(timezone.utc).isoformat(),

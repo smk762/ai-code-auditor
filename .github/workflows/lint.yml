@@ -2,8 +2,17 @@ name: Lint
 
 on:
   push:
-    branches: ["**"]
+    branches: [dev, main]  # any other branch is tested by its PR, on its merge with dev
   pull_request:
+
+# One run per PR: a newer push cancels that PR's older run. A dev or main push is grouped by its own run id, so it
+# never queues: in a shared group a pending run is cancelled by the next one even without cancel-in-progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
 
 jobs:
   ruff:
@@ -15,21 +24,47 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
+      # Pinned: a new ruff release can change what these guard codes catch with no change here.
       - name: Install ruff
-        run: python -m pip install --upgrade pip ruff
+        run: python -m pip install --upgrade pip "ruff==0.17.6"
 
       - name: Run ruff (error-focused)
         run: ruff check . --select E9,F63,F7,F82
 
-      # Class guard for silent_failure (pack-class-silent-failure); tests/test_silent_failure_guard.py
-      # is the same rule in stdlib and also requires a reason on each noqa for it.
-      - name: Run ruff (silent-failure guard)
-        run: ruff check . --select B905,S110,S112 --exclude tests/fixtures
+      # Class guard for silent_failure (pack-class-silent-failure): zip()/map() without strict=. The
+      # except-pass/continue half (S110, S112) runs in the suite rules (suite-rules.yml, rule silent-except);
+      # tests/test_silent_failure_guard.py is the whole rule in stdlib, tests/ included, and requires a
+      # reason on each noqa.
+      - name: Run ruff (zip-strict guard)
+        run: ruff check . --select B905 --exclude tests/fixtures
 
       # Blind except (#241): a catch-all that neither re-raises nor logs the traceback names its reason
       # in '# noqa: BLE001 <why>'. Tests are in scope (none needs a catch-all); the fixtures are seeded.
       # tests/test_blind_except_guard.py is the same rule in stdlib and also requires the reason.
       - name: Run ruff (blind-except guard)
         run: ruff check . --select BLE001 --exclude tests/fixtures
+
+      # Path traversal (pack-class-path-traversal): an archive is unpacked only through
+      # auditor.safe_paths.extract_tar. tests/test_path_traversal_guard.py is the stricter stdlib half
+      # (any extractall or unpack_archive outside the helper) and requires a reason on each noqa.
+      - name: Run ruff (path-traversal guard)
+        run: ruff check . --select S202 --exclude tests/fixtures
+
+      # Dead code: unused imports, locals and redefinitions. tests/test_dead_code.py (vulture) covers
+      # unused functions, classes and methods across the tree.
+      - name: Run ruff (unused code)
+        run: ruff check . --select F401,F841,F811 --exclude tests/fixtures
+
+      # Imports at the top (#923): a script puts only sys.path.insert(...) above its imports (ruff exempts it) and
+      # assigns ROOT and its other constants after them. cli.py's waivers are the reasoned exception: --profile
+      # must be applied before anything imports auditor.config.
+      - name: Run ruff (imports at top)
+        run: ruff check . --select E402 --exclude tests/fixtures
+
+      # Unsafe YAML load (#923): YAML is read through auditor.yamlio.safe_load, the one place that picks libyaml's
+      # CSafeLoader; tests/test_yaml_loader_guard.py refuses a loader picked anywhere else (a yaml.load or
+      # yaml.load_all call, a Loader= argument, a PyYAML loader class or yaml.cyaml).
+      - name: Run ruff (safe YAML load)
+        run: ruff check . --select S506 --exclude tests/fixtures

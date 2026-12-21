@@ -1,4 +1,4 @@
-"""Status webhooks at wrap-up: mithrandir unchanged, extra targets from AI_AUDIT_STATUS_WEBHOOKS."""
+"""Status webhooks at wrap-up: mithrandir, and extra targets from AI_AUDIT_STATUS_WEBHOOKS."""
 
 from __future__ import annotations
 
@@ -40,11 +40,21 @@ def posts(monkeypatch):
 
     monkeypatch.setattr(webhook.requests, "post", fake_post)
     monkeypatch.delenv(webhook.STATUS_WEBHOOKS_ENV, raising=False)
+    monkeypatch.delenv(webhook.MITHRANDIR_TOKEN_ENV, raising=False)
     return calls, codes
 
 
 def _targets(monkeypatch, targets):
     monkeypatch.setenv(webhook.STATUS_WEBHOOKS_ENV, json.dumps(targets))
+
+
+def test_mithrandir_gets_its_bearer_token_when_set(posts, monkeypatch):
+    calls, _ = posts
+    monkeypatch.setenv(webhook.MITHRANDIR_WEBHOOK_ENV, "http://m:8400/api/companion/events")
+    monkeypatch.setenv(webhook.MITHRANDIR_TOKEN_ENV, " s3cret ")
+    assert webhook.notify_mithrandir(status=STATUS)["sent"] is True
+    (call,) = calls
+    assert call["headers"] == {"Authorization": "Bearer s3cret"}
 
 
 def test_mithrandir_still_gets_the_envelope_without_auth(posts, monkeypatch):
@@ -75,6 +85,20 @@ def test_payload_carries_the_argus_summary_and_link():
     assert payload["link"] == STATUS["latest_md_url"]
     assert payload["source"] == "ai-code-auditor" and payload["event_id"] == "auditor-rest-r1"
     assert "summary" not in STATUS  # the published status is not mutated
+
+
+def test_fallback_payload_includes_summary_and_link(monkeypatch):
+    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://audit:8765")
+    payload = webhook.build_payload(None)
+    assert payload["summary"] == "Auditor rest"
+    assert payload["link"] == "http://audit:8765/reports/mithrandir/LATEST.md"
+    assert payload["type"] == "auditor_rest"
+    assert payload["artifact_url"] == "http://audit:8765/reports/mithrandir/LATEST.json"
+
+    pointed = webhook.build_payload({}, artifact_url="http://audit:8765/custom.json")
+    assert pointed["summary"] == "Auditor rest"
+    assert pointed["link"] == "http://audit:8765/reports/mithrandir/LATEST.md"
+    assert pointed["artifact_url"] == "http://audit:8765/custom.json"
 
 
 def test_no_extra_targets_by_default(posts):

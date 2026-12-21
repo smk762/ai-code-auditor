@@ -71,6 +71,38 @@ def test_a_rule_that_cannot_run_shows_nothing_and_exits_zero(repo: Path, tmp_pat
     assert gh.main(io.StringIO(json.dumps({"tool_input": {}}))) == 0
 
 
+@pytest.mark.parametrize("where", ["suite", "rules", "ruff", "changed", "resolve"])
+def test_a_crash_in_check_is_an_error_row_and_never_raises(repo: Path, tmp_path: Path, monkeypatch,
+                                                          where: str) -> None:
+    """pack-ai-code-auditor-ddf7dc091b: suite, rules, ruff, diff and resolve failures stay inside check."""
+    out = tmp_path / "out"
+
+    def crash(*_a, **_k):
+        raise RuntimeError(where)
+
+    suite = crash if where == "suite" else _suite_at(9)
+    rules: list | None = []
+    if where == "rules":
+        rules = None
+        monkeypatch.setattr(gh, "proven_rules", crash)
+    elif where == "ruff":
+        rules = [{"tool": "ruff", "select": ["S113"], "class": "missing_timeout"}]
+        monkeypatch.setattr(gh, "ruff_hits", crash)
+    elif where == "changed":
+        monkeypatch.setattr(gh, "changed_lines", crash)
+    elif where == "resolve":
+        monkeypatch.setattr(Path, "resolve", crash)
+
+    hits, row = gh.check(str(repo / "m.py"), str(repo), out=out, suite=suite, rules=rules)
+    assert hits == []
+    assert row["status"] == "error" and where in row["error"]
+    saved = json.loads((out / gh.HISTORY_NAME).read_text(encoding="utf-8").splitlines()[-1])
+    assert saved["status"] == "error" and where in saved["error"]
+    assert saved["repo"] == ("" if where == "resolve" else repo.name)
+    assert "file" in saved
+    assert gh.write_time_metric(out)["n"] == 0  # an error run never counts as a fix
+
+
 def test_hits_exit_two_with_the_message_on_stderr(repo: Path, tmp_path: Path, monkeypatch, capsys) -> None:
     real = gh.check
     monkeypatch.setattr(gh, "check", lambda fp, cwd: real(fp, cwd, out=tmp_path / "out", suite=_suite_at(9), rules=[]))
@@ -78,6 +110,33 @@ def test_hits_exit_two_with_the_message_on_stderr(repo: Path, tmp_path: Path, mo
     assert gh.main(io.StringIO(payload)) == 2
     err = capsys.readouterr().err
     assert "m.py:9 [suite:missing-timeout]" in err and "noqa" in err
+
+
+def test_the_hook_writes_nothing_into_the_repo_being_edited(repo: Path, tmp_path: Path, monkeypatch) -> None:
+    """``AI_AUDIT_OUTPUT_DIR=reports`` is relative in ``.env``. The hook's cwd is the agent's repo (here a
+    subdirectory of it), so read against the cwd it left ``reports/`` there for the agent to commit."""
+    sub = repo / "pkg"
+    sub.mkdir()
+    (sub / "n.py").write_text(NEW)
+    seen: list[Path] = []
+
+    def suite(_repo, _root, _rel, out):
+        seen.append(out)
+        return []
+
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", "reports")
+    monkeypatch.chdir(sub)
+    monkeypatch.setattr(gh, "ROOT", tmp_path / "auditor-checkout")
+    monkeypatch.setattr(gh, "suite_hits", suite)
+    monkeypatch.setattr(gh, "proven_rules", lambda _out: [])
+    assert gh.main(io.StringIO(json.dumps({"tool_input": {"file_path": "n.py"}, "cwd": str(sub)}))) == 0
+    assert seen == [tmp_path / "auditor-checkout" / "reports"]
+    assert (tmp_path / "auditor-checkout" / "reports" / gh.HISTORY_NAME).is_file()
+    assert not list(repo.rglob("reports"))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path / "abs"))
+    assert gh.output_dir() == tmp_path / "abs"
+    monkeypatch.delenv("AI_AUDIT_OUTPUT_DIR")
+    assert gh.output_dir() == tmp_path / "auditor-checkout" / "reports"
 
 
 def test_non_python_files_are_not_checked(repo: Path, tmp_path: Path) -> None:
@@ -107,6 +166,16 @@ def test_an_unproven_guards_rule_is_never_loaded(tmp_path: Path) -> None:
         "argus-a": {"commit": "a" * 40, "proof_test": "t.py", "rule": rule, "proof": {"status": "proven"}},
         "argus-b": {"commit": "b" * 40, "proof_test": "t.py", "rule": rule, "proof": {"status": "proven"}}})
     assert gh.proven_rules(tmp_path) == [{"tool": "ruff", "select": ["S113"], "class": "missing_timeout"}]
+
+
+def test_a_rule_two_classes_proved_runs_once_and_names_both(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-07fc44873e: the same selection proven by two class guards keeps both classes."""
+    proven = {"commit": "a" * 40, "proof_test": "t.py", "rule": {"tool": "ruff", "select": ["S113"]},
+              "proof": {"status": "proven"}}
+    _class_pack(tmp_path, "missing_timeout", {"argus-a": proven})
+    _class_pack(tmp_path, "blocking_io_async", {"argus-b": proven})
+    assert gh.proven_rules(tmp_path) == [{"tool": "ruff", "select": ["S113"],
+                                          "class": "blocking_io_async, missing_timeout"}]
 
 
 @pytest.mark.skipif(not (shutil.which("ruff") or Path(__import__("sys").executable).with_name("ruff").is_file()),
@@ -206,7 +275,10 @@ def test_install_merges_the_hook_and_keeps_the_users_settings(tmp_path: Path) ->
                                     "hooks": {"PostToolUse": [mine, old_ours], "Stop": [mine]}}))
     pa.install_into_repo("target", root, python="/venv/bin/python")
     data = json.loads(settings.read_text())
-    assert data["permissions"] == {"allow": ["Bash(ls)"]} and data["hooks"]["Stop"] == [mine]
+    assert data["permissions"] == {"allow": ["Bash(ls)"]}
+    # the user's Stop entry is kept; the stranded-work Stop hook (auditor.stranded) is added beside it once
+    assert data["hooks"]["Stop"][0] == mine and len(data["hooks"]["Stop"]) == 2
+    assert data["hooks"]["Stop"][1]["hooks"][0]["command"] == "/venv/bin/python -I -m auditor.stranded --hook"
     post = data["hooks"]["PostToolUse"]
     assert post[0] == mine and len(post) == 2
     assert post[1]["matcher"] == pa.HOOK_MATCHER
@@ -253,3 +325,22 @@ def test_dry_run_writes_nothing(tmp_path: Path) -> None:
     assert not (root / pa.CLAUDE_SETTINGS_RELPATH).exists()
     assert not (root / ".git" / "info" / "exclude").exists()
     assert any("would" in a and "settings.local.json" in a for a in r.actions)
+
+
+@pytest.mark.parametrize("attrs", ["*.py -diff\n", "*.py binary\n"])
+def test_a_gitattributes_binary_marking_does_not_hide_the_edit(repo: Path, tmp_path: Path, attrs: str) -> None:
+    """pack 387b9706f5: a repo's .gitattributes must not make every edit look unchanged."""
+    (repo / ".gitattributes").write_text(attrs)
+    _git(repo, "add", ".gitattributes")
+    _git(repo, "commit", "-qm", "attrs")
+    assert gh.changed_lines(repo, "m.py") == {6, 7, 8, 9}
+    hits, _ = gh.check(str(repo / "m.py"), str(repo), out=tmp_path / "out", suite=_suite_at(5, 9), rules=[])
+    assert [h.line for h in hits] == [9]
+
+
+def test_a_textconv_driver_does_not_remap_the_changed_lines(repo: Path) -> None:
+    (repo / ".gitattributes").write_text("*.py diff=shift\n")
+    _git(repo, "add", ".gitattributes")
+    _git(repo, "commit", "-qm", "attrs")
+    _git(repo, "config", "diff.shift.textconv", "sed 1i\\\\pad")  # prepends a line: hunks move by one
+    assert gh.changed_lines(repo, "m.py") == {6, 7, 8, 9}

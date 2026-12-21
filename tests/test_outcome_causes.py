@@ -39,6 +39,10 @@ def _decided(**kw) -> evidence.Decision:
                       repro=evidence.ReproResult(tool="pytest", notes=["the patch's tests produced no "
                                                                                     "results on the patched tree"])),
      "environment", "validator_env"),
+    (lambda: _decided(changed=["src/app.py", "web/src/new.test.ts"],
+                      repro=evidence.ReproResult(tool="vitest", patched={"web/src/new.test.ts::t": "passed"},
+                                                 scoped_out=["web/src/other.test.ts::u"])),
+     "no_repro", "own_tests_no_dev_result"),
     (lambda: evidence.decide({"kind": "nightly", "narrative": {"finding_type": "style"}}, tool="lint_only",
                              changed=["src/app.py"], repro=None), "no_test_ran", "lint_only"),
 ])
@@ -137,14 +141,14 @@ def test_causes_change_no_status_headline_or_gate(monkeypatch) -> None:
     other_causes = tm.compute(packs, [], None, None, now=now)
     assert [(p.id, p.status, dict(p.evidence)) for p in packs] == before
     assert with_causes["outcome_causes"]["total"] == 2
-    strip = lambda r: {k: v for k, v in r.items() if k != "outcome_causes"}  # noqa: E731
+    strip = lambda r: {k: v for k, v in r.items() if k != "outcome_causes"}
     assert strip(with_causes) == strip(other_causes)  # headline and every metric the gates read are unchanged
 
 
 # ── the blind labelling queue (/ui/outcome-labels) ───────────────────────────
 
 def _queue(tmp_path: Path) -> list[dict]:
-    w = lambda text: {"kind": "waiver", "waiver": text}  # noqa: E731
+    w = lambda text: {"kind": "waiver", "waiver": text}
     packs = [view(f"t{i}", "resolved", w("Test-only change: the test was too weak to fail.")) for i in range(4)]
     packs += [view("e1", "resolved", w("The validator env lacks the deps (ImportError at collection).")),
               view("u1", "unverified", note="validate_patch passed, unverified (repo=x, tool=lint_only): only lint ran")]
@@ -214,7 +218,6 @@ def test_the_trust_refresh_writes_the_queue(tmp_path: Path, monkeypatch) -> None
 
 def test_label_endpoints(client, tmp_path: Path) -> None:
     assert client.get("/audit/outcome-labels.json").status_code == 404
-    assert client.get("/ui/outcome-labels").status_code == 200
     _queue(tmp_path)
     q = client.get("/audit/outcome-labels.json").json()
     assert q["labelled"] == 0 and q["min_sample"] == oc.MIN_LABELS and len(q["choices"]) == len(oc.LABEL_CHOICES)

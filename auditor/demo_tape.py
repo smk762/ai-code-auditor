@@ -130,7 +130,14 @@ def build_tape(run: dict[str, Any], packs: list[dict[str, Any]], commits: dict[s
     for pid, sha in wanted.items():
         if by_id[pid].get("repo", {}).get("name", repo) != repo:
             raise TapeError(f"{pid} belongs to another repo")
-        entries.append(pack_entry(by_id[pid], repo, commits.get(str(sha)) if sha else None))
+        commit = None
+        if sha:
+            # an unquoted sha can come out of YAML as a number (0123456 is octal 42798): never guess at it
+            if not isinstance(sha, str):
+                raise TapeError(f"{pid}: fix sha {sha!r} isn't a string; quote it in run.yaml")
+            if (commit := commits.get(sha)) is None:
+                raise TapeError(f"{pid}: fix sha {sha} isn't among the recorded commits")
+        entries.append(pack_entry(by_id[pid], repo, commit))
     entries.sort(key=lambda e: (OUTCOMES.index(e["outcome"]), e["file"], e["title"]))
     pr = run.get("pr") or {}
     return {

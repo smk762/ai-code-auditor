@@ -6,8 +6,46 @@ updates:
     target-branch: dev
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7  # a release must be a week old before it's proposed
   - package-ecosystem: docker
     directory: /
     target-branch: dev
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7  # a release must be a week old before it's proposed
+  # web/: the app's image and its npm lock
+  - package-ecosystem: docker
+    directory: /web
+    target-branch: dev
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7  # a release must be a week old before it's proposed
+  - package-ecosystem: npm
+    directory: /web
+    target-branch: dev
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7  # a release must be a week old before it's proposed
+    ignore:
+      # openapi-typescript takes TypeScript 5 only, and eslint-config-next none from 6.1: npm ci fails on a newer one.
+      # Remove once both accept it.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
+    groups:
+      web-deps:
+        patterns: ["*"]
+  # uv.lock: what CI and the image install (scripts/install_locked.sh). pyproject.toml keeps the ranges.
+  - package-ecosystem: uv
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7  # a release must be a week old before it's proposed
+    groups:
+      python-deps:
+        patterns: ["*"]

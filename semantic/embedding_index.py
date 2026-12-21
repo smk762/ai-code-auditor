@@ -3,18 +3,20 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
 import requests
 
+from auditor import model_scope
 from auditor.config import EmbedderProviderConfig, get_secret_from_env, load_embedder_provider_config
 from auditor.contracts import CodeUnit
 from auditor.retry import with_retries
 
 try:
-    import faiss  # type: ignore
-    import numpy as np  # type: ignore
+    import faiss
+    import numpy as np
 except ImportError:
     faiss = None
     np = None
@@ -55,7 +57,10 @@ _BUILDING = {"building": True}
 
 def _replace_atomically(path: Path, write: Callable[[str], None]) -> None:
     """``write`` a temp file beside ``path``, then move it into place: a reader sees the old file or the new."""
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    # a fresh name per call, created exclusively: two writers in one process never share a temp file
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    os.close(fd)
+    tmp = Path(name)
     try:
         write(str(tmp))
         os.replace(tmp, path)
@@ -85,6 +90,10 @@ class EmbeddingIndex:
         self.api_key = get_secret_from_env(self.provider_config.api_key_env)
 
     def rebuild(self, units: list[CodeUnit]) -> None:
+        if self._uses_remote() and units:
+            # A remote embedder reads each unit's code: refused for a repo that hasn't opted in, unless it is local.
+            model_scope.check({u.repo for u in units}, self.provider_config.provider,
+                              endpoint=self.provider_config.endpoint)
         self.records = []
         vectors: list[list[float]] = []
         for unit in units:
@@ -127,6 +136,12 @@ class EmbeddingIndex:
             return {"provider": "local-hash", "model": "local-hash", "dim": self.dim}
         return {"provider": cfg.provider.lower(), "model": cfg.model, "dim": self.dim}
 
+    @property
+    def meaningful(self) -> bool:
+        """Whether the configured embedder's vectors carry meaning. ``local-hash`` vectors are sha256 bytes: they
+        keep the index's mechanics testable, but a ranking by them is noise."""
+        return self._embedder_identity()["provider"] != "local-hash"
+
     def _check_embedder(self) -> None:
         """Refuse an index another embedder built (indexes from before this record are trusted)."""
         if not self.embedder_path.exists():
@@ -149,11 +164,16 @@ class EmbeddingIndex:
             return []
 
         self._check_embedder()
+        if self._uses_remote():
+            # The query is about the indexed repos (and may quote their code): the same opt-in as rebuild,
+            # checked now, so a repo that opted out since the build stops reaching the remote embedder.
+            model_scope.check({str(r.get("repo") or "") for r in records}, self.provider_config.provider,
+                              endpoint=self.provider_config.endpoint)
         q_vec = self._embed_text(query)
         if faiss is not None and np is not None and self.path.exists() and not self.vectors_path.exists():
             try:
                 index = faiss.read_index(str(self.path))
-            except Exception:  # noqa: BLE001, S110 — JSON vectors from an older build: read below, or StaleIndexError
+            except (RuntimeError, OSError):  # faiss's error: an older build's JSON vectors are read below
                 index = None
             if index is not None:
                 if index.d != len(q_vec):

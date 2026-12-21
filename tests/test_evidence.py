@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -79,9 +80,10 @@ CODE_AND_TEST = ["svc/app/calc.py", "svc/tests/test_calc.py"]
     (BUG, "pytest", ["svc/app/calc.py"], None, "", "unverified", "none"),            # no test at all
     (BUG, "lint_only", ["svc/app/calc.py"], None, "needs a GPU and a live ComfyUI to exercise", "resolved", "waiver"),
     (BUG, "pytest", ["svc/app/calc.py"], None, "too short", "unverified", "none"),
-    # whatever the pack, docs/config-only and test-only changes have their own bar
-    (BUG, "lint_only", ["README.md", "deploy/compose.yaml"], None, "", "resolved", "non_code"),
-    (BUG, "pytest", ["svc/tests/test_calc.py"], None, "", "resolved", "test_only"),
+    # docs/config-only resolves a pack that needs no repro; a bug pack still needs one
+    (BUG, "lint_only", ["README.md", "deploy/compose.yaml"], None, "", "unverified", "none"),
+    (CONTRACT, "lint_only", ["README.md", "deploy/compose.yaml"], None, "", "resolved", "non_code"),
+    (BUG, "pytest", ["svc/tests/test_calc.py"], None, "", "unverified", "none"),
     (BUG, "lint_only", ["svc/tests/test_calc.py"], None, "", "unverified", "none"),
     # other packs: tests (or npm checks) must have run; lint alone isn't enough
     (CONTRACT, "pytest", ["svc/app/calc.py"], None, "", "resolved", "tests"),
@@ -95,6 +97,161 @@ def test_decide(pack, tool, changed, repro, waiver, status, kind) -> None:
     assert d.evidence["kind"] == kind and d.evidence["base_sha"] == "abc" and d.reason
     if repro is not None:
         assert d.evidence["repro"]["repro"] == repro.repro and "output_sha256" in d.evidence["repro"]
+
+
+WAIVED = "validate_patch can't read this runner, so the both-trees run was done by hand"
+
+
+@pytest.mark.parametrize("pack,tool,changed,repro,kind", [
+    # one waiver over a multi-pack patch, or one passed to be safe: each pack keeps the evidence its run shows
+    (BUG, "pytest", CODE_AND_TEST, _repro({"t::a": "passed"}, {"t::a": "failed"}), "repro"),
+    (BUG, "lint_only", ["README.md"], None, "waiver"),
+    (CONTRACT, "pytest", ["svc/tests/test_calc.py"], None, "test_only"),
+    (CONTRACT, "pytest", ["svc/app/calc.py"], None, "tests"),
+    # and the waiver still stands in where the run shows nothing
+    (BUG, "pytest", CODE_AND_TEST, _repro({"t::a": "passed"}, {"t::a": "passed"}), "waiver"),
+    (BUG, "pytest", ["svc/tests/test_calc.py"], None, "waiver"),
+    (CONTRACT, "lint_only", ["svc/app/calc.py"], None, "waiver"),
+])
+def test_a_waiver_is_the_last_resort(pack, tool, changed, repro, kind) -> None:
+    d = decide(pack, tool=tool, changed=changed, repro=repro, waiver=WAIVED, tests={"passed": 2})
+    assert (d.status, d.kind) == ("resolved", kind), d.reason
+    if kind == "waiver":
+        assert d.evidence["waiver"] == WAIVED and "waiver_unused" not in d.evidence
+    else:  # not counted as waived, and the text is not lost
+        assert d.evidence["waiver_unused"] == WAIVED and "waiver" not in d.evidence
+        assert d.evidence == {**decide(pack, tool=tool, changed=changed, repro=repro, tests={"passed": 2}).evidence,
+                              "waiver_unused": WAIVED}
+
+
+def test_a_short_waiver_beside_real_evidence_does_not_cost_the_pack_its_resolution() -> None:
+    d = decide(BUG, tool="pytest", changed=CODE_AND_TEST, repro=_repro({"t::a": "passed"}, {"t::a": "failed"}),
+               waiver="too short")
+    assert (d.status, d.kind) == ("resolved", "repro")
+    assert decide(BUG, tool="pytest", changed=["svc/app/calc.py"], repro=None, waiver="too short").status == "unverified"
+
+
+def test_a_waiver_never_gets_a_structure_or_reland_hold_past_its_own_check() -> None:
+    """Judging without the waiver first must not open a way round the two holds that precede it."""
+    cycle = {"kind": "module_cycle", "narrative": {"finding_type": "architecture"}}
+    still = decide(cycle, tool="pytest", changed=["svc/app/calc.py"], repro=None, waiver=WAIVED,
+                   structure={"gone": False, "reason": "a and b are still in a cycle"}, tests={"passed": 2})
+    assert (still.status, still.kind) == ("unverified", "none")
+    relanded = decide(CONTRACT, tool="pytest", changed=["svc/app/calc.py"], repro=None, waiver=WAIVED,
+                      tests={"passed": 2}, relands=[{"sha": "abcdef012345", "subject": "Revert x", "lines": 3}])
+    assert (relanded.status, relanded.kind) == ("unverified", "none")
+
+
+def test_a_test_alone_never_fixes_a_bug_pack_that_cites_code() -> None:  # 7559154a60
+    tests = {"passed": 3, "failed": 0}
+    d = decide(_pack_at("/m/svc/app/calc.py"), tool="pytest", changed=["svc/tests/test_calc.py"], repro=None,
+               tests=tests)
+    assert (d.status, d.kind) == ("unverified", "none") and "calc.py" in d.reason and "base_ref" in d.reason
+    security = {**_pack_at("/m/svc/app/calc.py"), "narrative": {"finding_type": "security"}}
+    assert decide(security, tool="pytest", changed=["svc/tests/test_calc.py"], repro=None, tests=tests).status \
+        == "unverified"
+    # a pack that needs no repro still has the test-only bar; a bug pack that cites no file does not
+    contract = {**_pack_at("/m/svc/app/calc.py"), "narrative": {"finding_type": "contract"}}
+    assert decide(contract, tool="pytest", changed=["svc/tests/test_calc.py"], repro=None, tests=tests).kind \
+        == "test_only"
+    bare = decide(BUG, tool="pytest", changed=["svc/tests/test_calc.py"], repro=None, tests=tests)
+    assert (bare.status, bare.kind) == ("unverified", "none") and "cites no code" in bare.reason
+    # a claimed repro on test files alone still is not one: those files are copied onto dev
+    claimed = decide(BUG, tool="pytest", changed=["svc/tests/test_calc.py"],
+                     repro=_repro({"t::a": "passed"}, {"t::a": "failed"}), tests=tests)
+    assert claimed.status == "unverified" and "cites no code" in claimed.reason
+    # config (or other non-code) plus a test that fails on dev and passes with the fix does resolve;
+    # the same config change with a test that passes on dev does not
+    proven = decide(BUG, tool="pytest", changed=["deploy/compose.yaml", "svc/tests/test_calc.py"],
+                    repro=_repro({"t::a": "passed"}, {"t::a": "failed"}), tests=tests)
+    assert (proven.status, proven.kind) == ("resolved", "repro")
+    unproven = decide(BUG, tool="pytest", changed=["deploy/compose.yaml", "svc/tests/test_calc.py"],
+                      repro=_repro({"t::a": "passed"}, {"t::a": "passed"}), tests=tests)
+    assert unproven.status == "unverified" and "cites no code" in unproven.reason
+    # a pack citing code is not fixed by config or docs plus a test, even one that fails on dev
+    cites_code = decide(_pack_at("/m/svc/app/calc.py"), tool="pytest",
+                        changed=["README.md", "svc/tests/test_calc.py"],
+                        repro=_repro({"t::a": "passed"}, {"t::a": "failed"}), tests=tests)
+    assert cites_code.status == "unverified" and "changes only tests" in cites_code.reason
+    # a waiver still stands in, as for any code pack
+    assert decide(_pack_at("/m/svc/app/calc.py"), tool="pytest", changed=["svc/tests/test_calc.py"], repro=None,
+                  waiver="the fix landed in 1234abc; this pins it with a test").kind == "waiver"
+
+
+@pytest.mark.parametrize("tool", ["pytest+lint_only", "lint_only+npm_checks"])
+def test_a_project_that_got_lint_alone_is_not_covered_by_another_ones_tests(tool: str) -> None:  # 9780232f5b
+    assert not evidence.tests_ran(tool)
+    d = decide(CONTRACT, tool=tool, changed=["svc/app/calc.py", "web/src/a.ts"], repro=None)
+    assert (d.status, d.kind) == ("unverified", "none")
+
+
+def test_a_bug_pack_whose_tests_never_loaded_names_the_cause_too() -> None:
+    d = decide(BUG, tool="lint_only", changed=CODE_AND_TEST, repro=_repro({}, {}, ["no results on the patched tree"]),
+               lint_only_why=["svc: the env lacks PIL"])
+    assert d.status == "unverified" and d.reason.endswith("patched tree: svc: the env lacks PIL"), d.reason
+
+
+@pytest.mark.parametrize("cited,changed", [
+    ("/m/svc/tests/test_calc.py", ["svc/tests/test_calc.py"]),  # the pack cites the test
+    ("", ["svc/tests/test_calc.py"]),  # a test-only change
+    ("/m/svc/app/calc.py", ["svc/app/calc.py"]),
+])
+def test_a_lint_only_reason_names_what_stopped_the_tests(cited: str, changed: list[str]) -> None:
+    """argus-realms #130 to #155 said only "lint only": a person had to rebuild the env to learn it lacked Pillow."""
+    why = [".: the env lacks PIL, fastapi"]
+    pack = _pack_at(cited, "contract") if cited else CONTRACT
+    d = decide(pack, tool="lint_only", changed=changed, repro=None, lint_only_why=why)
+    assert d.status == "unverified" and d.reason.endswith(why[0]), d.reason
+
+
+@pytest.mark.parametrize("changed", [["svc/app/calc.py", "web/src/a.ts", "svc/tests/test_calc.py"],
+                                     ["deploy/compose.yaml", "svc/tests/test_calc.py"]])
+def test_a_test_failing_on_dev_proves_a_pack_that_needs_no_repro(changed: list[str]) -> None:  # #1032
+    """A contract or routing fix whose test fails on dev and passes patched is proven, even where a touched
+    project got lint alone: the repro, not the patched run, is the evidence. One passing on dev proves nothing."""
+    fails_on_dev = _repro({"t::a": "passed"}, {"t::a": "failed"})
+    d = decide(CONTRACT, tool="pytest+lint_only", changed=changed, repro=fails_on_dev)
+    assert (d.status, d.kind) == ("resolved", "repro"), d.reason
+    assert d.evidence["repro"]["repro"] == ["t::a"] and not d.evidence["needs_repro"]
+    passes_on_dev = decide(CONTRACT, tool="pytest+lint_only", changed=changed,
+                           repro=_repro({"t::a": "passed"}, {"t::a": "passed"}))
+    assert (passes_on_dev.status, passes_on_dev.kind) == ("unverified", "none")
+    # a test that fails on dev only for a name the patch adds still shows new code, not the fix
+    new_api = ReproResult(tool="pytest", patched={"t::a": "passed"}, base={"t::a": "failed"}, new_api={"t::a": "f"})
+    assert decide(CONTRACT, tool="pytest+lint_only", changed=changed, repro=new_api).status == "unverified"
+
+
+def test_a_contract_pack_citing_code_is_not_proven_by_a_docs_edit_and_a_test() -> None:
+    """A docs or config edit plus a test that reads it, failing on dev, would "repro" a fix to code the patch never
+    touched. Only a pack that cites no code (or cites the config) is proven that way."""
+    fails_on_dev = _repro({"t::a": "passed"}, {"t::a": "failed"})
+    cites_code = decide(_pack_at("/m/edge/routes.py", "contract"), tool="pytest+lint_only",
+                        changed=["edge/NOTES.md", "svc/tests/test_edge.py"], repro=fails_on_dev)
+    assert (cites_code.status, cites_code.kind) == ("unverified", "none"), cites_code.reason
+    cites_config = decide(_pack_at("/m/deploy/compose.yaml", "contract"), tool="pytest+lint_only",
+                          changed=["deploy/compose.yaml", "svc/tests/test_edge.py"], repro=fails_on_dev)
+    assert (cites_config.status, cites_config.kind) == ("resolved", "repro"), cites_config.reason
+
+
+def test_a_repro_that_does_not_count_says_why_for_any_pack() -> None:
+    """The run only shows tests that aren't this pack's: say so, as for a bug pack, not "only lint ran"."""
+    scoped = ReproResult(tool="pytest", scoped_out=["svc/tests/test_other.py::t"])
+    for pack in (BUG, CONTRACT):
+        d = decide(pack, tool="pytest+lint_only", changed=CODE_AND_TEST, repro=scoped)
+        assert d.status == "unverified" and "pack_tests" in d.reason, d.reason
+
+
+def test_proves_a_bug_is_a_bug_packs_repro_only() -> None:
+    """What the prompt gate's retention set, fixer_eval and the fidelity queue read as a bug a test proved."""
+    assert evidence.proves_a_bug({"kind": "repro", "needs_repro": True})
+    assert evidence.proves_a_bug({"kind": "repro"})  # recorded before needs_repro was: only bug packs had one
+    assert not evidence.proves_a_bug({"kind": "repro", "needs_repro": False})
+    assert not evidence.proves_a_bug({"kind": "tests", "needs_repro": True}) and not evidence.proves_a_bug(None)
+    from auditor import repro_fidelity
+    from types import SimpleNamespace
+    assert not repro_fidelity.is_repro(SimpleNamespace(status="resolved",
+                                                       evidence={"kind": "repro", "needs_repro": False}))
+    assert repro_fidelity.is_repro(SimpleNamespace(status="resolved", evidence={"kind": "repro", "needs_repro": True}))
 
 
 def test_unverified_reasons_say_what_to_do() -> None:
@@ -231,7 +388,129 @@ def test_test_importing_new_code_proves_nothing(tmp_path: Path, host_python) -> 
     })
     res = evidence.python_repro(patched, _fresh(base, tmp_path), ["svc/tests/test_add3.py"], cache_dir=tmp_path / "c")
     assert res.repro == [] and res.patched == {"svc/tests/test_add3.py::test_add3": "passed"}
-    assert any("couldn't be collected on dev" in n for n in res.notes)
+    (note,) = [n for n in res.notes if "couldn't be collected on dev" in n]
+    assert "likely imports something the patch adds" in note and "cannot import name 'add3'" in note
+
+
+def test_a_dev_run_that_never_collected_says_why_not_that_the_patch_adds_something(tmp_path: Path, host_python) -> None:
+    """#990: the test imports only what dev has, and dev's own conftest is what fails. The note used to guess at a
+    missing import, so the agent went looking in the wrong place and waived the evidence."""
+    base, patched = _trees(tmp_path, {
+        "svc/app/calc.py": "def add(a, b):\n    return a + b\n",
+        "svc/tests/test_calc.py": "from app.calc import add\n\ndef test_add():\n    assert add(2, 3) == 5\n",
+    })
+    (base / "svc/conftest.py").write_text("raise RuntimeError('no settings file')\n")
+    res = evidence.python_repro(patched, _fresh(base, tmp_path), ["svc/tests/test_calc.py"], cache_dir=tmp_path / "c")
+    assert res.repro == []
+    (note,) = [n for n in res.notes if "couldn't be collected on dev" in n]
+    assert "no settings file" in note and "likely imports" not in note
+
+
+def test_each_file_that_gave_no_result_on_dev_gets_its_own_error(tmp_path: Path, host_python) -> None:
+    """pytest lists a failed import as a bare ``ERROR <file>``: each note quotes its own file's error, and a file
+    that imports fine still runs."""
+    base, patched = _trees(tmp_path, {
+        "svc/app/calc.py": "def add(a, b):\n    return a + b\n\ndef add3():\n    pass\n\ndef add4():\n    pass\n",
+        "svc/tests/test_add3.py": "from app.calc import add3\n\ndef test_add3():\n    add3()\n",
+        "svc/tests/test_add4.py": "from app.calc import add4\n\ndef test_add4():\n    add4()\n",
+        "svc/tests/test_plain.py": "def test_plain():\n    pass\n",
+    })
+    files = [f"svc/tests/test_{n}.py" for n in ("add3", "add4", "plain")]
+    res = evidence.python_repro(patched, _fresh(base, tmp_path), files, cache_dir=tmp_path / "c")
+    assert res.repro == []
+    add3, add4 = (n for n in res.notes if "couldn't be collected on dev" in n)
+    assert "pytest said: ImportError: cannot import name 'add3'" in add3 and "likely imports" in add3
+    assert "pytest said: ImportError: cannot import name 'add4'" in add4 and "likely imports" in add4
+    assert res.base == {"svc/tests/test_plain.py::test_plain": "passed"}
+
+
+def test_a_file_using_new_code_does_not_stop_another_files_repro(tmp_path: Path, host_python) -> None:
+    """#990: the patch adds a helper with a test that imports it, and a second test that reaches the bug through code
+    dev already has. pytest stopped the whole dev run at the first file's import error, so the second gave no result
+    there either and the fix needed a waiver."""
+    base, patched = _trees(tmp_path, {
+        "svc/app/refs.py": "def check(ref):\n    if ref.startswith('-'):\n        raise ValueError(ref)\n    return ref\n\n"
+                           "def diff(ref):\n    return ['git', 'diff', check(ref)]\n",
+        "svc/tests/test_check.py": "from app.refs import check\n\ndef test_check():\n    assert check('dev') == 'dev'\n",
+        "svc/tests/test_diff.py": "import pytest\nfrom app.refs import diff\n\ndef test_option_refused():\n"
+                                  "    with pytest.raises(ValueError):\n        diff('--output=/tmp/x')\n",
+    })
+    (base / "svc/app/refs.py").write_text("def diff(ref):\n    return ['git', 'diff', ref]\n")
+    files = ["svc/tests/test_check.py", "svc/tests/test_diff.py"]
+    res = evidence.python_repro(patched, _fresh(base, tmp_path), files, cache_dir=tmp_path / "c")
+    assert res.repro == ["svc/tests/test_diff.py::test_option_refused"]
+    (note,) = [n for n in res.notes if "couldn't be collected on dev" in n]
+    assert "test_check.py" in note and "cannot import name 'check'" in note
+
+
+def test_a_file_with_no_result_on_dev_is_not_blamed_on_another_files_error(tmp_path: Path, host_python) -> None:
+    """The dev run goes on past a file that doesn't import, so that file's error is no reason for another file's
+    missing result: a file whose tests are all skipped on dev says so."""
+    base, patched = _trees(tmp_path, {
+        "svc/app/calc.py": "def add(a, b):\n    return a + b\n\ndef add3():\n    pass\n",
+        "svc/tests/test_add3.py": "from app.calc import add3\n\ndef test_add3():\n    add3()\n",
+        "svc/tests/test_skips.py": "import pytest\nfrom app import calc\n\n"
+                                   "@pytest.mark.skipif(not hasattr(calc, 'add3'), reason='needs add3')\n"
+                                   "def test_skips():\n    pass\n",
+    })
+    files = ["svc/tests/test_add3.py", "svc/tests/test_skips.py"]
+    res = evidence.python_repro(patched, _fresh(base, tmp_path), files, cache_dir=tmp_path / "c")
+    (skips,) = [n for n in res.notes if "test_skips.py couldn't be collected on dev" in n]
+    assert "skipped: needs add3" in skips and "add3'" not in skips and "likely imports" not in skips
+
+
+def test_a_file_broken_on_the_patched_tree_too_is_not_blamed_on_dev(tmp_path: Path, host_python) -> None:
+    base, patched = _trees(tmp_path, {
+        "svc/app/calc.py": "def add(a, b):\n    return a + b\n",
+        "svc/tests/test_calc.py": "from app.calc import add\n\ndef test_add():\n    assert add(2, 3) == 5\n",
+        "svc/tests/test_broken.py": "import foo_missing\n\ndef test_x():\n    pass\n",
+    })
+    files = ["svc/tests/test_calc.py", "svc/tests/test_broken.py"]
+    res = evidence.python_repro(patched, _fresh(base, tmp_path), files, cache_dir=tmp_path / "c")
+    assert res.repro == ["svc/tests/test_calc.py::test_add"]
+    (note,) = [n for n in res.notes if "test_broken.py" in n]
+    assert "no result on the patched tree either" in note and "foo_missing" in note
+
+
+def test_dev_compares_only_the_files_it_imports_on_both_trees(tmp_path: Path, host_python) -> None:
+    """A file that doesn't import on dev may have set things up at import time on the patched tree (here an env var)
+    that a sibling's test leans on. Run with it on one tree and without it on the other, the sibling would fail on
+    dev for that, not for the bug, and fake a repro."""
+    base, patched = _trees(tmp_path, {
+        "svc/app/calc.py": "def add(a, b):\n    return a + b\n\ndef add3():\n    pass\n",
+        "svc/tests/test_a_setup.py": "from app.calc import add3\nimport os\nos.environ['APP_MODE'] = 'test'\n\n"
+                                     "def test_add3():\n    add3()\n",
+        "svc/tests/test_b_mode.py": "import os\n\ndef test_mode():\n    assert os.environ.get('APP_MODE') == 'test'\n",
+    })
+    files = ["svc/tests/test_a_setup.py", "svc/tests/test_b_mode.py"]
+    res = evidence.python_repro(patched, _fresh(base, tmp_path), files, cache_dir=tmp_path / "c")
+    assert res.repro == []
+    assert res.patched["svc/tests/test_b_mode.py::test_mode"] == "failed"  # without its sibling, as on dev
+
+
+@pytest.mark.parametrize(("output", "want"), [
+    ("ERROR tests/test_a.py - ImportError: cannot import name 'x' from 'm'\n", "ImportError: cannot import name 'x' from 'm'"),
+    ("ERROR tests/test_b.py - SyntaxError: bad\nE   SyntaxError: bad\n", "tests/test_b.py: SyntaxError: bad"),  # only another file named
+    ("ERROR: file or directory not found: tests/test_a.py\n", "ERROR: file or directory not found: tests/test_a.py"),
+    (None, "timed out after 120s"),
+    ("no tests ran in 0.01s\n", "none of its tests gave a result"),
+])
+def test_why_a_file_gave_no_result_is_in_pytests_own_words(tmp_path: Path, host_python, monkeypatch, output: str | None,
+                                                           want: str) -> None:
+    base, patched = _trees(tmp_path, {"svc/tests/test_a.py": "def test_a():\n    pass\n"})
+
+    def run(cmd: list[str], *, cwd: Path, timeout: int, **_: object) -> subprocess.CompletedProcess[str]:
+        if Path(cwd).is_relative_to(patched.resolve()):
+            return subprocess.CompletedProcess(cmd, 0, "PASSED tests/test_a.py::test_a\n", "")
+        if output is None:
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return subprocess.CompletedProcess(cmd, 2, output, "")
+
+    monkeypatch.setattr(evidence, "proc_run", run)
+    res = evidence.python_repro(patched, _fresh(base, tmp_path), ["svc/tests/test_a.py"], cache_dir=tmp_path / "c")
+    assert res.patched == {"svc/tests/test_a.py::test_a": "passed"} and res.repro == []
+    (note,) = [n for n in res.notes if "couldn't be collected on dev" in n]
+    assert note.partition(". pytest said: ")[2] == want
 
 
 ADD3 = "def add(a, b):\n    return a + b\n\ndef add3(a, b, c):\n    return a + b + c\n"
@@ -435,6 +714,43 @@ def test_a_vitest_missing_name_dev_already_uses_is_still_a_repro(tmp_path: Path,
     assert res.repro == ["web/src/calc.test.ts::t"] and res.new_api == {}
 
 
+def test_a_capped_vocabulary_does_not_excuse_a_name_it_never_read(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-043061fbee: a name past the file cap is not "new" just because the walk stopped."""
+    real_walk = evidence.os.walk
+
+    def ordered(root, *args, **kwargs):
+        for dirpath, dirnames, filenames in real_walk(root, *args, **kwargs):
+            yield dirpath, sorted(dirnames), sorted(filenames)
+
+    monkeypatch.setattr(evidence.os, "walk", ordered)
+    dev, patched = tmp_path / "dev", tmp_path / "patched"
+    # One more source file than code_vocabulary's cap (5000). Sorted, the name lives only in the file
+    # the walk never opens.
+    dev.mkdir()
+    for i in range(5000):
+        (dev / f"{i:04d}.py").write_text("x = 1\n", encoding="utf-8")
+    (dev / "z_late.py").write_text("def frobnicate():\n    return 1\n", encoding="utf-8")
+    _write(patched, {"m.py": "def frobnicate():\n    return 1\n"})
+    msgs = {"t.py::test_n": "NameError: name 'frobnicate' is not defined"}
+    assert evidence.new_api_failures(msgs, patched, dev) == {}
+    with pytest.raises(evidence.VocabularyIncomplete):
+        evidence.code_vocabulary(dev)
+
+
+@pytest.mark.parametrize("js", [False, True])
+def test_a_name_the_patch_adds_is_still_new_past_the_vocabulary_cap(tmp_path: Path, js: bool) -> None:
+    """In a tree over the cap, a test of the patch's own API must not count as a repro."""
+    dev, patched = tmp_path / "dev", tmp_path / "patched"
+    ext = "ts" if js else "py"
+    files = {f"f{i}.{ext}": "x = 1\n" for i in range(5001)}  # one past the cap
+    # in a comment only: Python counts names, so this is not a use of it
+    _write(dev, files if js else {**files, "g.py": "# frobnicate comes later\n"})
+    _write(patched, {**files, f"z_new.{ext}": "export const frobnicate = 1\n" if js else "def frobnicate(): ...\n"})
+    msgs = {"t::n": "ReferenceError: frobnicate is not defined" if js else
+            "NameError: name 'frobnicate' is not defined"}
+    assert evidence.new_api_failures(msgs, patched, dev, js=js) == {"t::n": "frobnicate"}
+
+
 def test_js_vocabulary_leaves_out_tests_and_dependencies(tmp_path: Path) -> None:
     _write(tmp_path, {"src/calc.ts": "export const add = 1\n", "src/calc.test.ts": "import { inTest } from './x'\n",
                       "src/__tests__/h.ts": "const inTestDir = 1\n", "node_modules/dep/index.js": "var inDep\n",
@@ -469,7 +785,7 @@ def mono(tmp_path: Path, monkeypatch, host_python):
         repos = [_RepoCfg()]
 
     monkeypatch.setattr("auditor.audit_api.load_ecosystem_config", lambda: _Cfg())
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: _Cfg.output_dir)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(_Cfg.output_dir))
     monkeypatch.setattr("auditor.repo_resolver.resolve_repo_path", lambda r: Path(r.path))
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
@@ -486,10 +802,39 @@ NEW_TEST = ("--- /dev/null\n+++ b/svc/tests/test_calc.py\n@@ -0,0 +1,5 @@\n+from
             "+def test_add():\n+    assert add(2, 3) == 5\n")
 
 
+def pr_diff(repo: Path, patch: str) -> str:
+    """The diff a PR of *patch* has on GitHub: git's own, of the patch committed on *repo*'s tip."""
+    clone = repo.parent / f"{repo.name}-pr"
+    subprocess.run(["git", "clone", "-q", str(repo), str(clone)], check=True, capture_output=True)
+    subprocess.run(["git", "apply", "--index", "-"], cwd=clone, input=patch.encode(), check=True, capture_output=True)
+    out = subprocess.run(["git", "diff", "--cached", "HEAD"], cwd=clone, check=True, capture_output=True).stdout
+    shutil.rmtree(clone)
+    return out.decode()
+
+
 def _post(**body):
     resp = TestClient(app).post("/audit/validate_patch", json={"repo": "mono", **body})
     assert resp.status_code == 200, resp.text
     return resp.json()
+
+
+def test_endpoint_records_no_run_whose_patch_needed_a_whitespace_repair(mono, tmp_path) -> None:
+    from auditor import merge_trust
+
+    repo = tmp_path / "mono"
+    body = "x = 1  \ny = 2\nz = 3\n"
+    (repo / "svc/app/blank.py").write_text(body)
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "blanks")
+    sent = "--- a/svc/app/blank.py\n+++ b/svc/app/blank.py\n@@ -1,3 +1,3 @@\n x = 1{}\n-y = 2\n+y = 4\n z = 3\n"
+    record = Path(mono["out"]) / merge_trust.RECORD_NAME
+
+    got = _post(patch=FIX + NEW_TEST + sent.format(""), pack_id=mono["pack"])  # the context lost its trailing blanks
+    assert got["passed"] and got["pack"]["status"] == "resolved", got["pack"]
+    assert got["merge_trust_note"] == merge_trust.REPAIRED_NOTE and not record.exists()
+
+    got = _post(patch=FIX + NEW_TEST + sent.format("  "), pack_id=mono["pack"])
+    assert got["passed"] and "merge_trust_note" not in got and record.exists()
 
 
 def test_endpoint_resolves_with_a_reproducing_test(mono) -> None:
@@ -507,6 +852,79 @@ def test_endpoint_resolves_with_a_reproducing_test(mono) -> None:
         "svc/tests/test_calc.py::test_add": "failed"}
 
 
+def test_endpoint_runs_the_repro_of_a_config_fix(mono) -> None:
+    """A bug in config is fixed by a config change alone: its test must be run on dev, or only a waiver resolves it."""
+    from auditor.agent_pack import emit_packs_from_findings
+    from auditor.contracts import Finding
+
+    f = Finding(id="llm:limits:1", type="bug", severity="HIGH", repo="mono", file_path="svc/limits.yaml", line=1,
+                title="no cap", description="d", evidence="e", recommendation="r", source="llm")
+    [pack] = emit_packs_from_findings([f], output_dir=mono["out"], kind="nightly", run_id="run-2")
+    config = "--- /dev/null\n+++ b/svc/limits.yaml\n@@ -0,0 +1 @@\n+cap: 5\n"
+    test = ("--- /dev/null\n+++ b/svc/tests/test_limits.py\n@@ -0,0 +1,5 @@\n+from pathlib import Path\n+\n+\n"
+            "+def test_cap():\n+    assert 'cap: 5' in (Path(__file__).parents[1] / 'limits.yaml').read_text()\n")
+    body = _post(patch=config + test, pack_id=pack.work_item_id)
+    assert body["pack"]["status"] == "resolved" and body["pack"]["evidence"] == "repro", body["pack"]
+
+
+def _contract_pack_on(out: str, path: Path) -> str:
+    from auditor.agent_pack import emit_packs_from_findings
+    from auditor.contracts import Finding
+
+    f = Finding(id="llm:edge:1", type="contract", severity="LOW", repo="mono", file_path=str(path), line=1,
+                title="no trailing-slash twin", description="d", evidence="e", recommendation="r", source="llm")
+    [pack] = emit_packs_from_findings([f], output_dir=out, kind="diff_audit", run_id="run-3")
+    return pack.work_item_id
+
+
+def test_endpoint_proves_a_contract_fix_in_a_project_left_to_lint_by_its_repro(mono, tmp_path: Path) -> None:
+    """#1032 (argus-halo): the fix is in a project with no tests of its own, so that project gets lint alone,
+    and the pack (not a bug) was told "only lint ran" though its test in another project fails on dev."""
+    repo = tmp_path / "mono"
+    _write(repo, {"edge/pyproject.toml": "[project]\nname='edge'\n",
+                  "edge/routes.py": "OFFLIMITS = ['/run']\n"})
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "edge")
+    pid = _contract_pack_on(mono["out"], repo / "edge/routes.py")
+    fix = ("--- a/edge/routes.py\n+++ b/edge/routes.py\n@@ -1 +1 @@\n-OFFLIMITS = ['/run']\n"
+           "+OFFLIMITS = ['/run', '/run/']\n")
+    test = ("--- /dev/null\n+++ b/svc/tests/test_edge.py\n@@ -0,0 +1,5 @@\n+from pathlib import Path\n+\n+\n"
+            "+def test_trailing_slash_is_refused():\n"
+            "+    assert \"'/run/'\" in (Path(__file__).parents[2] / 'edge/routes.py').read_text()\n")
+    body = _post(patch=fix + test, pack_id=pid)
+    assert body["passed"] and "lint_only" in body["tool"], body
+    assert body["pack"]["status"] == "resolved" and body["pack"]["evidence"] == "repro", body["pack"]
+    assert body["evidence"]["repro"]["repro"] == ["svc/tests/test_edge.py::test_trailing_slash_is_refused"]
+    # the fix without its test is still only lint: nothing ran that could fail
+    pid2 = _contract_pack_on(mono["out"], repo / "edge/routes.py")
+    alone = _post(patch=fix, pack_id=pid2)["pack"]
+    assert alone["status"] == "unverified" and "edge: no tests collected" in alone["reason"], alone
+
+
+def test_endpoint_skips_the_dev_run_for_a_pack_its_passing_tests_already_prove(mono, monkeypatch) -> None:
+    """A pack that needs no repro and whose tests ran costs no dev-side run (#1032 widens the run only where the
+    patched run doesn't count)."""
+    calls: list[list[str]] = []
+    real = evidence.run_repro
+    monkeypatch.setattr(evidence, "run_repro", lambda tree, base, tests, **kw: calls.append(tests) or real(
+        tree, base, tests, **kw))
+    repo = Path(mono["out"]).parent / "mono"
+    pid = _contract_pack_on(mono["out"], repo / "svc/app/calc.py")
+    body = _post(patch=FIX + NEW_TEST, pack_id=pid)
+    assert body["pack"]["status"] == "resolved" and body["pack"]["evidence"] == "tests", body["pack"]
+    # nor does a pack citing a test, in a run left to lint: its decision never reads a repro
+    _write(repo, {"edge/pyproject.toml": "[project]\nname='edge'\n", "edge/routes.py": "OFFLIMITS = []\n"})
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "edge")
+    on_test = _contract_pack_on(mono["out"], repo / "svc/tests/test_existing.py")
+    edge = "--- a/edge/routes.py\n+++ b/edge/routes.py\n@@ -1 +1 @@\n-OFFLIMITS = []\n+OFFLIMITS = ['/run']\n"
+    touch = ("--- a/svc/tests/test_existing.py\n+++ b/svc/tests/test_existing.py\n@@ -1,2 +1,2 @@\n"
+             " def test_nothing():\n-    assert True\n+    assert 1\n")
+    body = _post(patch=edge + touch, pack_id=on_test)
+    assert "lint_only" in body["tool"], body
+    assert calls == []
+
+
 def test_endpoint_marks_unverified_without_a_test_and_resolves_with_a_waiver(mono) -> None:
     from auditor.agent_pack import list_packs, load_pack
 
@@ -522,6 +940,22 @@ def test_endpoint_marks_unverified_without_a_test_and_resolves_with_a_waiver(mon
                    evidence_waiver="add() is exercised only by the GPU pipeline; no unit seam exists")
     assert waived["pack"]["status"] == "resolved" and waived["pack"]["evidence"] == "waiver"
     assert "GPU pipeline" in load_pack(mono["out"], mono["pack"])["verification"]["evidence"]["waiver"]
+    # a waived pack's answer says what it still owes (an issue for the missing test), as the house rules do
+    assert waived["pack"]["follow_up"] == evidence.WAIVER_FOLLOW_UP and "follow_up" not in body["pack"]
+    rules = (Path(evidence.__file__).parent / "house_rules.md").read_text()
+    assert "**Waived for want of a test.**" in rules and "`pack.follow_up`" in rules
+
+
+def test_endpoint_runs_the_repro_beside_a_waiver_and_records_what_it_shows(mono) -> None:
+    """A waiver sent with a fix whose test does fail on dev: the pack is resolved on the repro, not waived."""
+    from auditor.agent_pack import load_pack
+
+    body = _post(patch=FIX + NEW_TEST, pack_id=mono["pack"], evidence_waiver=WAIVER)
+    assert body["pack"]["status"] == "resolved" and body["pack"]["evidence"] == "repro", body["pack"]
+    ev = load_pack(mono["out"], mono["pack"])["verification"]["evidence"]
+    assert ev["kind"] == "repro" and ev["waiver_unused"] == WAIVER and "waiver" not in ev
+    assert ev["repro"]["repro"] == ["svc/tests/test_calc.py::test_add"]
+    assert "follow_up" not in body["pack"]  # nothing is owed: the test exists and shows it
 
 
 def test_a_passing_patch_leaves_an_extraction_pack_in_progress(mono) -> None:
@@ -536,6 +970,35 @@ def test_a_passing_patch_leaves_an_extraction_pack_in_progress(mono) -> None:
     assert body["passed"] and body["pack"]["status"] == "in_progress", body["pack"]
     data = load_pack(mono["out"], "pack-ext-calc")
     assert data["status"] == "in_progress" and "until no copy is left" in data["status_note"]
+
+
+def test_a_waived_pack_left_in_progress_is_not_told_it_resolved(mono, monkeypatch) -> None:
+    """``follow_up`` opens "Resolved on a waiver": it goes only to a pack that did resolve on one."""
+    from auditor.agent_pack import write_pack
+    from auditor.extraction import build_pack
+
+    copies = [{"repo": "other", "path": "x.py", "symbol": "add", "state": "left"}]
+    write_pack(build_pack("ext-calc", {"target_repo": "mono", "symbol": "add", "title": "Extract add"}, copies),
+               mono["out"])
+    monkeypatch.setattr(evidence, "decide", lambda *a, **k: evidence.Decision(
+        "resolved", "waiver", "evidence waived", {"kind": "waiver", "waiver": WAIVER}))
+    body = _post(patch=FIX + NEW_TEST, pack_id="pack-ext-calc", evidence_waiver=WAIVER)
+    assert body["pack"]["status"] == "in_progress" and body["pack"]["evidence"] == "waiver", body["pack"]
+    assert "follow_up" not in body["pack"]
+
+
+def test_a_passing_patch_leaves_a_readiness_pack_in_progress(mono) -> None:
+    """A readiness pack (#545) is done when its check passes on dev, which only the nightly run sees."""
+    from auditor.agent_pack import load_pack, write_pack
+    from auditor.readiness_packs import build_pack, pack_id
+
+    check = {"id": "ci_type_check", "label": "CI runs a type checker", "status": "fail", "detail": "no CI step"}
+    write_pack(build_pack("mono", check, "d" * 40), mono["out"])
+    pid = pack_id("mono", "ci_type_check")
+    body = _post(patch=FIX + NEW_TEST, pack_id=pid)
+    assert body["passed"] and body["pack"]["status"] == "in_progress", body["pack"]
+    data = load_pack(mono["out"], pid)
+    assert data["status"] == "in_progress" and "until its check passes on dev" in data["status_note"]
 
 
 def test_endpoint_test_that_passes_on_dev_is_not_proof(mono) -> None:
@@ -591,6 +1054,49 @@ def test_endpoint_validates_a_merged_fix_at_an_older_base(mono) -> None:
     ev = load_pack(mono["out"], mono["pack"])["verification"]["evidence"]
     assert ev["base_sha"] == before and ev["base_ref"] == before
     assert ev["repro"]["base"] == {"svc/tests/test_calc.py::test_add": "failed"}
+
+
+def test_a_fix_already_on_dev_when_the_finding_was_made_closes_it_obsolete_not_resolved(mono, monkeypatch) -> None:
+    """2026-12-17: findings re-reported weeks after their fix merged were "resolved" by replaying the old fix at its
+    parent. That proves the old fix, not this finding: the pack is closed obsolete, and no resolve is credited.
+    (A fix merged after the report still resolves: test_endpoint_validates_a_merged_fix_at_an_older_base.)"""
+    from auditor.agent_pack import load_pack
+
+    repo = Path(mono["out"]).parent / "mono"
+    before = _head(repo)
+    (repo / "svc/app/calc.py").write_text((repo / "svc/app/calc.py").read_text().replace("a - b  # bug", "a + b"))
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2020-01-01T00:00:00+00:00")  # merged long before the finding
+    _git(repo, "commit", "-qam", "fix merged long ago")
+    monkeypatch.delenv("GIT_COMMITTER_DATE")
+
+    # the agent's own new test with the old fix: only the fix has to have been on dev
+    body = _post(patch=FIX + NEW_TEST, pack_id=mono["pack"], base_ref=before)
+    assert body["patch_applied"] and body["passed"], body
+    assert body["pack"]["status"] == "obsolete", body["pack"]
+    data = load_pack(mono["out"], mono["pack"])
+    assert data["status"] == "obsolete" and data["status_note"].startswith("already fixed before it was reported")
+    hit = data["verification"]["evidence"]["fixed_before_report"]
+    assert hit["commit"] == _head(repo) and hit["reported_at"]
+
+
+def test_already_on_dev_reads_only_the_fix_and_only_commits_before_the_report(tmp_path: Path) -> None:
+    from auditor.validate_base import already_on_dev, resolve_base
+
+    repo = tmp_path / "r"
+    _write(repo, {"svc/app/calc.py": BASE_FILES["svc/app/calc.py"]})
+    _git(repo, "init", "-q")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "init")
+    (repo / "svc/app/calc.py").write_text((repo / "svc/app/calc.py").read_text().replace("a - b  # bug", "a + b"))
+    _git(repo, "commit", "-qam", "fix")
+    tip = resolve_base(repo)
+    when = "2090-01-01T00:00:00+00:00"
+    assert already_on_dev(tip, FIX + NEW_TEST, when)["commit"] == tip.sha
+    assert already_on_dev(tip, NEW_TEST, when) is None                       # a test alone claims no fix
+    other = FIX.replace("+    return a + b", "+    return b + a")
+    assert already_on_dev(tip, other, when) is None                          # a different fix isn't the one on dev
+    assert already_on_dev(tip, FIX, "2000-01-01T00:00:00+00:00") is None     # nothing on dev that early
+    assert already_on_dev(tip, FIX, "not a time") is None
 
 
 def test_endpoint_refuses_a_base_ref_off_dev(mono) -> None:
@@ -679,6 +1185,22 @@ def test_loose_tests_repro_per_directory_so_one_collection_error_spares_the_rest
     assert any(n.startswith("scripts: the patch's tests produced no results") for n in res.notes)
 
 
+def test_a_tests_only_root_repros_per_directory_so_same_named_modules_never_meet(tmp_path: Path, host_python) -> None:
+    # argus-ci (#839): a root tests/ makes the repo a project, but each tool's test_check.py imports its own
+    # check.py by that name. In one run the second file can't even be collected ("import file mismatch").
+    def tool(d: str, ok: str) -> dict[str, str]:
+        return {f"{d}/check.py": f"def ok():\n    return {ok}\n",
+                f"{d}/test_check.py": ("import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).parent))\n"
+                                       f"import check\n\ndef test_{d}():\n    assert check.ok()\n")}
+    common = {".git/HEAD": "", "tests/properties/test_p.py": "def test_p():\n    pass\n"}
+    base, patched = tmp_path / "base", tmp_path / "patched"
+    _write(base, {**common, **tool("adr", "False"), **tool("typecheck", "False")})
+    _write(patched, {**common, **tool("adr", "True"), **tool("typecheck", "True")})
+    tests = ["adr/test_check.py", "typecheck/test_check.py"]
+    res = evidence.python_repro(patched, _fresh(base, tmp_path), tests, cache_dir=tmp_path / "c")
+    assert sorted(res.repro) == ["adr/test_check.py::test_adr", "typecheck/test_check.py::test_typecheck"], res.notes
+
+
 def _second_bug_pack(mono) -> str:
     from auditor.agent_pack import emit_packs_from_findings
     from auditor.contracts import Finding
@@ -746,8 +1268,8 @@ def test_pack_ids_are_capped(monkeypatch) -> None:
 
 # ── #127: in a multi-pack request each pack is judged on its own tests ───────
 
-def _pack_at(path: str) -> dict:
-    return {"location": {"file_path": path}, "narrative": {"finding_type": "bug"}, "kind": "nightly"}
+def _pack_at(path: str, finding_type: str = "bug") -> dict:
+    return {"location": {"file_path": path}, "narrative": {"finding_type": finding_type}, "kind": "nightly"}
 
 
 def test_for_pack_keeps_only_the_tests_naming_the_packs_module(tmp_path: Path) -> None:
@@ -782,6 +1304,22 @@ def test_decide_names_tests_that_belong_to_other_packs() -> None:
     scoped = evidence.ReproResult(tool="pytest", scoped_out=["tests/test_lease.py::test_b"])
     d = evidence.decide(_pack_at("app/x.py"), tool="pytest", changed=["app/x.py", "tests/test_lease.py"], repro=scoped)
     assert d.status == "unverified" and "none is this pack's own" in d.reason
+
+
+def test_decide_says_when_the_packs_own_tests_had_no_result_on_dev() -> None:
+    """argus-handbook#55: the fix moved code into a new module whose test can't load on dev. The pack's own test
+    passing with the fix and absent on dev is that, not "none is this pack's own" (other packs' tests scoped out)."""
+    own = "web/src/lib/servedPath.test.ts::refuses a sibling directory"
+    repro = evidence.ReproResult(tool="vitest", patched={own: "passed"}, scoped_out=["web/src/lib/docsOpsec.test.ts::x"])
+    d = evidence.decide(_pack_at("web/scripts/check-overflow.mjs"), tool="npm_checks",
+                        changed=["web/scripts/check-overflow.mjs", "web/src/lib/servedPath.test.ts"], repro=repro)
+    assert d.status == "unverified" and "give no result on dev" in d.reason and own in d.reason
+    assert "none is this pack's own" not in d.reason and "evidence_waiver" in d.reason
+    # with a dev result that doesn't fail, it's the usual "none fails on dev"
+    ran = evidence.ReproResult(tool="vitest", patched={own: "passed"}, base={own: "passed"})
+    d = evidence.decide(_pack_at("web/scripts/check-overflow.mjs"), tool="npm_checks",
+                        changed=["web/scripts/check-overflow.mjs", "web/src/lib/servedPath.test.ts"], repro=ran)
+    assert "none of the patch's tests fails on dev" in d.reason
 
 
 def _bug_pack_in(mono, rel: str, title: str) -> str:
@@ -824,6 +1362,16 @@ def test_pack_tests_names_a_packs_evidence_and_refuses_strangers(mono) -> None:
     resp = TestClient(app).post("/audit/validate_patch", json={
         "repo": "mono", "patch": FIX, "pack_ids": [mono["pack"]], "pack_tests": {"pack-typo": ["t.py"]}})
     assert resp.status_code == 422 and "pack-typo" in resp.text
+
+
+def test_a_bare_test_list_names_the_one_pack_and_is_refused_for_several(mono) -> None:
+    other = _bug_pack_in(mono, "svc/app/lease_vetting.py", "lease_vetting lets a metadata address through")
+    named = _post(patch=FIX + NEW_TEST, pack_id=other, pack_tests=["svc/tests/test_calc.py"])
+    assert named["pack"]["status"] == "resolved" and named["pack"]["evidence"] == "repro"
+    for ids in ({"pack_ids": [mono["pack"], other]}, {}):
+        resp = TestClient(app).post("/audit/validate_patch", json={
+            "repo": "mono", "patch": FIX, "pack_tests": ["svc/tests/test_calc.py"], **ids})
+        assert resp.status_code == 422, resp.text
 
 
 def test_pack_tests_name_parametrized_cases_and_class_tests(tmp_path: Path) -> None:
@@ -883,3 +1431,134 @@ def test_a_pack_about_a_test_is_proven_by_changing_that_test(tmp_path: Path) -> 
     assert (d.status, d.kind) == ("resolved", "test_only")
     d = evidence.decide(pack, tool="pytest", changed=changed[:2], repro=other, tests=counts)
     assert d.status == "unverified" and "test_cli.py" in d.reason  # someone else's repro proves nothing here
+
+
+def _owner_trees(tmp_path: Path, dev: str, patched: str, other: str = "") -> tuple[Path, Path]:
+    roots = []
+    for tag, src in (("dev", dev), ("patched", patched)):
+        root = tmp_path / tag
+        (root / "pkg").mkdir(parents=True)
+        (root / "pkg" / "mod.py").write_text(src, encoding="utf-8")
+        (root / "pkg" / "other.py").write_text(other, encoding="utf-8")
+        roots.append(root)
+    return roots[1], roots[0]
+
+
+def test_a_common_keyword_the_patch_adds_to_its_function_is_new_api(tmp_path: Path) -> None:
+    """#283: "timeout" used anywhere in dev made a keyword the patch adds to f() look old, so a test calling
+    f(timeout=5) resolved as repro. The keyword is judged against f itself."""
+    patched, dev = _owner_trees(tmp_path, "def f(x):\n    return x\n", "def f(x, timeout=None):\n    return x\n",
+                          other="timeout = 3\n\ndef g(timeout):\n    return timeout\n")
+    msgs = {"t.py::test_kw": "TypeError: f() got an unexpected keyword argument 'timeout'"}
+    assert evidence.new_api_failures(msgs, patched, dev) == {"t.py::test_kw": "timeout"}
+
+
+def test_a_keyword_dev_already_accepts_is_still_a_real_failure(tmp_path: Path) -> None:
+    patched, dev = _owner_trees(tmp_path, "def f(x, **kw):\n    return x\n", "def f(x, timeout=None, **kw):\n    return x\n")
+    msgs = {"t.py::test_kw": "TypeError: f() got an unexpected keyword argument 'timeout'"}
+    assert evidence.new_api_failures(msgs, patched, dev) == {}
+
+
+def test_an_attribute_is_judged_on_the_class_the_message_names(tmp_path: Path) -> None:
+    patched, dev = _owner_trees(tmp_path, "class Client:\n    def get(self):\n        return 1\n",
+                          "class Client:\n    def get(self):\n        return 1\n\n    def parse(self):\n        return 2\n",
+                          other="def parse(s):\n    return s\n")
+    msgs = {"t.py::test_a": "AttributeError: 'Client' object has no attribute 'parse'"}
+    assert evidence.new_api_failures(msgs, patched, dev) == {"t.py::test_a": "parse"}
+    # set on self in dev already: the patch didn't add it, so the failure is a real one
+    patched, dev = _owner_trees(tmp_path / "b", "class Client:\n    def __init__(self):\n        self.parse = None\n",
+                          "class Client:\n    def __init__(self):\n        self.parse = len\n")
+    assert evidence.new_api_failures(msgs, patched, dev) == {}
+
+
+def test_a_word_only_in_dev_comments_or_strings_is_not_already_used(tmp_path: Path) -> None:
+    patched, dev = _owner_trees(tmp_path, "# frobnicate later\nMSG = 'frobnicate'\n",
+                          "def frobnicate():\n    return 1\n")
+    msgs = {"t.py::test_n": "NameError: name 'frobnicate' is not defined"}
+    assert evidence.new_api_failures(msgs, patched, dev) == {"t.py::test_n": "frobnicate"}
+
+
+def test_an_owner_past_the_vocabulary_cap_still_decides(tmp_path: Path, monkeypatch) -> None:
+    """With f() left out of the sources, "timeout" used elsewhere on dev would make the patch's keyword look old."""
+    real_walk = evidence.os.walk
+    monkeypatch.setattr(evidence.os, "walk", lambda root, *a, **k: (
+        (d, sorted(dirs), sorted(files)) for d, dirs, files in real_walk(root, *a, **k)))
+    dev, patched = tmp_path / "dev", tmp_path / "patched"
+    files = {f"{i:04d}.py": "timeout = 1\n" for i in range(5000)}
+    _write(dev, {**files, "z.py": "def f(x):\n    return x\n"})
+    _write(patched, {**files, "z.py": "def f(x, timeout=None):\n    return x\n"})
+    msgs = {"t::n": "TypeError: f() got an unexpected keyword argument 'timeout'"}
+    assert evidence.new_api_failures(msgs, patched, dev) == {"t::n": "timeout"}
+
+
+def test_an_owner_outside_the_code_falls_back_to_the_vocabulary(tmp_path: Path) -> None:
+    """'dict' is no class of the repo's: the owner can't decide, so the old whole-code rule does."""
+    patched, dev = _owner_trees(tmp_path, "x = {}\n", "x = {}\n\ndef setup(d):\n    d.setup = 1\n")
+    msgs = {"t.py::test_d": "AttributeError: 'dict' object has no attribute 'setup'"}
+    assert evidence.new_api_failures(msgs, patched, dev) == {"t.py::test_d": "setup"}
+
+
+# ── untrusted test paths, inherited attributes, docs-only patches on code packs ──────────────────────────
+
+def test_repro_test_sources_skips_symlink_loops_and_nul_paths(tmp_path: Path) -> None:
+    _write(tmp_path, {"tests/test_ok.py": "def test_ok():\n    pass\n"})
+    (tmp_path / "tests" / "test_loop.py").symlink_to("test_loop.py")  # a patch can add a symlink to itself
+    out = evidence.repro_test_sources(tmp_path, [], ["tests/test_loop.py", "tests/test_\0nul.py", "tests/test_ok.py"])
+    assert [f["path"] for f in out] == ["tests/test_ok.py"]
+
+
+def test_owner_has_follows_local_bases() -> None:
+    src = [("m.py", ("class Base:\n    def setup(self):\n        self.x = 1\n\n"
+                     "class Sub(Base):\n    pass\n\n"
+                     "class Plain:\n    y = 2\n\n"
+                     "class Ext(SomeLibraryModel):\n    pass\n"))]
+    assert evidence._owner_has(src, "attr", "Sub", "x") is True        # set by the base: not missing on Sub
+    assert evidence._owner_has(src, "attr", "Plain", "x") is False      # whole MRO inspected, nowhere defined
+    assert evidence._owner_has(src, "attr", "Ext", "x") is None         # the base isn't here: can't decide
+    assert evidence._owner_has(src, "attr", "Nowhere", "x") is None
+
+
+def test_owner_has_ignores_method_locals_and_nested_defs() -> None:
+    src = [("m.py", ("class C:\n    y: int = 0\n    if True:\n        z = 1\n\n"
+                     "    def run(self, other):\n        x = 1\n        def helper():\n            pass\n"
+                     "        other.w = 2\n        def inner():\n            self.v = 3\n        return x\n"
+                     "    @classmethod\n    def make(cls):\n        cls.u = 4\n"))]
+
+    def has(n: str) -> bool | None:
+        return evidence._owner_has(src, "attr", "C", n)
+
+    assert has("x") is False        # a method's local variable is not an attribute
+    assert has("helper") is False   # nor a def nested in a method
+    assert has("w") is False        # a store on another object
+    assert (has("y"), has("z"), has("run")) == (True, True, True)  # class-level names, guarded ones too
+    assert (has("v"), has("u")) == (True, True)  # self.<name> (in a closure too) and cls.<name>
+
+
+def test_owner_has_skips_comprehension_targets_and_unparsable_files() -> None:
+    """A comprehension's variable is no class attribute, and a file too deep to parse is skipped, not fatal
+    (#42479bbdbb, #1b17e071c6)."""
+    deep = "x = " + "-" * 200000 + "1\n"  # ast.parse raises MemoryError ("parser stack overflowed")
+    src = [("deep.py", "class C:\n    pass\n" + deep), ("m.py", "class C:\n    xs = [i for i in range(3)]\n"),
+           ("g.py", "class G:\n    def __getattribute__(self, n):\n        return 1\n")]
+    assert evidence._owner_has(src, "attr", "C", "i") is False
+    assert evidence._owner_has(src, "attr", "C", "xs") is True
+    assert evidence._owner_has(src, "attr", "G", "anything") is True
+    assert evidence._owner_has([("deep.py", "def f(a):\n    pass\n" + deep)], "kw", "f", "a") is None
+
+
+CODE_PACK = {**BUG, "location": {"file_path": "svc/app/calc.py"}}
+TEST_PACK = {**BUG, "location": {"file_path": "svc/tests/test_calc.py"}}
+CONFIG_PACK = {**BUG, "location": {"file_path": "deploy/compose.yaml"}}
+CONTRACT_CONFIG = {**CONTRACT, "location": {"file_path": "deploy/compose.yaml"}}
+
+
+@pytest.mark.parametrize("pack,status,kind", [
+    (CODE_PACK, "unverified", "none"),     # a README edit doesn't fix calc.py, and skips no repro bar
+    (TEST_PACK, "unverified", "none"),     # nor the test the pack cites
+    (CONFIG_PACK, "unverified", "none"),   # a bug pack citing config still needs a repro
+    (BUG, "unverified", "none"),           # cites nothing
+    (CONTRACT_CONFIG, "resolved", "non_code"),
+])
+def test_docs_only_patch_resolves_only_a_pack_that_needs_no_repro(pack, status, kind) -> None:
+    d = decide(pack, tool="pytest", changed=["README.md", "deploy/compose.yaml"], repro=None)
+    assert (d.status, d.kind) == (status, kind), d.reason

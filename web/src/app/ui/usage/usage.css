@@ -1,0 +1,43 @@
+.usage .bars { display: grid; gap: 10px; }
+.usage .bars .top { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+.usage .bars .name { overflow-wrap: anywhere; }
+.usage .bars .amount { color: var(--text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.usage .bars .track { background: none; }
+.usage .bars .track.of-cap { background: var(--surface-2); }
+.usage .bars .fill { border-radius: 0 4px 4px 0; background: var(--seq-5); }
+.usage .bars .fill.warn { background: var(--warn); }
+.usage .bars .fill.critical { background: var(--critical); }
+.usage .in-cell { display: block; height: 6px; margin-top: 4px; border-radius: 0 3px 3px 0; min-width: 1px; }
+.usage td.wide { min-width: 220px; overflow-wrap: anywhere; }
+
+.usage details.as-table { margin-top: 10px; }
+.usage details.as-table summary { cursor: pointer; font-size: 12px; color: var(--text-secondary); width: fit-content; }
+.usage .line-key { width: 16px !important; height: 0 !important; border-radius: 0 !important; border-top: 2px solid; }
+.usage .line-key.dashed { border-top-style: dashed; }
+
+.usage .heat { display: grid; grid-template-columns: 82px repeat(24, minmax(16px, 1fr)); gap: 2px; min-width: 560px; }
+.usage .heat .h { font-size: 10px; color: var(--text-muted); text-align: center; }
+.usage .heat .d { font-size: 11px; color: var(--text-secondary); white-space: nowrap; align-self: center; }
+.usage .heat .c { height: 18px; border-radius: 3px; background: var(--surface-2); }
+.usage .heat .c:hover { outline: 2px solid var(--text-primary); outline-offset: -1px; }
+.usage .heat-foot { display: flex; flex-wrap: wrap; gap: 6px 20px; align-items: center; margin-top: 8px; font-size: 12px; color: var(--text-secondary); min-height: 20px; }
+.usage .scale { display: inline-flex; align-items: center; gap: 2px; }
+.usage .scale i { width: 20px; height: 10px; border-radius: 2px; }
+.usage .scale span:first-child { margin-right: 6px; } .usage .scale span:last-child { margin-left: 6px; }
+
+.usage tr.group td { font-weight: 600; background: var(--surface-2); }
+.usage th.split, .usage td.split { border-left: 1px solid var(--border); }
+.usage td.num { white-space: nowrap; }
+.usage td.model { padding-left: 22px; }
+.usage .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin: 8px 0 12px; }
+.usage .facts dt { font-size: 12px; color: var(--text-secondary); }
+.usage .facts dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.usage .provider-head { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.usage .provider-head .meta { font-weight: 400; color: var(--text-secondary); }
+
+.usage form.credit { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; margin-top: 14px; }
+.usage form.credit label { display: grid; gap: 3px; font-size: 12px; color: var(--text-secondary); }
+.usage form.credit input { font: inherit; font-size: 13px; padding: 4px 8px; border-radius: 6px; background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border); }
+.usage form.credit input[type="number"] { width: 120px; }
+.usage td.text { min-width: 230px; }
+.usage td.when { min-width: 150px; }

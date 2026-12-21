@@ -33,8 +33,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from argus_cortex.fs import PathRefused, safe_join
+
 from auditor.fsutil import atomic_write_text
 from auditor.agent_pack import (
+    ACTIVE_PACK_STATUSES,
     CHARS_PER_TOKEN,
     DEFAULT_BUNDLE_TOKEN_BUDGET,
     AgentCodingPack,
@@ -42,6 +45,7 @@ from auditor.agent_pack import (
     list_packs,
     load_pack,
 )
+from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
 
@@ -67,29 +71,38 @@ def file_tokens(path: str | Path) -> int:
 
 
 def cited_file(pack: dict[str, Any], repo_path: Path | None = None) -> Path | None:
-    """The pack's cited file; relative paths resolve against the pack's repo path."""
+    """The pack's cited file, under the pack's repo path; None when it has none or the file is outside it.
+
+    The path comes from a finding (model output), so it is only ever read inside the repo: no "..",
+    no absolute path elsewhere, no link out."""
     fp = (pack.get("location") or {}).get("file_path")
-    if not fp:
+    root = (pack.get("repo") or {}).get("path") or repo_path
+    if not fp or not root:
         return None
-    path = Path(fp)
-    if not path.is_absolute():
-        root = (pack.get("repo") or {}).get("path") or repo_path
-        if not root:
-            return None
-        path = Path(root) / path
-    return path
+    try:
+        return safe_join(root, str(fp), allow_absolute=True, label="file_path")
+    except PathRefused:
+        return None
 
 
 def orientation(repo_path: Path) -> tuple[int, list[str]]:
-    """Tokens auto-loaded in every session here, and the CLAUDE.md imports that don't resolve."""
+    """Tokens auto-loaded in every session here, and the CLAUDE.md imports that don't resolve.
+
+    An import is read only where it resolves (links followed) under the repo's parent directory, which holds the
+    suite's sibling checkouts (``@../argus-core/SUITE.md``); one that leads anywhere else, or a ``~`` one, counts as
+    broken."""
     total = sum(file_tokens(repo_path / name) for name in ORIENTATION_FILES)
     claude = repo_path / "CLAUDE.md"
     broken: list[str] = []
     if claude.is_file():
+        real = repo_path.resolve()  # where the repo really is: a linked or relative repo path keeps its own imports
         for ref in _IMPORT_RE.findall(claude.read_text(errors="ignore")):
-            target = Path(ref).expanduser()
-            target = target if target.is_absolute() else (repo_path / target)
-            if target.is_file():
+            rel = ref if ref.startswith("/") else f"{real.name}/{ref}"
+            try:
+                target = safe_join(real.parent, rel, allow_absolute=True, label="CLAUDE.md import")
+            except PathRefused:
+                target = None
+            if target is not None and target.is_file():
                 total += file_tokens(target)
             else:
                 broken.append(ref)
@@ -109,7 +122,10 @@ def measure_repo(
     ecosystem_md: Path | None,
     token_budget: int = DEFAULT_BUNDLE_TOKEN_BUDGET,
 ) -> dict[str, Any]:
-    bundle = build_pack_bundle(output_dir, repo=name, token_budget=token_budget)
+    # Every active pack, as before the bundle's default narrowed to the claimable ones (#670): the saving measures
+    # what a bundle costs against reading the repo, and shouldn't move when packs are claimed.
+    bundle = build_pack_bundle(output_dir, repo=name, token_budget=token_budget,
+                               status=",".join(ACTIVE_PACK_STATUSES))
     cited = sorted(
         {str(f) for s in bundle["specialists"] if s.get("in_brief") and (f := cited_file(s, repo_path))}
     )
@@ -200,11 +216,11 @@ def build_report(
                     ecosystem_md=ecosystem_md, token_budget=token_budget,
                 )
             )
-        except Exception as exc:  # noqa: BLE001 - one bad repo shouldn't sink the metric
-            logger.warning("pack savings: skip %s: %s", name, exc)
+        except Exception as exc:  # one bad repo shouldn't sink the metric
+            logger.warning("pack savings: skip %s: %s", name, exc, exc_info=True)
     index = Path(output_dir) / "agent_packs" / "INDEX.json"
     try:
-        idx = json.loads(index.read_text())
+        idx = json.loads(index.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         idx = {}
     return {
@@ -256,7 +272,9 @@ def refresh(
     """Measure, write the report and append the summary to the history file."""
     out = _out(output_dir)
     if ecosystem_md is None:
-        default = Path(__file__).resolve().parents[1] / "ecosystem" / "ecosystem.md"
+        from auditor.profile import ecosystem_doc
+
+        default = ecosystem_doc()
         ecosystem_md = default if default.is_file() else None
     report = build_report(out, repos if repos is not None else _ecosystem_repos(), ecosystem_md=ecosystem_md)
     out.mkdir(parents=True, exist_ok=True)
@@ -280,21 +298,21 @@ def refresh_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
     try:
         s = refresh(output_dir=output_dir)["summary"]
         return {"session_saving": s["session_saving"], "median_saving_vs_targeted": s["median_saving_vs_targeted"]}
-    except Exception as exc:  # noqa: BLE001 — pipeline tail: never fail the caller over the metric
-        logger.warning("pack savings refresh failed: %s", exc)
+    except Exception as exc:  # pipeline tail: never fail the caller over the metric
+        logger.warning("pack savings refresh failed: %s", exc, exc_info=True)
         return {"error": str(exc)[:300]}
 
 
 def load_report(output_dir: str | Path | None = None) -> dict[str, Any] | None:
     try:
-        return json.loads(report_path(output_dir).read_text())
+        return json.loads(report_path(output_dir).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
 
 
 def load_history(output_dir: str | Path | None = None, *, limit: int = 365) -> list[dict[str, Any]]:
     try:
-        lines = history_path(output_dir).read_text().splitlines()
+        lines = read_text_lenient(history_path(output_dir)).splitlines()  # a bad byte spoils only its row
     except OSError:
         return []
     if limit <= 0:

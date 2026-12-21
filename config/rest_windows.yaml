@@ -7,6 +7,7 @@ windows:
     start: "00:30"
     end: "06:00"
 wrap_up_before_end_minutes: 20
-# Soft wait for in-flight workers after freeze (seconds).
+# After the freeze, running workers get this long (seconds) to finish and keep their results; one still running is
+# recorded as cancelled and the session wraps up without it (conductor.workers.run_workers_parallel).
 inflight_grace_s: 120
 max_tasks_per_session: 12

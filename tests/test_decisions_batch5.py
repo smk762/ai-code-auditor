@@ -66,3 +66,16 @@ def test_a_claim_landing_mid_close_is_not_overwritten(tmp_path: Path, monkeypatc
     close_idle(tmp_path, "pack-x", "obsolete", "gone")
     t.join(5)
     assert real_load(tmp_path, "pack-x")["status"] == "claimed"
+
+
+def test_load_decisions_rejects_non_object_top_level_json(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-17ae87ca00: valid JSON whose top level is not an object must raise ValueError."""
+    import pytest
+
+    from auditor.decisions import load_decisions
+
+    for raw in ("[]", '"hello"', "42", "null"):
+        p = tmp_path / "decisions.json"
+        p.write_text(raw, encoding="utf-8")
+        with pytest.raises(ValueError, match="object"):
+            load_decisions(p)

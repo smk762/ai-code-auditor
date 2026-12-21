@@ -1,11 +1,17 @@
 """Write finding classes onto packs (#53), so class packs (#54) can group them by the guard that
 would eliminate them.
 
-Only the classifier that met the gate writes: Haiku, Sonnet and Opus with the frozen, measured
-prompt, and a class is written only when all three agree and the class has a guard. Everything
-else stays unclassified. Each pack's answers are cached by a hash of its title and description in
-``reports/_classes/pack_classes.json``, so a pack is paid for once and re-emits are free. A pack
-whose text changed is asked again, and a class that no longer holds is removed.
+The writer is Haiku, Sonnet and Opus with the frozen, measured prompt, and a class is written only
+when all three agree and the class has a guard. Everything else stays unclassified. These classes are
+**unverified**: the classifier passed the gate on a held-out set its prompt had been shaped against,
+and on a fresh blind set its written classes agreed with hand labels about 55% of the time (95% is the
+gate). They stay because imperfect grouping beats none. That is safe because a class guard closes a
+child only on rule evidence (``class_packs.judge_child``), never on the class alone. The pack page marks
+a model-given class unverified (``by`` starts ``consensus:``). Each pack's answers are cached by a hash of its title and description in
+``reports/_classes/pack_classes.json``, with the prompt version that gave them, so a pack is paid for
+once and re-emits are free. A pack whose text changed is asked again, and a class that no longer holds
+is removed. After a prompt version bump, only the packs whose earlier answers it must reconsider are
+asked again (``finding_class_llm.RECONSIDER``).
 
 The class goes on ``governance.finding_class`` as ``{id, guard, by, text_sha}`` and in INDEX.json.
 """
@@ -25,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 CACHE = "pack_classes.json"
 NON_FINDING_KINDS = frozenset({"world_model", "architecture", "extraction", "invariants", "class_guard",
-    "module_cycle", "private_import"})
+    "module_cycle", "private_import", "readiness", "rule_fix"})
 BY = f"consensus:cls-{llm.PROMPT_VERSION}"
 
 
@@ -40,7 +46,10 @@ def text_sha(title: str, desc: str) -> str:
 def _row(pack: dict[str, Any]) -> dict[str, Any]:
     nar = pack.get("narrative") or {}
     title, desc = str(nar.get("title") or ""), str(nar.get("description") or "")
-    return {"id": pack["work_item_id"], "title": title, "desc": desc, "sha": text_sha(title, desc)}
+    from auditor.finding_class import pack_rel_path
+
+    return {"id": pack["work_item_id"], "title": title, "desc": desc, "path": pack_rel_path(pack),
+            "sha": text_sha(title, desc)}
 
 
 def _load_cache(output_dir: Path) -> dict[str, dict[str, Any]]:
@@ -88,9 +97,36 @@ def static_class(pack: dict[str, Any]) -> str:
     return m.cls if m.rule.startswith("static:") else UNCLASSIFIED
 
 
+def _version(entry: dict[str, Any] | None) -> str:
+    return str((entry or {}).get("v") or "v1")  # entries from before versioning are v1's
+
+
 def _votes(entry: dict[str, Any] | None, sha: str) -> dict[str, str]:
-    """The answers cached for this text (empty when the text changed since)."""
-    return dict((entry or {}).get("votes") or {}) if (entry or {}).get("sha") == sha else {}
+    """The answers cached for this text: empty when the text changed since, or when an earlier prompt gave them and
+    the current one must ask again (``finding_class_llm.RECONSIDER``: some model named a class it carved up, the
+    earlier answers are incomplete, or the version lists nothing it keeps)."""
+    if (entry or {}).get("sha") != sha:
+        return {}
+    votes = dict((entry or {}).get("votes") or {})
+    if _version(entry) == llm.PROMPT_VERSION:
+        return votes
+    carved = llm.RECONSIDER.get(llm.PROMPT_VERSION)
+    if carved is None or not all(votes.get(m) for m in llm.MODELS) or carved & set(votes.values()):
+        return {}
+    return votes
+
+
+def _kept(entry: dict[str, Any] | None, sha: str) -> dict[str, str] | None:
+    """The class an earlier, complete consensus gave this same text, held while a newer prompt is asked again (#650):
+    ``{"class", "v"}``, or None. A pack keeps it until a complete new consensus replaces it, so a version bump or a
+    batch that fails part-way never strips a class it had. Text that changed since keeps nothing."""
+    e = entry or {}
+    if e.get("sha") != sha:
+        return None
+    if e.get("class"):
+        return {"class": str(e["class"]), "v": _version(e)}
+    k = e.get("kept")
+    return {"class": str(k["class"]), "v": str(k.get("v") or "v1")} if isinstance(k, dict) and k.get("class") else None
 
 
 def run(output_dir: str | Path, *, dry_run: bool = False, mode: str = "batch", runner_factory: Any = None,
@@ -107,7 +143,7 @@ def run(output_dir: str | Path, *, dry_run: bool = False, mode: str = "batch", r
     rows = [_row(p) for p in packs]
     todo = [] if system is None else sorted(
         (r for r in rows if not static[r["id"]]
-         and ((cache.get(r["id"]) or {}).get("sha") != r["sha"] or "class" not in (cache.get(r["id"]) or {}))),
+         and ("class" not in (cache.get(r["id"]) or {}) or not _votes(cache.get(r["id"]), r["sha"]))),
         key=lambda r: r["id"])
     # Per model, only the rows it hasn't answered yet: answers are cached as each model returns,
     # so a run that fails part-way keeps what it already paid for.
@@ -126,21 +162,27 @@ def run(output_dir: str | Path, *, dry_run: bool = False, mode: str = "batch", r
                                     runner=runner_factory() if runner_factory else None)
             cost += res.get("cost_usd") or 0.0
             preds = list(res.get("preds") or [])
+            # A short or long reply was still paid for. The overlapping prefix lines up with the packs
+            # sent first (a truncation) and extras past the packs have no row, so keep that prefix.
+            # Packs with no answer here are asked again; a cached vote is not sent again next run.
             if len(preds) != len(need[m]):
-                logger.warning("pack classes: %s returned %d answers for %d packs; asking again next run",
+                logger.warning("pack classes: %s returned %d answers for %d packs; keeping the aligned prefix",
                                m, len(preds), len(need[m]))
-                continue
-            for r, v in zip(need[m], preds, strict=True):
+            n = min(len(preds), len(need[m]))
+            for r, v in zip(need[m][:n], preds[:n], strict=True):
                 if not v:
                     continue  # a failed request: ask again next run rather than cache a non-answer
-                votes = _votes(cache.get(r["id"]), r["sha"])
+                prev = cache.get(r["id"])
+                votes = _votes(prev, r["sha"])
                 votes[m] = v
-                cache[r["id"]] = {"sha": r["sha"], "votes": votes}
+                cache[r["id"]] = {"sha": r["sha"], "votes": votes, "v": llm.PROMPT_VERSION}
+                if kept := _kept(prev, r["sha"]):
+                    cache[r["id"]]["kept"] = kept
             _save_cache(out, cache)
         for r in todo:
             votes = _votes(cache.get(r["id"]), r["sha"])
             if votes and all(votes.get(m) for m in llm.MODELS):
-                cache[r["id"]] = {"sha": r["sha"], "votes": votes, "class": decide(votes)}
+                cache[r["id"]] = {"sha": r["sha"], "votes": votes, "class": decide(votes), "v": llm.PROMPT_VERSION}
         _save_cache(out, cache)
     tax = taxonomy()
     written = removed = 0
@@ -153,11 +195,15 @@ def run(output_dir: str | Path, *, dry_run: bool = False, mode: str = "batch", r
             if data is None or _row(data)["sha"] != r["sha"]:
                 continue  # gone, or its text changed since: the next run classifies the new text
             hit = cache.get(r["id"]) or {}
-            by = BY
+            by = f"consensus:cls-{_version(hit)}"  # a kept earlier answer says which prompt gave it
             if static[r["id"]]:
                 cls, by = static[r["id"]], f"static:{(data.get('provenance') or {}).get('source', '')}"
+            elif _votes(hit, r["sha"]) and "class" in hit:  # a complete consensus for the current prompt
+                cls = hit["class"]
+            elif kept := _kept(hit, r["sha"]):  # asked again, not all answers in yet: keep the earlier class
+                cls, by = kept["class"], f"consensus:cls-{kept['v']}"
             else:
-                cls = hit.get("class") if hit.get("sha") == r["sha"] else UNCLASSIFIED
+                cls = UNCLASSIFIED
             cur = ((data.get("governance") or {}).get("finding_class") or {})
             want = ({"id": cls, "guard": tax.get(cls).guard, "by": by, "text_sha": r["sha"]}  # type: ignore[union-attr]
                     if cls and tax.get(cls) else None)

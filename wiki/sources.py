@@ -1,4 +1,8 @@
-"""Source files of a repo and the structure facts read from them (no LLM)."""
+"""Source files of a repo and the structure facts read from them (no LLM).
+
+Only the scanner's source extensions are read (``repo_scanner.SOURCE_EXTENSIONS``), so a repo written in
+YAML, Terraform, Jinja or shell gets no wiki pages yet.
+"""
 from __future__ import annotations
 
 import ast

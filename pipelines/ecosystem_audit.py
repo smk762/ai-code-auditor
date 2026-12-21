@@ -6,12 +6,10 @@ import sys
 import time
 from pathlib import Path
 
-logger = logging.getLogger(__name__)
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from auditor.archive import archive_reports
-from auditor.auth import enforce_role
+from auditor.auth import enforce_cli_role
 from auditor.config import load_architecture_rules, load_ecosystem_config
 from auditor.contracts import CodeUnit
 from auditor.locks import pipeline_lock
@@ -49,6 +47,9 @@ from patterns.pattern_miner import mine_patterns
 from patterns.pattern_proposer import propose_extraction_candidates, propose_patterns
 from patterns.pattern_scorer import score_pattern_prevalence
 from semantic.embedding_index import EmbeddingIndex
+
+logger = logging.getLogger(__name__)
+
 
 def _write_ecosystem_report(
     output_dir: str,
@@ -113,7 +114,8 @@ def _scan_and_extract(
             units: list[CodeUnit] = []
             for file_path in files:
                 units.extend(extract_code_units(repo.name, file_path))
-        except Exception as repo_exc:  # noqa: BLE001 — one bad repo must not stop the ecosystem pass
+        except Exception as repo_exc:  # one bad repo must not stop the ecosystem pass
+            logger.warning("ecosystem audit: %s failed: %s", repo.name, repo_exc, exc_info=True)
             upsert_repo_run(meta.run_id, repo.name, "failed", attempts=1, error_message=str(repo_exc))
             write_checkpoint("ecosystem-audit", meta.run_id, repo.name, "failed", {"error": str(repo_exc)})
             meta.add_error(f"{repo.name}: {repo_exc}")
@@ -132,6 +134,9 @@ def _scan_and_extract(
 
 
 def run() -> None:
+    from auditor.profile import refuse
+
+    refuse("the ecosystem run")  # public or suite-only (auditor/profile.py)
     cfg = load_ecosystem_config()
     setup_logging(level=cfg.log_level, log_file_path=cfg.log_file_path, output_dir=cfg.output_dir)
     rules = load_architecture_rules()
@@ -152,9 +157,7 @@ def run() -> None:
         graph = GraphBuilder(cfg.graph_db_path)
         settings = get_settings()
         require_auth(cfg.auth_mode, cfg.auth_code_env, provided_code=os.getenv("AI_AUDIT_AUTH_CODE_INPUT", ""))
-        auth_token = os.getenv("AI_AUDIT_AUTH_TOKEN", "")
-        if auth_token:
-            enforce_role(auth_token, "admin", "pipeline:ecosystem-run")
+        enforce_cli_role(cfg.auth_mode, os.getenv("AI_AUDIT_AUTH_TOKEN", ""), "admin", "pipeline:ecosystem-run")
         logger.info("Recording run %s in database …", meta.run_id)
         record_run_start(meta.run_id, "ecosystem-audit")
         meta.current_stage = "scan_and_extract"
@@ -163,13 +166,14 @@ def run() -> None:
             "Acquiring distributed pipeline lock (set REDIS_URL to a reachable host; "
             "or rely on no-lock fallback if REDIS_LOCK_REQUIRED is not set) …"
         )
-        with pipeline_lock("ecosystem-audit", ttl_s=7200):
+        with pipeline_lock("ecosystem-audit", ttl_s=7200) as lock:
             logger.info("Pipeline lock step complete — starting scan of %d repo(s) …", len(cfg.repos))
             resume_run_id = os.getenv("AI_AUDIT_RESUME_RUN_ID", "")
             completed = completed_repos_for_run("ecosystem-audit", resume_run_id) if resume_run_id else set()
             t0 = time.monotonic()
             _scan_and_extract(cfg.repos, meta, completed, all_units, repo_roots, repo_files)
             meta.mark_stage("scan_and_extract", int((time.monotonic() - t0) * 1000), status="partial_success" if meta.errors else "success")
+            lock.ensure_held()  # each stage writes shared state: stop as soon as the lock is gone
             meta.current_stage = "graph_and_embedding_index"
             record_run_progress(meta)
             logger.info(
@@ -185,6 +189,7 @@ def run() -> None:
                 raise RuntimeError(f"Embedding provider health check failed: {reason}")
             embedding_index.rebuild(all_units)
             meta.mark_stage("graph_and_embedding_index", int((time.monotonic() - t1) * 1000))
+            lock.ensure_held()  # each stage writes shared state: stop as soon as the lock is gone
             meta.current_stage = "pattern_mining"
             record_run_progress(meta)
             logger.info("Pattern mining and duplicate detection …")
@@ -221,11 +226,12 @@ def run() -> None:
 
             try:
                 annotate_copy_risk(extraction_candidates, repo_roots, load_prs_cache(cfg.output_dir))
-            except Exception as exc:  # noqa: BLE001 — the candidates still go out, unranked by copy risk
-                logger.warning("copy risk not computed: %s", exc)
+            except Exception as exc:  # the candidates still go out, unranked by copy risk
+                logger.warning("copy risk not computed: %s", exc, exc_info=True)
             write_extraction_candidates_yaml(extraction_candidates, output_dir=cfg.output_dir, ecosystem_name="smk-stack")
             write_extraction_candidates_markdown(extraction_candidates, output_dir=cfg.output_dir)
             meta.mark_stage("pattern_mining", int((time.monotonic() - t2) * 1000))
+            lock.ensure_held()  # each stage writes shared state: stop as soon as the lock is gone
             meta.current_stage = "governance_and_reports"
             record_run_progress(meta)
             logger.info("Architecture / governance and report generation …")
@@ -241,10 +247,12 @@ def run() -> None:
             boundary_violations = detect_boundary_violations(
                 duplicate_clusters=duplicate_clusters,
                 domain_ownership=rules.get("domain_ownership", []),
+                service_roles=rules.get("service_roles", []),
             )
             observed_call_edges = analyze_call_graph(
                 repo_files=repo_files,
                 call_graph_rules=rules.get("call_graph_rules", {}),
+                service_roles=rules.get("service_roles", []),
             )
             call_graph_violations = violations_from_edges(observed_call_edges)
             service_role_violations = detect_ui_in_worker(

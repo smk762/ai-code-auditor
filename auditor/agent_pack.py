@@ -7,31 +7,28 @@ Agents discover them via ``GET /audit/packs`` (list/search) and
 from __future__ import annotations
 
 import hashlib
-import hmac
 import json
 import logging
 import os
 import re
 import shlex
 import threading
-import time
 from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, TypeGuard, get_args
+from urllib.parse import quote
 
 import yaml
+from argus_cortex.fs import PathRefused, safe_join
 
-try:  # libyaml's C loader parses packs several times faster than the pure-Python one
-    from yaml import CSafeLoader as _YamlLoader
-except ImportError:  # pragma: no cover — PyYAML built without libyaml
-    from yaml import SafeLoader as _YamlLoader
-
-from auditor import rule_fixes, workaround
+from auditor import action_log, rule_fixes, secret_screen, untrusted, workaround, yamlio
+from auditor.callers import brief_lines as callers_brief_lines, compact_line as callers_compact_line, pack_callers
 from auditor.contracts import Finding, RuleViolation, utc_now_iso
 from auditor.fsutil import atomic_write_text
-from auditor.finding_match import reworded_score
+from auditor.finding_match import came_back_score, reworded_score
 from auditor.repo_paths import rel_path
 from auditor.validator import suggest_test_commands
 
@@ -41,20 +38,31 @@ PACK_VERSION = 1
 _SNIPPET_RADIUS = 12
 _SEVERITY_SCORE = {"CRITICAL": 1.0, "HIGH": 0.85, "MEDIUM": 0.55, "LOW": 0.3, "INFO": 0.1}
 
-PACK_STATUSES = ("open", "claimed", "in_progress", "unverified", "resolved", "wontfix", "obsolete")
-DEFAULT_PACK_STATUS = "open"
+PackStatus = Literal["open", "claimed", "in_progress", "unverified", "resolved", "wontfix", "obsolete"]
+PACK_STATUSES: tuple[PackStatus, ...] = get_args(PackStatus)
+DEFAULT_PACK_STATUS: PackStatus = "open"
 # Statuses a consuming agent should still pick up (resolved/wontfix are closed).
 # unverified: validate_patch passed without the evidence the pack needs (#58); still open work.
-ACTIVE_PACK_STATUSES = ("open", "claimed", "in_progress", "unverified")
+ACTIVE_PACK_STATUSES: tuple[PackStatus, ...] = ("open", "claimed", "in_progress", "unverified")
+# What a bundle offers by default: the packs a claim can take. A held (claimed, in progress) pack offered there
+# is a 409 waiting to happen: one agent walked 28 of them in a row (2026-12, the action log's refusals).
+BUNDLE_STATUSES: tuple[PackStatus, ...] = ("open", "unverified")
+
+
+def is_pack_status(v: object) -> TypeGuard[PackStatus]:
+    """The one check that turns a status from a file, a request or a CLI argument into a :data:`PackStatus`."""
+    return v in PACK_STATUSES
+
+
 _STATUS_HISTORY_MAX = 20
 # Dedupe: a re-found issue (same repo and file, reworded title, earlier emit) reuses the existing
 # pack. Resolved packs are not merge targets: an issue that comes back after a fix gets a fresh
 # open pack instead of hiding under "resolved". Kinds whose titles don't describe the issue
 # (architecture titles are "repo: path:line") dedupe on exact id only.
 # obsolete (closed by pack GC, #67) is a target so a re-found issue reopens its own pack instead of a twin.
-_MERGE_INTO_STATUSES = ("in_progress", "claimed", "unverified", "wontfix", "open", "obsolete")  # keeper preference order
+_MERGE_INTO_STATUSES: tuple[PackStatus, ...] = ("in_progress", "claimed", "unverified", "wontfix", "open", "obsolete")  # keeper preference order
 _NO_TITLE_MATCH_KINDS = frozenset({"architecture", "extraction", "world_model", "invariants", "class_guard",
-    "module_cycle", "private_import"})
+    "module_cycle", "private_import", "readiness", "rule_fix"})
 
 # Bundle sizing: token_budget is approximated as chars / CHARS_PER_TOKEN.
 CHARS_PER_TOKEN = 4
@@ -66,6 +74,12 @@ _TRUNCATION_MARK = "\n…[truncated]"
 # Structural packs (#154). "Prefer minimal patches" is wrong for them: the smallest patch for a cycle
 # is another lazy import, which hides it.
 STRUCTURE_KINDS = frozenset({"module_cycle", "private_import"})
+# Packs that aren't a copy of someone's code: guard and person tasks, context, structure, CI readiness.
+ROOTLESS_KINDS = _NO_TITLE_MATCH_KINDS
+# Asked on every finding pack's brief: a pack is one copy, and the example it copied makes the next one.
+ROOT_EXAMPLE_ASK = ("Copied code? If the flagged code copies a pattern from elsewhere in the repo, fixed or not, say so "
+                    "in this pack's feedback: category `root_example`, `copied_from` the `path:line` of the original, "
+                    "so the root gets fixed, not only this copy.")
 _STRUCTURE_GUIDANCE = """## How to fix structure
 Fix it from first principles, not with the smallest diff:
 - Which layer should each module be at, and who may use whom? For a private name: why does the other module
@@ -75,7 +89,7 @@ Fix it from first principles, not with the smallest diff:
 - Keep behaviour the same.
 - Put a before/after diagram of the modules in the PR.
 
-Do not auto-merge."""
+Merge only as the house rules say: through the server's merge route."""
 
 PACK_DISCOVERY: dict[str, str] = {
     "list": "/audit/packs",
@@ -105,7 +119,7 @@ class AgentCodingPack:
     repair: dict[str, Any] = field(default_factory=dict)
     provenance: dict[str, Any] = field(default_factory=dict)
     pack_version: int = PACK_VERSION
-    status: str = DEFAULT_PACK_STATUS
+    status: PackStatus = DEFAULT_PACK_STATUS
     status_note: str = ""
     status_updated_at: str = ""
     status_history: list[dict[str, Any]] = field(default_factory=list)
@@ -118,9 +132,8 @@ class AgentCodingPack:
     @classmethod
     def from_dict(cls, data: dict[str, Any], *, fallback_id: str = "") -> "AgentCodingPack":
         """Rebuild a pack from its YAML/JSON dict (tolerates legacy packs without status)."""
-        status = str(data.get("status") or DEFAULT_PACK_STATUS)
-        if status not in PACK_STATUSES:
-            status = DEFAULT_PACK_STATUS
+        raw = str(data.get("status") or DEFAULT_PACK_STATUS)
+        status: PackStatus = raw if is_pack_status(raw) else DEFAULT_PACK_STATUS
         history = data.get("status_history")
         return cls(
             work_item_id=str(data.get("work_item_id") or fallback_id),
@@ -145,16 +158,18 @@ class AgentCodingPack:
 
     def apply_status(self, status: str, note: str = "") -> None:
         """Set lifecycle status in place and append a bounded history entry."""
-        if status not in PACK_STATUSES:
+        if not is_pack_status(status):
             raise ValueError(f"invalid pack status {status!r}; expected one of {PACK_STATUSES}")
         now = utc_now_iso()
         self.status = status
         self.status_note = note
         self.status_updated_at = now
-        self.status_history = [
-            *self.status_history,
-            {"status": status, "note": note, "at": now},
-        ][-_STATUS_HISTORY_MAX:]
+        entry = {"status": status, "note": note, "at": now}
+        if rid := action_log.request_id():  # the API write that made this change (#269)
+            entry["request"] = rid
+        if who := action_log.agent():  # the agent its token names (#270), never a self-reported one
+            entry["agent"] = who
+        self.status_history = [*self.status_history, entry][-_STATUS_HISTORY_MAX:]
 
     def layer(self) -> str:
         """world_model = compressed topology/memory; specialist = actionable coding work."""
@@ -183,7 +198,12 @@ class AgentCodingPack:
             "url": url,
             "detected_at": (self.provenance or {}).get("detected_at", ""),
             "status_updated_at": self.status_updated_at or "",
+            # which note closed a wontfix pack, to tell a bulk close (#645) without reading every pack
+            **({"note_key": _wontfix_key(self.status_note) if (self.status_note or "").strip() else ""}
+               if self.status == "wontfix" else {}),
             "draft_pr_url": (self.repair or {}).get("draft_pr_url") or "",
+            # a diff audit's finding: on a line the diff added, or older code beside it (#617)
+            **({"diff_origin": o} if (o := (self.provenance or {}).get("diff_origin")) else {}),
             # an extraction's directories ("repo/dir"), one per copy: the areas it consolidates (#60)
             **({"areas": sorted({f"{c.get('repo')}/{os.path.dirname(str(c.get('path') or ''))}"
                                  for c in ((self.governance or {}).get("extraction") or {}).get("copies") or []
@@ -199,6 +219,21 @@ class AgentCodingPack:
             return path[len(root) + 1:]
         name = str((self.repo or {}).get("name") or "")
         return rel_path(name, path) if name and path.startswith("/") and f"/{name}/" in path else path
+
+    def requires_python(self) -> str:
+        """``requires-python`` of the Python project holding the cited file, read from the repo's mirror, or "".
+        A finding about behaviour only a Python the project excludes has (``ast.parse`` raising ``ValueError`` on
+        NUL bytes before 3.12) is no bug there, and its fix proves nothing (#700). The value is the repo's text."""
+        from auditor.validator import project_root, requires_python
+
+        rel, root = self.shown_path(), str((self.repo or {}).get("path") or "")
+        if not rel.endswith(".py") or not root or rel.startswith("/") or ".." in Path(rel).parts:
+            return ""
+        try:
+            tree = Path(root)
+            return _one_line(requires_python(project_root(tree, rel)))[:80] if tree.is_dir() else ""
+        except (OSError, ValueError, RuntimeError):
+            return ""
 
     def _brief_text(self) -> tuple[str, list[str], list[str]]:
         """Recommendation, acceptance criteria and commands as a brief shows them."""
@@ -217,16 +252,24 @@ class AgentCodingPack:
             cmds = [c for c in cmds if c != bare and not c.startswith(f"{bare} ")]
         return shown, criteria, cmds
 
-    def to_brief_md(self) -> str:
+    def _where(self) -> str:
+        loc = self.location or {}
+        return (f"`{_one_line(self.shown_path())}`:{loc.get('line', 0)}"
+                + (f" (`{_one_line(loc.get('symbol'))}`)" if loc.get("symbol") else ""))
+
+    def to_brief_md(self, *, note: bool = True, link_base: str = "") -> str:
+        """The full brief. Everything that comes from the scanned repo (title, path, the finding's text, evidence,
+        code, commands built from paths, earlier attempts' failures) is inside an :func:`untrusted.block` (#272);
+        the headings, ids and what closes the pack are ours."""
         recommendation, criteria, cmds = self._brief_text()
         sev = (self.priority or {}).get("severity", "MEDIUM")
         title = _one_line((self.narrative or {}).get("title", self.work_item_id))
         repo = (self.repo or {}).get("name", "")
         loc = self.location or {}
+        objective = (self.narrative or {}).get("description") or (self.narrative or {}).get("recommendation") or title
         lines = [
-            f"# Agent Work Pack: {title}",
+            f"# Agent Work Pack `{self.work_item_id}`",
             "",
-            f"- **id:** `{self.work_item_id}`",
             f"- **kind:** {self.kind}",
             f"- **severity:** {sev}",
             f"- **status:** {self.status or DEFAULT_PACK_STATUS}",
@@ -234,58 +277,64 @@ class AgentCodingPack:
             *([f"- **class:** `{fc_}` (guard task: `{(self.governance or {}).get('class_parent')}`)"]
               if (fc_ := ((self.governance or {}).get("finding_class") or {}).get("id"))
               and (self.governance or {}).get("class_parent") else []),
-            f"- **location:** `{self.shown_path()}`:{loc.get('line', 0)}"
-            + (f" (`{loc.get('symbol')}`)" if loc.get("symbol") else ""),
+            *(["", untrusted.NOTE] if note else []),
             "",
-            "## Objective",
-            (self.narrative or {}).get("description")
-            or (self.narrative or {}).get("recommendation")
-            or title,
+            "## Finding",
+            untrusted.block(f"Title: {title}\nLocation: {self._where()}\n\n{objective}"),
             "",
             "## Recommendation",
-            recommendation or "(none)",
-            "",
-            "## Acceptance criteria",
+            untrusted.block("\n".join([recommendation or "(none)", "", "Acceptance criteria:",
+                                        *([f"- {c}" for c in criteria]
+                                          or ["- Fix the finding without regressing related paths."])])),
         ]
-        lines.extend([f"- {c}" for c in criteria] or ["- Fix the finding without regressing related paths."])
-        lines.append("")
-        lines.append("## Evidence")
         evidence = loc.get("evidence") or (self.narrative or {}).get("description") or ""
         if evidence:
-            lines.extend(_fenced(str(evidence)[:2000]))
+            lines.extend(["", "## Evidence", untrusted.block(str(evidence)[:2000])])
         snippet = loc.get("code_snippet") or ""
         if snippet:
-            lines.extend(["", "## Code snippet", *_fenced(str(snippet)[:3000])])
+            lines.extend(["", "## Code snippet", untrusted.block(str(snippet)[:3000])])
         impact = self.impact or {}
         call_path = impact.get("call_path") or []
         if call_path:
-            lines.extend(["", "## Call path", *[f"- {p}" for p in call_path]])
+            lines.extend(["", "## Call path", untrusted.block("\n".join(f"- {_one_line(p)}" for p in call_path))])
+        if callers := impact.get("callers"):
+            lines.extend(["", "## Callers", untrusted.block("\n".join(callers_brief_lines(callers)))])
         verify = self.verification or {}
         if cmds:
-            lines.extend(["", "## Verify", *[f"- `{c}`" for c in cmds]])
+            lines.extend(["", "## Verify", untrusted.block("\n".join(f"- {_one_line(c)}" for c in cmds))])
+        if py := self.requires_python():
+            lines.extend(["", "## Supported Python", untrusted.block(f"requires-python: {py}"), _PYTHON_ASK])
         lines.extend(["", "## Done means", f"- {self.done_means()}"])
+        if self.kind not in ROOTLESS_KINDS:
+            lines.append(f"- {ROOT_EXAMPLE_ASK}")
+        if self.kind == "class_guard" and (cov := (self.governance or {}).get("class_coverage")):
+            from auditor.class_coverage import coverage_brief
+
+            # repo names and our own counts: no text from a scanned repo except an exemption's reason
+            head, *rows = coverage_brief(cov)
+            lines.extend(["", "## Coverage", head, *([untrusted.block("\n".join(rows))] if rows else [])])
         last = verify.get("evidence") or {}
         if self.status == "unverified" and last.get("reason"):
-            lines.append(f"- Last validate_patch passed but didn't prove the fix: {last['reason']}")
+            lines.extend(["- Last validate_patch passed but didn't prove the fix:", untrusted.block(str(last["reason"]))])
         attempts = self.attempts()
         if attempts:
             lines.extend(["", f"## Earlier attempts ({len(attempts)}, newest first)",
-                          *[f"- {_attempt_line(a)}" for a in attempts[-BRIEF_ATTEMPTS:][::-1]]])
+                          untrusted.block("\n".join(f"- {_attempt_line(a)}" for a in attempts[-BRIEF_ATTEMPTS:][::-1]))])
         rules = (self.governance or {}).get("architecture_rules_hit") or []
         if rules:
-            lines.append("")
-            lines.append("## Architecture constraints")
-            for rule in rules:
-                if isinstance(rule, dict):
-                    lines.append(f"- {rule.get('rule_name', rule)}: {rule.get('evidence', '')}")
-                else:
-                    lines.append(f"- {rule}")
-        pack_url = (self.repair or {}).get("pack_url") or ""
+            hits = [f"- {_one_line(r.get('rule_name', r))}: {_one_line(r.get('evidence', ''))}" if isinstance(r, dict)
+                    else f"- {_one_line(r)}" for r in rules]
+            lines.extend(["", "## Architecture constraints", untrusted.block("\n".join(hits))])
+        # *link_base* is the API's base now: a stored pack_url keeps the base of the run that wrote it, and 805 open
+        # packs still linked a plain-http LAN address after the API moved to https (#346).
+        pack_url = (f"{link_base.rstrip('/')}/audit/packs/{self.work_item_id}" if link_base
+                    else (self.repair or {}).get("pack_url") or "")
         if pack_url:
             lines.extend(["", f"Full pack: {pack_url}"])
         lines.append("")
         lines.append(_STRUCTURE_GUIDANCE if self.kind in STRUCTURE_KINDS
-                     else "Do not auto-merge. Prefer minimal patches with citations.")
+                     else "Merge only as the house rules say: through the server's merge route. Prefer minimal patches with "
+                          "citations.")
         return "\n".join(lines)
 
     def done_means(self, *, short: bool = False) -> str:
@@ -295,6 +344,12 @@ class AgentCodingPack:
 
         if self.kind == "world_model":
             return "Nothing to close: this is context, not work."
+        if self.kind == "class_guard":  # #771: per repo, then the class
+            if short:
+                return "a proven guard (or an exemption) in every repo with open findings"
+            return ("A guard is per repo: record each one with `/guard` once it merges, and the nightly run proves it. "
+                    "This pack resolves only when every repo with open findings in the class has a proven guard or "
+                    "a recorded exemption; a validate_patch pass in one repo is progress, not done.")
         if self.kind in STRUCTURE_KINDS:
             if short:
                 return "the violation is gone, none added or moved, tests pass"
@@ -307,33 +362,38 @@ class AgentCodingPack:
         if repro:
             return ("Add or change a test that fails on `dev` and passes with your fix; validate_patch runs it on "
                     "both trees. Without one the pack becomes `unverified`. If no test can exercise the behaviour, "
-                    "pass `evidence_waiver` with the reason.")
+                    "pass `evidence_waiver` with the reason; it counts only when the run shows nothing better. "
+                    "Where the app has a way in (a route, a CLI, a job, a real producer's output), let the test "
+                    "enter there, and say in `way_in` where the failing input comes from and which code lets it "
+                    "through; it is recorded with the evidence.")
         return ("The project's tests (or npm checks) must run and pass; lint alone leaves the pack `unverified`. "
                 "Docs- or config-only changes are exempt.")
 
     def to_compact_md(self) -> str:
-        """Short brief (no snippet/evidence) used by bundles under a token budget."""
+        """Short brief (no snippet/evidence) used by bundles under a token budget. The scanned repo's text is in
+        one :func:`untrusted.block`, as in :meth:`to_brief_md`."""
         recommendation, criteria, cmds = self._brief_text()
         title = _one_line((self.narrative or {}).get("title", self.work_item_id))
-        loc = self.location or {}
-        lines = [
-            f"## {title}",
-            f"`{self.work_item_id}` · {self.kind} · "
-            f"{(self.priority or {}).get('severity', 'MEDIUM')} · status={self.status or DEFAULT_PACK_STATUS}",
-            f"repo: {(self.repo or {}).get('name', '')} · "
-            f"`{self.shown_path()}`:{loc.get('line', 0)}",
-            "",
-            recommendation or (self.narrative or {}).get("description") or title,
-            "",
-            f"Done: {self.done_means(short=True)}",
-        ]
+        data = [f"Title: {title}", f"Location: {self._where()}", "",
+                recommendation or (self.narrative or {}).get("description") or title]
         if criteria:
-            lines.extend(["", "Acceptance:", *[f"- {c}" for c in criteria[:4]]])
+            data.extend(["", "Acceptance:", *[f"- {c}" for c in criteria[:4]]])
+        if callers := (self.impact or {}).get("callers"):
+            data.extend(["", callers_compact_line(callers)])
         if cmds:
-            lines.extend(["", "Verify: " + "; ".join(f"`{c}`" for c in cmds[:2])])
+            data.extend(["", "Verify: " + "; ".join(_one_line(c) for c in cmds[:2])])
+        if py := self.requires_python():
+            data.extend(["", f"requires-python: {py}"])
         if attempts := self.attempts():
-            lines.extend(["", f"Tried {len(attempts)}x before; last: {_attempt_line(attempts[-1], short=True)}"])
-        return "\n".join(lines)
+            data.extend(["", f"Tried {len(attempts)}x before; last: {_attempt_line(attempts[-1], short=True)}"])
+        return "\n".join([
+            f"## Pack `{self.work_item_id}`",
+            f"{self.kind} · {(self.priority or {}).get('severity', 'MEDIUM')} · "
+            f"status={self.status or DEFAULT_PACK_STATUS} · repo: {(self.repo or {}).get('name', '')}",
+            untrusted.block("\n".join(data)),
+            f"Done: {self.done_means(short=True)}",
+            *([_PYTHON_ASK_SHORT] if self.requires_python() else []),
+        ])
 
     def attempts(self) -> list[dict[str, Any]]:
         """Earlier validate_patch attempts on this pack, oldest first (#225). History only: nothing
@@ -341,28 +401,24 @@ class AgentCodingPack:
         return [a for a in (self.verification or {}).get("attempts") or [] if isinstance(a, dict)]
 
     def to_rag_text(self) -> str:
-        """Slim text for audit_docs retrieval (not a full dump)."""
+        """Slim text for audit_docs retrieval (not a full dump). Retrieval hands it to agents, so the
+        repo-derived fields (title, path, recommendation) sit in one untrusted block, as in a brief (#272),
+        and the recommendation is the one the brief shows."""
         entry = self.to_index_entry(path="")
+        data = [
+            f"title={_one_line(entry['title'])}" if entry["title"] else "",
+            f"file={self.shown_path()}" if entry["file_path"] else "",
+            self._brief_text()[0],
+        ]
         parts = [
             f"Agent coding pack {self.work_item_id}",
             f"kind={self.kind} layer={entry['layer']} status={entry['status']} "
             f"severity={entry['severity']} repo={entry['repo']}",
-            f"title={entry['title']}",
-            f"file={entry['file_path']}",
-            (self.narrative or {}).get("recommendation") or "",
+            untrusted.NOTE,
+            untrusted.block("\n".join(d for d in data if d)),
             f"Fetch full pack via GET /audit/packs/{self.work_item_id}",
         ]
         return "\n".join(p for p in parts if p)
-
-
-def _fenced(text: str) -> list[str]:
-    """*text* in a code fence it cannot close: one backtick longer than its longest backtick run.
-
-    Evidence and snippets come from audited code and LLM output; a ``` line inside a fixed fence
-    would end it and turn the rest into top-level brief text for the coding agent."""
-    longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
-    fence = "`" * max(3, longest + 1)
-    return [fence, text, fence]
 
 
 def _one_line(text: Any) -> str:
@@ -387,7 +443,8 @@ def pack_file_path(output_dir: str | Path, pack_id: str) -> Path:
     """
     safe = re.sub(r"[^a-zA-Z0-9._-]+", "-", pack_id).strip("-")[:120]
     if safe != pack_id or not safe:
-        digest = hashlib.sha1(pack_id.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+        # an id, not a signature; sha256 would change every existing id
+        digest = hashlib.sha1(pack_id.encode("utf-8", "surrogatepass"), usedforsecurity=False).hexdigest()[:16]  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
         safe = f"{safe[:103]}~{digest}" if safe else f"pack~{digest}"
     return packs_dir(output_dir) / f"{safe}.yaml"
 
@@ -403,8 +460,9 @@ def stable_pack_id(
 ) -> str:
     if finding_id and re.fullmatch(r"[a-zA-Z0-9._-]{4,120}", finding_id):
         return finding_id if finding_id.startswith("pack-") else f"pack-{finding_id}"
-    digest = hashlib.sha1(
-        f"{repo}|{file_path}|{title}|{source}|{run_id}".encode()
+    # an id, not a signature: sha256 would change every existing pack id
+    digest = hashlib.sha1(  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
+        f"{repo}|{file_path}|{title}|{source}|{run_id}".encode(), usedforsecurity=False
     ).hexdigest()[:10]
     repo_slug = re.sub(r"[^a-z0-9]+", "-", (repo or "repo").lower()).strip("-")[:32]
     return f"pack-{repo_slug}-{digest}"
@@ -415,7 +473,11 @@ def read_code_snippet(
     file_path: str,
     line: int,
     radius: int = _SNIPPET_RADIUS,
+    *,
+    screened: bool = False,
 ) -> str:
+    """*screened*: the whole file goes through the secret screen before the window is cut, so a multi-line value
+    (a key whose header sits above the window) is never quoted in part."""
     if not file_path:
         return ""
     # file_path comes from model output: only ever read inside the repo (no "..", no outside
@@ -431,6 +493,8 @@ def read_code_snippet(
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
+    if screened:
+        text = secret_screen.screen_text(text, cache=False).text  # same line count
     lines = text.splitlines()
     if not lines:
         return ""
@@ -479,9 +543,14 @@ def build_pack_from_finding(
     public_base_url: str = "",
     missing_evidence: str = "",
     code_root: str | Path = "",
+    symbol: str = "",
+    diff_origin: str = "",
 ) -> AgentCodingPack:
-    """*code_root*, when given, is the tree the snippet is read from instead of *repo_path* (a merge
-    refresh audits an export of the merge commit, which the mirror may not have checked out yet)."""
+    """*diff_origin* is a diff audit's ``introduced`` or ``pre_existing`` (``diff_auditor.finding_origin``, #617).
+    *code_root*, when given, is the tree the snippet is read from instead of *repo_path* (a merge
+    refresh audits an export of the merge commit, which the mirror may not have checked out yet).
+    *symbol* is the function the finding names, if any; without one the callers listed are those of the
+    function around the finding's line (:mod:`auditor.callers`)."""
     # No repo_path means no checkout to read: never fall back to the auditor's own cwd.
     root = Path(repo_path) if repo_path else None
     sev = _normalize_severity(finding.severity)
@@ -494,17 +563,30 @@ def build_pack_from_finding(
         finding_id=finding.id,
     )
     have_root = root is not None and root.exists()
-    tool, cmds = suggest_test_commands(root, finding.file_path) if have_root else ("skipped", [])
+    screened = secret_screen.from_scan(finding.source)  # the pack quotes the code around the value, never it
+    tool, cmds = suggest_test_commands(root, finding.file_path) if root and have_root else ("skipped", [])
     if code_root:
         code_file = finding.file_path
         if root is not None and Path(code_file).is_absolute():
-            try:  # a path in the checkout names the same file in the exported tree
-                code_file = str(Path(code_file).relative_to(root))
-            except ValueError:
-                pass
-        snippet = read_code_snippet(Path(code_root), code_file, finding.line) if Path(code_root).exists() else ""
+            # A path in the checkout names the same file in the exported tree. Compare resolved paths
+            # too: a mirror reached through a symlink (the argus-core alias) names a file the scan
+            # stored by its real path, and a lexical miss would leave it absolute, so no snippet.
+            for base, path in ((root, Path(code_file)), (root.resolve(), Path(code_file).resolve())):
+                if path.is_relative_to(base):
+                    code_file = str(path.relative_to(base))
+                    break
+        if Path(code_root).exists():
+            # The checkout may predate the merge (it isn't synced first): its projects and test
+            # scripts are read from the exported tree too.
+            tool, cmds = suggest_test_commands(Path(code_root), code_file)
+            snippet = read_code_snippet(Path(code_root), code_file, finding.line, screened=screened)
+            callers = pack_callers(Path(code_root), code_file, finding.line, symbol)
+        else:
+            snippet, callers = "", {}
     else:
-        snippet = read_code_snippet(root, finding.file_path, finding.line) if have_root else ""
+        snippet = (read_code_snippet(root, finding.file_path, finding.line, screened=screened)
+                   if root and have_root else "")
+        callers = pack_callers(root, finding.file_path, finding.line, symbol) if root and have_root else {}
     pack_url = f"{public_base_url.rstrip('/')}/audit/packs/{pack_id}" if public_base_url else ""
     return AgentCodingPack(
         work_item_id=pack_id,
@@ -518,7 +600,7 @@ def build_pack_from_finding(
         location={
             "file_path": finding.file_path,
             "line": finding.line,
-            "symbol": "",
+            "symbol": symbol,
             "code_snippet": snippet,
             "evidence": finding.evidence,
         },
@@ -537,6 +619,7 @@ def build_pack_from_finding(
             "transitively_affected": list(transitively_affected or []),
             "call_path": list(call_path or []),
             "impacted_repos": [finding.repo] if finding.repo else [],
+            **({"callers": callers} if callers else {}),
         },
         governance={"architecture_rules_hit": list(architecture_rules_hit or []), "related_findings": []},
         verification={
@@ -558,6 +641,7 @@ def build_pack_from_finding(
             "task_id": task_id,
             "detected_at": finding.detected_at or utc_now_iso(),
             "handoff_path": handoff_path,
+            **({"diff_origin": diff_origin} if diff_origin else {}),
         },
     )
 
@@ -618,14 +702,14 @@ def build_pack_from_worker_finding(
         handoff_path=handoff_path,
         public_base_url=public_base_url,
         missing_evidence=str(finding.get("missing_evidence") or ""),
+        symbol=str(finding.get("symbol") or ""),
     )
-    pack.location["symbol"] = str(finding.get("symbol") or "")
     pack.repair["intent_markdown"] = pack.to_brief_md()
     return pack
 
 
 def _load_yaml(text: str) -> Any:
-    return yaml.load(text, Loader=_YamlLoader)  # noqa: S506 — a safe loader
+    return yamlio.safe_load(text)
 
 
 def _read_pack_yaml(path: Path) -> dict[str, Any] | None:
@@ -636,9 +720,19 @@ def _read_pack_yaml(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def _carry_over_lifecycle(pack: AgentCodingPack, existing: dict[str, Any]) -> None:
-    """Re-emitting a pack must not reset an agent-set status back to ``open``."""
+def _carry_over_lifecycle(pack: AgentCodingPack, existing: dict[str, Any],
+                          wontfix_closes: WontfixCloses | None = None) -> None:
+    """Re-emitting a pack must not reset an agent-set status back to ``open``.
+
+    With *wontfix_closes* (a scan's re-detection, :func:`wontfix_closes`) a wontfix pack is reported again:
+    see :func:`_reported_again_wontfix`."""
     prev = AgentCodingPack.from_dict(existing, fallback_id=pack.work_item_id)
+    # A re-report refreshes detected_at; when the finding was first made is kept (validate_patch asks whether its fix
+    # was already on dev by then: audit_api._fixed_before_report).
+    first = [str(t) for t in ((prev.provenance or {}).get("first_detected_at"), (prev.provenance or {}).get("detected_at"))
+             if t]
+    if first and isinstance(pack.provenance, dict):
+        pack.provenance["first_detected_at"] = min(first)
     if prev.governance.get("recurrence_of") and not pack.governance.get("recurrence_of"):
         pack.governance["recurrence_of"] = prev.governance["recurrence_of"]
     if prev.governance.get("finding_class") and not pack.governance.get("finding_class"):
@@ -658,19 +752,120 @@ def _carry_over_lifecycle(pack: AgentCodingPack, existing: dict[str, Any]) -> No
             pack.verification[key] = prev.verification[key]
     if prev.status == DEFAULT_PACK_STATUS and not prev.status_history:
         return
+    for key in ("duplicate_of", "gc"):
+        if prev.governance.get(key):
+            pack.governance[key] = prev.governance[key]
     if pack.status != DEFAULT_PACK_STATUS:
-        return  # caller set an explicit status (e.g. conductor in_progress)
+        # The caller set an explicit status (e.g. conductor in_progress): keep it, but on top of the stored trail,
+        # never in place of it (the trust metrics read GC reopenings and closures from that history).
+        pack.status_history = [*prev.status_history, *pack.status_history][-_STATUS_HISTORY_MAX:]
+        return
     pack.status = prev.status
     pack.status_note = prev.status_note
     pack.status_updated_at = prev.status_updated_at
     pack.status_history = prev.status_history
-    if prev.governance.get("duplicate_of"):
-        pack.governance["duplicate_of"] = prev.governance["duplicate_of"]
-    if prev.governance.get("gc"):
-        pack.governance["gc"] = prev.governance["gc"]
     if pack.status == "obsolete":
-        # GC closed it because no scan reported it; a scan just did, so it's open work again (#67)
-        pack.apply_status("open", f"reported again after pack GC closed it ({prev.governance.get('gc', {}).get('rule', 'gc')})")
+        # Closed because no scan reported it; a scan just did, so it's open work again (#67). The note names
+        # GC only when GC closed it: the trust metrics judge GC's rules by these reopenings.
+        closed_by_gc = re.match(r"gc \((\w+)\)", str(prev.status_note or ""))
+        pack.apply_status("open", f"reported again after pack GC closed it ({closed_by_gc.group(1)})" if closed_by_gc
+                          else "reported again after it was closed as obsolete (not by pack GC)")
+    elif pack.status == "wontfix" and wontfix_closes is not None:
+        _reported_again_wontfix(pack, wontfix_closes)
+
+
+# A wontfix's note → when each wontfix pack with that note was closed, from the index (``note_key``).
+WontfixCloses = dict[str, list[datetime]]
+# A bulk-closed pack reported again reopens at these severities (#645's metric: open HIGH/MEDIUM findings hidden
+# by an unchecked bulk wontfix). Below them it stays closed, as the issue's triage left LOW: no backlog of LOWs.
+BULK_REOPEN_SEVERITIES = frozenset({"CRITICAL", "HIGH", "MEDIUM"})
+_REPORTED_AGAIN = "reported again ("
+
+
+def _parse_at(raw: Any) -> datetime | None:
+    try:
+        at = datetime.fromisoformat(str(raw))
+    except ValueError:
+        return None
+    return at if at.tzinfo else at.replace(tzinfo=UTC)
+
+
+def wontfix_closes(output_dir: str | Path, entries: list[dict[str, Any]] | None = None) -> WontfixCloses:
+    """When each wontfix pack was closed, by its note's key: what tells a bulk close (#645).
+
+    Read from the index; an entry written before the index carried ``note_key`` is read from its pack (until the
+    index is next rebuilt)."""
+    out: WontfixCloses = defaultdict(list)
+    for e in _index_entries(output_dir) if entries is None else entries:
+        if e.get("status") != "wontfix":
+            continue
+        key, at = e.get("note_key"), e.get("status_updated_at")
+        if key is None:
+            data = load_pack(output_dir, str(e.get("id") or "")) or {}
+            note = str(data.get("status_note") or "")
+            key, at = (_wontfix_key(note) if note.strip() else ""), data.get("status_updated_at")
+        if key and (t := _parse_at(at)):
+            out[str(key)].append(t)
+    return out
+
+
+def bulk_wontfix_others(note: str, closed_at: str, closes: WontfixCloses) -> int:
+    """How many other packs *note* closed within ``BULK_WONTFIX_HOURS`` of this one, the bar
+    ``update_pack_status`` refuses a new bulk close at. 0 for a person's override, a decision of its own."""
+    at = _parse_at(closed_at)
+    # Strip once: a leading space used to hide the override prefix (emptiness stripped, the prefix
+    # check did not) and the note was then counted as a bulk close. The key uses that same form.
+    note = (note or "").strip()
+    if not note or note.startswith(OVERRIDE_PREFIX) or at is None:
+        return 0
+    span = timedelta(hours=BULK_WONTFIX_HOURS).total_seconds()
+    return max(0, sum(abs((t - at).total_seconds()) <= span for t in closes.get(_wontfix_key(note), ())) - 1)
+
+
+def _reported_again_wontfix(pack: AgentCodingPack, closes: WontfixCloses) -> None:
+    """A scan reported a wontfix pack's finding again (#645).
+
+    A bulk wontfix (its note closed :data:`BULK_WONTFIX_MAX` other packs at once, so nobody checked this one)
+    reopens at :data:`BULK_REOPEN_SEVERITIES`: it is no judgment about this code. Any other wontfix was decided
+    for this pack and keeps absorbing re-detections, or every dismissed finding would come back nightly. What
+    stays wontfix gets one status-less "reported again" line, updated on each re-detection, so neither the
+    decision's date and note nor the metrics that count wontfix decisions move, and the bounded history isn't
+    flooded."""
+    run = str((pack.provenance or {}).get("run_id") or "") or "a scan"
+    others = 0 if (pack.governance or {}).get("duplicate_of") else bulk_wontfix_others(
+        pack.status_note, pack.status_updated_at, closes)
+    bulk = others >= BULK_WONTFIX_MAX
+    severity = str((pack.priority or {}).get("severity") or "").upper()
+    if bulk and severity in BULK_REOPEN_SEVERITIES:
+        pack.apply_status("open", f"reported again after a bulk wontfix: its note closed {others} other packs "
+                                  f"within {BULK_WONTFIX_HOURS}h, so nobody checked this one ({run}, #645)")
+        return
+    last = pack.status_history[-1] if pack.status_history else {}
+    times = int(last.get("times") or 1) + 1 if "status" not in last and str(last.get("note") or "").startswith(
+        _REPORTED_AGAIN) else 1
+    why = f"a bulk close of {others + 1} packs, left closed at {severity or 'no severity'}" if bulk else (
+        "as decided for this pack")
+    entry = {"note": f"{_REPORTED_AGAIN}{run}); still wontfix, {why}", "at": utc_now_iso(), "times": times}
+    pack.status_history = [*pack.status_history[:-1 if times > 1 else None], entry][-_STATUS_HISTORY_MAX:]
+
+
+def _screen_pack(pack: AgentCodingPack) -> bool:
+    """Committed credentials in *pack* before it is written (#759 task 3, ``secret_screen.screen_stored``): its
+    narrative, status note and the notes in its status history (each status note is kept there too) redacted, its
+    location's code reported in ``governance.secret_report`` and left as it is. True when prose changed."""
+    where = pack.work_item_id
+    narrative, _ = secret_screen.screen_stored(pack.narrative or {}, where=f"{where} narrative")
+    note = secret_screen.redact(pack.status_note or "", where=f"{where} status_note")
+    history = [secret_screen.screen_stored(h, where=f"{where} status_history")[0] if isinstance(h, dict) else h
+               for h in pack.status_history or []]
+    _, reported = secret_screen.screen_stored({"location": pack.location or {}}, where=where)
+    changed = narrative != (pack.narrative or {}) or note != (pack.status_note or "")
+    pack.narrative, pack.status_note, pack.status_history = narrative, note, history
+    if reported:
+        pack.governance = {**(pack.governance or {}), "secret_report": reported}
+    elif (pack.governance or {}).get("secret_report"):
+        pack.governance = {k: v for k, v in pack.governance.items() if k != "secret_report"}
+    return changed
 
 
 def write_pack(
@@ -678,14 +873,21 @@ def write_pack(
     output_dir: str | Path,
     *,
     preserve_status: bool = True,
+    wontfix_closes: WontfixCloses | None = None,
 ) -> Path:
+    """Write *pack*, carrying the stored lifecycle over unless *preserve_status* is false.
+
+    A scan's re-detection passes *wontfix_closes* (:func:`wontfix_closes`): a wontfix pack it repeats is
+    then reported again (:func:`_reported_again_wontfix`)."""
     root = packs_dir(output_dir)
     root.mkdir(parents=True, exist_ok=True)
     path = pack_file_path(output_dir, pack.work_item_id)
     if preserve_status and path.exists():
         existing = _read_pack_yaml(path)
         if existing:
-            _carry_over_lifecycle(pack, existing)
+            _carry_over_lifecycle(pack, existing, wontfix_closes)
+    if _screen_pack(pack):  # the stored brief was built from text the screen just changed
+        pack.repair["intent_markdown"] = ""
     if not pack.repair.get("intent_markdown"):
         pack.repair["intent_markdown"] = pack.to_brief_md()
     # Atomic: a concurrent load_pack must never read half a YAML (it would 404 a real pack).
@@ -744,7 +946,6 @@ def _write_index(output_dir: str | Path, entries: list[dict[str, Any]]) -> dict[
     def _sort_key(e: dict[str, Any]) -> tuple:
         layer = e.get("layer") or "specialist"
         layer_rank = 0 if layer == "world_model" else 1
-        kind = e.get("kind") or ""
         # ecosystem overview before per-repo world packs
         kind_rank = 0 if e.get("id") == "pack-world-ecosystem" else 1
         return (layer_rank, kind_rank, -float(e.get("score") or 0), e.get("repo", ""), e.get("id", ""))
@@ -758,6 +959,8 @@ def _write_index(output_dir: str | Path, entries: list[dict[str, Any]]) -> dict[
     specialist_ids = [e["id"] for e in entries if e.get("layer") != "world_model"]
     by_status: dict[str, int] = {}
     for e in entries:
+        if e.get("layer") == "world_model":  # context every bundle opens with, never work: not an open pack (#657)
+            continue
         st = str(e.get("status") or DEFAULT_PACK_STATUS)
         by_status[st] = by_status.get(st, 0) + 1
     payload = {
@@ -793,8 +996,8 @@ def rebuild_index(output_dir: str | Path, *, public_base_url: str = "") -> dict[
                 continue
             try:  # one malformed pack must not leave INDEX.json stale for every other pack
                 entries.append(_index_entry(AgentCodingPack.from_dict(data), output_dir, yaml_path, public_base_url))
-            except Exception as exc:  # noqa: BLE001 — skip the pack, keep the rebuild
-                logger.warning("skip malformed pack %s: %s", yaml_path, exc)
+            except Exception as exc:  # skip the pack, keep the rebuild
+                logger.warning("skip malformed pack %s: %s", yaml_path, exc, exc_info=True)
         return _write_index(output_dir, entries)
 
 
@@ -844,12 +1047,15 @@ def load_pack(output_dir: str | Path, pack_id: str) -> dict[str, Any] | None:
         except (OSError, ValueError):
             return None
         rel = next((e.get("path") for e in entries if e.get("id") == pack_id), None)
-        if not rel:
+        if not isinstance(rel, str) or not rel:
             return None
-        path = Path(output_dir) / rel
+        try:  # INDEX.json is data: its path must lead to a file under output_dir
+            path = safe_join(output_dir, rel, label="INDEX.json path")
+        except PathRefused:
+            return None
     try:
         data = _load_yaml(path.read_text(encoding="utf-8"))
-    except (OSError, yaml.YAMLError):
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -933,7 +1139,7 @@ class PackStatusConflict(Exception):
 
 # A claim succeeds only from these: claiming a claimed or in-progress pack would let two agents
 # fix the same thing, each believing it owns it.
-CLAIMABLE_STATUSES = frozenset({"open", "unverified", "obsolete", "wontfix", "resolved"})
+CLAIMABLE_STATUSES: frozenset[PackStatus] = frozenset({"open", "unverified", "obsolete", "wontfix", "resolved"})
 
 
 # A pack resolves through validate_patch, with evidence (#58). Anything else that sets "resolved" is a person's
@@ -952,6 +1158,167 @@ class DirectResolveRefused(ValueError):
     """A ``resolved`` status set outside validate_patch without an override reason."""
 
 
+@dataclass(frozen=True)
+class ValidatedPass:
+    """What validate_patch hands the writer after a passing run: the only value that lets ``resolved`` skip the
+    override reason. A record, not a flag, so nothing a request carries (a bool, string or dict from JSON) can
+    stand in for it; the API builds one only in ``_resolve_pack_after_validation``. It names the pack it was built
+    for: the writer refuses it for any other pack, so one pack's pass can't resolve another."""
+
+    repo: str
+    tool: str = ""
+    pack_id: str = field(default="", kw_only=True)
+
+
+# A wontfix is a judgment about one pack's code (#645). On 2026-12-06/07 one note closed 1,709 packs nobody had looked
+# at one by one, and a later re-detection of each kept that status: real findings were hidden. A note already used on
+# BULK_WONTFIX_MAX other packs in the last BULK_WONTFIX_HOURS is refused, unless a person gives an override reason
+# (written into the note, as for a direct resolve). Pack GC's own closes don't come through here.
+BULK_WONTFIX_MAX = 20
+BULK_WONTFIX_HOURS = 24
+_WONTFIX_NOTES = ".wontfix_notes.jsonl"  # under agent_packs/: {"at", "key", "pack"} per wontfix set here
+BULK_WONTFIX_REFUSAL = (
+    "a wontfix is a judgment about this pack's code: give a note about it (what you checked and why it isn't a "
+    "defect here). The same note on many packs reads as a bulk close; a person can pass an override reason.")
+
+
+class BulkWontfixRefused(ValueError):
+    """A ``wontfix`` whose note was already used on many packs lately, without an override reason."""
+
+
+# A wontfix whose note opens with "Duplicate of pack-<id>" records the keeper in ``governance.duplicate_of`` (#657),
+# the same link dedupe_packs writes: pack GC's ``keeper_closed`` and the duplicate counts read only that field.
+_DUPLICATE_NOTE_RE = re.compile(r"\s*duplicate of\s+(pack-[A-Za-z0-9][A-Za-z0-9._-]*)", re.IGNORECASE)
+_DUPLICATE_CHAIN_MAX = 50
+# A duplicate's keeper in one of these is closed: pack GC's ``keeper_closed`` closes the duplicate as well.
+KEEPER_CLOSED_STATUSES = frozenset({"resolved", "obsolete"})
+
+
+class DuplicateKeeperRefused(ValueError):
+    """A wontfix note names a keeper pack that is missing, the pack itself, or a duplicate of the pack."""
+
+
+def duplicate_keeper(note: str) -> str:
+    """The keeper a note names when it opens with "Duplicate of pack-<id>", else ``""``."""
+    m = _DUPLICATE_NOTE_RE.match(note or "")
+    return m.group(1).rstrip(".-") if m else ""
+
+
+def _keeper_problem(pack_id: str, keeper: str, exists: Any, link_of: Any) -> str:
+    """Why *keeper* can't be *pack_id*'s keeper, or ``""``. *exists(id)* says whether a pack exists; *link_of(id)*
+    gives a pack's ``duplicate_of``. A chain of links that leads back to *pack_id* is a cycle."""
+    if keeper == pack_id:
+        return f"the note names {pack_id} as a duplicate of itself"
+    if not exists(keeper):
+        return f"the note names {keeper} as the keeper, and no such pack exists"
+    seen, cur = {keeper}, keeper
+    for _ in range(_DUPLICATE_CHAIN_MAX):
+        cur = link_of(cur)
+        if not cur or cur in seen:
+            break
+        if cur == pack_id:
+            return f"{keeper} is itself a duplicate of {pack_id}: linking them would make a cycle"
+        seen.add(cur)
+    return ""
+
+
+def _stored_duplicate_of(output_dir: str | Path, pack_id: str) -> str:
+    data = load_pack(output_dir, pack_id)
+    return str(((data or {}).get("governance") or {}).get("duplicate_of") or "")
+
+
+def link_duplicate_notes(output_dir: str | Path, *, apply: bool = False,
+                         public_base_url: str = "") -> dict[str, Any]:
+    """Backfill ``governance.duplicate_of`` on wontfix packs whose note says "Duplicate of pack-<id>" (#657).
+
+    Read-only unless *apply*. Idempotent: a pack that already carries a link is not a candidate. A note naming a
+    missing keeper, the pack itself, or a pack that leads back to it is skipped and reported. ``keeper_closed`` counts
+    the linked packs whose keeper is resolved or obsolete: the ones pack GC's ``keeper_closed`` rule then closes.
+    """
+    entries = _index_entries(output_dir) if index_path(output_dir).exists() else []
+    status_of = {str(e.get("id")): str(e.get("status") or DEFAULT_PACK_STATUS) for e in entries}
+    links = {str(e.get("id")): str(e.get("duplicate_of")) for e in entries if e.get("duplicate_of")}
+    planned: list[dict[str, Any]] = []
+    skipped: dict[str, list[dict[str, str]]] = defaultdict(list)
+    for e in entries:
+        pid = str(e.get("id") or "")
+        if str(e.get("status") or "") != "wontfix" or e.get("duplicate_of"):
+            continue
+        data = load_pack(output_dir, pid)
+        if data is None or str(data.get("status") or "") != "wontfix" or (data.get("governance") or {}).get(
+                "duplicate_of"):
+            continue
+        keeper = duplicate_keeper(str(data.get("status_note") or ""))
+        if not keeper:
+            continue
+        why = _keeper_problem(pid, keeper, lambda k: k in status_of or load_pack(output_dir, k) is not None,
+                              links.get)
+        if why:
+            reason = "self" if keeper == pid else "cycle" if "cycle" in why else "missing_keeper"
+            skipped[reason].append({"id": pid, "duplicate_of": keeper, "why": why})
+            continue
+        links[pid] = keeper
+        keeper_status = status_of.get(keeper) or str((load_pack(output_dir, keeper) or {}).get("status") or "")
+        planned.append({"id": pid, "duplicate_of": keeper, "keeper_status": keeper_status})
+    by_keeper_status: dict[str, int] = defaultdict(int)
+    for d in planned:
+        by_keeper_status[d["keeper_status"]] += 1
+    report: dict[str, Any] = {
+        "dry_run": not apply,
+        "planned": len(planned),
+        "keeper_status": dict(sorted(by_keeper_status.items())),
+        "keeper_closed": sum(1 for d in planned if d["keeper_status"] in KEEPER_CLOSED_STATUSES),
+        "skipped": {k: len(v) for k, v in sorted(skipped.items())},
+        "links": planned,
+        "skipped_detail": dict(skipped),
+        "linked": 0,
+    }
+    if not apply or not planned:
+        return report
+    written: list[AgentCodingPack] = []
+    with pack_lock(output_dir):  # re-check each pack under the lock: the index above may be stale by now
+        for d in planned:
+            data = load_pack(output_dir, d["id"])
+            if data is None:
+                continue
+            pack = AgentCodingPack.from_dict(data, fallback_id=d["id"])
+            if pack.status != "wontfix" or pack.governance.get("duplicate_of"):
+                continue
+            pack.governance["duplicate_of"] = d["duplicate_of"]
+            write_pack(pack, output_dir, preserve_status=False)
+            written.append(pack)
+        upsert_index_entries(output_dir, written, public_base_url=public_base_url)
+    report["linked"] = len(written)
+    return report
+
+
+def _wontfix_key(note: str) -> str:
+    return hashlib.sha256(" ".join(note.lower().split()).encode()).hexdigest()[:16]
+
+
+def _bulk_wontfix_uses(output_dir: str | Path, key: str, pack_id: str, now: datetime) -> tuple[int, list[str]]:
+    """How many other packs got this note within the window, and the log's lines still in it (to rewrite)."""
+    from auditor.textio import read_text_lenient
+
+    since = now - timedelta(hours=BULK_WONTFIX_HOURS)
+    keep: list[str] = []
+    uses = set()
+    for ln in read_text_lenient(Path(output_dir) / "agent_packs" / _WONTFIX_NOTES, default="").splitlines():
+        try:
+            row = json.loads(ln)
+            at = datetime.fromisoformat(str(row["at"]))
+        except (ValueError, KeyError, TypeError):
+            continue
+        if at.tzinfo is None:  # rows are written in UTC; a legacy or hand-written line may omit the offset
+            at = at.replace(tzinfo=UTC)
+        if at < since:
+            continue
+        keep.append(ln)
+        if row.get("key") == key and row.get("pack") != pack_id:
+            uses.add(str(row.get("pack")))
+    return len(uses), keep
+
+
 def update_pack_status(
     output_dir: str | Path,
     pack_id: str,
@@ -962,7 +1329,7 @@ def update_pack_status(
     repair_updates: dict[str, Any] | None = None,
     verification_updates: dict[str, Any] | None = None,
     expect: Any = None,
-    via_validate_patch: bool = False,
+    via_validate_patch: ValidatedPass | None = None,
     override_reason: str = "",
 ) -> dict[str, Any] | None:
     """Persist a lifecycle status on the pack YAML and refresh INDEX.json.
@@ -972,35 +1339,75 @@ def update_pack_status(
     updated pack dict, or ``None`` when the pack does not exist. Raises ``ValueError`` for an
     unknown status.
 
-    ``resolved`` is set only by validate_patch (*via_validate_patch*), or by a person's override with a reason
+    ``resolved`` is set only by validate_patch (*via_validate_patch*, a :class:`ValidatedPass`; any other value
+    raises ``TypeError``), or by a person's override with a reason
     of at least :data:`MIN_OVERRIDE_CHARS`, which is written into the note behind :data:`OVERRIDE_PREFIX`.
     Anything else raises ``DirectResolveRefused`` and writes nothing: this is the one writer every route, the
     MCP server and the CLI go through, so the evidence bar holds whichever way a caller comes in.
     """
     if status not in PACK_STATUSES:
         raise ValueError(f"invalid pack status {status!r}; expected one of {PACK_STATUSES}")
-    if status == "resolved" and not via_validate_patch:
+    if via_validate_patch is not None and not isinstance(via_validate_patch, ValidatedPass):
+        raise TypeError("via_validate_patch takes the ValidatedPass validate_patch built, not "
+                        f"{type(via_validate_patch).__name__}: a flag is no proof a validation ran")
+    if status == "resolved" and via_validate_patch is None:
         reason = (override_reason or "").strip()
         if len(reason) < MIN_OVERRIDE_CHARS:
             raise DirectResolveRefused(f"not resolved: {DIRECT_RESOLVE_REFUSAL}")
         note = OVERRIDE_PREFIX + reason + (f" ({note.strip()})" if note and note.strip() else "")
+    keeper = duplicate_keeper(note) if status == "wontfix" else ""
+    bulk_log: list[str] | None = None
     # Locked end to end so two writers on one pack can't interleave, and the index is patched in
     # place: a full rebuild per claim took ~12 s of GIL-bound parsing and queued every other agent.
     with pack_lock(output_dir):
         data = load_pack(output_dir, pack_id)
         if data is None:
             return None
+        if via_validate_patch is not None and via_validate_patch.pack_id != pack_id:
+            raise DirectResolveRefused(f"not {status}: the validate_patch pass was built for pack "
+                                       f"{via_validate_patch.pack_id or '(none)'!r}, not {pack_id!r}")
         pack = AgentCodingPack.from_dict(data, fallback_id=pack_id)
         current = pack.status or DEFAULT_PACK_STATUS
         if expect is not None and current not in expect:
             raise PackStatusConflict(pack_id, current, pack.status_note, pack.status_updated_at)
-        pack.apply_status(status, (note or "")[:2000])
+        if keeper and (why := _keeper_problem(pack_id, keeper, lambda k: load_pack(output_dir, k) is not None,
+                                              lambda k: _stored_duplicate_of(output_dir, k))):
+            raise DuplicateKeeperRefused(f"not wontfix: {why}. Name the pack this one repeats, or write the note "
+                                         "without \"Duplicate of\"")
+        keep_status = False
+        if status == "resolved" and via_validate_patch is not None and pack.kind == "class_guard":
+            # One repo's patch is progress on a class pack, never its end (#771): coverage resolves it. A pack
+            # already resolved (by coverage, or a person's override) keeps its status and note: a pass is no reason
+            # to undo that, and the override must stay visible to the recheck.
+            from auditor.class_coverage import validated_progress
+
+            if current == "resolved":
+                keep_status = True
+            else:
+                status, note = validated_progress(pack, note or "validate_patch passed")
+        if status == "wontfix" and note and note.strip():
+            now = datetime.now(UTC)
+            key = _wontfix_key(note)
+            uses, bulk_log = _bulk_wontfix_uses(output_dir, key, pack_id, now)
+            if uses >= BULK_WONTFIX_MAX:
+                reason = (override_reason or "").strip()
+                if len(reason) < MIN_OVERRIDE_CHARS:
+                    raise BulkWontfixRefused(f"not wontfix: this note closed {uses} other packs in the last "
+                                             f"{BULK_WONTFIX_HOURS}h; {BULK_WONTFIX_REFUSAL}")
+                note = OVERRIDE_PREFIX + reason + f" ({note.strip()})"
+            bulk_log.append(json.dumps({"at": now.isoformat(), "key": key, "pack": pack_id}))
+        if not keep_status:
+            pack.apply_status(status, (note or "")[:2000])
+        if keeper:
+            pack.governance["duplicate_of"] = keeper
         if repair_updates:
             pack.repair.update(repair_updates)
         if verification_updates:
             pack.verification.update(verification_updates)
         write_pack(pack, output_dir, preserve_status=False)
         _upsert_index_entry(output_dir, pack, public_base_url=public_base_url)
+        if bulk_log is not None:
+            atomic_write_text(Path(output_dir) / "agent_packs" / _WONTFIX_NOTES, "\n".join(bulk_log) + "\n")
     return pack.to_dict()
 
 
@@ -1017,6 +1424,8 @@ def record_validation_attempt(output_dir: str | Path, pack_id: str, attempt: dic
     History for the next agent, never a lifecycle change: status, status history and evidence are left
     exactly as they were. Returns False when the pack doesn't exist."""
     rec = {k: v for k, v in attempt.items() if v not in (None, "", [], {})}
+    if rid := action_log.request_id():  # the validate_patch request this attempt came from (#269)
+        rec.setdefault("request", rid)
     if isinstance(rec.get("reason"), str):
         rec["reason"] = _one_line(rec["reason"])[:_ATTEMPT_TEXT]
     if rec.get("failures"):
@@ -1073,21 +1482,29 @@ def restore_pack_lifecycle(
     *,
     public_base_url: str = "",
 ) -> int:
-    """Re-apply a :func:`snapshot_pack_lifecycle` onto packs that were re-emitted."""
+    """Re-apply a :func:`snapshot_pack_lifecycle` onto packs that were re-emitted.
+
+    Each pack is read and written under :func:`pack_lock`, and a pack whose status changed after the
+    snapshot (a claim, a ``validate_patch`` result landing while the emit ran) keeps that newer status:
+    the snapshot only puts back what the emit lost, never what an agent set since."""
     restored = 0
     for pack_id, state in snapshot.items():
-        data = load_pack(output_dir, pack_id)
-        if data is None:
-            continue
-        pack = AgentCodingPack.from_dict(data, fallback_id=pack_id)
-        pack.status = state.get("status") or DEFAULT_PACK_STATUS
-        pack.status_note = str(state.get("status_note") or "")
-        pack.status_updated_at = str(state.get("status_updated_at") or "")
-        pack.status_history = list(state.get("status_history") or [])
-        if state.get("draft_pr_url") and not pack.repair.get("draft_pr_url"):
-            pack.repair["draft_pr_url"] = state["draft_pr_url"]
-        write_pack(pack, output_dir, preserve_status=False)
-        restored += 1
+        with pack_lock(output_dir):
+            data = load_pack(output_dir, pack_id)
+            if data is None:
+                continue
+            pack = AgentCodingPack.from_dict(data, fallback_id=pack_id)
+            snap_at = str(state.get("status_updated_at") or "")
+            if pack.status_updated_at and pack.status_updated_at > snap_at:
+                continue  # changed since the snapshot: the newer status stands
+            pack.status = state.get("status") or DEFAULT_PACK_STATUS
+            pack.status_note = str(state.get("status_note") or "")
+            pack.status_updated_at = snap_at
+            pack.status_history = list(state.get("status_history") or [])
+            if state.get("draft_pr_url") and not pack.repair.get("draft_pr_url"):
+                pack.repair["draft_pr_url"] = state["draft_pr_url"]
+            write_pack(pack, output_dir, preserve_status=False)
+            restored += 1
     if restored:
         rebuild_index(output_dir, public_base_url=public_base_url)
     return restored
@@ -1112,18 +1529,23 @@ def _truncate_text(text: str, cap: int) -> tuple[str, bool]:
     return text[:keep].rstrip() + _TRUNCATION_MARK, True
 
 
+# What a brief says beside the cited project's requires-python (#700): 11 packs were fixed and "proven" by tests that
+# injected an exception only an excluded Python raises.
+_PYTHON_ASK = ("A finding that holds only on a Python this excludes is not a bug here: report it as a "
+               "`false_positive` through the pack feedback tool, don't fix it, and never prove it with a test that "
+               "injects the exception.")
+_PYTHON_ASK_SHORT = "Holds only on an excluded Python? Report a false_positive, no fix."
+
+
 def _world_brief_md(data: dict[str, Any], cap: int) -> tuple[str, bool]:
+    """A world-model pack within *cap* characters. It is read from the repos' own code and docs, so it is the
+    scanned repo's text too (#272): escaped, then cut, then wrapped, so the cut never drops the closing fence."""
     narrative = data.get("narrative") or {}
-    title = narrative.get("title") or data.get("work_item_id", "")
-    text = "\n".join(
-        (
-            f"# {title} (`{data.get('work_item_id', '')}`)",
-            str(narrative.get("recommendation") or ""),
-            "",
-            str(narrative.get("description") or ""),
-        )
-    )
-    return _truncate_text(text, cap)
+    title = _one_line(narrative.get("title") or data.get("work_item_id", ""))
+    head = f"# World model `{data.get('work_item_id', '')}`"
+    body = "\n".join((title, str(narrative.get("recommendation") or ""), "", str(narrative.get("description") or "")))
+    body, cut = _truncate_text(untrusted.escape(body), max(0, cap - len(head) - 1 - untrusted.OVERHEAD))
+    return f"{head}\n{untrusted.wrap_escaped(body)}", cut
 
 
 def _specialist_rank(entry: dict[str, Any], *, repo: str, q: str) -> float | None:
@@ -1191,6 +1613,10 @@ def consolidation_first(ranked: list[tuple[float, dict[str, Any]]]) -> list[tupl
     return out
 
 
+# A repo name in a bundle request: it becomes a pack id and a query value, so nothing else gets through.
+_REPO_NAME = re.compile(r"[A-Za-z0-9._-]+")
+
+
 def build_pack_bundle(
     output_dir: str | Path,
     *,
@@ -1198,7 +1624,7 @@ def build_pack_bundle(
     token_budget: int = DEFAULT_BUNDLE_TOKEN_BUDGET,
     q: str = "",
     limit_specialists: int = 5,
-    status: str = ",".join(ACTIVE_PACK_STATUSES),
+    status: str = ",".join(BUNDLE_STATUSES),
     public_base_url: str = "",
 ) -> dict[str, Any]:
     """One-call mission bundle for a consuming agent working in *repo*.
@@ -1207,8 +1633,12 @@ def build_pack_bundle(
     top-ranked specialist packs, with ``briefs_markdown`` capped at roughly
     ``token_budget`` tokens (``CHARS_PER_TOKEN`` chars each). Lowest-ranked specialists
     are dropped first; the ecosystem world pack is never dropped (only truncated).
+
+    Raises ``ValueError`` when *repo* is not a plain repo name (letters, digits, ``.``, ``_``, ``-``; no ``..``).
     """
     repo = repo.strip()
+    if not _REPO_NAME.fullmatch(repo) or ".." in repo:
+        raise ValueError(f"invalid repo name {repo!r}: use letters, digits, '.', '_' or '-'")
     char_budget = max(400, int(token_budget) * CHARS_PER_TOKEN)
     index_entries = list_packs(output_dir, status=status, layer="specialist", limit=10_000)
     ranked = sorted(
@@ -1223,8 +1653,9 @@ def build_pack_bundle(
     candidates = len(ranked)
     ranked = ranked[: max(0, limit_specialists)]
 
-    sections: list[str] = []
-    used = 0
+    # what the blocks below are, said once (#272); it counts against the budget like any section
+    sections: list[str] = [untrusted.NOTE]
+    used = len(untrusted.NOTE) + 2
     truncated = False
     world_model: list[dict[str, Any]] = []
     # (pack id, share of the char budget it may use)
@@ -1261,7 +1692,7 @@ def build_pack_bundle(
         in_brief = False
         if not budget_exhausted:
             remaining = char_budget - used
-            full = pack.to_brief_md()
+            full = pack.to_brief_md(note=False, link_base=public_base_url)  # note said once, at the top
             compact = pack.to_compact_md()
             if len(full) <= remaining:
                 md = full
@@ -1285,7 +1716,7 @@ def build_pack_bundle(
 
     base = public_base_url.rstrip("/")
     discovery = {k: f"{base}{v}" if base else v for k, v in PACK_DISCOVERY.items()}
-    discovery["bundle"] = discovery["bundle"].replace("{repo}", repo)
+    discovery["bundle"] = discovery["bundle"].replace("{repo}", quote(repo, safe=""))
     briefs_markdown = "\n\n".join(sections)
     return {
         "repo": repo,
@@ -1302,6 +1733,7 @@ def build_pack_bundle(
         "discovery": discovery,
         "hints": [
             "Read briefs_markdown first; fetch GET /audit/packs/{id} for full evidence.",
+            untrusted.NOTE,
             "Claim work: POST /audit/packs/{id}/status {\"status\": \"claimed\"} (mutating auth).",
             "After a fix: POST /audit/validate_patch with pack_id to auto-resolve the pack.",
             "Mark non-actionable packs: POST /audit/packs/{id}/status {\"status\": \"wontfix\", \"note\": \"…\"}.",
@@ -1328,6 +1760,7 @@ def emit_packs_from_worker_results(
     packs: list[AgentCodingPack] = []
     draft_pr_by_repo = draft_pr_by_repo or {}
     draft_pr_by_pack = draft_pr_by_pack or {}
+    closes = wontfix_closes(output_dir)
     for task in tasks:
         result = results_by_id.get(task.id)
         if result is None:
@@ -1353,7 +1786,7 @@ def emit_packs_from_worker_results(
             if pr_url:
                 pack.repair["draft_pr_url"] = pr_url
                 pack.apply_status("in_progress", f"Draft PR opened: {pr_url}")
-            write_pack(pack, output_dir)
+            write_pack(pack, output_dir, wontfix_closes=closes)
             packs.append(pack)
 
     rebuild_index(output_dir, public_base_url=public_base_url)
@@ -1432,7 +1865,9 @@ def link_recurrences(packs: list[AgentCodingPack], output_dir: str | Path) -> di
 
     Resolved packs aren't merge targets (a comeback gets a fresh open pack), but the trust
     metrics (#52) need to know the fix didn't hold. Same match as dedupe (same repo and file,
-    reworded title, different run), one resolved pack per new pack, best match first.
+    reworded title, different run), one resolved pack per new pack, best match first. A scanner's
+    rule id is matched as a rule, not as words: the same rule near the same line
+    (``finding_match.came_back_score``).
     Returns ``{new_id: resolved_id}``."""
     resolved: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for e in _index_entries(output_dir):
@@ -1450,8 +1885,8 @@ def link_recurrences(packs: list[AgentCodingPack], output_dir: str | Path) -> di
         for e in resolved.get(((p.repo or {}).get("name", ""), loc.get("file_path", "")), []):
             if e["id"] == p.work_item_id or (run and str(e.get("run_id") or "") == run):
                 continue
-            score = reworded_score((p.narrative or {}).get("title", ""), str(e.get("title") or ""),
-                                   loc.get("line"), e.get("line"))
+            score = came_back_score((p.narrative or {}).get("title", ""), str(e.get("title") or ""),
+                                    loc.get("line"), e.get("line"))
             if score > 0:
                 cands.append((-score, i, e["id"]))
     linked: dict[str, str] = {}
@@ -1522,8 +1957,8 @@ def dedupe_packs(
     if closed and pack_rag_ingest_enabled():
         try:
             ingest_packs_to_rag(closed, output_dir=output_dir)  # retires them (wontfix)
-        except Exception as exc:  # noqa: BLE001 — the next emit re-syncs
-            logger.warning("RAG retire of duplicate packs failed: %s", exc)
+        except Exception as exc:  # the next emit re-syncs
+            logger.warning("RAG retire of duplicate packs failed: %s", exc, exc_info=True)
     return done
 
 
@@ -1540,10 +1975,14 @@ def emit_packs_from_findings(
     ingest_rag: bool = False,
     repo_paths: dict[str, str | Path] | None = None,
     code_root: str | Path = "",
+    diff_origins: list[str] | None = None,
 ) -> list[AgentCodingPack]:
+    """*diff_origins*, when given, is one ``diff_auditor.finding_origin`` per finding, in order (#617)."""
+    if diff_origins is not None and len(diff_origins) != len(findings):
+        raise ValueError(f"{len(diff_origins)} diff origins for {len(findings)} findings")
     packs: list[AgentCodingPack] = []
     paths = repo_paths or {}
-    for finding in findings:
+    for i, finding in enumerate(findings):
         root = paths.get(finding.repo, repo_path)
         packs.append(build_pack_from_finding(
             finding,
@@ -1554,6 +1993,7 @@ def emit_packs_from_findings(
             directly_changed=directly_changed,
             transitively_affected=transitively_affected,
             public_base_url=public_base_url,
+            diff_origin=diff_origins[i] if diff_origins is not None else "",
         ))
     # Dedupe, recurrence and write_pack all read existing pack state: decide and write under one
     # lock, or two emits both see "new" and write twin packs, or an agent's claim landing in
@@ -1565,8 +2005,9 @@ def emit_packs_from_findings(
         recurred = link_recurrences([p for p in packs if p.work_item_id not in merged.values()], output_dir)
         if recurred:
             logger.info("%d %s packs repeat a resolved pack (recurrence_of)", len(recurred), kind)
+        closes = wontfix_closes(output_dir)
         for pack in packs:
-            write_pack(pack, output_dir)
+            write_pack(pack, output_dir, wontfix_closes=closes)
         upsert_index_entries(output_dir, packs, public_base_url=public_base_url)
     if ingest_rag and packs:
         ingest_packs_to_rag(packs, output_dir=output_dir)
@@ -1614,6 +2055,10 @@ def finding_from_violation(violation: RuleViolation) -> Finding:
         m_line = re.match(r"^(.*\.[A-Za-z0-9]+):(\d+)\s*$", file_path)
         if m_line:
             file_path, line = m_line.group(1), int(m_line.group(2))
+    if file_path.startswith("/") or ".." in file_path.split("/"):
+        # Only a repo-relative path names a file in the repo: joined onto its root, "/etc/x.py" would replace
+        # the root and "../x.py" leave it.
+        file_path, line = "", 0
 
     title = vp if len(vp) <= 120 else f"{violation.rule_name}: {vp[:100]}"
     return Finding(
@@ -1646,7 +2091,8 @@ def architecture_issue(rule_name: str, violating_path: str) -> str:
 
 def architecture_pack_id(repo: str, rule_name: str, violating_path: str) -> str:
     """The stable pack id for an architecture issue, the same on every run that reports it."""
-    digest = hashlib.sha1(architecture_issue(rule_name, violating_path).encode()).hexdigest()[:10]
+    # an id, not a signature; sha256 would change every existing id
+    digest = hashlib.sha1(architecture_issue(rule_name, violating_path).encode(), usedforsecurity=False).hexdigest()[:10]  # nosemgrep: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
     repo_slug = re.sub(r"[^a-z0-9]+", "-", (repo or "repo").lower()).strip("-")[:32]
     return f"pack-{repo_slug}-arch-{digest}"
 
@@ -1681,8 +2127,16 @@ def emit_packs_from_violations(
 ) -> list[AgentCodingPack]:
     """One pack per architecture issue, under an id stable across runs, so a re-report updates
     the same pack (keeping its status) instead of adding another. Closing the ones a run no
-    longer reports is ``pack_gc.close_unreported_architecture``."""
-    findings = architecture_findings(violations)[: max(1, limit)]
+    longer reports is ``pack_gc.close_unreported_architecture``.
+
+    Only the first *limit* issues are written. The rest are still reported, so anything that closes
+    or removes packs must read ``architecture_findings(violations)``, never the packs returned here."""
+    reported = architecture_findings(violations)
+    findings = reported[: max(1, limit)]
+    if len(reported) > len(findings):
+        logger.warning("architecture packs: wrote %d of %d reported issues (limit %d); the other %d "
+                       "keep their existing packs", len(findings), len(reported), limit,
+                       len(reported) - len(findings))
     return emit_packs_from_findings(
         findings,
         output_dir=output_dir,
@@ -1723,6 +2177,10 @@ def emit_world_model_packs(
     from auditor.repo_resolver import resolve_repo_path
     from ecosystem.graph_builder import GraphBuilder
 
+    from auditor.profile import active
+
+    if active() is not None:
+        include_ecosystem = False  # the ecosystem pack describes the suite; a profile's repos aren't in it
     cfg = load_ecosystem_config()
     base = public_base_url.rstrip("/") if public_base_url else ""
     packs: list[AgentCodingPack] = []
@@ -1813,8 +2271,8 @@ def emit_world_model_packs(
                     continue
                 try:
                     root = resolve_repo_path(repo)
-                except Exception as exc:  # noqa: BLE001 — one unresolvable repo must not stop the rest
-                    logger.warning("skipping %s: can't resolve its path: %s", repo.name, exc)
+                except Exception as exc:  # one unresolvable repo must not stop the rest
+                    logger.warning("skipping %s: can't resolve its path: %s", repo.name, exc, exc_info=True)
                     continue
                 if not root.exists():
                     continue
@@ -1881,8 +2339,9 @@ def refresh_pack_rag(output_dir: str | Path, updated: dict[str, Any] | None) -> 
         return None
     try:
         return ingest_packs_to_rag([AgentCodingPack.from_dict(updated)], output_dir=output_dir)
-    except Exception as exc:  # noqa: BLE001 — the status change stands; the next emit re-syncs
-        logger.warning("pack status RAG refresh failed for %s: %s", updated.get("id") or updated.get("work_item_id"), exc)
+    except Exception as exc:  # the status change stands; the next emit re-syncs
+        logger.warning("pack status RAG refresh failed for %s: %s", updated.get("id") or updated.get("work_item_id"), exc,
+                       exc_info=True)
         return {"ingested": False, "error": str(exc)[:300]}
 
 

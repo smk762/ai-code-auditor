@@ -33,8 +33,9 @@ class LockLostError(RuntimeError):
 class PipelineLock:
     """What ``pipeline_lock`` yields: the body can see whether it still holds the lock.
 
-    ``lost`` is set by the renewal thread once the lock is gone. Call ``ensure_held()`` before a
-    step that must not run concurrently (e.g. writing findings); it raises ``LockLostError``.
+    ``lost`` is set by the renewal thread once the lock is gone. Bodies must call ``ensure_held()``
+    between stages and before a step that must not run concurrently (e.g. writing findings); it
+    raises ``LockLostError``. Nothing interrupts a body that never calls it.
     A body that finishes after losing the lock also raises ``LockLostError`` on exit, so the run
     is never reported as an exclusive success.
     """
@@ -81,6 +82,15 @@ def _renew_until_stopped(
         last_ok = time.monotonic()
 
 
+def lock_key(lock_name: str) -> str:
+    """The Redis key: one per lock name, per audit profile (the default profile's keys are unchanged), so a
+    profile's run never blocks or releases the suite's (``auditor/profile.py``)."""
+    from auditor.profile import name
+
+    prof = name()
+    return f"ai_audit_lock:profile:{prof}:{lock_name}" if prof else f"ai_audit_lock:{lock_name}"
+
+
 @contextmanager
 def pipeline_lock(lock_name: str, ttl_s: int = 3600):
     settings = get_settings()
@@ -92,7 +102,7 @@ def pipeline_lock(lock_name: str, ttl_s: int = 3600):
             socket_timeout=30,
         )
         token = str(uuid.uuid4())
-        key = f"ai_audit_lock:{lock_name}"
+        key = lock_key(lock_name)
         acquired = client.set(key, token, nx=True, ex=ttl_s)
         if not acquired:
             raise RuntimeError(f"Another pipeline run holds lock: {lock_name}")

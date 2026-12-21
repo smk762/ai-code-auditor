@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import subprocess
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -48,6 +49,28 @@ def test_fix_patch_takes_the_files_of_the_commits_that_touched_the_pack(tmp_path
     assert "+    return a + b" in patch and "other.py" not in patch
     assert rv.fix_patch(repo / ".git", pr, "app/missing.py")[1] == ""
     assert rv.fix_patch(repo / ".git", {**pr, "merge_sha": "0" * 40}, "app/calc.py") == ("", "", [])
+
+
+def test_a_renamed_file_is_moved_not_copied(tmp_path) -> None:
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    body = "".join(f"def f{i}(a, b):\n    return a + b + {i}\n" for i in range(20))
+    base = _commit(repo, {"app/calc.py": body}, "init")
+    _git(repo, "checkout", "-qb", "fix")
+    _git(repo, "mv", "app/calc.py", "app/math_ops.py")
+    fix = _commit(repo, {"app/math_ops.py": body.replace("+ 3\n", "+ 33\n")}, "rename and fix")
+    _git(repo, "checkout", "-q", "dev")
+    _git(repo, "merge", "-q", "--no-ff", "fix", "-m", "Merge fix")
+    pr = {"merge_sha": _git(repo, "rev-parse", "HEAD"), "commit_shas": [fix], "url": "u", "pack_ids": ["pack-a"]}
+
+    got_base, patch, files = rv.fix_patch(repo / ".git", pr, "app/math_ops.py")
+    assert got_base == base and files == ["app/calc.py", "app/math_ops.py"]
+    # applied to the base, the patch leaves the tree the merge left: the old path is gone
+    _git(repo, "checkout", "-q", base)
+    (tmp_path / "fix.patch").write_text(patch)
+    _git(repo, "apply", str(tmp_path / "fix.patch"))
+    assert not (repo / "app/calc.py").exists() and "+ 33" in (repo / "app/math_ops.py").read_text()
 
 
 def _pack(out: Path, pid: str, status: str, kind: str = "", repo: str = "r", ptype: str = "nightly") -> None:
@@ -169,8 +192,79 @@ def test_an_error_is_not_an_attempt(tmp_path) -> None:
     assert rv.run(out, **kw)["skipped_recent"] == 0  # retried on the next run
 
 
+@pytest.mark.parametrize("fail", [TimeoutError("timed out"), urllib.error.URLError(TimeoutError("timed out"))])
+def test_no_answer_in_time_is_an_attempt_not_a_nightly_retry(tmp_path, fail) -> None:
+    """A client timeout was an error, retried every night while the server ran the same slow suite again."""
+    repo, pr, _ = _repo(tmp_path)
+    out = tmp_path / "reports"
+    _pack(out, "pack-a", "resolved", "waiver")
+    (out / "trust_prs.json").write_text(__import__("json").dumps({"prs": [pr]}))
+
+    def post(body):
+        raise fail
+
+    kw = {"post": post, "git_dirs": {"r": repo / ".git"}, "retry_days": 7}
+    assert rv.run(out, **kw)["counts"] == {"timeout": 1}
+    again = rv.run(out, **kw)
+    assert again["skipped_recent"] == 1 and again["counts"] == {}  # waits retry_days like a judged run
+
+
+def test_the_per_run_timeout_and_the_http_wait_follow_the_validator_limit(tmp_path, set_limits) -> None:
+    from auditor import validate_client
+
+    set_limits({"validate.test_timeout_s": 1000})
+    assert validate_client.request_timeout_s() == 3 * 1000 + 600
+    assert validate_client.request_timeout_s(200) == 3 * 200 + 600
+    repo, pr, _ = _repo(tmp_path)
+    out = tmp_path / "reports"
+    _pack(out, "pack-a", "resolved", "waiver")
+    (out / "trust_prs.json").write_text(__import__("json").dumps({"prs": [pr]}))
+    sent: list = []
+    rv.run(out, post=lambda body: sent.append(body) or {"passed": False, "errors": ["tests timed out after 1000s"]},
+           git_dirs={"r": repo / ".git"})
+    assert sent[0]["timeout_s"] is None  # the route applies validate.test_timeout_s
+
+
 def test_api_poster_refuses_without_an_audit_api_base(monkeypatch) -> None:
     monkeypatch.delenv("AI_AUDIT_PUBLIC_BASE_URL", raising=False)
     monkeypatch.setattr(rv.urllib.request, "urlopen", lambda *a, **k: pytest.fail("no request without a base"))
     with pytest.raises(ValueError, match="AI_AUDIT_PUBLIC_BASE_URL"):
         rv.api_poster(busy_wait_s=0)({})
+
+
+def test_a_pr_listed_twice_is_tried_once() -> None:
+    pr = {"url": "u/pull/9", "repo": "r", "merge_sha": "a" * 40, "merged_at": "2026-11-18T00:00:00+00:00",
+          "pack_ids": []}
+    c = rv.Candidate("pack-a", "r", "app/calc.py", "resolved", "waiver", since="2026-11-17T08:00:00+00:00")
+    assert rv.prs_for(c, {}, [pr, dict(pr)]) == [("file", pr)]
+
+
+def test_api_poster_refuses_a_non_http_base(monkeypatch) -> None:
+    # a file:// API base would read a local file instead of calling the audit API
+    monkeypatch.setattr(rv.urllib.request, "urlopen", lambda *a, **k: pytest.fail("no request to a file: URL"))
+    with pytest.raises(ValueError, match="only http"):
+        rv.api_poster("file:///etc/passwd#", busy_wait_s=0)({})
+
+
+def test_api_poster_caps_the_validate_patch_response(monkeypatch) -> None:
+    # pack-ai-code-auditor-8132acb6a0
+    from auditor import validate_client
+
+    huge = b'{"passed": true, "pad": "' + b"a" * (10 * 1024 * 1024 + 64) + b'"}'
+    seen: list[int | None] = []
+
+    class _Huge:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n: int | None = None) -> bytes:
+            seen.append(n)
+            return huge if n is None or n < 0 else huge[:n]
+
+    monkeypatch.setattr(validate_client.http_open, "urlopen", lambda req, timeout=None: _Huge())
+    with pytest.raises(ValueError, match="exceeded"):
+        validate_client.api_poster("http://api.test", timeout_s=1, busy_wait_s=0)({})
+    assert seen and seen[0] is not None and seen[0] > 0

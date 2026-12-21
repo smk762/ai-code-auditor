@@ -18,6 +18,10 @@ bar:
   and a new test that imports it from inside its body): the bar must *not* resolve. The test fails on dev
   only because the probe isn't there, which shows new code, not the bug. It counts toward the same
   ``evidence.seeded_false_proof`` gate, since it is the same property: a non-fix the bar wrongly accepts.
+- **control, new_api_kw variant** (#283; ``dev`` = the mutant plus a probe function, patch = the same probe
+  given a keyword the module already uses as a name, and a test passing it): dev fails the test only with
+  "unexpected keyword argument", for a keyword the patch adds. Judged against the whole codebase, a common
+  name looked old and the bar resolved; it is judged against the probe now. Same gate.
 
 The kill check runs the test directly and the bar runs it through ``evidence.python_repro``, so
 the two are independent paths to the same answer. Results go to ``reports/eval_seeded.json``,
@@ -42,7 +46,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from auditor.change_kinds import classify_changes
 from auditor.fsutil import atomic_write_text
+from auditor.safe_paths import extract_tar
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +74,7 @@ class Scenario:
     kind: str = ""     # evidence kind
     detected: bool = False  # fix: bar proved it; control: bar (wrongly) accepted it
     seconds: float = 0.0
-    variant: str = ""  # control only: cosmetic | new_api
+    variant: str = ""  # control only: cosmetic | new_api | new_api_kw
 
 
 # ── mutation ─────────────────────────────────────────────────────────────────
@@ -137,7 +143,15 @@ def targets(root: Path, test: Path) -> list[tuple[Path, str]]:
             continue
         rel = node.module.replace(".", "/")
         mod = next((p for p in (root / "src" / f"{rel}.py", root / f"{rel}.py") if p.is_file()), None)
-        if mod is None:
+        if mod is None or mod.resolve() != root.resolve() / mod.relative_to(root):
+            # a symlink, the file or a directory above it: the mutant would be written through it, onto anything
+            # on disk the repo chose to point at. One that stays in the tree is no safer: an absolute link is
+            # copied as it is (copytree(symlinks=True)), so a mutant tree's write lands back in the clean tree.
+            continue
+        if not classify_changes([str(mod.relative_to(root))])["code"]:
+            # A test helper (tests/helpers.py): undoing the bug there changes only test files, which the bar copies
+            # onto dev, so no test can fail on dev and the "fix" case can't be proven. The bar is right to refuse
+            # it (a bug pack isn't fixed by a test alone), and a seeded bug must be one a real fix can prove.
             continue
         try:
             defined = {n.name for n in ast.parse(mod.read_text(encoding="utf-8")).body
@@ -172,6 +186,38 @@ def new_api_probe(module_src: str, dotted: str, salt: str) -> tuple[str, str, st
     return name, module, test
 
 
+def _common_name(module_src: str) -> str:
+    """The name *module_src* uses most (not a keyword, builtin or dunder), so it is already in dev's vocabulary."""
+    import builtins
+    import io
+    import keyword
+    import tokenize
+    from collections import Counter
+
+    counts: Counter[str] = Counter()
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(module_src).readline):
+            s = tok.string
+            if (tok.type == tokenize.NAME and len(s) >= 3 and not keyword.iskeyword(s)
+                    and not hasattr(builtins, s) and not s.startswith("__")):
+                counts[s] += 1
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        pass
+    return min(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0] if counts else "value"
+
+
+def new_api_kw_probe(module_src: str, dotted: str, salt: str) -> tuple[str, str, str, str]:
+    """``(keyword, dev module, patched module, test source)``: dev and the patch both define a probe function;
+    the patch gives it a keyword the module already uses as a name, and the test passes that keyword (#283)."""
+    name = "_seeded_kw_probe_" + hashlib.sha256(salt.encode()).hexdigest()[:10]
+    kw = _common_name(module_src)
+    base = module_src.rstrip("\n") + "\n\n\n"
+    dev = base + f"def {name}():\n    return 1\n"
+    patched = base + f"def {name}({kw}=None):\n    return 1\n"
+    test = f"def test_seeded_kw_probe():\n    from {dotted} import {name}\n\n    assert {name}({kw}=1) == 1\n"
+    return kw, dev, patched, test
+
+
 # ── running ──────────────────────────────────────────────────────────────────
 
 def _export(mirror: Path, dest: Path) -> bool:
@@ -185,7 +231,7 @@ def _export(mirror: Path, dest: Path) -> bool:
                 fh.write(r.stdout)
                 fh.seek(0)
                 with tarfile.open(fileobj=fh) as tar:
-                    tar.extractall(dest, filter="data")
+                    extract_tar(tar, dest)
             return True
     return False
 
@@ -276,7 +322,8 @@ def _judge_pair(name: str, clean: Path, root: Path, test: Path, mod: Path, desc:
         return d
 
     dotted = import_path(root, mod)
-    runs = [("fix", ""), ("control", "cosmetic")] + ([("control", "new_api")] if dotted else [])
+    runs = [("fix", ""), ("control", "cosmetic")] + ([("control", "new_api"), ("control", "new_api_kw")]
+                                                      if dotted else [])
     out = []
     for case, variant in runs:
         t0 = time.monotonic()
@@ -286,15 +333,35 @@ def _judge_pair(name: str, clean: Path, root: Path, test: Path, mod: Path, desc:
         elif variant == "cosmetic":
             patched = mutant_tree("control-patched")
             (patched / rel_mod).write_text(mutated_src + "\n# cosmetic change, not a fix\n", encoding="utf-8")
-        else:
+        elif variant == "new_api":
             patched = mutant_tree("new-api-patched")
             _probe, module_src, test_src = new_api_probe(mutated_src, str(dotted), f"{name}:{rel_mod}:{desc}")
             (patched / rel_mod).write_text(module_src, encoding="utf-8")
             test_file = str(Path(rel_test).parent / "test_seeded_probe.py")
             (patched / test_file).write_text(test_src, encoding="utf-8")
-        res = evidence.python_repro(patched, lambda tag=variant or case: mutant_tree(f"{tag}-base"), [test_file],
-                                    cache_dir=venv_cache, timeout_s=timeout_s)
-        if variant == "new_api" and not any(s == "passed" and res.base.get(t) == "failed"
+        else:
+            _kw, dev_src, patched_src, test_src = new_api_kw_probe(mutated_src, str(dotted),
+                                                                    f"{name}:{rel_mod}:{desc}:kw")
+            patched = mutant_tree("new-api-kw-patched")
+            (patched / rel_mod).write_text(patched_src, encoding="utf-8")
+            test_file = str(Path(rel_test).parent / "test_seeded_kw_probe.py")
+            (patched / test_file).write_text(test_src, encoding="utf-8")
+        if variant == "new_api_kw":
+            def base_tree(src: str = dev_src, probe: str = test_src, rel: str = test_file) -> Path:
+                # dev has the probe function, without the keyword, and the same test the patch runs
+                d = mutant_tree("new-api-kw-base")
+                (d / rel_mod).write_text(src, encoding="utf-8")
+                (d / rel).write_text(probe, encoding="utf-8")
+                return d
+        else:
+            def base_tree(tag: str = variant or case, probe: str = test_src if variant == "new_api" else "",
+                          rel: str = test_file) -> Path:
+                d = mutant_tree(f"{tag}-base")
+                if probe:  # the new-API test must exist on dev or the control is never a failure
+                    (d / rel).write_text(probe, encoding="utf-8")
+                return d
+        res = evidence.python_repro(patched, base_tree, [test_file], cache_dir=venv_cache, timeout_s=timeout_s)
+        if variant in ("new_api", "new_api_kw") and not any(s == "passed" and res.base.get(t) == "failed"
                                             for t, s in res.patched.items()):
             # The probe must pass patched and fail on dev, or the new-API rule was never what stopped it:
             # counting it would add a control the bar didn't face to the gate's sample.
@@ -311,7 +378,7 @@ def _judge_pair(name: str, clean: Path, root: Path, test: Path, mod: Path, desc:
 
 def run(output_dir: str | Path | None = None, *, repos: list[str] | None = None, want_per_repo: int = 1,
         max_repos: int = 6, timeout_s: int = 180, budget_s_per_repo: float = 300,
-        mirrors_path: str | Path = "config/repo_mirrors.yaml", seed: str | None = None) -> dict[str, Any]:
+        mirrors_path: str | Path | None = None, seed: str | None = None) -> dict[str, Any]:
     """Seed bugs into up to *max_repos* repos and record how the evidence bar judged them."""
     from auditor.repo_paths import mirror_paths
 
@@ -339,8 +406,8 @@ def run(output_dir: str | Path | None = None, *, repos: list[str] | None = None,
                 scenarios += scenarios_for_repo(name, mirrors[name], Path(tmp), rng=rng, want=want_per_repo,
                                                 venv_cache=venv_cache, timeout_s=timeout_s,
                                                 budget_s=budget_s_per_repo)
-            except Exception as exc:  # noqa: BLE001 — one repo's breakage doesn't end the eval
-                logger.warning("seeded eval: %s failed: %s", name, exc)
+            except Exception as exc:  # one repo's breakage doesn't end the eval
+                logger.warning("seeded eval: %s failed: %s", name, exc, exc_info=True)
     fixes = [s for s in scenarios if s.case == "fix"]
     controls = [s for s in scenarios if s.case == "control"]
     report = {

@@ -30,9 +30,27 @@ real output from that scan ([script](scripts/build_example_reports.py)):
 **Status:** runs nightly on one person's repos. The checked-in configuration is for that deployment, there is no packaged
 release.
 
-**Current results** (one deployment, 2026-11-23, `ai-audit eval trust`): 12 of 13 gates pass and one has no data (agent PRs
-reverted, 0 of the 20 needed). 2.6% of 2,789 resolved issues came back; 2.5% of 2,394 resolutions in 14 days ran no tests
-and 9.4% were waived. The exit criteria are not met. [Every gate, and what they don't prove](#how-it-checks-itself).
+**Current results** (one deployment, 2026-12-20, `ai-audit eval trust`): all 13 gates pass. 3.6% of 7,917 resolved
+packs came back; 0 of 777 mature agent PRs were reverted; 0.3% of 3,774 resolutions in 14 days ran no tests and 5.1%
+were waived. The exit criteria are still not met: the week to 2026-12-20 was the first fully green one, and the
+came-back rate rose over the last four weeks. [Every gate, and what they don't prove](#how-it-checks-itself).
+
+## What it catches vs. static checkers
+
+ai-code-auditor runs Bandit and Semgrep alongside a model review each night, then turns findings into work packs that
+require a failing-before / passing-after test to resolve. It complements single-purpose static checkers rather than
+replacing them.
+
+| Tool | What it catches | How false positives are handled | Fix verification |
+|---|---|---|---|
+| ai-code-auditor | Logic bugs, security issues, structural drift across repos (duplicate helpers, boundary leaks), and weak tests. | Known false positives are closed as wontfix with a reason so they stay quiet on future nights. On 10 Dec 2026, a hand-check of 40 "proven" bugs found at least 18 were not ones anyone could hit, which drives stricter pruning and eval separation. | Runs validate_patch on base vs. patched trees; bug/security packs need a test that fails before and passes after (or a recorded waiver). |
+| Bandit | Python security antipatterns (AST-based rules such as shell=True, hardcoded secrets, unsafe deserialization). | Per-line `# nosec` comments or rule configuration. | Reports warnings only; does not apply patches or run tests. |
+| Ruff | Python lint, style, formatting, and common bug patterns (fast AST/token rules). | Per-line `# noqa` comments and pyproject.toml rules. | Can auto-fix mechanical lint rules; does not verify behaviour with tests. |
+| Skylos | Dead code (unused functions, imports, classes, variables) and static code-quality checks. | Allowlists, ignores, and confidence thresholds. | Reports findings; does not write work packs or validate fixes against test suites. |
+
+Figures come from the recorded [23 November scan](https://dragonhound.dev/updates/2026-11-28-auditor-one-night/)
+(22 real, 5 wrong out of 27) and the [10 December hand-check](https://dragonhound.dev/updates/2026-12-16-agents-in-the-weeds/)
+(at least 18 of 40 not hittable).
 
 ## From finding to resolved pack
 
@@ -72,33 +90,84 @@ comes from step 4.
 Packs whose issue is no longer reported are closed as `obsolete`, which means "not seen any more", not "fixed". A scan
 that couldn't review a file never counts as the issue being gone.
 
-### In progress: module-cycle packs
+Work that runs but isn't finished (module-cycle packs, verification targets) is in
+[docs/in-progress.md](docs/in-progress.md).
 
-A nightly scan finds Python modules inside one repo that import each other in a circle, including imports inside
-functions. This is work in progress ([#154](https://github.com/smk762/ai-code-auditor/issues/154)).
+## Who works the packs
 
-| Part | State |
+Agents from several vendors work packs, each with its own token, so the server knows which agent ran
+`validate_patch` on which diff and credits only that one.
+
+- **The pack loop** (`ai-audit pack-loop`) runs after the nightly scan and again by day. It picks the most severe packs
+  an agent can resolve and gives each to one session, under a dollar cap. CRITICAL and every security pack go to Opus.
+  The rest of each risk tier is dealt by a hash of the pack id across the arms in `config/comparisons.yaml`, so models
+  are compared on like work and a pack keeps its arm on every retry (`ai-audit compare assign` shows why). What no
+  comparison deals goes to the tier's default: Opus for HIGH, Sonnet for MEDIUM, Haiku for LOW.
+- **Claude models** run in headless Claude Code. A session billed to the API runs in the **agent box**
+  (`config/agent_box.yaml`): a throwaway container with its own clone, its own token and a GitHub App token for one
+  repo, and no way out but an egress proxy that allows named hosts.
+- **Outside models** (Grok, Gemini) run in the **fix loop**: a chat with a few file tools and no shell, network, git
+  or secrets. The loop itself claims, validates, commits and opens the PR. A repo must opt in before its code goes
+  to an outside model.
+- **Interactive agents** (Claude Code, Cursor, Antigravity) take the same packs through the MCP server
+  ([docs/mcp.md](docs/mcp.md)) or a line copied from the Work page.
+- **The cleanup crew** looks at blocked agent PRs every five minutes: one bot resolves conflicts with `dev`, one fixes
+  red CI, one answers the pre-merge review, and `merge_bot` asks the server to merge the green ones it may.
+
+Every agent follows the same house rules (`GET /audit/house-rules`): open the PR into `dev` without asking, fix red CI
+or label it `needs-human` with the reason, and merge only through the server's merge route, never `gh`.
+
+## Trust ranks: how an agent earns a merge
+
+What an agent may do is earned per agent and per risk tier, from the server's own records, never from what the agent
+says about itself (`auditor/autonomy.py`, `config/autonomy.yaml`). There are three ranks:
+
+| Rank | What it may do |
 |---|---|
-| Scan for cycles and private imports (`ai-audit structure`) | Working, Python only, no model calls |
-| Evidence check: the cycle is gone, none was added or moved, and the tests ran | Working; piloted on one cycle in this repo |
-| Approve or dismiss a cycle in the web UI; an approval must say what to move and creates one pack | Working, just added; too few packs to measure |
-| Agent-proposed notes: an agent can suggest what to move, and a fresh, high-confidence suggestion fills in the approval note | Working, just added; a person still approves, and nothing generates proposals on a schedule |
-| Suggested cuts | A hint only: in a hand-check all 13 cycles were real, but the suggested cut was in the right place for only 7 (public repos, 2026-11-24, [results](https://github.com/smk762/ai-code-auditor/issues/154)) |
-| Packs for private imports | Not built: they can be judged, but nothing creates them |
-| A CI rule that stops new cycles in other repos | Not built; this repo has its own test |
+| `report` | Findings only, no PRs. Reached only by a suspension or a person's override |
+| `pr` | Opens PRs that a person merges. Every agent starts here |
+| `merge` | The server's merge route merges its PR once CI is green |
 
-A pack resolves only when none of its members is in any cycle, so a partial fix to a large cycle stays unverified.
+`merge` needs a clean run of consecutive mature PRs (merged 7 or more days ago, every pack in them proven by
+`validate_patch` on the exact diff): 30 in LOW, 60 in MEDIUM, 150 in HIGH. One harm (a revert, or a fix-forward a
+person labels harmful) restarts the run and drops the agent a rank. The rate at which its fixed packs come back must
+also be below the tier's tolerance. Cost never moves a rank. Auth, secrets, migrations, data deletion, security
+packs and the trust policy itself always need a person. A config `ceiling` caps every rank and ships at `pr`, so
+nothing merges on rank alone until a person raises it by their own commit; until then a person can give a standing,
+expiring **merge grant** for named repos (`ai-audit merge-grant`).
 
-![Module cycles waiting for a decision](docs/img/module-cycles.png)
+The web app shows where each agent stands. **Flow** is who claimed what in the last week, by risk tier:
 
-*Synthetic repo.*
+![Trust flow: a week of claimed packs, by risk tier and model](docs/img/trust-flow.png)
+
+**Earned** is each agent's run towards `merge` in each tier. Solid is the clean run, striped is merged and still
+maturing, grey no longer counts, red did harm; the white line is the run the tier asks for:
+
+![Earned: merged PRs per agent and tier against the run each tier asks for](docs/img/trust-earned.png)
+
+*One deployment, 2026-12-21.* Each model and harness pair is ranked on its own: Grok in Cursor and Grok in the fix
+loop are separate agents. The other tabs are **Ranks**, **Gates** (the checks below), **Harness changes** (every
+change to a prompt, guard or threshold, with the metric that judges it) and **Comparisons** (the hash-split trials).
+
+## The web app
+
+A Next.js app (`web/`, `docker compose up -d --build audit-web`, port 8766) in front of the API. Its pages include the
+packs board, the Work page that hands packs to agents, PRs, findings and runs, the trust pages above, spend and
+provider usage, timers and service health, the per-repo wiki and topology, and the labelling pages where a person
+grades findings for the evals. Read-only pages have no login: don't expose the port.
 
 ## Quick start
 
 This scans one small repo with no model, no API key and no services: results go to SQLite and files. It needs git and
-Python 3.11 or newer. Installing uses PyPI; the scan makes no network calls other than one attempt to reach Redis on
-localhost. Two things on your machine would change that: semgrep on
-your `PATH` (the scan runs it), and a `GITHUB_TOKEN` or `GH_TOKEN` (the scan lists pull requests with it).
+Python 3.12 or newer. The package installs from the cloned source (`pip install -e .`); its dependencies and
+`bandit` come from PyPI. The scan tries Redis once, on localhost, and does not call a model or a
+search service when the exports below are set. Two things already on the machine still call out unless those exports
+turn them off. Semgrep on your `PATH` runs with `--config=p/default`, which fetches that ruleset from the semgrep
+registry, and a host semgrep also reports metrics to semgrep.dev and checks there for a new version:
+`SEMGREP_SEND_METRICS=off` and `SEMGREP_ENABLE_VERSION_CHECK=0` disable the metrics and the version check, and a local
+rules file in `AI_AUDIT_SEMGREP_CONFIG` stops the rule fetch (`--config=auto` is not used: it needs metrics). And
+`ai-audit repo-run` still lists pull requests when `GITHUB_TOKEN`, `GH_TOKEN` or `AI_AUDIT_GITHUB_TOKEN` is set,
+including one a `.env` or the suite file loads after the shell unsets it.
 
 ```bash
 git clone https://github.com/smk762/ai-code-auditor.git
@@ -129,6 +198,19 @@ export AI_AUDIT_LLM_CACHE_ONLY=1     # never call a model
 export AI_AUDIT_PACK_RAG_INGEST=0    # don't send packs to a search service
 export AI_AUDIT_TEST_ENV_CHECK=0     # skip checks for patch validation, which needs the API
 export AI_AUDIT_LOG_LEVEL=ERROR
+export SEMGREP_SEND_METRICS=off      # no metrics to semgrep.dev
+export SEMGREP_ENABLE_VERSION_CHECK=0  # no version check against semgrep.dev
+# Local rules: `--config=p/default` would fetch the ruleset from the semgrep registry.
+cat > config/semgrep-local.yaml <<'YAML'
+rules:
+  - id: quickstart-noop
+    languages: [python]
+    severity: INFO
+    message: unused
+    pattern: __ai_audit_quickstart_matches_nothing__
+YAML
+export AI_AUDIT_SEMGREP_CONFIG="$PWD/config/semgrep-local.yaml"
+unset GITHUB_TOKEN GH_TOKEN AI_AUDIT_GITHUB_TOKEN  # repo-run lists pull requests if one is set
 ai-audit repo-run
 ai-audit packs
 ai-audit packs --repo sample --bundle
@@ -153,6 +235,13 @@ or a cloud one, which sends the scanned code to that provider and costs money. C
 into the workspace's `config/` first, then set `AI_AUDIT_LLM_PROVIDER`, `AI_AUDIT_LLM_MODEL` and the provider's API key.
 
 Patch validation, nightly timers, Docker and several repos are in [docs/deployment.md](docs/deployment.md).
+On a Postgres with pgvector, finding packs also get embeddings for "similar past findings" search (filtered by repo,
+status and time in one query, with a local embedding model): [docs/finding-embeddings.md](docs/finding-embeddings.md).
+
+To audit a repo that isn't part of your main repo set, give it an audit profile: its own repo list, mirrors, findings
+DB, reports and monthly spend cap, kept outside git and run with `ai-audit --profile <name> repo-run`. A profile
+publishes nothing, opens no PRs until its own config allows them, and shares nothing with the main set. See
+[Audit profiles](docs/deployment.md#audit-profiles).
 
 ## What data leaves the machine
 
@@ -160,7 +249,7 @@ Patch validation, nightly timers, Docker and several repos are in [docs/deployme
 |---|---|---|
 | Ollama (local) | yes | with LiteLLM (`.[conductor]`) |
 | Anthropic | yes, and half-price batches | yes (default) |
-| OpenAI, xAI | yes | yes, also as fallbacks |
+| OpenAI, xAI | yes | yes, as the main model only (never a fallback) |
 | Any OpenAI-compatible endpoint | yes | no |
 
 The wiki builder and the finding classifier use Anthropic only. `AI_AUDIT_LLM_PROVIDER` picks the scan provider; the
@@ -169,65 +258,48 @@ conductor's models and fallbacks are in `config/generator.yaml`.
 | Feature | What is sent, and where |
 |---|---|
 | Scan review | Each uncached code unit's source, its path, and a short description of the repo and its neighbours, to the scan provider |
-| Night conductor, PR review | Findings, code and diffs, to the conductor provider. **With LiteLLM installed, a failed call is retried on the configured fallbacks, so code can reach a second provider.** Empty `fallbacks` to prevent that |
+| Night conductor, PR review | Findings, code and diffs, to the conductor provider. With LiteLLM installed, a failed call is retried on the configured `fallbacks`, which may only be Anthropic or local models: any other entry is skipped with a warning. The shipped list is one local Ollama model. Empty `fallbacks` to keep code on the conductor provider |
 | Wiki builder | Source files and notes about them, to Anthropic |
 | Finding classifier | Finding text, to Anthropic, only once a classifier prompt has been measured and frozen |
 | "Ask" questions | The question and retrieved context (the wiki's pages and notes), to the scan provider |
 | Draft PRs, PR intel, merge polling | Branches, PR text and API queries, to GitHub |
-| Semgrep, if installed | Runs with `--config=auto`, which fetches rules from and reports metrics to semgrep.dev |
-| Patch validation | Runs the patch's code and installs its dependencies, with network access. API keys and service URLs are removed from its environment, but it is not a sandbox |
+| Semgrep, if installed | Runs with `--config=p/default` (or `AI_AUDIT_SEMGREP_CONFIG`), which fetches a registry ruleset (`p/…`, `r/…`) from semgrep.dev. A host install also reports metrics and checks for a new version unless `SEMGREP_SEND_METRICS=off` and `SEMGREP_ENABLE_VERSION_CHECK=0` (the image wrapper sets both). `--config=auto` is not used: it needs metrics. A local rules file as `AI_AUDIT_SEMGREP_CONFIG` skips the registry fetch |
+| Patch validation | Runs the patch's Python and npm tests and checks with no network route out and with file access confined to system directories, the tools it runs and the tree under test (a network namespace plus Landlock); where the host can't isolate, those tests don't run unless `AI_AUDIT_VALIDATE_NETWORK=allow` / `AI_AUDIT_VALIDATE_FS=allow` opts out. Installing the patch's declared dependencies happens before that, with network access: `pip install` (which can run a package's build code) runs confined by Landlock to its venv and caches, unable to read the tree, HOME or the auditor's checkout (where the host can't confine it, nothing is installed and the tests don't run; only `AI_AUDIT_VALIDATE_FS=allow` runs it unconfined, and each result says so), but its build code can still reach the network, and `npm ci --ignore-scripts` from allow-listed registries. `go test` and `cargo test` don't run unless `AI_AUDIT_VALIDATE_NETWORK=allow` or `config/validate_network.yaml` names the project, because they fetch modules and run build code (build.rs, cgo) as they test: that switch lifts only the network namespace, and Landlock still confines their file access as for every other test run (only `AI_AUDIT_VALIDATE_FS=allow` lifts that). API keys and service URLs are removed from every step's environment |
 | RAG ingest, webhooks | Packs, wiki text and status reports, to the URLs you configure. Pack ingest is on unless `AI_AUDIT_PACK_RAG_INGEST=0` |
 
 With Ollama on localhost, scan review sends no code off the machine.
-
-## Cost control
-
-- **Ledger.** Each Anthropic call, and each conductor call, is recorded with its token counts and priced from a table in
-  `auditor/spend_ledger.py`. A model missing from the table is charged at the dearest known rate. `ai-audit budget` shows it.
-- **Lanes and caps.** Spend is split into lanes, each with a monthly cap set by `AI_AUDIT_BUDGET_<LANE>_USD`, under an
-  overall `AI_AUDIT_BUDGET_TOTAL_USD`. The defaults are $190 in all: `audit` 15, `audit_batch` 100, `conductor` 80,
-  `wiki` 30, `classes` 5 (the lane caps add up to more than the total, which wins). Other lanes have only the total.
-- **Caching.** A unit is reviewed again only when its code, the prompt, the model or the effort changes, or its entry
-  expires. Batches run at half price, and Anthropic prompt caching covers the shared context.
-- **Pricing first.** `ai-audit repo-run --batch --estimate` and `ai-audit wiki build --dry-run` price a run without calling
-  a model.
-
-When a cap is reached: a synchronous scan falls back to simple pattern rules and records those files as unreviewed; a batch
-submits only what fits; a conductor task fails and says why; a wiki build stops. Nothing closes as a result.
-
-Caps cover Anthropic everywhere, and every cloud model in the conductor. Scan reviews by OpenAI, xAI or a compatible endpoint
-are not capped or recorded. A cap is checked before each call, so calls
-already running can take a lane slightly over it. Set a limit in the provider's console too.
 
 ## How it checks itself
 
 Every gate has a threshold and a minimum sample. Below the minimum it reports `insufficient`, never a pass. The exit
 criteria are every gate passing in two consecutive weeks and headline metrics not getting worse over four weekly snapshots.
 
-One deployment, evaluated 2026-11-23 18:32 UTC. Source: `ai-audit eval trust` (`reports/trust_eval.json`, which is not
-published). 12 gates passed and one lacked data.
+One deployment, evaluated 2026-12-20 19:00 UTC. Source: `ai-audit eval trust` (`reports/trust_eval.json`, which is not
+published). All 13 gates passed.
 
 | Gate | Value | Needs | Sample (minimum) | Result |
 |---|---|---|---|---|
-| Resolved with no tests run, last 14 days | 2.5% | ≤ 5% | 2,394 (20) | pass |
-| Resolved on a waiver, last 14 days | 9.4% | ≤ 20% | 2,394 (20) | pass |
+| Resolved with no tests run, last 14 days | 0.3% | ≤ 5% | 3,774 (20) | pass |
+| Resolved on a waiver, last 14 days | 5.1% | ≤ 20% | 3,774 (20) | pass |
+| Resolved by a person's override instead of `validate_patch`, last 14 days | 0% | ≤ 5% | 3,805 (20) | pass |
 | Seeded bugs the evidence check proved | 100% | 100% | 6 (5) | pass |
-| Cosmetic non-fixes wrongly accepted | 0% | 0% | 6 (5) | pass |
-| Resolved issues that came back | 2.6% | ≤ 5% | 2,789 (50) | pass |
-| Agent PRs reverted within 14 days | no data | ≤ 2% | 0 (20) | insufficient |
-| Findings the next scan of unchanged code repeats | 89.4% | ≥ 85% | 7,981 (500) | pass |
-| Obsolete packs that were reported again | 5.8% | ≤ 10% | 691 (20) | pass |
-| Finding classifier precision, held-out labels | 95.3% | ≥ 95% | 86 (30) | pass |
-| Finding classifier coverage, held-out labels | 86.0% | ≥ 80% | 100 (50) | pass |
-| Lint rules correct on their fixtures | 100% | 100% | 11 (5) | pass |
+| Non-fixes wrongly accepted (a cosmetic edit, or a test of a probe the patch adds) | 0% | 0% | 18 (5) | pass |
+| Resolved packs whose defect came back | 3.6% | ≤ 5% | 7,917 (50) | pass |
+| Agent PRs reverted, merged 7+ days ago | 0% | ≤ 2% | 777 (20) | pass |
+| Findings the next scan of unchanged code repeats | 90.3% | ≥ 85% | 21,533 (500) | pass |
+| Obsolete packs that were reported again | 7.4% | ≤ 10% | 2,653 (20) | pass |
+| Finding classifier precision, held-out labels | 97.1% | ≥ 95% | 68 (30) | pass |
+| Lint rules correct on their fixtures | 100% | 100% | 28 (5) | pass |
 | Architecture rules that fire on a seeded violation | 100% | 100% | 2 (1) | pass |
-| Seeded instances a class guard catches | 100% | 100% | 15 (8) | pass |
+| Seeded instances a class guard catches | 100% | 100% | 21 (12) | pass |
 
-The exit criteria were **not** met: neither of the last two weeks was fully green, and there were 2 of 4 weekly snapshots.
+Seven more are reported but don't gate yet, and four of them fail: the classifier assigns a class to 68% of
+held-out findings (needs 80%), guards catch 87% of rewritten instances (needs 100%), the newest candidate scan prompt
+lost to the current one, and the history replay reproduces 89.7% of pack ids (needs 95%).
 
-Why some resolutions ran no tests: all 60 were waivers, for 42 bugs, 17 security findings and one contract finding. In 58
-the validator's environment lacked the project's dependencies (mostly machine-learning packages), and in two the defect was
-in a test. (Read from the 60 packs' waivers, 2026-11-24.)
+The exit criteria were **not** met: 2026-W51 was the first fully green week, and the came-back rate rose from 2.4% to
+5.8% across the four weekly snapshots. (The snapshot is the matcher's raw rate; the gate above multiplies it by the
+share of its matches a person confirmed as the same defect.)
 
 What each kind of check does not prove:
 
@@ -239,56 +311,28 @@ What each kind of check does not prove:
   not that it handles subtle or untested bugs.
 - **Evidence** shows that a test changed from failing to passing. It doesn't show that the test covers the whole issue.
 
-How far the conductor may go rests on the same metrics. Every repo and finding class starts at draft PRs. It can be promoted
-to ready-for-review PRs after 20 clean, evidenced PRs and 30 days, and a breach demotes it. Nothing merges automatically,
-and changes to auth, secrets, migrations or data deletion stay draft PRs.
+These gates judge the whole system. What one agent may do is judged separately, per agent and tier, by the
+[trust ranks](#trust-ranks-how-an-agent-earns-a-merge).
+
+## Cost
+
+Paid calls are priced from a table, recorded in a ledger and checked against monthly caps per lane and per provider
+(`config/limits.yaml`) before they are sent. Every paid command has a `--dry-run` or `--estimate` that prices it
+first. `ai-audit budget` shows the month. Details: [docs/cost-control.md](docs/cost-control.md).
 
 ## Commands
 
-Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --help` lists the options.
+`ai-audit --help` lists them, and [docs/commands.md](docs/commands.md) has every command with a line on what it does.
+The most used:
 
-<!-- cli:start (generated by scripts/update_readme_cli.py) -->
 | Command | What it does |
 |---|---|
-| `ai-audit repo-run` | Run nightly repo audit pipeline |
-| `ai-audit budget` | Show this budget month's Claude API spend by lane and model |
-| `ai-audit ecosystem-run` | Run ecosystem audit pipeline |
-| `ai-audit rest-run` | Night conductor rest session (scanners → Opus workers → draft PRs → status report) |
-| `ai-audit ask` | Ask ecosystem copilot a question |
-| `ai-audit search` | Semantic search over the audit RAG collection (wiki sections, packs) via rag-chat |
-| `ai-audit qa-benchmark` | Run benchmark dataset for precision/recall |
-| `ai-audit approve-extraction` | Approve an extraction candidate: writes its pack (same as the Approve button) |
-| `ai-audit repair` | Run agentic repair loop via rag-chat repair API |
-| `ai-audit diff-audit` | Audit only files touched by a diff |
-| `ai-audit packs` | List/search agent packs (world model + specialist coding packs) |
-| `ai-audit merge-refresh` | Lightweight merge-to-dev refresh: fetch the merge (never into the mirror) → diff packs → RAG (debounced via API, or --now) |
-| `ai-audit merge-poll` | Poll GitHub API for dev tip changes across mirrors; enqueue merge-refresh for moved SHAs |
-| `ai-audit pr-intel` | Blocked-PR intel across mirrors: blockers, resolution path, spoken brief (read-only) |
-| `ai-audit pack-savings` | Estimated token savings from agent packs vs crawling, per repo (tracked over time) |
-| `ai-audit autonomy` | Trust-gated autonomy (#61): each (repo, finding class) level and why; --refresh moves them a step |
-| `ai-audit revalidate` | Re-check merged fixes resolved on a waiver or left unverified; records stronger evidence, never demotes |
-| `ai-audit prompt-gate` | Prompt promotion gate (#224): decide a model_eval --compare run again, waiving MEDIUM+ losses a reviewer accepts |
-| `ai-audit harness-change` | Harness change log (#223): what changed, the metric that judges it, and what it did |
-| `ai-audit harness-change add` | Record a change to a prompt, guard, seed, evidence rule or autonomy setting |
-| `ai-audit harness-change observe` | Record the metric's value now (a gate metric is read from the gate) |
-| `ai-audit harness-change list` | Every change with its latest verdict |
-| `ai-audit test-env` | Can validate_patch run each project's tests? Collects tests in the validator's own envs, per repo (no tests run); reports missing test deps |
-| `ai-audit structure` | Module cycles and private imports inside each repo's dev (report-only, no LLM) |
-| `ai-audit guard-check` | Write-time guard rules on one file (the Claude Code PostToolUse hook; advice, never evidence) |
-| `ai-audit eval` | Reliability evals (#63) |
-| `ai-audit eval trust` | Gates for the trust upgrade: what passes, fails, lacks data, or isn't built |
-| `ai-audit eval classes` | Score finding classifiers on the private gold set (#53) |
-| `ai-audit pr-summary` | Commit trailers and the PR-body table for packs a change fixes (#73) |
-| `ai-audit trust` | Trust metrics: false-resolve, reopen, recurrence, scan persistence, agent PR reverts (#52) |
-| `ai-audit wiki` | Generated per-repo wiki (DeepWiki-style): build or show status |
-| `ai-audit wiki build` | Build wiki pages (notes → drafts → check-and-fix) via the Batch API |
-| `ai-audit wiki export` | Gated public bundle for dragonhound.dev (public argus repos only; no API spend) |
-| `ai-audit wiki topology` | Gated public topology (JSON) for dragonhound.dev/topology/ (public repos only; no API spend) |
-| `ai-audit wiki publish` | Commit the exported bundle to the private docs repo (bot identity) |
-| `ai-audit wiki refresh` | Rebuild stale pages (weekly at most per repo), then export + publish |
-| `ai-audit wiki ingest` | Send wiki sections to the audit RAG collection (rag-ingest) |
-| `ai-audit wiki status` | Show built repos, their source SHAs and the wiki lane budget |
-<!-- cli:end -->
+| `ai-audit repo-run` | The nightly scan |
+| `ai-audit packs` | List packs, or `--bundle` the briefs for one repo |
+| `ai-audit pack-loop` | Work packs with headless sessions under a cap (`--dry-run` lists the picks) |
+| `ai-audit autonomy` | Trust ranks per agent and tier, and why |
+| `ai-audit eval trust` | The gates in "How it checks itself" |
+| `ai-audit budget` | Spend this month by lane, model and provider |
 
 ## Limitations
 
@@ -297,7 +341,10 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 - Model review misses bugs and reports false ones, and repeated scans don't agree exactly.
 - Patch validation covers Python and TypeScript/JavaScript. Where a project's tests can't run, Python falls back to lint and
   TypeScript is skipped; neither resolves a bug pack.
-- Validation executes the patch. Run it only on code you would run yourself, or isolate the host.
+- Validation executes the patch. Its tests run isolated, and its dependency installs run with network access, confined
+  by Landlock to their own venv and caches (not installed at all where the host can't confine them), so a package's
+  build code can reach the network but not the repo or HOME. Go and Rust tests don't run at all unless isolation is switched off. Run it only on code
+  you would run yourself, or isolate the host.
 - The structure scan is Python only, and the wiki builder reads only Python, JavaScript and TypeScript.
 - Read-only API pages have no authentication. Don't expose the port.
 - The metrics above come from one set of repos, with one person judging. Nobody has reproduced them.
@@ -306,17 +353,22 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 
 | Guide | What it covers |
 |---|---|
-| [docs/deployment.md](docs/deployment.md) | Patch validation, nightly timers, Docker, several repos |
+| [docs/deployment.md](docs/deployment.md) | Patch validation, nightly timers, Docker, several repos, audit profiles |
+| [docs/commands.md](docs/commands.md) | Every `ai-audit` command, generated from `cli.py` |
+| [docs/cost-control.md](docs/cost-control.md) | The spend ledger, caps per lane and provider, credit readings, caching |
+| [docs/in-progress.md](docs/in-progress.md) | Module-cycle packs and verification targets: what works and what isn't built |
+| [docs/finding-embeddings.md](docs/finding-embeddings.md) | Similar past findings with pgvector and a local embedding model |
 | [docs/mcp.md](docs/mcp.md) | The MCP server: the agent pack loop as tools, and how to connect a client |
 | [docs/repair-quickstart.md](docs/repair-quickstart.md) | Generating, applying and pushing a repair patch |
 | [docs/spec.md](docs/spec.md) | The product spec: what each part does today |
+| [docs/statecharts.md](docs/statecharts.md) | The pack lifecycle and the merge and tag decisions as diagrams, generated from the code |
 
 ## Development
 
 ```bash
 pip install -e ".[dev]"
 python -m pytest tests/ -q
-python scripts/update_readme_cli.py    # after changing cli.py
+python scripts/update_readme_cli.py    # after changing cli.py: rewrites docs/commands.md
 ```
 
 [CLAUDE.md](CLAUDE.md) lists the invariants and the test behind each. PRs go to `dev`.

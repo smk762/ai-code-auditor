@@ -10,6 +10,7 @@ import yaml
 
 from auditor.env_loader import load_env_file
 from auditor.fsutil import host_path
+from auditor.profile import config_path
 
 load_env_file()
 
@@ -25,6 +26,13 @@ class RepoConfig:
     local_cache_path: str = ""
     # Optional directory inside the repo root to scan (local path or post-clone). Empty = whole repo.
     subpath: str = ""
+    # Globs, relative to the repo root, of files that are not product code: test samples a scanner must not
+    # report (argus-ci's suite-rules fixtures). No scan pass, model or static, reads or reports them.
+    exclude: tuple[str, ...] = ()
+    # Whether a non-Anthropic, non-local model (OpenAI, xAI, Gemini) may see this repo's code or findings.
+    # Off unless the repo's owner sets it. auditor/model_scope.py refuses an outside model for every repo
+    # that hasn't, and for a suite-level call unless every enabled repo has.
+    allow_outside_models: bool = False
 
 
 @dataclass(slots=True)
@@ -61,6 +69,12 @@ class EmbedderProviderConfig:
     dim: int = 64
     endpoint: str = ""
     api_key_env: str = ""
+
+
+# What loading a config file raises when it is unreadable (OSError), not YAML (YAMLError), wrongly shaped or without
+# a usable entry (ValueError, a missing key): the errors a caller that can go without the config catches. Anything
+# else is a bug.
+CONFIG_ERRORS: tuple[type[Exception], ...] = (OSError, ValueError, KeyError, yaml.YAMLError)
 
 
 def _read_yaml(path: str | Path) -> dict[str, Any]:
@@ -102,8 +116,29 @@ def _opt(raw: dict[str, Any], key: str, default: Any) -> Any:
     return default if v is None else v
 
 
-def load_ecosystem_config(path: str | Path = "config/ecosystem.yaml") -> EcosystemConfig:
+def _str_list(value: Any, key: str) -> tuple[str, ...]:
+    """A YAML list of strings; a bare key or a missing one is empty, anything else a config error."""
+    if value is None:
+        return ()
+    if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+        raise ValueError(f"config: {key} must be a list of non-empty strings, got {value!r}")
+    return tuple(v.strip() for v in value)
+
+
+def load_ecosystem_config(path: str | Path | None = None) -> EcosystemConfig:
+    """The repo set: ``config/ecosystem.yaml``, or the active profile's (``auditor.profile.config_path``)."""
+    path = path or config_path("ecosystem.yaml")
     raw = _read_yaml(path)
+    # A wrongly shaped file is a config error (ValueError), never a TypeError or AttributeError from the reads
+    # below: callers that can go without the config catch CONFIG_ERRORS, which a code bug must not match.
+    if not isinstance(raw, dict):
+        raise ValueError(f"{path} must be a mapping at the top level, got {type(raw).__name__}")
+    items = raw.get("repos") or []  # a bare `repos:` is None
+    if not isinstance(items, list):
+        raise ValueError(f"{path}: repos must be a list, got {type(items).__name__}")
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"].strip():
+            raise ValueError(f"{path}: each entry in repos[] must be a mapping with a name, got {item!r}"[:300])
     repos = [
         RepoConfig(
             name=item["name"],
@@ -114,12 +149,15 @@ def load_ecosystem_config(path: str | Path = "config/ecosystem.yaml") -> Ecosyst
             provider=_opt(item, "provider", "local"),
             local_cache_path=_opt(item, "local_cache_path", ""),
             subpath=str(item.get("subpath", "") or ""),
+            exclude=_str_list(item.get("exclude"), f"repos[{item.get('name')}].exclude"),
+            allow_outside_models=_yaml_bool(item.get("allow_outside_models"),
+                                            f"repos[{item.get('name')}].allow_outside_models", False),
         )
-        for item in raw.get("repos") or []  # a bare `repos:` is None
+        for item in items
     ]
     enabled = [r for r in repos if r.enabled]
     if not enabled:
-        raise ValueError("config/ecosystem.yaml must define at least one enabled repository in repos[].")
+        raise ValueError(f"{path} must define at least one enabled repository in repos[].")
     return EcosystemConfig(
         repos=enabled,
         output_dir=os.getenv("AI_AUDIT_OUTPUT_DIR", _opt(raw, "output_dir", "reports")),
@@ -168,7 +206,7 @@ def approved_rules(path: str | Path | None = None) -> list[dict[str, Any]]:
     return kept
 
 
-def load_architecture_rules(path: str | Path = "config/architecture_rules.yaml", *,
+def load_architecture_rules(path: str | Path | None = None, *,
                             approved: str | Path | None = None,
                             repos: set[str] | None = None) -> dict[str, Any]:
     """The rules file plus the approved rules (``approved_rules_path``) it doesn't already name.
@@ -176,6 +214,7 @@ def load_architecture_rules(path: str | Path = "config/architecture_rules.yaml",
     Validated on load (``ecosystem.arch_contracts.validate``): a role or repo that doesn't resolve,
     or a rule that could match nothing, raises ValueError. *repos* is the set of known repo names,
     by default every repo in ``config/ecosystem.yaml`` and ``config/repo_mirrors.yaml``."""
+    path = path or config_path("architecture_rules.yaml")
     raw = _read_yaml(path)
     rules = raw.get("rules", [])
     if not isinstance(rules, list):
@@ -201,14 +240,6 @@ def load_architecture_rules(path: str | Path = "config/architecture_rules.yaml",
     return data
 
 
-def load_prompts(path: str | Path = "config/prompts.yaml") -> dict[str, str]:
-    raw = _read_yaml(path)
-    prompts = raw.get("prompts", {})
-    if not isinstance(prompts, dict):
-        raise ValueError("prompts.yaml must contain prompts map")
-    return {str(k): str(v) for k, v in prompts.items()}
-
-
 def _select_provider(raw: dict[str, Any], provider: str, default_provider: str, kind: str) -> dict[str, Any]:
     """Return the ``providers`` block for ``provider``.
 
@@ -231,8 +262,36 @@ def _select_provider(raw: dict[str, Any], provider: str, default_provider: str, 
     return selected
 
 
-def load_model_provider_config(path: str | Path = "config/generator.yaml") -> ModelProviderConfig:
-    raw = _read_yaml(path)
+_OLLAMA_ROUTES = ("/api/generate", "/api/chat")
+
+
+def _endpoint_for(provider: str, selected: dict[str, Any]) -> str:
+    """The provider's endpoint: ``AI_AUDIT_LLM_ENDPOINT`` when it is one this provider speaks, else the provider
+    block's own. An Ollama route (``…/api/generate``) left in the override after the provider moved to a hosted
+    API is ignored, loudly: the Anthropic SDK took it as its base URL and posted to
+    ``…/api/generate/v1/messages``, so every Haiku call 404'd and every merge refresh in all 28 repos went
+    unaudited from the provider switch (2026-12-03) until this check (2026-12-05)."""
+    ollama = provider.startswith("ollama")
+    default = str(selected.get("endpoint") or ("http://localhost:11434/api/generate" if ollama else ""))
+    if not ollama and default.rstrip("/").endswith(_OLLAMA_ROUTES):
+        # The block itself names an Ollama route for a hosted provider: "" leaves the SDK its own default.
+        logging.getLogger(__name__).warning("the %s provider block's endpoint is an Ollama route (%s): ignoring it",
+                                            provider, default)
+        default = ""
+    override = os.getenv("AI_AUDIT_LLM_ENDPOINT", "").strip()
+    if not override:
+        return default
+    is_ollama_route = override.rstrip("/").endswith(_OLLAMA_ROUTES)
+    if is_ollama_route and not ollama:
+        logging.getLogger(__name__).warning("AI_AUDIT_LLM_ENDPOINT is an Ollama route (%s) but the provider is %s: ignoring it and using "
+                       "%s. Unset it, or set it to this provider's endpoint.", override, provider,
+                       default or "the provider's default")
+        return default
+    return override
+
+
+def load_model_provider_config(path: str | Path | None = None) -> ModelProviderConfig:
+    raw = _read_yaml(path or config_path("generator.yaml"))
     provider = str(os.getenv("AI_AUDIT_LLM_PROVIDER", raw.get("provider", "ollama"))).lower()
     selected = _select_provider(raw, provider, "ollama", "LLM")
     if not selected:
@@ -246,15 +305,15 @@ def load_model_provider_config(path: str | Path = "config/generator.yaml") -> Mo
     return ModelProviderConfig(
         provider=provider,
         model=str(os.getenv("AI_AUDIT_LLM_MODEL", selected.get("model", "deepseek-coder-33b"))),
-        endpoint=str(os.getenv("AI_AUDIT_LLM_ENDPOINT", selected.get("endpoint", "http://localhost:11434/api/generate"))),
+        endpoint=_endpoint_for(provider, selected),
         timeout_s=int(os.getenv("AI_AUDIT_LLM_TIMEOUT_S", str(selected.get("timeout_s", 90)))),
         api_key_env=str(os.getenv("AI_AUDIT_LLM_API_KEY_ENV", selected.get("api_key_env", ""))),
         temperature=float(os.getenv("AI_AUDIT_LLM_TEMPERATURE", str(selected.get("temperature", 0.1)))),
     )
 
 
-def load_embedder_provider_config(path: str | Path = "config/embedder.yaml") -> EmbedderProviderConfig:
-    raw = _read_yaml(path)
+def load_embedder_provider_config(path: str | Path | None = None) -> EmbedderProviderConfig:
+    raw = _read_yaml(path or config_path("embedder.yaml"))
     provider = str(os.getenv("AI_AUDIT_EMBEDDER_PROVIDER", raw.get("provider", "local-hash"))).lower()
     selected = _select_provider(raw, provider, "local-hash", "embedder")
     if not selected:
@@ -274,6 +333,10 @@ def load_embedder_provider_config(path: str | Path = "config/embedder.yaml") -> 
 
 
 def get_secret_from_env(env_name: str) -> str:
+    """The secret in *env_name*; a provider's shared key name reads the auditor's own key first
+    (``providers.key_for_env``)."""
     if not env_name:
         return ""
-    return os.getenv(env_name, "")
+    from auditor.providers import key_for_env
+
+    return key_for_env(env_name)

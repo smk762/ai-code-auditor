@@ -78,6 +78,18 @@ def test_an_unpinned_compose_image_is_flagged(tmp_path: Path) -> None:
         "docker-compose.yml:3: image 'postgres:16' is not pinned to @sha256:<digest>"]
 
 
+def test_flow_style_uses_and_image_are_checked(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-caf023cf6f: a key inside a flow mapping evaded the line-start regexes
+    _write(tmp_path, ".github/workflows/ci.yml",
+           f"jobs:\n  a:\n    steps: [{{uses: actions/checkout@v4}}, {{ uses: 'actions/cache@{SHA}' }}]\n"
+           f"    container: {{image: python:3.12, options: --cpus 1}}\n")
+    _write(tmp_path, "compose.yaml", f"services: {{db: {{image: postgres:16}}, ok: {{image: 'redis@{DIGEST}'}}}}\n")
+    assert sorted(cpr.check(tmp_path)) == [
+        ".github/workflows/ci.yml:3: action 'actions/checkout@v4' is not pinned to a 40-hex commit sha",
+        ".github/workflows/ci.yml:4: image 'python:3.12' is not pinned to @sha256:<digest>",
+        "compose.yaml:1: image 'postgres:16' is not pinned to @sha256:<digest>"]
+
+
 def test_pin_exempt_allows_a_locally_built_image(tmp_path: Path) -> None:
     _write(tmp_path, "compose.dev.yaml",
            "services:\n  app:\n    # pin-exempt: built by the app service above\n\n    image: local/app:dev\n")
@@ -99,6 +111,32 @@ def test_main_exits_1_and_lists_problems(tmp_path: Path, capsys) -> None:
     assert "Dockerfile:1:" in capsys.readouterr().out
     (tmp_path / "Dockerfile").unlink()
     assert cpr.main(["x", str(tmp_path)]) == 0
+
+
+def test_a_comment_inside_a_continuation_does_not_end_the_instruction(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-33bcda7e11: Docker skips comment and blank lines inside a `\` continuation; the
+    # check closed the instruction there, so the `--from=` after the comment escaped it
+    _write(tmp_path, "Dockerfile", "COPY \\\n  # from upstream\n\n  --from=node:22 /a /b\n")
+    assert cpr.check(tmp_path) == ["Dockerfile:1: image 'node:22' is not pinned to @sha256:<digest>"]
+
+
+def test_a_comment_ending_in_backslash_does_not_swallow_the_next_instruction(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-613697d067: a comment is not a continuation, even when it ends in `\`. Joining the
+    # next instruction onto a line that starts with `#` hid an unpinned FROM from the check.
+    _write(tmp_path, "Dockerfile", "# pin later \\\nFROM python:3.11-slim\n")
+    assert cpr.check(tmp_path) == ["Dockerfile:2: image 'python:3.11-slim' is not pinned to @sha256:<digest>"]
+
+
+def test_a_tracked_file_deleted_from_the_tree_is_not_read(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-ee9fbcfdcc, -8e72c9eec5: the index lists an unstaged deletion, and reading it raised
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    _write(tmp_path, "Dockerfile", "FROM python\n")
+    _write(tmp_path, "app/Dockerfile", f"FROM python@{DIGEST}\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True)
+    (tmp_path / "app" / "Dockerfile").unlink()
+    assert cpr.check(tmp_path) == ["Dockerfile:1: image 'python' is not pinned to @sha256:<digest>"]
 
 
 def test_this_repo_is_pinned() -> None:

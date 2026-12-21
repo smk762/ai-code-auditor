@@ -26,24 +26,25 @@ import json
 import logging
 import os
 import subprocess
-import time
 import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import yaml
 
+from auditor import limits
 from auditor.fsutil import atomic_write_text
 from auditor.repo_paths import mirror_paths, rel_path
+from auditor.validate_client import Poster, api_poster, request_timeout_s  # moved out to break an import cycle (#546)
 
 logger = logging.getLogger(__name__)
 
 REPORT_NAME = "revalidate.json"
 FINDING_KINDS_EXCLUDED = frozenset({"world_model", "architecture", "extraction", "invariants", "class_guard",
-    "module_cycle", "private_import"})
+    "module_cycle", "private_import", "readiness", "rule_fix"})
 _TEST_HINTS = ("test", "tests/", "__tests__", ".spec.", ".test.")
 
 
@@ -137,6 +138,7 @@ def prs_for(c: Candidate, named: dict[str, list[dict[str, Any]]], prs: list[dict
             if merged is None or merged < since:
                 continue
         out.append(("file", pr))
+        seen.add(pr.get("url"))  # the same PR listed twice (overlapping pages) is tried once
     return out
 
 
@@ -169,14 +171,57 @@ def _files(git_dir: Path, *args: str) -> list[str]:
     return [x for x in r.stdout.splitlines() if x] if r.returncode == 0 else []
 
 
+def _same_sequence(a: list[str], b: list[str]) -> bool:
+    """True when *a* and *b* are the same non-empty sequence, either order (rev-list is newest first;
+    GitHub's ``commit_shas`` are oldest first)."""
+    return bool(a) and all(a) and all(b) and (a == b or a == list(reversed(b)))
+
+
+def _patch_id(git_dir: Path, sha: str) -> str:
+    """Stable patch-id of *sha*'s change, or ``""`` when git can't take one (empty or binary)."""
+    shown = _git(git_dir, "diff-tree", "-r", "-p", "--root", "--no-ext-diff", sha)
+    if shown.returncode != 0 or not shown.stdout.strip():
+        return ""
+    r = subprocess.run(["git", "patch-id", "--stable"], input=shown.stdout, capture_output=True, text=True,
+                       timeout=120, check=False, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
+    parts = r.stdout.split()
+    return parts[0] if r.returncode == 0 and parts else ""
+
+
+def _commit_message(git_dir: Path, sha: str) -> str:
+    r = _git(git_dir, "log", "-1", "--format=%B", sha)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def _rebase_chain_matches(git_dir: Path, chain_shas: list[str], pr_shas: list[str]) -> bool | None:
+    """Whether *chain_shas* are *pr_shas* replayed. None when a PR commit isn't in the cache, so the
+    replay can't be checked — a rebase merge's originals are rarely fetched, and the chain is then
+    still the only record of what landed."""
+    if len(chain_shas) != len(pr_shas) or not pr_shas:
+        return False
+    if not all(_has(git_dir, sha) for sha in pr_shas):
+        return None
+    chain_ids = [_patch_id(git_dir, sha) for sha in chain_shas]
+    pr_ids = [_patch_id(git_dir, sha) for sha in pr_shas]
+    # patch-id is the replay check; messages only when a diff has no id (empty commit, binary)
+    if all(chain_ids) and all(pr_ids):
+        return _same_sequence(chain_ids, pr_ids)
+    return _same_sequence([_commit_message(git_dir, s) for s in chain_shas],
+                          [_commit_message(git_dir, s) for s in pr_shas])
+
+
 def _merge_base_of_pr(git_dir: Path, merge: str, pr: dict[str, Any]) -> tuple[str, list[str]]:
     """``(base, rebased_shas)``: the commit *pr* merged onto, and for a rebase merge the commits it
     landed as. ``("", [])`` when that can't be told from the cache.
 
     A merge commit's first parent is the base; so is a squash commit's. GitHub's "rebase and merge"
     instead replays the PR's N commits onto dev, and ``merge_sha`` is the last of them, so the base
-    is N first-parent steps back. A one-parent merge of a multi-commit PR is taken as a squash when
-    its subject ends with GitHub's ``(#<number>)``, else as a rebase merge.
+    is N first-parent steps back. A one-parent merge of a multi-commit PR is a squash when its
+    subject ends with GitHub's ``(#<number>)``. Otherwise those N commits are a rebase only when each
+    one's patch-id (or message, if the diff has no id) matches the corresponding commit in
+    ``commit_shas``. A mismatch — an edited squash subject, whose walk is unrelated dev history —
+    is unknown. When those commits aren't in the cache the replay can't be checked, and the chain
+    is still taken as the rebase.
     """
     line = _git(git_dir, "rev-list", "--parents", "-n", "1", merge).stdout.split()
     parents = line[1:]
@@ -195,7 +240,11 @@ def _merge_base_of_pr(git_dir: Path, merge: str, pr: dict[str, Any]) -> tuple[st
         return parents[0], []  # a merge commit among them: not a rebase merge of these N commits
     if len(chain) < n or len(chain[-1]) < 2:
         return "", []  # the cache's history is too short to reach the PR's base
-    return chain[-1][1], [c[0] for c in chain]
+    chain_shas = [c[0] for c in chain]
+    # An edited squash subject has no (#N) suffix. Trust the walk only if these commits are the PR's.
+    if _rebase_chain_matches(git_dir, chain_shas, [str(s) for s in (pr.get("commit_shas") or [])]) is False:
+        return "", []
+    return chain[-1][1], chain_shas
 
 
 def fix_patch(git_dir: Path, pr: dict[str, Any], path: str) -> tuple[str, str, list[str]]:
@@ -208,7 +257,9 @@ def fix_patch(git_dir: Path, pr: dict[str, Any], path: str) -> tuple[str, str, l
     base, rebased = _merge_base_of_pr(git_dir, merge, pr)
     if not base:
         return "", "", []
-    changed = set(_files(git_dir, "diff", "--name-only", base, merge))
+    # --no-renames: a rename is its old path deleted and its new one added, or the patch would add
+    # the new file and leave the old one in place (diff-tree below never pairs renames either)
+    changed = set(_files(git_dir, "diff", "--no-renames", "--name-only", base, merge))
     if path not in changed:
         return "", "", []
     files: set[str] = set()
@@ -222,53 +273,14 @@ def fix_patch(git_dir: Path, pr: dict[str, Any], path: str) -> tuple[str, str, l
     if not files:
         files = {path} | {f for f in changed if any(h in f.lower() for h in _TEST_HINTS)}
     files &= changed  # the PR's net change: a file a later commit reverted has none
-    patch = _git(git_dir, "diff", "--binary", "--full-index", base, merge, "--", *sorted(files)).stdout
+    # :(literal): a name holding * ? or [ is that file, not a glob that pulls in others
+    patch = _git(git_dir, "diff", "--no-renames", "--binary", "--full-index", base, merge, "--",
+                 *(f":(literal){f}" for f in sorted(files))).stdout
     return base, patch, sorted(files)
 
 
-Poster = Callable[[dict[str, Any]], dict[str, Any]]
-
-
-def api_poster(api_base: str = "", timeout_s: int = 900, busy_wait_s: float | None = None,
-               sleep: Callable[[float], None] = time.sleep) -> Poster:
-    """POST to validate_patch. When every validation slot is taken (429), wait as long as the API's
-    ``Retry-After`` says and try again, for up to *busy_wait_s* in all (``AI_AUDIT_REVALIDATE_BUSY_WAIT_S``,
-    default 1800): agents' own validations come first, and a refusal says nothing about the fix."""
-    from conductor.publish import public_base_url
-
-    budget = busy_wait_s if busy_wait_s is not None else float(os.getenv("AI_AUDIT_REVALIDATE_BUSY_WAIT_S", "1800"))
-
-    base = (api_base or public_base_url()).rstrip("/")
-    headers = {"Content-Type": "application/json"}
-    if tok := os.getenv("AI_AUDIT_API_TOKEN", "").strip():
-        headers["X-API-Token"] = tok
-
-    def post(body: dict[str, Any]) -> dict[str, Any]:
-        if not base:  # no built-in host: refuse rather than guess where the API is
-            raise ValueError("revalidate needs the audit API: set AI_AUDIT_PUBLIC_BASE_URL or pass api_base")
-        waited = 0.0
-        while True:
-            req = urllib.request.Request(f"{base}/audit/validate_patch", data=json.dumps(body).encode(),
-                                         headers=headers, method="POST")
-            try:
-                with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-                    return json.loads(resp.read().decode())
-            except urllib.error.HTTPError as exc:
-                if exc.code != 429 or waited >= budget:
-                    raise
-                try:
-                    pause = float(exc.headers.get("Retry-After") or 30)
-                except ValueError:
-                    pause = 30.0
-                pause = max(1.0, min(pause, budget - waited))
-                sleep(pause)
-                waited += pause
-
-    return post
-
-
 def revalidate_one(c: Candidate, prs: list[tuple[str, dict[str, Any]]], git_dir: Path | None, post: Poster, *,
-                   timeout_s: int = 300, dry_run: bool = False) -> Outcome:
+                   timeout_s: int | None = None, dry_run: bool = False) -> Outcome:
     if not prs:
         return Outcome(c.pack_id, c.repo, "no_pr", "no merged agent PR names this pack or followed it in its repo")
     if git_dir is None:
@@ -286,12 +298,16 @@ def revalidate_one(c: Candidate, prs: list[tuple[str, dict[str, Any]]], git_dir:
                          "revalidate": True, "timeout_s": timeout_s})
         except (urllib.error.URLError, OSError, ValueError) as exc:
             detail = exc.read().decode(errors="replace")[:300] if isinstance(exc, urllib.error.HTTPError) else str(exc)
-            o.result, o.detail = "error", detail
+            # no answer in time is an attempt like a run that timed out: it waits retry_days, never every night
+            timed_out = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
+            o.result, o.detail = ("timeout" if timed_out else "error"), detail
             return o
         pk = body.get("pack") or {}
         o.evidence = str(pk.get("evidence") or "")
         if not body.get("passed"):
-            o.detail = "validation did not pass: " + "; ".join((body.get("failure_summary") or [])[:3])
+            why = (body.get("failure_summary") or [])[:3] or (body.get("errors") or [])[:2] or \
+                [str(body.get("skipped_reason") or "")]
+            o.detail = "validation did not pass: " + "; ".join(str(w) for w in why)
         elif pk.get("updated"):
             o.result, o.detail = "upgraded", str(pk.get("reason") or "")
         else:
@@ -301,37 +317,114 @@ def revalidate_one(c: Candidate, prs: list[tuple[str, dict[str, Any]]], git_dir:
     return Outcome(c.pack_id, c.repo, "no_patch", f"none of {len(prs)} PR(s) changed {c.path}")
 
 
-def run(output_dir: str | Path, *, repo: str = "", limit: int = 0, dry_run: bool = False,
-        refresh_prs: bool = False, post: Poster | None = None, timeout_s: int = 300,
-        mirrors_path: str | Path = "config/repo_mirrors.yaml",
-        git_dirs: dict[str, Path | None] | None = None, retry_days: float = 0) -> dict[str, Any]:
-    """Re-check every candidate (or *limit*). With *retry_days*, skip packs whose PR was sent less
-    than that many days ago and nothing came of it: re-running the same tests on the same code
-    only changes once the repo's test env does."""
-    from auditor import trust_metrics as tm
-
-    out = Path(output_dir)
-    attempts: dict[str, str] = {}
+def _attempts(out: Path) -> dict[str, str]:
     try:
-        attempts = dict(json.loads((out / REPORT_NAME).read_text()).get("attempts") or {})
-    except (OSError, ValueError):
-        pass
-    prs = tm.load_prs_cache(out) or []
-    if refresh_prs:
-        try:
-            prs = tm.refresh_prs(out, mirrors_path=mirrors_path)
-        except Exception as exc:  # noqa: BLE001 — fall back to the cache, say why
-            logger.warning("agent PR refresh failed, using cache: %s", exc)
-    by_pack = prs_by_pack(prs)
+        return dict(json.loads((out / REPORT_NAME).read_text(encoding="utf-8")).get("attempts") or {})
+    except (OSError, ValueError, TypeError, AttributeError):
+        return {}
+
+
+def batch(output_dir: str | Path, *, repo: str = "", limit: int = 0, retry_days: float = 0,
+          ids: list[str] | None = None) -> tuple[list[Candidate], int]:
+    """The candidates a run re-checks, and how many it skips as sent too recently (*retry_days*). *ids*: only
+    these packs (the batch :func:`reserve` set aside)."""
+    out = Path(output_dir)
     cands = candidates(out, repo=repo)
+    if ids is not None:
+        cands = [c for c in cands if c.pack_id in set(ids)]
     skipped = 0
     if retry_days:
+        attempts = _attempts(out)
         cutoff = (datetime.now(UTC) - timedelta(days=retry_days)).isoformat()
         keep = [c for c in cands if attempts.get(c.pack_id, "") < cutoff]
         skipped, cands = len(cands) - len(keep), keep
     if limit:
         cands = cands[:limit]
-    post = post or api_poster(timeout_s=timeout_s + 300)
+    return cands, skipped
+
+
+# Tonight's batch, set aside before the pack loop starts (auditor/night_start.py): the loop leaves these packs to
+# revalidate, so the two never run validate_patch on one pack. A run clears it; one older than PENDING_HOURS (a
+# pipeline that died between the two) is ignored.
+PENDING_NAME = "revalidate_pending.json"
+PENDING_HOURS = 12
+
+
+def reserve(output_dir: str | Path, *, limit: int, retry_days: float) -> list[str]:
+    """Write tonight's batch (the packs :func:`run` will re-check) to :data:`PENDING_NAME`; its pack ids."""
+    cands, _ = batch(output_dir, limit=limit, retry_days=retry_days)
+    ids = [c.pack_id for c in cands]
+    atomic_write_text(Path(output_dir) / PENDING_NAME,
+                      json.dumps({"at": datetime.now(UTC).isoformat(timespec="seconds"), "ids": ids}))
+    return ids
+
+
+def _pending(output_dir: str | Path, now: datetime | None = None) -> list[str] | None:
+    """The reserved batch (possibly empty), or None when nothing is reserved or the reservation is stale.
+
+    A naive *now* is UTC (:func:`_ts`), so it can be subtracted from an aware ``at`` instead of raising.
+    """
+    try:
+        doc = json.loads((Path(output_dir) / PENDING_NAME).read_text(encoding="utf-8"))
+        at = datetime.fromisoformat(str(doc["at"]))
+        # outside this try, aware-minus-naive raises TypeError and escapes instead of returning None
+        clock = _ts(now) if now is not None else datetime.now(UTC)
+        if clock is None or at.tzinfo is None or clock - at > timedelta(hours=PENDING_HOURS):
+            return None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return [str(i) for i in doc.get("ids") or []]
+
+
+def reserved(output_dir: str | Path, *, now: datetime | None = None) -> set[str]:
+    """The pack ids tonight's revalidate has set aside and not yet re-checked: empty when none, or stale."""
+    return set(_pending(output_dir, now) or ())
+
+
+def _nightly_kw() -> dict[str, Any]:
+    return {"limit": limits.count("nightly.revalidate_packs"),
+            "retry_days": float(os.getenv("AI_AUDIT_REVALIDATE_RETRY_DAYS", "7"))}
+
+
+def reserve_quietly(output_dir: str | Path) -> dict[str, Any]:
+    """Pipeline: :func:`reserve` with the nightly settings, before the pack loop starts. Never raises."""
+    if not enabled():
+        return {"skipped": "AI_AUDIT_REVALIDATE=0"}
+    try:
+        return {"packs": len(reserve(output_dir, **_nightly_kw()))}
+    except Exception as exc:  # the loop then works without the reservation; revalidate still runs
+        logger.warning("revalidate: batch not reserved: %s", exc, exc_info=True)
+        return {"error": str(exc)[:300]}
+
+
+def run(output_dir: str | Path, *, repo: str = "", limit: int = 0, dry_run: bool = False,
+        refresh_prs: bool = False, post: Poster | None = None, timeout_s: int | None = None,
+        mirrors_path: str | Path | None = None,
+        git_dirs: dict[str, Path | None] | None = None, retry_days: float = 0,
+        ids: list[str] | None = None) -> dict[str, Any]:
+    """Re-check every candidate (or *limit*; *ids*: only those). With *retry_days*, skip packs whose PR was sent
+    less than that many days ago and nothing came of it: re-running the same tests on the same code only changes
+    once the repo's test env does."""
+    return _run(output_dir, repo=repo, limit=limit, dry_run=dry_run, refresh_prs=refresh_prs, post=post,
+                timeout_s=timeout_s, mirrors_path=mirrors_path, git_dirs=git_dirs, retry_days=retry_days, ids=ids)
+
+
+def _run(output_dir: str | Path, *, repo: str, limit: int, dry_run: bool, refresh_prs: bool, post: Poster | None,
+         timeout_s: int | None, mirrors_path: str | Path | None, git_dirs: dict[str, Path | None] | None,
+         retry_days: float, ids: list[str] | None) -> dict[str, Any]:
+    from auditor import trust_metrics as tm
+
+    out = Path(output_dir)
+    attempts = _attempts(out)
+    prs = tm.load_prs_cache(out) or []
+    if refresh_prs:
+        try:
+            prs = tm.refresh_prs(out, mirrors_path=mirrors_path)
+        except Exception as exc:  # fall back to the cache, say why
+            logger.warning("agent PR refresh failed, using cache: %s", exc, exc_info=True)
+    by_pack = prs_by_pack(prs)
+    cands, skipped = batch(out, repo=repo, limit=limit, retry_days=retry_days, ids=ids)
+    post = post or api_poster(timeout_s=request_timeout_s(timeout_s))
     dirs = git_dirs if git_dirs is not None else {}
     if git_dirs is None:
         paths = mirror_paths(mirrors_path)
@@ -341,8 +434,8 @@ def run(output_dir: str | Path, *, repo: str = "", limit: int = 0, dry_run: bool
             p = paths.get(r)
             try:
                 dirs[r] = resolve_base(p, output_dir=out).git_dir if p else None
-            except Exception as exc:  # noqa: BLE001 — that repo's packs report an error
-                logger.warning("revalidate: no git cache for %s: %s", r, exc)
+            except Exception as exc:  # that repo's packs report an error
+                logger.warning("revalidate: no git cache for %s: %s", r, exc, exc_info=True)
                 dirs[r] = None
     outcomes = [revalidate_one(c, prs_for(c, by_pack, prs), dirs.get(c.repo), post,
                                timeout_s=timeout_s, dry_run=dry_run) for c in cands]
@@ -351,7 +444,7 @@ def run(output_dir: str | Path, *, repo: str = "", limit: int = 0, dry_run: bool
         counts[o.result] = counts.get(o.result, 0) + 1
     now = datetime.now(UTC).isoformat()
     for o in outcomes:
-        if o.result == "unchanged":  # sent and judged: don't resend before retry_days (an error retries next run)
+        if o.result in ("unchanged", "timeout"):  # sent: don't resend before retry_days (an error retries next run)
             attempts[o.pack_id] = now
         else:
             attempts.pop(o.pack_id, None)
@@ -367,15 +460,19 @@ def enabled() -> bool:
 
 
 def run_quietly(output_dir: str | Path | None = None) -> dict[str, Any]:
-    """Pipeline tail: a bounded nightly pass (``AI_AUDIT_REVALIDATE_LIMIT`` packs, default 20; a
+    """Pipeline tail: a bounded nightly pass (``nightly.revalidate_packs`` in config/limits.yaml; a
     pack is re-sent at most every ``AI_AUDIT_REVALIDATE_RETRY_DAYS``, default 7). Never raises."""
     if not enabled():
         return {"skipped": "AI_AUDIT_REVALIDATE=0"}
     try:
-        r = run(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports", refresh_prs=True,
-                limit=int(os.getenv("AI_AUDIT_REVALIDATE_LIMIT", "20")),
-                retry_days=float(os.getenv("AI_AUDIT_REVALIDATE_RETRY_DAYS", "7")))
+        out = output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
+        # tonight's reserved batch when there is one, so the packs re-checked are the ones the loop left alone; only
+        # this run lets go of it (a run by hand meanwhile mustn't hand those packs to the loop)
+        try:
+            r = run(out, refresh_prs=True, ids=_pending(out), **_nightly_kw())
+        finally:
+            (Path(out) / PENDING_NAME).unlink(missing_ok=True)
         return {k: r[k] for k in ("candidates", "skipped_recent", "counts")}
-    except Exception as exc:  # noqa: BLE001 — pipeline tail: never raises, the error is in the result
-        logger.warning("revalidate failed: %s", exc)
+    except Exception as exc:  # pipeline tail: never raises, the error is in the result
+        logger.warning("revalidate failed: %s", exc, exc_info=True)
         return {"error": str(exc)[:300]}

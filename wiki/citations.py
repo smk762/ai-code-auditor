@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from argus_cortex import fs
+
 from wiki.sources import content_hash, read_text
 
 CITE = re.compile(r"\[([\w./@+-]+?\.\w+):L(\d+)(?:-L?(\d+))?\]")
@@ -35,15 +37,19 @@ class CitationReport:
 
 
 def _confined(root: Path, path: str) -> Path | None:
-    """The cited file under ``root``, or None if it is missing or the path leaves the root.
+    """The cited file under ``root``, resolved, or None if it is missing or the path leaves the root.
 
-    Citation paths come from LLM-written pages, so an absolute path or ``..`` must never make
-    us read (or hash) a file outside the repo.
+    Citation paths come from LLM-written pages, so an absolute path, a link out or ``..`` must never make
+    us read (or hash) a file outside the repo: ``argus_cortex.fs.safe_join`` (#771). A ``..`` that stays
+    inside is refused too, because the page keeps its own spelling of the path.
     """
-    if Path(path).is_absolute() or ".." in Path(path).parts:
+    if ".." in Path(path).parts:
         return None
-    f = (root / path).resolve()
-    return f if f.is_file() and root.resolve() in f.parents else None
+    try:
+        f = fs.safe_join(root, path, label="cited path")
+    except fs.PathRefused:
+        return None
+    return f if f.is_file() else None
 
 
 class _Files:

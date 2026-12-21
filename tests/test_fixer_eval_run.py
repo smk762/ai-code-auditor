@@ -1,0 +1,83 @@
+"""scripts/fixer_eval_run.py: --up waits for the fixer proxy to be running (pack-ai-code-auditor-009a099471)."""
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import fixer_eval_run as fr
+
+
+def _docker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, running: str) -> list[list[str]]:
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        out = running if cmd[:2] == ["docker", "inspect"] else ""
+        err = "KeyError: 'ANTHROPIC_API_KEY'" if cmd[:2] == ["docker", "logs"] else ""
+        return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr=err)
+
+    monkeypatch.setattr(fr.subprocess, "run", fake_run)
+    monkeypatch.setattr(fr.time, "sleep", lambda s: None)
+    monkeypatch.setattr(fr, "PROXY_KEY", tmp_path / "proxy.key")
+    return calls
+
+
+def _args(tmp_path: Path) -> argparse.Namespace:
+    return argparse.Namespace(total_usd=1.0, run_usd=0.5, ledger=tmp_path / "ledger")
+
+
+def test_up_refuses_a_proxy_that_died_at_startup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _docker(monkeypatch, tmp_path, running="false\n")
+    with pytest.raises(RuntimeError, match="ANTHROPIC_API_KEY"):
+        fr.up(_args(tmp_path), "claude-opus-5-5")
+
+
+def test_up_returns_once_the_proxy_stays_running(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    calls = _docker(monkeypatch, tmp_path, running="true\n")
+    clock = iter(range(100))
+    monkeypatch.setattr(fr.time, "monotonic", lambda: float(next(clock)))
+    fr.up(_args(tmp_path), "claude-opus-5-5")
+    assert sum(c[:2] == ["docker", "inspect"] for c in calls) >= 2  # polled through the settle window
+
+
+def _venv_task(tmp_path: Path, venv: str):
+    import types
+    cache = tmp_path / "tasks" / "venvs" / "r"
+    (cache / ".venv-abc" / "bin").mkdir(parents=True)
+    (cache / ".uv-python").mkdir()
+    (cache / ".venv-other").mkdir()
+    return argparse.Namespace(tasks=tmp_path / "tasks"), types.SimpleNamespace(repo="r", venv=venv), cache
+
+
+def _record_copies(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, Path]]:
+    copies: list[tuple[Path, Path]] = []
+    monkeypatch.setattr(fr.shutil, "copytree", lambda src, dst, **kw: copies.append((Path(src), Path(dst))))
+    return copies
+
+
+def test_venv_copy_takes_an_absolute_env_relative_to_the_cache(monkeypatch: pytest.MonkeyPatch,
+                                                               tmp_path: Path) -> None:
+    """pack-ai-code-auditor-7c5e7f0c81: an absolute task.venv (as _record_env writes for an interpreter it can't
+    relate to the cache) gave the name "/", so the copy targeted the filesystem root and missed the env."""
+    args, task, cache = _venv_task(tmp_path, "")
+    task.venv = str(cache / ".venv-abc" / "bin" / "python")
+    copies = _record_copies(monkeypatch)
+    dest = tmp_path / "out"
+    fr.venv_copy(args, task, dest)
+    assert sorted(d.name for _, d in copies) == [".uv-python", ".venv-abc"]
+    assert all(d.parent == dest and s.parent == cache for s, d in copies)
+
+
+@pytest.mark.parametrize("venv", ["/usr/bin/python3", "../../etc/x", "/"])
+def test_venv_copy_refuses_an_env_outside_the_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                    venv: str) -> None:
+    args, task, _ = _venv_task(tmp_path, venv)
+    copies = _record_copies(monkeypatch)
+    with pytest.raises(ValueError, match="outside"):
+        fr.venv_copy(args, task, tmp_path / "out")
+    assert copies == []

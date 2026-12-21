@@ -40,6 +40,39 @@ def test_orientation_counts_resolved_imports_and_lists_broken(tmp_path: Path):
     assert broken == ["../missing/SUITE.md"]
 
 
+def test_orientation_reads_an_import_only_under_the_repos_parent(tmp_path: Path):
+    # #771 (data-path-join): a CLAUDE.md import is read only where it resolves under the dir of sibling checkouts
+    mirrors = tmp_path / "mirrors"
+    repo, sibling, outside = mirrors / "demo", mirrors / "argus-cortex", tmp_path / "outside"
+    for d in (repo, sibling, outside):
+        d.mkdir(parents=True)
+    (mirrors / "argus-core").symlink_to(sibling)  # the suite's alias: a link that stays among the siblings
+    (sibling / "SUITE.md").write_text("s" * 400, encoding="utf-8")
+    (outside / "x.md").write_text("x" * 4000, encoding="utf-8")
+    (repo / "out_link.md").symlink_to(outside / "x.md")
+    refs = ["../../outside/x.md", str(outside / "x.md"), "out_link.md", "~/x.md"]
+    (repo / "CLAUDE.md").write_text("\n".join(["c" * 800, "@../argus-core/SUITE.md", *(f"@{r}" for r in refs)]) + "\n",
+                                   encoding="utf-8")
+    total, broken = pack_savings.orientation(repo)
+    assert total == len((repo / "CLAUDE.md").read_text()) // 4 + 100  # SUITE.md only
+    assert broken == refs
+
+
+def test_orientation_reads_in_repo_imports_through_a_linked_or_relative_repo_path(tmp_path: Path, monkeypatch):
+    # The repo's own imports resolve against where the repo really is, not the spelling of its configured path.
+    real = tmp_path / "data" / "demo"
+    (real / "docs").mkdir(parents=True)
+    (real / "docs" / "extra.md").write_text("e" * 400, encoding="utf-8")
+    (real / "CLAUDE.md").write_text("c" * 800 + "\n@docs/extra.md\n", encoding="utf-8")
+    (tmp_path / "mirrors").mkdir()
+    linked = tmp_path / "mirrors" / "demo"
+    linked.symlink_to(real, target_is_directory=True)
+    expected = (len((real / "CLAUDE.md").read_text()) // 4 + 100, [])
+    assert pack_savings.orientation(linked) == expected
+    monkeypatch.chdir(real)
+    assert pack_savings.orientation(Path(".")) == expected
+
+
 def test_refresh_writes_report_and_appends_history(tmp_path: Path):
     out, repo, files = _demo(tmp_path)
     eco = tmp_path / "ecosystem.md"
@@ -74,7 +107,7 @@ def test_refresh_quietly_respects_toggle_and_swallows_errors(tmp_path: Path, mon
 
 def test_api_serves_report_and_history(tmp_path: Path, monkeypatch):
     out, repo, files = _demo(tmp_path)
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(out))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     client = TestClient(app)
     assert client.get("/audit/pack-savings.json").status_code == 404
 
@@ -91,3 +124,21 @@ def test_load_history_limit_zero_or_negative_returns_nothing(tmp_path: Path):
     assert pack_savings.load_history(tmp_path, limit=0) == []
     assert pack_savings.load_history(tmp_path, limit=-1) == []
     assert pack_savings.load_history(tmp_path, limit=1) == [{"a": 2}]
+
+
+def test_a_cited_file_outside_the_repo_is_never_returned(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    (repo / "pkg" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "secret.txt").write_text("host file\n", encoding="utf-8")
+    (repo / "link.py").symlink_to(tmp_path / "secret.txt")
+
+    def pack(fp: str, root: str | None = str(repo)) -> dict:
+        return {"location": {"file_path": fp}, "repo": {"path": root} if root else {}}
+
+    for fp in ("../secret.txt", str(tmp_path / "secret.txt"), "/etc/passwd", "link.py", "pkg/../../secret.txt"):
+        assert pack_savings.cited_file(pack(fp)) is None, fp
+    assert pack_savings.cited_file(pack("/etc/passwd", None)) is None  # no repo to anchor it: nothing
+    assert pack_savings.cited_file(pack("pkg/a.py")) == (repo / "pkg" / "a.py").resolve()
+    assert pack_savings.cited_file(pack(str(repo / "pkg" / "a.py"))) == (repo / "pkg" / "a.py").resolve()
+    assert pack_savings.cited_file(pack("pkg/a.py", None), repo) == (repo / "pkg" / "a.py").resolve()

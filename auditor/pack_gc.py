@@ -21,10 +21,22 @@ Rule                        Closes a wontfix pack when
 ``wontfix_file_gone``       (Not a duplicate.) As ``file_gone``.
 ``wontfix_code_changed``    (Not a duplicate, not ``ask``.) As ``code_changed``: the cited lines
                             are gone, and a scanned file has had a silent nightly scan since.
+``wontfix_reason_changed``  (Not a duplicate, not ``ask``, not from a dropped scanner rule, not on an
+                            excluded path.) **Reopens** the
+                            pack as ``open``
+                            instead: since the decision (first-parent: when it landed), and the note
+                            isn't "duplicate of …", the code the reason rests on changed: lines the
+                            note cites in another non-test file (``src/x.py:12-14``, ±2), or a code
+                            name it mentions there (``check_value()``, ``Store.put``) on a changed
+                            line or in a changed body. A change elsewhere in a cited file doesn't
+                            count (#642), so a file cited with no lines or names ("controls.py
+                            builds it") never reopens alone, and neither does a change to the
+                            pack's own code (the scanner's job). The note keeps the old reason.
 ==========================  ==================================================================
 
 A wontfix pack is never closed for not being rescanned or for age: with its code unchanged, the
-detector may report it again, and the decision should still hold.
+detector may report it again, and the decision should still hold. A reason is rechecked when what
+it rests on changes, not on a calendar.
 
 ======================  ======================================================================
 Rule                    Closes an open finding pack when
@@ -32,14 +44,44 @@ Rule                    Closes an open finding pack when
 ``file_gone``           Its file is absent from the mirror's ``origin/dev`` (else ``HEAD``).
 ``not_rescanned``       (Nightly packs.) The last ``misses`` consecutive nightly scans of its repo
                         since it was last seen (``detected_at`` refreshes on every re-emit) don't
-                        report it. The reason says whether the file changed in between.
+                        report it, and its cited lines (``cited_core``) are gone from the ref. While
+                        they are still there, changed file or not, the silence is the model's
+                        (#656): it needs ``unchanged_misses`` silent scans in a row. A pack whose
+                        lines can't be checked (no snippet, unreadable file) closes at ``misses``
+                        when its file changed, else at ``unchanged_misses``.
+``vendored``            Its file is a vendored copy (#303, ``auditor/vendored.py``): pinned by a manifest
+                        and unedited, or under ``vendor/`` or ``third_party/``. The scanner no longer
+                        reads it; the finding belongs to the source repo. Wontfix packs stay.
+``path_excluded``       Its file matches one of its repo's ``exclude`` globs (``config/ecosystem.yaml``,
+                        :func:`repo_paths.excluded`; #655): test samples and guard or checker fixtures
+                        that no scan, static pass or diff audit reads, so the pack could only wait for
+                        ``not_rescanned`` or ``expired``. The reason names the glob. Wontfix packs stay.
 ``code_changed``        (Scan kinds.) The cited lines (the pack's line ±2, from its snippet) no longer
                         appear anywhere in the file at ``origin/dev``, so a move isn't a change. And,
                         for a file the nightly scanner covers, no nightly scan since the pack was last
                         seen reports it. For files it doesn't cover (docs, config), the change is
                         enough.
-``expired``             (diff_audit packs.) Open for more than ``ttl_days`` since last seen.
+``expired``             (``TTL_KINDS``: diff_audit and invariants packs.) Open for more than
+                        ``ttl_days`` since last seen. These are one-off reviews no scan re-detects (#657). Invariants
+                        packs carry no file: TTL is the only rule that closes them, and only from ``open``.
+``rule_excluded``       (semgrep and bandit packs.) The scanner rule the pack records (``provenance``:
+                        :func:`static_tools.recorded_rule`, never a rule id quoted in prose) is dropped
+                        (:func:`static_tools.dropped_rules`): a semgrep rule in
+                        ``config/semgrep_exclude.yaml``, or a bandit test in
+                        ``static_tools.BANDIT_LEFT_OUT`` that the scans don't run. Cut as noise, it is
+                        never run again, so the pack can only wait for ``not_rescanned`` or
+                        ``expired``. The reason names the rule and why it was dropped.
 ======================  ======================================================================
+
+A wontfix pack from a dropped rule is never reopened by ``wontfix_reason_changed``: its decision
+stands, and the rule that produced it no longer runs. If a rule is run again, the next scan
+that reports one of its findings re-emits the same pack, and ``agent_pack._carry_over_lifecycle``
+reopens an ``obsolete`` pack on a re-report (noting ``gc (rule_excluded)``, which ``gc.reopen_rate``
+counts as this rule's false closes).
+
+A wontfix pack on an excluded path is never reopened by ``wontfix_reason_changed`` either: no scan reads the file,
+so nothing would ever re-check it. A pack ``path_excluded`` closed comes back only if the glob is dropped and a scan
+reports it again.
 
 Packs filed by a person (``ask``) are only closed by ``file_gone``. A nightly scan not reporting
 a diff_audit finding is never enough on its own, because it is a different detector that may
@@ -51,6 +93,8 @@ packs, or of its wontfix packs, and more than ``HOLD_MIN``, is held unless ``for
 """
 from __future__ import annotations
 
+import builtins
+import difflib
 import json
 import logging
 import os
@@ -62,18 +106,35 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import safe_join
+
+from auditor import vendored
 from auditor.fsutil import atomic_write_text
-from auditor.repo_paths import mirror_paths
-from auditor.trust_metrics import PackView, Scan, _same_issue, load_packs, load_scans
+from auditor.repo_paths import excluded as path_matches
+from auditor.repo_paths import mirror_paths, rel_path
+from auditor.trust_metrics import (
+    PackView,
+    Scan,
+    _parse_ts,
+    _same_issue,
+    load_packs,
+    load_scans,
+)
 
 logger = logging.getLogger(__name__)
 
 REPORT_NAME = "pack_gc.json"
+MERGE_REPORT_NAME = "pack_gc_merge.json"  # the last one-repo pass after a merge audit (merge_hook.gc_after_merge)
 HOLD_MIN = 10
 HOLD_SHARE = 0.5
 SCAN_KINDS = frozenset({"nightly"})          # re-detected by the nightly scan itself
-TTL_KINDS = frozenset({"diff_audit"})        # one-off reviews of a diff
+# One-off reviews, never re-detected by a nightly scan: a diff's review; an invariants pack, whose producer was retired
+# (#416) so nothing re-reports it (#657). A conductor security pack (a CVE) is left out on purpose: it never expires.
+TTL_KINDS = frozenset({"diff_audit", "invariants"})
 HUMAN_KINDS = frozenset({"ask"})             # filed by a person from chat: never expire
+# Nightly scans in a row that must miss a pack whose file is unchanged (#656). Of 339 runs of misses that ended with
+# the same finding reported again (2026-11-13..12-12), 58% were 3 or longer and 94% were 10 or shorter.
+UNCHANGED_MISSES = 10
 
 
 def enabled() -> bool:
@@ -97,32 +158,42 @@ class Closure:
     rule: str
     reason: str
     from_status: str = "open"
+    to_status: str = "obsolete"  # "open" for a wontfix whose reason is to be rechecked
 
 
 # ── mirror facts ─────────────────────────────────────────────────────────────
 
 class Mirror:
-    """Read-only facts about a repo's ``origin/dev`` (else ``HEAD``) in its local mirror."""
+    """Read-only facts about a repo's ``origin/dev`` (else ``HEAD``) in its local mirror.
+
+    With *git_dir* and *ref*, the facts are read from that repository at that commit instead: the merge hook's
+    pass reads the merge it just fetched into the validate cache, which the read-only mirror only gets at the
+    nightly sync (#285)."""
 
     _files_failed = False  # ls-tree failed: the listing is unknown
+    git_dir: Path | None = None  # set on an instance only to read another repository than the mirror's own
 
-    def __init__(self, path: Path | None):
+    def __init__(self, path: Path | None, *, git_dir: Path | None = None, ref: str = ""):
         self.path = path if path and (path / ".git").exists() else None
+        self.git_dir = git_dir if self.path else None
         self.ref = ""
         self._files: set[str] | None = None
         self._text: dict[str, list[str] | None] = {}
         if self.path:
-            for ref in ("origin/dev", "HEAD"):
-                if self._git("rev-parse", "--verify", "-q", ref).returncode == 0:
-                    self.ref = ref
+            for r in ((ref,) if ref else ("origin/dev", "HEAD")):
+                if self._git("rev-parse", "--verify", "-q", f"{r}^{{commit}}").returncode == 0:
+                    self.ref = r
                     break
+
+    def _cmd(self, *args: str) -> list[str]:
+        return ["git", *(["--git-dir", str(Path(self.git_dir).absolute())] if self.git_dir else []), *args]
 
     def _git(self, *args: str) -> subprocess.CompletedProcess[str]:
         # Decode leniently: a Latin-1 or binary blob must not raise out of ``lines()``.
         # A stalled mirror (timeout) or no git binary reads as a failed command, so every caller
         # takes its "can't read" branch instead of the GC run crashing.
         try:
-            return subprocess.run(["git", *args], cwd=self.path, capture_output=True, encoding="utf-8",
+            return subprocess.run(self._cmd(*args), cwd=self.path, capture_output=True, encoding="utf-8",
                                   errors="replace", timeout=60, check=False)
         except (subprocess.TimeoutExpired, OSError) as exc:
             logger.warning("pack gc: git %s failed in %s: %s", args[0] if args else "", self.path, exc)
@@ -135,7 +206,7 @@ class Mirror:
     def files(self) -> set[str] | None:
         """The paths on the ref; None when listing them failed (unknown, never "every file gone")."""
         if not self.ok:  # never run git in the process CWD or against the index
-            return set()
+            return None  # unknown, not the empty listing of a repo with no files
         if self._files is None and not self._files_failed:
             # -z: without it, paths with non-ASCII bytes, quotes or newlines come back C-quoted
             r = self._git("ls-tree", "-r", "-z", "--name-only", self.ref)
@@ -153,6 +224,53 @@ class Mirror:
             r = self._git("show", f"{self.ref}:{path}")
             self._text[path] = r.stdout.splitlines() if r.returncode == 0 else None
         return self._text[path]
+
+    def blob(self, path: str) -> bytes | None:
+        """The file's bytes at the ref, or None when it can't be read."""
+        if not self.ok:
+            return None
+        try:
+            r = subprocess.run(self._cmd("cat-file", "blob", f"{self.ref}:{path}"), cwd=self.path,
+                               capture_output=True, timeout=60, check=False)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            logger.warning("pack gc: git cat-file failed in %s: %s", self.path, exc)
+            return None
+        return r.stdout if r.returncode == 0 else None
+
+    def vendored_why(self, path: str) -> str:
+        """Why *path* is a vendored copy on the ref (#303), or "" when it is the repo's own code or the
+        listing failed (unknown is never vendored)."""
+        if not self.ok:
+            return ""
+        if not hasattr(self, "_vendoring"):
+            files = self.files()
+            self._vendoring = None if files is None else vendored.load(vendored.manifests_in(files), self.blob)
+        return self._vendoring.why(path, self.blob) if self._vendoring is not None else ""
+
+    def last_landed(self, path: str) -> datetime | None:
+        """When *path* last changed on the ref's first-parent line: for a merged PR, the merge, not the
+        commit's own (possibly older) date. None when unknown."""
+        if not self.ok:
+            return None
+        r = self._git("--literal-pathspecs", "log", "-1", "--first-parent", "--format=%cI", self.ref, "--", path)
+        try:
+            return datetime.fromisoformat(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip() else None
+        except ValueError:
+            return None
+
+    def lines_at(self, path: str, when: datetime) -> list[str] | None:
+        """The file's lines as the ref's first-parent line had them at *when* (what dev held then), or None when
+        unknown: no commit that old, the file absent then, or git failing."""
+        if not self.ok:
+            return None
+        cache: dict[datetime, str] = self.__dict__.setdefault("_rev_at", {})
+        if when not in cache:
+            r = self._git("rev-list", "-1", "--first-parent", f"--before={when.isoformat()}", self.ref)
+            cache[when] = r.stdout.strip() if r.returncode == 0 else ""
+        if not cache[when]:
+            return None
+        r = self._git("show", f"{cache[when]}:{path}")
+        return r.stdout.splitlines() if r.returncode == 0 else None
 
     def last_change(self, path: str) -> datetime | None:
         if not self.ok:
@@ -193,12 +311,32 @@ def code_still_there(core: list[str], current: list[str]) -> bool:
     return any(cur[i:i + n] == core for i in range(len(cur) - n + 1))
 
 
-def nightly_covers(path: str) -> bool:
-    """Whether the nightly scanner reads this file at all (its silence about others means nothing)."""
+def nightly_covers(path: str, repo_root: str | Path | None = None, *, repo: str = "") -> bool:
+    """Whether the nightly scanner reads this file at all (its silence about others means nothing).
+
+    Pass *repo_root* (or *repo*) when *path* may be absolute so directories above the repo root
+    (e.g. ``/srv/build/<repo>/...``) are not matched against ``IGNORE_DIRS``. A path outside
+    *repo_root* with no *repo* name is not covered: those ancestors are not matched either.
+    """
     from auditor.repo_scanner import IGNORE_DIRS, SOURCE_EXTENSIONS
 
-    parts = Path(path).parts
-    return Path(path).suffix in SOURCE_EXTENSIONS and not any(part in IGNORE_DIRS for part in parts)
+    p = Path(path)
+    if p.suffix not in SOURCE_EXTENSIONS:
+        return False
+    if repo_root:
+        try:
+            parts = p.relative_to(repo_root).parts
+        except ValueError:
+            # Outside the root. Without a repo name, absolute parts would match an ancestor
+            # (``build``, ``venv``) against IGNORE_DIRS. Not covered, and not matched.
+            if not repo:
+                return False
+            parts = Path(rel_path(repo, path)).parts
+    elif repo:
+        parts = Path(rel_path(repo, path)).parts
+    else:
+        parts = p.parts
+    return not any(part in IGNORE_DIRS for part in parts)
 
 
 def _reported(p: PackView, scan: Scan) -> bool:
@@ -210,9 +348,14 @@ def _broken_latest_scan(seq: list[Scan]) -> bool:
 
 
 def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *, now: datetime,
-         misses: int = 3, ttl_days: int = 30, force: bool = False,
-         repo: str = "") -> dict[str, Any]:
-    """Which open finding packs to close and why, plus what was held back. Changes nothing."""
+         misses: int = 3, unchanged_misses: int = UNCHANGED_MISSES, ttl_days: int = 30, force: bool = False,
+         repo: str = "", excluded: dict[str, str] | None = None,
+         path_excludes: dict[str, tuple[str, ...]] | None = None) -> dict[str, Any]:
+    """Which open finding packs to close and why, plus what was held back. Changes nothing. *excluded* maps each
+    dropped scanner rule id to its reason (:func:`static_tools.dropped_rules`); None drops none. *path_excludes*
+    maps a repo to its ``exclude`` globs (:func:`path_excludes`); None excludes no path."""
+    excluded = excluded or {}
+    path_excludes = path_excludes or {}
     scans_by_repo: dict[str, list[Scan]] = defaultdict(list)
     for s in scans:
         scans_by_repo[s.repo].append(s)
@@ -221,8 +364,10 @@ def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *
     closures: list[Closure] = []
     skipped: dict[str, str] = {}
     for p in packs:
-        if not p.is_finding or not p.path or (repo and p.repo != repo):
+        if repo and p.repo != repo:
             continue
+        if not (p.is_finding and p.path) and not (p.kind in TTL_KINDS and p.status == "open"):
+            continue  # a non-finding or pathless pack is considered only as an open TTL pack (invariants, #657)
         if not (p.status == "open" and not p.duplicate_of) and p.status != "wontfix":
             continue
         considered[(p.repo, p.status)] += 1
@@ -232,9 +377,11 @@ def plan(packs: list[PackView], scans: list[Scan], mirrors: dict[str, Mirror], *
         m = mirrors.get(p.repo)
         seq = seq if p.repo not in skipped else []
         if p.status == "wontfix":
-            c = _judge_wontfix(p, seq, m, keeper_status=status_of.get(p.duplicate_of, ""))
+            c = _judge_wontfix(p, seq, m, keeper_status=status_of.get(p.duplicate_of, ""), excluded=excluded,
+                               globs=path_excludes.get(p.repo, ()))
         else:
-            c = _judge(p, seq, m, now=now, misses=misses, ttl_days=ttl_days)
+            c = _judge(p, seq, m, now=now, misses=misses, unchanged_misses=unchanged_misses, ttl_days=ttl_days,
+                       excluded=excluded, globs=path_excludes.get(p.repo, ()))
         if c:
             closures.append(c)
     held: dict[str, str] = {}
@@ -275,7 +422,7 @@ def _code_changed(p: PackView, seq: list[Scan], m: Mirror | None) -> str:
     current = m.lines(p.path)
     if current is None or code_still_there(core, current):
         return ""
-    if not nightly_covers(p.path):
+    if not nightly_covers(p.path, repo_root=m.path, repo=p.repo):
         return f"the cited lines around L{p.line} are gone from {m.ref} (a file the nightly scan doesn't read)"
     later = [s for s in seq if s.at > seen and s.covers(p.path)]
     if later and not any(_reported(p, s) for s in later):
@@ -284,7 +431,193 @@ def _code_changed(p: PackView, seq: list[Scan], m: Mirror | None) -> str:
     return ""
 
 
-def _judge_wontfix(p: PackView, seq: list[Scan], m: Mirror | None, *, keeper_status: str) -> Closure | None:
+_FILE_TOKEN = r"((?:[\w.-]+/)*[\w-][\w.-]*\.(?:py|pyi|ts|tsx|js|jsx|mjs|cjs|go|rs|sh|sql|toml|ya?ml|json))"
+_CITED_FILE_RE = re.compile(r"(?<![\w/.:-])" + _FILE_TOKEN + r"\b(?!/)")
+# A file with lines: ``x.py:12``, ``x.py:12-14``, ``x.py#L12-L14``, ``x.py ~L12``, ``x.py line 12``, ``x.py (lines 3-4)``.
+_CITED_LINES_RE = re.compile(r"(?<![\w/.:-])" + _FILE_TOKEN
+                             + r"(?::L?|#L|\s*\(?~?(?:L|lines?\s+))(\d+)(?:\s*[-\u2013]\s*L?(\d+))?\b")
+
+
+_DUPLICATE_NOTE_RE = re.compile(r"\s*(?:re-found\s+)?duplicate\b", re.IGNORECASE)
+
+
+_TEST_FILE_RE = re.compile(r"(?:^|/)(?:tests?|__tests__)/|(?:^|/)test_[^/]*$|[._](?:test|spec)\.\w+$")
+
+
+def _resolve(tok: str, files: set[str]) -> str:
+    """*tok* as a file on the ref: an exact path, or a bare or partial path exactly one file ends with; else ""."""
+    if tok in files:
+        return tok
+    ends = [f for f in files if f.endswith("/" + tok)]
+    return ends[0] if len(ends) == 1 else ""  # absent, or ambiguous: claim nothing
+
+
+def cited_files(note: str, files: set[str], own: str) -> list[str]:
+    """The repo files a decision's note names, resolved on the ref: an exact path, or a bare or partial path
+    that exactly one file ends with. The pack's own file is left out (its own code is the scanner's to judge), and so
+    are tests: they churn far more often than a reason resting on them breaks."""
+    out: list[str] = []
+    for tok in dict.fromkeys(_CITED_FILE_RE.findall(note or "")):
+        hit = _resolve(tok, files)
+        if hit and hit != own and hit not in out and not _TEST_FILE_RE.search(hit):
+            out.append(hit)
+    return out
+
+
+def cited_lines(note: str, files: set[str]) -> dict[str, list[tuple[int, int]]]:
+    """The line ranges a note cites, per resolved file (``controls.py:330-331`` -> ``{"app/controls.py": [(330,
+    331)]}``)."""
+    out: dict[str, list[tuple[int, int]]] = defaultdict(list)
+    for tok, lo, hi in _CITED_LINES_RE.findall(note or ""):
+        if hit := _resolve(tok, files):
+            a, b = int(lo), int(hi or lo)
+            out[hit].append((min(a, b), max(a, b)))
+    return dict(out)
+
+
+_CODE_NAME_RE = re.compile(r"`([^`\n]+)`|([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)(\s*\()?")
+_NOT_NAMES = frozenset(dir(builtins)) | {"self", "this"}
+_NOT_CODE_SUFFIXES = frozenset({"md", "txt", "rst", "html", "dev", "com", "org", "io", "net"})  # docs and hosts
+
+
+def note_names(note: str) -> set[str]:
+    """The code names a note mentions: anything in backticks, dotted names (``Provenance._frame_and_art``), calls
+    (``stream_folder(``), and snake_case, camelCase or CamelCase words, minus builtins (``ValueError``) and file
+    names. Plain words never count: "the value is trusted" names nothing."""
+    text = _CITED_FILE_RE.sub(" ", note or "")
+    out: set[str] = set()
+    for m in _CODE_NAME_RE.finditer(text):
+        tick, word, call = m.groups()
+        if tick is not None:
+            out.update(t for t in re.findall(r"[A-Za-z_]\w*", tick) if len(t) >= 3 and (" " not in tick.strip()
+                       or re.search(r"_|[a-z][A-Z]", t)))
+            continue
+        parts = word.split(".")
+        if len(parts) > 1 and parts[-1].lower() in _NOT_CODE_SUFFIXES:
+            continue
+        for t in parts:
+            if len(t) >= 3 and (len(parts) > 1 or call or "_" in t.strip("_") or t.startswith("_")
+                                or re.search(r"[a-z][A-Z]", t)):
+                out.add(t)
+    return {t for t in out if t not in _NOT_NAMES and not t.isdigit()}
+
+
+_DEF_RE = re.compile(r"^(\s*)(?:export\s+)?(?:default\s+)?(?:pub(?:\(\w+\))?\s+)?(?:async\s+)?"
+                     r"(?:def|class|function|fn|func|interface|type|struct|enum|const|let|var|impl)\s+(\w+)")
+
+
+def _name_spans(lines: list[str], names: set[str]) -> list[tuple[int, int, str]]:
+    """Where each name is in *lines* (1-based, inclusive): every line it is on, and the whole body of a ``def`` /
+    ``class`` / ``function`` … it defines (to the next line indented no deeper that isn't a closing bracket)."""
+    spans: list[tuple[int, int, str]] = []
+    for i, ln in enumerate(lines):
+        for name in names & set(re.findall(r"\w+", ln)):
+            spans.append((i + 1, i + 1, name))
+            if (d := _DEF_RE.match(ln)) and d.group(2) == name:
+                indent, j = len(d.group(1)), i + 1
+                while j < len(lines):
+                    t = lines[j]
+                    if t.strip() and len(t) - len(t.lstrip()) <= indent and t.lstrip()[0] not in ")]}":
+                        break
+                    j += 1
+                spans.append((i + 1, j, name))
+    return spans
+
+
+def changed_spans(old: list[str], new: list[str]) -> list[tuple[int, int]]:
+    """The lines of *old* (1-based, inclusive) that *new* replaced or deleted; an insertion counts as touching the
+    lines on either side of it."""
+    out = []
+    for tag, i1, i2, _j1, _j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if tag in ("replace", "delete"):
+            out.append((i1 + 1, i2))
+        elif tag == "insert":
+            out.append((i1, i1 + 1))
+    return out
+
+
+def _touches(changed: list[tuple[int, int]], lo: int, hi: int) -> bool:
+    return any(a <= hi and b >= lo for a, b in changed)
+
+
+def _decision(p: PackView) -> tuple[str, datetime | None]:
+    """The note and time of the latest move to wontfix."""
+    for h in reversed(p.history):
+        if h.get("status") == "wontfix":
+            return str(h.get("note") or ""), _parse_ts(h.get("at"))
+    return "", None
+
+
+def _reason_changed(p: PackView, m: Mirror | None) -> str:
+    """Why the decision's reason should be looked at again, or "" when nothing it rests on has changed (#642).
+
+    It rests on the code the note cites in other files. Only a change there counts, never one elsewhere in a file:
+    a change to a line range it cites (``x.py:12-14``, ±CORE_RADIUS) or to a line naming, or the body defining, a
+    code name the note mentions (:func:`note_names`). A file cited without lines or names counts for nothing, so
+    "controls.py builds it" alone never reopens, and a note that cites no other file never does. The pack's own
+    code is the scanner's to judge: a re-detection merges into the pack. When a cited file's text at the decision
+    can't be read, any change to it counts, as before."""
+    note, at = _decision(p)
+    if not (m is not None and m.ok and note and at) or _DUPLICATE_NOTE_RE.match(note):
+        return ""  # "duplicate of <pack>" rests on that pack, not on the files it mentions
+    files = m.files()
+    if not files:
+        return ""
+
+    def landed(f: str) -> bool:
+        return (t := m.last_landed(f)) is not None and t > at
+
+    lines, names, why = cited_lines(note, files), note_names(note), []
+    for f in (f for f in cited_files(note, files, p.path) if landed(f)):
+        old, new = m.lines_at(f, at), m.lines(f)
+        if old is None or new is None:
+            # any change counts only where the note cites lines or names a code name the file has: a bare file
+            # citation ("controls.py builds it") counts for nothing, readable or not
+            if lines.get(f) or _name_spans(new or [], names):
+                why.append(f"{f} (its text at the decision is unreadable)")
+            continue
+        changed = changed_spans(old, new)
+        hit = [f"{f}:{lo}" + (f"-{hi}" if hi != lo else "") for lo, hi in lines.get(f, [])
+               if _touches(changed, lo - CORE_RADIUS, hi + CORE_RADIUS)]
+        hit += sorted({f"{f} ({name})" for lo, hi, name in _name_spans(old, names) if _touches(changed, lo, hi)})
+        why += hit[:3]
+    if not why:
+        return ""
+    return (f"{', '.join(why[:5])} changed on {m.ref} since the wontfix of {at:%Y-%m-%d}; recheck the reason: "
+            f"{note[:600]}")
+
+
+def excluded_rule(p: PackView, excluded: dict[str, str]) -> str:
+    """The dropped scanner rule *p*'s finding came from, as the pack records it, or ""."""
+    from auditor.static_tools import recorded_rule
+
+    rule = recorded_rule(p.source, p.finding_id, p.title)
+    return rule if rule in excluded else ""
+
+
+def excluded_glob(p: PackView, globs: tuple[str, ...]) -> str:
+    """The repo ``exclude`` glob *p*'s file matches (#655), or "". A path that can't be anchored to the repo root
+    matches nothing: it may still start with part of the checkout."""
+    if not (globs and p.path and p.path_anchored):
+        return ""
+    return next((g for g in globs if path_matches(p.path, (g,))), "")
+
+
+def path_excludes(path: str | Path | None = None) -> dict[str, tuple[str, ...]]:
+    """Each enabled repo's ``exclude`` globs from the ecosystem config; {} when it can't be read (no path excluded,
+    so nothing closes on a guess)."""
+    from auditor.config import CONFIG_ERRORS, load_ecosystem_config
+
+    try:
+        cfg = load_ecosystem_config(path)
+    except CONFIG_ERRORS as exc:  # an unreadable config excludes no path: GC closes nothing on it
+        logger.warning("pack gc: no repo exclude globs (%s)", exc)
+        return {}
+    return {r.name: tuple(r.exclude) for r in cfg.repos if r.exclude}
+
+
+def _judge_wontfix(p: PackView, seq: list[Scan], m: Mirror | None, *, keeper_status: str,
+                   excluded: dict[str, str] | None = None, globs: tuple[str, ...] = ()) -> Closure | None:
     def close(rule: str, reason: str) -> Closure:
         return Closure(p.id, p.repo, p.path, p.title, p.kind, rule, reason, from_status="wontfix")
 
@@ -298,48 +631,90 @@ def _judge_wontfix(p: PackView, seq: list[Scan], m: Mirror | None, *, keeper_sta
         return None
     if why := _code_changed(p, seq, m):
         return close("wontfix_code_changed", why)
+    if excluded_rule(p, excluded or {}):
+        return None  # the decision stands: the rule that produced the finding no longer runs
+    if excluded_glob(p, globs):
+        return None  # the decision stands: no scan reads the file (#655)
+    if why := _reason_changed(p, m):
+        c = close("wontfix_reason_changed", why)
+        c.to_status = "open"
+        return c
     return None
 
 
 def _judge(p: PackView, seq: list[Scan], m: Mirror | None, *, now: datetime, misses: int,
-           ttl_days: int) -> Closure | None:
+           ttl_days: int, unchanged_misses: int = UNCHANGED_MISSES,
+           excluded: dict[str, str] | None = None, globs: tuple[str, ...] = ()) -> Closure | None:
     def close(rule: str, reason: str) -> Closure:
         return Closure(p.id, p.repo, p.path, p.title, p.kind, rule, reason)
 
+    def expired() -> Closure | None:
+        if p.kind in TTL_KINDS and seen and now - seen > timedelta(days=ttl_days):
+            return close("expired", f"open {(now - seen).days} days since last seen (TTL {ttl_days})")
+        return None
+
+    seen = p.detected_at
+    if not p.path:  # no file to check (an invariants pack): only its TTL closes it
+        return expired()
     if m is not None and m.ok and _file_gone(p, m.files()):
         return close("file_gone", f"{p.path} is not on {m.ref}")
     if p.kind in HUMAN_KINDS:
         return None
-    seen = p.detected_at
+    if rule := excluded_rule(p, excluded or {}):
+        from auditor.static_tools import dropped_note
+
+        return close("rule_excluded", f"{dropped_note(p.source, rule)}, so no scan runs it again "
+                     f"(its reason: {(excluded or {})[rule]})")
+    # The scanner no longer reads a vendored copy (#303): its finding belongs to the source repo.
+    if m is not None and p.path_anchored and (why := m.vendored_why(p.path)):
+        return close("vendored", f"{p.path} is {why}")
+    # The repo's exclude globs name files no scan reads (test samples, guard and checker fixtures; #655).
+    if glob := excluded_glob(p, globs):
+        return close("path_excluded", f"{p.path} matches {p.repo}'s exclude glob {glob!r} (config/ecosystem.yaml), "
+                     "so no scan reads it again")
     # A scan that couldn't review the pack's file says nothing about it (#blind-scans).
     seq = [s for s in seq if s.covers(p.path)]
     later = [s for s in seq if seen and s.at > seen]
     if p.kind in SCAN_KINDS:
-        recent = later[-misses:]
-        # misses < 1 would make zero scans "enough"; seen None leaves nothing to count from.
-        if misses >= 1 and seen and len(recent) >= misses and not any(_reported(p, s) for s in recent):
-            changed = m.last_change(p.path) if m is not None and m.ok else None
-            if changed is None:  # no usable mirror or history: don't claim either way
-                how = "file history unavailable"
-            elif changed > seen:
-                how = "the file changed since"
-            else:
-                how = "the file is unchanged (detector drift)"
-            return close("not_rescanned", f"not reported by the last {misses} nightly scans since "
-                         f"{seen:%Y-%m-%d}; {how}")
+        def silent(n: int) -> bool:
+            # n < 1 would make zero scans "enough"; seen None leaves nothing to count from.
+            recent = later[-n:] if n >= 1 else []
+            return bool(seen) and n >= 1 and len(recent) >= n and not any(_reported(p, s) for s in recent)
+
+        if seen is None or not silent(misses):
+            return None
+        changed = m.last_change(p.path) if m is not None and m.ok else None
+        file_changed = changed is not None and changed > seen
+        since = f"since {seen:%Y-%m-%d}"
+        # The silence is the model's, not the code's, while the cited lines are still there (#656), whatever else
+        # changed in the file: close at once only when they are gone, else after unchanged_misses scans in a row.
+        current = m.lines(p.path) if m is not None and m.ok else None
+        core = cited_core(p.snippet, p.line)
+        how = ("the file changed elsewhere" if file_changed else
+               "file history unavailable" if changed is None else "the file is unchanged (detector drift)")
+        if core and current is not None and m is not None:
+            if not code_still_there(core, current):
+                return close("not_rescanned", f"not reported by the last {misses} nightly scans {since}, and the "
+                             f"cited lines around L{p.line} are gone from {m.ref}")
+            how = f"the cited lines are still there; {how}"
+        elif file_changed:  # nothing to check the lines by: the change is the best evidence there is
+            return close("not_rescanned", f"not reported by the last {misses} nightly scans {since}; "
+                         "the file changed since")
+        n = max(misses, unchanged_misses)
+        if silent(n):
+            return close("not_rescanned", f"not reported by the last {n} nightly scans {since}; {how}")
         return None
     if why := _code_changed(p, seq, m):
         return close("code_changed", why)
-    if p.kind in TTL_KINDS and seen and now - seen > timedelta(days=ttl_days):
-        return close("expired", f"open {(now - seen).days} days since last seen (TTL {ttl_days})")
-    return None
+    return expired()
 
 
 # ── applying ─────────────────────────────────────────────────────────────────
 
 def apply(output_dir: str | Path, closures: list[Closure], *, public_base_url: str = "") -> int:
-    """Set each pack ``obsolete`` with the reason in its history and ``governance.gc``.
-    A pack whose status moved off the one it was planned from is left alone."""
+    """Set each pack to its closure's ``to_status`` (``obsolete``, or ``open`` to recheck a wontfix) with the
+    reason in its history and ``governance.gc``. A pack whose status moved off the one it was planned from is
+    left alone."""
     from auditor.agent_pack import (
         AgentCodingPack,
         load_pack,
@@ -354,27 +729,34 @@ def apply(output_dir: str | Path, closures: list[Closure], *, public_base_url: s
     # Check and write under the pack lock: an agent's claim landing between "it is open" and the
     # write would otherwise be overwritten with obsolete (CLAUDE.md: GC never closes a claimed pack).
     with pack_lock(output_dir):
-        for c in closures:
-            data = load_pack(output_dir, c.pack_id)
-            if data is None:
-                continue
-            pack = AgentCodingPack.from_dict(data, fallback_id=c.pack_id)
-            if pack.status != c.from_status:  # changed since planning
-                continue
-            pack.apply_status("obsolete", f"gc ({c.rule}): {c.reason}"[:2000])
-            pack.governance["gc"] = {"rule": c.rule, "reason": c.reason, "at": now, "from": c.from_status}
-            write_pack(pack, output_dir, preserve_status=False)
-            closed.append(pack)
-        upsert_index_entries(output_dir, closed, public_base_url=public_base_url)
+        try:
+            for c in closures:
+                data = load_pack(output_dir, c.pack_id)
+                if data is None:
+                    continue
+                pack = AgentCodingPack.from_dict(data, fallback_id=c.pack_id)
+                if pack.status != c.from_status:  # changed since planning
+                    continue
+                pack.apply_status(c.to_status, f"gc ({c.rule}): {c.reason}"[:2000])
+                pack.governance["gc"] = {"rule": c.rule, "reason": c.reason, "at": now, "from": c.from_status,
+                                         "to": c.to_status}
+                write_pack(pack, output_dir, preserve_status=False)
+                closed.append(pack)
+        finally:
+            # Packs already written closed reach the index even when a later write raises: the
+            # next run skips them (they aren't open), so nothing else would ever repair it.
+            upsert_index_entries(output_dir, closed, public_base_url=public_base_url)
     for pack in closed:  # network calls, outside the lock
         refresh_pack_rag(output_dir, pack.to_dict())  # closed packs leave the RAG collection
     return len(closed)
 
 
 def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: bool = False, repo: str = "",
-        session=None, mirrors_path: str | Path = "config/repo_mirrors.yaml", now: datetime | None = None,
-        public_base_url: str = "") -> dict[str, Any]:
-    """Plan (and unless *dry_run*, apply) a GC pass; writes ``pack_gc.json``."""
+        session=None, mirrors_path: str | Path | None = None, now: datetime | None = None,
+        public_base_url: str = "", report_name: str = REPORT_NAME,
+        mirror_overrides: dict[str, Mirror] | None = None) -> dict[str, Any]:
+    """Plan (and unless *dry_run*, apply) a GC pass; writes *report_name* (``pack_gc.json``, the nightly pass's).
+    *mirror_overrides* replaces a repo's mirror (the merge hook's fetched merge)."""
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
     now = now or datetime.now(UTC)
     packs = load_packs(out)
@@ -385,10 +767,15 @@ def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: b
             scans = load_scans(s)
     else:
         scans = load_scans(session)
-    mirrors = {name: Mirror(path) for name, path in mirror_paths(mirrors_path).items()}
+    mirrors = {name: Mirror(path) for name, path in mirror_paths(mirrors_path).items()} | (mirror_overrides or {})
     misses = _int_env("AI_AUDIT_PACK_GC_MISSES", 3)
+    unchanged_misses = _int_env("AI_AUDIT_PACK_GC_UNCHANGED_MISSES", UNCHANGED_MISSES)
     ttl = _int_env("AI_AUDIT_PACK_GC_DIFF_TTL_DAYS", 30)
-    p = plan(packs, scans, mirrors, now=now, misses=misses, ttl_days=ttl, force=force, repo=repo)
+    from auditor.static_tools import dropped_rules
+
+    p = plan(packs, scans, mirrors, now=now, misses=misses, unchanged_misses=unchanged_misses, ttl_days=ttl,
+             force=force, repo=repo,
+             excluded=dropped_rules(), path_excludes=path_excludes())
     closed = 0 if dry_run else apply(out, p["closures"], public_base_url=public_base_url)
     by_rule: dict[str, int] = defaultdict(int)
     by_repo: dict[str, int] = defaultdict(int)
@@ -396,16 +783,31 @@ def run(output_dir: str | Path | None = None, *, dry_run: bool = False, force: b
         by_rule[c.rule] += 1
         by_repo[c.repo] += 1
     report = {
-        "at": now.isoformat(), "dry_run": dry_run, "force": force, "misses": misses, "ttl_days": ttl,
+        "at": now.isoformat(), "dry_run": dry_run, "force": force, "misses": misses,
+        "unchanged_misses": unchanged_misses, "ttl_days": ttl,
         "open_considered": p["open_considered"], "wontfix_considered": p["wontfix_considered"],
         "planned": len(p["closures"]), "closed": closed,
+        "reopen_planned": sum(c.to_status == "open" for c in p["closures"]),
         "by_rule": dict(by_rule), "by_repo": dict(sorted(by_repo.items())),
         "held": p["held"], "skipped": p["skipped"],
         "closures": [asdict(c) for c in p["closures"]],
     }
     if not dry_run:
-        atomic_write_text(out / REPORT_NAME, json.dumps(report, indent=1))
+        # report_name is a caller argument: refuse a name that leaves the output dir
+        atomic_write_text(safe_join(out, report_name, label="report name"), json.dumps(report, indent=1))
     return report
+
+
+def after_merge(output_dir: str | Path, repo: str, *, mirror: Path, git_dir: Path | None, sha: str) -> dict[str, Any]:
+    """GC for *repo* once its merge is audited (``merge_hook.run_merge_refresh``'s ``after_audit``): a pack the merge
+    fixed by the way (its cited lines or file gone from dev) closes now, not at the next nightly GC. It reads the
+    merged commit *sha* in *git_dir* (the validate cache the merge was fetched into; the read-only mirror only gets
+    it at the nightly sync, #285). The nightly pass's rules and holds; its report in ``pack_gc_merge.json``; never
+    raises, and ``AI_AUDIT_PACK_GC=0`` turns both off."""
+    if git_dir is None or not sha:  # nothing fetched to read: the nightly pass sees it after the sync
+        return {"skipped": "no fetched merge to read"}
+    return run_quietly(output_dir, repo=repo, report_name=MERGE_REPORT_NAME,
+                       mirror_overrides={repo: Mirror(mirror, git_dir=git_dir, ref=sha)})
 
 
 def run_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
@@ -417,8 +819,8 @@ def run_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[str, An
 
         r = run(output_dir, public_base_url=public_base_url(), **kw)
         return {k: r[k] for k in ("planned", "closed", "by_rule", "held", "skipped")}
-    except Exception as exc:  # noqa: BLE001 — pipeline tail: never fail the caller over housekeeping
-        logger.warning("pack gc failed: %s", exc)
+    except Exception as exc:  # pipeline tail: never fail the caller over housekeeping
+        logger.warning("pack gc failed: %s", exc, exc_info=True)
         return {"error": str(exc)[:300]}
 
 

@@ -46,7 +46,7 @@ def test_free_tier_is_zero_and_paid_gemini_is_priced(monkeypatch: pytest.MonkeyP
 def scope(**kw) -> om.PublicScope:
     vis = {PUBLIC: "public", PRIVATE: "private", "argus-unknown": None}
     return om.PublicScope(visibility=vis.get, denylist=kw.pop("denylist", ["gandalf-box"]),
-                          repos=list(vis), **kw)
+                          repos=list(vis), opted_in=kw.pop("opted_in", lambda r: True), **kw)
 
 
 def test_scope_sends_only_clean_text_from_public_repos() -> None:
@@ -61,8 +61,9 @@ def test_scope_sends_only_clean_text_from_public_repos() -> None:
 
 
 def test_scope_fails_closed_without_a_denylist(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    with pytest.raises(ValueError):
-        scope(denylist=[])
+    for blank in ([], [""], [" ", "\t"]):
+        with pytest.raises(ValueError):
+            scope(denylist=blank)
     monkeypatch.setenv("AI_AUDIT_OPSEC_DENYLIST", str(tmp_path / "missing"))
     with pytest.raises(FileNotFoundError):
         om.PublicScope(visibility=lambda r: "public", repos=[])
@@ -83,10 +84,10 @@ class FakePost:
         return resp
 
 
-def test_client_records_caches_and_skips_the_budget_on_a_free_tier(monkeypatch, tmp_path) -> None:
+def test_client_records_caches_and_skips_the_budget_on_a_free_tier(monkeypatch, tmp_path, set_limits) -> None:
     monkeypatch.setenv("GEMINI_API_KEY", "k")
     monkeypatch.setenv("AI_AUDIT_FREE_TIER_PROVIDERS", "gemini")
-    monkeypatch.setenv("AI_AUDIT_BUDGET_CLASSES_USD", "0")           # a spent lane
+    set_limits({"spend.lanes.classes_usd": 0})           # a spent lane
     post = FakePost()
     c = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
     assert c.complete("S", "U", note="n") == "answer"
@@ -102,9 +103,9 @@ def test_client_records_caches_and_skips_the_budget_on_a_free_tier(monkeypatch, 
     assert again.complete("S", "U") == "answer" and len(post.calls) == 1
 
 
-def test_a_paid_outside_call_respects_the_lane_budget(monkeypatch, tmp_path) -> None:
+def test_a_paid_outside_call_respects_the_lane_budget(monkeypatch, tmp_path, set_limits) -> None:
     monkeypatch.setenv("GEMINI_API_KEY", "k")
-    monkeypatch.setenv("AI_AUDIT_BUDGET_CLASSES_USD", "0")
+    set_limits({"spend.lanes.classes_usd": 0})
     post = FakePost()
     c = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
     with pytest.raises(BudgetExceeded):
@@ -113,10 +114,12 @@ def test_a_paid_outside_call_respects_the_lane_budget(monkeypatch, tmp_path) -> 
 
 
 def test_no_key_no_call_and_an_empty_reply_is_not_cached(monkeypatch, tmp_path) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)  # a host running outside models exports it
     post = FakePost(text="")
     c = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
     with pytest.raises(RuntimeError, match="GEMINI_API_KEY"):
         c.complete("S", "U")
+    assert post.calls == []
     monkeypatch.setenv("GEMINI_API_KEY", "k")
     c.complete("S", "U")
     c.complete("S", "U")
@@ -187,6 +190,53 @@ def test_outside_sees_public_clean_items_only_and_never_votes(tmp_path: Path) ->
     assert o["agreement"] == 0.0 and o["decisions"][0]["final"] == "ssrf"
 
 
+def test_duplicate_outside_model_fails_before_either_client_is_sent(tmp_path: Path, monkeypatch) -> None:
+    """``eval classes --council --outside`` builds one client per ``AI_AUDIT_OUTSIDE_MODELS`` name.
+
+    The same model twice (two endpoints, or the name repeated) must not be billed and then dropped
+    when ``run_outside`` keys its summary by ``client.model``.
+    """
+    import cli
+
+    monkeypatch.setenv("AI_AUDIT_EVAL_DIR", str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTSIDE_MODELS", "gemini/gemini-2.5-flash,gemini/gemini-2.5-flash")
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setattr(cli, "_output_dir_default", lambda: str(tmp_path))
+    (tmp_path / "finding_classes_test.jsonl").write_text(
+        json.dumps({"id": "pub", "title": "PUB", "label": "logic_error", "set": "test"}) + "\n",
+        encoding="utf-8")
+    packs = tmp_path / "agent_packs"
+    packs.mkdir()
+    _pack(packs, "pub", PUBLIC)
+
+    sent: list[FakeOutside] = []
+
+    class _RecordingClient(FakeOutside):
+        def __init__(self, model, cache_dir, *, lane, pace_s=None, post=None):
+            super().__init__()
+            self.model = model
+            sent.append(self)
+
+    class _CouncilRunner:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def run(self, stage, requests):
+            return AgreeRunner().run(stage, requests)
+
+    monkeypatch.setattr(om, "OutsideClient", _RecordingClient)
+    # scope() builds a real PublicScope; patching the class to call scope() recurses.
+    real_scope = om.PublicScope
+    monkeypatch.setattr(om, "PublicScope", lambda *a, **k: real_scope(
+        visibility={PUBLIC: "public", PRIVATE: "private", "argus-unknown": None}.get,
+        denylist=["gandalf-box"], repos=[PUBLIC, PRIVATE, "argus-unknown"], opted_in=lambda r: True))
+    monkeypatch.setattr("wiki.batch.Runner", _CouncilRunner)
+
+    with pytest.raises(ValueError, match="duplicate outside model"):
+        cli._run_eval_classes(cli._build_parser().parse_args(["eval", "classes", "--council", "--outside"]))
+    assert sent and all(c.sent == 0 for c in sent)
+
+
 def test_outside_final() -> None:
     assert council.outside_final("ssrf", {"verdict": "agree", "better": "", "why": ""}) == "ssrf"
     assert council.outside_final("ssrf", {"verdict": "disagree", "better": "injection", "why": ""}) == "injection"
@@ -245,3 +295,120 @@ def test_a_scheduled_price_change_applies_from_its_date() -> None:
 
     assert model_rates("gemini/gemini-3.8-flash", date(2026, 12, 31)) == (0.75, 3.75)
     assert model_rates("gemini-3.8-flash", date(2027, 1, 1)) == (1.50, 7.50)
+
+
+def test_a_paid_outside_call_holds_its_worst_case_until_recorded(monkeypatch, tmp_path) -> None:
+    """#411: while the call runs, its max_tokens worst case is reserved, so another process can't spend it."""
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    seen: list[float] = []
+
+    class Watching(FakePost):
+        def __call__(self, *a, **k):
+            seen.append(get_ledger().reserved("classes", provider="gemini"))
+            return super().__call__(*a, **k)
+
+    c = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=Watching())
+    c.complete("S", "U", max_tokens=8000)
+    assert seen and seen[0] > 0
+    assert get_ledger().reserved("classes") == 0
+
+
+def test_a_timed_out_paid_attempt_is_charged_its_worst_case(monkeypatch, tmp_path) -> None:
+    """A read timeout may still be billed: the ledger gets the worst case for it, and the retry's real usage."""
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setattr("auditor.retry.time.sleep", lambda s: None)
+
+    class Flaky(FakePost):
+        def __call__(self, *a, **k):
+            if not self.calls:
+                self.calls.append({})
+                raise requests.ReadTimeout("slow")
+            return super().__call__(*a, **k)
+
+    c = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=Flaky())
+    assert c.complete("S", "U", max_tokens=8000) == "answer"
+    rows = get_ledger().rows_since(0)
+    assert sorted((r[4], r[5]) for r in rows) == [(0, 8000), (1000, 100)]
+
+
+def test_an_unreadable_cache_reads_as_empty(monkeypatch, tmp_path) -> None:
+    """pack fd580aa2b1: a corrupt cache file must not make every client construction raise."""
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("AI_AUDIT_FREE_TIER_PROVIDERS", "gemini")
+    (tmp_path / "outside-gemini-gemini-2.5-flash.json").write_text('{"half": ', encoding="utf-8")
+    post = FakePost()
+    c = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    assert c.complete("S", "U") == "answer" and len(post.calls) == 1
+    again = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    assert again.complete("S", "U") == "answer" and len(post.calls) == 1  # the rewritten cache is whole
+
+
+def test_two_clients_on_one_cache_keep_each_others_replies(monkeypatch, tmp_path) -> None:
+    """pack fd580aa2b1: the last writer must not drop what another process cached since it read the file."""
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("AI_AUDIT_FREE_TIER_PROVIDERS", "gemini")
+    post = FakePost()
+    a = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    b = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    a.complete("S", "from a")
+    b.complete("S", "from b")
+    assert len(post.calls) == 2
+    fresh = om.OutsideClient("gemini/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    assert fresh.complete("S", "from a") == "answer" and fresh.complete("S", "from b") == "answer"
+    assert len(post.calls) == 2 and fresh.cached == 2
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_budget_check_hold_and_record_name_the_same_model(monkeypatch, tmp_path) -> None:
+    """pack f9e1e56d3d: the ledger is checked, held and charged for one model id, the full one."""
+    seen: dict[str, list[str]] = {"check": [], "hold": [], "record": []}
+    costs: list[float] = []
+
+    class Ledger:
+        def check(self, lane, model=None):
+            seen["check"].append(model)
+
+        @__import__("contextlib").contextmanager
+        def hold(self, lane, usd, *, model=None):
+            seen["hold"].append(model)
+            yield
+
+        def record(self, lane, model, tin, tout, **kw):
+            seen["record"].append(model)
+            costs.append(cost_usd(model, tin, tout))
+
+    monkeypatch.setattr(om, "get_ledger", Ledger)
+    monkeypatch.setenv("XAI_API_KEY", "k")
+    c = om.OutsideClient("xai/mystery-1", tmp_path, lane="classes", pace_s=0, post=FakePost())
+    c.complete("S", "U")
+    assert seen == {"check": ["xai/mystery-1"], "hold": ["xai/mystery-1"], "record": ["xai/mystery-1"]}
+    # on a free tier, a model whose bare name doesn't say its provider is still charged $0
+    monkeypatch.setenv("AI_AUDIT_FREE_TIER_PROVIDERS", "xai")
+    free = om.OutsideClient("xai/mystery-1", tmp_path / "free", lane="classes", pace_s=0, post=FakePost())
+    free.complete("S", "U")
+    assert costs[-1] == 0.0 and free.last["cost"] == 0.0
+
+
+def test_a_model_name_with_a_slash_caches_and_a_failed_save_keeps_the_reply(monkeypatch, tmp_path) -> None:
+    """pack 037c70daad: a '/' in the name must not point the cache into a missing directory, and a cache
+    write that fails must not lose a reply already paid for."""
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setenv("AI_AUDIT_FREE_TIER_PROVIDERS", "gemini")
+    post = FakePost()
+    c = om.OutsideClient("gemini/models/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    assert c.complete("S", "U") == "answer" and len(post.calls) == 1
+    assert c._cache_path.parent == tmp_path
+    again = om.OutsideClient("gemini/models/gemini-2.5-flash", tmp_path, lane="classes", pace_s=0, post=post)
+    assert again.complete("S", "U") == "answer" and len(post.calls) == 1
+
+    writes = {"n": 0}
+
+    def broken(*a, **k):
+        writes["n"] += 1
+        raise OSError("disk full")
+
+    monkeypatch.setattr(om, "atomic_write_text", broken)
+    reply = again.complete("S", "other")
+    # the patch must actually run: a save through another name would still return the reply
+    assert writes["n"] == 1
+    assert reply == "answer" and len(post.calls) == 2

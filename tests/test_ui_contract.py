@@ -1,0 +1,160 @@
+"""The contract between the API and the web app (web/): every route the app may call names the shape of its answer,
+and that shape, the app's generated client and the app's fixture data can't drift apart."""
+from __future__ import annotations
+
+import ast
+import json
+import re
+from collections import Counter
+from typing import get_args
+
+import pytest
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+
+from auditor import ui_contract
+from auditor.api_models import Shape, answers
+from auditor.audit_api import app
+from scripts import ui_contract as script
+
+FIXTURES = script.ROOT / "web" / "fixtures"
+# The API's tests pass in a checkout without the web app; the ones that hold its files to the API have nothing to check.
+needs_web = pytest.mark.skipif(not (script.ROOT / "web").is_dir(), reason="no web app in this checkout")
+
+
+def _fixtures() -> dict[str, str]:
+    """``<area>/<file>`` → the request path it answers (each area's index.json, which the browser tests read too)."""
+    return {f"{index.parent.name}/{name}": path for index in sorted(FIXTURES.glob("*/index.json"))
+            for name, path in json.loads(index.read_text(encoding="utf-8")).items()}
+
+
+@needs_web
+def test_the_contract_file_matches_the_routes() -> None:
+    assert script.TARGET.read_text(encoding="utf-8") == script.text(), (
+        "a route the web app reads changed: run python scripts/ui_contract.py, then npm run api:types in web/")
+
+
+def test_every_ui_route_names_a_model_that_refuses_extra_keys() -> None:
+    routes = ui_contract.ui_routes(app)
+    assert routes, "no route is tagged ui"
+    for r in routes:
+        model = ui_contract.model_of(r)
+        assert model is not None, r.path
+        assert all(issubclass(m, Shape) for m in get_args(model) or (model,)), r.path
+
+
+def test_every_json_route_is_reached_by_its_own_path() -> None:
+    """A router's routes sit before audit_api's, so ``/audit/packs/{pack_id}`` there would swallow
+    ``/audit/packs/bundle`` here: each route's own path must lead to it."""
+    routes = [r for r in app.routes if isinstance(r, APIRoute)]
+    for r in routes:
+        for method in r.methods:
+            found = ui_contract.route_for(app, method, r.path)
+            assert found is not None and found.path == r.path, f"{method} {r.path} is answered by {found and found.path}"
+    twice = [k for k, n in Counter((m, r.path) for r in routes for m in r.methods).items() if n > 1]
+    assert twice == []
+
+
+@pytest.mark.parametrize("name", sorted(_fixtures()))
+def test_every_fixture_has_the_shape_of_the_route_it_stands_for(name: str) -> None:
+    path = _fixtures()[name].split("?", 1)[0]
+    route = ui_contract.route_for(app, "GET", path)
+    assert route is not None, f"{name}: no route answers {path}"
+    assert ui_contract.mismatch(route, json.loads((FIXTURES / name).read_text(encoding="utf-8"))) == ""
+
+
+@needs_web
+def test_every_fixture_file_is_listed() -> None:
+    files = {str(p.relative_to(FIXTURES)) for p in FIXTURES.rglob("*.json") if p.name != "index.json"}
+    assert files == set(_fixtures()) and files
+
+
+class _Seeded(Shape):
+    n: int
+
+
+def _seeded(body: object) -> str:
+    other = FastAPI()
+
+    @other.get("/x.json", tags=["ui"], responses=answers(_Seeded))
+    def x() -> JSONResponse:
+        return JSONResponse(body)
+
+    route, = ui_contract.ui_routes(other)
+    return ui_contract.mismatch(route, TestClient(other).get("/x.json").json())
+
+
+def test_a_changed_shape_is_caught() -> None:
+    assert _seeded({"n": 1}) == ""
+    assert "Field required" in _seeded({})
+    assert "Extra inputs" in _seeded({"n": 1, "more": 2})
+    assert "valid integer" in _seeded({"n": "1"})
+
+
+def test_json_encodings_of_datetime_uuid_enum_and_tuple_match() -> None:
+    """Parsed JSON has strings and lists. Strict JSON mode accepts those encodings; "3" is still not an int."""
+    from datetime import datetime
+    from enum import Enum
+    from uuid import UUID
+
+    class _Kind(Enum):
+        a = "a"
+
+    class _Rich(Shape):
+        when: datetime
+        uid: UUID
+        kind: _Kind
+        pair: tuple[int, int]
+        n: int
+
+    other = FastAPI()
+
+    @other.get("/rich.json", tags=["ui"], responses=answers(_Rich))
+    def rich() -> JSONResponse:
+        return JSONResponse({"when": "2026-12-17T00:00:00Z", "uid": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+                             "kind": "a", "pair": [1, 2], "n": 3})
+
+    route, = ui_contract.ui_routes(other)
+    body = TestClient(other).get("/rich.json").json()
+    assert ui_contract.mismatch(route, body) == ""
+    body["n"] = "3"
+    assert "valid integer" in ui_contract.mismatch(route, body)
+
+
+def test_every_answer_in_the_suite_is_checked(client: TestClient, memdb, monkeypatch) -> None:
+    """The conftest hook: a route whose answer stops matching its model fails the test that read it."""
+    from auditor import ui_runs
+
+    assert client.get("/audit/runs.json").status_code == 200
+    monkeypatch.setattr(ui_runs, "runs_data", lambda **_: {"runs": []})
+    with pytest.raises(AssertionError, match="RunsList"):
+        client.get("/audit/runs.json")
+
+
+@needs_web
+def test_every_page_address_the_api_writes_is_a_page_of_the_web_app() -> None:
+    """Search rows, jobs, reports and messages link to pages the API doesn't serve, so nothing here would miss one."""
+    routes = (script.ROOT / "web" / "routes.mjs").read_text(encoding="utf-8")
+    fixed = set(re.findall(r'"(/[^"]*)"', routes.split("export const STATIC = [")[1].split("]")[0]))
+    with_id = {(base, int(depth)) for base, depth in re.findall(r'base: "([^"]+)", depth: (\d)', routes)}
+    assert len(fixed) > 20 and len(with_id) > 3
+
+    def is_page(path: str) -> bool:
+        return path in fixed or any(path.startswith(f"{base}/") and path[len(base):].count("/") == depth and not path.endswith("/")
+                                    for base, depth in with_id)
+
+    written = []
+    for f in sorted((script.ROOT / "auditor").rglob("*.py")):
+        for node in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.JoinedStr):
+                text = "".join(v.value if isinstance(v, ast.Constant) else "x" for v in node.values)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                text = node.value
+            else:
+                continue
+            if re.match(r"/ui/[^\s{]+$", text) and not text.endswith("/"):  # a whole address, not a prefix or a route pattern
+                written.append((f"{f.name}:{node.lineno}", re.split(r"[?#]", text)[0]))
+    assert len(written) > 12
+    assert [w for w in written if not is_page(w[1])] == []

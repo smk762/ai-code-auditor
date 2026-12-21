@@ -1,0 +1,80 @@
+{
+ "runs": [
+  {
+   "run_id": "repo-audit-0101",
+   "pipeline": "repo-audit",
+   "status": "running",
+   "started_at": "2026-11-20T13:40:00+00:00",
+   "finished_at": null,
+   "scanned_repos": [
+    "forge",
+    "harbour"
+   ],
+   "scanned_files": 240,
+   "code_units": 1800,
+   "findings": 0,
+   "violations": 1,
+   "errors": [],
+   "duration_ms": null,
+   "current_stage": "llm_review",
+   "repos_total": 4,
+   "repos_completed": 1,
+   "stage_timings_ms": {
+    "scan": 600000,
+    "reports": 120000
+   },
+   "stage_status": {
+    "scan": "success",
+    "reports": "success"
+   },
+   "extra": {},
+   "findings_stored": 12
+  },
+  {
+   "run_id": "ecosystem-audit-0099",
+   "pipeline": "ecosystem-audit",
+   "status": "running",
+   "started_at": "2026-11-19T00:10:00+00:00",
+   "finished_at": null,
+   "scanned_repos": [
+    "forge",
+    "harbour"
+   ],
+   "scanned_files": 240,
+   "code_units": 1800,
+   "findings": 0,
+   "violations": 1,
+   "errors": [],
+   "duration_ms": null,
+   "current_stage": "scan",
+   "repos_total": 0,
+   "repos_completed": 0,
+   "stage_timings_ms": {
+    "scan": 600000,
+    "reports": 120000
+   },
+   "stage_status": {
+    "scan": "success",
+    "reports": "success"
+   },
+   "extra": {},
+   "findings_stored": 12
+  }
+ ],
+ "total": 2,
+ "pipelines": {
+  "ecosystem-audit": 1,
+  "repo-audit": 4
+ },
+ "statuses": {
+  "failed": 1,
+  "running": 2,
+  "success": 2
+ },
+ "filters": {
+  "pipeline": "",
+  "status": "running",
+  "limit": 20,
+  "offset": 0
+ }
+}

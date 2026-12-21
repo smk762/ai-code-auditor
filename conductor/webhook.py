@@ -1,7 +1,8 @@
 """Optional status webhooks at wrap-up: mithrandir's companion inbox, plus any extra targets.
 
-The primary target is mithrandir (``AI_AUDIT_MITHRANDIR_WEBHOOK_URL``; unset or empty sends nothing). Extra targets, such as an
-argus-scout webhook source, come from ``AI_AUDIT_STATUS_WEBHOOKS``: a JSON list of objects
+The primary target is mithrandir (``AI_AUDIT_MITHRANDIR_WEBHOOK_URL``; unset or empty sends nothing), with
+``AI_AUDIT_MITHRANDIR_WEBHOOK_TOKEN`` as its bearer token when set. Extra targets, such as an argus-scout webhook
+source, come from ``AI_AUDIT_STATUS_WEBHOOKS``: a JSON list of objects
 
     [{"name": "scout", "url": "http://<HOST>:<PORT>/api/events/ai-code-auditor",
       "token_env": "AI_AUDIT_SCOUT_WEBHOOK_TOKEN"}]
@@ -30,6 +31,7 @@ STATUS_WEBHOOKS_ENV = "AI_AUDIT_STATUS_WEBHOOKS"
 
 
 MITHRANDIR_WEBHOOK_ENV = "AI_AUDIT_MITHRANDIR_WEBHOOK_URL"
+MITHRANDIR_TOKEN_ENV = "AI_AUDIT_MITHRANDIR_WEBHOOK_TOKEN"
 
 
 def mithrandir_webhook_url() -> str:
@@ -86,7 +88,7 @@ def build_payload(status: dict[str, Any] | None, artifact_url: str | None = None
     The full LATEST envelope when there is one, plus ``summary`` and ``link`` so a consumer of the argus status
     envelope (argus-scout's webhook source) reads it without a mapping. Mithrandir ignores both.
     """
-    json_url, _ = latest_urls()
+    json_url, md_url = latest_urls()
     if status:
         payload = dict(status)
         payload.setdefault("artifact_url", artifact_url or json_url)
@@ -100,16 +102,22 @@ def build_payload(status: dict[str, Any] | None, artifact_url: str | None = None
         "source": "ai-code-auditor",
         "artifact_url": artifact_url or json_url,
         "public_base_url": public_base_url(),
+        "summary": "Auditor rest",
+        "link": md_url,
     }
 
 
 def redact_url(url: str) -> str:
     """*url* safe to log or return: scheme and host only. Slack, Discord, Teams and ntfy webhooks carry their
     credential in the path or query, and a ``user:pass@`` part is dropped too."""
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+        port = parts.port  # ValueError for a non-numeric or out-of-range port, e.g. an unexpanded ${PORT}
+    except ValueError:
+        return "<webhook url>"
     host = parts.hostname or ""
-    if parts.port:
-        host = f"{host}:{parts.port}"
+    if port:
+        host = f"{host}:{port}"
     if not parts.scheme or not host:
         return "<webhook url>"
     tail = "/…" if (parts.path not in ("", "/") or parts.query or parts.fragment) else ""
@@ -119,7 +127,10 @@ def redact_url(url: str) -> str:
 def _redact_text(text: str, url: str) -> str:
     """*text* (an exception message) with *url*, and its path and query, masked: requests and urllib3
     quote either the whole URL or ``url: /path?query``."""
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:  # e.g. an unclosed "[" IPv6 host: no parts to mask, so mask the whole URL
+        return text.replace(url, "<webhook url>")
     path_query = parts.path + (f"?{parts.query}" if parts.query else "")
     text = text.replace(url, redact_url(url))
     for secret, mask in ((path_query, "/…"), (parts.path, "/…"), (parts.query, "…")):
@@ -157,11 +168,18 @@ def notify_mithrandir(
     Prefer sending the full LATEST envelope so mithrandir can merge without
     an immediate GET. Poll-only still works if webhook unset/fails.
     """
+    from auditor.profile import active
+
+    if active() is not None:  # mithrandir is the suite's inbox; a profile reports only to its status_webhooks
+        logger.info("mithrandir webhook not sent: audit profile %s", active().name)
+        return {"sent": False, "skipped": True, "reason": "audit_profile"}
     url = (webhook_url if webhook_url is not None else mithrandir_webhook_url()).strip()
     if not url:
         logger.info("mithrandir webhook not sent: %s is unset", MITHRANDIR_WEBHOOK_ENV)
         return {"sent": False, "skipped": True, "reason": "webhook_unset"}
-    return _post(url, build_payload(status, artifact_url), headers=None, timeout_s=timeout_s)
+    token = os.environ.get(MITHRANDIR_TOKEN_ENV, "").strip()
+    headers = {"Authorization": f"Bearer {token}"} if token else None
+    return _post(url, build_payload(status, artifact_url), headers=headers, timeout_s=timeout_s)
 
 
 def notify_extra_targets(

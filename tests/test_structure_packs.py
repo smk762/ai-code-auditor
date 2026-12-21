@@ -8,9 +8,16 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+import auditor.agent_pack  # ValidatedPass is looked up at call time: these files must load on dev
 from auditor import structure
 from auditor import structure_packs as sp
-from auditor.agent_pack import list_packs, load_pack, rebuild_index, update_pack_status, write_pack
+from auditor.agent_pack import (
+    list_packs,
+    load_pack,
+    rebuild_index,
+    update_pack_status,
+    write_pack,
+)
 from auditor.audit_api import app
 from auditor.decisions import DecisionConflict
 
@@ -114,7 +121,7 @@ def test_sync_closes_unapproved_and_gone_packs_but_never_on_unknown(out: Path) -
 
 def test_sync_leaves_a_resolved_pack_whose_fix_is_not_merged_yet(out: Path) -> None:
     sp.decide(out, CID, "approved", note=NOTE)
-    update_pack_status(out, PID, "resolved", via_validate_patch=True)
+    update_pack_status(out, PID, "resolved", via_validate_patch=auditor.agent_pack.ValidatedPass("r", pack_id=PID))
     sp.sync_packs(out)
     assert _status(out) == "resolved"
 
@@ -151,7 +158,7 @@ def test_nightly_sync_needs_a_scan_that_finished() -> None:
 
 
 def test_endpoints_need_auth_and_map_errors(out: Path, monkeypatch) -> None:
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(out))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "s3cret")
     client, auth = TestClient(app), {"X-API-Token": "s3cret"}
     url = f"/audit/cycles/{CID}/decision"
@@ -171,7 +178,7 @@ def test_endpoints_need_auth_and_map_errors(out: Path, monkeypatch) -> None:
 
 def test_a_cycle_back_after_its_fix_merged_needs_a_fresh_approval(out: Path) -> None:
     sp.decide(out, CID, "approved", note=NOTE)
-    update_pack_status(out, PID, "resolved", via_validate_patch=True)
+    update_pack_status(out, PID, "resolved", via_validate_patch=auditor.agent_pack.ValidatedPass("r", pack_id=PID))
     sp.sync_packs(out)
     assert _open(out) == []  # resolved, not merged yet: still that approval's work
     _report(out, None)
@@ -192,7 +199,7 @@ def test_a_cycle_back_after_its_fix_merged_needs_a_fresh_approval(out: Path) -> 
 
 def test_a_bigger_cycle_than_a_resolved_approval_is_a_new_proposal(out: Path) -> None:
     sp.decide(out, CID, "approved", note=NOTE)
-    update_pack_status(out, PID, "resolved", via_validate_patch=True)
+    update_pack_status(out, PID, "resolved", via_validate_patch=auditor.agent_pack.ValidatedPass("r", pack_id=PID))
     _report(out, RING)
     ring = sp.cycle_id("mono", ["app/a.py", "app/b.py", "app/c.py"])
     row = next(r for r in sp.ui_data(out)["cycles"] if r["id"] == ring)

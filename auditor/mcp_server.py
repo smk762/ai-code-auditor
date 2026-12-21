@@ -18,53 +18,71 @@ The app is handed in by ``mount`` rather than imported, so this module never imp
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
+from urllib.parse import quote
 
 import httpx
-from mcp.server.fastmcp import Context, FastMCP
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import ToolAnnotations
+from mcp.shared.exceptions import MCPError
+from mcp.types import INTERNAL_ERROR, INVALID_PARAMS, ToolAnnotations
+from pydantic import Field
 from starlette.responses import JSONResponse
 from starlette.routing import Route
+
+from auditor import agent_tokens, clear_packs, trailers, untrusted
+from auditor.validate_client import request_timeout_s
+from auditor.pack_feedback import Category as FeedbackCategory
 
 logger = logging.getLogger(__name__)
 
 PATH = "/mcp"
-FORWARDED_HEADERS = ("x-api-token", "x-auth-code", "authorization")
+FORWARDED_HEADERS = ("x-api-token", "x-auth-code", "authorization",
+                     "x-audit-origin", "x-audit-session", "user-agent")  # the last three: the action log's origin
 CALL_TIMEOUT_S = 60.0
-VALIDATE_TIMEOUT_S = 1800.0  # validate_patch runs a repo's tests on both trees, plus a flake rerun
 
 Risk = Literal["read", "write"]
 ANNOTATIONS: dict[Risk, ToolAnnotations] = {
-    "read": ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False),
+    "read": ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False),
     # writes change pack state another agent or a person can see; none deletes anything
-    "write": ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False),
+    "write": ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False,
+                             open_world_hint=False),
 }
 
 INSTRUCTIONS = """ai-code-auditor's agent coding packs: each pack is one finding (or a guard task) in a scanned repo,
 with a brief that says what to change and what proves it.
 
 Loop: packs_bundle(repo) → pack_set_status(id, "claimed") → fix it in your checkout → validate_patch(repo,
-patch, pack_id) → commit with the trailers from pr_summary. A pack resolves only through validate_patch, and only
+patch, pack_id) → commit with the trailers from pr_summary → push and open the PR. A pack resolves only through validate_patch, and only
 with evidence: for a bug or security pack, a test in the patch that fails on dev and passes with the fix.
 If a pack is wrong or you are blocked, call pack_feedback before moving on, then release the claim
 (pack_set_status(id, "open")). Search the wiki and packs with search before crawling code.
+To work packs one after another, packs_next(repo, severity) gives the next one to claim, and the clear_packs prompt
+is the whole loop with its stop conditions.
 
-Tools that change state need the API token as an X-API-Token header on this MCP server's connection."""
+""" + trailers.PR_STEP + "\n\n" + trailers.TAG_RULE + "\n\n" + untrusted.NOTE + """
+
+Tools that change state need your own agent token (AI_AUDIT_AGENT_TOKEN) as an X-API-Token header on this MCP
+server's connection, never the shared AI_AUDIT_API_TOKEN, which is for people and the CLI. pack_set_status and
+validate_patch answer with `attribution`, the agent the server credits: a `warning` there means this connection
+carries no agent token, and nothing you validate through it will count toward merge trust. Stop and say so.
+
+""" + agent_tokens.LISTED_ONLY + " " + agent_tokens.SUITE_OTHER_NOTE[0].upper() + agent_tokens.SUITE_OTHER_NOTE[1:] + "."
 
 # A localhost-only Host allow-list would refuse every LAN client; the API this serves has none either, and the
 # write tools need the token, which a DNS-rebinding page can't supply.
 _SECURITY = TransportSecuritySettings(enable_dns_rebinding_protection=False)
 
-mcp = FastMCP("ai-code-auditor", instructions=INSTRUCTIONS, stateless_http=True, json_response=True,
-              streamable_http_path=PATH, transport_security=_SECURITY)
+# Transport settings (stateless, JSON responses, the path, _SECURITY) go to the session manager ``mount`` builds.
+mcp = MCPServer("ai-code-auditor", instructions=INSTRUCTIONS)
 
 TOOLS: dict[str, Risk] = {}
 
@@ -87,7 +105,7 @@ def _tool(risk: Risk) -> Callable[[Callable[..., Awaitable[Any]]], Callable[...,
                 return await fn(*args, **kwargs)
             except ModelFacingError:
                 raise
-            except Exception:  # noqa: BLE001 — a tool boundary: logged whole here, never shown to the model
+            except Exception:  # a tool boundary: logged whole here, never shown to the model
                 logger.exception("MCP tool %s failed", fn.__name__)
                 raise ModelFacingError(f"ai-code-auditor hit an internal error running {fn.__name__}; the "
                                        "audit-api log has the details. Retry once, then tell the user.") from None
@@ -115,28 +133,48 @@ def _detail(resp: httpx.Response) -> str:
 def _explain(resp: httpx.Response) -> str:
     code, detail = resp.status_code, _detail(resp)
     if code == 401:
-        return ("This tool changes state and needs the API token: configure this MCP server with the header "
-                "'X-API-Token: <value of AI_AUDIT_API_TOKEN>'. If you don't have it, ask the user.")
+        return ("This tool changes state and needs your own agent token: configure this MCP server with the "
+                "header 'X-API-Token: <value of AI_AUDIT_AGENT_TOKEN>'. Use the token of the model you are running "
+                f"as, never another model's. {agent_tokens.LISTED_ONLY} Each listed model's token is one line of "
+                f"the Argus suite file (~/.config/argus/suite.env, then {agent_tokens.SUITE_FILE}); "
+                f"{agent_tokens.SUITE_OTHER_NOTE}. If you are a listed model with no line, or this 401 came with "
+                f"your own line's token, stop and say so: never work under another model's token or the shared one. "
+                f"{agent_tokens.ISSUE_OWN} The API said: {detail}")
     if code == 429:
         wait = resp.headers.get("retry-after", "a few")
         return f"Validation slots are full: wait {wait} seconds and call again with the same arguments."
-    if code == 409:
-        return f"{detail}. Pick another pack from packs_bundle."
+    if code == 409:  # a held pack's 409 already says where to look next
+        return detail if "packs_bundle" in detail else f"{detail}. Pick another pack from packs_bundle."
     return f"{code}: {detail}"
+
+
+def _seg(value: str) -> str:
+    """*value* as one path segment: a client's ``/``, ``..``, ``?`` or ``#`` would move the call to another route."""
+    seg = quote(str(value), safe="")
+    return seg.replace(".", "%2E") if seg in (".", "..") else seg  # quote leaves a dot segment as it is
 
 
 async def _call(ctx: Context, method: str, path: str, *, params: dict[str, Any] | None = None,
                 body: dict[str, Any] | None = None, timeout_s: float = CALL_TIMEOUT_S) -> httpx.Response:
+    """Call the route in-process."""
     if _State.app is None:
         raise RuntimeError("mcp_server.mount() was never called")
     headers: dict[str, str] = {}
     request = ctx.request_context.request
     if request is not None:
         headers = {h: v for h in FORWARDED_HEADERS if (v := request.headers.get(h))}
+    # The action log's origin: the MCP client's own label when it sent one, else that it came through MCP.
+    headers.setdefault("x-audit-origin", "mcp")
     params = {k: v for k, v in (params or {}).items() if v not in (None, "")}
     transport = httpx.ASGITransport(app=_State.app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://audit-api", timeout=timeout_s) as client:
-        resp = await client.request(method, path, params=params, json=body, headers=headers)
+    # ASGITransport calls the app in-process and enforces none of httpx's timeouts, so the deadline is ours
+    async with httpx.AsyncClient(transport=transport, base_url="http://audit-api") as client:
+        try:
+            resp = await asyncio.wait_for(client.request(method, path, params=params, json=body, headers=headers),
+                                          timeout=timeout_s)
+        except TimeoutError as exc:
+            raise ModelFacingError(f"{method} {path} gave no answer within {timeout_s:.0f}s. The server may still "
+                                   "be working on it: check the pack's status before calling again.") from exc
     if 400 <= resp.status_code < 500:
         raise ModelFacingError(_explain(resp))
     if resp.status_code >= 500:
@@ -175,10 +213,38 @@ async def work_handoff(ctx: Context, ids: str, repo: str = "") -> dict[str, Any]
 
 
 @_tool("read")
+async def triage_list(ctx: Context, repo: str = "", kind: Literal["", "urgent", "file", "person"] = "",
+                      limit: int = 10) -> dict[str, Any]:
+    """The tasks most worth an interactive session in repo (omit: every repo), best first. kind: urgent (one CRITICAL
+    or HIGH pack), file (a file with many open packs, worth one PR), person (a change the nightly loop may not make).
+    Any task with a why, urgent ones included, needs a person and a harness-change record: agree it with the user
+    first. reported counts a task's packs an agent already called false_positive, too_big or blocked_by_env: read the
+    brief's feedback before taking one. Each task has its pack ids; about describes the tasks by number. To pick one up, call work_handoff with its ids and repo and follow the prompt. This claims nothing."""
+    got = (await _call(ctx, "GET", "/audit/work/triage", params={"repo": repo, "kind": kind, "limit": limit})).json()
+    # paths and titles are the scanned repos' text: they leave the tasks and go in one untrusted block
+    about = "\n".join(f"{n}. {' '.join(t.pop('path').split())} | {' '.join(t.pop('title').split())}"
+                      for n, t in enumerate(got["tasks"], start=1))
+    for n, t in enumerate(got["tasks"], start=1):
+        t["task"] = n
+    return {**got, "about": untrusted.block(about) if about else ""}
+
+
+@_tool("read")
+async def packs_next(ctx: Context, repo: str, severity: Literal["all", "critical", "high", "medium", "low"] = "all",
+                     skip: list[str] | None = None) -> dict[str, Any]:
+    """The next pack to take in repo, one at a time (the clear_packs loop): the most severe open pack the nightly loop
+    would pick, with its brief, how many eligible packs are left per severity (remaining), and what it held back
+    (a fixed comparison sample's packs, stale claims, your skip list). none says why there is nothing to take. It
+    claims nothing: claim it with pack_set_status, and on a 409 ask again with the pack in skip."""
+    return (await _call(ctx, "GET", "/audit/work/next", params={
+        "repo": repo, "severity": severity, "skip": ",".join(skip or [])})).json()
+
+
+@_tool("read")
 async def pack_brief(ctx: Context, pack_id: str) -> str:
     """One pack's brief in markdown: what's wrong, where, what to change, what proves it ("Done means"),
     earlier validate_patch attempts and agent feedback."""
-    return (await _call(ctx, "GET", f"/audit/packs/{pack_id}/brief")).text
+    return (await _call(ctx, "GET", f"/audit/packs/{_seg(pack_id)}/brief")).text
 
 
 @_tool("write")
@@ -188,57 +254,276 @@ async def pack_set_status(ctx: Context, pack_id: str, status: Literal["claimed",
     as "wontfix" with a note saying why. A claim fails when another agent holds the pack: pick another.
     force takes a claim over; use it only for your own earlier claim. A pack resolves only through
     validate_patch, never here."""
-    return (await _call(ctx, "POST", f"/audit/packs/{pack_id}/status",
+    return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/status",
                         body={"status": status, "note": note, "force": force})).json()
 
 
 @_tool("write")
 async def validate_patch(ctx: Context, repo: str, patch: str, pack_id: str = "", pack_ids: list[str] | None = None,
                          pack_tests: dict[str, list[str]] | None = None, evidence_waiver: str = "",
-                         base_ref: str = "", agent: str = "") -> dict[str, Any]:
+                         base_ref: str = "", agent: str = "", way_in: dict[str, str] | None = None) -> dict[str, Any]:
     """Apply a unified diff to a clean copy of the repo's dev tip and run its tests, before and after.
     With pack_id (or pack_ids, up to 25), a pass resolves each pack only with evidence; otherwise it becomes
     unverified and pack.reason says what's missing. For a bug or security pack, include a test that fails
     on dev and passes with the fix. pack_tests names each pack's tests when they live outside a file named
-    for its module. evidence_waiver (20+ chars) says why no test can exercise it. base_ref is the dev commit
+    for its module. way_in says, per pack, where the failing input comes from and which code lets it through
+    (recorded with the evidence). evidence_waiver (20+ chars) says why no test can exercise it. base_ref is the dev commit
     a fix that already merged was built on. agent is who made the fix, as `<tool>:<model>`.
+    A patch that re-lands what a recent revert removed stays unverified, waiver or not, until a person
+    reviews it against the revert's reason; that review can't be sent through this tool.
     Takes up to several minutes; don't call it again while one may still be running."""
     body: dict[str, Any] = {"repo": repo, "patch": patch}
     for key, value in (("pack_id", pack_id), ("pack_ids", pack_ids), ("pack_tests", pack_tests),
-                       ("evidence_waiver", evidence_waiver), ("base_ref", base_ref), ("agent", agent)):
+                       ("evidence_waiver", evidence_waiver), ("base_ref", base_ref), ("agent", agent),
+                       ("way_in", way_in)):
         if value:
             body[key] = value
-    return (await _call(ctx, "POST", "/audit/validate_patch", body=body, timeout_s=VALIDATE_TIMEOUT_S)).json()
+    return (await _call(ctx, "POST", "/audit/validate_patch", body=body,
+                        timeout_s=float(request_timeout_s()))).json()
 
 
 @_tool("read")
 async def pr_summary(ctx: Context, packs: list[str], evidence: str = "", waiver: str = "",
                      agent: str = "") -> dict[str, Any]:
-    """The commit trailer block (Pack:, Evidence:, Class:, Agent:) for a fix and the table for the PR's
-    "Audit packs" section. evidence is the kind validate_patch reported (e.g. repro)."""
+    """The commit trailer block (Pack:, Evidence:, Class:, Agent:) for a fix, the title for its commit subject and
+    PR (built from server-side facts, never the finding's title), and the table for the PR's "Audit packs" section.
+    evidence is the kind validate_patch reported (e.g. repro)."""
     return (await _call(ctx, "GET", "/audit/pr-summary", params={
         "packs": ",".join(packs), "evidence": evidence, "waiver": waiver, "agent": agent})).json()
 
 
 @_tool("read")
+async def render_pr_body(
+    ctx: Context,
+    summary: str,
+    kind: str = "feature",
+    draft: bool = False,
+    draft_reasons: list[str] | None = None,
+    waiting_on: list[str] | None = None,
+    waiting_detail: str = "",
+    sensitive: list[str] | None = None,
+    evidence: str = "",
+    dependencies: list[str] | None = None,
+    adr: str = "n/a",
+    origin: str = "",
+    verification: str = "",
+    packs: list[str] | None = None,
+    risks: str = "",
+) -> dict[str, Any]:
+    """Render a v1 structured PR body with top-of-body status card, draft callout, and derived labels (#1458)."""
+    from auditor import github_schema
+
+    packs_md = ""
+    if packs:
+        try:
+            valid_packs = trailers.validate_pack_ids(packs)
+        except ValueError as exc:
+            raise ModelFacingError(str(exc)) from exc
+        resp = (await _call(ctx, "GET", "/audit/pr-summary", params={"packs": ",".join(valid_packs)})).json()
+        packs_md = str(resp.get("markdown") or "")
+    doc = github_schema.PrDocument(
+        summary=summary,
+        kind=kind,
+        draft=draft,
+        draft_reasons=tuple(draft_reasons or ()),
+        waiting_on=tuple(waiting_on or ()),
+        waiting_detail=waiting_detail,
+        sensitive=tuple(sensitive or ()),
+        evidence=evidence,
+        dependencies=tuple(dependencies or ()),
+        adr=adr,
+        origin=origin,
+        verification=verification,
+        audit_packs_markdown=packs_md,
+        risks=risks,
+    )
+    md = github_schema.render_pr_body(doc)
+    derived = list(github_schema.derive_labels(doc))
+    val = github_schema.validate_pr_body(md, is_draft=doc.draft, labels=derived)
+    return {
+        "markdown": md,
+        "labels": derived,
+        "validation": {"ok": val.ok, "errors": list(val.errors), "warnings": list(val.warnings)},
+    }
+
+
+@_tool("read")
+async def render_issue_body(
+    ctx: Context,
+    problem: str,
+    type: str = "enhancement",
+    priority: str = "",
+    areas: list[str] | None = None,
+    status: str = "open",
+    blocked_by: list[str] | None = None,
+    linked: list[str] | None = None,
+    acceptance_criteria: list[str] | None = None,
+    references: list[str] | None = None,
+) -> dict[str, Any]:
+    """Render a v1 structured GitHub issue body with top-of-body metadata table and acceptance criteria (#1458)."""
+    from auditor import github_schema
+
+    _ = ctx
+    doc = github_schema.IssueDocument(
+        problem=problem,
+        type=type,
+        priority=priority,
+        areas=tuple(areas or ()),
+        status=status,
+        blocked_by=tuple(blocked_by or ()),
+        linked=tuple(linked or ()),
+        acceptance_criteria=tuple(acceptance_criteria or ()),
+        references=tuple(references or ()),
+    )
+    md = github_schema.render_issue_body(doc)
+    val = github_schema.validate_issue_body(md)
+    return {
+        "markdown": md,
+        "validation": {"ok": val.ok, "errors": list(val.errors), "warnings": list(val.warnings)},
+    }
+
+
+@_tool("write")
+async def pr_opened(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
+    """Register the PR you just opened, with your own agent token. The server takes the agent from the token,
+    never from this call or the PR text, checks on the forge that the PR exists and is open against dev, and
+    appends a record: agent, repo, PR, head sha, time, and whether a pack backs it. A second call keeps the
+    first record and logs the attempt. Information only: it does not merge the PR and does not change merge trust."""
+    return (await _call(ctx, "POST", "/audit/prs/opened", body={"repo": repo, "pr": pr})).json()
+
+
+@_tool("read")
+async def unblock_list(ctx: Context) -> dict[str, Any]:
+    """The PRs you opened that are blocked: red CI, a conflict with dev, or waiting only on the pre-merge review.
+    Like works on like: an agent sees and takes only its own PRs, fixes and reviews alike. Each item has its state,
+    its lease, and its steps; prompt is the whole procedure. Claim one with unblock_claim before working on it."""
+    return (await _call(ctx, "GET", "/audit/work/unblock")).json()
+
+
+@_tool("write")
+async def unblock_claim(ctx: Context, repo: str, pr: int, release: bool = False,
+                        lease_token: str = "") -> dict[str, Any]:
+    """Take the lease on one of your blocked PRs before working on it; its answer's `token` releases it when you are
+    done (release=true, lease_token=that token). A 409 means another session holds it: take the next. Only the PR's author
+    may claim it. Push fixes to the PR's own head branch, never a new PR."""
+    path = f"/audit/work/unblock/{_seg(repo)}/{int(pr)}"
+    if release:
+        return (await _call(ctx, "POST", f"{path}/release", body={"token": lease_token})).json()
+    return (await _call(ctx, "POST", f"{path}/claim")).json()
+
+
+@_tool("read")
+async def cleanup_status(ctx: Context) -> dict[str, Any]:
+    """The cleanup crew's bots on the host. Every 5 minutes: conflict_resolution_bot, red_ci_bot, review_bot and
+    merge_bot (which asks the server to merge green PRs). Daily: issues_audit_bot (which open issues look fixed or
+    stale). Each with whether it is on, its standing, its last pass, and why it left each PR it left."""
+    return (await _call(ctx, "GET", "/audit/cleanup.json")).json()
+
+
+@_tool("write")
+async def cleanup_run(ctx: Context, bot: Literal["conflict_resolution_bot", "red_ci_bot", "review_bot", "merge_bot",
+                                                  "issues_audit_bot"]) -> dict[str, Any]:
+    """Ask for one bot's next pass (within 5 minutes; issues_audit_bot's is daily) to skip its wait: between two
+    sessions on a PR, two asks for its merge, or for enough merged PRs. It starts nothing itself: the bot's switch, the day cap, the leases and each PR's number of attempts still hold."""
+    return (await _call(ctx, "POST", f"/audit/cleanup/{bot}/run")).json()
+
+
+@_tool("read")
 async def search(ctx: Context, q: str, repo: str = "", kind: str = "", top_k: int = 5) -> dict[str, Any]:
     """Semantic search over the repos' wiki sections (kind "wiki") and agent packs (kind
-    "agent_coding_pack"). Wiki text cites [path:Lx-Ly]: open the cited lines to confirm."""
+    "agent_coding_pack"). Wiki text cites [path:Lx-Ly]: open the cited lines to confirm.
+    For the whole page of a wiki hit fetch its markdown_url; its url is a web page that needs a browser."""
     return (await _call(ctx, "GET", "/audit/search", params={"q": q, "repo": repo, "kind": kind,
                                                             "top_k": top_k})).json()
 
 
 @_tool("write")
 async def pack_feedback(ctx: Context, pack_id: str,
-                        category: Literal["false_positive", "cant_reproduce", "blocked_by_env", "too_big",
-                                          "unclear", "other"],
-                        message: str, agent: str = "") -> dict[str, Any]:
+                        category: FeedbackCategory,
+                        message: str, agent: str = "", copied_from: str = "") -> dict[str, Any]:
     """Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test
-    could reproduce it, the tests can't run (blocked_by_env), it needs more than one PR (too_big), or the
-    brief is unclear. message (10-2000 chars) says what you saw and tried. The next agent sees it in the
-    brief. It never changes the pack's status, so release your claim separately."""
-    return (await _call(ctx, "POST", f"/audit/packs/{pack_id}/feedback",
-                        body={"category": category, "message": message, "agent": agent})).json()
+    could reproduce it, the tests can't run (blocked_by_env), the fix lives in another repo (blocked_on_repo:
+    name it; later hand-offs leave the pack out), it needs more than one PR (too_big), dev already has the
+    fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear. message (10-2000 chars) says what you saw and tried. The next agent sees it in the
+    brief. It never changes the pack's status, so release your claim separately.
+    Also call it, fixed or not, when the flagged code copies a pattern from elsewhere in the repo: category
+    root_example, copied_from the repo-relative path:line of the original, so the root gets fixed, not each copy."""
+    return (await _call(ctx, "POST", f"/audit/packs/{_seg(pack_id)}/feedback",
+                        body={"category": category, "message": message, "agent": agent,
+                              "copied_from": copied_from})).json()
+
+
+@_tool("read")
+async def merge_decide(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
+    """Whether the agent behind PR pr may merge it: its rank (report, pr, merge), may_merge, sensitive and the
+    reason, derived on the server from the PR on GitHub and the validate_patch run that resolved packs on its exact
+    diff (derived says what was found). Nothing you send but the repo and the PR number counts. route says whether
+    the server's merge route would merge it now, a person's merge grant included: route.would_merge true (and you
+    are route.agent) means call merge_pr; the route still checks route.not_checked (PR state, CI on the head) itself.
+    Otherwise the PR waits for a person: say why in one line, from route.reasons. Never merge any other way."""
+    return (await _call(ctx, "GET", "/audit/autonomy/decide", params={"repo": repo, "pr": pr})).json()
+
+
+@_tool("write")
+async def merge_pr(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
+    """Ask the server to merge your own PR into dev. It merges with its own GitHub identity only when decide (or a
+    person's merge grant) allows it for the agent whose token validated the diff, and that is you; the PR is open,
+    not a draft, based on dev, mergeable, CI is green on the head decide judged, and the repo's CI counts as a merge
+    signal. The merge is pinned to that head, so a push in between fails it. Answers merged and the merge sha, or
+    every reason it refused; attribution says which agent your connection's token is. A refusal is the answer:
+    don't work around it."""
+    return (await _call(ctx, "POST", "/audit/autonomy/merge", body={"repo": repo, "pr": pr})).json()
+
+
+@_tool("read")
+async def tag_decide(ctx: Context, repo: str, level: str) -> dict[str, Any]:
+    """Whether the server's tag route would tag repo at level (nightly, rc or release) now, and why or why not:
+    would_tag, the tag and commit it would use, the person's tag grant that covers it, and every refusal code with
+    its reason, read from GitHub and the server's own records. Only confirmed harm (a revert, or a fix-forward a
+    person labelled harmful) refuses; facts.harm counts the packs that came back and the fix-forwards waiting for a
+    label, which don't. not_checked lists what only the act checks. Never make a nightly-* or v* tag any other way:
+    tags come only from the tag route."""
+    return (await _call(ctx, "GET", "/audit/autonomy/tag/decide", params={"repo": repo, "level": level})).json()
+
+
+@_tool("write")
+async def tag_repo(ctx: Context, repo: str, level: str) -> dict[str, Any]:
+    """Ask the server to tag repo at level: nightly (dev's tip, nightly-YYYY-MM-DD), rc (an aged nightly,
+    vX.Y.Z-rc.N) or release (main's merge commit of a person-merged dev to main PR, vX.Y.Z). It tags with its own
+    GitHub identity only when a person's live tag grant covers the repo at that level and every condition of the
+    level holds now; it never merges anything. Answers tagged, the tag and the commit, or every reason it refused.
+    Your work token may call it, but who asks decides nothing: call it only when a person or your task asks for a
+    tag and tag_decide answers would_tag (the nightly step asks every night on its own). Never make a nightly-* or
+    v* tag any other way. A refusal is the answer: don't work around it."""
+    return (await _call(ctx, "POST", "/audit/autonomy/tag", body={"repo": repo, "level": level})).json()
+
+
+# ── prompts ──────────────────────────────────────────────────────────────────
+
+@mcp.prompt(name=clear_packs.PROMPT_NAME, title="Clear audit packs",
+            description="Work a repo's audit packs one at a time until a count, nothing left, or a stop condition: "
+                        "next pack, claim, fix, validate_patch, PR, CI, merge only through merge_pr. Arguments: "
+                        "severity (critical, high, medium, low, all), count (a number, or all), repo (default: "
+                        "your checkout's). Pass help, or a bad argument, for the usage.")
+async def clear_packs_prompt(
+    ctx: Context,
+    severity: Annotated[str, Field(description="critical, high, medium, low or all (default)")] = "all",
+    count: Annotated[str, Field(description="packs to take; all or empty: until none is left")] = "",
+    repo: Annotated[str, Field(description="the repo; empty: the one your checkout is of")] = "",
+) -> str:
+    """The text of GET /audit/work/clear-packs, fetched in-process.
+
+    Errors leave as ``MCPError``: mcp 2.x replaces any other exception a prompt raises with "Error rendering
+    prompt", which would hide the usage text a bad argument is answered with."""
+    try:
+        return (await _call(ctx, "GET", "/audit/work/clear-packs", params={
+            "severity": severity, "count": count, "repo": repo, "format": "text"})).text
+    except ModelFacingError as exc:
+        raise MCPError(INVALID_PARAMS, str(exc)) from None
+    except Exception:  # a prompt boundary: logged whole here, never shown to the model
+        logger.exception("MCP prompt clear_packs failed")
+        raise MCPError(INTERNAL_ERROR, "ai-code-auditor hit an internal error building clear_packs; the audit-api "
+                                       "log has the details.") from None
 
 
 # ── mounting ─────────────────────────────────────────────────────────────────
@@ -269,7 +554,7 @@ def mount(app: Any) -> None:
 
     @asynccontextmanager
     async def lifespan(a: Any) -> AsyncIterator[Any]:
-        manager = StreamableHTTPSessionManager(app=mcp._mcp_server, json_response=True, stateless=True,
+        manager = StreamableHTTPSessionManager(app=mcp._lowlevel_server, json_response=True, stateless=True,
                                                security_settings=_SECURITY)
         async with manager.run():
             _State.manager = manager
@@ -293,4 +578,12 @@ def tool_reference() -> str:
         lines += [f"### `{tool.name}({sig})`", "",
                   f"**{'Read-only' if TOOLS[tool.name] == 'read' else 'Changes state (needs the token)'}.** "
                   + " ".join(inspect.cleandoc(tool.description or "").split()), ""]
+    lines += ["## Prompts", "",
+              "A prompt is a ready-made instruction the client fills in and sends as your message. Claude Code lists "
+              "each as a slash command, `/mcp__ai-audit__<name>`, its arguments given in order after it.", ""]
+    for prompt in sorted(mcp._prompt_manager.list_prompts(), key=lambda p: p.name):
+        args = " ".join(f"[{a.name}]" if not a.required else a.name for a in prompt.arguments or [])
+        lines += [f"### `/mcp__ai-audit__{prompt.name} {args}`", "",
+                  " ".join(inspect.cleandoc(prompt.description or "").split()), ""]
+        lines += [f"- `{a.name}`: {a.description or ''}" for a in prompt.arguments or []] + [""]
     return "\n".join(lines).rstrip() + "\n"

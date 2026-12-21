@@ -3,7 +3,8 @@
 A static replay of demo/tape/tape.json (scripts/record_demo_tape.py records it): a run page and one page per
 pack, with the shared design layer (vendor/dh, the strip pasted in). No inline script or style, so _headers'
 CSP allows only this origin. Before writing, every string on the tape goes through the opsec gate again, with
-the deny-list when ``AI_AUDIT_OPSEC_DENYLIST`` names one (CI passes it as a secret); a hit stops the build.
+the deny-list when ``AI_AUDIT_OPSEC_DENYLIST`` names one (CI passes it as a secret); a hit stops the build, and
+so does a named deny-list that is missing, unreadable or empty.
 """
 
 from __future__ import annotations
@@ -14,19 +15,23 @@ import os
 import re
 import shutil
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
-sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the repo root: ROOT below reads it back
+
+from argus_cortex.fs import safe_join
 
 from auditor.demo_tape import OUTCOME_LABELS, OUTCOMES, check_public
+
+ROOT = Path(sys.path[0])
+HERE = ROOT / "demo"
 
 TAPE = HERE / "tape" / "tape.json"
 DH_FILES = ("dh-tokens.css", "dh-strip.css", "dh-badge.css", "dh-theme.js")
 SITE = "Auditor"
+PACK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 REPO_URL = "https://github.com/smk762/ai-code-auditor"
 DOCS_URL = "https://docs.dragonhound.dev/packages/auditor/"
 POST_URL = "https://dragonhound.dev/updates/2026-11-28-auditor-one-night/"
@@ -47,10 +52,17 @@ def md(text: object) -> str:
 
 
 def when(iso: str, with_date: bool = True) -> str:
-    """'24 Nov 2026, 04:35 UTC' (or '04:35 UTC') from an ISO timestamp."""
+    """'24 Nov 2026, 04:35 UTC' (or '04:35 UTC') from an ISO timestamp, in UTC.
+
+    Tape stamps are UTC (``utc_now_iso``, or a ``Z``/offset). A naive value is that same UTC, not a local wall clock.
+    """
     if not iso:
         return ""
     dt = datetime.fromisoformat(iso)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
     return dt.strftime("%-d %b %Y, %H:%M UTC" if with_date else "%H:%M UTC")
 
 
@@ -159,10 +171,11 @@ def timeline(tape: dict) -> str:
     steps = [
         (run["started_at"], f"Nightly scan: {len(packs)} work packs",
          f"{run['repo']} at {run['scanned_sha'][:7]}, one of 31 repos that night. One pack per finding: the code, what to change, how it will be judged"),
-        (min(claims), "An agent claims them", "Each claim is exclusive: a second agent would get a 409"),
-        (max(closes), "Last pack validated", f"{tape['counts']['resolved']} resolved, {tape['counts']['wontfix']} marked wontfix with a note"),
+        (min(claims, default=""), "An agent claims them", "Each claim is exclusive: a second agent would get a 409"),
+        (max(closes, default=""), "Last pack validated", f"{tape['counts']['resolved']} resolved, {tape['counts']['wontfix']} marked wontfix with a note"),
         (run["pr"]["merged_at"], f"PR #{run['pr']['number']} merged", "Reviewed and merged by a person, one commit per fix"),
     ]
+    steps = [s for s in steps if s[0]]  # a tape with no claim (or no close) in its history leaves that step out
     items = "".join(f'<li><time datetime="{e(at)}">{e(when(at))}</time><strong>{e(what)}</strong><span>{e(sub)}</span></li>'
                     for at, what, sub in steps)
     return f'<ol class="timeline">{items}</ol>'
@@ -355,12 +368,20 @@ def pack_page(p: dict, prev: dict | None, nxt: dict | None, tape: dict) -> str:
 
 
 def build(out: Path, tape: dict) -> None:
-    denylist_path = os.getenv("AI_AUDIT_OPSEC_DENYLIST", "")
+    from auditor.profile import refuse
+
+    refuse("the demo tape")  # public or suite-only (auditor/profile.py)
+    # Unset: no deny-list on purpose (CI without the secret says so), the gate's other checks still run. Set: it
+    # must load, so a typo or a wrong mount stops the build instead of publishing with no deny-list screening.
+    denylist_path = os.getenv("AI_AUDIT_OPSEC_DENYLIST", "").strip()
     denylist = []
-    if denylist_path and Path(denylist_path).is_file():
+    if denylist_path:
         from wiki.public import load_denylist
-        denylist = load_denylist(denylist_path)
+        denylist = load_denylist(denylist_path)  # raises when missing, unreadable or empty
     check_public(tape, denylist, [])
+    # each pack id becomes a directory under out/packs: one with a separator or a dot-name would write elsewhere
+    if bad := [p["id"] for p in tape["packs"] if not PACK_ID.fullmatch(str(p["id"]))]:
+        raise SystemExit(f"pack ids that can't be a page path: {bad}")
 
     if out.exists():
         shutil.rmtree(out)
@@ -371,8 +392,10 @@ def build(out: Path, tape: dict) -> None:
         shutil.copy2(HERE / f, out / f)
     (out / "index.html").write_text(index_page(tape), encoding="utf-8")
     packs = tape["packs"]
+    packs_dir = out / "packs"
+    packs_dir.mkdir(parents=True, exist_ok=True)
     for i, p in enumerate(packs):
-        d = out / "packs" / p["id"]
+        d = safe_join(packs_dir, str(p["id"]), label="pack id")
         d.mkdir(parents=True)
         (d / "index.html").write_text(pack_page(p, packs[i - 1] if i else None, packs[i + 1] if i + 1 < len(packs) else None, tape),
                                       encoding="utf-8")
@@ -380,9 +403,16 @@ def build(out: Path, tape: dict) -> None:
                                        '<section class="hero"><h1>No such page</h1><p class="lede"><a href="/">Back to the run</a></p></section>',
                                        path=None),
                                   encoding="utf-8")
+    urls = [f"{ORIGIN}/", *(f"{ORIGIN}/packs/{p['id']}/" for p in packs)]  # each page's canonical link
+    (out / "sitemap.xml").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        + "".join(f"  <url><loc>{e(u)}</loc></url>\n" for u in urls) + "</urlset>\n", encoding="utf-8")
+    (out / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {ORIGIN}/sitemap.xml\n", encoding="utf-8")
+    # Cloudflare Web Analytics is on for the zone: the edge adds its beacon tag, which loads this one script and
+    # reports to this site's own /cdn-cgi/rum (default-src covers that).
     (out / "_headers").write_text(
         "/*\n"
-        "  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+        "  Content-Security-Policy: default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self'; img-src 'self' data:; "
         "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\n"
         "  X-Content-Type-Options: nosniff\n"
         "  Referrer-Policy: strict-origin-when-cross-origin\n"

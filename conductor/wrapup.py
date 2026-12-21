@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import logging
-import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from auditor import secret_screen
 from conductor.briefing import build_briefing
 from conductor.publish import latest_urls, public_base_url, publish_status
+from conductor.scanner_failures import describe, repeated_scanners
 from conductor.schemas import (
     _SEV_RANK,
     DecisionNeeded,
@@ -39,9 +40,16 @@ def build_status(
     cost_usd_est: float = 0.0,
     next_rest_window: str = "",
     summary_one_liner: str | None = None,
+    scanner_errors: list[str] | None = None,
+    previous_scanner_errors: list[str] | None = None,
 ) -> MithrandirStatus:
+    """*previous_scanner_errors*: the night before's (``scanner_failures.previous_night_errors``); None when unknown."""
     json_url, md_url = latest_urls()
-    one = summary_one_liner or _default_one_liner(ended_reason, findings, draft_prs, decisions_needed)
+    if scanner_errors is None:
+        scanner_errors = [str(e) for e in (worker_stats or {}).get("scanner_errors") or []]
+    repeated = repeated_scanners(scanner_errors, previous_scanner_errors)
+    one = summary_one_liner or _default_one_liner(ended_reason, findings, draft_prs, decisions_needed,
+                                                  scanner_errors, repeated)
     return MithrandirStatus(
         run_id=run_id,
         generated_at=datetime.now(timezone.utc).isoformat(),
@@ -59,6 +67,8 @@ def build_status(
         worker_stats=worker_stats,
         cost_usd_est=cost_usd_est,
         next_rest_window=next_rest_window,
+        scanner_errors=list(scanner_errors),
+        scanner_repeated=repeated,
     )
 
 
@@ -67,13 +77,22 @@ def _default_one_liner(
     findings: FindingsSummary,
     draft_prs: list[DraftPr],
     decisions: list[DecisionNeeded],
+    scanner_errors: list[str] | None = None,
+    scanner_repeated: list[str] | None = None,
 ) -> str:
     parts = [
         f"Rest {ended_reason}: {findings.confirmed} confirmed, {len(draft_prs)} draft PRs",
     ]
+    if scanner_errors and not scanner_repeated:
+        # A scanner's silence is not a clean result: say the scan is incomplete.
+        parts.append(f"static scan incomplete ({len(scanner_errors)} scanner error(s))")
     if decisions:
         parts.append(f"{len(decisions)} decision(s)")
-    return ", ".join(parts)[:120]
+    line = ", ".join(parts)
+    if scanner_repeated:
+        # The warning's reason leads, so the 120-character cut never takes it.
+        line = f"{describe(scanner_repeated, scanner_errors or [])}: static scan incomplete. {line}"
+    return line[:120]
 
 
 def wrap_up(
@@ -164,7 +183,9 @@ def top_findings_from_worker_results(results: list[dict[str, Any]], limit: int =
                 TopFinding(
                     repo=str(f.get("repo") or r.get("repo") or ""),
                     severity=str(f.get("severity") or "MEDIUM").strip().upper() or "MEDIUM",
-                    title=str(f.get("title") or f.get("symbol") or "finding")[:160],
+                    # worker prose, sent in the night status, briefing and webhook: screened before it is cut (#759)
+                    title=secret_screen.redact(str(f.get("title") or f.get("symbol") or "finding"),
+                                               where="night top finding")[:160],
                     pr_url=f.get("pr_url"),
                 )
             )

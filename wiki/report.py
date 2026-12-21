@@ -72,6 +72,6 @@ def report(output_dir: str | Path, repo: str, **kw: Any) -> dict[str, Any]:
     if pack_rag_ingest_enabled():
         try:
             ingest_packs_to_rag([AgentCodingPack.from_dict(data)], output_dir=output_dir)
-        except Exception as exc:  # noqa: BLE001 — the pack is on disk either way; RAG catches up on the next emit
-            logger.warning("RAG ingest of %s failed: %s", pack.work_item_id, exc)
+        except Exception as exc:  # the pack is on disk either way; RAG catches up on the next emit
+            logger.warning("RAG ingest of %s failed: %s", pack.work_item_id, exc, exc_info=True)
     return {"id": pack.work_item_id, "status": data.get("status", "open"), "created": existing is None}

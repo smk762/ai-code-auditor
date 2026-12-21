@@ -12,7 +12,7 @@ Fetches are bounded by a timeout and skipped when the cache fetched less than
 one fetch. When a fetch fails, the mirror's own ``origin/dev`` (else ``HEAD``) is used and the
 error is reported.
 
-A private repo (voluptas, dragonhound-site) needs credentials. On the host the mirror sync gets them from
+A private repo (voluptas, dragonhound-site, argus-squire) needs credentials. On the host the mirror sync gets them from
 ``gh auth git-credential``, but the audit-api container has no credential helper, only
 ``GITHUB_TOKEN`` (or ``GH_TOKEN`` / ``AI_AUDIT_GITHUB_TOKEN``) from ``.env``. So a fetch from an
 ``https://github.com/`` URL offers that token through an askpass script (never in the URL or the
@@ -34,12 +34,15 @@ import fcntl
 import hashlib
 import logging
 import os
+import re
 import subprocess
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+from argus_cortex.fs import PathRefused, safe_name
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +93,11 @@ def _float_env(name: str, default: float) -> float:
 def _fetchable_url(url: str, top: Path) -> str:
     """*url* as ``git fetch`` should see it from the cache repo: a relative local path is
     resolved against the mirror's top, where its ``remote.origin.url`` is meant. URLs with a
-    scheme, scp-style ``host:path`` and absolute paths are left alone."""
+    scheme, scp-style ``host:path`` and absolute paths are left alone. A URL starting with ``-``
+    raises :class:`ValueError`: git would read it as an option (``--upload-pack=...``), and no
+    repository location starts with one."""
+    if url.startswith("-"):
+        raise ValueError("origin url starts with '-', which git would read as an option")
     if "://" in url or os.path.isabs(url):
         return url
     colon, slash = url.find(":"), url.find("/")
@@ -159,6 +166,11 @@ def cache_root(output_dir: str | Path | None = None) -> Path:
     return root.resolve()
 
 
+def cache_repo(top: Path, output_dir: str | Path | None = None) -> Path:
+    """The bare cache repository :func:`resolve_base` fetches *top*'s branch into (objects borrowed from *top*)."""
+    return cache_root(output_dir) / f"{top.name}-{hashlib.sha1(str(top).encode()).hexdigest()[:8]}.git"
+
+
 def resolve_base(repo_path: Path, *, branch: str = "dev", output_dir: str | Path | None = None,
                  fetch: bool | None = None, force: bool = False) -> BaseRef:
     """The commit a patch for *repo_path* should be validated on, fetching *branch* first.
@@ -178,6 +190,10 @@ def resolve_base(repo_path: Path, *, branch: str = "dev", output_dir: str | Path
     url = _git("config", "--get", "remote.origin.url", cwd=top).stdout.strip()
     if not url:
         return _mirror_base(top, prefix, branch, "mirror has no origin remote")
+    try:
+        fetch_url = _fetchable_url(url, top)
+    except ValueError as exc:
+        return _mirror_base(top, prefix, branch, str(exc))
     objects = Path(_git("rev-parse", "--git-path", "objects", cwd=top).stdout.strip())
     objects = (top / objects).resolve() if not objects.is_absolute() else objects
 
@@ -186,8 +202,8 @@ def resolve_base(repo_path: Path, *, branch: str = "dev", output_dir: str | Path
         root.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         return _mirror_base(top, prefix, branch, f"cache dir {root} unusable: {exc}")
-    key = f"{top.name}-{hashlib.sha1(str(top).encode()).hexdigest()[:8]}"
-    cache = root / f"{key}.git"
+    cache = cache_repo(top, output_dir)
+    key = cache.name.removesuffix(".git")
     # one stamp per branch: a fetch of dev says nothing about how old the cached origin/main is
     stamp = root / f".{key}.{hashlib.sha1(branch.encode()).hexdigest()[:8]}.fetched"
     ttl = _float_env("AI_AUDIT_VALIDATE_FETCH_TTL_S", 60)
@@ -195,7 +211,7 @@ def resolve_base(repo_path: Path, *, branch: str = "dev", output_dir: str | Path
     remote_ref = f"refs/remotes/origin/{branch}"
 
     try:
-        lock = open(root / f".{key}.lock", "w")  # noqa: SIM115 — closed by the with below
+        lock = open(root / f".{key}.lock", "w")  # closed by the with below
     except OSError as exc:  # an existing but unwritable cache dir (read-only, wrong owner, full)
         return _mirror_base(top, prefix, branch, f"cache dir {root} unusable: {exc}")
     with lock:
@@ -216,11 +232,10 @@ def resolve_base(repo_path: Path, *, branch: str = "dev", output_dir: str | Path
             if sha and age < ttl and not force:
                 return BaseRef(git_dir=cache, ref=f"origin/{branch}", sha=sha, prefix=prefix, source="cached")
 
-            fetch_url = _fetchable_url(url, top)
             auth_env, token = _fetch_auth(fetch_url)
             try:
                 # tags too: tests may `git describe` the tree (attach_head copies those on the base)
-                r = _git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", fetch_url,
+                r = _git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", fetch_url,
                          f"+refs/heads/{branch}:{remote_ref}", "+refs/tags/*:refs/tags/*",
                          git_dir=cache, timeout=timeout, env=auth_env)
                 err = "" if r.returncode == 0 else _sanitize_git_output(
@@ -249,7 +264,12 @@ def pin_base(tip: BaseRef, base_ref: str, repo_path: Path) -> BaseRef:
     *base_ref* is resolved in the cache repo, then among the mirror's own refs. Nothing is
     fetched: an ancestor of the tip is already present wherever the tip is, so a sha that isn't
     there couldn't pass the ancestry check anyway. Raises :class:`BaseRefError` when it is
-    unsafe, unknown, or not on ``dev``."""
+    unsafe, unknown, or not an ancestor of ``tip.sha``.
+
+    That ancestry check is the only "on dev" check: it means on ``dev`` only because the caller
+    (``validate_patch``) passes :func:`resolve_base`'s ``dev`` tip as *tip*. When that falls back
+    to a mirror with no ``origin/dev``, *tip* is the mirror's ``HEAD``, and *base_ref* must be an
+    ancestor of that, the same tree the unpinned validation would use."""
     from auditor.diff_auditor import git_ref_arg
 
     try:
@@ -270,6 +290,61 @@ def pin_base(tip: BaseRef, base_ref: str, repo_path: Path) -> BaseRef:
                    fetch_error=tip.fetch_error)
 
 
+def already_on_dev(tip: BaseRef, patch: str, when: str) -> dict[str, str] | None:
+    """Whether dev already held *patch* at *when* (an ISO time): the last first-parent commit of *tip* at or before
+    then, with the whole patch applying to it in reverse. ``{"commit", "at"}`` when it did, else None.
+
+    A pinned ``base_ref`` lets an agent prove a fix that already merged (#91). When that fix was already on dev
+    before the pack's finding was first reported, the finding was wrong when it was made, and the pack is not
+    a bug the agent fixed. Test files are left out of the check (the agent may add its own), and a patch with
+    nothing else claims nothing. A fix that differs from what merged doesn't reverse-apply, so it reads as not
+    there: the check can only miss, never claim a fix the code doesn't hold. Never raises."""
+    if tip.git_dir is None or not tip.sha or not when or not patch.strip():
+        return None
+    import tempfile
+
+    from auditor.change_kinds import is_test_file
+    from auditor.diff_parser import parse_diff
+
+    # Only the fix has to have been there: a test the agent adds to prove it is new, wherever the fix came from.
+    paths = {f.new_path or f.old_path for f in parse_diff(patch)} - {""}
+    tests = sorted(p for p in paths if is_test_file(p))
+    if not paths - set(tests):
+        return None  # a test-only patch claims no fix
+    from datetime import datetime, timedelta
+
+    try:
+        # A commit in the report's own second can't be told apart from one just after it: only earlier ones count.
+        at = datetime.fromisoformat(when)
+        cutoff = f"@{int((at - timedelta(seconds=1)).timestamp())}" if at.tzinfo else ""
+    except ValueError:
+        return None
+    if not cutoff:  # a time with no zone can't be placed
+        return None
+    try:
+        r = _git("rev-list", "-1", "--first-parent", f"--before={cutoff}", tip.sha, git_dir=tip.git_dir)
+        commit = r.stdout.strip() if r.returncode == 0 else ""
+        if not commit:
+            return None
+        with tempfile.TemporaryDirectory(prefix="already-on-dev-") as tmp:
+            env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+            if _git("read-tree", commit, git_dir=tip.git_dir, env=env).returncode != 0:
+                return None
+            (Path(tmp) / "fix.patch").write_text(patch, encoding="utf-8")
+            args = ["apply", "--cached", "--check", "--reverse"]
+            if tip.prefix:
+                args.append(f"--directory={tip.prefix}")
+            for t in tests:
+                args += [f"--exclude={t}", *([f"--exclude={tip.prefix.rstrip('/')}/{t}"] if tip.prefix else [])]
+            if _git(*args, str(Path(tmp) / "fix.patch"), git_dir=tip.git_dir, env=env).returncode != 0:
+                return None
+        committed = _git("show", "-s", "--format=%cI", commit, git_dir=tip.git_dir).stdout.strip()
+        return {"commit": commit, "at": committed}
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.info("already_on_dev: %s", exc)
+        return None
+
+
 def staleness(base: BaseRef, tip: str) -> dict[str, Any]:
     """Compare *base* with *tip*, the ``dev`` tip merge-poll last saw on GitHub (``""`` when it has none).
 
@@ -288,10 +363,23 @@ def staleness(base: BaseRef, tip: str) -> dict[str, Any]:
     return out
 
 
+def _reap_after_kill(proc: subprocess.Popen[bytes], timeout: float = 2) -> None:
+    """Kill *proc* and wait, bounded. An unbounded wait after kill hangs the caller if the child
+    does not die (uninterruptible sleep, a grandchild still holding a pipe). When that wait expires,
+    set a return code so ``Popen``'s context manager does not wait again with no timeout."""
+    proc.kill()
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.returncode = -9
+
+
 def export_tree(base: BaseRef, repo_path: Path, dest: Path) -> None:
     """Write *base*'s tree (the *repo_path* subtree) to *dest*; a plain copy when not a git checkout."""
     import shutil
     import tarfile
+
+    from auditor.safe_paths import extract_tar
 
     if base.git_dir is None:
         # Links are copied as links, never followed (a link to ~/.ssh or / would copy host files into
@@ -310,56 +398,97 @@ def export_tree(base: BaseRef, repo_path: Path, dest: Path) -> None:
         assert proc.stdout is not None
         try:
             with tarfile.open(fileobj=proc.stdout, mode="r|") as tar:
-                tar.extractall(dest, filter=_skip_escaping_links)
+                extract_tar(tar, dest, drop_escaping_links=True)
         except (tarfile.TarError, OSError) as exc:
             # A git that exited non-zero on its own explains an empty or cut-off stream. One still
             # writing is killed, and its -9 is not a git failure: the extraction error is the cause.
             try:
                 rc = proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+                _reap_after_kill(proc)
                 raise exc from None
             if rc > 0:
                 err.seek(0)
                 raise RuntimeError(f"git archive {base.ref} failed: "
                                    f"{err.read().decode(errors='replace').strip()[:300]}") from exc
             raise
-        if proc.wait() != 0:
+        # The archive was read to EOF, so git should already have exited. Bound the wait, and the
+        # wait after a kill: a child that hangs (a lock, a grandchild holding a pipe) must not hang
+        # the caller. Its -9 is our kill, not a git failure.
+        try:
+            rc = proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            _reap_after_kill(proc)
+            raise RuntimeError(f"git archive {base.ref} timed out") from None
+        if rc != 0:
             err.seek(0)
             raise RuntimeError(f"git archive {base.ref} failed: {err.read().decode(errors='replace').strip()[:300]}")
     attach_head(base, dest)
 
 
-def _skip_escaping_links(member, path: str):
-    """tarfile's ``data`` filter (no absolute paths, no ``..``, no links out of *path*), except that
-    a link it refuses is left out rather than aborting the export, as :func:`_drop_escaping_links`
-    does for a plain copy."""
-    import tarfile
-
+def _link_target(p: Path) -> Path:
+    """Where *p* resolves, raising on a link loop. Since 3.13 a non-strict ``resolve()`` hands a loop back
+    unresolved, inside the tree it sits in, so the loop is found strictly; a dangling link (a target the tree
+    lacks, such as a build output) still resolves lexically, as it did before."""
     try:
-        return tarfile.data_filter(member, path)
-    except tarfile.FilterError:
-        if member.issym() or member.islnk():
-            logger.info("validate_patch: link %s leads out of the tree; left out", member.name)
-            return None
-        raise
+        return p.resolve(strict=True)
+    except FileNotFoundError:
+        return p.resolve()
 
 
 def _drop_escaping_links(dest: Path) -> None:
     """Remove every symlink under *dest* whose target resolves outside it (or can't be resolved)."""
     root = dest.resolve()
+    # Every link is judged before any goes: removing one half of a loop leaves the other dangling,
+    # which would then be kept. The verdict stays tied to that link's text. Immediately before the
+    # unlink the path is read again, so a swap for a new symlink is judged then (and a path that is
+    # no longer a symlink is left alone) rather than removed or kept for the link the walk saw.
+    judged: list[tuple[Path, str, bool]] = []
     for dirpath, dirnames, filenames in os.walk(dest):  # doesn't descend into linked dirs
         for name in [*dirnames, *filenames]:
+            # A walk name is data: one with a separator, a NUL or past the name limit is not a child
+            # of this directory, so it is never joined (that would follow it out of the tree).
+            try:
+                safe_name(name, pattern=re.compile(r"[^/\\\x00]+"), max_len=255, label="walk name")
+            except PathRefused:
+                continue
             p = Path(dirpath) / name
             if not p.is_symlink():
                 continue
             try:
-                inside = p.resolve().is_relative_to(root)
-            except (OSError, RuntimeError):  # a link loop
+                text = os.readlink(p)
+            except OSError:
+                continue
+            try:
+                inside = _link_target(p).is_relative_to(root)
+            except (OSError, RuntimeError):  # a link loop (RuntimeError before 3.13)
                 inside = False
+            judged.append((p, text, inside))
+    for p, text, inside in judged:
+        # A link swapped again is re-judged; one that will not sit still is dropped rather than kept
+        # unjudged. The walk's verdict is reused only while the link text is unchanged, so a loop
+        # half is still removed after its partner is gone.
+        for _ in range(8):
+            try:
+                current = os.readlink(p)
+            except OSError:
+                break  # gone, or no longer a symlink: don't remove what the walk didn't judge
+            if current != text:
+                try:
+                    inside = _link_target(p).is_relative_to(root)
+                except (OSError, RuntimeError):
+                    inside = False
+                text = current
+                continue
             if not inside:
                 p.unlink()
+            break
+        else:
+            try:
+                if p.is_symlink():
+                    p.unlink()
+            except OSError:
+                pass
 
 
 _HEAD_COMMIT_ENV = {"GIT_AUTHOR_NAME": "validate_patch", "GIT_AUTHOR_EMAIL": "validate_patch@invalid",
@@ -435,4 +564,4 @@ def attach_head(base: BaseRef, dest: Path) -> str:
         return ""
 
 
-__all__ = ["BaseRef", "BaseRefError", "attach_head", "cache_root", "export_tree", "pin_base", "resolve_base", "staleness"]
+__all__ = ["BaseRef", "BaseRefError", "already_on_dev", "attach_head", "cache_root", "export_tree", "pin_base", "resolve_base", "staleness"]

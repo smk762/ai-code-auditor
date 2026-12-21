@@ -32,6 +32,9 @@ def _init(repo: Path, *, commit: bool = True) -> Path:
     _run(repo, "config", "user.email", "t@example.com")
     _run(repo, "config", "user.name", "t")
     _run(repo, "config", "commit.gpgsign", "false")
+    # no background maintenance: its transient objects/maintenance.lock vanished mid-copytree and failed CI (#658)
+    _run(repo, "config", "maintenance.auto", "false")
+    _run(repo, "config", "gc.auto", "0")
     if commit:
         (repo / "a.py").write_text("a = 1\n")
         (repo / "other.txt").write_text("o\n")
@@ -293,3 +296,12 @@ def test_a_path_inside_a_scan_source_is_refused(tmp_path: Path, monkeypatch: pyt
         git_ops.refuse_scan_source(tmp_path / "mirror" / "pkg" / ".." / "pkg")
     assert _run(repo, "for-each-ref") == before
     git_ops.refuse_scan_source(tmp_path / "mirror-other")  # a sibling sharing the prefix is not inside
+
+
+def test_a_branch_named_like_an_option_is_never_passed_to_checkout(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-0d4ecf5e6f: restoring the original branch ran `git checkout <name>`, and a branch
+    update-ref made as "--orphan=x" was read as that option, moving HEAD to a new orphan branch."""
+    repo = _init(tmp_path / "r")
+    _run(repo, "update-ref", "refs/heads/--orphan=x", "HEAD")
+    git_ops._best_effort_checkout(repo, "--orphan=x")
+    assert _run(repo, "symbolic-ref", "HEAD").strip() == "refs/heads/main"

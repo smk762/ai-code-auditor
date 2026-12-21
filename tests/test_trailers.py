@@ -78,7 +78,7 @@ def test_agents_from_the_agent_trailer_else_a_known_co_author() -> None:
 
 
 def test_agent_ids_are_scope_segments() -> None:
-    assert tr.agent_id("conductor", "anthropic/claude-opus-4-5") == "conductor:claude-opus-4-5"
+    assert tr.agent_id("conductor", "anthropic/claude-opus-4-5") == "conductor:claude-opus-4.5"
     assert tr.agent_id("Cursor") == "cursor"
     for bad in [("a/b", ""), ("", "x"), ("tool", "m" * 60)]:
         with pytest.raises(ValueError):
@@ -97,7 +97,7 @@ def test_render_writes_a_canonical_agent_trailer(tmp_path: Path) -> None:
 def test_summary_table(tmp_path: Path) -> None:
     pack(tmp_path, "pack-l-1", cls="path_traversal", ev={"kind": "repro", "repro": {"repro": ["tests/t.py::a"]}})
     md = tr.summary_markdown(tmp_path, ["pack-l-1", "pack-gone-9"])
-    assert "| `pack-l-1` Upload name \\| climbs out | path_traversal | " \
+    assert "| `pack-l-1` `Upload name \\| climbs out` | path_traversal | " \
            "repro (`tests/t.py::a`) | resolved |" in md
     assert "| `pack-gone-9` | | | not found |" in md
     assert "fixes no audit packs" in tr.summary_markdown(tmp_path, [])
@@ -178,7 +178,7 @@ def test_github_pr_with_trailers_counts_whatever_its_title() -> None:
             "commits": {"nodes": [{"commit": {"oid": "c1", "message": "Tidy\n\nPack: pack-argus-lens-0a9ba5beb5"}}]}}
     plain = {**node, "url": "u2", "commits": {"nodes": [{"commit": {"oid": "c2", "message": "Tidy"}}]}}
     gql = lambda q, v: {"search": {"nodes": [node, plain], "pageInfo": {"hasNextPage": False}}}
-    prs = tm.fetch_agent_prs(gql, "o")
+    prs = tm.fetch_agent_prs(gql, "o", repos={"argus-lens"})
     assert [p["url"] for p in prs] == ["u"] and prs[0]["pack_ids"] == ["pack-argus-lens-0a9ba5beb5"]
     assert prs[0]["trailers"] is True
 
@@ -249,3 +249,40 @@ def test_pr_bound_text_never_carries_the_api_host(tmp_path: Path, monkeypatch) -
     assert '"file_path": "app/up.py"' in pr and "/home/someone" not in pr.split("### Finding")[1].split('"evidence"')[0]
     outside = finding_to_pr_body({"file": "/srv/other/x.py"}, "s", pack_id="p")
     assert '"file": "x.py"' in outside
+
+
+def test_cli_pr_summary_title_refuses_ids_the_route_would(tmp_path: Path, monkeypatch, capsys) -> None:
+    """``ai-audit pr-summary --title`` checks its ids as the API route does: a typo is an error, never a title."""
+    import sys
+
+    import cli
+
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    pack(tmp_path, "pack-l-1", cls="ssrf")
+    for argv, err in ((["--pack", "pakc-typo"], "not pack ids"), (["--pack", "pack-l-9"], "pack-l-9"), ([], "--pack")):
+        monkeypatch.setattr(sys, "argv", ["ai-audit", "pr-summary", "--title", *argv])
+        with pytest.raises(SystemExit) as exc:
+            cli.main()
+        assert err in str(exc.value)
+    monkeypatch.setattr(sys, "argv", ["ai-audit", "pr-summary", "--title", "--pack", "pack-l-1"])
+    cli.main()
+    assert capsys.readouterr().out.strip() == "fix(ssrf): [1]"
+
+
+def test_pr_title_stays_within_the_cap_when_the_head_or_tail_is_long() -> None:
+    """#311: a verb and class that the ident rule allows (40 characters each) make ``room`` negative. The path is
+    dropped, but head and tail used to be returned whole, longer than PR_TITLE_CHARS. The pack loop, pr-summary and
+    the conductor use that string as the PR title with no second cut."""
+    cls = "c" * 40
+    # a max class with a max one-pack suffix still fits, and is left whole
+    assert tr.pr_title(pack_ids=["pack-r-" + "b" * 12], finding_class=cls,
+                       file_path="src/m.py") == f"fix({cls}): src/m.py [{'b' * 12}]"
+    over = tr.pr_title(pack_ids=["pack-r-" + "b" * 12], finding_class=cls, verb="v" * 40,
+                       file_path="src/" + "dir/" * 30 + "handler.py")
+    assert len(over) <= tr.PR_TITLE_CHARS and tr.is_pr_title(over)
+    assert over.startswith("v" * 40 + "(") and "handler.py" not in over and "\n" not in over
+    # the suffix gives way first, so a title that cannot keep the digest whole still names its start
+    kept = tr.pr_title(pack_ids=["pack-r-" + "b" * 12], finding_class="c" * 30, verb="v" * 30,
+                       file_path="src/very/long/handler.py")
+    assert kept == "v" * 30 + "(" + "c" * 30 + "): [" + "b" * 5 + "]"
+    assert len(kept) <= tr.PR_TITLE_CHARS and tr.is_pr_title(kept)

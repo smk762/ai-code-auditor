@@ -6,13 +6,13 @@ import sys
 import time
 from pathlib import Path
 
-logger = logging.getLogger(__name__)
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from auditor import dropped_findings
+from auditor.static_tools import recording_failures, recording_warnings
 from auditor.aggregator import dedupe_findings
 from auditor.archive import archive_reports
-from auditor.auth import enforce_role
+from auditor.auth import enforce_cli_role
 from auditor.config import load_ecosystem_config
 from auditor.llm_client import LLMClient
 from auditor.locks import pipeline_lock
@@ -24,19 +24,24 @@ from auditor.runtime import RunMetadata, require_auth, setup_logging, write_run_
 from auditor.retry import with_retries
 from auditor.settings import get_settings
 
+logger = logging.getLogger(__name__)
+
 
 def run() -> None:
+    from auditor.db import normalized_database_url
+    from auditor.profile import check_db_bound
+
+    check_db_bound(normalized_database_url)  # an audit profile's findings never go into another profile's DB (auditor/profile.py)
     cfg = load_ecosystem_config()
     setup_logging(level=cfg.log_level, log_file_path=cfg.log_file_path, output_dir=cfg.output_dir)
     meta = RunMetadata.start("repo-audit")
     all_findings = []
+    drops = dropped_findings.Record(run_id=meta.run_id)  # candidates the scan drops, and why (#166)
     llm = LLMClient()
     settings = get_settings()
     try:
         require_auth(cfg.auth_mode, cfg.auth_code_env, provided_code=os.getenv("AI_AUDIT_AUTH_CODE_INPUT", ""))
-        auth_token = os.getenv("AI_AUDIT_AUTH_TOKEN", "")
-        if auth_token:
-            enforce_role(auth_token, "admin", "pipeline:repo-run")
+        enforce_cli_role(cfg.auth_mode, os.getenv("AI_AUDIT_AUTH_TOKEN", ""), "admin", "pipeline:repo-run")
         ok, reason = llm.health_check()
         if not ok and settings.llm_healthcheck_required:
             raise RuntimeError(f"LLM health check failed: {reason}")
@@ -44,7 +49,7 @@ def run() -> None:
         record_run_start(meta.run_id, "repo-audit")
         batch_mode = os.getenv("AI_AUDIT_LLM_BATCH", "").strip().lower() in {"1", "true", "yes", "on"}
         prev_cache_only = os.environ.get("AI_AUDIT_LLM_CACHE_ONLY")
-        with pipeline_lock("repo-audit", ttl_s=8 * 3600 if batch_mode else 7200):
+        with pipeline_lock("repo-audit", ttl_s=8 * 3600 if batch_mode else 7200) as lock:
             if batch_mode:
                 from auditor.batch_review import prefetch_reviews
 
@@ -57,15 +62,30 @@ def run() -> None:
             try:
                 t0 = time.monotonic()
                 for repo in cfg.repos:
+                    # Outside the per-repo except below: a lost lock ends the pass, it is not one repo's failure.
+                    lock.ensure_held()
                     tries = [0]  # every call with_retries makes, not just the first
                     leases: list[dict] = []
+                    attempt: list[dropped_findings.Record] = []
                     try:
                         unreviewed: set[str] = set()
+                        static_failed: list[str] = []
+                        static_warned: list[dict[str, str]] = []
 
-                        def audit(repo=repo, unreviewed=unreviewed, tries=tries, leases=leases):
+                        def audit(repo=repo, unreviewed=unreviewed, tries=tries, leases=leases, attempt=attempt,
+                                  static_failed=static_failed, static_warned=static_warned):
                             tries[0] += 1
                             unreviewed.clear()  # a retry starts over
-                            return run_repo_audit(repo, llm=llm, unreviewed=unreviewed, lease_events=leases)
+                            static_failed.clear()
+                            static_warned.clear()
+                            attempt[:] = [dropped_findings.Record(run_id=meta.run_id)]  # and so do its drops
+                            with (dropped_findings.recording(attempt[0]), recording_failures() as failed,
+                                  recording_warnings() as warned):
+                                try:
+                                    return run_repo_audit(repo, llm=llm, unreviewed=unreviewed, lease_events=leases)
+                                finally:
+                                    static_failed.extend(failed)
+                                    static_warned.extend(warned)
                         units, findings = with_retries(audit, retries=3, base_delay_s=1.0)
                         # Everything that can still fail runs before the repo counts as scanned:
                         # a repo in scanned_repos whose findings never reach store_findings would
@@ -85,12 +105,24 @@ def run() -> None:
                         meta.scanned_repos.append(repo.name)
                         if unreviewed_rel:
                             meta.extra.setdefault("unreviewed_files", {})[repo.name] = unreviewed_rel
+                        if static_failed:
+                            # A failed scanner's silence is not a clean repo: the run is partial, and
+                            # trust metrics and pack GC read this scan as proving nothing.
+                            meta.extra.setdefault("static_failures", {})[repo.name] = list(static_failed)
+                            meta.add_error(f"{repo.name}: static scan incomplete: {'; '.join(static_failed)[:400]}")
+                        if static_warned:
+                            # Files a scanner couldn't analyse: reported for a person to triage, but the rest of
+                            # the scan ran, so the run stays complete (no error, so no partial_success).
+                            meta.extra.setdefault("static_warnings", {})[repo.name] = list(static_warned)
                         if code:
                             meta.extra.setdefault("scanned_code", {})[repo.name] = code
                         meta.scanned_files += n_files
                         meta.code_units += len(units)
                         all_findings.extend(findings)
-                    except Exception as repo_exc:  # noqa: BLE001 — one bad repo must not stop the nightly pass
+                        if attempt:
+                            drops.merge(attempt[0])
+                    except Exception as repo_exc:  # one bad repo must not stop the nightly pass
+                        logger.warning("nightly audit: %s failed: %s", repo.name, repo_exc, exc_info=True)
                         attempts = tries[0]
                         upsert_repo_run(meta.run_id, repo.name, "failed", attempts=attempts, error_message=str(repo_exc))
                         write_checkpoint("repo-audit", meta.run_id, repo.name, "failed", {"error": str(repo_exc)})
@@ -111,7 +143,10 @@ def run() -> None:
             meta.mark_stage("repo_scan_and_audit", int((time.monotonic() - t0) * 1000), status="partial_success" if meta.errors else "success")
 
             t1 = time.monotonic()
-            deduped = dedupe_findings(all_findings)
+            lock.ensure_held()  # before any report or finding is written
+            with dropped_findings.recording(drops):
+                deduped = dedupe_findings(all_findings)
+            meta.extra["dropped_findings"] = dropped_findings.write_quietly(drops, cfg.output_dir)
             meta.findings = len(deduped)
             write_nightly_repo_report(deduped, output_dir=cfg.output_dir)
             write_security_report(deduped, output_dir=cfg.output_dir)
@@ -158,10 +193,25 @@ def run() -> None:
     from auditor.class_packs import run_quietly as class_packs
 
     logger.info("class packs: %s", class_packs(cfg.output_dir))
+    # Embeddings of new and reclassified finding packs, and today's statuses (#335), with AI_AUDIT_FINDING_EMBEDDINGS=1
+    # on a pgvector Postgres. Evidence only: nothing reads them for a metric yet. Never fails the run.
+    from auditor.finding_embeddings import refresh_after_emit as refresh_embeddings
+
+    logger.info("finding embeddings: %s", refresh_embeddings(cfg.output_dir))
     # Which projects validate_patch can run tests for (missing test deps make every fix lint-only).
     from auditor.test_env_readiness import run_quietly as test_env
 
     logger.info("test env: %s", test_env(cfg.output_dir))
+    # Agent readiness per repo (#164), on that test-env report: read by no gate or autonomy. Its failed checks
+    # open readiness packs, capped, and a check that passes resolves its own (#545).
+    from auditor.repo_readiness import run_quietly as readiness
+
+    readied = readiness(cfg.output_dir)
+    logger.info("readiness: %s", readied)
+    if not readied.get("error"):
+        from auditor.readiness_packs import sync_quietly as readiness_packs
+
+        logger.info("readiness packs: %s", readiness_packs(cfg.output_dir))
     # Module cycles and private imports inside each repo (#154). A cycle has a pack only once a person
     # approved it; the packs follow a scan that finished, never an older report.
     from auditor.structure import run_quietly as structure
@@ -175,20 +225,63 @@ def run() -> None:
             logger.info("cycle packs: %s", sync_cycle_packs(cfg.output_dir))
         except Exception as exc:  # noqa: BLE001 — reported, not fatal
             logger.warning("cycle packs not synced: %s", exc)
+    # The night's packs exist: start the pack loop now, beside the tail below (auditor/night_start.py). Nothing
+    # after this line feeds the loop's choice of packs or models; revalidate's batch is reserved first, so the loop
+    # leaves those packs to it.
+    try:
+        from auditor.night_start import packs_ready
+
+        logger.info("packs ready: %s", packs_ready(cfg.output_dir))
+    except Exception as exc:  # noqa: BLE001 — reported, not fatal: the batch review's end starts the loop
+        logger.warning("packs ready not signalled: %s", exc)
     # Re-check merged fixes that were waived or left unverified, now the test envs may run them (#58).
     # Bounded per night; it only ever records stronger evidence. Before the metrics, which read it.
     from auditor.revalidate import run_quietly as revalidate
 
     logger.info("revalidate: %s", revalidate(cfg.output_dir))
-    logger.info("trust metrics: %s", refresh_trust(cfg.output_dir))
-    # Trust-gated autonomy (#61): each (repo, class) moves at most one level on the fresh metrics.
-    from auditor.autonomy import refresh_quietly as refresh_autonomy
+    # Label every open agent PR from the facts (#1456): first, because the re-validation below selects by them.
+    from auditor.pr_labeller import held_for, sweep_quietly as label_prs
 
-    logger.info("autonomy: %s", refresh_autonomy(cfg.output_dir))
+    logger.info("pr labels: %s", label_prs(cfg.output_dir))
+    # Open PRs labelled needs-evidence for a reason a re-run can clear: re-validate, mark ready or hand over.
+    from auditor.awaiting_evidence import run_quietly as awaiting_evidence
+
+    logger.info("awaiting evidence: %s", awaiting_evidence(cfg.output_dir, held=held_for))
+    # Merges into dev the server's merge route didn't make (#546 task 5): caught the next morning where the
+    # forge doesn't refuse them. Read-only on GitHub.
+    from auditor.merge_enforcement import reconcile_quietly as reconcile_merges
+
+    logger.info("merge reconciliation: %s", reconcile_merges(cfg.output_dir))
+    from auditor.autonomy import refresh_quietly as refresh_autonomy
+    from auditor.comparison_report import refresh_quietly as refresh_comparisons
+    from auditor.cost_efficiency import refresh_quietly as refresh_cost
+    from auditor.trust_metrics import build_lock
+    from auditor.usage_store import refresh_quietly as refresh_usage_store
+
+    # One trust build at a time: `ai-audit trust recompute` (after the pack loop, before the tags) takes the same
+    # lock over these five, so a rank never moves twice on two builds at once (#825).
+    with build_lock(cfg.output_dir):
+        logger.info("trust metrics: %s", refresh_trust(cfg.output_dir))
+        # Cost efficiency (#546): read by nothing that ranks or gates (cost never moves a rank). The API serves it.
+        logger.info("cost efficiency: %s", refresh_cost(cfg.output_dir))
+        # The hash-split comparisons' paired report (#546 task 6): informs a person, moves no rank. The API serves it.
+        logger.info("comparisons: %s", refresh_comparisons(cfg.output_dir))
+        # Trust-gated autonomy (#61): each (repo, class) moves at most one level on the fresh metrics.
+        logger.info("autonomy: %s", refresh_autonomy(cfg.output_dir))
+        # The stored action record and per-agent usage (#546): the API serves these files, never builds them.
+        logger.info("action record: %s", refresh_usage_store(cfg.output_dir))
     # Gates last: they read the fresh metrics. The seeded-defect eval re-runs when it's a week old (#63).
     from auditor.trust_eval import evaluate_quietly
 
     logger.info("trust eval: %s", evaluate_quietly(cfg.output_dir))
+    # The kill switch (#273): a failed zero-tolerance gate suspends autonomous work and tells someone.
+    from auditor.suspension import auto_suspend_quietly
+
+    logger.info("autonomy suspension: %s", auto_suspend_quietly(cfg.output_dir))
+    # Each automatic suspension is a P0 issue until it lifts (auditor/suspension_issues.py).
+    from auditor.suspension_issues import sync_quietly as sync_suspension_issues
+
+    logger.info("suspension issues: %s", sync_suspension_issues(cfg.output_dir))
     # Then the harness change log (#223): observe each change whose judge date has passed, on those gates.
     from auditor.harness_changes import observe_quietly as observe_harness_changes
 

@@ -83,7 +83,7 @@ def test_run_summary_compares_with_last_finished_run_of_same_repos(history, tmp_
 
 def test_run_summary_without_baseline_or_unknown(history, tmp_path) -> None:
     d = ui_runs.run_summary("x-1", tmp_path)
-    assert d["previous"] is None and "delta" not in d["findings"]
+    assert d["previous"] is None and d["findings"]["delta"] is None
     assert ui_runs.run_summary("nope", tmp_path) is None
     assert ui_runs.run_summary("x-failed", tmp_path)["combined_report_url"] is None
 
@@ -111,8 +111,25 @@ def test_findings_default_run_is_newest_finished_run_with_findings(history) -> N
     assert d["total"] == 3 and d["filtered_total"] == 3
     assert d["matrix"] == {"x": {"CRITICAL": 0, "HIGH": 2, "MEDIUM": 0, "LOW": 1, "INFO": 0}}
     assert d["facets"] == {"repos": ["x"], "sources": ["bandit", "llm"], "types": ["bug"]}
-    assert d["delta"] == {"new": 2, "fixed": 1, "reworded": 0, "first_scan_repos": [], "first_scan_new": 0}
+    assert d["delta"] == {"new": 2, "fixed": 1, "not_reviewed": 0, "reworded": 0, "first_scan_repos": [], "first_scan_new": 0}
     assert {f["title"]: f["is_new"] for f in d["findings"]} == {"kept": False, "fresh": True, "fresh too": True}
+
+
+def test_a_finding_in_a_file_the_run_did_not_review_is_not_fixed(memdb, tmp_path) -> None:
+    """#985: over budget or cache-only, the run says nothing about that file, so its findings aren't known to be gone."""
+    with memdb() as s:
+        _run(s, "r-1", hours_ago=10)
+        _finding(s, "r-1", "gone", file="/m/x/a.py")
+        _finding(s, "r-1", "unknown", file="/m/x/b.py")
+        _run(s, "r-2", hours_ago=1, extra={"unreviewed_files": {"x": ["b.py"]}})
+        _finding(s, "r-2", "fresh", file="/m/x/c.py")
+        s.commit()
+    delta = ui_runs.run_summary("r-2", tmp_path)["findings"]["delta"]
+    assert (delta["fixed"], delta["not_reviewed"]) == (1, 1)
+    assert [f["title"] for f in delta["fixed_findings"]] == ["gone"]
+    d = ui_runs.findings_data("r-2", change="fixed")
+    assert [f["title"] for f in d["findings"]] == ["gone"]
+    assert (d["delta"]["fixed"], d["delta"]["not_reviewed"]) == (1, 1)
 
 
 def test_findings_filters_and_change(history) -> None:
@@ -139,9 +156,11 @@ def test_findings_matrix_prev_counts_baseline_for_scanned_repos(history) -> None
 def test_findings_history_carries_each_repo_forward(history) -> None:
     h = ui_runs.findings_data("x-2")["history"]
     assert [p["run_id"] for p in h] == ["x-1", "y-1", "x-2"]  # failed and finding-less runs skipped
-    assert h[0]["by_repo"] == {"x": {"HIGH": 1, "CRITICAL": 1}}
-    assert h[1]["by_repo"] == {"x": {"HIGH": 1, "CRITICAL": 1}, "y": {"HIGH": 1}}  # x carried
-    assert h[2]["by_repo"] == {"x": {"HIGH": 2, "LOW": 1}, "y": {"HIGH": 1}}
+    assert h[0]["by_repo"] == {"x": {"CRITICAL": 1, "HIGH": 1, "MEDIUM": 0, "LOW": 0, "INFO": 0}}
+    assert h[1]["by_repo"] == {"x": {"CRITICAL": 1, "HIGH": 1, "MEDIUM": 0, "LOW": 0, "INFO": 0},
+                               "y": {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 0, "LOW": 0, "INFO": 0}}  # x carried
+    assert h[2]["by_repo"] == {"x": {"CRITICAL": 0, "HIGH": 2, "MEDIUM": 0, "LOW": 1, "INFO": 0},
+                               "y": {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 0, "LOW": 0, "INFO": 0}}
     assert h[2]["scanned_repos"] == ["x"]
     assert [p["new_repos"] for p in h] == [[], ["y"], []]  # y joins the chart at y-1
     # history stops at the run being viewed
@@ -156,7 +175,7 @@ def test_findings_history_drops_a_scanned_repo_with_no_findings(memdb) -> None:
         _run(s, "r-2", hours_ago=1, repos=("x", "y"))
         _finding(s, "r-2", "a")
     h = ui_runs.findings_data("r-2")["history"]
-    assert h[-1]["by_repo"] == {"x": {"HIGH": 1}}
+    assert h[-1]["by_repo"] == {"x": {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 0, "LOW": 0, "INFO": 0}}
 
 def test_findings_delta_names_repos_the_baseline_never_scanned(memdb) -> None:
     with memdb() as s:
@@ -171,6 +190,20 @@ def test_findings_delta_names_repos_the_baseline_never_scanned(memdb) -> None:
     assert d["delta"]["new"] == 3  # "b" in x, and both of z's
     assert (d["delta"]["first_scan_repos"], d["delta"]["first_scan_new"]) == (["z"], 2)
     assert d["history"][-1]["new_repos"] == ["z"]
+
+
+def test_baseline_skips_runs_with_a_different_or_missing_scope(memdb) -> None:
+    with memdb() as s:
+        _run(s, "x-1", hours_ago=10, repos=("x",))
+        _run(s, "unscoped", hours_ago=5, repos=())
+        _run(s, "x-2", hours_ago=1, repos=("x",))
+        _run(s, "unscoped-2", hours_ago=0.5, repos=())
+    with memdb() as s:
+        def base(run_id):
+            b = ui_runs._baseline(s, s.query(AuditRun).filter_by(run_id=run_id).one())
+            return b.run_id if b else None
+        assert base("x-2") == "x-1"  # the unscoped run in between is not x's baseline
+        assert base("unscoped-2") == "unscoped"  # only another unscoped run matches an unscoped one
 
 
 def test_findings_matrix_lists_a_scanned_repo_with_no_findings(memdb) -> None:
@@ -330,13 +363,6 @@ def test_display_path_is_repo_relative() -> None:
 
 # ── routes ───────────────────────────────────────────────────────────────────
 
-def test_pages_render_in_shell(client: TestClient) -> None:
-    for path, active in (("/ui/runs", "Runs"), ("/ui/runs/x-2", "Runs"), ("/ui/findings", "Findings")):
-        r = client.get(path)
-        assert r.status_code == 200
-        assert f'aria-current="page">{active}</a>' in r.text
-        assert "<!--#nav-->" not in r.text
-
 
 def test_json_endpoints(client: TestClient, history) -> None:
     assert client.get("/audit/runs.json?pipeline=repo-audit").json()["filters"]["pipeline"] == "repo-audit"
@@ -349,27 +375,26 @@ def test_json_endpoints(client: TestClient, history) -> None:
     assert client.get("/audit/findings.json?change=bogus").status_code == 422
 
 
-def test_report_page_renders_markdown_and_refuses_other_paths(
+def test_a_report_is_rendered_and_other_paths_are_refused(
         client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from auditor.ui import render_report_page
+    from auditor.ui import report_view
 
     out = tmp_path / "out"  # the decoy sits beside it, inside this test's own tmp_path
     out.mkdir()
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(out))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     (out / "security_report.md").write_text("# Security\n\n<script>x</script>\n\n| a |\n|:-:|\n| 1 |\n")
     (tmp_path / "secret.md").write_text("# nope")
     (out / "sub").mkdir()
     (out / "sub" / "nested.md").write_text("# nope")
-    r = client.get("/ui/reports/security_report.md")
-    assert r.status_code == 200
-    assert '<h1 id="security">Security</h1>' in r.text and "&lt;script&gt;" in r.text
-    assert '<td class="align-center">1</td>' in r.text
-    assert client.get("/ui/reports/missing.md").status_code == 404
     # The guard itself: the router never hands it a "/" name, so call it with one directly.
     for name in ("../secret.md", "sub/nested.md", str(tmp_path / "secret.md"), "sub/../security_report.md"):
-        assert render_report_page(name, out) is None, name
-    r = client.get("/ui/reports/..%2Fsecret.md")
-    assert r.status_code == 404 and "nope" not in r.text
+        assert report_view(name, out) is None, name
+    d = client.get("/audit/reports/security_report.md/view.json").json()
+    assert d["name"] == "security_report.md" and "&lt;script&gt;" in d["html"] and "<script" not in d["html"]
+    assert '<h1 id="security">Security</h1>' in d["html"] and '<td class="align-center">1</td>' in d["html"]
+    for name in ("missing.md", "..%2Fsecret.md", "sub%2Fnested.md"):
+        r = client.get(f"/audit/reports/{name}/view.json")
+        assert r.status_code == 404 and "nope" not in r.text, name
 
 
 def test_combined_report_accepts_pipeline_success_status(client: TestClient, tmp_path: Path) -> None:
@@ -383,3 +408,63 @@ def test_combined_report_accepts_pipeline_success_status(client: TestClient, tmp
     (tmp_path / "ecosystem_report.md").write_text("# Eco")
     r = client.get("/audit/reports/cli-run")
     assert r.status_code == 200 and "# Eco" in r.text
+
+
+def test_bombadil_findings_are_excluded_from_run_delta(memdb, tmp_path: Path) -> None:
+    """#1036: a scan run landing between Bombadil ingests must not show Bombadil findings as fixed (or new)."""
+    with memdb() as s:
+        s.add_all([
+            AuditRun(run_id="scan-1", pipeline="repo-audit", status="success",
+                     started_at=NOW - timedelta(hours=2), finished_at=NOW - timedelta(hours=2),
+                     metadata_json={"scanned_repos": ["argus-studio"]}),
+            AuditRun(run_id="scan-2", pipeline="repo-audit", status="success",
+                     started_at=NOW - timedelta(hours=1), finished_at=NOW - timedelta(hours=1),
+                     metadata_json={"scanned_repos": ["argus-studio"]}),
+            FindingRecord(run_id="scan-1", repo="argus-studio", file_path="src/app.py", line=10,
+                          finding_type="bug", severity="MEDIUM", title="real scan finding",
+                          source="llm", created_at=NOW - timedelta(hours=2)),
+            FindingRecord(run_id="scan-1", repo="argus-studio", file_path="bombadil/spec.ts", line=5,
+                          finding_type="ui_property", severity="HIGH", title="noUncaughtExceptions",
+                          source="bombadil", created_at=NOW - timedelta(hours=2)),
+            FindingRecord(run_id="scan-2", repo="argus-studio", file_path="src/app.py", line=10,
+                          finding_type="bug", severity="MEDIUM", title="real scan finding",
+                          source="llm", created_at=NOW - timedelta(hours=1)),
+        ])
+
+    # Before the next Bombadil ingest attaches to scan-2, scan-2 must not report the Bombadil finding as fixed.
+    summary = ui_runs.run_summary("scan-2", tmp_path)
+    assert summary is not None
+    delta = summary["findings"]["delta"]
+    assert delta["fixed"] == 0 and delta["new"] == 0 and delta["fixed_findings"] == []
+    assert delta["by_severity"]["HIGH"] == 0 and delta["by_severity"]["MEDIUM"] == 0
+
+    fixed_view = ui_runs.findings_data("scan-2", change="fixed")
+    assert fixed_view is not None
+    assert fixed_view["delta"]["fixed"] == 0 and fixed_view["findings"] == []
+
+    # After Bombadil attaches a violation to scan-2, it stays visible on /ui/findings without showing as delta-new.
+    with memdb() as s:
+        s.add(FindingRecord(run_id="scan-2", repo="argus-studio", file_path="bombadil/spec.ts", line=8,
+                            finding_type="ui_property", severity="HIGH", title="noHttp500",
+                            source="bombadil", created_at=NOW))
+
+    all_view = ui_runs.findings_data("scan-2")
+    assert all_view is not None
+    bombadil_rows = [f for f in all_view["findings"] if f["source"] == "bombadil"]
+    assert len(bombadil_rows) == 1 and bombadil_rows[0]["is_new"] is False
+    assert all_view["delta"]["new"] == 0 and all_view["delta"]["fixed"] == 0
+
+    summary_after = ui_runs.run_summary("scan-2", tmp_path)
+    assert summary_after is not None
+    assert summary_after["findings"]["stored"] == 2
+    assert summary_after["findings"]["delta"]["new"] == 0
+    assert summary_after["findings"]["delta"]["by_severity"]["HIGH"] == 0
+
+
+def test_run_summary_never_lists_a_report_outside_the_output_dir(history, tmp_path, monkeypatch) -> None:
+    # pack-ai-code-auditor-90830200e9
+    secret = tmp_path.parent / f"{tmp_path.name}-secret.md"
+    secret.write_text("leaked\n")
+    monkeypatch.setitem(ui_runs.REPORTS_BY_PIPELINE, "repo-audit", [f"../{secret.name}"])
+    reports = ui_runs.run_summary("x-2", tmp_path)["reports"]
+    assert reports == []

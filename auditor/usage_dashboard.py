@@ -1,42 +1,104 @@
-"""Aggregations for the API usage dashboard (GET /audit/usage, /audit/usage.json).
+"""Aggregations for the model API usage dashboard (``/ui/usage``, GET /audit/usage.json): every provider's spend per
+model this budget month and last (``spend_by_provider``), budget and credit left (``accounts``), and the lane, process
+and hour charts of the active profile's spend. Every figure set against the total or a provider's cap counts every
+profile's spend, as the cap does.
 
 Everything is computed from the spend ledger in local time, so "hungry periods" line up with
-the timers (00:30 conductor, 01:30 batch review, hourly merge poll).
+the timers (00:30 conductor, 00:45 batch review, hourly merge poll).
 
 The JSON also carries a status line for pollers (``usage_status``), in the same vocabulary as
 mithrandir's ``LATEST.json`` envelope: ``summary`` (one line, at most 200 chars), ``spoken``
 (TTS-safe, like ``prs.json``'s) and ``severity`` (info | notice | warning | critical). Severity
 uses the dashboard's thresholds: ``notice`` at 85% of a cap (projected total, or a lane spent),
 ``warning`` when the total is projected over its cap or a lane has hit its cap (that lane's calls
-are refused), ``critical`` when the total cap is reached (every capped call is refused).
+are refused) or a provider's recorded credit runs out before the month resets, ``critical`` when the total cap is
+reached (every capped call is refused).
+
+``GET /audit/usage.json`` serves :func:`usage_json`, which keeps each range's rendered answer in memory until the
+ledger changes. Building one is about 0.3 s of Python with the GIL held, and pages poll it every few seconds from
+several clients; while a merge refresh ran in the same process, one poll took 8 s. The answer is rebuilt when the
+ledger's files change (any spend, reservation or credit reading written by any process), when the local day turns,
+and at most :data:`MEMO_TTL_S` after it was built (the clock-derived fields, a ``limits.yaml`` edit, a new provider
+key). So it is never older than the last write to the ledger, and never more than that long behind anything else.
 """
 from __future__ import annotations
 
-import calendar
+import json
+import threading
+import time
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from auditor.providers import PROVIDERS, free_tier, key_set, provider_of
+from auditor.provider_credit import accounts, next_reset
+from auditor.provider_spend import provider_spend
+from auditor.providers import PROVIDERS, free_tier, key_set, key_source, key_var, provider_of
 from auditor.spend_ledger import OUTSIDE_PROVIDERS, budget_month_start, get_ledger
 
-HTML_PATH = Path(__file__).parent / "static" / "usage_dashboard.html"
 TOP_PROCESSES = 12
 ONE_OFF_PREFIX = "baseline:"
 NEAR_CAP = 0.85  # same threshold as the dashboard's "Close to cap"
 SUMMARY_MAX = 200
 
 
-def _next_reset(start: date) -> date:
-    month = start.month % 12 + 1
-    year = start.year + (1 if start.month == 12 else 0)
-    # Clamp to the target month's length (Jan 31 -> Feb 28/29).
-    return date(year, month, min(start.day, calendar.monthrange(year, month)[1]))
+_next_reset = next_reset
 
 
 def _recurring(row: tuple) -> bool:
     return row[2] != "manual" and not str(row[3]).startswith(ONE_OFF_PREFIX)
+
+
+MEMO_TTL_S = 30.0
+_memo_lock = threading.Lock()
+_memo: dict[tuple[str, str, str], tuple[tuple[Any, ...], float, bytes]] = {}
+
+
+def _ledger_version(path: Path) -> tuple[Any, ...]:
+    """The ledger's files as they stand (SQLite in WAL mode writes the ``-wal`` file first, the db on checkpoint)."""
+    out: list[tuple[int, int] | None] = []
+    for p in (path, path.with_name(path.name + "-wal")):
+        try:
+            st = p.stat()
+            out.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append(None)
+    return tuple(out)
+
+
+def usage_json(range_key: str = "month") -> bytes:
+    """:func:`usage_data` rendered as JSON, rebuilt only when the ledger, the day or :data:`MEMO_TTL_S` says so
+    (module docstring)."""
+    from fastapi.responses import JSONResponse
+
+    ledger = get_ledger()
+    key = (range_key, str(ledger.path), ledger.scope())
+    # stat before building: a write that lands during the build changes the version, so the next call rebuilds
+    version = (_ledger_version(ledger.path), date.today())
+    with _memo_lock:
+        hit = _memo.get(key)
+        if hit and hit[0] == version and time.monotonic() - hit[1] < MEMO_TTL_S:
+            return hit[2]
+        # built under the lock: pollers that miss together wait for one build instead of each running their own
+        started = time.monotonic()
+        body = bytes(JSONResponse(usage_data(range_key)).body)
+        _memo[key] = (version, started, body)
+        return body
+
+
+# What each page of the web app reads of usage_data, besides generated_at, range and range_start.
+SECTIONS: dict[str, tuple[str, ...]] = {
+    "budget": ("month", "accounts", "lanes"),
+    "burn": ("month", "cumulative"),
+    "lanes": ("range_totals", "lanes", "days", "daily", "heatmap", "processes", "top_hours"),
+    "models": ("range_totals", "spend_by_provider", "providers", "models"),
+}
+
+
+def usage_section(name: str, range_key: str = "month") -> dict[str, Any]:
+    """One page's part of :func:`usage_json`, so every page and poller shares the one kept answer."""
+    data = json.loads(usage_json(range_key))
+    return {k: data[k] for k in ("generated_at", "range", "range_start", *SECTIONS[name])}
 
 
 def usage_data(range_key: str = "month") -> dict[str, Any]:
@@ -55,12 +117,21 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
             days = 14
         r_start = today - timedelta(days=days - 1)
     since = min(r_start, m_start)
-    all_rows = ledger.rows_since(datetime(since.year, since.month, since.day).timestamp())
-    # The month figures, burn and projection are measured against the total cap, which counts
-    # Anthropic spend only; outside providers have their own caps (their panels).
-    rows = [r for r in all_rows if provider_of(r[2]) not in OUTSIDE_PROVIDERS]
+    since_ts = datetime(since.year, since.month, since.day).timestamp()
+    all_rows = ledger.rows_since(since_ts)  # the active profile's: the range, lane and process charts
+    # The month figures, burn and projection are measured against the total cap, which counts every profile's
+    # spend (#986), Anthropic only; outside providers have their own caps (their panels).
+    shared_rows = ledger.rows_since(since_ts, every_profile=True)
 
-    month_spent = sum(r[7] for r in rows if datetime.fromtimestamp(r[0]).date() >= m_start)
+    def toward_cap(some: list[tuple]) -> list[tuple]:
+        return [r for r in some if provider_of(r[2]) not in OUTSIDE_PROVIDERS]
+
+    def this_month(some: list[tuple]) -> float:
+        return sum(r[7] for r in some if datetime.fromtimestamp(r[0]).date() >= m_start)
+
+    rows = toward_cap(shared_rows)
+    month_spent = this_month(rows)
+    other_profiles = max(month_spent - this_month(toward_cap(all_rows)), 0.0)
     in_range = [r for r in all_rows if datetime.fromtimestamp(r[0]).date() >= r_start]
 
     # Burn rate from the last 7 days (or since month start if shorter), counting only recurring
@@ -141,7 +212,11 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
                     "projected": round(running, 4) if dd == today else None})
 
     out = {
-        "providers": providers(all_rows, m_start, r_start, today, ledger.provider_caps(), caps.get("total")),
+        # per provider account: budget left, credit left from a person's reading, run-out (auditor/provider_credit.py)
+        "accounts": accounts(ledger, now=now),
+        # per provider and model, this budget month and last, every profile (auditor/provider_spend.py)
+        "spend_by_provider": provider_spend(ledger, today=today),
+        "providers": providers(shared_rows, m_start, r_start, today, ledger.provider_caps(), caps.get("total")),
         "generated_at": now.isoformat(timespec="seconds"),
         "range": range_key,
         "range_start": r_start.isoformat(),
@@ -150,6 +225,8 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
             "resets": m_reset.isoformat(),
             "days_left": days_left,
             "spent": round(month_spent, 4),
+            # the part of ``spent`` other audit profiles made: in no lane or process below, but in the same cap
+            "other_profiles": round(other_profiles, 4),
             "cap": caps.get("total"),
             "burn_per_day": round(burn, 4),
             "one_off": round(one_off, 4),
@@ -161,7 +238,7 @@ def usage_data(range_key: str = "month") -> dict[str, Any]:
                          "input_tokens": tokens_in, "output_tokens": tokens_out},
         "lanes": [
             {"lane": name, "cost": round(by_lane.get(name, 0.0), 4),
-             "month_spent": round(ledger.spent(name), 4), "cap": caps.get(name)}
+             "month_spent": round(ledger.spent(name, profile=ledger.scope()), 4), "cap": caps.get(name)}
             for name in lanes
         ],
         "models": [{"model": k, "cost": round(v, 4)} for k, v in sorted(by_model.items(), key=lambda kv: -kv[1])],
@@ -216,7 +293,9 @@ def providers(rows: list[tuple], m_start: date, r_start: date, today: date,
         s = s or {"month": blank(), "range": blank(), "today_calls": 0, "last_used": None,
                   "models": {}, "lanes": {}}
         out.append({
-            "id": p.id, "label": p.label, "key_env": p.key_env, "key_set": key_set(p.id),
+            "id": p.id, "label": p.label, "key_env": key_var(p.id), "key_set": key_set(p.id),
+            # "shared": the suite's key, which other services' calls bill too (auditor/providers.py: own keys)
+            "key_source": key_source(p.id), "own_key_env": p.own_env,
             # Anthropic spends against the total cap; every other provider against its own.
             "cap": total_cap if p.id == "anthropic" else (provider_caps or {}).get(p.id),
             "free_tier": free_tier(p.id),
@@ -244,26 +323,52 @@ def _days(n: int) -> str:
     return f"{n} day{'' if n == 1 else 's'}"
 
 
+def _cap_text(cap: float) -> str:
+    """A cap in dollars with no trailing zeros: 190, 12345.67, never 1.5e+06."""
+    return f"{cap:.2f}".rstrip("0").rstrip(".")
+
+
+def _percent(spent: float, cap: float) -> int:
+    """Whole percent of *cap* spent. Below the cap it stops at 99, so 100 always means the cap is reached."""
+    if spent >= cap:
+        return 100 if cap <= 0 else round(100 * spent / cap)
+    return min(round(100 * spent / cap), 99)
+
+
+def _lanes_sentence(names: list[str], one: str, many: str) -> str:
+    """Spoken lane names: "The audit batch lane <one>." or "The audit and wiki lanes <many>."."""
+    spoken = [n.replace("_", " ") for n in names]
+    if len(spoken) == 1:
+        return f"The {spoken[0]} lane {one}."
+    return f"The {', '.join(spoken[:-1])} and {spoken[-1]} lanes {many}."
+
+
 def usage_status(data: dict[str, Any]) -> dict[str, str]:
     """``summary``, ``spoken`` and ``severity`` for the budget month in ``usage_data``'s output."""
     m = data["month"]
     spent, cap, projected, days_left = m["spent"], m["cap"], m["projected"], m["days_left"]
+    # a total cap of 0 is a cap (it refuses every call); only None means no cap
+    capped = cap is not None
+    # a lane at 0 is switched off on purpose (a retired lane), so it raises nothing, as on the dashboard
     capped_lanes = [ln for ln in data.get("lanes") or [] if ln.get("cap")]
     at_cap = [ln["lane"] for ln in capped_lanes if ln["month_spent"] >= ln["cap"]]
     near = [ln["lane"] for ln in capped_lanes
             if NEAR_CAP * ln["cap"] <= ln["month_spent"] < ln["cap"]]
 
-    if cap and spent >= cap:
+    # a provider account whose recorded credit runs out before the budget month resets (auditor/provider_credit.py)
+    short = [a for a in data.get("accounts") or [] if (a.get("run_out") or {}).get("warn")]
+
+    if capped and spent >= cap:
         severity = "critical"
-    elif (cap and projected >= cap) or at_cap:
+    elif (capped and projected >= cap) or at_cap or short:
         severity = "warning"
-    elif (cap and projected >= NEAR_CAP * cap) or near:
+    elif (capped and projected >= NEAR_CAP * cap) or near:
         severity = "notice"
     else:
         severity = "info"
 
-    if cap:
-        head = f"Claude API spend this month: ${spent:.2f} of ${cap:g} cap ({spent / cap:.0%})"
+    if capped:
+        head = f"Claude API spend this month: ${spent:.2f} of ${_cap_text(cap)} cap ({_percent(spent, cap)}%)"
     else:
         head = f"Claude API spend this month: ${spent:.2f} (no cap)"
     lanes = ""
@@ -271,25 +376,29 @@ def usage_status(data: dict[str, Any]) -> dict[str, str]:
         lanes = f"; at lane cap: {', '.join(at_cap)}"
     elif near:
         lanes = f"; near lane cap: {', '.join(near)}"
-    summary = f"{head}, projected ${projected:.2f}; resets in {_days(days_left)}{lanes}"
+    credit = "".join(f"; {a['label']} credit runs out ~{a['run_out']['date']}" for a in short)
+    summary = f"{head}, projected ${projected:.2f}; resets in {_days(days_left)}{lanes}{credit}"
     if len(summary) > SUMMARY_MAX:
         summary = summary[:SUMMARY_MAX - 3].rstrip() + "..."
 
-    if cap:
-        pct = round(100 * spent / cap)
+    if capped:
+        pct = _percent(spent, cap)
         parts = [f"Claude API spend this month is {_dollars(spent)} of a {round(cap)} dollar cap, {pct} percent."]
     else:
         parts = [f"Claude API spend this month is {_dollars(spent)}, with no cap."]
-    if cap and spent >= cap:
+    if capped and spent >= cap:
         parts.append("The monthly cap is reached, so capped calls are refused.")
-    elif cap and projected >= cap:
+    elif capped and projected >= cap:
         parts.append(f"At this rate it goes over the cap, reaching {_dollars(projected)}.")
     else:
         parts.append(f"At this rate it reaches {_dollars(projected)}.")
-    spoken_lanes = [ln.replace("_", " ") for ln in at_cap]
-    if len(spoken_lanes) == 1:
-        parts.append(f"The {spoken_lanes[0]} lane has hit its cap.")
-    elif spoken_lanes:
-        parts.append(f"The {', '.join(spoken_lanes[:-1])} and {spoken_lanes[-1]} lanes have hit their caps.")
+    if at_cap:
+        parts.append(_lanes_sentence(at_cap, "has hit its cap", "have hit their caps"))
+    elif near:  # as in the summary: a notice has to say which lane raised it
+        parts.append(_lanes_sentence(near, "is close to its cap", "are close to their caps"))
+    for a in short:
+        days = a["run_out"]["days"]
+        parts.append(f"{a['label']} credit is spent." if days <= 0 else
+                     f"{a['label']} credit runs out before the reset, in about {_days(days)}.")
     parts.append(f"The budget resets in {_days(days_left)}.")
     return {"summary": summary, "spoken": " ".join(parts), "severity": severity}

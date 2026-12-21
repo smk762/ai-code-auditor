@@ -46,16 +46,17 @@ RESERVED_EMAIL = re.compile(
     re.IGNORECASE,
 )
 
-# The README's generated command table sits between two HTML comments (scripts/update_readme_cli.py). The handbook
+# The generated command table (docs/commands.md) sits between two HTML comments (scripts/update_readme_cli.py).
+# The handbook
 # renders with react-markdown's `skipHtml` (argus-handbook web/src/components/docs/PackageDoc.tsx), which drops a
-# comment and leaves the table between them, so these two exact markers in README.md are the only raw HTML allowed.
+# comment and leaves the table between them, so these two exact markers in that page are the only raw HTML allowed.
 CLI_MARKERS = (gen.START, gen.END)
 
 
 def without_cli_markers(doc: Path) -> str:
-    """The doc's text, minus the generated-table markers when it is README.md (and only there)."""
+    """The doc's text, minus the generated-table markers when it is the commands page (and only there)."""
     text = doc.read_text()
-    if doc == ROOT / "README.md":
+    if doc == gen.DOC:
         for marker in CLI_MARKERS:
             text = text.replace(marker, "")
     return text

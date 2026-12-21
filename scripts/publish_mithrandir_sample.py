@@ -10,18 +10,20 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor.env_loader import load_env_file
-
-load_env_file()
-
+# first: importing auditor.config loads .env and the profile, before anything binds the findings DB
+from auditor.config import load_env_file
 from conductor.publish import latest_urls
 from conductor.schemas import FindingsSummary, MithrandirStatus, RestWindowInfo
 from conductor.wrapup import wrap_up
+
+load_env_file()
 
 
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--run-id", default="auditor:sample-1")
+    p.add_argument("--publish-live", action="store_true",
+                   help="send the sample to the live webhook and RAG index (off by default)")
     p.add_argument("--no-webhook", action="store_true")
     p.add_argument("--no-rag", action="store_true")
     args = p.parse_args()
@@ -46,8 +48,8 @@ def main() -> None:
     )
     result = wrap_up(
         status,
-        send_webhook=not args.no_webhook,
-        ingest_rag=not args.no_rag,
+        send_webhook=args.publish_live and not args.no_webhook,
+        ingest_rag=args.publish_live and not args.no_rag,
     )
     print(result.get("json_path"))
     print(result.get("webhook"))

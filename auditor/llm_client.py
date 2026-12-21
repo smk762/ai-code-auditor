@@ -1,3 +1,23 @@
+"""The scan's model calls: one review per code unit, parsed into findings.
+
+The prompt is ``AUDIT_INSTRUCTIONS_V2`` unless ``AI_AUDIT_LLM_PROMPT`` names another; ``repo_review`` in
+``config/prompts.yaml`` is not what the scan sends. A candidate prompt replaces the default only through the
+prompt gate (``auditor/prompt_gate.py``), and the switch is a human commit.
+
+A provider other than Anthropic or a local model is refused for a repo that hasn't opted in with
+``allow_outside_models`` (``auditor/model_scope.py``, checked in ``generate``).
+
+Spend: every Anthropic call and every outside call (OpenAI, xAI, an OpenAI-compatible server off the local network)
+is recorded in the spend ledger in the client's lane; an outside one under ``ledger_model``, so the row counts toward
+its provider even when the bare model name doesn't say which. Before an outside call the ledger is checked against the lane and the provider's own
+cap, and the call's worst case (the whole ``max_tokens``) is held while it runs, as ``auditor/outside_models.py`` does;
+over the cap the call is refused before the request is sent. A reply's ``id`` keys its row, so a replay of the same
+reply is not charged twice. A provider in ``AI_AUDIT_FREE_TIER_PROVIDERS`` is recorded at $0 and not capped. Local
+models are free and not recorded here.
+
+Every request is screened for committed credentials before it is sent (``auditor/secret_screen.py``): in
+``request_params`` (the sync Anthropic call and every batch) and in ``_generate`` for the other providers.
+"""
 from __future__ import annotations
 
 import contextlib
@@ -11,6 +31,7 @@ from typing import Any
 
 import requests
 
+from auditor import dropped_findings, model_scope, secret_screen
 from auditor.chunker import source_line
 from auditor.config import (
     ModelProviderConfig,
@@ -21,13 +42,15 @@ from auditor.contracts import CodeUnit, Finding
 from auditor.ecosystem_briefing import build_ecosystem_overview, build_file_briefing
 from auditor.gpu_lease import KIND_CALL, KIND_REPO, GpuLeaseUnavailable, LeaseGrant, ollama_lease
 from auditor.llm_cache import ReviewCache, legacy_review_key, review_key
+from auditor.providers import BY_ID, billed_tokens, free_tier, provider_of
 from auditor.retry import breaker_for, with_retries
-from auditor.spend_ledger import get_ledger
+from auditor.spend_ledger import BudgetExceeded, cost_usd, get_ledger
 
 logger = logging.getLogger(__name__)
 
 # Providers whose endpoint speaks POST /v1/chat/completions (OpenAI, DeepSeek, Qwen, vLLM, …).
 OPENAI_CHAT_PROVIDERS = {"openai", "openai-compatible", "xai"}
+CHAT_MAX_TOKENS = 4096
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
 _FENCE_RE = re.compile(r"```[A-Za-z0-9_-]*[ \t]*\n(.*?)```", re.DOTALL)
 
@@ -102,11 +125,48 @@ AUDIT_INSTRUCTIONS_V3 = AUDIT_INSTRUCTIONS_V2.replace(
 PROMPTS = {"v1": AUDIT_INSTRUCTIONS, "v2": AUDIT_INSTRUCTIONS_V2, "v3": AUDIT_INSTRUCTIONS_V3}
 
 
-def _safe_line(value: Any, default: int) -> int:
-    try:
-        return max(int(value), 0)
-    except (TypeError, ValueError, OverflowError):  # OverflowError: inf from "1e999"
-        return default
+# "12", "L12", "lines 12-14", "21-22, 12-13": the first number. Code holding a digit is not a line number.
+_LINE_NUMBER_RE = re.compile(r"(?:L|lines?)?\s*(\d{1,9})(?:\s*[-\u2013,]\s*L?\d+)*", re.IGNORECASE)
+_MIN_QUOTE = 8  # shorter quoted code ("return", "pass") names no line
+
+
+def finding_line(value: Any, unit: CodeUnit) -> int:
+    """The file line a model's ``line`` means.
+
+    The prompt shows the unit's code without its place in the file, so a number counts from the top of that
+    code. Some replies quote the code instead; a quote found on one line only gives that line. A number outside
+    the unit, or a quote not found or found twice, gives the unit's first line. Counting from the unit also
+    keeps a cached reply right after the unit moves in its file.
+    """
+    lines = (unit.raw_text or "").split("\n")
+    number: int | None = None
+    if isinstance(value, str):
+        m = _LINE_NUMBER_RE.fullmatch(value.strip())
+        if m is None:
+            at = _quoted_line(value, lines)
+            return unit.start_line if at is None else source_line(unit, at)
+        number = int(m.group(1))
+    elif value is not None:
+        try:
+            number = int(value)
+        except (TypeError, ValueError, OverflowError):  # OverflowError: inf from "1e999"
+            pass
+    if number is None or not 1 <= number <= len(lines):
+        return unit.start_line
+    return source_line(unit, number - 1)
+
+
+def _quoted_line(quote: str, lines: list[str]) -> int | None:
+    """The 0-based index of the one line of *lines* holding *quote*'s first line, whitespace aside."""
+    wanted = " ".join(next((q for q in quote.splitlines() if q.strip()), "").strip().strip("`").split())
+    for part in (wanted, wanted.split("...")[0], wanted.split("; ")[0]):  # abridged, or several lines joined
+        part = part.strip()
+        if len(part) < _MIN_QUOTE:
+            continue
+        at = [i for i, line in enumerate(lines) if part in " ".join(line.split())]
+        if at:
+            return at[0] if len(at) == 1 else None
+    return None
 
 
 def prompt_blocks(segments: list[tuple[str, bool]], *, ttl: str | None = None) -> list[dict[str, Any]]:
@@ -134,6 +194,29 @@ def prompt_blocks(segments: list[tuple[str, bool]], *, ttl: str | None = None) -
             block["cache_control"] = dict(control)
         blocks.append(block)
     return blocks
+
+
+class BatchQueue:
+    """A background audit's cache misses, sent as one Message Batch instead of one call each (half
+    price; nobody waits on a merge refresh). Built by ``batch_review.audit_queue``.
+
+    *inflight* maps a review key to the batch already holding it; *tried* are keys a batch was sent for that ended
+    (or went stale) without leaving a review in the cache: those get one sync call, never a second batch."""
+
+    def __init__(self, inflight: dict[str, str] | None = None, tried: set[str] | None = None) -> None:
+        self.inflight = dict(inflight or {})
+        self.tried = set(tried or ())
+        self.items: dict[str, dict[str, Any]] = {}  # review key -> the Messages params, as the sync call sends
+        self.notes: dict[str, str] = {}  # review key -> repo (the ledger note)
+        self.files: dict[str, str] = {}  # review key -> the unit's file
+        self.waiting: set[str] = set()  # batch ids this audit's units are in
+        self.pending_files: set[str] = set()
+        self.failed_files: set[str] = set()  # files a sync call (a unit a batch already tried) failed on
+
+    def wait_on(self, key: str, batch_id: str) -> None:
+        self.waiting.add(batch_id)
+        if key in self.files:
+            self.pending_files.add(self.files[key])
 
 
 class LLMClient:
@@ -189,6 +272,8 @@ class LLMClient:
         self._ecosystem_overview = build_ecosystem_overview()
         self._repo_briefing = repo_briefing
         self._anthropic: Any = None  # SDK client, built on first Anthropic call
+        # Set by a background audit (batch_review.audit_queue): cache misses join it instead of calling now.
+        self.batch_queue: BatchQueue | None = None
 
     def _breaker_for(self, endpoint: str):
         return breaker_for(
@@ -231,6 +316,13 @@ class LLMClient:
             self._lease_blocked = exc.detail
             self._note_lease(caller, kind, "unavailable", exc.detail)
             return
+        except Exception as exc:  # noqa: BLE001 - ollama_lease fails open on what it foresaw; so does anything else
+            # Not a refusal: as in ollama_lease, an error taking the lease never fails the run. The call goes to
+            # the configured endpoint unleased, and the run's lease record says so.
+            detail = f"GPU lease error for {kind} ({type(exc).__name__}: {exc})"
+            logger.error("%s; calling Ollama unleased for %s", detail, caller)
+            self._note_lease(caller, kind, "unleased", detail)
+            return
         self._grant = grant
         if grant.state != "off":
             self._note_lease(caller, kind, grant.state, grant.detail, grant.node)
@@ -255,12 +347,15 @@ class LLMClient:
                 event["detail"] = detail[:500]
             self.lease_events.append(event)
 
-    def generate(self, prompt: str | list[dict[str, Any]]) -> str:
+    def generate(self, prompt: str | list[dict[str, Any]], *, repo: str | None = None) -> str:
         """Return the model's text, or "" on failure (logged — callers fall back to heuristics).
 
         *prompt* may be Anthropic text blocks (build_prompt_blocks); other providers get the
         blocks joined into one string. Local Ollama calls run under a GPU lease (gpu_lease).
+        *repo* is whose code the prompt carries. An outside provider raises OutsideModelRefused unless
+        it opted in, and with no repo, unless every repo did (``auditor/model_scope.py``).
         """
+        model_scope.check(repo, self.provider, endpoint=self.endpoint)
         if not self._local_ollama:
             return self._generate(prompt)
         if self._lease_scope is not None:
@@ -284,12 +379,13 @@ class LLMClient:
                 return self._anthropic_generate(prompt)
             if not isinstance(prompt, str):
                 prompt = "".join(b["text"] for b in prompt)
+            prompt = secret_screen.screen_request(prompt, where=self._note or self.provider)
             if self.provider in OPENAI_CHAT_PROVIDERS:
                 payload: dict[str, Any] = {
                     "model": self.model,
                     "messages": [{"role": "user", "content": prompt}],
                     "temperature": self.provider_config.temperature,
-                    "max_tokens": 4096,
+                    "max_tokens": CHAT_MAX_TOKENS,
                 }
             else:  # ollama
                 payload = {
@@ -308,17 +404,21 @@ class LLMClient:
             if not self.breaker.allow():
                 self.breaker_skips += 1
                 return ""
-            text = with_retries(
-                lambda: self._do_generate(payload=payload, headers=headers),
-                retries=3,
-                base_delay_s=1.0,
-                retry_if=_transient,
-            )
+            with self._outside_hold(prompt):
+                text = with_retries(
+                    lambda: self._do_generate(payload=payload, headers=headers),
+                    retries=3,
+                    base_delay_s=1.0,
+                    retry_if=_transient,
+                    what=f"{self.provider} generate",
+                )
             self.breaker.success()
             return text
         except Exception as exc:  # noqa: BLE001 — never let one unit kill the audit run
             self._failures += 1
-            if self.provider != "anthropic" and self.breaker.failure():
+            # a refused budget or an unscreened request says nothing about the backend: neither counts toward the breaker
+            if self.provider != "anthropic" and not isinstance(exc, (BudgetExceeded, secret_screen.ScreenUnavailable)) \
+                    and self.breaker.failure():
                 logger.warning(
                     "LLM backend %s failed %d times in a row: skipping it (heuristics only) for %.0fs",
                     self.endpoint, self.breaker.consecutive, self.breaker.cooldown_s,
@@ -335,37 +435,85 @@ class LLMClient:
         # the API as they are and the cache usage lands in the ledger. Claude 5.x models reject
         # `temperature`, so it is not sent; effort=low keeps thinking spend small for this
         # per-unit classification-style task.
-        lane = self.lane or os.getenv("AI_AUDIT_SPEND_LANE", "audit")
+        lane = self._lane()
         ledger = get_ledger()
         ledger.check(lane)
-        if self._anthropic is None:
-            import anthropic
-
-            # The key and endpoint health_check vouched for, not the SDK's own env defaults.
-            self._anthropic = anthropic.Anthropic(
-                api_key=self.api_key or None, base_url=_anthropic_base_url(self.endpoint),
-                max_retries=4, timeout=float(self.timeout_s or 600),
-            )
-        params: dict[str, Any] = {
-            "model": self.model,
-            "max_tokens": 8192,
-            "messages": [{"role": "user", "content": prompt}],
-        }
-        if self.effort:
-            params["output_config"] = {"effort": self.effort}
-        msg = self._anthropic.messages.create(**params)
-        try:
-            ledger.record_usage(lane, self.model, msg.usage, note=self._note)
-        except Exception:  # never fail a paid call over bookkeeping
-            logger.exception("spend ledger record failed")
+        msg = self.anthropic_client().messages.create(**self.request_params(prompt))
+        ledger.record_usage_or_refuse(lane, self.model, msg.usage, note=self._note)
         if msg.stop_reason == "refusal":
             raise RuntimeError(f"Anthropic refusal: {getattr(msg, 'stop_details', None)}")
         return "".join(b.text for b in msg.content if b.type == "text")
+
+    def anthropic_client(self) -> Any:
+        """The SDK client for this scan's calls and batches: the key and endpoint health_check vouched for, not
+        the SDK's own env defaults."""
+        if self._anthropic is None:
+            self._anthropic = anthropic_sdk_client(
+                api_key=self.api_key or None, base_url=_anthropic_base_url(self.endpoint),
+                max_retries=4, timeout=float(self.timeout_s or 600),
+            )
+        return self._anthropic
+
+    def request_params(self, prompt: str | list[dict[str, Any]]) -> dict[str, Any]:
+        """The Messages request for one review: the same params sent now or in a batch. The prompt is screened
+        for committed credentials (``auditor/secret_screen.py``; ScreenUnavailable when the detector can't run)."""
+        params: dict[str, Any] = {
+            "model": self.model,
+            "max_tokens": 8192,
+            "messages": [{"role": "user", "content": secret_screen.screen_request(prompt, where=self._note)}],
+        }
+        if self.effort:
+            params["output_config"] = {"effort": self.effort}
+        return params
+
+    def _lane(self) -> str:
+        return self.lane or os.getenv("AI_AUDIT_SPEND_LANE", "audit")
+
+    @property
+    def metered(self) -> bool:
+        """Whether this client's non-Anthropic calls cost money: an outside provider, not a local model."""
+        return model_scope.provider_class(self.provider, self.endpoint) == "outside"
+
+    @property
+    def ledger_model(self) -> str:
+        """The model as the ledger and the caps should see it: ``<provider>/<model>`` for a named outside provider
+        (xai, openai), so its spend counts toward that provider even when the bare name doesn't say so. The price is
+        looked up on the bare name (``spend_ledger.PRICES``); an unpriced one is charged as the ledger charges it."""
+        if self.provider in BY_ID and provider_of(self.model) != self.provider:
+            return f"{self.provider}/{self.model.split('/', 1)[-1]}"
+        return self.model
+
+    @contextlib.contextmanager
+    def _outside_hold(self, prompt: str) -> Iterator[None]:
+        """Check an outside call against its lane and provider caps (BudgetExceeded, before anything is sent), and
+        hold its worst case while it runs so a parallel process can't spend the same money. No-op otherwise."""
+        if not self.metered or free_tier(provider_of(self.ledger_model)):
+            yield
+            return
+        ledger = get_ledger()
+        lane, model = self._lane(), self.ledger_model
+        ledger.check(lane, model)
+        worst = cost_usd(model, int(len(prompt) / 3.5), CHAT_MAX_TOKENS)
+        with ledger.hold(lane, worst, model=model):
+            yield
+
+    def _record_outside(self, body: dict[str, Any]) -> None:
+        """Record an outside reply's tokens and cost; its ``id`` keys the row (a replay charges nothing)."""
+        usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+        tin, tout = billed_tokens(usage)
+        rid = body.get("id")
+        try:
+            get_ledger().record(self._lane(), self.ledger_model, tin, tout, note=self._note,
+                                key=f"{self.provider}:{rid}" if isinstance(rid, str) and rid else None)
+        except Exception:  # never fail a paid call over bookkeeping
+            logger.exception("spend ledger record failed")
 
     def _do_generate(self, payload: dict[str, Any], headers: dict[str, str]) -> str:
         resp = requests.post(self.endpoint, json=payload, headers=headers, timeout=self.timeout_s)
         resp.raise_for_status()
         body: dict[str, Any] = resp.json()
+        if self.metered and isinstance(body, dict):
+            self._record_outside(body)
         if self.provider in OPENAI_CHAT_PROVIDERS and "choices" in body:
             choices = body.get("choices", [])
             if choices and isinstance(choices[0], dict):
@@ -398,12 +546,25 @@ class LLMClient:
             if self.model not in names and f"{self.model}:latest" not in names:
                 return False, f"model {self.model!r} not on {tags_url} (have: {sorted(names)})"
             return True, "ok"
-        # Cloud providers: don't spend tokens on a probe; just verify a key is configured.
+        # Cloud providers: verify a key is configured.
         key_env = self.provider_config.api_key_env or (
             "ANTHROPIC_API_KEY" if self.provider == "anthropic" else ""
         )
-        if key_env and not os.getenv(key_env):
-            return False, f"{key_env} is not set"
+        if key_env and not get_secret_from_env(key_env):
+            from auditor.providers import BY_ID
+
+            own = next((p.own_env for p in BY_ID.values() if p.own_env and p.key_env == key_env), "")
+            return False, f"{own or key_env} is not set" + (f" (nor the shared {key_env})" if own else "")
+        if self.provider == "anthropic":
+            # Token counting is free, and goes through the same base URL and key as a generate call: a wrong
+            # endpoint or a dead key fails here instead of on every unit (every merge refresh 404'd 2026-12-03..05).
+            err = probe_anthropic_model(
+                self.model, api_key=self.api_key or None,
+                base_url=_anthropic_base_url(self.endpoint), timeout=float(timeout or 10),
+            )
+            if err:
+                return False, f"Anthropic probe failed at {_anthropic_base_url(self.endpoint) or 'the default URL'}: {err}"
+            return True, "ok (endpoint and key probed)"
         return True, "ok (key present; endpoint not probed)"
 
     def build_prompt(self, unit: CodeUnit, repo_path: str = "", instructions: str | None = None) -> str:
@@ -413,9 +574,12 @@ class LLMClient:
     def build_prompt_blocks(self, unit: CodeUnit, repo_path: str = "", instructions: str | None = None,
                             *, ttl: str | None = None) -> list[dict[str, Any]]:
         """build_prompt() as Anthropic text blocks, with prompt-cache breakpoints after the
-        ecosystem overview (same for every unit) and the repo briefing (same for every unit of
-        a repo). Joined, the blocks are exactly build_prompt(). *ttl* "1h" for batches, whose
-        requests run in no particular order; None is the 5-minute default.
+        ecosystem overview plus the scan instructions (same for every unit) and the repo briefing
+        (same for every unit of a repo). The instructions sit in the shared prefix, ahead of
+        anything that names the unit, so they are read from the cache instead of paid for on
+        every call (#414); the review key hashes their text, not their place, so moving them
+        re-keys nothing. Joined, the blocks are exactly build_prompt(). *ttl* "1h" for batches,
+        whose requests run in no particular order; None is the 5-minute default.
         """
         instructions = self.instructions if instructions is None else instructions
         file_ctx = build_file_briefing(
@@ -426,14 +590,13 @@ class LLMClient:
         )
         return prompt_blocks(
             [
-                (f"{self._ecosystem_overview}\n\n", True),
+                (f"{self._ecosystem_overview}\n\n" + (f"{instructions}\n\n" if instructions else ""), True),
                 (f"{self._repo_briefing}\n\n", True),
                 (
                     (
                         f"---\n{file_ctx}\n"
                         f"File: {unit.file_path}\n"
                         f"Symbol: {unit.symbol}\n\n"
-                        f"{instructions}\n\n"
                         f"```\n{unit.raw_text}\n```"
                     ),
                     False,
@@ -463,18 +626,37 @@ class LLMClient:
                 parsed = _parse_findings_json(cached, unit)
                 if parsed is not None:
                     self.cache_hits += 1
+                    dropped_findings.model_reply(unit, cached, _extract_json_array(cached))
                     return parsed
+        q = self.batch_queue
+        if q is not None and key and self.provider == "anthropic":
+            # A background audit: the miss waits for a batch (the review lands in the cache when it is
+            # harvested), so the file is unreviewed for now. A key a batch already tried gets one call now.
+            if key in q.inflight:
+                q.files[key] = unit.file_path
+                q.wait_on(key, q.inflight[key])
+                self.unreviewed_files.add(unit.file_path)
+                return []
+            if key not in q.tried:
+                model_scope.check(unit.repo, self.provider, endpoint=self.endpoint)
+                q.items[key] = self.request_params(self.build_prompt_blocks(unit, repo_path))
+                q.notes[key], q.files[key] = unit.repo, unit.file_path
+                self.unreviewed_files.add(unit.file_path)
+                return []
         if self.cache_only:
             self.cache_misses += 1
             self.unreviewed_files.add(unit.file_path)
             return []
         self._note = unit.repo
-        response = self.generate(self.build_prompt_blocks(unit, repo_path))
+        response = self.generate(self.build_prompt_blocks(unit, repo_path), repo=unit.repo)
         parsed_ok = bool(response) and _parse_findings_json(response, unit) is not None
         if self.cache and parsed_ok:
             self.cache.put(key, self.model, response)
         if not parsed_ok:  # over budget, backend down or unparseable: heuristics at most
             self.unreviewed_files.add(unit.file_path)
+            if q is not None:
+                q.failed_files.add(unit.file_path)
+        dropped_findings.model_reply(unit, response or "", _extract_json_array(response) if response else None)
         return self.findings_from_response(response, unit)
 
     def findings_from_response(self, response: str, unit: CodeUnit) -> list[Finding]:
@@ -491,6 +673,98 @@ class LLMClient:
                     unit.id, self.provider, self.model, response,
                 )
         return _heuristic_findings(unit)
+
+
+def anthropic_sdk_client(*, api_key: str | None = None, base_url: str | None = None,
+                         max_retries: int | None = None, timeout: float | None = None) -> Any:
+    """Build an Anthropic SDK client inside the gateway (#760)."""
+    import anthropic
+
+    kwargs: dict[str, Any] = {}
+    if max_retries is not None:
+        kwargs["max_retries"] = max_retries
+    if api_key is not None:
+        kwargs["api_key"] = api_key
+    if base_url is not None:
+        kwargs["base_url"] = base_url
+    if timeout is not None:
+        kwargs["timeout"] = timeout
+    return anthropic.Anthropic(**kwargs)
+
+
+def probe_provider_key(provider: str, *, timeout: float = 10.0) -> str:
+    """'' when xAI or Gemini answers its free model list on the configured key, else why not (never the key)."""
+    from auditor.providers import api_key
+
+    key = api_key(provider)
+    url, headers = {
+        "xai": ("https://api.x.ai/v1/models", {"Authorization": f"Bearer {key}"}),
+        "gemini": ("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", {"x-goog-api-key": key}),
+    }[provider]
+    try:
+        status = requests.get(url, headers=headers, timeout=timeout).status_code
+    except requests.RequestException as exc:
+        return f"{provider}: {type(exc).__name__}"
+    return "" if status == 200 else f"{provider} answered HTTP {status}"
+
+
+def probe_anthropic_model(model: str, *, api_key: str | None = None, base_url: str | None = None,
+                          timeout: float = 15.0) -> str:
+    """'' when ``count_tokens`` for *model* succeeds, else why not. Free (Anthropic doesn't bill it)."""
+    try:
+        anthropic_sdk_client(api_key=api_key, base_url=base_url, max_retries=1, timeout=timeout).messages.count_tokens(
+            model=model, messages=[{"role": "user", "content": "ping"}])
+    except Exception as exc:  # noqa: BLE001 — any failure here means every call on this model fails too
+        return f"{type(exc).__name__}: {str(exc)[:300]}"
+    return ""
+
+
+def _screen_anthropic_params(params: dict[str, Any], *, where: str) -> dict[str, Any]:
+    screened = dict(params)
+    if "messages" in screened:
+        screened["messages"] = secret_screen.screen_request(screened["messages"], where=where)
+    if "system" in screened and screened["system"] is not None:
+        screened["system"] = secret_screen.screen_request(screened["system"], where=where)
+    return screened
+
+
+def _record_anthropic_usage(led: Any, lane: str, model: str, msg: Any, *, note: str) -> float:
+    billed_model = getattr(msg, "model", None) or model
+    record = getattr(led, "record_usage_or_refuse", led.record_usage)
+    return float(record(lane, billed_model, msg.usage, note=note))
+
+
+def anthropic_create(lane: str, model: str, *, note: str = "", client: Any = None,
+                     max_retries: int = 4, ledger: Any = None, **params: Any) -> tuple[Any, float]:
+    """Check *lane* and *model* caps, screen request text, send an Anthropic Messages call, and record spend.
+
+    Raises :class:`BudgetExceeded` before building a client or sending a request when over cap (#760).
+    Returns ``(message, cost_usd)``.
+    """
+    led = ledger or get_ledger()
+    led.check(lane, model)
+    screened = _screen_anthropic_params(params, where=note or lane)
+    cl = client if client is not None else anthropic_sdk_client(max_retries=max_retries)
+    msg = cl.messages.create(model=model, **screened)
+    usd = _record_anthropic_usage(led, lane, model, msg, note=note)
+    return msg, usd
+
+
+def anthropic_stream(lane: str, model: str, *, note: str = "", client: Any = None,
+                     max_retries: int = 4, ledger: Any = None, **params: Any) -> tuple[Any, float]:
+    """Check *lane* and *model* caps, screen request text, stream an Anthropic Messages call, and record spend.
+
+    Raises :class:`BudgetExceeded` before building a client or sending a request when over cap (#760).
+    Returns ``(final_message, cost_usd)``.
+    """
+    led = ledger or get_ledger()
+    led.check(lane, model)
+    screened = _screen_anthropic_params(params, where=note or lane)
+    cl = client if client is not None else anthropic_sdk_client(max_retries=max_retries)
+    with cl.messages.stream(model=model, **screened) as stream:
+        msg = stream.get_final_message()
+    usd = _record_anthropic_usage(led, lane, model, msg, note=note)
+    return msg, usd
 
 
 def _anthropic_base_url(endpoint: str) -> str | None:
@@ -550,6 +824,8 @@ def _parse_findings_json(raw: str, unit: CodeUnit) -> list[Finding] | None:
         if not isinstance(item, dict):
             continue
         severity = str(item.get("severity", "LOW")).upper()
+        # model prose, stored and briefed: a credential that slipped past the request screen goes no further (#759)
+        where = f"finding {unit.id}:{idx}"
         findings.append(
             Finding(
                 id=f"llm:{unit.id}:{idx}",
@@ -557,11 +833,12 @@ def _parse_findings_json(raw: str, unit: CodeUnit) -> list[Finding] | None:
                 severity=severity if severity in {"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"} else "LOW",
                 repo=unit.repo,
                 file_path=unit.file_path,
-                line=_safe_line(item.get("line"), unit.start_line),
-                title=str(item.get("title", "LLM finding")),
-                description=str(item.get("description", "")),
+                line=finding_line(item.get("line"), unit),
+                title=secret_screen.redact(str(item.get("title", "LLM finding")), where=where),
+                description=secret_screen.redact(str(item.get("description", "")), where=where),
                 evidence=unit.symbol,
-                recommendation=str(item.get("recommendation", "Review and remediate.")),
+                recommendation=secret_screen.redact(str(item.get("recommendation", "Review and remediate.")),
+                                                    where=where),
                 source="llm",
             )
         )
@@ -574,7 +851,7 @@ def _parse_findings_json(raw: str, unit: CodeUnit) -> list[Finding] | None:
 # `todos`), and a bare print( call (not pprint/fingerprint/blueprint/obj.print).
 _HEURISTIC_RULES: list[tuple[str, str, str, re.Pattern[str]]] = [
     ("hardcoded_secret", "HIGH", "Potential hardcoded secret", re.compile(
-        r"""\b\w*(?:password|passwd|secret|api_?key|token)\w*['"]?\s*(?::\s*[\w\[\], .]+?\s*=|[:=])\s*[rbuf]?(['"])[^'"\s]{4,}\1""",
+        r"""\b\w*(?:password|passwd|secret|api_?key|token)\w*['"]?\s*(?::\s*[\w\[\], .]+?\s*=|[:=])\s*[rbuf]?(['"])(?P<secret>[^'"\s]{4,})\1""",
         re.IGNORECASE)),
     ("todo_tech_debt", "LOW", "TODO marker found", re.compile(
         r"(?:#|//|/\*|^\s*\*)\s*(?:TODO|FIXME)\b", re.IGNORECASE | re.MULTILINE)),
@@ -593,8 +870,10 @@ def _heuristic_findings(unit: CodeUnit) -> list[Finding]:
         line = source_line(unit, offset)  # a module unit's text isn't contiguous in the file
         shown = text
         if kind == "hardcoded_secret":
-            # Findings are stored and served: never copy the secret literal itself.
-            shown = text[: m.end(1)] + "***" + text[m.end() - 1 :]
+            # Findings are stored and served: never copy the secret literal itself. Mask the rule's
+            # `secret` group, or the whole match for a rule without one.
+            start, end = m.span("secret") if "secret" in pattern.groupindex else m.span()
+            shown = text[:start] + "***" + text[end:]
         evidence = shown.split("\n")[offset].strip()[:200] if text else unit.symbol
         findings.append(
             Finding(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import auditor.agent_pack  # ValidatedPass is looked up at call time: these files must load on dev
 from auditor import revalidate
 from auditor.agent_pack import load_pack, update_pack_status, write_pack
 from tests.test_agent_pack import _mk_pack
@@ -15,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def _script():
     spec = importlib.util.spec_from_file_location("backfill_pack_evidence", ROOT / "scripts" / "backfill_pack_evidence.py")
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    spec.loader.exec_module(mod)
     return mod
 
 
@@ -28,7 +29,7 @@ def _validated(out: Path, pid: str, status: str, note: str, evidence: dict | Non
     write_pack(_mk_pack(pid), out)
     update_pack_status(out, pid, "claimed", "agent A")
     update_pack_status(out, pid, status, note, verification_updates={"evidence": evidence} if evidence else None,
-                       via_validate_patch=True)  # stands in for a validate_patch result
+                       via_validate_patch=auditor.agent_pack.ValidatedPass("r", pack_id=pid))
 
 
 def test_a_rescan_keeps_the_evidence_exactly(tmp_path: Path) -> None:

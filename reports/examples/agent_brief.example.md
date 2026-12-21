@@ -43,4 +43,4 @@ Pass the command as a list of arguments and drop `shell=True`, so input can't ad
 ## Done means
 - Add or change a test that fails on `dev` and passes with your fix; validate_patch runs it on both trees. Without one the pack becomes `unverified`. If no test can exercise the behaviour, pass `evidence_waiver` with the reason.
 
-Do not auto-merge. Prefer minimal patches with citations.
+Merge only as the house rules say: through the server's merge route. Prefer minimal patches with citations.

@@ -16,8 +16,10 @@ import conductor.scanners as sc
 
 def _alive(pid: int) -> bool:
     try:
+        # The process can exit after open() and before read(): /proc then raises
+        # ProcessLookupError (ESRCH) rather than FileNotFoundError. It is gone.
         stat = Path(f"/proc/{pid}/stat").read_text()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return False
     return stat.rsplit(")", 1)[1].split()[0] != "Z"  # a zombie has already exited
 

@@ -1,0 +1,686 @@
+"""Open agent PRs waiting on validate_patch evidence a re-run can give: re-validate them nightly.
+
+An agent that fixes a pack but can't get validate_patch to finish (the validator's test run timed out,
+its environment couldn't run the suite) has no evidence to resolve the pack with, so it opens its PR as
+a draft (auditor/house_rules.md §2) and moves on. The server labels it ``needs-evidence`` with the reason
+(``auditor/pr_labels.py``, #1456; ``awaiting-evidence`` was the old name, still selected). Before this, such a PR
+waited for a person to re-run validate_patch by hand once the validator was fixed.
+
+Each night (``run_quietly``, from the nightly pipeline; ``ai-audit awaiting-evidence`` by hand) this:
+
+1. finds the open PRs labelled ``needs-evidence`` in the scanned repos, except those labelled ``needs-human`` or
+   carrying a reason only a new commit can clear (``test-missing``, ``test-failing``);
+2. takes each PR's change from GitHub (the compare diff from its base branch to its head) and the merge
+   base it applies to, and the packs it names (``Pack:`` trailers and pack ids in the body);
+3. sends that to ``POST /audit/validate_patch`` with ``base_ref`` = the merge base. The API runs the
+   evidence bar as usual and resolves each pack that passes with evidence: nothing here resolves a pack;
+4. acts on the result:
+
+   * **proven** (passed, every pack resolved): mark the PR ready for review, drop the evidence labels, then comment
+     with each pack's evidence. Ready goes before the label drop, and both go before the comment: a
+     comment posted first survives a failed label update, and the next night selects that PR again and
+     posts the same verdict; dropping the label before ready leaves a proven draft unselected, still a
+     draft, with no comment. A comment that fails after the label change puts the label back (and, on a
+     handoff, takes ``needs-human`` off) so that night still selects it; leaving the change in place
+     would drop the PR from the selection with the verdict never posted. It never merges: that stays
+     with ``/audit/autonomy/decide``.
+   * **env** (timed out or skipped again): leave it labelled and try again next night. After
+     ``MAX_ENV_FAILURES`` such runs on the same head commit, hand it to a person with the reason: retrying one
+     commit on one validator forever changes nothing.
+   * **failed** (a test failed), **weak** (passed, but a pack wasn't resolved), **unrunnable** (skipped for a
+     reason a retry won't change, such as no project to run), **rejected** (a 4xx other than 409 or 429, which
+     retry uncounted like a 5xx other than 504; 408 and 504 count like a timeout), **no_packs**, **no_patch**: hand it
+     to a person.
+
+   A handoff adds ``needs-human`` and the reason now known (``test-failing``, ``test-missing``, ``test-timeout``,
+   ``test-env-error``, ``evidence-stale``: :func:`verdict_labels`) and keeps ``needs-evidence`` on, so the PR shows
+   both: a person to act, and the evidence still missing.
+
+A new commit on the PR resets its count. Only a PR without ``needs-human`` is selected, and a PR drafted for
+another reason (auth, secrets, migrations, data deletion) carries it. A draft is marked ready on proof only when it
+waited on evidence alone (``pr_labels.may_ready``: its ``Draft:`` line says ``evidence`` and nothing else, or it has no
+line and the old ``awaiting-evidence`` label); any other draft stays one, with its evidence labels cleared.
+``awaiting_evidence.json`` keeps each PR's outcome and its count.
+Nothing here writes a pack, a mirror, or anything that gates packs or decides autonomy.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Protocol
+
+from auditor import http_open, limits, pr_labels
+from auditor.fsutil import atomic_write_text
+
+logger = logging.getLogger(__name__)
+
+LABEL = pr_labels.NEEDS_EVIDENCE
+LEGACY = pr_labels.LEGACY_EVIDENCE  # the old name, still selected until the label sweep has swapped it
+NEEDS_HUMAN = pr_labels.NEEDS_HUMAN
+# Evidence a re-run can't change: the PR waits for a new commit (a test written, a failure fixed), not for a night.
+NOT_RERUN = frozenset({pr_labels.TEST_MISSING, pr_labels.TEST_FAILING})
+REPORT_NAME = "awaiting_evidence.json"
+MAX_ENV_FAILURES = 3
+# 4xx a later night can clear (429: every validation slot busy). 408 is no answer in time and counts like a timeout.
+# Any other 4xx is the request itself (an unknown pack, a bad diff).
+_RETRYABLE_CLIENT_ERRORS = frozenset({409, 429})
+PR_COMMITS_CAP = 250  # GitHub lists no more of a PR's commits than this
+PR_FILES_CAP = 3000  # nor more of its files than this
+# A pr-summary table row (trailers.summary_markdown) names its pack whatever the id's shape.
+_PACK_ROW_RE = re.compile(r"^\|\s*`(pack-[a-z0-9][a-z0-9-]*)`", re.MULTILINE)
+# What a retry can fix: the run ran out of time, or the validator host couldn't set up isolation this time. Any
+# other skip ("no recognised project type", #405) is the same on every run, so it goes to a person at once.
+_ENV_MARKERS = ("timed out", "timeout", "network isolation failed", "isolation is unavailable")
+
+Poster = Callable[[dict[str, Any]], dict[str, Any]]
+
+
+class Hub(Protocol):
+    """The GitHub calls this needs; ``GitHubHub`` is the real one, tests pass a fake."""
+
+    def open_prs(self, owner: str, label: str, *, query: str = "") -> list[dict[str, Any]]: ...
+    def compare(self, slug: str, base: str, head: str) -> tuple[str, str]: ...
+    def comment(self, slug: str, number: int, body: str) -> None: ...
+    def labels(self, slug: str, number: int, *, add: list[str], remove: list[str]) -> None: ...
+    def mark_ready(self, node_id: str) -> None: ...
+
+
+@dataclass
+class Outcome:
+    url: str
+    repo: str
+    number: int
+    head: str
+    result: str = ""  # proven | env | escalated | failed | weak | rejected | unrunnable | no_packs | no_patch | error | dry_run
+    detail: str = ""
+    packs: list[str] = field(default_factory=list)
+    evidence: dict[str, str] = field(default_factory=dict)
+    env_failures: int = 0
+    held: dict[str, str] = field(default_factory=dict)  # sensitive labels a proven draft keeps it a draft for
+    kept_draft: bool = False  # a proven draft left a draft: its Draft: line waits on more than evidence
+
+
+def pack_ids(pr: dict[str, Any]) -> list[str]:
+    """The packs a PR names: its commits' ``Pack:`` trailers, then pack ids in its body: those in the pr-summary table,
+    and finding ids (``pack-<repo>-<10 hex>``) anywhere. Any other ``pack-`` word in prose ("pack-loop") is not an id:
+    read as one, it can never resolve, so the PR would go to a person."""
+    from auditor.trailers import PACK_ID_RE
+    from auditor.trailers import pack_ids as trailer_ids
+
+    found: list[str] = []
+    for msg in pr.get("messages") or []:
+        found += trailer_ids(msg)
+    body = pr.get("body") or ""
+    found += _PACK_ROW_RE.findall(body) + PACK_ID_RE.findall(body)
+    seen: list[str] = []
+    for pid in found:
+        if pid not in seen:
+            seen.append(pid)
+    return seen
+
+
+def classify(body: dict[str, Any], packs: list[str]) -> tuple[str, str, dict[str, str]]:
+    """``(result, detail, {pack: evidence})`` for one validate_patch response."""
+    rows = body.get("packs") or ([body["pack"]] if body.get("pack") else [])
+    evidence = {str(p.get("id")): str(p.get("evidence") or "") for p in rows
+                if isinstance(p, dict) and p.get("status") == "resolved"}
+    if not body.get("patch_applied", True):
+        return "no_patch", "the PR's diff didn't apply to its merge base: " + str(body.get("patch_error") or "")[:200], {}
+    if body.get("passed"):
+        missing = [p for p in packs if p not in evidence]
+        if missing:
+            why = "; ".join(f"{p.get('id')}: {p.get('reason') or 'not resolved'}" for p in rows
+                            if isinstance(p, dict) and p.get("id") in missing)
+            return "weak", (why or f"not resolved: {', '.join(missing)}")[:500], evidence
+        return "proven", "; ".join(f"{p}: {e}" for p, e in evidence.items()), evidence
+    errors = " ".join(str(e) for e in body.get("errors") or [])
+    skipped = str(body.get("skipped_reason") or "")
+    if any(m in f"{errors} {skipped}".lower() for m in _ENV_MARKERS):
+        return "env", (errors or skipped)[:300], {}
+    if body.get("skipped"):
+        return "unrunnable", f"validate_patch skipped it, and would again: {skipped or 'no reason given'}"[:500], {}
+    summary = "; ".join(str(s) for s in (body.get("failure_summary") or [])[:3])
+    return "failed", (summary or errors or "validation did not pass")[:500], {}
+
+
+_HANDOFF_REASON = {"failed": pr_labels.TEST_FAILING, "weak": pr_labels.TEST_MISSING,
+                   "unrunnable": pr_labels.TEST_ENV_ERROR, "no_patch": pr_labels.EVIDENCE_STALE,
+                   "rejected": pr_labels.EVIDENCE_STALE, "no_packs": pr_labels.EVIDENCE_STALE}
+
+
+def verdict_labels(o: Outcome, current: list[str]) -> tuple[list[str], list[str]]:
+    """``(add, remove)`` for a verdict on a PR carrying *current*. Proven: every evidence label off, and respects
+    ``hold-lifted`` so a person's lifted hold is never re-added. Otherwise the PR goes to a person with both flags on
+    (#1456): ``needs-human``, and ``needs-evidence`` with the reason now known, in place of the reasons a re-run could
+    have cleared."""
+    have_lower = {str(c).lower() for c in current}
+    if o.result == "proven":
+        # a sensitive diff the labels missed: proof clears the evidence flags, never the hold (#1456),
+        # unless a person explicitly added hold-lifted.
+        lifted = pr_labels.HOLD_LIFTED in have_lower
+        held = [] if lifted else [x for x in ((NEEDS_HUMAN, *o.held) if o.held else ()) if x.lower() not in have_lower]
+        return held, [x for x in (LABEL, LEGACY, *sorted(pr_labels.EVIDENCE_REASONS)) if x.lower() in have_lower]
+    reason = _HANDOFF_REASON.get(o.result) or (
+        pr_labels.TEST_TIMEOUT if any(m in o.detail.lower() for m in ("timed out", "timeout", "in time"))
+        else pr_labels.TEST_ENV_ERROR)
+    add = [x for x in (NEEDS_HUMAN, LABEL, reason) if x.lower() not in have_lower]
+    remove = [x for x in (LEGACY, *sorted(pr_labels.REVALIDATE)) if x.lower() in have_lower and x != reason]
+    return add, remove
+
+
+def _comment(o: Outcome, *, hold_lifted: bool = False) -> str:
+    if o.result == "proven":
+        rows = "\n".join(f"| `{p}` | {o.evidence.get(p, '')} |" for p in o.packs)
+        if o.held:
+            note = (f"`{pr_labels.HOLD_LIFTED}` respected, `{NEEDS_HUMAN}` not re-added"
+                    if hold_lifted else f"`{NEEDS_HUMAN}` added")
+            then = f"it stays a draft for a person: {next(iter(o.held.values()))} ({note})"
+        elif o.kept_draft:
+            then = "it stays a draft: its `Draft:` line waits on more than evidence, or it has none"
+        else:
+            then = "marked ready for review"
+        return (f"validate_patch passed on this PR's diff (head `{o.head[:12]}`), so it is no longer waiting for "
+                f"evidence: label `{LABEL}` removed, {then}.\n\n| Pack | Evidence |\n|---|---|\n{rows}\n\n"
+                "Merging still follows `/audit/autonomy/decide`.")
+    why = {"escalated": f"validate_patch couldn't finish {o.env_failures} times on head `{o.head[:12]}`",
+           "failed": "validate_patch ran and a test failed",
+           "weak": "validate_patch passed but did not resolve every pack",
+           "no_packs": "this PR names no pack (no `Pack:` trailer and no pack id in its body)",
+           "no_patch": "this PR's diff couldn't be validated",
+           "rejected": "the audit API refused the validation request",
+           "unrunnable": "validate_patch can't run this PR's checks, and retrying won't change that"}.get(o.result, o.result)
+    return (f"{NEEDS_HUMAN}: {why}, so the nightly re-validation (`ai-audit awaiting-evidence`) has handed this "
+            f"PR to a person.\n\n{o.detail}\n\nThe way past: fix the cause and push (the next night re-validates "
+            f"a new head), or re-run validate_patch by hand; a person takes `{NEEDS_HUMAN}` off.")
+
+
+def _client_timeout(exc: BaseException) -> bool:
+    """Whether a POST failed by waiting too long for the answer (the server may still be running it)."""
+    if isinstance(exc, urllib.error.HTTPError):
+        # 504: a proxy timed out waiting for the upstream, so the run may still be going.
+        # 408: no complete answer; counted the same way so this commit is not retried forever.
+        return exc.code in (504, 408)
+    reason = getattr(exc, "reason", None)
+    return isinstance(exc, TimeoutError) or isinstance(reason, TimeoutError) or "timed out" in str(exc).lower()
+
+
+def _http_detail(exc: urllib.error.HTTPError) -> str:
+    try:
+        return exc.read().decode("utf-8", errors="replace")[:300]
+    except Exception:  # the code alone is enough to report
+        logger.warning("awaiting-evidence: the error body of a %s is unreadable", getattr(exc, "code", None),
+                       exc_info=True)
+        return str(exc.reason)
+
+
+Held = Callable[[str], dict[str, str]]
+
+
+def labels_hold(pr: dict[str, Any]) -> Held:
+    """The fallback *held* for a caller that passes none: the PR's own hold labels, without reading its diff."""
+    on = sorted(set(pr.get("labels") or []) & pr_labels.HUMAN_REASONS)
+    return lambda diff: {x: f"labelled {x}" for x in on}
+
+
+def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *,
+            timeout_s: int | None = None, dry_run: bool = False, held: Held | None = None) -> Outcome:
+    """Re-validate one labelled PR and act on the result. *state* is its saved record (count, head). *timeout_s* is
+    per test run (default ``validate.test_timeout_s``). *held* (``pr_labeller.held_for``) gives the ``touches-*``
+    labels a diff earns: a proven draft with any stays a draft, with ``needs-human`` added."""
+    from auditor.validate_client import test_timeout_s
+
+    timeout_s = timeout_s or test_timeout_s()
+    o = Outcome(pr["url"], pr["repo"], int(pr["number"]), pr.get("head") or "")
+    o.packs = pack_ids(pr)
+    prev = state if state.get("head") == o.head else {}
+    o.env_failures = int(prev.get("env_failures") or 0)
+    if not o.packs:
+        o.result = "no_packs"
+    else:
+        try:
+            base, diff = hub.compare(pr["slug"], pr["base_branch"], o.head)
+        except Exception as exc:  # a GitHub hiccup retries next night
+            logger.warning("awaiting-evidence: %s compare failed: %s", pr.get("slug"), exc, exc_info=True)
+            o.result, o.detail = "error", f"compare failed: {exc}"[:300]
+            return o
+        o.held = (held or labels_hold(pr))(diff)
+        if not diff.strip() or not base:
+            o.result, o.detail = "no_patch", "GitHub returned no diff or no merge base for this PR"
+        elif dry_run:
+            o.result, o.detail = "dry_run", f"would validate {len(diff)} bytes of diff on {base[:12]}"
+            return o
+        else:
+            try:
+                body = post({"repo": pr["repo"], "patch": diff, "pack_ids": o.packs, "base_ref": base,
+                             "timeout_s": timeout_s, "agent": "ai-audit:awaiting-evidence"})
+            except Exception as exc:  # noqa: BLE001 — the API being down retries next night, uncounted
+                code = exc.code if isinstance(exc, urllib.error.HTTPError) else None
+                if _client_timeout(exc):
+                    # no answer in time (a client timeout, a 408, or a proxy 504): counted like a run that
+                    # timed out, so it can't retry this commit every night
+                    o.result, o.detail = "env", f"validate_patch didn't answer in time: {exc}"[:300]
+                    o.env_failures += 1
+                    if o.env_failures >= MAX_ENV_FAILURES:
+                        o.result = "escalated"
+                elif (isinstance(exc, urllib.error.HTTPError) and 400 <= exc.code < 500
+                      and exc.code not in _RETRYABLE_CLIENT_ERRORS):
+                    # the request itself is wrong (an unknown pack, a bad diff): resending won't help
+                    o.result, o.detail = "rejected", f"validate_patch answered {exc.code}: {_http_detail(exc)}"[:500]
+                else:
+                    # 409/429, a 5xx other than 504, or the API down: resending next night can succeed
+                    o.result = "error"
+                    o.detail = f"validate_patch answered {code}" if code else f"validate_patch failed: {exc}"[:300]
+                    return o
+            else:
+                o.result, o.detail, o.evidence = classify(body, o.packs)
+                if o.result == "env":
+                    o.env_failures += 1
+                    if o.env_failures >= MAX_ENV_FAILURES:
+                        o.result = "escalated"
+    if dry_run or o.result in ("env", "error"):
+        return o
+    slug, n = pr["slug"], o.number
+    try:
+        # Comment last, and (for a draft) ready before the label drop. A comment posted first survives a
+        # failed label update, and the PR still carries LABEL, so the next night re-validates and posts
+        # the same verdict again. Dropping LABEL before mark_ready does the opposite: ready is a second
+        # call, and if it fails the draft is unlabelled, still a draft, uncommented, and never selected.
+        add, remove = verdict_labels(o, pr.get("labels") or [])
+        if o.result == "proven" and pr.get("draft") and pr.get("node_id") and not o.held:
+            if pr_labels.may_ready(pr_labels.draft_reasons(pr.get("body")), pr.get("labels") or []):
+                hub.mark_ready(pr["node_id"])
+            else:
+                o.kept_draft = True  # its Draft: line names something besides evidence, or it has none
+        hub.labels(slug, n, add=add, remove=remove)
+    except Exception as exc:  # a failure before the label change leaves the PR selected, so the next night retries it
+        logger.warning("awaiting-evidence: PR update failed: %s", exc, exc_info=True)
+        o.detail = f"{o.detail} (PR update failed: {exc})"[:500]
+        return o
+    try:
+        lifted = pr_labels.HOLD_LIFTED in {str(x).lower() for x in (pr.get("labels") or [])}
+        hub.comment(slug, n, _comment(o, hold_lifted=lifted))
+    except Exception as exc:
+        # The label change stuck and the comment did not. Put the selection back: what came off back on, and what
+        # went on (needs-human) off, or the next night skips the PR (run ignores needs-human) and the verdict is never
+        # posted. A label the PR already had stays.
+        logger.warning("awaiting-evidence: PR update failed: %s", exc, exc_info=True)
+        o.detail = f"{o.detail} (PR update failed: {exc})"[:500]
+        try:
+            had = set(pr.get("labels") or [])
+            hub.labels(slug, n, add=remove, remove=[a for a in add if a not in had])
+        except Exception:
+            logger.warning("awaiting-evidence: could not restore labels on %s#%s", slug, n, exc_info=True)
+    return o
+
+
+def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None = None, owner: str = "smk762",
+        repos: set[str] | None = None, limit: int = 0, timeout_s: int | None = None,
+        dry_run: bool = False, held: Held | None = None) -> dict[str, Any]:
+    from auditor.validate_client import test_timeout_s
+
+    timeout_s = timeout_s or test_timeout_s()
+    out = Path(output_dir)
+    try:
+        saved = dict(json.loads((out / REPORT_NAME).read_text(encoding="utf-8")).get("prs") or {})
+    except (OSError, ValueError):
+        saved = {}
+    if hub is None:
+        hub = GitHubHub()
+    if repos is None:
+        from auditor.repo_paths import MirrorsUnreadable, suite_repos
+
+        try:
+            repos = suite_repos()
+        except MirrorsUnreadable as exc:  # skip, said why: never re-validate every labelled PR under the owner (#921)
+            logger.warning("awaiting-evidence skipped: %s", exc)
+            return {"at": datetime.now(UTC).isoformat(), "dry_run": dry_run, "prs": saved, "counts": {},
+                    "outcomes": [], "skipped": str(exc)}
+    if post is None:
+        from auditor.validate_client import api_poster, request_timeout_s
+
+        post = api_poster(timeout_s=request_timeout_s(timeout_s), origin="awaiting-evidence")
+    found: dict[str, dict[str, Any]] = {}
+    search_errors: dict[tuple[str, str], Outcome] = {}
+    for name in (LABEL, LEGACY):
+        batch = (
+            hub.open_prs(owner, name, repos=repos, tolerate_errors=True)
+            if isinstance(hub, GitHubHub)
+            else hub.open_prs(owner, name)
+        )
+        for p in batch:
+            if p.get("error"):
+                url = str(p.get("url") or "")
+                detail = str(p["error"])[:300]
+                search_errors.setdefault(
+                    (url, detail),
+                    Outcome(url=url, repo=str(p.get("repo") or ""), number=0, head="", result="error", detail=detail),
+                )
+            else:
+                found[p["url"]] = p
+    prs = [p for p in found.values() if p.get("repo") in repos]
+    prs = [p for p in prs if selected(p, saved)]
+    if limit:
+        prs = prs[:limit]
+    outcomes = [process(p, hub, post, saved.get(p["url"]) or {}, timeout_s=timeout_s, dry_run=dry_run, held=held)
+                for p in prs]
+    outcomes.extend(search_errors.values())
+    now = datetime.now(UTC).isoformat()
+    for o in outcomes:
+        if o.result == "env":
+            # keep a handoff's result: without it, a timed-out retry of a handed-off PR ends its retries for good
+            kept = {"result": (saved.get(o.url) or {}).get("result")} if (saved.get(o.url) or {}).get("result") else {}
+            saved[o.url] = {"head": o.head, "env_failures": o.env_failures, "at": now, **kept}
+        elif o.result in ("proven", "dry_run", "error") or dry_run:
+            if o.result == "proven":
+                saved.pop(o.url, None)
+        else:  # handed to a person: remembered by head, so a new commit is re-validated (selected)
+            saved[o.url] = {"head": o.head, "result": o.result, "at": now}
+    counts: dict[str, int] = {}
+    for o in outcomes:
+        counts[o.result] = counts.get(o.result, 0) + 1
+    report = {"at": now, "dry_run": dry_run, "prs": saved, "counts": counts,
+              "outcomes": [asdict(o) for o in outcomes]}
+    if not dry_run:
+        atomic_write_text(out / REPORT_NAME, json.dumps(report, indent=1))
+    return report
+
+
+def selected(pr: dict[str, Any], saved: dict[str, Any]) -> bool:
+    """Whether the pass takes *pr* tonight. Never one a person holds (``needs-human`` or ``human-only``). One with a
+    reason only a new commit clears (``test-missing``, ``test-failing``) only when this pass handed it over on another
+    head: the handoff says the next night re-validates a new head. A sweep's own such label is never taken, or a
+    re-run would hand a PR it never drafted to a person."""
+    labels = {str(x).lower() for x in (pr.get("labels") or [])}
+    if NEEDS_HUMAN in labels or pr_labels.HUMAN_ONLY in labels:
+        return False
+    if NOT_RERUN & labels:
+        prev = saved.get(pr["url"]) or {}
+        return bool(prev.get("result")) and prev.get("head") != pr.get("head")
+    return True
+
+
+def enabled() -> bool:
+    return os.getenv("AI_AUDIT_AWAITING_EVIDENCE", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def run_quietly(output_dir: str | Path | None = None, *, held: Held | None = None) -> dict[str, Any]:
+    """Pipeline tail: at most ``nightly.awaiting_evidence_prs`` PRs a night (config/limits.yaml; each validation can
+    take up to three test runs of ``validate.test_timeout_s``). Never raises."""
+    if not enabled():
+        return {"skipped": "AI_AUDIT_AWAITING_EVIDENCE=0"}
+    try:
+        r = run(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports",
+                limit=limits.count("nightly.awaiting_evidence_prs"), held=held)
+        return {"skipped": r["skipped"]} if r.get("skipped") else dict(r["counts"])
+    except Exception as exc:  # pipeline tail: never raises, the error is in the result
+        logger.warning("awaiting-evidence pass failed: %s", exc, exc_info=True)
+        return {"error": str(exc)[:300]}
+
+
+# ── GitHub ───────────────────────────────────────────────────────────────────
+
+_SEARCH = """query($q: String!, $cursor: String) {
+  search(query: $q, type: ISSUE, first: 50, after: $cursor) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest {
+      id number url isDraft body headRefOid baseRefName
+      repository { name nameWithOwner }
+      labels(first: 30) { nodes { name } }
+      commits(last: 100) { pageInfo { hasPreviousPage } nodes { commit { message } } }
+    } }
+  }
+}"""
+
+
+class GitHubHub:
+    """REST and GraphQL with the API's GitHub token (``auditor.github_auth``)."""
+
+    def __init__(self, token: str = "", api: str = "https://api.github.com") -> None:
+        from auditor.github_auth import github_token
+
+        self.token = token or github_token()
+        if not self.token:
+            raise RuntimeError("GITHUB_TOKEN (or GH_TOKEN) is required to re-validate awaiting-evidence PRs")
+        self.api = api
+
+    def _call(self, method: str, path: str, body: Any = None, accept: str = "application/vnd.github+json") -> Any:
+        req = urllib.request.Request(self.api + path, method=method,
+                                     data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Authorization": f"Bearer {self.token}", "Accept": accept,
+                                              "Content-Type": "application/json",
+                                              "User-Agent": "ai-code-auditor-awaiting-evidence"})
+        with http_open.urlopen(req, timeout=60) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+        return raw if "diff" in accept else (json.loads(raw) if raw.strip() else {})
+
+    def _graphql(self, query: str, variables: dict[str, Any]) -> dict[str, Any]:
+        from auditor.pr_intel import github_graphql
+
+        return github_graphql(self.token)(query, variables)
+
+    def open_prs(
+        self,
+        owner: str,
+        label: str,
+        *,
+        query: str = "",
+        repos: set[str] | None = None,
+        tolerate_errors: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Open PRs under *owner* with *label* (none: any), narrowed by *query* and optionally to *repos*.
+        Scoped to ``repo:<owner>/<name>`` batches when *repos* is set so non-suite repos are never queried.
+        With *tolerate_errors*, errors reading one PR's commits or one batch are recorded on the returned rows
+        rather than aborting the rest."""
+        found: list[dict[str, Any]] = []
+        seen_urls: set[str] = set()
+        base_parts = [x for x in ("is:pr is:open", f'label:"{label}"' if label else "", query) if x]
+        base_q = " ".join(base_parts)
+        if repos is not None:
+            if not repos:
+                return []
+            scopes: list[str] = []
+            batch = ""
+            for r in sorted(repos):
+                tok = f"repo:{owner}/{r}"
+                cand = f"{batch} {tok}".strip()
+                if batch and len(base_q) + 1 + len(cand) > 220:
+                    scopes.append(batch)
+                    batch = tok
+                else:
+                    batch = cand
+            if batch:
+                scopes.append(batch)
+        else:
+            scopes = [f"user:{owner}"]
+
+        for scope in scopes:
+            q = f"{scope} {base_q}".strip()
+            cursor = None
+            for _ in range(10):
+                try:
+                    data = self._graphql(_SEARCH, {"q": q, "cursor": cursor})
+                except Exception as exc:
+                    if not tolerate_errors:
+                        raise
+                    logger.warning("open_prs search failed for %r: %s", scope, exc, exc_info=True)
+                    found.append({"url": scope, "repo": "", "error": f"search failed: {exc}"[:300]})
+                    break
+                search = data.get("search") or {}
+                for n in search.get("nodes") or []:
+                    if not n or not n.get("number"):
+                        continue
+                    repo_name = (n.get("repository") or {}).get("name") or ""
+                    if repos is not None and repo_name not in repos:
+                        continue
+                    url = n["url"]
+                    if url in seen_urls:
+                        continue
+                    seen_urls.add(url)
+                    try:
+                        msgs = self._search_messages(n)
+                    except Exception as exc:
+                        if not tolerate_errors:
+                            raise
+                        logger.warning("open_prs commits unreadable for %s: %s", url, exc, exc_info=True)
+                        found.append({"url": url, "repo": repo_name, "error": f"commits unreadable: {exc}"[:300]})
+                        continue
+                    found.append({
+                        "url": url, "number": n["number"], "node_id": n.get("id") or "",
+                        "draft": bool(n.get("isDraft")), "body": n.get("body") or "",
+                        "head": n.get("headRefOid") or "", "base_branch": n.get("baseRefName") or "dev",
+                        "repo": repo_name,
+                        "slug": (n.get("repository") or {}).get("nameWithOwner") or "",
+                        "labels": [x["name"] for x in ((n.get("labels") or {}).get("nodes") or []) if x],
+                        "messages": msgs,
+                    })
+                info = search.get("pageInfo") or {}
+                if not info.get("hasNextPage"):
+                    break
+                cursor = info.get("endCursor")
+        return found
+
+    def compare(self, slug: str, base: str, head: str) -> tuple[str, str]:
+        meta = self._call("GET", f"/repos/{slug}/compare/{base}...{head}")
+        diff = self._call("GET", f"/repos/{slug}/compare/{base}...{head}", accept="application/vnd.github.diff")
+        return str(((meta or {}).get("merge_base_commit") or {}).get("sha") or ""), diff
+
+    def pull(self, slug: str, number: int) -> dict[str, Any]:
+        """One PR as GitHub has it: title, draft, state, head sha, its commits' messages, its diff (the
+        three-dot diff from its base branch, as the PR page shows it) and ``files``: ``[{filename, status, sha}]``,
+        each file's blob at the head, or None when GitHub didn't serve the whole list. For
+        ``auditor/merge_trust.py``, which matches a binary file by its blob.
+
+        The four reads go out at once. Each opens its own connection, and where the resolver is slow the lookup
+        alone takes seconds, so one after another cost four of them on every ``/audit/autonomy/decide`` (19 s
+        measured). Nothing is cached: every call reads the PR as GitHub has it now."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="gh-pull") as ex:
+            meta_f = ex.submit(self._call, "GET", f"/repos/{slug}/pulls/{int(number)}")
+            commits_f = ex.submit(self._pr_commits, slug, number)
+            diff_f = ex.submit(self._call, "GET", f"/repos/{slug}/pulls/{int(number)}",
+                               accept="application/vnd.github.diff")
+            files_f = ex.submit(self._pr_files, slug, number)
+            meta, commits, diff, files = meta_f.result() or {}, commits_f.result(), diff_f.result(), files_f.result()
+        return {"title": str(meta.get("title") or ""), "draft": bool(meta.get("draft")),
+                "state": str(meta.get("state") or ""), "head": str((meta.get("head") or {}).get("sha") or ""),
+                "node_id": str(meta.get("node_id") or ""),
+                "body": str(meta.get("body") or ""),
+                "messages": [str((c.get("commit") or {}).get("message") or "") for c in commits
+                             if isinstance(c, dict)],
+                "diff": str(diff or ""), "files": files}
+
+    def _pr_files(self, slug: str, number: int) -> list[dict[str, str]] | None:
+        """Every file of a PR with its blob sha at the head, page by page; None when a page fails or the list
+        reaches ``PR_FILES_CAP`` (GitHub cuts it there), so nothing is matched on a partial list."""
+        files: list[dict[str, str]] = []
+        page = 1
+        try:
+            while True:
+                got = self._call("GET", f"/repos/{slug}/pulls/{int(number)}/files?per_page=100&page={page}") or []
+                if not isinstance(got, list):
+                    return None
+                files += [{"filename": str(f.get("filename") or ""), "status": str(f.get("status") or ""),
+                           "sha": str(f.get("sha") or "")} for f in got if isinstance(f, dict)]
+                if len(files) >= PR_FILES_CAP:
+                    return None
+                if len(got) < 100:
+                    return files
+                page += 1
+        except Exception as exc:  # noqa: BLE001 — no file list: a binary change then matches nothing (fails closed)
+            logger.info("PR files of %s#%s unavailable: %s", slug, number, exc)
+            return None
+
+    def _search_messages(self, node: dict[str, Any]) -> list[str]:
+        """Commit messages for one search hit. The query's ``commits(last: 100)`` is the whole list only when
+        its page says so; otherwise the REST list (``_pr_commits``), which raises rather than stop at GitHub's cap."""
+        conn = node.get("commits") or {}
+        nodes = conn.get("nodes") or []
+        info = conn.get("pageInfo") or {}
+        # No pageInfo: a full page is indistinguishable from a list that stopped at 100.
+        cut = bool(info.get("hasPreviousPage")) or ("hasPreviousPage" not in info and len(nodes) >= 100)
+        if cut:
+            slug = (node.get("repository") or {}).get("nameWithOwner") or ""
+            nodes = self._pr_commits(slug, int(node["number"]))
+        return [str((c.get("commit") or {}).get("message") or "") for c in nodes
+                if isinstance(c, dict) and c.get("commit")]
+
+    def _pr_commits(self, slug: str, number: int) -> list[Any]:
+        """Every commit of a PR, page by page. GitHub lists at most ``PR_COMMITS_CAP``; a PR that reaches it
+        raises rather than let trust be judged on commit messages that may be cut short."""
+        commits: list[Any] = []
+        page = 1
+        while True:
+            got = self._call("GET", f"/repos/{slug}/pulls/{int(number)}/commits?per_page=100&page={page}") or []
+            if not isinstance(got, list):
+                raise TypeError(f"GitHub's commits page {page} for {slug}#{number} is not a list")
+            commits.extend(got)
+            if len(commits) >= PR_COMMITS_CAP:
+                raise RuntimeError(f"{slug}#{number} lists {PR_COMMITS_CAP}+ commits, GitHub's most: "
+                                   "its commit messages can't all be read")
+            if len(got) < 100:
+                return commits
+            page += 1
+
+    def comment(self, slug: str, number: int, body: str) -> None:
+        from auditor import secret_screen
+
+        body = secret_screen.redact(body, where=f"comment {slug}#{number}")  # leaves the host (#759 task 3)
+        self._call("POST", f"/repos/{slug}/issues/{number}/comments", {"body": body})
+
+    def _delete_label(self, slug: str, number: int, name: str) -> None:
+        try:
+            self._call("DELETE", f"/repos/{slug}/issues/{number}/labels/{urllib.parse.quote(name, safe='')}")
+        except urllib.error.HTTPError as exc:
+            if exc.code != 404:  # already gone
+                raise
+
+    def _issue_label_names(self, slug: str, number: int) -> set[str] | None:
+        """Lowercased names on the issue, or None when they can't be read (a caller then can't tell what it added)."""
+        try:
+            got = self._call("GET", f"/repos/{slug}/issues/{number}/labels?per_page=100")
+        except Exception:
+            logger.warning("awaiting-evidence: couldn't read labels on %s#%s", slug, number, exc_info=True)
+            return None
+        if not isinstance(got, list) or len(got) >= 100:  # a full page may be cut: don't guess which names were already there
+            return None
+        return {str(x.get("name") or "").lower() for x in got if isinstance(x, dict)}
+
+    def labels(self, slug: str, number: int, *, add: list[str], remove: list[str]) -> None:
+        pr_labels.ensure(self, slug, add)  # colour and meaning from the one vocabulary; GitHub creates any it missed
+        # Add and remove are separate calls. needs-human alone takes the PR out of the nightly selection
+        # (run skips that label) even if awaiting-evidence is still on. If the remove then fails, undo the
+        # add so a failed update leaves the PR selected and the next night can still post the handoff.
+        # Only a name this call added: one a person put on during the validation must stay.
+        already = self._issue_label_names(slug, number) if add else set()
+        added = False
+        try:
+            if add:
+                self._call("POST", f"/repos/{slug}/issues/{number}/labels", {"labels": add})
+                added = True
+            for name in remove:
+                self._delete_label(slug, number, name)
+        except Exception:
+            if added:
+                for name in add:
+                    if already is not None and name.lower() in already:
+                        continue  # a person put it there during the validation; deleting it would drop their hold
+                    try:
+                        self._delete_label(slug, number, name)
+                    except Exception:
+                        logger.warning("awaiting-evidence: could not undo label %s on %s#%s",
+                                       name, slug, number, exc_info=True)
+            raise
+
+    def mark_ready(self, node_id: str) -> None:
+        self._graphql("mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) "
+                      "{ pullRequest { isDraft } } }", {"id": node_id})

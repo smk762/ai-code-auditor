@@ -13,15 +13,16 @@ the night before.
 from __future__ import annotations
 
 import json
-import re
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable
 
+from argus_cortex.fs import PathRefused, safe_join
 from sqlalchemy import func, select
 
 from auditor import ui
+from auditor.bombadil import SOURCE as BOMBADIL_SOURCE
 from auditor.db import AuditRun, FindingRecord, RepoRun, as_utc
 from auditor.finding_match import reworded_score
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict, resolve_run, run_to_dict
@@ -71,6 +72,7 @@ def _display_path(repo: str, path: str) -> str:
 
 def _finding_dict(r: FindingRecord) -> dict[str, Any]:
     return {
+        "id": r.id,  # stable while the run is stored: a run's rows are written once, when it finishes
         "repo": r.repo,
         "file_path": r.file_path,
         "path": _display_path(r.repo, r.file_path),
@@ -90,6 +92,11 @@ def _findings(session, run_id: str) -> list[dict[str, Any]]:
 def _sev_counts(findings: Iterable[dict[str, Any]]) -> dict[str, int]:
     c = Counter(f["severity"] for f in findings)
     return {s: c.get(s, 0) for s in SEVERITIES} | {k: v for k, v in c.items() if k not in SEVERITIES}
+
+
+def _complete_sev(counts: dict[str, int]) -> dict[str, int]:
+    """Every severity key, 0 where *counts* has none, so ``by_repo[repo]["CRITICAL"]`` is a number."""
+    return {s: int(counts.get(s, 0)) for s in SEVERITIES} | {k: int(v) for k, v in counts.items() if k not in SEVERITIES}
 
 
 def _sev_rank(f: dict[str, Any]) -> int:
@@ -112,15 +119,15 @@ def _baseline(session, run: AuditRun) -> AuditRun | None:
     ).scalars().all()
     for c in candidates:
         theirs = set((c.metadata_json or {}).get("scanned_repos") or [])
-        if not repos or not theirs or repos & theirs:
+        if repos & theirs or not (repos or theirs):  # an unscoped run only matches another unscoped one
             return c
     return None
 
 
-def _delta(current: list[dict[str, Any]], previous: list[dict[str, Any]], repos: set[str]) -> dict[str, Any]:
-    """New/fixed findings. Only repos this run scanned count, so a repo it skipped isn't 'fixed'."""
-    if repos:
-        previous = [f for f in previous if f["repo"] in repos]
+def _changed(current: list[dict[str, Any]], previous: list[dict[str, Any]]) -> tuple[
+        list[dict[str, Any]], list[dict[str, Any]], list[tuple[int, int]]]:
+    """The findings only in *current*, those only in *previous*, and which of them are one issue reworded (pairs of
+    positions in the two lists)."""
     cur_keys = {_key(f) for f in current}
     prev_keys = {_key(f) for f in previous}
     new = [f for f in current if _key(f) not in prev_keys]
@@ -135,17 +142,52 @@ def _delta(current: list[dict[str, Any]], previous: list[dict[str, Any]], repos:
          if (score := _reworded(n, fixed[fi])) > 0),
         reverse=True,
     )
+    pairs: list[tuple[int, int]] = []
     paired_new: set[int] = set()
     paired_fixed: set[int] = set()
     for _score, ni, fi in candidates:
         if ni not in paired_new and fi not in paired_fixed:
             paired_new.add(ni)
             paired_fixed.add(fi)
+            pairs.append((ni, fi))
+    return new, fixed, pairs
+
+
+def unreviewed(run: dict[str, Any], f: dict[str, Any]) -> bool:
+    """Whether *run* couldn't review all of the finding's file (over budget, cache-only miss): what it doesn't report
+    there is missing, not fixed."""
+    missed = ((run.get("extra") or {}).get("unreviewed_files") or {}).get(f["repo"]) or []
+    return f["path"] in missed or f["file_path"] in missed
+
+
+def _delta(current: list[dict[str, Any]], previous: list[dict[str, Any]], repos: set[str],
+           run: dict[str, Any] | None = None) -> dict[str, Any]:
+    """New/fixed findings. Only repos this run scanned count, so a repo it skipped isn't 'fixed', and nor is a
+    finding in a file *run* (``run_to_dict``'s) didn't review all of: those are ``not_reviewed`` (#985).
+    Bombadil findings are excluded: they attach to the newest run outside the scan (#1036)."""
+    current = [f for f in current if f.get("source") != BOMBADIL_SOURCE]
+    previous = [f for f in previous if f.get("source") != BOMBADIL_SOURCE]
+    if repos:
+        previous = [f for f in previous if f["repo"] in repos]
+    new, fixed, pairs = _changed(current, previous)
+    paired_new, paired_fixed = {ni for ni, _ in pairs}, {fi for _, fi in pairs}
+    gone = [f for i, f in enumerate(fixed) if i not in paired_fixed]
     return {
         "new": [f for i, f in enumerate(new) if i not in paired_new],
-        "fixed": [f for i, f in enumerate(fixed) if i not in paired_fixed],
-        "reworded": len(paired_new),
+        "fixed": [f for f in gone if not unreviewed(run or {}, f)],
+        "not_reviewed": [f for f in gone if unreviewed(run or {}, f)],
+        "reworded": len(pairs),
     }
+
+
+def counterpart(finding: dict[str, Any], mine: list[dict[str, Any]],
+                theirs: list[dict[str, Any]]) -> tuple[dict[str, Any], bool] | None:
+    """*finding* (one of *mine*) as another run reported it (*theirs*), and whether it was reworded; None if that run
+    didn't report it. The rows of its file are enough on both sides: pairs never cross a file."""
+    if same := next((f for f in theirs if _key(f) == _key(finding)), None):
+        return same, False
+    new, fixed, pairs = _changed(mine, theirs)
+    return next(((fixed[fi], True) for ni, fi in pairs if new[ni]["id"] == finding["id"]), None)
 
 
 def _history(session, upto: AuditRun) -> list[dict[str, Any]]:
@@ -200,20 +242,23 @@ def _history(session, upto: AuditRun) -> list[dict[str, Any]]:
             "new_repos": new_repos,
             "unreviewed": {repo: len(files) for repo, files in sorted(
                 (((r.metadata_json or {}).get("extra") or {}).get("unreviewed_files") or {}).items()) if files},
-            "by_repo": {repo: dict(c) for repo, c in sorted(state.items()) if c},
+            # A repo with findings still lists every severity (0 where it has none): a missing key is not a zero.
+            "by_repo": {repo: _complete_sev(c) for repo, c in sorted(state.items()) if c},
         })
     return points
 
 
 # ── runs list ────────────────────────────────────────────────────────────────
 
-def runs_data(pipeline: str = "", status: str = "", limit: int = 100) -> dict[str, Any]:
+def runs_data(pipeline: str = "", status: str = "", limit: int = 100, offset: int = 0) -> dict[str, Any]:
+    """One page of runs, newest first. ``total`` counts the runs that match the filters, the facets count every run."""
     with ui._db_session() as s:
-        q = select(AuditRun).order_by(AuditRun.started_at.desc()).limit(limit)
+        wanted = [x.strip() for x in status.split(",") if x.strip()]
+        q = select(AuditRun).order_by(AuditRun.started_at.desc(), AuditRun.run_id).limit(limit).offset(offset)
         if pipeline:
             q = q.where(AuditRun.pipeline == pipeline)
         if status:
-            q = q.where(AuditRun.status.in_([x.strip() for x in status.split(",") if x.strip()]))
+            q = q.where(AuditRun.status.in_(wanted))
         runs = [run_to_dict(r) for r in s.execute(q).scalars().all()]
         facets = s.execute(select(AuditRun.pipeline, AuditRun.status, func.count())
                            .group_by(AuditRun.pipeline, AuditRun.status)).all()
@@ -229,11 +274,13 @@ def runs_data(pipeline: str = "", status: str = "", limit: int = 100) -> dict[st
         statuses[st] += n
     for r in runs:
         r["findings_stored"] = int(stored.get(r["run_id"], 0))
+    total = sum(int(n) for p, st, n in facets if (not pipeline or p == pipeline) and (not status or st in wanted))
     return {
         "runs": runs,
+        "total": total,
         "pipelines": dict(sorted(pipelines.items())),
         "statuses": dict(sorted(statuses.items())),
-        "filters": {"pipeline": pipeline, "status": status, "limit": limit},
+        "filters": {"pipeline": pipeline, "status": status, "limit": limit, "offset": offset},
     }
 
 
@@ -244,7 +291,10 @@ def _reports(run: dict[str, Any], output_dir: Path) -> list[dict[str, Any]]:
     finished = datetime.fromisoformat(run["finished_at"]) if run["finished_at"] else None
     out = []
     for name in REPORTS_BY_PIPELINE.get(run["pipeline"], []):
-        path = output_dir / name
+        try:
+            path = safe_join(output_dir, name, label="report")
+        except PathRefused:
+            continue
         if not path.is_file():
             continue
         mtime = datetime.fromtimestamp(path.stat().st_mtime).astimezone()
@@ -271,19 +321,24 @@ def run_summary(run_id: str, output_dir: str | Path) -> dict[str, Any] | None:
         previous = run_to_dict(base) if base else None
         prev_findings = _findings(s, base.run_id) if base else []
 
-    findings: dict[str, Any] = {"stored": len(current), "by_severity": _sev_counts(current)}
+    findings: dict[str, Any] = {"stored": len(current), "by_severity": _sev_counts(current), "delta": None}
     by_repo: dict[str, Counter] = defaultdict(Counter)
     for f in current:
         by_repo[f["repo"]][f["severity"]] += 1
     findings["by_repo"] = {r: dict(c) for r, c in sorted(by_repo.items())}
     if base:
-        d = _delta(current, prev_findings, set(run["scanned_repos"]))
-        prev_counts = _sev_counts(f for f in prev_findings if not run["scanned_repos"] or f["repo"] in run["scanned_repos"])
+        d = _delta(current, prev_findings, set(run["scanned_repos"]), run)
+        cur_counts = _sev_counts(f for f in current if f.get("source") != BOMBADIL_SOURCE)
+        prev_counts = _sev_counts(
+            f for f in prev_findings
+            if f.get("source") != BOMBADIL_SOURCE and (not run["scanned_repos"] or f["repo"] in run["scanned_repos"])
+        )
         findings["delta"] = {
             "new": len(d["new"]),
             "fixed": len(d["fixed"]),
+            "not_reviewed": len(d["not_reviewed"]),
             "reworded": d["reworded"],
-            "by_severity": {sev: findings["by_severity"].get(sev, 0) - prev_counts.get(sev, 0) for sev in SEVERITIES},
+            "by_severity": {sev: cur_counts.get(sev, 0) - prev_counts.get(sev, 0) for sev in SEVERITIES},
             "new_findings": sorted(d["new"], key=_sev_rank)[:DELTA_LIST_LIMIT],
             "fixed_findings": sorted(d["fixed"], key=_sev_rank)[:DELTA_LIST_LIMIT],
         }
@@ -342,11 +397,12 @@ def findings_data(
     repo: str = "",
     severity: str = "",
     source: str = "",
-    type: str = "",  # noqa: A002 — query-parameter name
+    type: str = "",  # query-parameter name
     q: str = "",
     change: str = "all",
     pack_status: str = "",
     limit: int = FINDINGS_LIMIT,
+    offset: int = 0,
     output_dir: str | Path = "",
 ) -> dict[str, Any] | None:
     """Findings for one run (default: newest finished run with findings), filtered.
@@ -360,7 +416,7 @@ def findings_data(
     ``packs`` summarises the filtered rows' packs, including the open ones to hand an agent.
     """
     filters = {"repo": repo, "severity": severity, "source": source, "type": type, "q": q,
-               "change": change, "pack_status": pack_status, "limit": limit}
+               "change": change, "pack_status": pack_status, "limit": limit, "offset": offset}
     with ui._db_session() as s:
         row = resolve_run(s, run_id or None)
         if row is None:  # same keys as the full response below
@@ -379,7 +435,7 @@ def findings_data(
     # Repos the baseline didn't scan: their findings are all "new" only because nothing was there to compare.
     first_scan = sorted(set(run["scanned_repos"]) - base_repos) if base_repos else []
 
-    d = _delta(current, prev_findings, set(run["scanned_repos"])) if base else None
+    d = _delta(current, prev_findings, set(run["scanned_repos"]), run) if base else None
     # Baseline counts per repo and severity, over the repos this run scanned, for the matrix's +/-.
     matrix_prev: dict[str, dict[str, int]] | None = None
     if base:
@@ -390,7 +446,7 @@ def findings_data(
         matrix_prev = dict(sorted(matrix_prev.items()))
     new_keys = {_key(f) for f in d["new"]} if d else set()
     for f in current:
-        f["is_new"] = bool(d) and _key(f) in new_keys
+        f["is_new"] = bool(d) and f.get("source") != BOMBADIL_SOURCE and _key(f) in new_keys
 
     matrix: dict[str, dict[str, int]] = defaultdict(lambda: {s: 0 for s in SEVERITIES})
     for r in run["scanned_repos"]:  # a scanned repo with no findings still gets its (all-zero) row
@@ -462,12 +518,13 @@ def findings_data(
         "pack_matrix": pack_matrix,
         "history": history,
         "facets": facets,
-        "delta": {"new": len(d["new"]), "fixed": len(d["fixed"]), "reworded": d["reworded"],
+        "delta": {"new": len(d["new"]), "fixed": len(d["fixed"]),
+                  "not_reviewed": len(d["not_reviewed"]), "reworded": d["reworded"],
                   "first_scan_repos": first_scan,
                   "first_scan_new": sum(f["repo"] in first_scan for f in d["new"])} if d else None,
         "total": len(current),
         "filtered_total": len(rows),
-        "findings": rows[:limit],
+        "findings": rows[offset:offset + limit],
         "packs": pack_summary,
         "filters": filters,
     }

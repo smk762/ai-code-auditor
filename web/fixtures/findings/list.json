@@ -1,0 +1,1269 @@
+{
+ "run": {
+  "run_id": "repo-audit-0001",
+  "pipeline": "repo-audit",
+  "started_at": "2026-01-10T03:00:00+00:00"
+ },
+ "previous": {
+  "run_id": "repo-audit-0002",
+  "pipeline": "repo-audit",
+  "started_at": "2026-01-09T03:00:00+00:00"
+ },
+ "matrix": {
+  "forge": {
+   "CRITICAL": 2,
+   "HIGH": 4,
+   "MEDIUM": 5,
+   "LOW": 5,
+   "INFO": 1
+  },
+  "harbour": {
+   "CRITICAL": 0,
+   "HIGH": 3,
+   "MEDIUM": 6,
+   "LOW": 5,
+   "INFO": 1
+  },
+  "lantern": {
+   "CRITICAL": 0,
+   "HIGH": 2,
+   "MEDIUM": 6,
+   "LOW": 5,
+   "INFO": 1
+  },
+  "quarry": {
+   "CRITICAL": 0,
+   "HIGH": 3,
+   "MEDIUM": 5,
+   "LOW": 5,
+   "INFO": 1
+  }
+ },
+ "matrix_prev": {
+  "forge": {
+   "CRITICAL": 2,
+   "HIGH": 4,
+   "MEDIUM": 6,
+   "LOW": 4,
+   "INFO": 1
+  },
+  "harbour": {
+   "CRITICAL": 0,
+   "HIGH": 3,
+   "MEDIUM": 7,
+   "LOW": 4,
+   "INFO": 1
+  },
+  "lantern": {
+   "CRITICAL": 0,
+   "HIGH": 2,
+   "MEDIUM": 7,
+   "LOW": 4,
+   "INFO": 1
+  }
+ },
+ "pack_matrix": {
+  "forge": {
+   "by_status": {
+    "open": 8,
+    "resolved": 3,
+    "wontfix": 3,
+    "unverified": 3
+   },
+   "resolved_by_severity": {
+    "HIGH": 1,
+    "MEDIUM": 1,
+    "LOW": 1
+   },
+   "open_by_severity": {
+    "CRITICAL": 2,
+    "HIGH": 2,
+    "MEDIUM": 2,
+    "LOW": 2
+   }
+  },
+  "harbour": {
+   "by_status": {
+    "claimed": 3,
+    "open": 6,
+    "none": 3,
+    "in_progress": 3
+   },
+   "resolved_by_severity": {},
+   "open_by_severity": {
+    "HIGH": 2,
+    "MEDIUM": 2,
+    "LOW": 2
+   }
+  },
+  "lantern": {
+   "by_status": {
+    "unverified": 3,
+    "open": 5,
+    "resolved": 3,
+    "wontfix": 3
+   },
+   "resolved_by_severity": {
+    "MEDIUM": 2,
+    "LOW": 1
+   },
+   "open_by_severity": {
+    "HIGH": 1,
+    "MEDIUM": 2,
+    "LOW": 2
+   }
+  },
+  "quarry": {
+   "by_status": {
+    "none": 3,
+    "in_progress": 3,
+    "claimed": 3,
+    "open": 5
+   },
+   "resolved_by_severity": {},
+   "open_by_severity": {
+    "MEDIUM": 2,
+    "LOW": 2,
+    "INFO": 1
+   }
+  }
+ },
+ "facets": {
+  "repos": [
+   "forge",
+   "harbour",
+   "lantern",
+   "quarry"
+  ],
+  "sources": [
+   "bandit",
+   "llm"
+  ],
+  "types": [
+   "bug",
+   "maintainability",
+   "security"
+  ]
+ },
+ "delta": {
+  "new": 24,
+  "fixed": 4,
+  "not_reviewed": 0,
+  "reworded": 2,
+  "first_scan_repos": [
+   "quarry"
+  ],
+  "first_scan_new": 14
+ },
+ "total": 60,
+ "filtered_total": 60,
+ "findings": [
+  {
+   "id": 101,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/store/queue.py",
+   "path": "src/store/queue.py",
+   "line": 12,
+   "type": "bug",
+   "severity": "CRITICAL",
+   "title": "File handle kept open after an early return",
+   "source": "bandit",
+   "pack": {
+    "id": "pack-forge-0001",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 102,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/api/upload.py",
+   "path": "src/api/upload.py",
+   "line": 19,
+   "type": "bug",
+   "severity": "CRITICAL",
+   "title": "Timeout is in seconds but the caller passes milliseconds",
+   "source": "llm",
+   "pack": {
+    "id": "pack-forge-0002",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 103,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/report/totals.py",
+   "path": "src/report/totals.py",
+   "line": 26,
+   "type": "bug",
+   "severity": "HIGH",
+   "title": "Retry loop never gives up when the queue is empty",
+   "source": "llm",
+   "pack": {
+    "id": "pack-forge-0003",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 104,
+   "repo": "harbour",
+   "file_path": "/srv/mirrors/harbour/web/cache.ts",
+   "path": "web/cache.ts",
+   "line": 33,
+   "type": "security",
+   "severity": "HIGH",
+   "title": "Config path from the request is opened unchecked",
+   "source": "llm",
+   "pack": {
+    "id": "pack-harbour-0004",
+    "status": "claimed",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 105,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/jobs/worker.py",
+   "path": "src/jobs/worker.py",
+   "line": 40,
+   "type": "bug",
+   "severity": "HIGH",
+   "title": "Two workers can claim the same job",
+   "source": "bandit",
+   "pack": {
+    "id": "pack-forge-0005",
+    "status": "resolved",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 106,
+   "repo": "quarry",
+   "file_path": "/srv/mirrors/quarry/src/config.py",
+   "path": "src/config.py",
+   "line": 47,
+   "type": "bug",
+   "severity": "HIGH",
+   "title": "Error from the parser is swallowed",
+   "source": "llm",
+   "pack": null,
+   "is_new": true
+  },
+  {
+   "id": 107,
+   "repo": "lantern",
+   "file_path": "/srv/mirrors/lantern/src/store/queue.py",
+   "path": "src/store/queue.py",
+   "line": 54,
+   "type": "bug",
+   "severity": "HIGH",
+   "title": "Cache key leaves out the locale",
+   "source": "llm",
+   "pack": {
+    "id": "pack-lantern-0007",
+    "status": "unverified",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 108,
+   "repo": "harbour",
+   "file_path": "/srv/mirrors/harbour/src/api/upload.py",
+   "path": "src/api/upload.py",
+   "line": 61,
+   "type": "maintainability",
+   "severity": "HIGH",
+   "title": "Unused branch for the old format",
+   "source": "llm",
+   "pack": {
+    "id": "pack-harbour-0008",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 109,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/report/totals.py",
+   "path": "src/report/totals.py",
+   "line": 68,
+   "type": "bug",
+   "severity": "HIGH",
+   "title": "Report total counts cancelled orders",
+   "source": "bandit",
+   "pack": {
+    "id": "pack-forge-0009",
+    "status": "wontfix",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 110,
+   "repo": "quarry",
+   "file_path": "/srv/mirrors/quarry/web/cache.ts",
+   "path": "web/cache.ts",
+   "line": 75,
+   "type": "security",
+   "severity": "HIGH",
+   "title": "Temporary file is readable by every user",
+   "source": "llm",
+   "pack": {
+    "id": "pack-quarry-0010",
+    "status": "in_progress",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 111,
+   "repo": "lantern",
+   "file_path": "/srv/mirrors/lantern/src/jobs/worker.py",
+   "path": "src/jobs/worker.py",
+   "line": 82,
+   "type": "bug",
+   "severity": "HIGH",
+   "title": "File handle kept open after an early return (worker.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-lantern-0011",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 112,
+   "repo": "harbour",
+   "file_path": "/srv/mirrors/harbour/src/config.py",
+   "path": "src/config.py",
+   "line": 89,
+   "type": "bug",
+   "severity": "HIGH",
+   "title": "Timeout is in seconds but the caller passes milliseconds (config.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-harbour-0012",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 113,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/store/queue.py",
+   "path": "src/store/queue.py",
+   "line": 96,
+   "type": "bug",
+   "severity": "HIGH",
+   "title": "Retry loop never gives up when the queue is empty (queue.py)",
+   "source": "bandit",
+   "pack": {
+    "id": "pack-forge-0013",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 114,
+   "repo": "quarry",
+   "file_path": "/srv/mirrors/quarry/src/api/upload.py",
+   "path": "src/api/upload.py",
+   "line": 103,
+   "type": "security",
+   "severity": "HIGH",
+   "title": "Config path from the request is opened unchecked (upload.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-quarry-0014",
+    "status": "claimed",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 115,
+   "repo": "lantern",
+   "file_path": "/srv/mirrors/lantern/src/report/totals.py",
+   "path": "src/report/totals.py",
+   "line": 110,
+   "type": "bug",
+   "severity": "MEDIUM",
+   "title": "Two workers can claim the same job (totals.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-lantern-0015",
+    "status": "resolved",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 116,
+   "repo": "harbour",
+   "file_path": "/srv/mirrors/harbour/web/cache.ts",
+   "path": "web/cache.ts",
+   "line": 117,
+   "type": "bug",
+   "severity": "MEDIUM",
+   "title": "Error from the parser is swallowed (cache.ts)",
+   "source": "llm",
+   "pack": null,
+   "is_new": false
+  },
+  {
+   "id": 117,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/jobs/worker.py",
+   "path": "src/jobs/worker.py",
+   "line": 124,
+   "type": "bug",
+   "severity": "MEDIUM",
+   "title": "Cache key leaves out the locale (worker.py)",
+   "source": "bandit",
+   "pack": {
+    "id": "pack-forge-0017",
+    "status": "unverified",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 118,
+   "repo": "quarry",
+   "file_path": "/srv/mirrors/quarry/src/config.py",
+   "path": "src/config.py",
+   "line": 131,
+   "type": "maintainability",
+   "severity": "MEDIUM",
+   "title": "Unused branch for the old format (config.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-quarry-0018",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 119,
+   "repo": "lantern",
+   "file_path": "/srv/mirrors/lantern/src/store/queue.py",
+   "path": "src/store/queue.py",
+   "line": 138,
+   "type": "bug",
+   "severity": "MEDIUM",
+   "title": "Report total counts cancelled orders (queue.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-lantern-0019",
+    "status": "wontfix",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 120,
+   "repo": "harbour",
+   "file_path": "/srv/mirrors/harbour/src/api/upload.py",
+   "path": "src/api/upload.py",
+   "line": 145,
+   "type": "security",
+   "severity": "MEDIUM",
+   "title": "Temporary file is readable by every user (upload.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-harbour-0020",
+    "status": "in_progress",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 121,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/report/totals.py",
+   "path": "src/report/totals.py",
+   "line": 152,
+   "type": "bug",
+   "severity": "MEDIUM",
+   "title": "File handle kept open after an early return (totals.py)",
+   "source": "bandit",
+   "pack": {
+    "id": "pack-forge-0021",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 122,
+   "repo": "quarry",
+   "file_path": "/srv/mirrors/quarry/web/cache.ts",
+   "path": "web/cache.ts",
+   "line": 159,
+   "type": "bug",
+   "severity": "MEDIUM",
+   "title": "Timeout is in seconds but the caller passes milliseconds (cache.ts)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-quarry-0022",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 123,
+   "repo": "lantern",
+   "file_path": "/srv/mirrors/lantern/src/jobs/worker.py",
+   "path": "src/jobs/worker.py",
+   "line": 166,
+   "type": "bug",
+   "severity": "MEDIUM",
+   "title": "Retry loop never gives up when the queue is empty (worker.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-lantern-0023",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 124,
+   "repo": "harbour",
+   "file_path": "/srv/mirrors/harbour/src/config.py",
+   "path": "src/config.py",
+   "line": 173,
+   "type": "security",
+   "severity": "MEDIUM",
+   "title": "Config path from the request is opened unchecked (config.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-harbour-0024",
+    "status": "claimed",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 125,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/store/queue.py",
+   "path": "src/store/queue.py",
+   "line": 180,
+   "type": "bug",
+   "severity": "MEDIUM",
+   "title": "Two workers can claim the same job (queue.py)",
+   "source": "bandit",
+   "pack": {
+    "id": "pack-forge-0025",
+    "status": "resolved",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 126,
+   "repo": "quarry",
+   "file_path": "/srv/mirrors/quarry/src/api/upload.py",
+   "path": "src/api/upload.py",
+   "line": 187,
+   "type": "bug",
+   "severity": "MEDIUM",
+   "title": "Error from the parser is swallowed (upload.py)",
+   "source": "llm",
+   "pack": null,
+   "is_new": true
+  },
+  {
+   "id": 127,
+   "repo": "lantern",
+   "file_path": "/srv/mirrors/lantern/src/report/totals.py",
+   "path": "src/report/totals.py",
+   "line": 194,
+   "type": "bug",
+   "severity": "MEDIUM",
+   "title": "Cache key leaves out the locale (totals.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-lantern-0027",
+    "status": "unverified",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 128,
+   "repo": "harbour",
+   "file_path": "/srv/mirrors/harbour/web/cache.ts",
+   "path": "web/cache.ts",
+   "line": 201,
+   "type": "maintainability",
+   "severity": "MEDIUM",
+   "title": "Unused branch for the old format (cache.ts)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-harbour-0028",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 129,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/jobs/worker.py",
+   "path": "src/jobs/worker.py",
+   "line": 208,
+   "type": "bug",
+   "severity": "MEDIUM",
+   "title": "Report total counts cancelled orders (worker.py)",
+   "source": "bandit",
+   "pack": {
+    "id": "pack-forge-0029",
+    "status": "wontfix",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 130,
+   "repo": "quarry",
+   "file_path": "/srv/mirrors/quarry/src/config.py",
+   "path": "src/config.py",
+   "line": 215,
+   "type": "security",
+   "severity": "MEDIUM",
+   "title": "Temporary file is readable by every user (config.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-quarry-0030",
+    "status": "in_progress",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 131,
+   "repo": "lantern",
+   "file_path": "/srv/mirrors/lantern/src/store/queue.py",
+   "path": "src/store/queue.py",
+   "line": 222,
+   "type": "bug",
+   "severity": "MEDIUM",
+   "title": "File handle kept open after an early return (queue.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-lantern-0031",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 132,
+   "repo": "harbour",
+   "file_path": "/srv/mirrors/harbour/src/api/upload.py",
+   "path": "src/api/upload.py",
+   "line": 229,
+   "type": "bug",
+   "severity": "MEDIUM",
+   "title": "Timeout is in seconds but the caller passes milliseconds (upload.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-harbour-0032",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 133,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/report/totals.py",
+   "path": "src/report/totals.py",
+   "line": 236,
+   "type": "bug",
+   "severity": "MEDIUM",
+   "title": "Retry loop never gives up when the queue is empty (totals.py)",
+   "source": "bandit",
+   "pack": {
+    "id": "pack-forge-0033",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 134,
+   "repo": "quarry",
+   "file_path": "/srv/mirrors/quarry/web/cache.ts",
+   "path": "web/cache.ts",
+   "line": 243,
+   "type": "security",
+   "severity": "MEDIUM",
+   "title": "Config path from the request is opened unchecked (cache.ts)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-quarry-0034",
+    "status": "claimed",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 135,
+   "repo": "lantern",
+   "file_path": "/srv/mirrors/lantern/src/jobs/worker.py",
+   "path": "src/jobs/worker.py",
+   "line": 250,
+   "type": "bug",
+   "severity": "MEDIUM",
+   "title": "Two workers can claim the same job (worker.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-lantern-0035",
+    "status": "resolved",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 136,
+   "repo": "harbour",
+   "file_path": "/srv/mirrors/harbour/src/config.py",
+   "path": "src/config.py",
+   "line": 257,
+   "type": "bug",
+   "severity": "MEDIUM",
+   "title": "Error from the parser is swallowed (config.py)",
+   "source": "llm",
+   "pack": null,
+   "is_new": false
+  },
+  {
+   "id": 137,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/store/queue.py",
+   "path": "src/store/queue.py",
+   "line": 264,
+   "type": "bug",
+   "severity": "LOW",
+   "title": "Cache key leaves out the locale (queue.py)",
+   "source": "bandit",
+   "pack": {
+    "id": "pack-forge-0037",
+    "status": "unverified",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 138,
+   "repo": "quarry",
+   "file_path": "/srv/mirrors/quarry/src/api/upload.py",
+   "path": "src/api/upload.py",
+   "line": 271,
+   "type": "maintainability",
+   "severity": "LOW",
+   "title": "Unused branch for the old format (upload.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-quarry-0038",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 139,
+   "repo": "lantern",
+   "file_path": "/srv/mirrors/lantern/src/report/totals.py",
+   "path": "src/report/totals.py",
+   "line": 278,
+   "type": "bug",
+   "severity": "LOW",
+   "title": "Report total counts cancelled orders (totals.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-lantern-0039",
+    "status": "wontfix",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 140,
+   "repo": "harbour",
+   "file_path": "/srv/mirrors/harbour/web/cache.ts",
+   "path": "web/cache.ts",
+   "line": 285,
+   "type": "security",
+   "severity": "LOW",
+   "title": "Temporary file is readable by every user (cache.ts)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-harbour-0040",
+    "status": "in_progress",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 141,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/jobs/worker.py",
+   "path": "src/jobs/worker.py",
+   "line": 292,
+   "type": "bug",
+   "severity": "LOW",
+   "title": "File handle kept open after an early return (worker.py)",
+   "source": "bandit",
+   "pack": {
+    "id": "pack-forge-0041",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 142,
+   "repo": "quarry",
+   "file_path": "/srv/mirrors/quarry/src/config.py",
+   "path": "src/config.py",
+   "line": 299,
+   "type": "bug",
+   "severity": "LOW",
+   "title": "Timeout is in seconds but the caller passes milliseconds (config.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-quarry-0042",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 143,
+   "repo": "lantern",
+   "file_path": "/srv/mirrors/lantern/src/store/queue.py",
+   "path": "src/store/queue.py",
+   "line": 306,
+   "type": "bug",
+   "severity": "LOW",
+   "title": "Retry loop never gives up when the queue is empty (queue.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-lantern-0043",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 144,
+   "repo": "harbour",
+   "file_path": "/srv/mirrors/harbour/src/api/upload.py",
+   "path": "src/api/upload.py",
+   "line": 313,
+   "type": "security",
+   "severity": "LOW",
+   "title": "Config path from the request is opened unchecked (upload.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-harbour-0044",
+    "status": "claimed",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 145,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/report/totals.py",
+   "path": "src/report/totals.py",
+   "line": 320,
+   "type": "bug",
+   "severity": "LOW",
+   "title": "Two workers can claim the same job (totals.py)",
+   "source": "bandit",
+   "pack": {
+    "id": "pack-forge-0045",
+    "status": "resolved",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 146,
+   "repo": "quarry",
+   "file_path": "/srv/mirrors/quarry/web/cache.ts",
+   "path": "web/cache.ts",
+   "line": 327,
+   "type": "bug",
+   "severity": "LOW",
+   "title": "Error from the parser is swallowed (cache.ts)",
+   "source": "llm",
+   "pack": null,
+   "is_new": true
+  },
+  {
+   "id": 147,
+   "repo": "lantern",
+   "file_path": "/srv/mirrors/lantern/src/jobs/worker.py",
+   "path": "src/jobs/worker.py",
+   "line": 334,
+   "type": "bug",
+   "severity": "LOW",
+   "title": "Cache key leaves out the locale (worker.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-lantern-0047",
+    "status": "unverified",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 148,
+   "repo": "harbour",
+   "file_path": "/srv/mirrors/harbour/src/config.py",
+   "path": "src/config.py",
+   "line": 341,
+   "type": "maintainability",
+   "severity": "LOW",
+   "title": "Unused branch for the old format (config.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-harbour-0048",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 149,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/store/queue.py",
+   "path": "src/store/queue.py",
+   "line": 348,
+   "type": "bug",
+   "severity": "LOW",
+   "title": "Report total counts cancelled orders (queue.py)",
+   "source": "bandit",
+   "pack": {
+    "id": "pack-forge-0049",
+    "status": "wontfix",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 150,
+   "repo": "quarry",
+   "file_path": "/srv/mirrors/quarry/src/api/upload.py",
+   "path": "src/api/upload.py",
+   "line": 355,
+   "type": "security",
+   "severity": "LOW",
+   "title": "Temporary file is readable by every user (upload.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-quarry-0050",
+    "status": "in_progress",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 151,
+   "repo": "lantern",
+   "file_path": "/srv/mirrors/lantern/src/report/totals.py",
+   "path": "src/report/totals.py",
+   "line": 362,
+   "type": "bug",
+   "severity": "LOW",
+   "title": "File handle kept open after an early return (totals.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-lantern-0051",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 152,
+   "repo": "harbour",
+   "file_path": "/srv/mirrors/harbour/web/cache.ts",
+   "path": "web/cache.ts",
+   "line": 369,
+   "type": "bug",
+   "severity": "LOW",
+   "title": "Timeout is in seconds but the caller passes milliseconds (cache.ts)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-harbour-0052",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 153,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/jobs/worker.py",
+   "path": "src/jobs/worker.py",
+   "line": 376,
+   "type": "bug",
+   "severity": "LOW",
+   "title": "Retry loop never gives up when the queue is empty (worker.py)",
+   "source": "bandit",
+   "pack": {
+    "id": "pack-forge-0053",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 154,
+   "repo": "quarry",
+   "file_path": "/srv/mirrors/quarry/src/config.py",
+   "path": "src/config.py",
+   "line": 383,
+   "type": "security",
+   "severity": "LOW",
+   "title": "Config path from the request is opened unchecked (config.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-quarry-0054",
+    "status": "claimed",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 155,
+   "repo": "lantern",
+   "file_path": "/srv/mirrors/lantern/src/store/queue.py",
+   "path": "src/store/queue.py",
+   "line": 390,
+   "type": "bug",
+   "severity": "LOW",
+   "title": "Two workers can claim the same job (queue.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-lantern-0055",
+    "status": "resolved",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 156,
+   "repo": "harbour",
+   "file_path": "/srv/mirrors/harbour/src/api/upload.py",
+   "path": "src/api/upload.py",
+   "line": 397,
+   "type": "bug",
+   "severity": "LOW",
+   "title": "Error from the parser is swallowed (upload.py)",
+   "source": "llm",
+   "pack": null,
+   "is_new": false
+  },
+  {
+   "id": 157,
+   "repo": "forge",
+   "file_path": "/srv/mirrors/forge/src/report/totals.py",
+   "path": "src/report/totals.py",
+   "line": 404,
+   "type": "bug",
+   "severity": "INFO",
+   "title": "Cache key leaves out the locale (totals.py)",
+   "source": "bandit",
+   "pack": {
+    "id": "pack-forge-0057",
+    "status": "unverified",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 158,
+   "repo": "quarry",
+   "file_path": "/srv/mirrors/quarry/web/cache.ts",
+   "path": "web/cache.ts",
+   "line": 411,
+   "type": "maintainability",
+   "severity": "INFO",
+   "title": "Unused branch for the old format (cache.ts)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-quarry-0058",
+    "status": "open",
+    "kind": "nightly"
+   },
+   "is_new": true
+  },
+  {
+   "id": 159,
+   "repo": "lantern",
+   "file_path": "/srv/mirrors/lantern/src/jobs/worker.py",
+   "path": "src/jobs/worker.py",
+   "line": 418,
+   "type": "bug",
+   "severity": "INFO",
+   "title": "Report total counts cancelled orders (worker.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-lantern-0059",
+    "status": "wontfix",
+    "kind": "nightly"
+   },
+   "is_new": false
+  },
+  {
+   "id": 160,
+   "repo": "harbour",
+   "file_path": "/srv/mirrors/harbour/src/config.py",
+   "path": "src/config.py",
+   "line": 425,
+   "type": "security",
+   "severity": "INFO",
+   "title": "Temporary file is readable by every user (config.py)",
+   "source": "llm",
+   "pack": {
+    "id": "pack-harbour-0060",
+    "status": "in_progress",
+    "kind": "nightly"
+   },
+   "is_new": false
+  }
+ ],
+ "trend": {
+  "forge": [
+   37,
+   32,
+   32,
+   32,
+   17,
+   27,
+   27,
+   22,
+   17,
+   17
+  ],
+  "harbour": [
+   35,
+   30,
+   30,
+   30,
+   15,
+   25,
+   25,
+   20,
+   15,
+   15
+  ],
+  "lantern": [
+   34,
+   29,
+   29,
+   29,
+   14,
+   24,
+   24,
+   19,
+   14,
+   14
+  ],
+  "quarry": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   14
+  ]
+ },
+ "trend_all": [
+  106,
+  91,
+  91,
+  91,
+  46,
+  76,
+  76,
+  61,
+  46,
+  60
+ ],
+ "packs": {
+  "by_status": {
+   "open": 24,
+   "claimed": 6,
+   "resolved": 6,
+   "none": 6,
+   "unverified": 6,
+   "wontfix": 6,
+   "in_progress": 6
+  },
+  "open_total": 24,
+  "open_ids": [
+   "pack-forge-0001",
+   "pack-forge-0002",
+   "pack-forge-0003",
+   "pack-harbour-0008",
+   "pack-lantern-0011",
+   "pack-harbour-0012",
+   "pack-forge-0013",
+   "pack-quarry-0018",
+   "pack-forge-0021",
+   "pack-quarry-0022",
+   "pack-lantern-0023",
+   "pack-harbour-0028",
+   "pack-lantern-0031",
+   "pack-harbour-0032",
+   "pack-forge-0033",
+   "pack-quarry-0038",
+   "pack-forge-0041",
+   "pack-quarry-0042",
+   "pack-lantern-0043",
+   "pack-harbour-0048",
+   "pack-lantern-0051",
+   "pack-harbour-0052",
+   "pack-forge-0053",
+   "pack-quarry-0058"
+  ]
+ },
+ "filters": {
+  "repo": "",
+  "severity": "",
+  "source": "",
+  "type": "",
+  "q": "",
+  "change": "all",
+  "pack_status": "",
+  "limit": 100,
+  "offset": 0
+ }
+}

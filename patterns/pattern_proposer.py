@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from collections import Counter
 import hashlib
-import os
 
+from auditor import limits
 from auditor.contracts import PatternProposal
 from patterns.extraction_candidate_scorer import compute_extraction_score, priority_band
 from patterns.extraction_migration_planner import build_public_api, phased_migration_plan, propose_library_name
@@ -36,9 +36,9 @@ def propose_extraction_candidates(
     and phased migration plan.
     """
     findings_by_path = _findings_counter(audit_findings)
-    ast_min = _float_env("AI_AUDIT_DUP_AST_MIN", 0.72)
-    embed_min = _float_env("AI_AUDIT_DUP_EMBED_MIN", 0.78)
-    sig_min = _float_env("AI_AUDIT_DUP_SIG_MIN", 0.60)
+    ast_min = limits.number("dedupe.ast_min")
+    embed_min = limits.number("dedupe.embed_min")
+    sig_min = limits.number("dedupe.sig_min")
     candidates: list[dict] = []
     for cluster in duplicate_clusters:
         units = cluster.get("units", [])
@@ -171,11 +171,3 @@ def _risk_notes(units: list) -> list[str]:
     return notes
 
 
-def _float_env(name: str, default: float) -> float:
-    raw = os.getenv(name)
-    if raw is None:
-        return default
-    try:
-        return float(raw)
-    except ValueError:
-        return default

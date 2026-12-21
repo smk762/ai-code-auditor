@@ -1,0 +1,103 @@
+"""scripts/trust_ranks_backtest.py: the bounds it states and the simulation's edges (it reads data, writes nothing)."""
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+_spec = importlib.util.spec_from_file_location(
+    "trust_ranks_backtest", Path(__file__).resolve().parents[1] / "scripts" / "trust_ranks_backtest.py")
+assert _spec and _spec.loader
+bt = importlib.util.module_from_spec(_spec)
+sys.modules.setdefault(_spec.name, bt)  # dataclasses look their module up
+_spec.loader.exec_module(bt)
+
+
+def test_the_bound_is_clopper_pearson_for_0_or_1_failures() -> None:
+    from auditor.binomial import interval
+
+    for n in (30, 60, 150):
+        assert bt.bound(n, "pr") == pytest.approx(interval(0, n)[1], abs=1e-4)
+        assert bt.bound(n, "pack") == pytest.approx(interval(1, n)[1], abs=1e-4)  # two strikes: 1 in n can hold
+
+
+def test_binom_cdf_does_not_overflow_for_large_n() -> None:
+    """math.comb(n, n//2) exceeds the float range near n ≈ 1030; the product used to raise OverflowError."""
+    from auditor.binomial import betainc
+
+    n, k, p = 1100, 550, 0.5
+    # P(X <= k) = 1 - I_p(k+1, n-k). The central term alone used to overflow before this sum could finish.
+    assert bt._binom_cdf(k, n, p) == pytest.approx(1.0 - betainc(k + 1, n - k, p), abs=1e-9)
+    assert bt._binom_cdf(k, n, 0.0) == 1.0
+    assert bt._binom_cdf(k, n, 1.0) == 0.0
+    assert bt._binom_cdf(n, n, 1.0) == 1.0
+    # the bound only asks for the k = 0 and k = 1 tails; those must stay accurate once n is large
+    assert bt._binom_cdf(0, n, 0.01) == pytest.approx((1 - 0.01) ** n, rel=1e-9)
+    assert bt._binom_cdf(1, n, 0.01) == pytest.approx((1 - 0.01) ** n * (1 + n * 0.01 / 0.99), rel=1e-9)
+
+
+def _obs(rate: float, per_week: float = 100.0) -> object:
+    return bt.Observed(tier="LOW", unit="pack", per_week=per_week, n_exposed=1000, failures=int(rate * 1000),
+                       reverted=0, rate=rate, lags=[0.0])
+
+
+def test_a_non_revert_failure_uses_the_conditional_probability(monkeypatch) -> None:
+    class Scripted(bt.random.Random):
+        def __init__(self, seed=None) -> None:
+            self._i = self._e = 0
+
+        def random(self) -> float:
+            # 0.5 is not a revert. 0.2 is under (0.3-0.1)/(1-0.1) and not under the raw gap 0.2.
+            self._i += 1
+            return (0.5, 0.2)[self._i - 1] if self._i <= 2 else 0.99
+
+        def expovariate(self, rate: float) -> float:
+            self._e += 1
+            return 1.0 if self._e == 1 else 1e9
+
+        def choice(self, seq):
+            return seq[0]
+
+    monkeypatch.setattr(bt.random, "Random", Scripted)
+    o = bt.Observed(tier="LOW", unit="pack", per_week=7, n_exposed=10, failures=3, reverted=1,
+                    rate=0.3, lags=[0.0])
+    assert bt.simulate(o, 1, rule="pr", trials=1)["reached"] == 0.0
+
+
+def test_a_clean_unit_reaches_the_rank_after_maturity_and_holds_it() -> None:
+    got = bt.simulate(_obs(0.0), 30, rule="pack", trials=20)
+    assert got["reached"] == 1.0 and got["held_share"] == 1.0 and got["demotions_per_12w"] == 0
+    assert 1.0 <= got["weeks_to_rank_median"] < 2.0  # a week to mature, then a few days of volume
+
+
+def test_a_unit_that_always_fails_never_reaches_it() -> None:
+    got = bt.simulate(_obs(1.0), 30, rule="pr", trials=5)
+    assert got["reached"] == 0.0 and got["weeks_to_rank_median"] is None
+
+
+def test_an_unconfirmed_recurrence_never_breaks_the_pack_rule() -> None:
+    got = bt.simulate(_obs(0.5), 30, rule="pack", confirm=0.0, trials=10)
+    assert got["reached"] == 1.0 and got["demotions_per_12w"] == 0
+
+
+def test_the_rate_rule_promotes_below_demotes_above_and_holds_between() -> None:
+    assert bt.rate_verdict(0, 100, 300, 0.06, mode="raw") == "short"  # fewer than W/2 packs
+    assert bt.rate_verdict(3, 300, 300, 0.04, mode="raw") == "below"
+    assert bt.rate_verdict(30, 300, 300, 0.04, mode="raw") == "above"
+    assert bt.rate_verdict(12, 300, 300, 0.04, mode="raw") == "unclear"  # neither bound decides: hysteresis
+    # a confirmed rate can't be called below T until labels narrow the real share
+    assert bt.rate_verdict(3, 300, 300, 0.02, mode="confirmed") == "unclear"
+    assert bt.rate_verdict(3, 300, 300, 0.02, mode="confirmed", r=10, m=60) == "below"
+
+
+@pytest.mark.parametrize(("argv", "ran"), [([], "separated"), (["--rule", "compare"], "compare"),
+                                           (["--separated"], "separated")])
+def test_the_default_is_the_shipped_rule_and_the_others_stay_options(monkeypatch, argv: list[str], ran: str) -> None:
+    seen = []
+    monkeypatch.setattr(bt, "gather", lambda *a, **k: {})
+    monkeypatch.setattr(bt, "separated", lambda *a, **k: seen.append("separated") or {})
+    monkeypatch.setattr(bt, "report", lambda *a, **k: seen.append("compare") or {})
+    assert bt.main(["out", "--json", *argv]) == 0
+    assert seen == [ran]

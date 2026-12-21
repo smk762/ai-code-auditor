@@ -1,0 +1,133 @@
+"""Reproducible installs (#527): CI and the image install from ``uv.lock`` (``scripts/install_locked.sh``), so
+what runs moves only when a PR moves the lock. These keep the lock in step with ``pyproject.toml`` and every
+install path on it, without the network."""
+from __future__ import annotations
+
+import re
+import tomllib
+from pathlib import Path
+
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
+from packaging.version import Version
+
+ROOT = Path(__file__).resolve().parents[1]
+LOCK = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
+
+def _declared() -> set[tuple[str, str, str]]:
+    """(name, extras, specifier) for every dependency pyproject declares, extras included."""
+    out = set()
+    reqs = [*PYPROJECT["project"]["dependencies"],
+            *(r for deps in PYPROJECT["project"].get("optional-dependencies", {}).values() for r in deps)]
+    for raw in reqs:
+        r = Requirement(raw)
+        out.add((canonicalize_name(r.name), ",".join(sorted(r.extras)), str(r.specifier)))
+    return out
+
+
+def _locked_for_project() -> set[tuple[str, str, str]]:
+    meta = next(p for p in LOCK["package"] if p["name"] == PYPROJECT["project"]["name"])["metadata"]
+    return {(canonicalize_name(d["name"]), ",".join(sorted(d.get("extras", []))),
+             str(Requirement(f"x{d.get('specifier', '')}").specifier)) for d in meta["requires-dist"]}
+
+
+def test_the_lock_was_made_from_this_pyproject() -> None:
+    """A dependency added, dropped or re-ranged in pyproject.toml without `uv lock` would install the old set."""
+    declared, locked = _declared(), _locked_for_project()
+    assert declared == locked, (f"run `uv lock`: in pyproject only {sorted(declared - locked)}, "
+                                f"in uv.lock only {sorted(locked - declared)}")
+
+
+def test_every_locked_version_satisfies_pyproject() -> None:
+    assert not _outside_pyproject(LOCK["package"], _declared())
+
+
+def _outside_pyproject(packages: list[dict], declared: set[tuple[str, str, str]]) -> list[str]:
+    """Each locked version of a declared package outside its specifier: every entry, since a lock forked by
+    markers holds one name at more than one version."""
+    versions: dict[str, list[Version]] = {}
+    for p in packages:
+        if "version" in p:
+            versions.setdefault(canonicalize_name(p["name"]), []).append(Version(p["version"]))
+    return [f"{name} {v} outside {spec}" for name, _extras, spec in sorted(declared)
+            for v in versions.get(name, []) if not Requirement(f"x{spec}").specifier.contains(v, prereleases=True)]
+
+
+def test_every_locked_entry_of_a_name_is_checked_not_only_the_last() -> None:
+    """pack-ai-code-auditor-049d70cac8: a second, out-of-range entry of a name is caught whichever comes last."""
+    declared = {("requests", "", ">=2.30")}
+    for packages in ([{"name": "requests", "version": "2.10.0"}, {"name": "requests", "version": "2.32.0"}],
+                     [{"name": "Requests", "version": "2.32.0"}, {"name": "requests", "version": "2.10.0"}]):
+        assert _outside_pyproject(packages, declared) == ["requests 2.10.0 outside >=2.30"]
+
+
+def test_ruff_is_one_version_everywhere() -> None:
+    """The lint workflow, the dev extra and the image's validate_patch lint read the same rules."""
+    lint = re.findall(r'"ruff==([\d.]+)"', (ROOT / ".github/workflows/lint.yml").read_text(encoding="utf-8"))
+    extras = PYPROJECT["project"]["optional-dependencies"]
+    pins = {str(Requirement(r).specifier) for k in ("dev", "image") for r in extras[k] if r.startswith("ruff")}
+    assert len(set(lint)) == 1 and pins == {f"=={lint[0]}"}, (lint, pins)
+
+
+# Allowed: the locked install itself, the installer's pinned uv, pip's own upgrade, and semgrep in its own venv at
+# the Dockerfile's pin (test_image_tools; its own dependencies aren't locked, a known gap).
+_UNLOCKED = re.compile(r"pip install\b(?![^\n]*(--require-hashes|--no-deps|uv==|--upgrade pip|semgrep==))")
+
+
+def _ci_install_files(root: Path) -> list[Path]:
+    """The image and every workflow. Actions runs ``.yaml`` as well as ``.yml``; one glob would miss the other."""
+    wf = root / ".github" / "workflows"
+    return [root / "Dockerfile", *sorted([*wf.glob("*.yml"), *wf.glob("*.yaml")])]
+
+
+def _unlocked_installs(files: list[Path], root: Path) -> list[str]:
+    return [f"{f.relative_to(root)}:{n}: {line.strip()}" for f in files
+            for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1)
+            if _UNLOCKED.search(line) and not line.lstrip().startswith("#")]
+
+
+def test_ci_and_the_image_install_only_from_the_lock() -> None:
+    """A bare `pip install -e .[dev]` resolves afresh: whatever was released last night runs."""
+    bad = _unlocked_installs(_ci_install_files(ROOT), ROOT)
+    assert not bad, "install through scripts/install_locked.sh:\n" + "\n".join(bad)
+    assert "scripts/install_locked.sh --editable image" in (ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+
+def test_the_lock_check_sees_yaml_workflows(tmp_path: Path) -> None:
+    """A workflow added as ``.yaml`` is still a workflow: an unlocked install there must not pass unseen."""
+    wf = tmp_path / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    (tmp_path / "Dockerfile").write_text("RUN scripts/install_locked.sh --editable image\n", encoding="utf-8")
+    (wf / "ok.yml").write_text("run: scripts/install_locked.sh\n", encoding="utf-8")
+    (wf / "loose.yaml").write_text("run: pip install -e .[dev]\n", encoding="utf-8")
+    (wf / "notes.txt").write_text("pip install -e .[dev]\n", encoding="utf-8")
+    bad = _unlocked_installs(_ci_install_files(tmp_path), tmp_path)
+    assert any(line.startswith(".github/workflows/loose.yaml:") for line in bad), bad
+    assert not any("ok.yml" in line or line.startswith("Dockerfile:") or "notes.txt" in line for line in bad), bad
+
+
+def test_the_installer_and_the_image_pin_one_uv() -> None:
+    script = re.findall(r"uv==([\d.]+)", (ROOT / "scripts/install_locked.sh").read_text(encoding="utf-8"))
+    image = re.findall(r"uv==([\d.]+)", (ROOT / "Dockerfile").read_text(encoding="utf-8"))
+    assert script and len(set(script + image)) == 1, (script, image)
+
+
+def test_ci_runs_the_suite_in_parallel_workers() -> None:
+    """Workers split the suite between processes, so a test that leans on another's leftovers, on run order or
+    on a shared path fails here instead of hiding behind a lucky order."""
+    workflow = (ROOT / ".github/workflows/tests.yml").read_text(encoding="utf-8")
+    assert re.search(r"^\s*run: pytest\b.*\s-n auto\b", workflow, re.M), "tests.yml must run `pytest -n auto`"
+    dev = PYPROJECT["project"]["optional-dependencies"]["dev"]
+    assert any(canonicalize_name(Requirement(r).name) == "pytest-xdist" for r in dev)
+
+
+def test_the_image_imports_auditor_from_app_whatever_the_cwd() -> None:
+    """A copy in site-packages has no config/ beside it: limits read there fall back to the code defaults, so the
+    `ai-audit` console script (`docker exec audit-api ai-audit ...`) ran on other limits than the API. The image
+    installs editable, and its build imports from / and fails unless limits and cli resolve to /app."""
+    text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    [run] = [b for b in re.split(r"\n(?=[A-Z]+ )", text) if "install_locked.sh" in b and b.startswith("RUN")]
+    assert "--editable image" in run
+    assert "cd / &&" in run and "m.SHARED.is_file()" in run and "'/app/cli.py'" in run

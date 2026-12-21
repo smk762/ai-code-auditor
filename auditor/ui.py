@@ -1,94 +1,39 @@
-"""Web UI shell for audit-api: shared nav partial, page rendering, markdown, landing summary.
+"""What the web app's pages share on the server: the report list, the headline numbers, and markdown.
 
-Pages are static HTML under ``auditor/static/`` that link ``/audit/static/ui.css`` and
-``ui.js``. The server injects the nav at the ``<!--#nav-->`` marker so every page shares one
-header, and each page fetches its own JSON endpoint. Markdown is rendered here, in Python,
-so the internal UI and the public wiki export share one renderer (no client-side markdown).
+Markdown is rendered here, in Python, so the app and the public wiki export share one renderer: the app shows the HTML
+it is given and has no renderer of its own. The pages themselves are in ``web/``.
 """
 from __future__ import annotations
 
-import html
 import json
-import logging
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
-
-logger = logging.getLogger(__name__)
-
-STATIC_DIR = Path(__file__).parent / "static"
-STATIC_URL = "/audit/static"
-NAV_MARKER = "<!--#nav-->"
-
-# (path, label). Order is the nav order.
-NAV_ITEMS: list[tuple[str, str]] = [
-    ("/", "Overview"),
-    ("/ui/repos", "Repos"),
-    ("/ui/runs", "Runs"),
-    ("/ui/work", "Work"),
-    ("/ui/findings", "Findings"),
-    ("/ui/packs", "Packs"),
-    ("/ui/wiki", "Wiki"),
-    ("/ui/pack-savings", "Pack savings"),
-    ("/ui/trust", "Trust"),
-    ("/ui/night", "Night"),
-    ("/ui/architecture", "Architecture"),
-    ("/audit/usage", "Usage"),
-    ("/ui/topology", "Topology"),
-    ("/docs", "API"),
-]
 
 SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
 PACK_STATUSES = ["open", "claimed", "in_progress", "unverified", "resolved", "wontfix", "obsolete"]
 
 
-# ── nav + pages ──────────────────────────────────────────────────────────────
-
-def nav_html(active: str) -> str:
-    current = ' aria-current="page"'
-    links = "".join(
-        f'<a href="{path}"{current if path == active else ""}>{html.escape(label)}</a>'
-        for path, label in NAV_ITEMS
-    )
-    return (
-        '<nav class="ui-nav" aria-label="Main"><div class="inner">'
-        '<a class="brand" href="/">ai-code-auditor</a>'
-        f'<div class="links">{links}</div>'
-        '<button class="theme" id="ui-theme" type="button">Theme: auto</button>'
-        "</div></nav>"
-    )
-
-
-def render_page(filename: str, active: str, slots: dict[str, str] | None = None) -> str:
-    """Read ``auditor/static/<filename>``, inject the shared nav at ``<!--#nav-->`` and fill
-    any ``<!--#name-->`` slots with the given (already-escaped) HTML."""
-    text = (STATIC_DIR / filename).read_text(encoding="utf-8")
-    text = text.replace(NAV_MARKER, nav_html(active), 1)
-    for name, value in (slots or {}).items():
-        text = text.replace(f"<!--#{name}-->", value)
-    return text
-
+# ── reports ──────────────────────────────────────────────────────────────────
 
 def report_names(output_dir: str | Path) -> list[str]:
     """Markdown reports directly under output_dir (the only files the report viewer serves)."""
     return sorted(p.name for p in Path(output_dir).glob("*.md") if p.is_file())
 
 
-def render_report_page(name: str, output_dir: str | Path) -> str | None:
-    """A report from output_dir rendered to HTML inside the shell; None if it isn't one."""
+def report_view(name: str, output_dir: str | Path) -> dict[str, Any] | None:
+    """A report from output_dir, rendered; None if it isn't one."""
     if name not in report_names(output_dir):  # whitelist, so no path tricks
         return None
     path = Path(output_dir) / name
-    modified = datetime.fromtimestamp(path.stat().st_mtime).isoformat(sep=" ", timespec="minutes")
-    return render_page("report.html", "/ui/runs", {
-        "title": html.escape(name),
-        "meta": html.escape(f"{path.stat().st_size:,} bytes · written {modified} · overwritten by each run"),
-        "content": render_markdown(path.read_text(encoding="utf-8", errors="replace")),
-    })
+    stat = path.stat()
+    return {"name": name, "bytes": stat.st_size,
+            "modified_at": datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(timespec="seconds"),
+            "html": render_markdown(path.read_text(encoding="utf-8", errors="replace"))}
 
 
 # ── markdown ─────────────────────────────────────────────────────────────────
@@ -102,13 +47,14 @@ def _slug(text: str) -> str:
     return re.sub(r"[\s_]+", "-", s) or "section"
 
 
-def render_markdown(text: str, *, id_prefix: str = "") -> str:
+def render_markdown(text: str, *, id_prefix: str = "", link: Callable[[str], str] | None = None) -> str:
     """Render markdown to HTML that is safe to embed and CSP-neutral.
 
     Raw HTML in the source is escaped, unsafe link schemes are refused (markdown-it's
     ``validateLink``), table alignment becomes ``align-*`` classes instead of inline
     ``style`` attributes, and headings get stable, de-duplicated ``id`` anchors, under *id_prefix* on a page
-    whose own ids a heading could match.
+    whose own ids a heading could match. *link* maps each link's address, for text whose relative links mean
+    something other than this site's pages.
     """
     tokens: list[Token] = _md.parse(text or "")
     used: set[str] = set()  # ids emitted so far, so "Foo", "Foo", "Foo 1" can't collide
@@ -128,6 +74,10 @@ def render_markdown(text: str, *, id_prefix: str = "") -> str:
                 cand = f"{base}-{n}"
             used.add(cand)
             tok.attrSet("id", cand)
+        if link is not None:
+            for child in tok.children or []:
+                if child.type == "link_open":
+                    child.attrSet("href", link(str(child.attrGet("href") or "")))
     return _md.renderer.render(tokens, _md.options, {})
 
 
@@ -217,16 +167,11 @@ def summary_data(output_dir: str | Path) -> dict[str, Any]:
         "errors": [],
     }
 
-    def _try(section: str, fn):
-        try:
-            return fn()
-        except Exception as exc:  # noqa: BLE001 — one broken source must not blank the page
-            logger.warning("summary: %s unavailable: %s", section, exc)
-            out["errors"].append(f"{section}: {type(exc).__name__}: {exc}"[:300])
-            return None
+    from auditor.page_section import section
 
-    out["last_run"] = _try("runs", _latest_run)
-    out["findings"] = _try("findings", _latest_findings)
-    out["packs"] = _try("packs", lambda: _pack_counts(output_dir))
-    out["spend"] = _try("spend", _month_spend)
+    errors: list[str] = out["errors"]
+    out["last_run"] = section("runs", _latest_run, None, errors, page="summary")
+    out["findings"] = section("findings", _latest_findings, None, errors, page="summary")
+    out["packs"] = section("packs", lambda: _pack_counts(output_dir), None, errors, page="summary")
+    out["spend"] = section("spend", _month_spend, None, errors, page="summary")
     return out

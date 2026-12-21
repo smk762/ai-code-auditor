@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import os
+import shutil
+import signal
 import subprocess
+import threading
+import time
 from pathlib import Path
 
-import pytest
 
 from auditor.config import RepoConfig
-from auditor.contracts import BranchDiff, ScanContext
 from auditor.repo_resolver import BRANCH_PREFERENCE, detect_checked_out_branch, diff_files, select_branch
 from auditor.repo_scanner import scan_repo_with_context
 
@@ -75,6 +78,51 @@ def test_detect_checked_out_branch_returns_current(tmp_path: Path) -> None:
 
 def test_detect_checked_out_branch_non_git(tmp_path: Path) -> None:
     assert detect_checked_out_branch(tmp_path) == ""
+
+
+def test_detect_checked_out_branch_abandons_a_hung_git(tmp_path: Path, monkeypatch) -> None:
+    """A git rev-parse that never exits must not hang the scan that asks for the checked-out branch.
+
+    scan_repo_with_context calls detect_checked_out_branch, which runs git. A stand-in git that
+    sleeps is that hung child (a lock, a stalled call, a grandchild holding the pipe).
+    """
+    (tmp_path / ".git").mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    pidfile = tmp_path / "git.pid"
+    sleep = shutil.which("sleep") or "/bin/sleep"
+    git = bin_dir / "git"
+    git.write_text(f"#!/bin/sh\necho $$ > '{pidfile}'\nexec {sleep} 30\n")
+    git.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.setattr("auditor.repo_resolver.GIT_LOCAL_TIMEOUT_S", 0.5)
+
+    outcome: list[str] = []
+    done = threading.Event()
+
+    def call() -> None:
+        try:
+            outcome.append(detect_checked_out_branch(tmp_path))
+        finally:
+            done.set()
+
+    thread = threading.Thread(target=call, daemon=True)
+    started = time.monotonic()
+    thread.start()
+    try:
+        finished = done.wait(3)
+        elapsed = time.monotonic() - started
+        assert finished, "detect_checked_out_branch waited on a hung git with no timeout"
+        assert outcome == [""]
+        # Gave up only after the timeout, rather than failing open before git was waited on.
+        assert elapsed >= 0.3
+    finally:
+        if pidfile.is_file():
+            try:
+                os.kill(int(pidfile.read_text().strip()), signal.SIGKILL)
+            except (OSError, ValueError):
+                pass
+        thread.join(2)
 
 
 # ---------------------------------------------------------------------------

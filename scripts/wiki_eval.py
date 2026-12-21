@@ -43,16 +43,22 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import anthropic
+from argus_cortex.fs import PathRefused, safe_name
+
+from auditor import secret_screen
+from auditor.chunker import extract_code_units
+from auditor.config import load_ecosystem_config
+from auditor.fsutil import atomic_write_text
+from auditor.llm_client import anthropic_sdk_client, anthropic_stream
+from auditor.repo_resolver import resolve_repo_path, resolve_scan_root
+from auditor.repo_scanner import scan_repo
+from auditor.textio import read_text_lenient
+from wiki.pages import readme_file
+
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-
-import anthropic  # noqa: E402
-
-from auditor.chunker import extract_code_units  # noqa: E402
-from auditor.config import load_ecosystem_config  # noqa: E402
-from auditor.repo_resolver import resolve_repo_path, resolve_scan_root  # noqa: E402
-from auditor.repo_scanner import scan_repo  # noqa: E402
-from auditor.spend_ledger import get_ledger  # noqa: E402
 
 LANE = "wiki"
 NOTE = "baseline: wiki eval"
@@ -192,26 +198,25 @@ notable_omissions. Then rank labels best to worst. Do not reward length or confi
 
 # ---------------------------------------------------------------- helpers
 
-def client() -> anthropic.Anthropic:
-    return anthropic.Anthropic(max_retries=4)
+def client() -> Any:
+    return anthropic_sdk_client(max_retries=4)
 
 
-def call(cl: anthropic.Anthropic, model: str, effort: str, *, system: Any = None,
+def call(cl: Any, model: str, effort: str, *, system: Any = None,
          content: Any, max_tokens: int, schema: dict | None = None) -> dict:
     output_config: dict[str, Any] = {"effort": effort}
     if schema:
         output_config["format"] = {"type": "json_schema", "schema": schema}
-    kwargs: dict[str, Any] = dict(model=model, max_tokens=max_tokens, output_config=output_config,
-                                  messages=[{"role": "user", "content": content}])
+    # the repo's code and pages, committed credentials replaced (auditor/secret_screen.py)
+    kwargs: dict[str, Any] = dict(max_tokens=max_tokens, output_config=output_config,
+                                  messages=[{"role": "user", "content": secret_screen.screen_request(content, where=NOTE)}])
     if system is not None:
-        kwargs["system"] = system
+        kwargs["system"] = secret_screen.screen_request(system, where=NOTE)
     t0 = time.time()
     try:
-        with cl.messages.stream(**kwargs) as stream:
-            msg = stream.get_final_message()
+        msg, usd = anthropic_stream(LANE, model, note=NOTE, client=cl, **kwargs)
     except anthropic.APIError as exc:
         return {"error": f"{type(exc).__name__}: {exc}", "latency_s": time.time() - t0, "cost": 0.0}
-    usd = get_ledger().record_usage(LANE, model, msg.usage, note=NOTE)
     text = "".join(b.text for b in msg.content if b.type == "text")
     u = msg.usage
     return {
@@ -335,12 +340,7 @@ def _write_atomic(path: Path, text: str) -> None:
     """Write via a temp file and rename, so an interrupted write never leaves a truncated note that
     later runs would count as cached."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    try:
-        tmp.write_text(text)
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
+    atomic_write_text(path, text)
 
 
 def stage_notes(repo_names: list[str], concurrency: int) -> dict:
@@ -417,6 +417,21 @@ def stage_notes(repo_names: list[str], concurrency: int) -> dict:
     return stats
 
 
+def _complete_note(note: object) -> bool:
+    """A cached note ``repo_context`` can index. JSON null, a list, or a partial object is not one."""
+    required = (*NOTE_SCHEMA["required"], "path", "lines")
+    if not isinstance(note, dict) or any(key not in note for key in required):
+        return False
+    symbols, interfaces, dependencies = note["key_symbols"], note["interfaces"], note["dependencies"]
+    if (not isinstance(symbols, list) or not isinstance(interfaces, list)
+            or not isinstance(dependencies, list)):
+        return False
+    if any(not isinstance(item, str) for item in (*interfaces, *dependencies)):
+        return False
+    symbol_keys = NOTE_SCHEMA["properties"]["key_symbols"]["items"]["required"]
+    return all(isinstance(symbol, dict) and all(key in symbol for key in symbol_keys) for symbol in symbols)
+
+
 def load_notes(repo) -> list[dict]:
     root = resolve_scan_root(repo)
     notes = []
@@ -427,15 +442,25 @@ def load_notes(repo) -> list[dict]:
             continue
         p = note_path(repo.name, rel(f, root), text)
         if p.exists():
-            notes.append(json.loads(p.read_text()))
+            try:
+                # Notes are UTF-8 JSON. A locale encoding would misread a cache file; a bad byte
+                # raises UnicodeDecodeError (a ValueError) and is skipped with the other malformed notes.
+                note = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                note = None
+            if not _complete_note(note):
+                # Truncated, unreadable, or incomplete (null, a list, {}, missing fields): one
+                # cache file must not abort the load. Same warning for every such file.
+                print(f"  ! skip {rel(f, root)}: malformed note", flush=True)
+                continue
+            notes.append(note)
     return notes
 
 
 # ---------------------------------------------------------------- stage 2: pages
 
 def repo_context(repo, notes: list[dict]) -> str:
-    base = resolve_repo_path(repo)
-    readme = next(iter(sorted(base.glob("README*"))), None)
+    readme = readme_file(resolve_repo_path(repo))  # never a link out of the repo (pack-ai-code-auditor-001dea4d3c)
     eco = (ROOT / "ecosystem" / "ecosystem.md").read_text(encoding="utf-8")
     parts = [f"# Repository: {repo.name}\n",
              "## Ecosystem topology (shared doc)\n", eco]
@@ -567,26 +592,53 @@ def copy_baseline(baseline_run: Path, run: Path, repo_names: list[str], src_arm:
     import shutil
 
     repos = repos_by_name()
-    old = [json.loads(l) for l in (baseline_run / "pages.jsonl").read_text().splitlines() if l.strip()]
+    old = [json.loads(l) for l in (baseline_run / "pages.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
     recs = []
     for r in old:
         if r["arm"] != src_arm or r["repo"] not in repo_names or "error" in r:
             continue
-        src = baseline_run / "pages" / r["repo"] / src_arm / f"{r['page']}.md"
-        dst = run / "pages" / r["repo"] / dst_arm / f"{r['page']}.md"
+        page = safe_name(r["page"], label="page")  # a run file's value becomes a path segment
+        src = baseline_run / "pages" / r["repo"] / src_arm / f"{page}.md"
+        dst = run / "pages" / r["repo"] / dst_arm / f"{page}.md"
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(src, dst)
-        recs.append({**r, "arm": dst_arm, "citations": check_citations(src.read_text(), repos[r["repo"]])})
+        recs.append({**r, "arm": dst_arm, "citations": check_citations(src.read_text(encoding="utf-8"), repos[r["repo"]])})
     return recs
+
+
+def earlier_pages(run: Path) -> list[dict]:
+    """The good records an earlier run left in *run*/pages.jsonl whose page is still on disk, last one per
+    (repo, arm, page). Failed records are dropped: their pages are drafted again."""
+    path = run / "pages.jsonl"
+    if not path.is_file():
+        return []
+    keep: dict[tuple[str, str, str], dict] = {}
+    for line in read_text_lenient(path).splitlines():
+        try:
+            r = json.loads(line)
+        except json.JSONDecodeError:  # a line cut short by a crash
+            continue
+        if not isinstance(r, dict) or "error" in r or not {"repo", "arm", "page"} <= r.keys():
+            continue
+        try:  # each value becomes a path segment: one that isn't a plain name is dropped, like a cut-short line
+            repo, arm, page = (safe_name(r[k], label=k) for k in ("repo", "arm", "page"))
+        except PathRefused:
+            continue
+        if (run / "pages" / repo / arm / f"{page}.md").is_file():
+            keep[(r["repo"], r["arm"], r["page"])] = r
+    return list(keep.values())
 
 
 def stage_pages(repo_names: list[str], arm_names: list[str], run: Path, concurrency: int,
                 baseline_run: Path | None = None) -> list[dict]:
     cl = client()
     repos = repos_by_name()
-    results: list[dict] = []
+    pages_path = run / "pages.jsonl"
+    # a re-run keeps what an earlier run in this dir already paid for: its good pages stay and aren't redone
+    done = {(r["repo"], r["arm"], r["page"]): r for r in earlier_pages(run)}
     if baseline_run:
-        results += copy_baseline(baseline_run, run, repo_names)
+        done |= {(r["repo"], r["arm"], r["page"]): r for r in copy_baseline(baseline_run, run, repo_names)}
+    results: list[dict] = list(done.values())
     gen_arms = [a for a in arm_names if a not in VERIFY_BASE and a != "opus-v1"]
     for a in arm_names:  # a verify arm needs its base generated too
         if a in VERIFY_BASE and VERIFY_BASE[a] not in gen_arms:
@@ -604,13 +656,16 @@ def stage_pages(repo_names: list[str], arm_names: list[str], run: Path, concurre
         ctx_struct = ctx + "\n\n" + structure_block(repo)
         for arm in gen_arms:
             for page in PAGES:
-                jobs.append((repo, arm, page, ctx_struct if arm in STRUCTURE_ARMS else ctx))
+                if (name, arm, page) not in done:
+                    jobs.append((repo, arm, page, ctx_struct if arm in STRUCTURE_ARMS else ctx))
     print(f"pages: {len(jobs)} draft calls + {len(verify_arms) * len(PAGES) * len(repo_names)} "
           f"check-and-fix calls", flush=True)
 
-    pages_path = run / "pages.jsonl"
     pages_path.parent.mkdir(parents=True, exist_ok=True)
-    pages_path.write_text("".join(json.dumps(r) + "\n" for r in results))
+    # rewrite whole or not at all: the kept records go to a temp file that replaces pages.jsonl in one step
+    tmp = pages_path.with_suffix(".jsonl.tmp")
+    tmp.write_text("".join(json.dumps(r) + "\n" for r in results))
+    os.replace(tmp, pages_path)
 
     def log(rec):
         results.append(rec)
@@ -631,7 +686,7 @@ def stage_pages(repo_names: list[str], arm_names: list[str], run: Path, concurre
         if "text" in r:
             d = run / "pages" / repo.name / arm
             d.mkdir(parents=True, exist_ok=True)
-            (d / f"{page}.md").write_text(r["text"])
+            (d / f"{page}.md").write_text(r["text"], encoding="utf-8")
             rec["words"] = len(r["text"].split())
             rec["citations"] = check_citations(r["text"], repo)
         return rec
@@ -648,7 +703,7 @@ def stage_pages(repo_names: list[str], arm_names: list[str], run: Path, concurre
     def verify(job):
         repo, arm, page, base_rec, struct = job
         model, effort = ARMS[arm]
-        md = (run / "pages" / repo.name / VERIFY_BASE[arm] / f"{page}.md").read_text()
+        md = (run / "pages" / repo.name / VERIFY_BASE[arm] / f"{page}.md").read_text(encoding="utf-8")
         system = [{"type": "text", "text": VERIFY_SYSTEM},
                   {"type": "text", "text": struct, "cache_control": {"type": "ephemeral"}}]
         content = (f"## Cited code\n{cited_code(md, repo)}\n\n## Page brief\n{PAGES[page]}\n\n"
@@ -675,7 +730,7 @@ def stage_pages(repo_names: list[str], arm_names: list[str], run: Path, concurre
         structs = {n: structure_block(repos[n]) for n in repo_names}
         vjobs = [(repos[n], a, p, by_key[(n, VERIFY_BASE[a], p)], structs[n])
                  for n in repo_names for a in verify_arms for p in PAGES
-                 if "error" not in by_key.get((n, VERIFY_BASE[a], p), {"error": 1})]
+                 if (n, a, p) not in done and "error" not in by_key.get((n, VERIFY_BASE[a], p), {"error": 1})]
         with ThreadPoolExecutor(concurrency) as pool:
             futs = {pool.submit(verify, j): j for j in vjobs}
             for fut in as_completed(futs):
@@ -736,7 +791,7 @@ def stage_judge(run: Path, concurrency: int, seed: int = 7, judge_arms: list[str
     def work(job):
         repo, page, src, labels, repo_dir = job
         pages_txt = "\n\n".join(
-            f"===== PAGE {lab} =====\n{(repo_dir / arm / f'{page}.md').read_text()}"
+            f"===== PAGE {lab} =====\n{(repo_dir / arm / f'{page}.md').read_text(encoding="utf-8")}"
             for lab, arm in labels.items())
         system = [{"type": "text", "text": src, "cache_control": {"type": "ephemeral"}}]
         content = JUDGE_INSTRUCTIONS.format(brief=PAGES[page], pages=pages_txt)
@@ -774,8 +829,8 @@ def stage_judge(run: Path, concurrency: int, seed: int = 7, judge_arms: list[str
 # ---------------------------------------------------------------- summary
 
 def summarise(run: Path, notes_stats: dict | None) -> str:
-    pages = [json.loads(l) for l in (run / "pages.jsonl").read_text().splitlines() if l.strip()]
-    judg = [json.loads(l) for l in (run / "judgements.jsonl").read_text().splitlines()
+    pages = [json.loads(l) for l in (run / "pages.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    judg = [json.loads(l) for l in (run / "judgements.jsonl").read_text(encoding="utf-8").splitlines()
             if l.strip()] if (run / "judgements.jsonl").exists() else []
     arms = sorted({p["arm"] for p in pages}, key=list(ARMS).index)
     agg: dict[str, dict[str, Any]] = {a: {"cost": 0.0, "words": 0, "n": 0, "cites": 0, "valid": 0,
@@ -899,7 +954,7 @@ def main() -> int:
         (run / "notes_stats.json").write_text(json.dumps(notes_stats, indent=1))
         print(json.dumps(notes_stats, indent=1))
     elif (run / "notes_stats.json").exists():
-        notes_stats = json.loads((run / "notes_stats.json").read_text())
+        notes_stats = json.loads((run / "notes_stats.json").read_text(encoding="utf-8"))
     if args.stage in ("pages", "all"):
         stage_pages(page_repos, args.arms.split(","), run, args.concurrency,
                     Path(args.baseline_run) if args.baseline_run else None)

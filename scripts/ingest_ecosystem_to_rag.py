@@ -20,24 +20,16 @@ Environment variables:
 from __future__ import annotations
 
 import argparse
-import hashlib
-import hmac
-import json
 import os
 import re
 import sys
-import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor.env_loader import load_env_file
-load_env_file()
-
-import requests
-
-from auditor.ecosystem_briefing import _ENDPOINT_SKIP_DIRS, build_ecosystem_overview, build_repo_briefing, _get_repo_roles
+# first: importing auditor.config loads .env and the profile, before anything binds the findings DB
 from auditor.config import load_ecosystem_config
+from auditor.ecosystem_briefing import _ENDPOINT_SKIP_DIRS, build_ecosystem_overview, build_repo_briefing, _get_repo_roles
 from ecosystem.api_mapper import discover_api_endpoints
 from ecosystem.graph_builder import GraphBuilder
 from auditor.repo_resolver import resolve_repo_path, resolve_scan_root
@@ -114,6 +106,9 @@ def _ingest_document(
 
 
 def main() -> None:
+    from auditor.profile import refuse
+
+    refuse("ingesting the suite's ecosystem docs")  # they describe the suite, not a profile's repos
     parser = argparse.ArgumentParser(description="Ingest ecosystem docs into the RAG ingest service.")
     parser.add_argument("--dry-run", action="store_true", help="Print what would be sent without posting.")
     args = parser.parse_args()

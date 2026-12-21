@@ -1,0 +1,12 @@
+{
+ "running": false,
+ "paused": null,
+ "last": {
+  "finished_at": "2026-01-20T05:10:00+00:00",
+  "pages_written": [
+   "overview"
+  ],
+  "not_rebuilt": [],
+  "cost_usd": 0.42
+ }
+}

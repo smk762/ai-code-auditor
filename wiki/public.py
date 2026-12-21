@@ -1,5 +1,8 @@
 """Public export of the wiki: a gated, self-contained bundle for dragonhound.dev (#8, section 3).
 
+dragonhound.dev is the only public copy of the docs: GitHub wikis were rejected so that there is
+only one copy, and it has passed the gate.
+
 ``export()`` turns the internal wiki (``reports/wiki/``) into a bundle that a site build can
 consume without reaching the auditor:
 
@@ -37,7 +40,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from argus_cortex.fs import PathRefused, safe_join
 from argus_cortex.hashing import sha256_hex
+
+from auditor import secret_screen
 
 PUBLIC_PAGES = ("overview", "architecture", "interfaces", "integration")  # never "findings"
 DEFAULT_DENYLIST = Path.home() / ".config" / "ai-code-auditor" / "opsec-denylist.txt"
@@ -118,16 +124,39 @@ def gate(text: str, denylist: list[str], private_names: list[str]) -> tuple[str,
             return "email address", m.group(0)
     if m := _LAN_HOST.search(text):
         return "LAN hostname", m.group(0)
-    for name in private_names:
+    # a blank entry escapes to a zero-width pattern that matches at every non-alphanumeric
+    # boundary, so it would refuse nearly all text and report an empty match; a term is matched without the
+    # spaces around it, which would otherwise keep it from matching at the start or end of a sentence
+    for name in (n.strip() for n in private_names):
+        if not name:
+            continue
         if re.search(rf"(?i)(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", text):
             return "private repo named", name
-    for term in denylist:
+    for term in (t.strip() for t in denylist):
+        if not term:
+            continue
         if re.search(rf"(?i)(?<![A-Za-z0-9]){re.escape(term)}(?![A-Za-z0-9])", text):
             return "deny-listed term", term
     return None
 
 
 # ── scrubbing the inputs of the public variant ("placeholders at the source") ──
+
+def _ascii_ci_term(term: str) -> str:
+    """Escape ``term`` so only ASCII letters fold case.
+
+    ``(?i)`` folds extra Unicode letters onto ASCII (ſ matches s, İ matches i).
+    The matched span's ``.lower()`` is then not a lookup key, and ``re.sub`` raises
+    KeyError. Keys are the lowercased names, so ASCII case classes are enough.
+    """
+    parts: list[str] = []
+    for ch in term:
+        if "a" <= ch <= "z":
+            parts.append(f"[{ch}{ch.upper()}]")
+        else:
+            parts.append(re.escape(ch))
+    return "".join(parts)
+
 
 @dataclass
 class Scrubber:
@@ -146,9 +175,11 @@ class Scrubber:
         lookup = {t.lower(): "an internal host" for t in self.denylist if t}
         lookup |= {n.lower(): desc for n, desc in self.private.items() if n}
         if lookup:
-            alt = "|".join(re.escape(t) for t in sorted(lookup, key=len, reverse=True))
-            text = re.sub(rf"(?i)(?<![A-Za-z0-9])(?:{alt})(?![A-Za-z0-9])",
-                          lambda m: lookup[m.group(0).lower()], text)
+            # ASCII case only, and never index a span that is not a key: (?i) can match
+            # a Unicode fold (ſ, İ) whose .lower() is not the lowercased name
+            alt = "|".join(_ascii_ci_term(t) for t in sorted(lookup, key=len, reverse=True))
+            text = re.sub(rf"(?<![A-Za-z0-9])(?:{alt})(?![A-Za-z0-9])",
+                          lambda m: lookup.get(m.group(0).lower(), m.group(0)), text)
         text = _PATHS.sub("<path>", text)
         text = _LAN_HOST.sub("<host>", text)
         # replace exactly the matched spans: str.replace would also hit "10.0.0.1" inside "110.0.0.12"
@@ -214,12 +245,17 @@ def github_visibility(repo: str, token: str = "") -> str | None:
     import urllib.error
     import urllib.request
 
+    from auditor import http_open
+
     req = urllib.request.Request(f"https://api.github.com/repos/{OWNER}/{repo}",
                                  headers={"Accept": "application/vnd.github+json", "User-Agent": "ai-code-auditor",
                                           **({"Authorization": f"Bearer {token}"} if token else {})})
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            return json.loads(resp.read().decode("utf-8")).get("visibility")
+        with http_open.urlopen(req, timeout=15) as resp:
+            raw = resp.read(1 * 1024 * 1024 + 1)
+        if len(raw) > 1 * 1024 * 1024:
+            return None
+        return json.loads(raw.decode("utf-8")).get("visibility")
     except (urllib.error.URLError, OSError, ValueError):
         return None
 
@@ -280,6 +316,9 @@ def _check_replaceable(dest: Path) -> None:
 
 def export(output_dir: str | Path, out: str | Path | None = None, *, denylist_path: str | Path | None = None,
            visibility: Callable[[str], str | None] | None = None) -> ExportReport:
+    from auditor.profile import refuse
+
+    refuse("the public wiki export")  # public or suite-only (auditor/profile.py)
     from auditor.config import load_ecosystem_config
     from auditor.ui import render_markdown
     from auditor.ui_wiki import link_citations
@@ -305,29 +344,50 @@ def export(output_dir: str | Path, out: str | Path | None = None, *, denylist_pa
             report.skipped[name] = "not an argus repo (internal only)"
             continue
         if vis[name] != "public":
-            report.skipped[name] = f"GitHub visibility: {vis[name] or 'lookup failed'}"
+            report.skipped[name] = (f"GitHub visibility: {vis[name]}" if vis[name] else
+                                    "GitHub visibility lookup failed: check the GitHub token and network, then re-run "
+                                    "the export")
             continue
         # the public variant (built from scrubbed inputs) wins over the internal pages
-        base = src / "_public" / name if (src / "_public" / name / "INDEX.json").is_file() else src / name
+        try:
+            public_base = safe_join(src, f"_public/{name}", label="wiki repo")
+            internal_base = safe_join(src, name, label="wiki repo")
+        except PathRefused:
+            report.skipped[name] = "repo name is not a safe wiki path"
+            continue
+        base = public_base if (public_base / "INDEX.json").is_file() else internal_base
+        # every reason below ends with what to do; a full build rewrites each page's INDEX entry
+        rebuild = f"`ai-audit wiki build --public --repos {name}` (--dry-run first; it is paid)"
         try:
             idx = json.loads((base / "INDEX.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            report.skipped[name] = "no wiki built"
+            report.skipped[name] = f"no wiki built (no readable INDEX.json): build it with {rebuild}"
             continue
-        pages, refused, missing = [], False, False
+        pages, refused, missing = [], False, ""
         for entry in idx.get("pages", []):
             if entry.get("slug") not in PUBLIC_PAGES or entry.get("stale"):
                 continue
             title = entry.get("title")
+            # a page that can't be listed or read leaves the repo out, never the export, and never half-shipped.
+            # Each reason names the page (a public slug) and what to do, never a host path.
             if not isinstance(title, str) or not title.strip():
-                missing = True  # a page with no title can't be listed: the repo is left out, not the export
+                missing = f"the INDEX entry for page '{entry['slug']}' has no title"
                 break
             try:
-                md = (base / entry["file"]).read_text(encoding="utf-8")
+                # the page file must stay inside the repo's wiki dir (links followed), or the repo is left out
+                md = safe_join(base, entry["file"], label="page file").read_text(encoding="utf-8")
+            except PathRefused:
+                missing = f"the INDEX entry for page '{entry['slug']}' points outside the repo's wiki folder"
+                break
             except (OSError, KeyError, TypeError, UnicodeDecodeError):
-                missing = True  # a listed page that can't be read: the repo is left out, never half-shipped
+                missing = f"a listed page could not be read (page '{entry['slug']}')"
                 break
             md = _MERMAID.sub("", md)  # diagrams are omitted until they are rendered to SVG at build time
+            # screened as markdown, before rendering can split a value (emphasis, autolinks, escaping), and so the
+            # placeholder is escaped into visible text rather than read as an HTML tag (#759 task 3)
+            md = secret_screen.redact(md, where=f"public wiki {name}/{entry['slug']}")
+            # ``<secret:kind>`` reads as a CommonMark autolink: escaped, it renders as the text it is
+            md = secret_screen.PLACEHOLDER_RE.sub(lambda m: "\\" + m.group(0), md)
             hit = gate(md, denylist, private_names) or gate(title, denylist, private_names)
             if hit:
                 report.refused.append(Refusal(name, entry["slug"], *hit))
@@ -338,13 +398,16 @@ def export(output_dir: str | Path, out: str | Path | None = None, *, denylist_pa
             pages.append({"slug": entry["slug"], "title": title, "md": md, "html": html,
                           "source_sha": sha, "generated_at": entry.get("generated_at")})
         if missing:
-            report.skipped[name] = "a listed page could not be read or has no title (repo left out whole)"
+            report.skipped[name] = f"{missing} (repo left out whole): rebuild the wiki index for this repo with {rebuild}"
             continue
         if refused:
-            report.skipped[name] = "a page was refused by the opsec gate (repo left out whole)"
+            report.skipped[name] = ("a page was refused by the opsec gate (repo left out whole): see this report's "
+                                    "`refused` entries for the page and match, then fix its source and rebuild with "
+                                    f"{rebuild}")
             continue
         if not pages:
-            report.skipped[name] = "no exportable pages"
+            report.skipped[name] = (f"no exportable pages (none of {', '.join(PUBLIC_PAGES)} is built and not stale): "
+                                    f"rebuild with {rebuild}")
             continue
         staged[name] = {"sha": idx.get("source_sha"), "branch": idx.get("branch"), "built_at": idx.get("built_at"),
                         "github": f"https://github.com/{OWNER}/{name}", "pypi": _pypi_name(repos[name].path),
@@ -398,6 +461,10 @@ def _write_bundle(dest: Path, final: Path, staged: dict[str, dict[str, Any]], re
         files = []
         for p in r["pages"]:
             rel = f"{name}/{p['slug']}.html"
+            # leaves the host (the public docs site): pages built before the build screened them too (#759 task 3)
+            p["html"] = secret_screen.PLACEHOLDER_RE.sub(  # escaped, so a browser shows it rather than hiding a tag
+                lambda m: m.group(0).replace("<", "&lt;").replace(">", "&gt;"),
+                secret_screen.redact(p["html"], where=f"public wiki {rel}"))
             (dest / rel).write_text(p["html"], encoding="utf-8")
             hashes[rel] = sha256_hex(p["html"].encode())
             files.append({"slug": p["slug"], "title": p["title"], "html": rel, "sha256": hashes[rel],

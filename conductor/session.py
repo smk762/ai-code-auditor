@@ -14,9 +14,16 @@ from auditor.agent_pack import (
     pack_rag_ingest_enabled,
     stable_pack_id,
 )
+from auditor import trailers
 from auditor.config import load_ecosystem_config
+from conductor import rotation
 from conductor.code_review import review_draft_pr
-from conductor.draft_pr import create_draft_pr, finding_to_pr_body
+from conductor.draft_pr import (
+    PR_TITLE_CHARS,
+    create_draft_pr,
+    finding_to_pr_body,
+    shorten,
+)
 from conductor.github_awareness import (
     RepoAwareness,
     fetch_repo_awareness,
@@ -31,6 +38,7 @@ from conductor.rest_window import (
     next_window_start_label,
     should_freeze_launches,
 )
+from conductor.scanner_failures import previous_night_errors
 from conductor.scanners import filter_by_dispositions, load_dispositions, run_scanners
 from conductor.schemas import (
     DecisionNeeded,
@@ -53,15 +61,22 @@ def conductor_agent() -> str:
     return agent_id("conductor", load_conductor_models().workers)
 
 
-def _autonomy(repo: str, pack_id: str, file_path: str, title: str, output_dir: str | Path, agent: str):
-    """Trust-gated autonomy's answer for this PR (#61), for this agent. The pack's class when the
-    classifier has set one, else the repo's ``unclassified`` scope."""
-    from auditor.agent_pack import load_pack
+def _autonomy(repo: str, pack_id: str, file_path: str, title: str, output_dir: str | Path, agent: str,
+              severity: str = ""):
+    """Trust ranks' answer for this PR (#546), for this agent in the finding's risk tier (its *severity*). The
+    pack's class, when the classifier has set one, counts toward whether the change is sensitive."""
     from auditor.autonomy import decide
 
+    return decide(repo, _pack_class(output_dir, pack_id), agent=agent, severity=severity,
+                  paths=[file_path], title=title, pack_titles=[title], output_dir=output_dir)
+
+
+def _pack_class(output_dir: str | Path, pack_id: str) -> str:
+    """The pack's class id, when the classifier has set one, else ""."""
+    from auditor.agent_pack import load_pack
+
     cls = (((load_pack(output_dir, pack_id) or {}).get("governance") or {}).get("finding_class") or {})
-    return decide(repo, str(cls.get("id") or "") if isinstance(cls, dict) else "", agent=agent,
-                  paths=[file_path], title=title, output_dir=output_dir)
+    return str(cls.get("id") or "") if isinstance(cls, dict) else ""
 
 
 @dataclass
@@ -74,6 +89,11 @@ class SessionState:
     draft_pr_by_finding: dict[tuple[str, str], str] = field(default_factory=dict)
     decisions: list[DecisionNeeded] = field(default_factory=list)
     scanner_counts: dict[str, int] = field(default_factory=dict)
+    # "repo: error" for each scanner run that failed or lacked a tool, so a night with no
+    # scanner hits because nothing ran doesn't read as a clean one.
+    scanner_errors: list[str] = field(default_factory=list)
+    # Repos this session didn't reach (task cap); the rotation puts them first next time.
+    repos_deferred: list[str] = field(default_factory=list)
     repos: list[str] = field(default_factory=list)
     confirmed: int = 0
     dismissed: int = 0
@@ -81,6 +101,9 @@ class SessionState:
     cost_usd_est: float = 0.0
     # PRs trust-gated autonomy held back at `report` (#61): {repo, title, scope, reason}
     autonomy_held: list[dict[str, str]] = field(default_factory=list)
+    # Findings from a PARTIAL result: still packs, but no PR, since the worker said it couldn't finish
+    # checking them (#154 was a guess from a worker that never saw the file): {repo, title, reason}
+    unverified_held: list[dict[str, str]] = field(default_factory=list)
 
 
 def run_rest_session(
@@ -89,7 +112,10 @@ def run_rest_session(
     force: bool = False,
     output_dir: str | None = None,
     max_workers: int = 4,
-    enable_draft_prs: bool = True,
+    # Off by default: no conductor worker writes a patch, so every PR it opened held only a notes
+    # file (argus-cull#155). A confirmed finding stays a pack, and the pack loop opens the PR with
+    # a fix and its test.
+    enable_draft_prs: bool = False,
     enable_pr_review: bool = True,
     send_webhook: bool = True,
     ingest_rag: bool = True,
@@ -141,13 +167,33 @@ def run_rest_session(
         if not sr.ok:
             logger.warning("mirror sync failed: %s — %s", sr.name, sr.error)
 
-    arch_rules = Path("config/architecture_rules.yaml")
     dispositions = load_dispositions()
     pending_tasks: list[WorkerTask] = []
     awareness_by_repo: dict[str, RepoAwareness] = {}
 
-    for repo in cfg.repos:
+    from auditor import suspension
+
+    try:
+        me = conductor_agent()
+    except ValueError as exc:  # a model id that can't be an agent id: still attributed, to the tool
+        logger.warning("conductor agent id: %s", exc)
+        me = "conductor"
+    # Rotation: moved or least recently hunted repos first, and planning stops at the task cap, so every
+    # repo gets its turn instead of the first few in config order every night (conductor/rotation.py).
+    heads = {r.name: rotation.head_sha(r.path) for r in cfg.repos}
+    planned: dict[str, str] = {}
+    ordered = rotation.order(cfg.repos, rotation.load(out), heads)
+    for idx, repo in enumerate(ordered):
+        if len(pending_tasks) >= rest.max_tasks_per_session:
+            state.repos_deferred = [r.name for r in ordered[idx:]]
+            break
         state.repos.append(repo.name)
+        # The kill switch (#273): no missions in a repo a suspension covers whole for this agent.
+        if sus := suspension.covering(repo.name, "", me, output_dir=out):
+            logger.warning("%s: suspended (%s), no missions: %s", repo.name, sus["id"], sus["reason"])
+            state.decisions.append(DecisionNeeded(id=f"suspended-{repo.name}", repo=repo.name,
+                                                  summary=f"Autonomy suspended for {repo.name}: {sus['reason']}"))
+            continue
         repo_path = Path(repo.path)
         if not repo_path.exists():
             logger.warning("repo path missing (configure local mirrors): %s", repo_path)
@@ -167,6 +213,8 @@ def run_rest_session(
         scan = run_scanners(repo_path, scan_out)
         for k, v in scan.counts.items():
             state.scanner_counts[k] = state.scanner_counts.get(k, 0) + v
+        if scan.error:
+            state.scanner_errors.append(f"{repo.name}: {scan.error}")
         kept = filter_by_dispositions(scan.findings, dispositions)
         kept, skipped_open = filter_findings_against_awareness(kept, awareness)
         state.dismissed += max(0, len(scan.findings) - len(kept))
@@ -180,11 +228,16 @@ def run_rest_session(
             repo=repo.name,
             repo_path=repo_path,
             scanner_findings=kept,
-            architecture_rules_path=arch_rules,
             max_tasks=rest.max_tasks_per_session,
             awareness_brief=awareness.brief(),
         )
+        if pending_tasks and len(pending_tasks) + len(tasks) > rest.max_tasks_per_session:
+            # Not this repo by halves: it waits whole for the next session, first in line.
+            state.repos.pop()
+            state.repos_deferred = [r.name for r in ordered[idx:]]
+            break
         pending_tasks.extend(tasks)
+        planned[repo.name] = heads.get(repo.name, "")
 
     pending_tasks = pending_tasks[: rest.max_tasks_per_session]
     handoff_dir = out / "conductor" / run_id
@@ -199,13 +252,18 @@ def run_rest_session(
         max_workers=max_workers,
         dry_run=dry_run,
         should_cancel=_cancel,
+        grace_s=rest.inflight_grace_s,
     )
     by_id = {r.task_id: r for r in results}
-    try:
-        agent = conductor_agent()
-    except ValueError as exc:  # a model id that can't be an agent id: still attributed, to the tool
-        logger.warning("conductor agent id: %s", exc)
-        agent = "conductor"
+    if not dry_run:
+        # A repo counts as hunted once every task of it ran; one cut by the time budget keeps its place.
+        def _ran(t: WorkerTask) -> bool:
+            r = by_id.get(t.id)
+            return r is not None and not (r.summary or "").startswith("cancelled")
+
+        rotation.record(out, {name: sha for name, sha in planned.items()
+                              if all(_ran(t) for t in pending_tasks if t.repo == name)})
+    agent = me
     for task in pending_tasks:
         result = by_id.get(task.id) or WorkerResult(task_id=task.id, status="FAILED", summary="missing")
         write_worker_handoff(task, result, handoff_dir)
@@ -224,7 +282,13 @@ def run_rest_session(
         confirmed_findings = [f for f in result.findings if isinstance(f, dict)]
         state.confirmed += len(confirmed_findings)
 
-        if enable_draft_prs and confirmed_findings and result.status in ("COMPLETED", "PARTIAL"):
+        if confirmed_findings and result.status == "PARTIAL":
+            # A PARTIAL worker didn't finish checking: its findings go to packs, a PR needs COMPLETED.
+            # Listed with or without --draft-prs, so the night page shows how many went unverified.
+            state.unverified_held.append({
+                "repo": task.repo, "title": str(confirmed_findings[0].get("title") or task.title)[:160],
+                "reason": f"worker returned PARTIAL: {(result.summary or '')[:200]}"})
+        if enable_draft_prs and confirmed_findings and result.status == "COMPLETED":
             if _cancel() and not force:
                 # Out of time for new PRs only: every finished task still gets its
                 # handoff, escalation and confirmed count above.
@@ -250,31 +314,37 @@ def run_rest_session(
                 run_id=run_id,
                 finding_id=str(top.get("id") or ""),
             )
-            title = str(top.get("title") or task.title)[:70]
+            title = shorten(str(top.get("title") or task.title), PR_TITLE_CHARS)
             gate = _autonomy(task.repo, pack_id, str(top.get("file") or top.get("file_path") or ""), title, out,
-                             agent)
+                             agent, str(top.get("severity") or ""))
+            # the PR's title and commit subject: server-side facts, never the finding's title (#311), which the
+            # body carries inside its fenced finding
+            pr_title = trailers.pr_title(pack_ids=[pack_id], finding_class=_pack_class(out, pack_id),
+                                         kind=task.mission, file_path=str(top.get("file") or top.get("file_path") or ""),
+                                         repo=task.repo, verb="audit")
             if not gate.may_open_pr:
-                # Still confirmed and still a pack; the scope hasn't earned a PR (#61).
+                # Still confirmed and still a pack; the unit is at `report` (an override or a suspension).
                 logger.info("no PR for %s (%s): %s", task.repo, gate.scope, gate.reason)
                 state.autonomy_held.append({"repo": task.repo, "title": title, "scope": gate.scope,
                                             "reason": gate.reason})
                 continue
-            body = finding_to_pr_body(top, result.summary, pack_id=pack_id, repo_path=str(task.repo_path))
+            body = finding_to_pr_body(top, result.summary, pack_id=pack_id, repo_path=str(task.repo_path),
+                                      others=confirmed_findings[1:])
             pr_res = create_draft_pr(
                 Path(task.repo_path),
                 repo_name=task.repo,
-                title=title,
+                title=pr_title,
                 body=body,
                 slug=f"{task.mission}-{task.id[-6:]}",
                 severity=str(top.get("severity") or "MEDIUM"),
                 base_branch="dev",
                 dry_run=dry_run,
-                draft=gate.draft,
+                draft=True,  # a conductor PR carries a finding, not a validated fix: always a draft
                 agent=agent,
             )
             if pr_res.draft:
                 draft = pr_res.draft
-                draft.autonomy = f"{gate.level}: {gate.reason}"
+                draft.autonomy = f"{gate.rank}: {gate.reason}"
                 if enable_pr_review:
                     draft = review_draft_pr(
                         draft,
@@ -341,9 +411,14 @@ def run_rest_session(
             "failed": sum(1 for r in state.tasks_done if r.status == "FAILED"),
             "escalated": sum(1 for r in state.tasks_done if r.status == "ESCALATE"),
             "autonomy_held": state.autonomy_held,
+            "unverified_held": state.unverified_held,
+            "scanner_errors": list(state.scanner_errors),
+            "repos_deferred": list(state.repos_deferred),
         },
         cost_usd_est=state.cost_usd_est,
         next_rest_window=next_window_start_label(rest),
+        scanner_errors=list(state.scanner_errors),
+        previous_scanner_errors=previous_night_errors(out, run_id, rest.timezone),
     )
 
     packs = emit_packs_from_worker_results(
@@ -381,5 +456,5 @@ def _refresh_pr_intel(output_dir: str | Path) -> None:
         return
     try:
         refresh(output_dir=output_dir)
-    except Exception as exc:  # noqa: BLE001 — best-effort: the briefing falls back to the hourly cache
-        logger.warning("pr intel refresh failed: %s", exc)
+    except Exception as exc:  # best-effort: the briefing falls back to the hourly cache
+        logger.warning("pr intel refresh failed: %s", exc, exc_info=True)

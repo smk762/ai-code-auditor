@@ -16,6 +16,9 @@ then a deterministic classifier and planner:
 
 Nothing here comments on, pushes to or merges a PR. The one write is opt-in: with
 ``--label-p0`` (or ``AI_AUDIT_LINCHPIN_LABELS=1``) linchpins get a ``P0`` label.
+
+The hourly ``merge-poll`` refreshes it after polling (``--no-pr-intel`` skips that), writing
+``reports/pr_intel.json``, which ``/audit/prs.json`` serves.
 """
 from __future__ import annotations
 
@@ -31,7 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from auditor import linchpin
+from auditor import http_open, linchpin
 from auditor.pr_model import (
     WAITING,
     Blocker,
@@ -45,7 +48,6 @@ from auditor.pr_model import (
 logger = logging.getLogger(__name__)
 
 REPORT_NAME = "pr_intel.json"
-HTML_PATH = Path(__file__).parent / "static" / "pr_dashboard.html"
 GRAPHQL_URL = "https://api.github.com/graphql"
 STALE_DAYS = 14
 
@@ -58,10 +60,11 @@ BLOCKER_ORDER = (
 ACTIONABLE = {"dep_closed", "wrong_base", "conflict", "ci_failing", "behind", "changes_requested"}
 
 _PR_QUERY = """
-query($owner: String!, $name: String!) {
+query($owner: String!, $name: String!, $prAfter: String, $issueAfter: String, $withIssues: Boolean!) {
   repository(owner: $owner, name: $name) {
     defaultBranchRef { name }
-    pullRequests(states: OPEN, first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) {
+    pullRequests(states: OPEN, first: 50, after: $prAfter, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
       nodes {
         number title url isDraft createdAt updatedAt baseRefName headRefName isCrossRepository body
         mergeable mergeStateStatus reviewDecision
@@ -77,7 +80,9 @@ query($owner: String!, $name: String!) {
         } } } }
       }
     }
-    issues(states: OPEN, first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
+    issues(states: OPEN, first: 100, after: $issueAfter, orderBy: {field: UPDATED_AT, direction: DESC})
+        @include(if: $withIssues) {
+      pageInfo { hasNextPage endCursor }
       nodes {
         number title url body createdAt updatedAt
         labels(first: 10) { nodes { name } }
@@ -106,6 +111,22 @@ query($owner: String!, $name: String!, $number: Int!) {
 GraphQL = Callable[[str, dict[str, Any]], dict[str, Any]]
 
 
+class GraphQLError(RuntimeError):
+    """GitHub answered with errors. The text is their messages, for a person; ``errors`` is what GitHub sent."""
+
+    def __init__(self, errors: Any) -> None:
+        self.errors = [e for e in errors if isinstance(e, dict)] if isinstance(errors, list) else []
+        said = list(dict.fromkeys(str(e["message"]) for e in self.errors if e.get("message")))
+        super().__init__(("; ".join(said) or str(errors))[:400])
+
+    @property
+    def only_issues_refused(self) -> bool:
+        """Every error is the token not being allowed to read the repo's issues (a private repo, and a fine-grained
+        token without the Issues permission); the rest of the repo reads fine without them."""
+        return bool(self.errors) and all(
+            e.get("type") == "FORBIDDEN" and e.get("path") == ["repository", "issues"] for e in self.errors)
+
+
 def github_graphql(token: str, *, timeout_s: float = 30.0) -> GraphQL:
     def call(query: str, variables: dict[str, Any]) -> dict[str, Any]:
         req = urllib.request.Request(
@@ -118,10 +139,10 @@ def github_graphql(token: str, *, timeout_s: float = 30.0) -> GraphQL:
             },
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with http_open.urlopen(req, timeout=timeout_s) as resp:
             payload = json.loads(resp.read().decode())
-        if payload.get("errors") and not payload.get("data"):
-            raise RuntimeError(str(payload["errors"])[:400])
+        if payload.get("errors"):
+            raise GraphQLError(payload["errors"])
         return payload.get("data") or {}
 
     return call
@@ -155,6 +176,8 @@ def _is_release(title: str, head: str, base: str) -> bool:
 
 
 def _node_to_intel(repo: str, slug: str, default_branch: str, n: dict[str, Any]) -> PrIntel:
+    from auditor import github_schema
+
     failed, pending = _checks(n)
     owner, name = slug.split("/", 1)
     title = str(n.get("title") or "")
@@ -187,28 +210,74 @@ def _node_to_intel(repo: str, slug: str, default_branch: str, n: dict[str, Any])
             for c in ((n.get("closingIssuesReferences") or {}).get("nodes") or [])
         ],
         cross_repo=bool(n.get("isCrossRepository")),
+        draft_detail=github_schema.draft_detail(body),
     )
 
 
 def fetch_repo(
     gql: GraphQL, repo: str, slug: str, *, retries: int = 2, retry_wait_s: float = 3.0
-) -> tuple[list[PrIntel], list[Any]]:
-    """Open PRs and open issues for one repo. GitHub computes ``mergeable`` lazily and
+) -> tuple[list[PrIntel], list[Any] | None]:
+    """Open PRs and open issues for one repo; None for the issues when the token may not read them. GitHub computes ``mergeable`` lazily and
     answers UNKNOWN on the first ask, so re-query while any PR is still UNKNOWN."""
     owner, name = slug.split("/", 1)
     prs: list[PrIntel] = []
-    repo_data: dict[str, Any] = {}
+    issue_nodes: list[Any] | None = []
     for attempt in range(retries + 1):
-        data = gql(_PR_QUERY, {"owner": owner, "name": name})
-        repo_data = data.get("repository") or {}
-        default_branch = str((repo_data.get("defaultBranchRef") or {}).get("name") or "dev")
-        nodes = ((repo_data.get("pullRequests") or {}).get("nodes") or [])
-        prs = [_node_to_intel(repo, slug, default_branch, n) for n in nodes]
+        prs, issue_nodes, _default_branch = _fetch_repo_pages(gql, repo, slug, owner, name)
         if attempt == retries or not any(p.mergeable == "UNKNOWN" for p in prs):
             break
         time.sleep(retry_wait_s)
-    issues = [linchpin.issue_from_node(repo, slug, n) for n in ((repo_data.get("issues") or {}).get("nodes") or [])]
-    return prs, issues
+    if issue_nodes is None:
+        return prs, None
+    return prs, [linchpin.issue_from_node(repo, slug, n) for n in issue_nodes]
+
+
+def _fetch_repo_pages(
+    gql: GraphQL, repo: str, slug: str, owner: str, name: str,
+) -> tuple[list[PrIntel], list[Any] | None, str]:
+    """Every open PR and issue, following GraphQL ``pageInfo`` until both connections end. A token that may not read
+    the issues still gets every PR, with None for the issues."""
+    pr_nodes: list[Any] = []
+    issue_nodes: list[Any] = []
+    default_branch = "dev"
+    pr_after: str | None = None
+    issue_after: str | None = None
+    pr_done = issue_done = False
+    with_issues = True
+    while not (pr_done and issue_done):
+        try:
+            data = gql(_PR_QUERY, {"owner": owner, "name": name, "prAfter": pr_after, "issueAfter": issue_after,
+                                   "withIssues": with_issues})
+        except GraphQLError as exc:
+            if not (with_issues and exc.only_issues_refused):
+                raise
+            with_issues, issue_done = False, True
+            continue
+        repo_data = data.get("repository") or {}
+        default_branch = str((repo_data.get("defaultBranchRef") or {}).get("name") or default_branch)
+        pulls = repo_data.get("pullRequests") or {}
+        issues = repo_data.get("issues") or {}
+        if not pr_done:
+            pr_nodes.extend(pulls.get("nodes") or [])
+            info = pulls.get("pageInfo") or {}
+            if info.get("hasNextPage") and info.get("endCursor"):
+                pr_after = str(info["endCursor"])
+            else:
+                pr_done = True
+        if not issue_done:
+            issue_nodes.extend(issues.get("nodes") or [])
+            info = issues.get("pageInfo") or {}
+            if info.get("hasNextPage") and info.get("endCursor"):
+                issue_after = str(info["endCursor"])
+            else:
+                issue_done = True
+        if pr_done and issue_done:
+            break
+        # one connection finished first: keep paging the other; a mock with no pageInfo stops after one page
+        if not pulls.get("pageInfo") and not issues.get("pageInfo"):
+            break
+    prs = [_node_to_intel(repo, slug, default_branch, n) for n in pr_nodes]
+    return prs, issue_nodes if with_issues else None, default_branch
 
 
 def fetch_repo_prs(
@@ -283,7 +352,8 @@ def classify(
         if p.pending_checks and not p.failed_checks:
             b.append(Blocker("checks_pending", f"{p.pending_checks} check(s) still running"))
         if p.draft:
-            b.append(Blocker("draft", "draft"))
+            detail = f"draft ({p.draft_detail})" if p.draft_detail else "draft"
+            b.append(Blocker("draft", detail))
         b.sort(key=lambda x: BLOCKER_ORDER.index(x.kind))
         p.blockers = b
         p.state = _state(p)
@@ -342,6 +412,8 @@ def _next_action(p: PrIntel) -> str:
     if "changes_requested" in first:
         return "Address review comments"
     if p.draft:
+        if p.draft_detail:
+            return f"Draft — waiting on: {p.draft_detail}"
         return "Finish and mark ready for review"
     if "checks_pending" in kinds:
         return "Wait for CI, then merge"
@@ -371,6 +443,18 @@ def _score(p: PrIntel, now: datetime) -> float:
 # ── resolution plan ───────────────────────────────────────────────────────────
 
 
+def _on_cycle(remaining: list[PrIntel], prereq: dict[str, set[str]], done: set[str]) -> PrIntel:
+    """The highest-scored PR on a dependency cycle, when every PR in *remaining* (best first) still waits on another:
+    the top PR may only wait on a cycle, and breaking it there would put it before what it waits on."""
+    rank = {p.ref: i for i, p in enumerate(remaining)}
+    path: list[str] = []
+    ref = remaining[0].ref
+    while ref not in path:  # each remaining PR has an undone prereq, so the walk must come back round
+        path.append(ref)
+        ref = min(prereq[ref] - done, key=rank.__getitem__)
+    return remaining[min(rank[r] for r in path[path.index(ref):])]
+
+
 def resolution_plan(prs: list[PrIntel]) -> list[dict[str, Any]]:
     """Ordered steps that clear the backlog: prerequisites before dependants, and within
     that, highest score first. Drafts are left out (they are parked, not stuck)."""
@@ -389,8 +473,8 @@ def resolution_plan(prs: list[PrIntel]) -> list[dict[str, Any]]:
     while remaining:
         ready = [p for p in remaining if prereq[p.ref] <= done]
         cycle_break = not ready
-        if cycle_break:  # dependency cycle: break it at the highest score
-            ready = remaining[:1]
+        if cycle_break:  # dependency cycle: break it at the highest score on the cycle itself
+            ready = [_on_cycle(remaining, prereq, done)]
         p = ready[0]
         remaining.remove(p)
         done.add(p.ref)
@@ -488,11 +572,15 @@ def build_report(
     prs: list[PrIntel] = []
     issues: list[Any] = []
     errors: list[dict[str, str]] = []
+    issues_unread: list[str] = []  # the PRs were read, the issues refused
     for name, slug in targets:
         try:
             got_prs, got_issues = fetch_repo(gql, name, slug, retry_wait_s=retry_wait_s)
             prs.extend(got_prs)
-            issues.extend(got_issues)
+            if got_issues is None:
+                issues_unread.append(name)
+            else:
+                issues.extend(got_issues)
         except (urllib.error.URLError, RuntimeError, ValueError, OSError) as exc:
             logger.warning("pr intel failed for %s: %s", slug, exc)
             errors.append({"repo": name, "error": str(exc)[:300]})
@@ -533,6 +621,7 @@ def build_report(
         "issues": scan["issues"],
         "edges": scan["edges"],
         "errors": errors,
+        "issues_unread": issues_unread,
     }
     report["spoken"] = spoken_summary(report)
     return report
@@ -545,7 +634,7 @@ def report_path(output_dir: str | Path | None = None) -> Path:
 def refresh(
     *,
     output_dir: str | Path | None = None,
-    mirrors_path: str | Path = "config/repo_mirrors.yaml",
+    mirrors_path: str | Path | None = None,
     token: str | None = None,
     label: bool | None = None,
     label_dry_run: bool = False,

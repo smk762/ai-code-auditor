@@ -2,19 +2,85 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import io
+import logging
+import os
+import stat
 from pathlib import Path
 
 from auditor.contracts import CodeUnit
+
+logger = logging.getLogger(__name__)
 
 
 def _hash_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def extract_code_units(repo_name: str, file_path: Path) -> list[CodeUnit]:
-    language = file_path.suffix.lstrip(".")
-    text = file_path.read_text(encoding="utf-8", errors="ignore")
+BINARY_SNIFF_BYTES = 8000
+MAX_TEXT_BYTES = 2_000_000
+# Longest first: the UTF-32 LE BOM starts with the UTF-16 LE one.
+_TEXT_BOMS = (
+    (b"\xff\xfe\x00\x00", "utf-32-le"),
+    (b"\x00\x00\xfe\xff", "utf-32-be"),
+    (b"\xff\xfe", "utf-16-le"),
+    (b"\xfe\xff", "utf-16-be"),
+)
 
+
+def _bom_codec(head: bytes) -> tuple[bytes, str] | None:
+    for bom, codec in _TEXT_BOMS:
+        if head.startswith(bom):
+            return bom, codec
+    return None
+
+
+def extract_code_units(repo_name: str, file_path: Path) -> list[CodeUnit]:
+    """The file's units, or none for a binary file (a NUL in its first 8,000 bytes, git's own test) or one over
+    ``MAX_TEXT_BYTES``. A diff audit takes every new file whole: a new video was once sent as millions of characters
+    of "code", which failed on every retry and left its whole merge unaudited, and new images were reviewed as text.
+    A UTF-16/32 file with a BOM (a NUL beside every ASCII character, as some Windows editors save it) is text: it is
+    decoded by its BOM, not skipped."""
+    with file_path.open("rb") as fh:
+        head = fh.read(BINARY_SNIFF_BYTES)
+        bom = _bom_codec(head)
+        if bom is None and b"\x00" in head:
+            return []
+        if len(head) > MAX_TEXT_BYTES:
+            logger.warning("chunker: skipping oversized text file %s (> %d bytes)", file_path, MAX_TEXT_BYTES)
+            return []
+        try:
+            st = os.fstat(fh.fileno())
+            if stat.S_ISREG(st.st_mode) and st.st_size > MAX_TEXT_BYTES:
+                logger.warning(
+                    "chunker: skipping oversized text file %s (%d > %d bytes)",
+                    file_path,
+                    st.st_size,
+                    MAX_TEXT_BYTES,
+                )
+                return []
+        except (OSError, AttributeError, io.UnsupportedOperation):
+            pass
+        rest = b"" if len(head) < BINARY_SNIFF_BYTES else fh.read(MAX_TEXT_BYTES - len(head) + 1)
+    if len(head) + len(rest) > MAX_TEXT_BYTES:
+        logger.warning("chunker: skipping oversized text file %s (> %d bytes)", file_path, MAX_TEXT_BYTES)
+        return []
+    data = head + rest
+    if bom is not None:
+        marker, codec = bom
+        text = data[len(marker):].decode(codec, errors="replace")
+        if "\x00" in text[:BINARY_SNIFF_BYTES]:  # a NUL character, not the encoding's padding: binary after all
+            return []
+    else:
+        text = data.decode("utf-8", errors="ignore")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")  # as read_text reads it
+    return units_from_text(repo_name, file_path, text)
+
+
+def units_from_text(repo_name: str, file_path: Path, text: str) -> list[CodeUnit]:
+    """extract_code_units() on *text* as the content of *file_path*, which need not exist (a file read
+    from a git object, such as the prompt gate's retention set at a pack's ``base_sha``)."""
+    language = file_path.suffix.lstrip(".")
     if file_path.suffix == ".py":
         return _extract_python_units(repo_name, file_path, text)
     return [_whole_file_unit(repo_name, file_path, text, language)]

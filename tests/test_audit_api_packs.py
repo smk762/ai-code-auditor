@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -22,10 +24,10 @@ def test_api_token_is_compared_in_constant_time(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "s3cret")
     monkeypatch.setattr(hmac, "compare_digest", spy)
-    audit_api._require_mutating_auth(authorization=None, x_auth_code=None, x_api_token="s3cret")
+    audit_api._check_mutating_auth(authorization=None, x_auth_code=None, x_api_token="s3cret")
     assert calls == [(b"s3cret", b"s3cret")]
     with pytest.raises(audit_api.HTTPException) as exc:
-        audit_api._require_mutating_auth(authorization=None, x_auth_code=None, x_api_token="s3creX")
+        audit_api._check_mutating_auth(authorization=None, x_auth_code=None, x_api_token="s3creX")
     assert exc.value.status_code == 401
 
 
@@ -43,7 +45,7 @@ def test_auth_code_is_compared_in_constant_time(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda: cfg)
     monkeypatch.setenv("TEST_AUDIT_AUTH_CODE", "code-1")
     monkeypatch.setattr(hmac, "compare_digest", spy)
-    audit_api._require_mutating_auth(authorization=None, x_auth_code="code-1", x_api_token=None)
+    audit_api._check_mutating_auth(authorization=None, x_auth_code="code-1", x_api_token=None)
     assert (b"code-1", b"code-1") in calls
 
 
@@ -94,7 +96,7 @@ def test_claim_never_overwrites_a_cancel_that_lands_mid_claim(monkeypatch: pytes
                     assert _status(run_id) == "cancelled"  # committed before the claim's statement
                 return real_execute(*a, **kw)
 
-            s.execute = execute  # type: ignore[method-assign]
+            s.execute = execute
             yield s
 
     monkeypatch.setattr(audit_api, "db_session", racing_session)
@@ -352,12 +354,49 @@ def test_patch_paths_raises_when_git_fails(tmp_path) -> None:
 
 # ── endpoint hardening: webhook, merge switch, diff runs, discovery, ingest, reports ──
 
+def _signed(body: bytes, secret: str) -> str:
+    return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
 def test_webhook_with_non_utf8_body_is_a_400(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("AI_AUDIT_MERGE_WEBHOOK_SECRET", raising=False)
+    monkeypatch.setenv("AI_AUDIT_MERGE_WEBHOOK_SECRET", "s3cret")
     monkeypatch.setenv("AI_AUDIT_MERGE_HOOK_ENABLED", "1")
+    body = b"\xff\xfe{"
     r = TestClient(audit_api.app, raise_server_exceptions=False).post(
-        "/audit/hooks/github", content=b"\xff\xfe{", headers={"X-GitHub-Event": "push"})
+        "/audit/hooks/github", content=body,
+        headers={"X-GitHub-Event": "push", "X-Hub-Signature-256": _signed(body, "s3cret")})
     assert r.status_code == 400
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-API-Token": "anything"}], ids=["bare", "token"])
+def test_webhook_without_a_secret_refuses_everything_even_with_auth_open(monkeypatch: pytest.MonkeyPatch,
+                                                                          headers) -> None:
+    # The route is the one meant to face the internet: AUTH_OPEN (a local dev switch) must not open it.
+    from auditor import merge_hook
+
+    queued: list = []
+
+    class _Sched:
+        def enqueue(self, event):
+            queued.append(event)
+            return {"accepted": True}
+
+    monkeypatch.setattr(merge_hook, "get_scheduler", lambda: _Sched())
+    monkeypatch.delenv("AI_AUDIT_MERGE_WEBHOOK_SECRET", raising=False)
+    monkeypatch.setenv("AI_AUDIT_AUTH_OPEN", "1")
+    monkeypatch.setenv("AI_AUDIT_MERGE_HOOK_ENABLED", "1")
+    body = json.dumps({"ref": "refs/heads/dev", "repository": {"name": "x"}, "after": "a" * 40}).encode()
+    r = TestClient(audit_api.app).post("/audit/hooks/github", content=body,
+                                       headers={"X-GitHub-Event": "push", **headers})
+    assert r.status_code == 401 and "webhook disabled" in r.text and queued == []
+
+
+def test_webhook_with_a_bad_signature_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_MERGE_WEBHOOK_SECRET", "s3cret")
+    monkeypatch.setenv("AI_AUDIT_MERGE_HOOK_ENABLED", "1")
+    r = TestClient(audit_api.app).post("/audit/hooks/github", content=b"{}",
+                                       headers={"X-GitHub-Event": "push", "X-Hub-Signature-256": _signed(b"{}", "x")})
+    assert r.status_code == 401
 
 
 def test_force_does_not_override_the_merge_hook_kill_switch(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -383,11 +422,11 @@ def test_each_diff_audit_gets_its_own_run_id(monkeypatch: pytest.MonkeyPatch, tm
 
     cfg = SimpleNamespace(repos=[SimpleNamespace(name="r1", enabled=True)], output_dir=str(tmp_path), auth_mode=False)
     monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda: cfg)
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setattr(repo_resolver, "resolve_repo_path", lambda repo: tmp_path)
     impact = SimpleNamespace(directly_changed=set(), transitively_affected=set())
-    monkeypatch.setattr(diff_auditor, "run_diff_audit", lambda repo, diff: SimpleNamespace(
-        repo="r1", findings=[], impact=impact, units_analyzed=[], generated_at="now"))
+    monkeypatch.setattr(diff_auditor, "run_diff_audit", lambda repo, diff, **_kw: SimpleNamespace(
+        repo="r1", findings=[], impact=impact, units_analyzed=[], unreviewed_files=set(), generated_at="now"))
     seen: list[str] = []
 
     def emit(findings, **kw):
@@ -399,6 +438,60 @@ def test_each_diff_audit_gets_its_own_run_id(monkeypatch: pytest.MonkeyPatch, tm
     a = client.post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/x b/x\n"}).json()
     b = client.post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/y b/y\n"}).json()
     assert len(set(seen)) == 2 and [a["run_id"], b["run_id"]] == seen
+
+
+def test_a_diff_the_model_could_not_review_is_not_audited(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """#289: a blind diff audit (budget spent, backend down) came back as findings [] and read as clean. It now
+    says not audited and emits no packs, as the merge refresh does."""
+    from types import SimpleNamespace
+
+    from auditor import agent_pack, diff_auditor, repo_resolver
+
+    cfg = SimpleNamespace(repos=[SimpleNamespace(name="r1", enabled=True)], output_dir=str(tmp_path), auth_mode=False)
+    monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda: cfg)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setattr(repo_resolver, "resolve_repo_path", lambda repo: tmp_path)
+    changed = str(tmp_path / "x.py")
+    result = SimpleNamespace(
+        repo="r1", findings=[], units_analyzed=[SimpleNamespace(file_path=changed)], unreviewed_files={changed},
+        impact=SimpleNamespace(directly_changed={"x.py"}, transitively_affected=set()), generated_at="now")
+    monkeypatch.setattr(diff_auditor, "run_diff_audit", lambda repo, diff, **_kw: result)
+    emitted: list[object] = []
+    monkeypatch.setattr(agent_pack, "emit_packs_from_findings", lambda findings, **kw: emitted.append(1) or [])
+    client = TestClient(audit_api.app)
+    out = client.post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/x.py b/x.py\n"}).json()
+    assert out["audited"] is False and out["unreviewed_files"] == [changed]
+    assert "not audited" in out["message"] and emitted == []
+
+    result.unreviewed_files = set()  # reviewed: an ordinary audit, packs emitted
+    out = client.post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/x.py b/x.py\n"}).json()
+    assert out["audited"] is True and "message" not in out and emitted == [1]
+
+
+def test_a_mirror_missing_after_the_review_is_not_a_500(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """The review finished. Resolving the mirror afterwards must not turn that result into a 500."""
+    from types import SimpleNamespace
+
+    from auditor import diff_auditor, repo_resolver
+
+    cfg = SimpleNamespace(repos=[SimpleNamespace(name="r1", enabled=True)], output_dir=str(tmp_path), auth_mode=False)
+    monkeypatch.setattr(audit_api, "load_ecosystem_config", lambda: cfg)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+
+    def gone(repo):
+        raise RuntimeError("mirror gone")
+
+    monkeypatch.setattr(repo_resolver, "resolve_repo_path", gone)
+    impact = SimpleNamespace(directly_changed={"x.py"}, transitively_affected=set())
+    monkeypatch.setattr(diff_auditor, "run_diff_audit", lambda repo, diff, **_kw: SimpleNamespace(
+        repo="r1", findings=[], impact=impact, units_analyzed=[], unreviewed_files=set(), generated_at="now"))
+    try:
+        r = TestClient(audit_api.app).post("/audit/diff", json={"repo": "r1", "diff": "diff --git a/x.py b/x.py\n"})
+    except RuntimeError:
+        pytest.fail("the review's result was lost to an exception")
+    # its coverage couldn't be checked without the mirror: not reported as a clean audit
+    assert r.status_code == 200 and r.json()["repo"] == "r1" and r.json()["status"] == "not_audited"
+    assert r.json()["audited"] is False and r.json()["agent_packs"] == []
 
 
 def test_pack_discovery_does_not_leak_the_output_dir(client: TestClient, tmp_path) -> None:

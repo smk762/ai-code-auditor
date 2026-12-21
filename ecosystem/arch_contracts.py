@@ -181,12 +181,15 @@ def evaluate(rules: dict[str, Any], deps: Dependencies) -> list[RuleViolation]:
 
 # ── validation ───────────────────────────────────────────────────────────────
 
-def known_repos(ecosystem_path: str | Path = "config/ecosystem.yaml",
-                mirrors_path: str | Path = "config/repo_mirrors.yaml") -> set[str] | None:
+def known_repos(ecosystem_path: str | Path | None = None,
+                mirrors_path: str | Path | None = None) -> set[str] | None:
     """Every repo the auditor knows (ecosystem repos, enabled or not, and mirrors); None if neither file exists."""
     names: set[str] = set()
     found = False
-    for path, key in ((Path(ecosystem_path), "repos"), (Path(mirrors_path), "mirrors")):
+    from auditor.profile import config_path
+
+    for path, key in ((Path(ecosystem_path or config_path("ecosystem.yaml")), "repos"),
+                      (Path(mirrors_path or config_path("repo_mirrors.yaml")), "mirrors")):
         if not path.exists():
             continue
         found = True
@@ -222,7 +225,7 @@ def validate(data: dict[str, Any], repos: set[str] | None) -> None:
         return value
 
     def repo_ok(name: Any, where: str) -> None:
-        if repos is not None and name not in repos:
+        if repos is not None and (not isinstance(name, str) or name not in repos):  # a mapping can't be a member
             errors.append(f"{where}: unknown repo {name!r} (not in config/ecosystem.yaml or config/repo_mirrors.yaml)")
 
     roles = data.get("service_roles") or []
@@ -319,6 +322,13 @@ def validate(data: dict[str, Any], repos: set[str] | None) -> None:
         repo_ok(d.get("owner"), f"{where} owner")
         for repo in repo_list(d.get("forbidden_in"), f"{where} forbidden_in"):
             repo_ok(repo, f"{where} forbidden_in")
+        by_role = d.get("forbidden_in_roles")
+        if by_role is not None and not _str_list(by_role):
+            errors.append(f"{where} forbidden_in_roles must be a list of roles")
+        elif by_role:
+            errors += [f"{where} forbidden_in_roles: no repo holds role {r!r}" for r in by_role if r not in members]
+        if not d.get("forbidden_in") and not by_role:
+            errors.append(f"{where}: forbids nothing (give forbidden_in or forbidden_in_roles)")
 
     cg = data.get("call_graph_rules") or {}
     if isinstance(cg, dict):

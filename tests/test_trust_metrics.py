@@ -2,14 +2,20 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+import auditor.agent_pack  # ValidatedPass is looked up at call time: these files must load on dev
 from auditor import trust_metrics as tm
-from auditor.agent_pack import emit_packs_from_findings, load_pack, update_pack_status
+from auditor.agent_pack import (
+    emit_packs_from_findings,
+    load_pack,
+    update_pack_status,
+)
 from auditor.contracts import Finding
 from auditor.db import AuditRun, FindingRecord
 
@@ -296,6 +302,19 @@ def test_scan_persistence_excludes_findings_resolved_in_between() -> None:
     assert r["rate"] == 0.5
 
 
+def test_scan_persistence_tells_one_rule_firing_twice_in_a_file_apart() -> None:
+    """pack-ai-code-auditor-dba6d09e45: a title that is a scanner's rule id matched the same rule anywhere in the
+    file, so the hit at line 300 stood in for the vanished one at line 5, and a fix of one left the other out."""
+    rule = "python.lang.security.audit.formatted-sql-query"
+    s1 = scan("s1", 0, [("db.py", rule, 5), ("db.py", rule, 300), ("db.py", rule, 600), ("app.py", "Race on cache write", 1)])
+    s2 = scan("s2", 10, [("db.py", rule, 303), ("app.py", "Race on cache write", 250)])
+    fixed = pack("f", title=rule, line=602, path="/m/x/db.py", history=[("resolved", 5, PYTEST)], status="resolved")
+    r = tm.scan_persistence_metric([s1, s2], [fixed])
+    # line 600's is fixed and left out; line 300's is found again at 303; line 5's is gone. The sentence title is
+    # the same issue wherever it moved to.
+    assert (r["findings"], r["refound"]) == (3, 2)
+
+
 def test_flow_pairs_rewordings_and_counts_by_type() -> None:
     s1 = scan("s1", 0, [("app.py", "Model unloaded while inference running", 10), ("app.py", "Gone bug", 50)])
     s2 = scan("s2", 24, [("app.py", "Model unloaded during running inference", 11), ("c.py", "New bug", 1)])
@@ -353,7 +372,11 @@ def test_followups_revert_and_fix_forward_and_window() -> None:
         ("other", at(10), "fix: unrelated #70"),
         ("c" * 40, at(-1), "the PR's own commit"),
     ]
-    assert tm.classify_followups(PR, commits) == {"reverts": ["r1"], "fixes": ["f1"]}
+    # a revert counts at any date (#546); a window bounds only the fix-forward
+    assert tm.classify_followups(PR, commits) == {"reverts": ["r1", "late"], "fixes": ["f1"]}
+    assert tm.classify_followups(PR, commits, window_days=14) == {"reverts": ["r1", "late"], "fixes": ["f1"]}
+    late_fix = ("f-late", at(24 * 20), "fix: follow-up for #7 after the window")
+    assert tm.classify_followups(PR, [*commits, late_fix], window_days=14)["fixes"] == ["f1"]
 
 
 def test_revert_of_a_revert_counts_once_against_the_original() -> None:
@@ -404,12 +427,16 @@ def test_fetch_agent_prs_filters_and_paginates() -> None:
         return {"search": pages[variables["cursor"]] if "ai-code-auditor" in variables["q"] else
                 {"pageInfo": {"hasNextPage": False}, "nodes": [node(3, "fix: x", "pack-x-0123456789")]}}
 
-    prs = tm.fetch_agent_prs(gql, "o", repos={"x"})
+    prs = tm.fetch_agent_prs(gql, "o", repos={"x"}, start="2026-11", now=T0 + timedelta(days=40))
     assert [(p["number"], p["pack_ids"]) for p in prs] == [(1, []), (3, ["pack-x-0123456789", "pack-x-3"])]
+    # one query per repo, month and search term: none reaches GitHub's 1000-result cap
+    firsts = sorted(c["q"] for c in calls if c["cursor"] is None)
+    assert len(firsts) == 4 and all(q.startswith("repo:o/x is:pr is:merged merged:2026-1") for q in firsts)
+    assert {q.split()[3] for q in firsts} == {"merged:2026-11-01..2026-11-30", "merged:2026-12-01..2026-12-31"}
     assert prs[0]["commit_shas"] == ["c1"] and prs[0]["merge_sha"] == "m1"
-    assert [p["agents"] for p in prs] == [[], ["cursor"]]
-    # a row with no attribution, or cached before it, counts as the unknown agent
-    assert tm.pr_agents(prs[0]) == tm.pr_agents({}) == ["unknown"]
+    assert [p["claimed_agents"] for p in prs] == [[], ["cursor"]]  # what the trailers claim: display only
+    # a row cached before the key was renamed still shows its claim
+    assert tm.claimed_agents({"agents": ["cursor"]}) == ["cursor"] and tm.claimed_agents({}) == []
 
 
 # ── end to end ───────────────────────────────────────────────────────────────
@@ -420,7 +447,8 @@ def test_refresh_writes_report_and_appends_history(tmp_path: Path, memdb, monkey
                 title="Missing timeout on HTTP call", description="d", evidence="e", recommendation="r", source="llm")
     [p] = emit_packs_from_findings([f], output_dir=tmp_path, kind="nightly", run_id="run-1")
     update_pack_status(tmp_path, p.work_item_id, "claimed")
-    update_pack_status(tmp_path, p.work_item_id, "resolved", LINT, via_validate_patch=True)
+    update_pack_status(tmp_path, p.work_item_id, "resolved", LINT,
+                       via_validate_patch=auditor.agent_pack.ValidatedPass("r", pack_id=p.work_item_id))
     (tmp_path / tm.PRS_CACHE_NAME).write_text(json.dumps({"prs": [PR]}))
     mirrors = tmp_path / "mirrors.yaml"
     mirrors.write_text("mirrors: []\n")
@@ -442,7 +470,8 @@ def test_emit_links_a_comeback_to_its_resolved_pack(tmp_path: Path, monkeypatch)
 
     [fixed] = emit_packs_from_findings([f("Pickle loaded with weights_only=False")], output_dir=tmp_path,
                                        kind="nightly", run_id="run-1")
-    update_pack_status(tmp_path, fixed.work_item_id, "resolved", PYTEST, via_validate_patch=True)
+    update_pack_status(tmp_path, fixed.work_item_id, "resolved", PYTEST,
+                       via_validate_patch=auditor.agent_pack.ValidatedPass("r", pack_id=fixed.work_item_id))
     [back] = emit_packs_from_findings([f("Pickle loaded with weights_only=False here too", 12)],
                                       output_dir=tmp_path, kind="nightly", run_id="run-2")
     assert back.work_item_id != fixed.work_item_id
@@ -458,12 +487,12 @@ def test_emit_links_a_comeback_to_its_resolved_pack(tmp_path: Path, monkeypatch)
 
 # ── API, page, pipeline tail ─────────────────────────────────────────────────
 
-def test_api_serves_report_history_and_page(tmp_path: Path, memdb, monkeypatch) -> None:
+def test_api_serves_report_and_history(tmp_path: Path, memdb, monkeypatch) -> None:
     from fastapi.testclient import TestClient
 
     from auditor.audit_api import app
 
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     client = TestClient(app)
     assert client.get("/audit/trust.json").status_code == 404
     assert client.get("/audit/trust.json?history=1").json() == {"history": []}
@@ -474,9 +503,6 @@ def test_api_serves_report_history_and_page(tmp_path: Path, memdb, monkeypatch) 
     assert set(body) >= {"false_resolve", "reopen", "recurrence", "scan_persistence", "agent_prs", "flow", "headline"}
     assert body["agent_prs"] is None  # no PR list cached: unknown, not zero
     assert len(client.get("/audit/trust.json?history=1").json()["history"]) == 1
-    page = client.get("/ui/trust")
-    assert page.status_code == 200 and 'aria-current="page">Trust</a>' in page.text
-    assert "/audit/trust.json" in page.text
 
 
 def test_refresh_endpoint_requires_auth(tmp_path: Path, monkeypatch) -> None:
@@ -485,7 +511,7 @@ def test_refresh_endpoint_requires_auth(tmp_path: Path, monkeypatch) -> None:
     from auditor.audit_api import app
 
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "secret")
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     assert TestClient(app).post("/audit/trust/refresh").status_code in (401, 403)
 
 
@@ -512,3 +538,315 @@ def test_rel_path_keeps_dotfiles_and_dot_dirs():
     assert tm.rel_path("argus-x", ".env") == ".env"
     assert tm.rel_path("argus-x", "././src/a.py") == "src/a.py"
     assert tm.rel_path("argus-x", "/home/smk/argus-x/.github/ci.yml") == ".github/ci.yml"
+
+
+# ── scanner rule ids, closures that aren't GC's, builds that lost their inputs ──
+
+SEMGREP = "python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected"
+
+
+def test_another_hit_of_a_scanner_rule_is_not_the_resolved_one_coming_back() -> None:
+    """A scanner's title is its rule id: the same for every hit, and sharing words with other rules."""
+    fixed = [("resolved", 2, PYTEST)]
+    packs = [
+        pack("far", title=SEMGREP, line=58, status="resolved", history=fixed),
+        pack("near", title=SEMGREP, path="/m/x/b.py", line=58, status="resolved", history=fixed),
+        pack("other-rule", title="yaml.github-actions.security.github-actions-mutable-action-tag", path="/m/x/ci.yml",
+             line=29, status="resolved", history=fixed),
+    ]
+    later = scan("r2", 30, [
+        ("app.py", SEMGREP, 300),                                                          # another call site
+        ("b.py", SEMGREP, 61),                                                             # the same one, moved 3 lines
+        ("ci.yml", "yaml.github-actions.security.workflow-run-target-code-checkout", 31),  # a different rule nearby
+    ])
+    outcomes: dict[str, str] = {}
+    m = tm.recurrence_metric(packs, [later], outcomes=outcomes)
+    assert outcomes == {"far": "held", "near": "regressed", "other-rule": "held"}
+    assert (m["observed"], m["regressed"]) == (3, 1)
+
+
+def test_a_recurrence_link_between_rule_ids_is_rechecked_and_a_model_link_is_not() -> None:
+    fixed = [("resolved", 2, PYTEST)]
+    packs = [
+        pack("s", title="hardcoded_sql_expressions", line=51, status="resolved", history=fixed),
+        pack("s2", title="hardcoded_sql_expressions", line=400, detected=30, run="r2", recurrence_of="s"),
+        pack("m", title="Token compared with ==", path="/m/x/m.py", line=5, status="resolved", history=fixed),
+        pack("m2", title="Completely different words", path="/m/x/m.py", line=400, detected=30, run="r2",
+             recurrence_of="m"),
+    ]
+    outcomes: dict[str, str] = {}
+    tm.recurrence_metric(packs, [scan("r2", 30)], outcomes=outcomes)
+    assert outcomes == {"s": "held", "m": "regressed"}
+
+
+def test_emit_does_not_link_another_hit_of_a_scanner_rule(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
+
+    def hit(path: str, line: int, run: str) -> list:
+        f = Finding(id=f"bandit:B608:/m/x/{path}:{line}", type="security", severity="MEDIUM", repo="x",
+                    file_path=f"/m/x/{path}", line=line, title="hardcoded_sql_expressions", description="d",
+                    evidence="e", recommendation="r", source="bandit")
+        return emit_packs_from_findings([f], output_dir=tmp_path, kind="nightly", run_id=run)
+
+    fixed = {}
+    for path in ("q.py", "r.py"):
+        [first] = hit(path, 51, "run-1")
+        update_pack_status(tmp_path, first.work_item_id, "resolved", PYTEST,
+                           via_validate_patch=auditor.agent_pack.ValidatedPass("r", pack_id=first.work_item_id))
+        fixed[path] = first.work_item_id
+    [elsewhere] = hit("q.py", 400, "run-2")  # another query in the file
+    [moved] = hit("r.py", 54, "run-2")       # the resolved one, three lines down
+    assert not elsewhere.governance.get("recurrence_of")
+    assert moved.governance.get("recurrence_of") == fixed["r.py"]
+
+
+def test_gc_precision_counts_only_gcs_own_closures() -> None:
+    """A bulk close to ``obsolete`` by a person reopens on the next report like a GC close, and isn't one."""
+    bulk = "Closed in bulk (2026-12-06): importer-only diff_audit finding."
+    packs = [
+        pack("gc-held", status="obsolete", history=[("obsolete", 1, "gc (code_changed): gone")]),
+        pack("gc-back", history=[("obsolete", 1, "gc (not_rescanned): quiet"), ("open", 2, "reported again")]),
+        pack("bulk-back", history=[("obsolete", 1, bulk), ("open", 2, "reported again after pack GC closed it (gc)")]),
+        pack("bulk-held", status="obsolete", history=[("obsolete", 1, bulk)]),
+        # closed by hand, reported again, then closed by GC for real: GC's closure is the one judged
+        pack("both", status="obsolete", history=[("obsolete", 1, bulk), ("open", 2, ""), ("obsolete", 3, "gc (file_gone): x")]),
+    ]
+    g = tm.gc_metric(packs)
+    assert (g["closed"], g["reopened"], g["rate"]) == (3, 1, 0.3333)
+    assert set(g["by_rule"]) == {"code_changed", "not_rescanned", "file_gone"}
+    assert g["not_gc"] == {"closed": 3, "reopened": 2}
+
+
+def test_refresh_refuses_a_build_that_lost_its_scans(tmp_path: Path, memdb, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
+    mirrors = tmp_path / "mirrors.yaml"
+    mirrors.write_text("mirrors: []\n")
+    emit_packs_from_findings([Finding(id="llm:1", type="bug", severity="HIGH", repo="x", file_path="/m/x/a.py", line=1,
+                                      title="Bug", description="d", evidence="e", recommendation="r", source="llm")],
+                             output_dir=tmp_path, kind="nightly", run_id="run-1")
+    good = {"generated_at": at(0), "inputs": {"scans": 32}, "marker": "last good"}
+    (tmp_path / tm.REPORT_NAME).write_text(json.dumps(good))
+    with pytest.raises(tm.LostInputs, match="no scans"):
+        tm.refresh(tmp_path, mirrors_path=mirrors)  # memdb holds no runs: the DB a refresh reads mid-migration
+    assert json.loads((tmp_path / tm.REPORT_NAME).read_text()) == good
+    assert not (tmp_path / tm.HISTORY_NAME).exists()
+    assert "refused" in tm.refresh_quietly(tmp_path, mirrors_path=mirrors, refresh_github=False)["error"]
+
+
+def test_history_leaves_out_rows_measured_without_scans(tmp_path: Path) -> None:
+    rows = [{"at": at(0), "recurrence_rate": 0.03, "recurrence_observed": 3656, "scan_persistence": 0.91},
+            {"at": at(1), "recurrence_rate": 0.95, "recurrence_observed": 698, "scan_persistence": None},
+            {"at": at(2), "recurrence_rate": None, "recurrence_observed": 0, "scan_persistence": None},  # a new install
+            {"at": at(3), "recurrence_rate": 0.04, "recurrence_observed": 151}]                          # before the key
+    (tmp_path / tm.HISTORY_NAME).write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert [r["at"] for r in tm.load_history(tmp_path)] == [at(0), at(2), at(3)]
+    assert len((tmp_path / tm.HISTORY_NAME).read_text().splitlines()) == 4  # the file itself is never rewritten
+
+
+def test_a_pack_closed_as_obsolete_by_hand_does_not_reopen_in_gcs_name(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
+    f = Finding(id="llm:u:1", type="bug", severity="HIGH", repo="x", file_path="/m/x/app.py", line=10,
+                title="Missing timeout on HTTP call", description="d", evidence="e", recommendation="r", source="llm")
+    [p] = emit_packs_from_findings([f], output_dir=tmp_path, kind="nightly", run_id="run-1")
+    update_pack_status(tmp_path, p.work_item_id, "obsolete", "Closed in bulk: importer-only diff_audit finding.")
+    emit_packs_from_findings([f], output_dir=tmp_path, kind="nightly", run_id="run-2")
+    data = load_pack(tmp_path, p.work_item_id)
+    assert data["status"] == "open" and "pack GC" not in data["status_note"].replace("not by pack GC", "")
+    g = tm.gc_metric(tm.load_packs(tmp_path))
+    assert (g["closed"], g["reopened"], g["not_gc"]) == (0, 0, {"closed": 1, "reopened": 1})
+
+
+def test_an_earlier_wontfix_duplicate_does_not_dismiss_a_later_rereport() -> None:
+    """A wontfix that predates the resolution shares the title and is not the re-report."""
+    fixed = [("resolved", 10, PYTEST)]
+    packs = [
+        pack("fixed", title="Timeout missing on outbound call", status="resolved", history=fixed),
+        pack("dup", title="Timeout missing on outbound call", detected=1, run="r0", status="wontfix",
+             history=[("wontfix", 1, "duplicate")], duplicate_of="fixed"),
+    ]
+    later = scan("r3", 20, [("app.py", "Timeout missing on outbound call", 10)])
+    m = tm.recurrence_metric(packs, [later])
+    assert (m["regressed"], m["disputed"], m["disputed_rereports"]) == (1, 0, 0)
+
+
+def test_a_rereport_closed_wontfix_is_a_dispute_not_a_regression() -> None:
+    """The scanner said it came back and whoever closed the re-report said it didn't: a disagreement."""
+    fixed = [("resolved", 2, PYTEST)]
+    closed = [("wontfix", 40, "already fixed on dev by 4d7cfb66")]
+    packs = [
+        pack("linked", title="Token compared with ==", status="resolved", history=fixed),
+        pack("linked2", title="Secret compared using equality", detected=30, run="r2", status="wontfix",
+             history=closed, recurrence_of="linked"),
+        pack("by-title", title="Upload read into memory with no cap", path="/m/x/b.py", status="resolved", history=fixed),
+        pack("by-title2", title="Upload read into memory with no size cap", path="/m/x/b.py", detected=30, run="r2",
+             status="wontfix", history=closed),
+        pack("open", title="Timeout missing on outbound call", path="/m/x/c.py", status="resolved", history=fixed),
+        pack("open2", title="Timeout missing on outbound call here", path="/m/x/c.py", detected=30, run="r2"),
+    ]
+    # the nightly reports the wontfix pack's finding again: the same evidence, still dismissed
+    later = scan("r3", 50, [("b.py", "Upload read into memory with no size cap", 10)])
+    outcomes: dict[str, str] = {}
+    m = tm.recurrence_metric(packs, [later], outcomes=outcomes)
+    assert outcomes == {"linked": "disputed", "by-title": "disputed", "open": "regressed"}
+    assert (m["observed"], m["regressed"], m["disputed"], m["disputed_rereports"]) == (3, 1, 2, 2)
+
+
+def test_came_back_names_the_later_pack_that_matched() -> None:
+    a = pack("a", title="Client-controlled base URL enables SSRF", status="resolved", history=[("resolved", 5, PYTEST)])
+    b = pack("b", title="Pickle loaded unsafely", status="resolved", history=[("resolved", 5, PYTEST)])
+    new = pack("n", title="Client-controlled base URL enables SSRF", detected=8, run="r9")
+    linked = pack("m", title="Totally reworded", detected=8, run="r9", recurrence_of="b")
+    back: dict = {}
+    tm.recurrence_metric([a, b, new, linked], [scan("s2", 8, [])], came_back=back)
+    assert {k: (v["source"], v["later"]) for k, v in back.items()} == {"a": ("pack", "n"), "b": ("link", "m")}
+
+
+# ── landings by ancestry: stranded heads, PRs into other branches, reverts ──
+
+def _repo_at(tmp_path: Path):
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@t"}
+
+    def git(*a: str, hours: float = 0) -> str:
+        stamp = at(hours)
+        return subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, text=True,
+                              env={**env, "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}).stdout.strip()
+
+    def commit(msg: str, hours: float) -> str:
+        (tmp_path / "app.py").write_text(msg)
+        git("add", ".", hours=hours)
+        git("commit", "-qm", msg, hours=hours)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q", "-b", "dev")
+    commit("base", 0)
+    return git, commit
+
+
+def test_a_fix_lands_when_dev_first_holds_a_commit_that_names_it(tmp_path: Path) -> None:
+    git, commit = _repo_at(tmp_path)
+    git("checkout", "-qb", "fix/a")
+    commit("fix a\n\nPack: pack-x-aaaaaaaaaa", 6)  # committed at 6, merged at 8: it landed at 8
+    git("checkout", "-q", "dev")
+    git("merge", "-q", "--no-ff", "-m", "Merge fix/a", "fix/a", hours=8)
+    git("checkout", "-qb", "stranded")
+    commit("fix b\n\nPack: pack-x-bbbbbbbbbb", 7)  # a branch that never merges into dev
+    git("checkout", "-qb", "review-fix")
+    pr_into_branch = commit("fix c (a PR merged into a feature branch)", 7)
+    git("checkout", "-q", "dev")
+    commit("unrelated change to the same file", 9)  # the old rule took this as d's landing
+    git("checkout", "-qb", "fix/e")
+    e = commit("fix e\n\nPack: pack-x-eeeeeeeeee", 10)
+    git("checkout", "-q", "dev")
+    merge_e = (git("merge", "-q", "--no-ff", "-m", "Merge fix/e", "fix/e", hours=11), git("rev-parse", "HEAD"))[1]
+    commit(f"suite-rules: release as in v1\n\nReverts {merge_e[:7]} for this release.", 12)
+
+    h = tm.dev_history(tmp_path)
+    assert h is not None and h.arrival[e] == T0 + timedelta(hours=11)
+
+    def resolved(pid: str) -> tm.PackView:
+        return pack(pid, path="/m/x/app.py", status="resolved", history=[("resolved", 5, PYTEST)])
+
+    packs = [resolved(f"pack-x-{c * 10}") for c in "abcde"]
+    prs = [{"merged_at": at(7), "merge_sha": pr_into_branch, "commit_shas": [pr_into_branch],
+            "pack_ids": ["pack-x-cccccccccc"]}]
+    got = tm.dev_landings(packs, {"x": h}, prs, since=T0)
+    assert got.landed == {"pack-x-aaaaaaaaaa": T0 + timedelta(hours=8), "pack-x-bbbbbbbbbb": None,
+                          "pack-x-cccccccccc": None, "pack-x-eeeeeeeeee": T0 + timedelta(hours=11)}
+    assert got.untraced == {"pack-x-dddddddddd"}  # nothing names it: its unrelated file change is no landing
+    assert got.reverted == {"pack-x-eeeeeeeeee": T0 + timedelta(hours=12)}
+    assert h.arrived_via[e] == merge_e and h.arrived_via[merge_e] == merge_e
+    # with the file changes, the untraced pack is estimated by its file's next change, and stays untraced
+    est = tm.dev_landings(packs, {"x": h}, prs, since=T0, changes={"x": tm.MirrorCommits(tmp_path).path_changes(at(0))})
+    assert est.landed["pack-x-dddddddddd"] is not None and est.untraced == {"pack-x-dddddddddd"}
+
+
+def test_a_merge_revert_does_not_take_unrelated_commits_stamped_the_same_second(tmp_path: Path) -> None:
+    git, commit = _repo_at(tmp_path)
+    git("checkout", "-qb", "feature")
+    (tmp_path / "a.py").write_text("a")
+    git("add", "a.py", hours=6)
+    git("commit", "-qm", "fix a\n\nPack: pack-x-aaaaaaaaaa", hours=6)
+    git("checkout", "-q", "dev")
+    (tmp_path / "b.py").write_text("b")  # a different file, so the merge is clean
+    git("add", "b.py", hours=8)
+    git("commit", "-qm", "fix b\n\nPack: pack-x-bbbbbbbbbb", hours=8)  # same committer second as the merge
+    merge = (git("merge", "-q", "--no-ff", "-m", "Merge feature", "feature", hours=8), git("rev-parse", "HEAD"))[1]
+    commit(f"Revert \"Merge feature\"\n\nThis reverts commit {merge}.", 9)
+
+    h = tm.dev_history(tmp_path)
+    assert h is not None
+    packs = [pack(f"pack-x-{c * 10}", path="/m/x/app.py", status="resolved", history=[("resolved", 5, PYTEST)])
+             for c in "ab"]
+    got = tm.dev_landings(packs, {"x": h}, since=T0)
+    assert got.reverted == {"pack-x-aaaaaaaaaa": T0 + timedelta(hours=9)}
+    assert h.arrived_via[merge] == merge
+
+
+def test_reverting_a_nested_merge_does_not_take_the_outer_merge(tmp_path: Path) -> None:
+    git, commit = _repo_at(tmp_path)
+    git("checkout", "-qb", "feature-a")
+    (tmp_path / "a.py").write_text("a")
+    git("add", "a.py", hours=2)
+    git("commit", "-qm", "fix a\n\nPack: pack-x-aaaaaaaaaa", hours=2)
+    git("checkout", "-qb", "feature-b", "dev")
+    (tmp_path / "b.py").write_text("b")
+    git("add", "b.py", hours=3)
+    git("commit", "-qm", "fix b\n\nPack: pack-x-bbbbbbbbbb", hours=3)
+    git("checkout", "-q", "feature-a")
+    nested = (git("merge", "-q", "--no-ff", "-m", "Merge feature-b", "feature-b", hours=4),
+              git("rev-parse", "HEAD"))[1]
+    git("checkout", "-q", "dev")
+    outer = (git("merge", "-q", "--no-ff", "-m", "Merge feature-a", "feature-a", hours=8),
+             git("rev-parse", "HEAD"))[1]
+    commit(f"Revert \"Merge feature-b\"\n\nThis reverts commit {nested}.", 9)
+
+    h = tm.dev_history(tmp_path)
+    assert h is not None and h.arrived_via[nested] == outer
+    packs = [pack(f"pack-x-{c * 10}", path="/m/x/app.py", status="resolved", history=[("resolved", 1, PYTEST)])
+             for c in "ab"]
+    got = tm.dev_landings(packs, {"x": h}, since=T0)
+    assert got.reverted == {"pack-x-bbbbbbbbbb": T0 + timedelta(hours=9)}
+
+
+def test_a_return_after_the_fix_was_reverted_is_reverted_not_regressed() -> None:
+    issue = ("app.py", "Missing timeout on HTTP call", 10)
+    p = pack("a", title="Missing timeout on HTTP call", status="resolved", history=[("resolved", 5, PYTEST)])
+    landed, reverted = {"a": T0 + timedelta(hours=8)}, {"a": T0 + timedelta(hours=10)}
+    r = tm.recurrence_metric([p], [scan("s3", 12, [issue])], landed, reverted=reverted)
+    assert (r["observed"], r["regressed"], r["reverted"], r["rate"]) == (1, 0, 1, 0.0)
+    r = tm.recurrence_metric([p], [scan("s3", 9, [issue])], landed, reverted=reverted)  # back before the revert
+    assert (r["regressed"], r["reverted"]) == (1, 0)
+    r = tm.recurrence_metric([p], [scan("s3", 12, [issue])], {}, untraced={"a"})
+    assert (r["observed"], r["regressed"], r["untraced"]) == (0, 0, 1)
+    # an estimated landing counts in rate, not in rate_traced
+    r = tm.recurrence_metric([p], [scan("s3", 12, [issue])], landed, untraced={"a"})
+    assert (r["observed"], r["regressed"], r["estimated"], r["rate"], r["rate_traced"]) == (1, 1, 1, 1.0, None)
+
+
+def test_a_dropped_connection_is_retried_then_raised() -> None:
+    tries = []
+
+    def gql(_q: str, _v: dict) -> dict:
+        tries.append(1)
+        if len(tries) < 3:
+            raise ConnectionResetError("remote end closed")
+        return {"search": {"nodes": []}}
+
+    assert tm._search_page(gql, "q", None, sleep=lambda _s: None) == {"nodes": []} and len(tries) == 3
+    tries.clear()
+    with pytest.raises(OSError):
+        tm._search_page(lambda *_a: (_ for _ in ()).throw(OSError("down")), "q", None, sleep=lambda _s: None)
+
+
+def test_pack_commit_metric_uses_earliest_fix_regardless_of_order() -> None:
+    """pack-ai-code-auditor-0fa1f82da2: git log yields newest-first, so first fix must pick the earliest timestamp."""
+    now = T0 + timedelta(days=30)
+    newer = {"sha": "b" * 40, "date": (now - timedelta(days=2)).isoformat(),
+             "message": "follow-up\n\nPack: pack-x-1111111111"}
+    older = {"sha": "a" * 40, "date": (now - timedelta(days=20)).isoformat(),
+             "message": "initial fix\n\nPack: pack-x-1111111111"}
+    res = tm.pack_commit_metric({"r": [newer, older]}, lambda _r, _c: [], now=now, window_days=14)
+    assert res["packs"] == 1 and res["mature"] == 1
+    cross = tm.pack_commit_metric({"r2": [newer], "r1": [older]}, lambda _r, _c: [], now=now, window_days=14)
+    assert cross["packs"] == 1 and cross["mature"] == 1

@@ -1,4 +1,8 @@
-"""LiteLLM multi-provider client for conductor / workers."""
+"""LiteLLM multi-provider client for conductor / workers.
+
+The main model is refused when it is neither Anthropic nor local and the call's repo hasn't opted in
+(``auditor/model_scope.py``); a fallback is Anthropic or local only (``fallbacks_allowed``).
+"""
 
 from __future__ import annotations
 
@@ -10,7 +14,8 @@ from typing import Any
 
 import yaml
 
-from auditor.providers import LOCAL, provider_of
+from auditor import model_scope, secret_screen
+from auditor.providers import LOCAL, key_for_env, litellm_key, provider_of
 from auditor.spend_ledger import LOCAL_PROVIDERS, BudgetExceeded, get_ledger
 
 logger = logging.getLogger(__name__)
@@ -60,6 +65,7 @@ def completion(
     use_fallbacks: bool = True,
     lane: str = "conductor",
     note: str = "",
+    repo: str | None = None,
 ) -> str:
     """Chat completion via LiteLLM when installed; otherwise Anthropic/OpenAI HTTP.
 
@@ -67,9 +73,14 @@ def completion(
     sampling params). effort sets Anthropic output_config.effort (low|medium|high|xhigh|max).
     lane is the spend-ledger budget lane; every call but a local model's raises BudgetExceeded once it is spent.
     note labels the ledger row (e.g. mission:task id, repo) for the usage dashboard.
+    repo is whose code the messages carry: a model that is neither Anthropic nor local raises
+    OutsideModelRefused unless that repo opted in, or, with no repo, unless every repo did (auditor/model_scope.py).
     """
     models = load_conductor_models()
     chosen = model or models.conductor
+    model_scope.check(repo, chosen)
+    # committed credentials in the repo text are replaced in the request (auditor/secret_screen.py)
+    messages = secret_screen.screen_request(messages, where=note or lane)
     is_anthropic = _is_anthropic(chosen)
     requested_temperature = temperature
     if is_anthropic:
@@ -90,7 +101,7 @@ def completion(
     elif effort and not is_anthropic:
         logger.warning("effort=%s ignored: %s takes no reasoning effort", effort, chosen)
     try:
-        import litellm  # type: ignore
+        import litellm
     except ImportError:
         logger.debug("litellm not installed; using requests fallback for %s", chosen)
         return _requests_completion(
@@ -103,6 +114,7 @@ def completion(
             messages=messages,
             max_tokens=max_tokens,
             **extra,
+            **litellm_key(chosen),  # the auditor's own key, else LiteLLM reads the suite's shared one itself
         )
     except Exception as exc:
         # Only a failed model call reaches the fallbacks: once a call has succeeded (and
@@ -129,6 +141,7 @@ def completion(
                     messages=messages,
                     max_tokens=max_tokens,
                     **({"temperature": fb_temperature} if fb_temperature is not None else {}),
+                    **litellm_key(fb),
                 )
             except Exception as fb_exc:  # noqa: BLE001 — try the next fallback; the primary's error is raised last
                 logger.warning("fallback model %s failed too: %s", fb, fb_exc)
@@ -149,7 +162,8 @@ def fallbacks_allowed(fallbacks: list[str]) -> list[str]:
 
     The conductor sends repo code, private repos included, and nothing here knows which repo a call
     is about. A main model is chosen on purpose; a fallback runs when nobody is watching, so it must
-    never be the first time code reaches another provider. An unrecognised name is refused too.
+    never be the first time code reaches another provider. Hosted by them, not only made by them: a Claude model
+    behind ``vertex_ai/`` or ``bedrock/`` is refused (``providers.provider_of``), and so is an unrecognised name.
     """
     kept = [fb for fb in fallbacks if provider_of(fb) in ("anthropic", LOCAL)]
     for fb in fallbacks:
@@ -238,10 +252,7 @@ def _requests_completion(
             # Surface the API's error message (e.g. unknown model, rejected param).
             raise RuntimeError(f"Anthropic API {resp.status_code}: {resp.text[:300]}")
         data = resp.json()
-        try:
-            get_ledger().record_usage(lane, name, data.get("usage") or {}, note=note)
-        except Exception:  # noqa: BLE001 — never fail a paid call over bookkeeping
-            logger.exception("spend ledger record failed")
+        get_ledger().record_usage_or_refuse(lane, name, data.get("usage") or {}, note=note)
         if data.get("stop_reason") == "refusal":
             raise RuntimeError(f"Anthropic refusal: {data.get('stop_details')}")
         parts = data.get("content") or []
@@ -251,11 +262,11 @@ def _requests_completion(
 
     # OpenAI-compatible (openai/, xai/, etc.)
     if model.startswith("openai/") or model.startswith("gpt"):
-        key = os.getenv("OPENAI_API_KEY", "")
+        key = key_for_env("OPENAI_API_KEY")
         base = "https://api.openai.com/v1/chat/completions"
         name = model.split("/", 1)[-1] if "/" in model else model
     elif model.startswith("xai/") or model.startswith("grok"):
-        key = os.getenv("XAI_API_KEY", "")
+        key = key_for_env("XAI_API_KEY")
         base = "https://api.x.ai/v1/chat/completions"
         name = model.split("/", 1)[-1]
     else:
@@ -290,13 +301,59 @@ def _requests_completion(
         raise RuntimeError(f"{model} API {resp.status_code}: {resp.text[:300]}") from exc
     data = resp.json()
     usage = data.get("usage") or {}
-    try:
-        # OpenAI-style usage names; the ledger reads Anthropic names.
-        get_ledger().record_usage(
-            lane, name,
-            {"input_tokens": usage.get("prompt_tokens", 0), "output_tokens": usage.get("completion_tokens", 0)},
-            note=note,
-        )
-    except Exception:  # noqa: BLE001 — never fail a paid call over bookkeeping
-        logger.exception("spend ledger record failed")
+    # OpenAI-style usage names; the ledger reads Anthropic names.
+    get_ledger().record_usage_or_refuse(
+        lane, name,
+        {"input_tokens": usage.get("prompt_tokens", 0), "output_tokens": usage.get("completion_tokens", 0)},
+        note=note,
+    )
     return str(data["choices"][0]["message"]["content"] or "")
+
+
+def anthropic_client() -> Any:
+    """The Anthropic SDK client the tool loop calls through (#210); tests pass a fake instead."""
+    import anthropic
+
+    return anthropic.Anthropic()
+
+
+def tool_turn(
+    client: Any,
+    *,
+    model: str,
+    system: str,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    max_tokens: int = 16000,
+    effort: str | None = None,
+    tool_choice: dict[str, Any] | None = None,
+    lane: str,
+    note: str = "",
+) -> tuple[Any, float]:
+    """One Messages API turn of a tool-use loop: checked against *lane*'s budget before, recorded in the ledger
+    after (refusals included: they are billed). Returns (response, cost in USD).
+
+    Anthropic only (the loop speaks the Messages API's tool_use / tool_result). ``tool_choice`` is ``auto``
+    unless given: forced ``any``/``tool`` is a 400 on current models, ``none`` is how a loop asks for its final
+    answer. Thinking is left at the model's default (it can't be disabled on Claude 5.5); effort goes in
+    ``output_config``. The prompt is auto-cached, so each turn re-reads the conversation at the cache rate.
+    """
+    if not _is_anthropic(model):
+        raise ValueError(f"the tool loop runs on Anthropic models only, not {model}")
+    name = model.split("/", 1)[-1]
+    ledger = get_ledger()
+    ledger.check(lane, name)
+    kwargs: dict[str, Any] = {
+        "model": name,
+        "max_tokens": max_tokens,
+        "system": secret_screen.screen_request(system, where=note or lane),
+        "messages": secret_screen.screen_request(messages, where=note or lane),
+        "tools": tools,
+        "tool_choice": tool_choice or {"type": "auto"},
+        "cache_control": {"type": "ephemeral"},
+    }
+    if effort:
+        kwargs["output_config"] = {"effort": effort}
+    resp = client.messages.create(**kwargs)
+    cost = ledger.record_usage_or_refuse(lane, name, getattr(resp, "usage", None) or {}, note=note)
+    return resp, cost

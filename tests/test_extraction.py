@@ -124,6 +124,9 @@ def test_chosen_units_must_belong_to_the_candidate_and_reach_outside_the_target(
         _approve(world, units=["argus-atlas:src/argus_atlas/hashing.py:sha256_bytes"], target_repo="argus-atlas")
     with pytest.raises(ValueError, match="module"):
         _approve(world, target_module="argus_cortex; rm -rf")
+    for bad in (".", ".."):  # pack-ai-code-auditor-69088dd087: path components, not repo names
+        with pytest.raises(ValueError, match="repo name"):
+            _approve(world, target_repo=bad)
     assert ex.decide(world["out"], "ext-nope", "approved", path=world["decisions"]) is None
     assert not world["decisions"].exists()
 

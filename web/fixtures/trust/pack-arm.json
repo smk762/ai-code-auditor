@@ -1,0 +1,28 @@
+{
+ "pack_id": "pack-forge-0123456789",
+ "repo": "forge",
+ "severity": "LOW",
+ "status": "open",
+ "tier": "LOW",
+ "excluded": null,
+ "comparison": "low-winter",
+ "agent": "fix-loop:grok-demo",
+ "model": "grok-demo",
+ "steps": [
+  {
+   "comparison": "low-winter",
+   "outcome": "dealt",
+   "agent": "fix-loop:grok-demo",
+   "model": "grok-demo",
+   "why": "hash 71 of 100"
+  }
+ ],
+ "deterministic": "The same id always falls in the same arm",
+ "loop_route": {
+  "model": "opus-demo",
+  "agent": "claude-code:opus-demo",
+  "tier": "LOW",
+  "why": "tonight's budget for the other arm is spent",
+  "comparison": null
+ }
+}

@@ -1,0 +1,229 @@
+{
+ "session": {
+  "run_id": "rest-20261119-0030",
+  "started_at": "2026-11-19T00:30:00+00:00",
+  "missions_total": 6,
+  "mission_counts": {
+   "COMPLETED": 6
+  },
+  "findings_reported": 1,
+  "confirmed": 1,
+  "dismissed": 0,
+  "manual_review": 0,
+  "draft_prs": [],
+  "autonomy_held": [],
+  "unverified_held": [],
+  "decisions_needed": 0,
+  "scanner_errors": [],
+  "scanner_repeated": [],
+  "ended_reason": "window_closed",
+  "headline": null,
+  "spend": {
+   "usd": 1.5,
+   "calls": 15,
+   "input_tokens": 350000,
+   "output_tokens": 24000
+  },
+  "missions": [
+   {
+    "id": "m-01-forge-check1",
+    "repo": "forge",
+    "mission": "check 1",
+    "title": "check 1 on forge",
+    "status": "COMPLETED",
+    "summary": "One finding.",
+    "escalate_reason": "",
+    "findings": [
+     {
+      "id": null,
+      "title": "Cache key ignores the branch",
+      "severity": "LOW",
+      "category": "bug",
+      "missing_evidence": "the caller's input path was not traced",
+      "evidence": null,
+      "recommendation": "Add the branch to the key."
+     }
+    ]
+   },
+   {
+    "id": "m-02-forge-check2",
+    "repo": "forge",
+    "mission": "check 2",
+    "title": "check 2 on forge",
+    "status": "COMPLETED",
+    "summary": "Nothing found.",
+    "escalate_reason": "",
+    "findings": []
+   },
+   {
+    "id": "m-03-forge-check3",
+    "repo": "forge",
+    "mission": "check 3",
+    "title": "check 3 on forge",
+    "status": "COMPLETED",
+    "summary": "Nothing found.",
+    "escalate_reason": "",
+    "findings": []
+   },
+   {
+    "id": "m-04-forge-check4",
+    "repo": "forge",
+    "mission": "check 4",
+    "title": "check 4 on forge",
+    "status": "COMPLETED",
+    "summary": "Nothing found.",
+    "escalate_reason": "",
+    "findings": []
+   },
+   {
+    "id": "m-05-forge-check5",
+    "repo": "forge",
+    "mission": "check 5",
+    "title": "check 5 on forge",
+    "status": "COMPLETED",
+    "summary": "Nothing found.",
+    "escalate_reason": "",
+    "findings": []
+   },
+   {
+    "id": "m-06-forge-check6",
+    "repo": "forge",
+    "mission": "check 6",
+    "title": "check 6 on forge",
+    "status": "COMPLETED",
+    "summary": "Nothing found.",
+    "escalate_reason": "",
+    "findings": []
+   }
+  ],
+  "problems": [],
+  "pack_loop": null,
+  "top_findings": [],
+  "window": {
+   "start": "00:30",
+   "end": "06:30",
+   "timezone": "UTC"
+  },
+  "repos": [
+   "forge",
+   "harbour",
+   "lantern"
+  ],
+  "scanner_counts": {
+   "semgrep": 3
+  },
+  "briefing_md": "",
+  "mithrandir_generated_at": null
+ },
+ "history": [
+  {
+   "run_id": "rest-20261120-0031",
+   "started_at": "2026-11-20T00:31:00+00:00",
+   "missions_total": 6,
+   "mission_counts": {
+    "COMPLETED": 2,
+    "FAILED": 2,
+    "ESCALATE": 1,
+    "PARTIAL": 1
+   },
+   "findings_reported": 4,
+   "confirmed": 2,
+   "dismissed": 1,
+   "manual_review": 1,
+   "draft_prs": [
+    {
+     "url": "https://github.com/example/forge/pull/7",
+     "title": "Close the upload handle on every path",
+     "severity": "HIGH",
+     "repo": "forge",
+     "action": "opened",
+     "autonomy": "draft PR allowed for this kind of fix",
+     "code_review": {
+      "intensity": "high",
+      "status": "clean",
+      "findings_count": 0,
+      "fix_rounds": 1
+     }
+    }
+   ],
+   "autonomy_held": [
+    {
+     "repo": "lantern",
+     "title": "Read stored dates as UTC",
+     "scope": "lantern, bug",
+     "reason": "the agent's rank allows a report only"
+    }
+   ],
+   "unverified_held": [
+    {
+     "repo": "forge",
+     "title": "Set the retry count first",
+     "reason": "no test could be run in the worker"
+    }
+   ],
+   "decisions_needed": 1,
+   "scanner_errors": [
+    "semgrep on harbour: timed out after 300 s",
+    "pip-audit on lantern: no lock file"
+   ],
+   "scanner_repeated": [
+    "semgrep on harbour"
+   ],
+   "ended_reason": "all_missions_done",
+   "headline": "Two fixes ready, one question about time zones",
+   "spend": {
+    "usd": 1.8342,
+    "calls": 18,
+    "input_tokens": 412000,
+    "output_tokens": 31000
+   }
+  },
+  {
+   "run_id": "rest-20261119-0030",
+   "started_at": "2026-11-19T00:30:00+00:00",
+   "missions_total": 6,
+   "mission_counts": {
+    "COMPLETED": 6
+   },
+   "findings_reported": 1,
+   "confirmed": 1,
+   "dismissed": 0,
+   "manual_review": 0,
+   "draft_prs": [],
+   "autonomy_held": [],
+   "unverified_held": [],
+   "decisions_needed": 0,
+   "scanner_errors": [],
+   "scanner_repeated": [],
+   "ended_reason": "window_closed",
+   "headline": null,
+   "spend": {
+    "usd": 1.5,
+    "calls": 15,
+    "input_tokens": 350000,
+    "output_tokens": 24000
+   }
+  },
+  {
+   "run_id": "rest-20261118-0030",
+   "started_at": "2026-11-18T00:30:00+00:00",
+   "missions_total": 1,
+   "mission_counts": {
+    "COMPLETED": 1
+   },
+   "findings_reported": 0,
+   "confirmed": null,
+   "dismissed": null,
+   "manual_review": null,
+   "draft_prs": [],
+   "autonomy_held": [],
+   "unverified_held": [],
+   "decisions_needed": 0,
+   "scanner_errors": [],
+   "scanner_repeated": [],
+   "ended_reason": null,
+   "headline": null,
+   "spend": null
+  }
+ ]
+}

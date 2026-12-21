@@ -1,9 +1,8 @@
 name: Deploy demo
 
 # Builds the hosted demo (auditor.dragonhound.dev) and deploys demo/out to Cloudflare Pages project ai-code-auditor,
-# by the suite standard (argus-ci README, "pages-deploy"): prod-from: dev, so every dev commit that passed Tests is
-# production. Switch it to `tag` with a release, and dev becomes staging (https://dev.ai-code-auditor.pages.dev) with
-# production from v* tags.
+# by the suite standard (argus-ci README, "pages-deploy"): prod-from: tag, so a v* release tag is production and
+# every dev commit that passed Tests deploys to staging (https://dev.ai-code-auditor.pages.dev, noindex).
 #
 # Needs two repo secrets: CLOUDFLARE_API_TOKEN (Account > Cloudflare Pages > Edit) and CLOUDFLARE_ACCOUNT_ID.
 # Without them the run skips with a notice.
@@ -38,10 +37,10 @@ jobs:
       SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
       - id: plan
-        uses: smk762/argus-ci/.github/actions/pages-deploy@1117d6fcb07dc715a1832da704705e613e9ec5c8 # v1
+        uses: smk762/argus-ci/.github/actions/pages-deploy@02cc7ae59c58c1136a4e460f4baca9957fd49ff2 # v1.4.0
         with:
           step: check
-          prod-from: dev
+          prod-from: tag
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
@@ -54,10 +53,10 @@ jobs:
       - if: steps.plan.outputs.go == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.12"
+          python-version: "3.13"
 
       - if: steps.plan.outputs.go == 'true'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
@@ -67,7 +66,7 @@ jobs:
       - if: steps.plan.outputs.go == 'true'
         run: |
           python -m pip install --upgrade pip
-          pip install -e .
+          scripts/install_locked.sh --editable
 
       - if: steps.plan.outputs.go == 'true'
         env:
@@ -83,7 +82,7 @@ jobs:
           python demo/build.py
 
       - if: steps.plan.outputs.go == 'true'
-        uses: smk762/argus-ci/.github/actions/pages-deploy@1117d6fcb07dc715a1832da704705e613e9ec5c8 # v1
+        uses: smk762/argus-ci/.github/actions/pages-deploy@02cc7ae59c58c1136a4e460f4baca9957fd49ff2 # v1.4.0
         with:
           step: deploy
           environment: ${{ steps.plan.outputs.environment }}

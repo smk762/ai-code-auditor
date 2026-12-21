@@ -12,13 +12,14 @@ import pytest
 import conductor.llm as cl
 from auditor.spend_ledger import BudgetExceeded, get_ledger
 
+# What an OpenAI/xAI call sends, not whether it may (tests/test_model_scope.py).
+pytestmark = pytest.mark.usefixtures("outside_models_allowed")
+
 
 @pytest.fixture
-def spent_lane(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def spent_lane(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "spend.db"))
-    monkeypatch.delenv("AI_AUDIT_BUDGET_TOTAL_USD", raising=False)
-    monkeypatch.delenv("AI_AUDIT_BUDGET_RESET_DAY", raising=False)
-    monkeypatch.setenv("AI_AUDIT_BUDGET_CONDUCTOR_USD", "0.01")
+    set_limits({"spend.lanes.conductor_usd": 0.01})
     get_ledger().record("conductor", "claude-opus-5-5", 0, 1_000_000)  # $20, lane spent
 
 
@@ -33,7 +34,7 @@ def _litellm(monkeypatch: pytest.MonkeyPatch, fallbacks: list[str], fail: set[st
                                usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1))
 
     mod = ModuleType("litellm")
-    mod.completion = completion  # type: ignore[attr-defined]
+    mod.completion = completion
     monkeypatch.setitem(sys.modules, "litellm", mod)
     monkeypatch.setattr(cl, "load_conductor_models", lambda: cl.ConductorModels(
         conductor="openai/gpt-x", workers="x", pr_review="x", fallbacks=fallbacks,
@@ -47,8 +48,6 @@ OLLAMA = "ollama/qwen"
 @pytest.fixture
 def ledger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "spend.db"))
-    for k in ("AI_AUDIT_BUDGET_TOTAL_USD", "AI_AUDIT_BUDGET_CONDUCTOR_USD", "AI_AUDIT_BUDGET_RESET_DAY"):
-        monkeypatch.delenv(k, raising=False)
 
 
 @pytest.mark.parametrize("model", ["openai/gpt-x", "xai/grok-x", "anthropic/claude-opus-5-5"])
@@ -98,7 +97,9 @@ def test_a_local_call_is_recorded_as_free(ledger: None, monkeypatch: pytest.Monk
     assert [r[7] for r in get_ledger().rows_since(0)] == [0.0]
 
 
-@pytest.mark.parametrize("outside", ["xai/grok-x", "openai/gpt-x", "gemini/gemini-x", "grok-4", "mystery-model"])
+@pytest.mark.parametrize("outside", ["xai/grok-x", "openai/gpt-x", "gemini/gemini-x", "grok-4", "mystery-model",
+                                     "vertex_ai/claude-opus-5-5", "bedrock/us.anthropic.claude-opus-5-5-v1:0",
+                                     "somehost/claude-opus-5-5"])
 def test_a_fallback_never_sends_code_to_an_outside_provider(
     ledger: None, monkeypatch: pytest.MonkeyPatch, outside: str
 ) -> None:

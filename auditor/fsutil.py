@@ -2,45 +2,68 @@
 from __future__ import annotations
 
 import os
-import threading
 from pathlib import Path
 
 
-def atomic_write_text(path: str | Path, text: str, encoding: str = "utf-8") -> None:
-    """Replace *path* with *text*, durably: the data is fsynced before the rename and the
-    directory after it, so a crash leaves the old content or the new, never an empty file."""
-    path = Path(path)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
-        tmp.write_text(text, encoding=encoding)
-        _fsync_path(tmp)
-        os.replace(tmp, path)
-        _fsync_dir(path.parent)
-    finally:
-        tmp.unlink(missing_ok=True)
+def atomic_write_text(path: str | Path, text: str, encoding: str = "utf-8", *, mode: int | None = None) -> None:
+    """Replace *path* with *text*, durably, through ``argus_cortex.fs.write_atomic`` (#771): the data is fsynced
+    before the rename and the directory after it, so a crash leaves the old content or the new, never an empty file.
+
+    *mode* is applied to the temp file before the rename, which cortex creates ``0o600``, so a secret is never
+    readable at a wider mode. Without *mode* the file gets what a plain ``open()`` would give it (``0o666`` less the
+    umask), not cortex's ``0o600``: reports, packs and wiki pages are read by other processes."""
+    # Imported here: auditor.structure's parser child imports this module under `python -S`, without site-packages.
+    from argus_cortex.fs import write_atomic
+
+    write_atomic(path, text, encoding=encoding, mode=_open_mode() if mode is None else mode)
 
 
-def _fsync_path(path: Path) -> None:
-    """Flush *path*'s data to disk (fsync works on a read-only descriptor)."""
-    fd = os.open(path, os.O_RDONLY)
+def _open_mode() -> int:
+    """``0o666`` less the process umask. Linux reports the umask in ``/proc`` without changing it; ``os.umask``
+    can only be read by setting it, for every thread at once."""
     try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
-def _fsync_dir(directory: Path) -> None:
-    """Flush the rename's directory entry; best-effort where directories can't be opened."""
-    try:
-        fd = os.open(directory, os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
+        with open("/proc/self/status", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("Umask:"):
+                    return 0o666 & ~int(line.split()[1], 8)
+    except (OSError, ValueError):
         pass
-    finally:
-        os.close(fd)
+    return 0o644
+
+
+# Files whose directory entry this process has fsynced. Keyed by path and identity, not by "existed
+# before this call": a creating call can write and fsync the bytes and then fail before the directory
+# fsync, and the next successful append must still make the name durable. The path is part of the key
+# so a recycled inode at another path (a different file) is not treated as already synced.
+_dir_synced: set[tuple[str, int, int]] = set()
+
+
+def append_line(path: str | Path, line: str, encoding: str = "utf-8") -> None:
+    """Append one line to a log such as a ``.jsonl`` history, durably (fsynced before it returns).
+
+    A row an earlier crash cut short is ended first, so it spoils only itself and not the row appended now.
+    A new file's directory entry is fsynced too: the file's own fsync does not make that entry durable, so a
+    power loss could otherwise drop the row after this returned. A later append finishes that directory fsync
+    if the creating call wrote the file but did not complete it."""
+    path = Path(path)
+    with path.open("a+b") as fh:
+        end = fh.seek(0, os.SEEK_END)
+        if end:
+            fh.seek(-1, os.SEEK_END)
+            if fh.read(1) != b"\n":
+                fh.write(b"\n")  # "a" mode: every write lands at the end, whatever the read position
+        fh.write(line.rstrip("\n").encode(encoding) + b"\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+        st = os.fstat(fh.fileno())
+        # end == 0: this open created the file, or it was still empty. Either way the name may not be durable.
+        synced = (str(path), st.st_dev, st.st_ino)
+        if not end or synced not in _dir_synced:
+            # Imported here: this module is imported under `python -S`, without site-packages (see atomic_write_text).
+            from argus_cortex.fs import fsync_dir
+
+            fsync_dir(path.parent)
+            _dir_synced.add(synced)
 
 
 def host_path(path: str) -> str:

@@ -24,11 +24,25 @@ from auditor.finding_class import UNCLASSIFIED, Taxonomy, taxonomy
 
 logger = logging.getLogger(__name__)
 
-PROMPT_VERSION = "v1"
+UNCLEAR = "unclear"
+# v2 (#360): undecodable_input carved out of unhandled_error, debug_print out of logic_error. It failed the held-out
+# gates (coverage fell where a decode error was one cause among several) and wrote no pack.
+# v3: undecodable_input only when the decode itself is the failure; mixed or path-dependent causes stay unhandled_error.
+# v4 (2026-12-10): test_quality decided by location (the item now carries its file path); resource_leak (acquired,
+# never released) and unbounded_resource (no upper bound) told apart. On the v3 blind set 7 of the 20 family-level
+# misses were gold test_quality on non-test code, and 3 were the resource pair. Judged on the next blind set only.
+PROMPT_VERSION = "v4"
+# Per version, the answers an earlier version gave that this one must ask again: the classes it carved up. An
+# earlier answer outside these can't have become one of the new classes, so a pack none of whose answers is in
+# them keeps them (pack_classes). A version not listed here re-asks every pack.
+RECONSIDER: dict[str, frozenset[str]] = {
+    "v2": frozenset({"unhandled_error", "logic_error"}),
+    "v3": frozenset({"unhandled_error", "logic_error", "undecodable_input"}),
+    "v4": frozenset({"test_quality", "resource_leak", "unbounded_resource"}),
+}
 LANE = "classes"
 CHUNK = 20
 DESC_CHARS = 160
-UNCLEAR = "unclear"
 # Answers the model may give beyond the taxonomy's guardable classes. logic_error is a real label
 # (plain logic bugs no guard can eliminate) that the instructions define, so it is a valid answer;
 # it isn't a taxonomy entry because it has no title rule and no guard.
@@ -40,14 +54,23 @@ eliminated with one guard (a lint rule, a shared helper, an import contract) ins
 Rules:
 - Pick exactly one class id per finding from the list below.
 - Classify by the root mechanism, not the consequence. A race that leaks a stream is race_condition; \
-a crash on an empty list is unhandled_error; a value that is accepted unchecked is missing_validation \
+a crash on an empty list is unhandled_error, but a crash on bytes that aren't valid UTF-8 is undecodable_input (only when the decode itself is the failure: \
+when it is one of several ways bad input fails, or which error surfaces depends on the path, it is unhandled_error); \
+a print() left in from debugging is debug_print, not logic_error; a value that is accepted unchecked is missing_validation \
 even if it later crashes.
-- Findings about a test that cannot detect what it claims are test_quality, whatever the test is about.
+- Each finding starts with its file path in brackets. test_quality is only for a finding in a test file whose test \
+cannot detect what it claims; a gap in non-test code is classed by its mechanism, even when it reads as cases the code \
+misses.
+- A handle, file, process or GPU allocation that is never released, or is left running after a stop or an error, is \
+resource_leak; unbounded_resource is input or work with no upper bound the code sets.
 - logic_error is for plain logic bugs (wrong computation, wrong condition, wrong mapping) that fit no other class.
 - If you genuinely cannot tell, answer "unclear". Precision matters more than coverage: a wrong class sends a \
 guard after the wrong thing.
 
 Answer with JSON only, no prose: {"labels": [{"i": <number>, "class": "<class id>"}, ...]} with one entry per finding."""
+
+
+EXAMPLES_HEAD = "\n\nExamples (title → class):"
 
 
 def build_system(tax: Taxonomy, examples: dict[str, str]) -> str:
@@ -56,7 +79,7 @@ def build_system(tax: Taxonomy, examples: dict[str, str]) -> str:
         lines.append(f"- {c.id}: {c.description}")
     lines.append(f"- {UNCLEAR}: none of the above can be told from the text")
     if examples:
-        lines += ["", "Examples (title → class):"]
+        lines[-1] += EXAMPLES_HEAD
         lines += [f"- {title} → {cid}" for cid, title in examples.items()]
     return "\n".join(lines)
 
@@ -73,7 +96,27 @@ def few_shot(rows: list[dict[str, Any]], tax: Taxonomy) -> dict[str, str]:
 
 def _item(i: int, row: dict[str, Any]) -> str:
     desc = " ".join(str(row.get("desc") or "").split())[:DESC_CHARS]
-    return f"{i}. {row['title']}" + (f" — {desc}" if desc else "")
+    path = str(row.get("path") or "").strip()
+    return f"{i}. " + (f"[{path}] " if path else "") + row["title"] + (f" — {desc}" if desc else "")
+
+
+def with_paths(rows: list[dict[str, Any]], output_dir: str | Path) -> list[dict[str, Any]]:
+    """*rows* with ``path`` filled from each one's pack where it has none (gold rows from before v4 carry no path).
+    A row whose pack can't be read is left without one."""
+    from auditor.agent_pack import load_pack
+    from auditor.finding_class import pack_rel_path
+
+    out = []
+    for r in rows:
+        if r.get("path"):
+            out.append(r)
+            continue
+        try:
+            pk = load_pack(output_dir, str(r.get("id") or "")) or {}
+        except (OSError, ValueError):
+            pk = {}
+        out.append({**r, "path": pack_rel_path(pk)} if pk else r)
+    return out
 
 
 def build_requests(rows: list[dict[str, Any]], model: str, system: str) -> list[tuple[Any, list[int]]]:
@@ -138,7 +181,7 @@ def classify_rows(rows: list[dict[str, Any]], model: str, output_dir: str | Path
     est = sum(r.est_usd for r, _ in reqs) * (1 if mode == "batch" else 2)
     if dry_run:
         return {"model": model, "requests": len(reqs), "est_usd": round(est, 4), "preds": None}
-    runner = runner or Runner(output_dir, mode=mode, lane=LANE, subdir="_classes")
+    runner = runner or Runner(output_dir, mode=mode, lane=LANE, subdir="_classes", exclusive=True)
     results, stats = runner.run(f"classify-{model}", [r for r, _ in reqs])
     preds = [UNCLASSIFIED] * len(rows)
     valid = set(tax.ids) | EXTRA_LABELS
@@ -169,19 +212,40 @@ def classes_dir(output_dir: str | Path) -> Path:
     return Path(output_dir) / "_classes"
 
 
-def frozen_system(output_dir: str | Path, gold: list[dict[str, Any]] | None = None) -> str | None:
+def frozen_system(output_dir: str | Path, gold: list[dict[str, Any]] | None = None, *,
+                  freeze: bool = True) -> str | None:
     """The exact prompt the eval measured. Its few-shot examples come from the private dev gold
     set, so it is frozen under ``reports/_classes/`` (gitignored, mounted in the container) the
     first time the gold set is at hand. Without either, there's no prompt: a different one would
-    be an unmeasured classifier."""
+    be an unmeasured classifier.
+
+    A frozen prompt whose instructions and classes are still the current ones is kept, examples and
+    all: promoting a blind set changes which rows are dev, and new examples would be a new,
+    unmeasured classifier under the same ``PROMPT_VERSION``. Without gold to rebuild from, a frozen
+    prompt whose instructions or classes no longer match is not returned: that would be the same
+    unmeasured classifier, and the caller cannot tell it from the measured one.
+
+    ``freeze=False`` builds the prompt from *gold* without writing it: a dry run that only prices
+    the eval measures nothing, so it must not replace the prompt the pack classifier uses."""
     path = classes_dir(output_dir) / SYSTEM_FILE
     if gold:
+        if path.exists():
+            frozen = path.read_text(encoding="utf-8")
+            if frozen.split(EXAMPLES_HEAD)[0] == build_system(taxonomy(), {}):
+                return frozen
         system = build_system(taxonomy(), few_shot(gold, taxonomy()))
+        if not freeze:
+            return system
         path.parent.mkdir(parents=True, exist_ok=True)
         if not path.exists() or path.read_text(encoding="utf-8") != system:
             path.write_text(system, encoding="utf-8")
         return system
-    return path.read_text(encoding="utf-8") if path.exists() else None
+    if not path.exists():
+        return None
+    frozen = path.read_text(encoding="utf-8")
+    if frozen.split(EXAMPLES_HEAD)[0] != build_system(taxonomy(), {}):
+        return None
+    return frozen
 
 
 def save_gold_preds(output_dir: str | Path, rows: list[dict[str, Any]], model: str, preds: list[str]) -> None:
@@ -195,7 +259,8 @@ def save_gold_preds(output_dir: str | Path, rows: list[dict[str, Any]], model: s
     with open(path.with_name(path.name + ".lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-        data[model] = {r["id"]: p for r, p in zip(rows, preds, strict=True)}
+        # Merged: scoring one set keeps the answers for the others. The file is one prompt version's.
+        data[model] = {**data.get(model, {}), **{r["id"]: p for r, p in zip(rows, preds, strict=True)}}
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         try:
             tmp.write_text(json.dumps(data, indent=1, sort_keys=True), encoding="utf-8")

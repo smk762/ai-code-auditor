@@ -1,0 +1,9 @@
+[Unit]
+Description=Weekly Opus bughunt pass (Sunday 19:00 local, clear of the nightly conductor and the replay)
+
+[Timer]
+OnCalendar=Sun *-*-* 19:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

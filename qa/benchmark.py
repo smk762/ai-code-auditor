@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,8 +23,10 @@ def run_benchmark(dataset_path: str = "qa/fixtures/benchmark_queries.yaml") -> B
     raw = yaml.safe_load(Path(dataset_path).read_text(encoding="utf-8")) or {}
     queries = raw.get("queries", [])
 
-    graph = GraphBuilder("graph/ecosystem_graph.db")
-    engine = CopilotEngine(SemanticSearch(EmbeddingIndex("index/code_embeddings.faiss")), graph)
+    # The env names an audit profile's graph and index (auditor/profile.py); the defaults are the default profile's.
+    graph = GraphBuilder(os.getenv("AI_AUDIT_GRAPH_DB_PATH") or "graph/ecosystem_graph.db")
+    index = os.getenv("AI_AUDIT_EMBEDDING_INDEX_PATH") or "index/code_embeddings.faiss"
+    engine = CopilotEngine(SemanticSearch(EmbeddingIndex(index)), graph)
     try:
         tp = 0
         fp = 0

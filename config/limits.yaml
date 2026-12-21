@@ -1,0 +1,242 @@
+# Every cap, limit and threshold the auditor enforces (#501). auditor/limits.py is the only reader and holds the
+# code defaults; nothing reads these from the environment any more (an old AI_AUDIT_* variable for one is
+# ignored, with a warning naming it).
+#
+# - A missing key, or a missing/unreadable file, takes the code default. A bad value (not a number, negative, out
+#   of range, an unknown key) stops the process with LimitsError when the file is loaded.
+# - Dollar caps: `null` = no cap; `0` = a cap of nothing (every call in it is refused).
+# - An audit profile's own limits.yaml is laid over this one key by key; it can't set spend.total_usd,
+#   spend.reset_day or spend.providers (its own cap is budget_usd in its profile.yaml).
+# - Values are this host's hand-tuned ones where they differ from the code default (noted "default N").
+#   Edits apply on the next read, no restart needed. `ai-audit budget` shows the spend caps in force.
+
+spend:
+  # Day of the month the budget month starts (1-28): the day the API credit renews.
+  reset_day: 1
+  # USD a budget month for Anthropic (and manual ledger entries) across every lane. Mirrors the Console workspace
+  # limit, so a spent Claude budget doesn't stop an outside model. Anthropic has no entry under providers:
+  # this is its cap. Default 190.
+  total_usd: 600   # matches the Console limit (2026-12-17); was 400, 305 before 2026-12-10; re-evaluated in January (#501)
+  # USD a budget month per outside provider (auditor/providers.py), each counted on its own, not in total_usd.
+  providers:
+    gemini_usd: 100  # Google Gemini; was 30, raised 2026-12-16 for Carbon/Hydrogen/Flash comparison arms
+    xai_usd: 400     # xAI (Grok), at list price: the API draws on the Grok plan's weekly limit first, so this bounds
+                     # usage, not the bill; was 110 from 2026-12-10, 250 from 2026-12-19,
+                     # 400 from 2026-12-20 so one-off bursts leave the nightly loop its share; re-evaluated in January (#501)
+    openai_usd: 10   # OpenAI
+    # Hosted platforms (#571): a model they serve is their spend, whoever made it (vertex_ai/claude-… is Vertex's,
+    # not Anthropic's). 0 refuses every call: none is used today. Default 0.
+    vertex_usd: 0       # Google Vertex AI
+    bedrock_usd: 0      # AWS Bedrock
+    azure_usd: 0        # Microsoft Azure
+    openrouter_usd: 0   # OpenRouter
+  # USD a budget month per lane, counting every provider's spend in it (a profile's lane spend is counted apart).
+  lanes:
+    pack_loop_usd: 650      # the nightly pack loop's headless sessions (#412), API-billed ones only; was 60,
+                            # 150 from 2026-12-10, 250 from 2026-12-18 for a large Grok run after the Grok plan
+                            # moved to Ultra, 450 from 2026-12-19 with three sessions at once, 650 from
+                            # 2026-12-20 so one-off Grok bursts leave the nightly its share; re-evaluated in January (#501)
+    audit_usd: 30           # merge/sync audits, and the PR-time diff audit (#617). Default 15
+    audit_batch_usd: 200    # the nightly Opus batch review. Default 100
+    conductor_usd: 80       # the night conductor's tasks
+    wiki_usd: 150           # the generated repo wiki. Default 30
+    classes_usd: 25         # the LLM finding classifier (#53); was 15,
+                            # raised 2026-12-10; kept for the rest of December, re-evaluated in January (#501)
+    prose_rules_usd: 15      # `ai-audit prose-rules --llm`. Default 2
+    fixer_eval_usd: 50      # scripts/fixer_eval_run.py (#167)
+    hunter_loop_usd: 25     # the conductor's tool-loop hunters and scripts/hunter_eval.py (#210); was 15,
+                            # raised 2026-12-10; kept for the rest of December, re-evaluated in January (#501)
+    hunter_weekly_usd: 15   # the weekly Opus bughunt (`ai-audit hunt-weekly`)
+    pr_scanner_usd: 60      # the cleanup crew's sessions (auditor/pr_scanner.py); its day cap is pr_scanner_day_usd
+    issues_audit_usd: 25    # issues_audit_bot (auditor/issues_audit.py); one run's cap is issues_audit_run_usd
+    recurrence_usd: 0       # the pairwise recurrence judge (#336), retired by #415: set a cap to run it again
+  # USD one night of `ai-audit pack-loop --nightly` (ai-audit-pack-loop.service) may spend on each model provider's
+  # sessions, each counted on its own; null = that provider runs none (anthropic null: the loop doesn't run).
+  # Default null. An outside provider's sessions also count toward its monthly cap under providers: above.
+  pack_loop_night_usd:
+    anthropic: 10   # Claude Code sessions
+    xai: 50         # Grok fix-loop sessions (auditor/fix_loop.py); the month cap under providers: still binds. Was 5,
+                    # 25 from 2026-12-10 (Grok's LOW share is 50%), 50 from 2026-12-18 (Grok plan now Ultra); kept
+                    # for the rest of December, re-evaluated in January (#501)
+    gemini: 20      # Gemini fix-loop sessions: raised 2026-12-16 from 5 for 25% Carbon/Hydrogen/Flash shares
+    openai: null    # no OpenAI model takes packs
+  # USD of Anthropic's night budget above that `ai-audit compare run --nightly` (a comparison's fixed sample, run by
+  # ai-audit-pack-loop.service before the nightly loop) may spend on Claude sessions; the nightly loop gets what it
+  # leaves. The run starts no session whose $3 cap would pass it, so 5 lets it spend about 2 (20 Haiku/Sonnet LOW
+  # sessions); outside providers' sessions come out of their own night budgets above, shared the same way.
+  # null: compare run starts no Claude session. Set for the LOW cheap-model test (2026-12-10).
+  compare_night_usd: 5
+  # USD cap of one pack-loop session (its --max-budget-usd): 1.5x the dearest session of the 2026-12-05 cost test.
+  pack_loop_session_usd: 3
+  # USD one day (the host's clock) of the cleanup crew's three PR bots together (`ai-audit pr-scanner`, every 5
+  # minutes) may spend on fix and review sessions of blocked agent PRs, every provider's together, each capped at pack_loop_session_usd;
+  # it starts none that doesn't fit. Priced from 2026-12-11..17's CI sessions (reports/pack_loop/ci-*.jsonl): $8.33
+  # of Claude API spend in 7 days, $1.19 a day, $3.06 the dearest; the scanner works the same PRs under the same attempt
+  # caps, only sooner, so $10 leaves room for a burst. null: the scanner starts no session.
+  pr_scanner_day_usd: 10
+  # USD one run of issues_audit_bot (`ai-audit issues-audit`, daily) may spend on Sonnet reading open issues. About $1.40
+  # for all 36 at once (an estimate, 2026-12-19); a run reads only those that changed. null: it reads none.
+  issues_audit_run_usd: 3
+  # Hours before a scheduled paid run (auditor/spend_forecast.py) the watchdog starts warning that a cap it draws on
+  # won't cover it. Over 24, so the hourly watchdog always warns at least a day ahead.
+  warn_hours_before: 36
+  # % added to a run's expected cost (the most its recent runs spent) before it is compared with what is left.
+  warn_margin_pct: 25
+
+pack_loop:
+  # Packs of each severity one night of the pack loop works at most, per model provider (the provider of the
+  # model a pack is routed to), each counted on its own: a long HIGH queue can't keep the loop from ever reaching
+  # MEDIUM and LOW, and one provider's sessions don't use up another's. 0 = none. Default 20 each. There is no
+  # total: the night budget above is the bound on the whole run.
+  night_packs_per_severity:
+    anthropic: 20   # Claude: every pack-loop session today
+    xai: 20         # xAI (Grok)
+    gemini: 20      # Google Gemini
+    openai: 20      # OpenAI
+  # Which model works which pack (the LOW Haiku/Sonnet trial, the outside models' shares) is not a limit: it is
+  # the hash-split comparisons in config/comparisons.yaml (#546 task 6). The budgets above still bind every arm.
+  # The hour (0-23, the host's local time) a night begins, for "one nightly loop a night": the loop's unit is
+  # started as soon as the batch review's packs are ready and again when the batch review ends, and only the
+  # night's first start runs (auditor/night_start.py). At or before the batch review's timer (00:45). Default 1.
+  night_start_hour: 0
+  # Minutes from its start a comparison's fixed sample (`ai-audit compare run --nightly`, before the nightly loop)
+  # may start sessions in; its --until (08:00) is still the hard stop. A late start shortens the nightly loop's
+  # share, not the test's. Default 150.
+  compare_window_minutes: 150
+  # Sessions the nightly loop runs at once, so Grok and Gemini work side by side. Default 1. 3, from the record to 2026-12-19: no model provider ever answered 429 (Gemini peaked at
+  # a third of its tokens a minute), but every session validates on this host, and ai-code-auditor's validation took
+  # 9 min (median) with up to 3 running and 14 to 16 with 4 or 5. Keep it well under validate.max_concurrent.
+  night_sessions: 3
+  # The most of those sessions one provider may have. Default 1.
+  night_sessions_per_provider: 2
+
+validate:
+  # validate_patch runs the API takes at once; past it the API answers 429 with Retry-After. Default 3.
+  max_concurrent: 8
+  # pytest-xdist workers one validate_patch suite run is split across, for a repo whose own CI runs `pytest -n`
+  # (auditor/validator.py parallel_args); any other repo's suite runs in one process. Default 1. On this host
+  # (24 threads, 2026-12-19) ai-code-auditor's suite took 152 s on 6 and 186 s on 12 outside the sandbox. Inside it,
+  # in the API container, it took 281 s on 6 against 989 s in one process. 6 leaves room for other validations.
+  test_workers: 6
+  # GB the cached test envs (venvs, node_modules) may hold before the least recently used are evicted.
+  cache_max_gb: 8
+  # Days a cached test env may go unused before it is evicted.
+  cache_max_age_days: 7
+  # Run a project's tests on the one Python its CI workflows pin (#552) instead of the image's own. Off: on 3.12
+  # ai-code-auditor's suite passed the 600 s per-run limit and every one of its validations timed out (#545).
+  use_ci_python: false
+  # Seconds one test run may take (the patched run; a base run or a repro run gets as long again). The route clamps
+  # a request's timeout_s to it, and its clients' HTTP timeouts follow from it. ai-code-auditor's own suite took
+  # 607 s on 2026-12-08 (310 s once three tests stopped fetching a semgrep registry ruleset), so 600 timed it out.
+  test_timeout_s: 1200
+  # Timed-out runs on one base commit of a repo before validate_patch refuses that repo on that commit at once
+  # (the timeout circuit, auditor/validate_circuit.py). It closes when the base commit changes or a person clears it.
+  timeout_breaker_runs: 2
+
+nightly:
+  # Packs the nightly revalidation re-sends to validate_patch at most.
+  revalidate_packs: 20
+  # Evidence-drafted PRs the nightly awaiting-evidence pass re-checks at most (one validation can take three test runs
+  # of validate.test_timeout_s; ai-code-auditor's suite runs about 5 min).
+  awaiting_evidence_prs: 5
+  # Refresh attempts per unaudited merge, the first included (so this minus 1 retries, an hour apart).
+  merge_retry_max: 3
+
+wiki:
+  # Days a built wiki variant waits before it is rebuilt for new code. Default 7.
+  min_interval_days: 28
+  # Days for internal pages that never reach the public site; null = min_interval_days. Default null.
+  internal_min_interval_days: 56
+  # A page is rebuilt only for a critical change (wiki/critical.py: cited code changed in substance, a cited
+  # file gone, or the surface the page documents changed). This backstop rebuilds a page this many days old
+  # whatever changed; null = never. Default null. 168 = six of the 28-day intervals.
+  max_page_age_days: 168
+  # The share of a page's cited ranges (30-60 a page) whose code must have changed in substance before the page
+  # is rebuilt; at or below it the page is kept, and changes add up until they pass it. A cited file or range
+  # gone, or a change to the surface the page documents, rebuilds it whatever this is. 0 = any one range.
+  # Default 0. 0.25: on 2026-12-10, 26 of 200 pages over it after five days of dev (182 over 0).
+  critical_share: 0.25
+  # true: `ai-audit wiki refresh` (the weekly timer) exits without spending, and the timers page shows the
+  # timer as paused on purpose; a person can still run `ai-audit wiki refresh --ignore-pause`. Default false.
+  # Paused 2026-12-10 (money is tight) until the shared-cache wiki prompt (the public variant reading the
+  # internal variant's cached repo context) is merged and the owner re-enables it: set false, then
+  # `systemctl --user enable --now ai-audit-wiki-refresh.timer` (or scripts/install_overnight_timers.sh).
+  refresh_paused: true
+
+watchdog:
+  # Days a stopped spend lane (or provider) stays flagged before it is reported once as no longer watched.
+  quiet_max_days: 30
+  # Per provider account (anthropic, xai, gemini, openai; every profile's spend, campaign lanes left out): hours
+  # without spend (or the provider's own longest gap in its active week, if longer) before a provider that was
+  # spending is flagged as stopped, which is how a dead key, spent credit or a stopped billing account shows.
+  provider_quiet_hours: 24
+  # Days of the week up to its last spend a provider must have spent on to be expected to keep spending (1-7).
+  provider_active_days: 3
+  # A provider's spend in the last 24h above this many times its daily average over the 7 days before is a jump,
+  jump_factor: 3
+  # when it is also at least this many USD, so a provider spending cents never pages. No earlier spend: no jump.
+  jump_floor_usd: 10
+  # Flag a provider whose spend by the budget month's reset, at its 7-day burn, comes within this % of its cap.
+  cap_margin_pct: 10
+  # Days before a PRICE_CHANGES date (auditor/spend_ledger.py) the watchdog starts reminding of the new rate.
+  price_change_notice_days: 14
+
+scan:
+  # Characters in one code unit at most; a bigger unit is never sent for review.
+  max_unit_chars: 60000
+  # Seconds the nightly batch review waits for its Message Batch before leaving it for the next run.
+  batch_max_wait_s: 21600
+
+pre_merge_review:
+  # Added lines from which a feature PR into dev needs a pre-merge review (auditor/pre_merge_review.py). In the
+  # 2026-11-26..12-09 sample, PRs at 400+ carried 82% of the MEDIUM+ findings their lines later drew; under 100, 1%.
+  min_added_lines: 400
+
+class_packs:
+  # Open findings of one class before it gets a class pack.
+  min_instances: 5
+  # Repos those findings must span.
+  min_repos: 2
+
+readiness:
+  # Readiness packs (#545) open or in work at once, all repos together; the rest wait for a later night.
+  packs_max_active: 30
+  # Readiness packs one repo has open or in work at once.
+  packs_max_per_repo: 1
+  # Hours the readiness report stays fresh enough for "CI counts as a merge signal" to say yes.
+  merge_signal_max_age_hours: 36
+  # Checks whose failures are reported but open no pack: #545 task 5 (a type check and coverage ratchet in
+  # argus-ci's python-ci.yml) will settle most of them centrally.
+  pack_checks_held: [type_checker, ci_type_check, coverage_threshold]
+  # Whether the unattended nightly pack loop may pick readiness packs. They edit CI workflows in scanned repos,
+  # so a person or an interactive agent chooses them; they stay on the board and in bundles either way.
+  pack_loop_eligible: false
+  # Days a repo's passing `doc_refs` check (agent docs naming code that is gone, auditor/doc_refs.py) stands
+  # before the nightly run reads its docs again. A fail is read again every night, so a fix shows the next
+  # one. 0 = every night. Default 7.
+  doc_refs_interval_days: 7
+
+dedupe:
+  # Cross-repo duplicate detection (patterns/): similarity a pair needs, 0-1.
+  ast_min: 0.72     # AST shape similarity
+  embed_min: 0.78   # embedding similarity
+  sig_min: 0.60     # signature compatibility
+  # MinHash LSH prefilter: bands x rows per signature.
+  lsh_bands: 8      # bands
+  lsh_rows: 8       # rows per band
+  # Statements a function needs to count (smaller ones are trivial wrappers).
+  min_statements: 2
+  # Units at most for the exhaustive all-pairs check when LSH finds nothing.
+  fallback_max: 200
+
+tokens:
+  # Hours a rotated agent token keeps working after its replacement is issued, so the machine can take the new one.
+  rotate_grace_hours: 24
+  # Days before an agent token expires that the watchdog sends a notice (once per token and expiry).
+  expiry_notice_days: 14
+  # Days without a write request (the action log keeps no reads) before a token is noticed as a candidate to revoke.
+  unused_days: 30
+  # The highest scope (read, work or admin) each model's agent tokens may hold, checked when one is issued or
+  # rotated, by the CLI and the API. A model not listed may hold any scope.
+  max_scope_by_model:
+    claude-haiku-5.5: work   # the low-tier trial model never decides or overrides

@@ -1,14 +1,15 @@
-"""The work page (``/ui/work``): every pack a repo needs done, of every kind, to select and hand to an agent.
+"""The work page (``/ui/work``): every pack the repos need done, of every kind, to select and hand to an agent.
 
 The findings page only lists the findings of one repo-audit run, so packs of other kinds (diff
 reviews, architecture violations, module cycles, extractions, class guards, invariants) and finding
-packs a later run didn't re-report had no hand-off and piled up. This page lists them all for one
-repo, with the progress over time above them.
+packs a later run didn't re-report had no hand-off and piled up. This page lists them all, for one repo or
+every repo, and its History tab the progress over time.
 
 Two parts, split by cost:
 
-* :func:`work_data` serves the page from the pack index, like the packs board: one JSON read, no
-  pack files, so it costs the same however many packs a repo has accumulated.
+* :func:`work_data`, and :func:`queue` and :func:`history` (the parts a page of the web app needs), serve from the
+  pack index, like the packs board: one JSON read, no pack files, so they cost the same however many packs a repo
+  has accumulated.
 * :func:`refresh` runs inside the nightly trust refresh, which has already loaded every pack with its
   ``status_history``. It writes ``work_trend.json`` (closures per week by outcome, from the status
   history, so it goes back to the start) and appends one backlog snapshot per repo per day to
@@ -17,6 +18,10 @@ Two parts, split by cost:
   snapshots, from the first night this ran, not a reconstruction.
 
 Nothing here changes a pack, its status or a gate.
+
+The hand-off is ``GET /audit/work/handoff`` (MCP ``work_handoff``): the page copies one line that fetches
+the instructions from it, so a loop can call it without the page. Every agent hand-off takes this shape, a
+UI form plus an API route, and the findings page's copy buttons use the same route.
 """
 from __future__ import annotations
 
@@ -24,11 +29,15 @@ import json
 import logging
 from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
+from itertools import islice
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from auditor import agent_tokens, pack_feedback, trailers, untrusted
 from auditor.fsutil import atomic_write_text
+from auditor.person_packs import person_only
+from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
 
@@ -42,14 +51,37 @@ NOT_WORK = frozenset({"world_model"})
 KIND_LABEL = {
     "nightly": "Finding", "finding": "Finding", "diff_audit": "Diff review", "architecture": "Architecture",
     "module_cycle": "Module cycle", "private_import": "Private import", "extraction": "Extraction",
-    "class_guard": "Class guard", "invariants": "Invariant",
+    "class_guard": "Class guard", "invariants": "Invariant", "readiness": "Readiness",
+    "rule_fix": "Rule fix",
 }
 # Status → the group the page counts it in. Unknown statuses count as open work.
 GROUP = {"open": "todo", "claimed": "in_flight", "in_progress": "in_flight", "unverified": "unverified",
          "resolved": "resolved", "wontfix": "wontfix", "obsolete": "obsolete"}
 SNAPSHOT_GROUPS = ("todo", "in_flight", "unverified")
 OUTCOMES = ("resolved", "wontfix", "obsolete")
+HANDED_OVER = ("open", "unverified")  # the statuses a hand-off takes
+CLOSED_GROUPS = ("resolved", "wontfix", "duplicate", "obsolete")
+GROUPS = (*SNAPSHOT_GROUPS, *CLOSED_GROUPS)  # every group a pack can be in, as the page's filter names them
 _SEV_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
+# Worked first, in severity order; below them recency outranks severity (see work_order).
+FIRST_SEVERITIES = ("CRITICAL", "HIGH")
+
+
+def work_order(e: dict[str, Any]) -> tuple[Any, ...]:
+    """The order packs are worked in (the pack loop, ``packs_next`` and the hand-off), for an index entry.
+
+    CRITICAL, then HIGH, then the rest. Within each: a diff audit's finding on a line the merge introduced before
+    any other (pre-existing code, a nightly scan's), then the most recently seen (``detected_at``, refreshed by every
+    re-report), then severity, then score. Since 2026-12-12 an introduced finding ended in a PR in 67% of sessions,
+    a pre-existing one in 43%, and the findings already fixed before they were reported were all pre-existing. Recent
+    first keeps the work on the code as it is now, and leaves older packs to pack GC while the backlog grows."""
+    sev = str(e.get("severity") or "").upper()
+    rank = _SEV_RANK.get(sev, 5)
+    seen = _ts(e.get("detected_at"))
+    return (rank if sev in FIRST_SEVERITIES else len(FIRST_SEVERITIES),
+            0 if e.get("diff_origin") == "introduced" else 1,
+            -seen.timestamp() if seen else 0.0,  # no date: after every dated pack
+            rank, -float(e.get("score") or 0), str(e.get("id") or ""))
 
 
 def kind_label(kind: str) -> str:
@@ -83,6 +115,11 @@ def _index_entries(out: Path) -> list[dict[str, Any]]:
     except (OSError, ValueError):
         return []
     return list(data.get("packs") or []) if isinstance(data, dict) else []
+
+
+def _one_line(text: Any) -> str:
+    """*text* on one line, so a title or path can't add rows to the list it sits in."""
+    return " ".join(str(text or "").split())
 
 
 def _rel(repo: str, path: str) -> str:
@@ -131,7 +168,7 @@ def snapshot(packs: list[Any]) -> dict[str, dict[str, int]]:
 def _read_history(path: Path) -> list[dict[str, Any]]:
     rows = []
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = read_text_lenient(path).splitlines()  # a bad byte spoils only its own row
     except OSError:
         return []
     for line in lines:
@@ -179,7 +216,7 @@ def refresh_quietly(output_dir: str | Path, packs: list[Any], **kw: Any) -> None
     """:func:`refresh`, for the trust refresh: the work page's trend failing never fails the trust report."""
     try:
         refresh(output_dir, packs, **kw)
-    except Exception:  # noqa: BLE001 — the trend is a page's chart; the trust report it rides with must still be written
+    except Exception:  # the trend is a page's chart; the trust report it rides with must still be written
         logger.exception("work trend refresh failed")
 
 
@@ -206,19 +243,72 @@ KIND_NOTES = {
     "architecture": "Architecture packs are policy violations from the ecosystem run: fix the call or import the "
                     "brief names; the next ecosystem run closes the pack once it no longer reports it.",
     "class_guard": "Class-guard packs ask for one guard (a check) for a whole finding class; its child packs close as "
-                   "the proven guard's rule stops firing on them.",
+                   "the proven guard's rule stops firing on them. A guard is per repo: the class pack resolves only once every "
+                   "repo with open findings in the class has a proven guard or an exemption.",
     "invariants": "Invariant packs ask you to verify or record an ownership or contract fact; the brief says how.",
+    "readiness": "Readiness packs ask for a repo-level guard (CI, config or agent docs): a passing validate_patch "
+                 "moves one to in_progress, and the nightly readiness check resolves it once it passes on dev.",
+    "rule_fix": "Rule-fix packs ask for a scanner rule (or its exclusion) to be fixed after pack-loop sessions judged its "
+                "findings false positives; the brief lists them. A rule change needs a harness-change record.",
     "diff_audit": "Diff-review packs come from a review of one change; check the finding still applies on dev first.",
 }
 
 
-def handoff(output_dir: str | Path, repo: str, ids: list[str], *, base_url: str) -> dict[str, Any]:
+AUTH_HEADER = '-H "X-API-Token: $AI_AUDIT_AGENT_TOKEN"'
+
+
+def api_note(base: str) -> str:
+    """Where the audit API is, whose token its writes take, and that the MCP tools do the same: the one statement every
+    hand-off (the work hand-off, ``clear_packs``) opens with."""
+    return (f"Audit API: {base}. Status changes, feedback and validate_patch need {AUTH_HEADER}: your own agent token, "
+            "AI_AUDIT_AGENT_TOKEN, from your environment (the pack loop sets it for its sessions; Claude Code sets it "
+            "from ~/.claude/settings.json). Never send AI_AUDIT_API_TOKEN: that shared token is for people and the CLI. "
+            + agent_tokens.SUITE_TOKEN_STEP + " If this API is connected as the ai-audit MCP server, its "
+            "tools (pack_brief, pack_set_status, validate_patch, pack_feedback, pr_summary) do the same as the curl "
+            "commands below.")
+
+
+def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
+    """The steps from claiming one pack to its PR, unnumbered: the one copy every hand-off numbers into its list (the
+    work hand-off after reading the brief, ``clear_packs`` after asking for the next pack)."""
+    auth = AUTH_HEADER
+    return [
+        f"Claim it: curl -s -X POST {base}/audit/packs/<id>/status -H 'Content-Type: application/json' {auth} "
+        "-d '{\"status\":\"claimed\"}'. A 409 means another agent holds it: skip that pack.",
+        "Check it against the current code. If it is wrong or blocked, say why with "
+        f"POST {base}/audit/packs/<id>/feedback with JSON {{\"category\": \"<{'|'.join(pack_feedback.STOP_CATEGORIES)}>\", "
+        "\"message\": \"<what you saw and tried, 10+ characters>\", \"agent\": \"<tool>:<model>\"} (blocked_on_repo when the "
+        "fix lives in another repo: name it), then set status \"wontfix\" (wrong) or back to \"open\" "
+        "(blocked) with a note, and move on. If it is already fixed on dev, prove it: validate_patch with the fixing "
+        "commit's diff as the patch and \"base_ref\" set to that commit's parent. Never set \"resolved\" yourself: "
+        "the API refuses it, because a pack resolves only with evidence.",
+        "Fix it, with a test where one fits. Packs in the same file may be one fix; claim them all. If the flagged code "
+        "copies a pattern from elsewhere in the repo, fixed or not, send the same feedback call with \"category\": "
+        "\"root_example\" and \"copied_from\": \"<path>:<line>\" of the original, so the root gets fixed, not each copy.",
+        f"Validate: POST {base}/audit/validate_patch "
+        "{\"repo\": \"" + repo + "\", \"patch\": \"<unified diff>\", \"pack_id\": \"<id>\"}. Name your test with \"pack_tests\": {\"<id>\": [\"tests/test_x.py::test_y\"]} when its "
+        "file isn't named for the cited module. A pass with evidence "
+        "resolves the pack; on a fail, fix and re-run. A 429 means the validator is busy: sleep for "
+        "its Retry-After header's seconds, then resend, never sooner. If it times out or can't run the tests, don't retry: open the PR as a draft; registering it labels it "
+        "needs-evidence (house rules §2) and a nightly pass re-validates it.",
+        f"Commit with the trailers from curl -s \"{base}/audit/pr-summary?packs=<id>&evidence=<kind>\" "
+        "(the evidence kind validate_patch reported), its \"title\" as the commit's subject, never the finding's "
+        "title.",
+        trailers.LOOP_PR_STEP if loop else trailers.PR_STEP,
+    ]
+
+
+def handoff(output_dir: str | Path, repo: str, ids: list[str], *, base_url: str, loop: bool = False) -> dict[str, Any]:
     """The agent instructions for working the packs *ids* in *repo*: the text the work page copies, and what
     an agent or an autonomous loop reads from ``GET /audit/work/handoff`` without the page.
 
     Only work packs of *repo* that are open or unverified are handed over, the :data:`MAX_HANDOFF` most severe
-    of them; anything else is listed in ``skipped`` with why. Reads the pack index, not the pack files."""
-    return _handoff(_index_entries(Path(output_dir)), repo, ids, base_url=base_url)
+    of them; anything else is listed in ``skipped`` with why. Reads the pack index, not the pack files.
+
+    *loop* is the unattended pack loop's variant (:mod:`auditor.pack_loop`): its last step stops at the open PR
+    (:data:`trailers.LOOP_PR_STEP`), because the loop's CI pass, not the session, follows CI. Everything else
+    is the same text."""
+    return _handoff(_index_entries(Path(output_dir)), repo, ids, base_url=base_url, output_dir=output_dir, loop=loop)
 
 
 def _wanted(ids: list[str]) -> tuple[list[str], list[dict[str, str]]]:
@@ -228,7 +318,8 @@ def _wanted(ids: list[str]) -> tuple[list[str], list[dict[str, str]]]:
                                 for i in distinct[MAX_IDS:]]
 
 
-def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_url: str) -> dict[str, Any]:
+def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_url: str,
+             output_dir: str | Path | None = None, loop: bool = False) -> dict[str, Any]:
     wanted, skipped = _wanted(ids)
     by_id = {e.get("id"): e for e in entries}
     packs = []
@@ -240,67 +331,64 @@ def _handoff(entries: list[dict[str, Any]], repo: str, ids: list[str], *, base_u
             skipped.append({"id": pid, "why": f"belongs to {e.get('repo')}, not {repo}"})
         elif not is_work(str(e.get("kind") or "")):
             skipped.append({"id": pid, "why": "context for agents, not work"})
-        elif str(e.get("status") or "open") not in ("open", "unverified"):
+        elif str(e.get("status") or "open") not in HANDED_OVER:
             skipped.append({"id": pid, "why": f"status is {e.get('status')}: only open or unverified packs are handed over"})
+        elif output_dir is not None and (blocked := pack_feedback.blocked_on_repo(output_dir, pid)):
+            # an agent already said the fix lives elsewhere (#346): don't make the next one re-check it
+            skipped.append({"id": pid, "why": f"blocked on another repo ({str(blocked.get('at') or '')[:10]}): "
+                                              f"{str(blocked.get('message') or '')[:160]}"})
         else:
             packs.append(e)
-    packs.sort(key=lambda e: (_SEV_RANK.get(str(e.get("severity") or "").upper(), 5), -float(e.get("score") or 0)))
-    # The cap after the sort, so the most severe go first however the ids were ordered.
+    packs.sort(key=work_order)
+    # The cap after the sort, so the first in work order go first however the ids were ordered.
     skipped += [{"id": e.get("id"), "why": f"over the {MAX_HANDOFF}-pack cap: hand it over in the next batch"}
                 for e in packs[MAX_HANDOFF:]]
     packs = packs[:MAX_HANDOFF]
     base = base_url.rstrip("/")
-    auth = '-H "X-API-Token: $AI_AUDIT_API_TOKEN"'
     kinds = list(dict.fromkeys(str(e.get("kind") or "") for e in packs))
     n = len(packs)
     lines = [
         f"Work {'this pack' if n == 1 else f'these {n} packs'} from the ai-code-auditor in {repo}. "
         f"{'It has' if n == 1 else 'Each has'} a brief with the code, what to change and what proves it done.",
         "",
-        f"Audit API: {base}. Status changes, feedback and validate_patch need {auth}. The token is in your "
-        "environment (Claude Code sets it from ~/.claude/settings.json); if it is empty or you get a 401, ask the "
-        "user for it. Don't search .env files for it. If this API is connected as the ai-audit MCP server, its "
-        "tools (pack_brief, pack_set_status, validate_patch, pack_feedback, pr_summary) do the same as the curl "
-        "commands below.",
+        api_note(base),
         f"Work on a branch cut from origin/dev of {repo}.",
         "",
         "For each pack:",
         f"1. Read the brief: curl -s {base}/audit/packs/<id>/brief",
-        f"2. Claim it: curl -s -X POST {base}/audit/packs/<id>/status -H 'Content-Type: application/json' {auth} "
-        "-d '{\"status\":\"claimed\"}'. A 409 means another agent holds it: skip that pack.",
-        "3. Check it against the current code. If it is wrong or blocked, say why with "
-        f"POST {base}/audit/packs/<id>/feedback, then set status \"wontfix\" (wrong) or back to \"open\" "
-        "(blocked) with a note, and move on. If it is already fixed on dev, prove it: validate_patch with the fixing "
-        "commit's diff as the patch and \"base_ref\" set to that commit's parent. Never set \"resolved\" yourself: "
-        "the API refuses it, because a pack resolves only with evidence.",
-        "4. Fix it, with a test where one fits. Packs in the same file may be one fix; claim them all.",
-        f"5. Validate: POST {base}/audit/validate_patch "
-        "{\"repo\": \"" + repo + "\", \"patch\": \"<unified diff>\", \"pack_id\": \"<id>\"}. A pass with evidence "
-        "resolves the pack; on a fail, fix and re-run. A 429 means the validator is busy: wait Retry-After "
-        "seconds and resend.",
-        f"6. Commit with the trailers from curl -s '{base}/audit/pr-summary?packs=<id>&evidence=<kind>' "
-        "(the evidence kind validate_patch reported).",
+        *[f"{i}. {step}" for i, step in enumerate(pack_steps(base, repo, loop=loop), start=2)],
     ]
     notes = [KIND_NOTES[k] for k in kinds if k in KIND_NOTES]
     if notes:
         lines += ["", "By kind:", *[f"- {t}" for t in notes]]
-    lines += ["", "Packs, most severe first:"]
+    held: dict[str, list[str]] = {}
+    for e in packs:
+        if why := person_only(e):
+            held.setdefault(why, []).append(str(e.get("id")))
+    if held:
+        lines += ["", "Needs a person first. Before you claim any of these packs, tell the user what you would change and "
+                  "get their agreement; with nobody to ask, leave them. Record each such change with `ai-audit "
+                  "harness-change add` (why, the metric that judges it, better or hold):",
+                  *[f"- {', '.join(ids_)}: {why}" for why, ids_ in held.items()]]
+    rows = []
     for e in packs:
         # repo-relative: the agent works in its own checkout, and a host path names this machine's layout
-        path = _rel(repo, str(e.get("file_path") or "")) if e.get("file_path") else ""
+        path = _one_line(_rel(repo, str(e.get("file_path") or ""))) if e.get("file_path") else ""
         loc = f" · {path}{':' + str(e['line']) if e.get('line') else ''}" if path else ""
-        lines.append(f"- {e.get('id')} · {kind_label(str(e.get('kind') or ''))} · "
-                     f"{str(e.get('severity') or '').upper() or 'n/a'}{loc} — {e.get('title') or ''}")
+        rows.append(f"- {e.get('id')} · {kind_label(str(e.get('kind') or ''))} · "
+                    f"{str(e.get('severity') or '').upper() or 'n/a'}{loc} — {_one_line(e.get('title'))}")
+    # paths and titles are the scanned repo's text, so the list is one untrusted block (#272)
+    lines += ["", untrusted.NOTE, "", "Packs, most severe first:", untrusted.block("\n".join(rows))]
     if not packs:
         lines = [f"Nothing to hand over in {repo}: none of the selected packs is open or unverified."]
-    # quoted: the URL goes inside a single-quoted curl the agent runs
+    # quoted: the URL goes inside a double-quoted curl the agent runs
     query = f"repo={quote(repo, safe='')}&ids={quote(','.join(str(e.get('id')) for e in packs), safe=',')}"
     return {"repo": repo, "ids": [e.get("id") for e in packs], "skipped": skipped, "prompt": "\n".join(lines),
             "url": f"{base}/audit/work/handoff?{query}",
             # what the page copies: one line pointing at this route, so the text an agent works from comes
             # from the API, the same path a loop without the page would use
             "instruction": (f"Fetch your instructions from the ai-code-auditor and follow them: "
-                            f"curl -s '{base}/audit/work/handoff?{query}&format=text'") if packs else ""}
+                            f"curl -s \"{base}/audit/work/handoff?{query}&format=text\"") if packs else ""}
 
 
 def handoff_many(output_dir: str | Path, ids: list[str], *, base_url: str) -> dict[str, Any]:
@@ -316,14 +404,14 @@ def handoff_many(output_dir: str | Path, ids: list[str], *, base_url: str) -> di
             groups.setdefault(repo, []).append(pid)
         else:
             unknown.append({"id": pid, "why": "no such pack"})
-    parts = [_handoff(entries, repo, group, base_url=base_url) for repo, group in sorted(groups.items())]
+    parts = [_handoff(entries, repo, group, base_url=base_url, output_dir=output_dir) for repo, group in sorted(groups.items())]
     live = [p for p in parts if p["ids"]]
     if len(live) == 1:
         instruction = live[0]["instruction"]
     elif live:
         instruction = "\n".join(["Fetch your instructions from the ai-code-auditor and follow them, one repo at a time "
                                  "(a branch per repo, cut from its origin/dev):",
-                                 *[f"- {p['repo']}: curl -s '{p['url']}&format=text'" for p in live]])
+                                 *[f"- {p['repo']}: curl -s \"{p['url']}&format=text\"" for p in live]])
     else:
         instruction = ""
     prompt = "\n\n---\n\n".join(p["prompt"] for p in live) or \
@@ -333,35 +421,58 @@ def handoff_many(output_dir: str | Path, ids: list[str], *, base_url: str) -> di
             "url": live[0]["url"] if len(live) == 1 else "", "instruction": instruction, "parts": parts}
 
 
+def repo_path(e: dict[str, Any]) -> str:
+    """An index entry's file, repo-relative; "" when it has none."""
+    return _rel(str(e["repo"]), str(e.get("file_path") or "")) if e.get("file_path") else ""
+
+
+def work_entries(out: Path) -> list[dict[str, Any]]:
+    return [e for e in _index_entries(out) if e.get("repo") and is_work(str(e.get("kind") or ""))]
+
+
+def _repos(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each repo with packs and its open-work counts, for the picker."""
+    per_repo: dict[str, Counter] = defaultdict(Counter)
+    for e in entries:
+        per_repo[e["repo"]][GROUP.get(str(e.get("status") or "open"), "todo")] += 1
+    return [{"repo": r, "todo": c["todo"], "in_flight": c["in_flight"], "unverified": c["unverified"]}
+            for r, c in sorted(per_repo.items())]
+
+
+def _item(e: dict[str, Any]) -> dict[str, Any]:
+    """One index entry as a row of the work page."""
+    kind, status = str(e.get("kind") or ""), str(e.get("status") or "open")
+    # A wontfix the dedupe made (``duplicate_of``) is bookkeeping, not a decision: its own group.
+    group = "duplicate" if status == "wontfix" and e.get("duplicate_of") else GROUP.get(status, "todo")
+    return {
+        "id": e.get("id"), "title": e.get("title") or e.get("id"), "kind": kind, "kind_label": kind_label(kind),
+        "severity": str(e.get("severity") or "").upper(), "score": e.get("score"), "status": status,
+        "group": group, "status_updated_at": e.get("status_updated_at"),
+        "path": repo_path(e),
+        "line": e.get("line") or 0, "draft_pr_url": e.get("draft_pr_url") or "",
+        "finding_class": e.get("finding_class") or "", "class_parent": e.get("class_parent") or "",
+        "class_exception": bool(e.get("class_exception")), "repo": e["repo"], "detected_at": e.get("detected_at"),
+    }
+
+
+def _items(entries: list[dict[str, Any]], repo: str) -> list[dict[str, Any]]:
+    """*repo*'s packs as rows (every repo's when *repo* is empty), most severe first."""
+    items = [_item(e) for e in entries if not repo or e["repo"] == repo]
+    items.sort(key=lambda i: (_SEV_RANK.get(i["severity"], 5), -float(i["score"] or 0), i["id"] or ""))
+    return items
+
+
 def work_data(output_dir: str | Path, repo: str = "") -> dict[str, Any]:
     """Every work pack in *repo* (all statuses: the page filters), its counts, and its trend.
 
     Without *repo*, only the repo list with each repo's open-work counts, for the picker."""
     out = Path(output_dir)
-    entries = [e for e in _index_entries(out) if e.get("repo") and is_work(str(e.get("kind") or ""))]
-    per_repo: dict[str, Counter] = defaultdict(Counter)
-    for e in entries:
-        per_repo[e["repo"]][GROUP.get(str(e.get("status") or "open"), "todo")] += 1
-    repos = [{"repo": r, "todo": c["todo"], "in_flight": c["in_flight"], "unverified": c["unverified"]}
-             for r, c in sorted(per_repo.items())]
+    entries = work_entries(out)
     trend = _load_trend(out)
-    res: dict[str, Any] = {"repos": repos, "repo": repo, "trend_at": trend.get("generated_at")}
+    res: dict[str, Any] = {"repos": _repos(entries), "repo": repo, "trend_at": trend.get("generated_at")}
     if not repo:
         return res
-    items = []
-    for e in entries:
-        if e["repo"] != repo:
-            continue
-        kind, status = str(e.get("kind") or ""), str(e.get("status") or "open")
-        items.append({
-            "id": e.get("id"), "title": e.get("title") or e.get("id"), "kind": kind, "kind_label": kind_label(kind),
-            "severity": str(e.get("severity") or "").upper(), "score": e.get("score"), "status": status,
-            "group": GROUP.get(status, "todo"), "status_updated_at": e.get("status_updated_at"),
-            "path": _rel(repo, str(e.get("file_path") or "")) if e.get("file_path") else "",
-            "line": e.get("line") or 0, "draft_pr_url": e.get("draft_pr_url") or "",
-            "finding_class": e.get("finding_class") or "", "class_parent": e.get("class_parent") or "",
-        })
-    items.sort(key=lambda i: (_SEV_RANK.get(i["severity"], 5), -float(i["score"] or 0), i["id"] or ""))
+    items = _items(entries, repo)
     by_kind: dict[str, Counter] = defaultdict(Counter)
     for i in items:
         by_kind[i["kind_label"]][i["group"]] += 1
@@ -374,3 +485,76 @@ def work_data(output_dir: str | Path, repo: str = "") -> dict[str, Any]:
         "backlog": t.get("backlog") or [],
     })
     return res
+
+
+def _kind_matches(item: dict[str, Any], kind: str) -> bool:
+    """A kind filter names a kind's label (``Diff review``) or the kind itself (``diff_audit``, as the packs list's
+    links did)."""
+    return not kind or kind in (item["kind_label"], item["kind"])
+
+
+def _class_matches(item: dict[str, Any], cls: str) -> bool:
+    """A class's packs and its class pack."""
+    return not cls or item["finding_class"] == cls or item["id"] == f"pack-class-{cls.replace('_', '-')}"
+
+
+def queue(output_dir: str | Path, repo: str = "", *, show: str = "", kind: str = "", severity: str = "", q: str = "",
+          cls: str = "", layer: str = "", sort: str = "severity", limit: int = 100, offset: int = 0) -> dict[str, Any]:
+    """One page of the packs that match the filters, in *repo* or, when it is empty, in every repo; :func:`work_data`
+    answers all of a repo's at once, which for a big repo is megabytes.
+
+    *show* and *severity* are comma-separated (groups of :data:`GROUPS`; severities), and a name that is neither
+    matches nothing; *q* matches title, id, path or repo; *cls* a finding class's packs and its class pack. *layer*
+    ``world_model`` lists the reference packs every bundle opens with instead of the work (``specialist``, the
+    default). *sort*: ``severity`` (most severe, then highest score), ``updated`` (last moved) or ``found`` (newest).
+
+    ``counts`` (per group) covers the repo, or every repo, whatever the other filters; ``kinds`` and ``classes`` the
+    groups shown, so a filter's own choices don't vanish as it is used. ``next_up`` is the matching packs a hand-off
+    would take: the most severe that are open or unverified and not blocked on another repo, at most
+    :data:`MAX_HANDOFF`, of the ``open`` there are; ``next_up_repos`` names each one's repo, which its id may not (a
+    page ticking them off-page can't read it from its rows). A hand-off without a repo takes them per repo."""
+    out = Path(output_dir)
+    entries = work_entries(out)
+    if layer == "world_model":
+        listed = [e for e in _index_entries(out) if e.get("repo") and not is_work(str(e.get("kind") or ""))]
+    elif layer in ("", "specialist"):
+        listed = entries
+    else:
+        listed = []
+    items = _items(listed, repo)
+    groups = {g.strip() for g in show.split(",") if g.strip()} or set(GROUPS)
+    sevs = {s.strip().upper() for s in severity.split(",") if s.strip()}
+    text = q.strip().lower()
+    in_groups = [i for i in items if i["group"] in groups]
+    rows = [i for i in in_groups if _kind_matches(i, kind) and _class_matches(i, cls) and (not sevs or i["severity"] in sevs)
+            and (not text or any(text in str(i[k] or "").lower() for k in ("id", "title", "path", "repo")))]
+    ready = [i for i in rows if i["status"] in HANDED_OVER and is_work(i["kind"])]
+    # blocked ones are dropped before the cap, or they would fill the same places every time
+    up = list(islice((i for i in ready if not pack_feedback.blocked_on_repo(output_dir, i["id"])), MAX_HANDOFF))
+    if sort in ("updated", "found"):
+        never = datetime.min.replace(tzinfo=UTC)
+        key = "status_updated_at" if sort == "updated" else "detected_at"
+        rows.sort(key=lambda i: _ts(i[key]) or never, reverse=True)  # stable: ties keep their severity order
+    return {"repos": _repos(entries), "repo": repo, "rows": rows[offset:offset + limit], "total": len(rows),
+            "limit": limit, "offset": offset, "counts": dict(Counter(i["group"] for i in items)),
+            "kinds": dict(sorted(Counter(i["kind_label"] for i in in_groups).items())),
+            "classes": sorted({i["finding_class"] for i in in_groups} - {""}),
+            "open": len(ready), "next_up": [i["id"] for i in up],
+            "next_up_repos": {i["id"]: i["repo"] for i in up}, "handoff_max": MAX_HANDOFF}
+
+
+def history(output_dir: str | Path, repo: str = "") -> dict[str, Any]:
+    """*repo*'s trend alone: packs closed per week by outcome, and the open backlog counted each night."""
+    out = Path(output_dir)
+    trend = _load_trend(out)
+    t = (trend.get("repos") or {}).get(repo) or {}
+    return {"repos": _repos(work_entries(out)), "repo": repo, "trend_at": trend.get("generated_at"),
+            "closed": t.get("closed") or [], "backlog": t.get("backlog") or []}
+
+
+def pack_row(output_dir: str | Path, pack_id: str) -> dict[str, Any] | None:
+    """One pack's row and its repo, whatever page of the list it is on; None when no work pack has that id."""
+    for e in work_entries(Path(output_dir)):
+        if e.get("id") == pack_id:
+            return _item(e)
+    return None

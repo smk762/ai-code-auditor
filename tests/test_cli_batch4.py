@@ -1,6 +1,7 @@
 """``ai-audit eval trust`` output and the CLI role gate (``cli._enforce_cli_role``)."""
 from __future__ import annotations
 
+import os
 import json
 import sys
 from types import SimpleNamespace
@@ -89,6 +90,16 @@ def test_repo_run_without_jwt_still_runs_with_auth_off(monkeypatch) -> None:
     assert ran == ["repo-run"]
 
 
+def test_repo_run_hands_the_flag_jwt_to_the_pipeline(monkeypatch) -> None:
+    # The pipeline re-checks the admin JWT from AI_AUDIT_AUTH_TOKEN; a token given only as --auth-token must reach it.
+    seen = []
+    monkeypatch.setattr(cli, "enforce_role", lambda tok, role, action: None)
+    ran = _main(monkeypatch, ["repo-run", "--auth-token", "flag-jwt"], auth_mode=True)
+    monkeypatch.setattr(cli, "run_repo_audit", lambda: seen.append(os.environ.get("AI_AUDIT_AUTH_TOKEN")))
+    cli.main()
+    assert ran == [] and seen == ["flag-jwt"]
+
+
 def test_qa_benchmark_without_jwt_is_refused_when_auth_is_on(monkeypatch) -> None:
     ran = _main(monkeypatch, ["qa-benchmark"], auth_mode=True)
     with pytest.raises(PermissionError, match="analyst JWT"):
@@ -167,3 +178,87 @@ def test_dry_run_and_reads_of_packs_need_no_jwt(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(pack_gc, "run", lambda *a, **k: ran.append(k["dry_run"]) or {})
     cli.main()
     assert ran == [True]
+
+
+def test_approve_extraction_of_an_unknown_candidate_exits_cleanly(monkeypatch, tmp_path) -> None:
+    """pack-ai-code-auditor-90f60e2b65: an unknown id raised ValueError (a traceback) where every other
+    not-found path in main() exits with a message."""
+    from auditor import extraction
+
+    _main(monkeypatch, ["approve-extraction", "--candidate-id", "no-such-id"], auth_mode=False)
+    monkeypatch.setattr(cli, "load_ecosystem_config", lambda: SimpleNamespace(
+        auth_mode=False, auth_code_env="X", repos=[], output_dir=str(tmp_path)))
+    monkeypatch.setattr(extraction, "decide", lambda *a, **k: None)
+    with pytest.raises(SystemExit, match="Candidate id not found: no-such-id"):
+        cli.main()
+
+
+@pytest.mark.parametrize("run", ["diff_audit", "ask"])
+def test_analyst_reads_without_jwt_are_refused_when_auth_is_on(monkeypatch, run) -> None:
+    # pack-ai-code-auditor-ad98604bcf: an unset AI_AUDIT_AUTH_TOKEN skipped the role check.
+    monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
+    monkeypatch.setattr(cli, "load_ecosystem_config",
+                        lambda: SimpleNamespace(auth_mode=True, auth_code_env="X", repos=[]))
+    monkeypatch.setattr(cli, "require_auth", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "EmbeddingIndex", lambda *a, **k: pytest.fail("ran past the gate"))
+    with pytest.raises(PermissionError, match="analyst JWT"):
+        if run == "diff_audit":
+            cli._run_diff_audit(repo_name="r")
+        else:
+            cli._run_ask("q")
+
+
+def test_post_merge_refresh_caps_oversized_response(monkeypatch) -> None:
+    """pack-ai-code-auditor-1746b7f689: _post_merge_refresh must bound bytes read from /audit/merge."""
+    from auditor import http_open
+
+    huge = b'{"ok": true, "pad": "' + b"a" * (10 * 1024 * 1024 + 64) + b'"}'
+    seen_args: list[int | None] = []
+
+    class _HugeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n: int | None = None) -> bytes:
+            seen_args.append(n)
+            return huge if n is None or n < 0 else huge[:n]
+
+    monkeypatch.setattr(http_open, "urlopen", lambda req, timeout=30: _HugeResp())
+    with pytest.raises(ValueError, match="exceeded"):
+        cli._post_merge_refresh("http://127.0.0.1:8765", {"repo": "r"})
+    assert seen_args and seen_args[0] is not None and seen_args[0] > 0
+
+
+def test_merge_refresh_schedule_caps_the_api_response(monkeypatch) -> None:
+    # pack-ai-code-auditor-1746b7f689: merge-refresh --schedule must bound bytes read from /audit/merge.
+    from auditor import http_open
+
+    huge = b'{"ok": true, "pad": "' + b"a" * (10 * 1024 * 1024 + 64) + b'"}'
+    seen: list[int | None] = []
+
+    class _Huge:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n: int | None = None) -> bytes:
+            seen.append(n)
+            return huge if n is None or n < 0 else huge[:n]
+
+    monkeypatch.setattr(sys, "argv",
+                        ["ai-audit", "merge-refresh", "--repo", "r", "--schedule",
+                         "--api-base", "http://127.0.0.1:8765"])
+    monkeypatch.delenv("AI_AUDIT_AUTH_TOKEN", raising=False)
+    monkeypatch.delenv("AI_AUDIT_AGENT_TOKEN", raising=False)
+    monkeypatch.setattr(cli, "load_ecosystem_config",
+                        lambda: SimpleNamespace(auth_mode=False, auth_code_env="X", repos=[]))
+    monkeypatch.setattr(cli, "require_auth", lambda *a, **k: None)
+    monkeypatch.setattr(http_open, "urlopen", lambda req, timeout=30: _Huge())
+    with pytest.raises(ValueError, match="exceeded"):
+        cli.main()
+    assert seen and seen[0] is not None and seen[0] > 0

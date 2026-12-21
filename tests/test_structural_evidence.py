@@ -111,6 +111,10 @@ WAIVER = "no test can exercise this without the real GPU"
     ({"gone": True, "reason": "r"}, "pytest", CODE, "", "resolved", "structure"),
     ({"gone": True, "reason": "r"}, "lint_only", CODE, "", "unverified", "none"),
     ({"gone": True, "reason": "r"}, "lint_only", CODE, WAIVER, "resolved", "waiver"),
+    # gone, but no tests ran: the docs/config-only shortcut must not stand in for them
+    ({"gone": True, "reason": "r"}, "lint_only", ["README.md"], "", "unverified", "none"),
+    ({"gone": True, "reason": "r"}, "lint_only", ["pyproject.toml"], "", "unverified", "none"),
+    ({"gone": True, "reason": "r"}, "lint_only", ["README.md"], WAIVER, "resolved", "waiver"),
     ({"gone": False, "reason": "r"}, "pytest", CODE, "", "unverified", "none"),
     ({"gone": False, "reason": "r"}, "pytest", CODE, WAIVER, "unverified", "none"),
     ({"gone": False, "reason": "r"}, "pytest", ["README.md"], "", "unverified", "none"),
@@ -179,7 +183,7 @@ def mono(tmp_path: Path, monkeypatch):
         repos = [_RepoCfg()]
 
     monkeypatch.setattr("auditor.audit_api.load_ecosystem_config", lambda: _Cfg())
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: _Cfg.output_dir)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(_Cfg.output_dir))
     monkeypatch.setattr("auditor.repo_resolver.resolve_repo_path", lambda r: Path(r.path))
     monkeypatch.setenv("AI_AUDIT_PACK_RAG_INGEST", "0")
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)

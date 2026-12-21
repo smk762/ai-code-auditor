@@ -15,7 +15,6 @@ SOURCE = "ai-code-auditor"
 
 EndedReason = Literal["completed", "time_budget", "escalation"]
 DraftPrAction = Literal["review", "merge_ready", "blocked"]
-ReviewIntensity = Literal["off", "standard", "high", "max"]
 StatusSeverity = Literal["info", "notice", "warning", "critical"]
 
 _SEV_RANK = {"INFO": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
@@ -60,7 +59,6 @@ class CodeReviewSummary:
     intensity: str
     status: str
     findings_count: int = 0
-    fix_rounds: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -74,7 +72,7 @@ class DraftPr:
     repo: str
     action: DraftPrAction = "review"
     code_review: CodeReviewSummary | None = None
-    autonomy: str = ""  # "<level>: <why>" from auditor.autonomy (#61)
+    autonomy: str = ""  # "<rank>: <why>" from auditor.autonomy (#546)
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -141,8 +139,30 @@ def derive_severity(
     findings: FindingsSummary | None = None,
     decisions_needed: list[DecisionNeeded] | None = None,
     draft_prs: list[DraftPr] | None = None,
+    scanner_errors: list[str] | None = None,
+    scanner_repeated: list[str] | None = None,
 ) -> StatusSeverity:
-    """Honest severity so quiet hours are not interrupted with noncritical updates."""
+    """Honest severity so quiet hours are not interrupted with noncritical updates.
+
+    A scanner that failed or lacked its tool is never "info": a scanner's silence is not a clean result (#648).
+    The same scanner failing two nights running (*scanner_repeated*) is at least "warning".
+    """
+    base = _base_severity(ended_reason, findings, decisions_needed, draft_prs, scanner_errors)
+    if scanner_repeated and _STATUS_RANK[base] < _STATUS_RANK["warning"]:
+        return "warning"
+    return base
+
+
+_STATUS_RANK = {"info": 0, "notice": 1, "warning": 2, "critical": 3}
+
+
+def _base_severity(
+    ended_reason: EndedReason,
+    findings: FindingsSummary | None,
+    decisions_needed: list[DecisionNeeded] | None,
+    draft_prs: list[DraftPr] | None,
+    scanner_errors: list[str] | None,
+) -> StatusSeverity:
     findings = findings or FindingsSummary()
     decisions_needed = decisions_needed or []
     draft_prs = draft_prs or []
@@ -156,7 +176,7 @@ def derive_severity(
         return "warning"
     if top_sev == "HIGH" or any(p.action == "blocked" for p in draft_prs):
         return "notice"
-    if findings.confirmed or draft_prs or ended_reason == "time_budget":
+    if findings.confirmed or draft_prs or scanner_errors or ended_reason == "time_budget":
         return "notice"
     return "info"
 
@@ -197,6 +217,10 @@ class MithrandirStatus:
     quiet_exempt: bool | None = None
     # TTS-safe blocked-PR sentence(s) from auditor.pr_intel; spoken before the next window.
     pr_brief: str = ""
+    # "repo: error" for each scanner run that failed or lacked its tool (#648): the night's scan is incomplete.
+    scanner_errors: list[str] = field(default_factory=list)
+    # Scanner keys (conductor.scanner_failures) that also failed the night before: the status is at least "warning".
+    scanner_repeated: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if not self.event_id:
@@ -216,6 +240,8 @@ class MithrandirStatus:
                     self.findings,
                     list(self.decisions_needed),
                     list(self.draft_prs),
+                    list(self.scanner_errors),
+                    list(self.scanner_repeated),
                 ),
             )
         if self.quiet_exempt is None:
@@ -239,6 +265,8 @@ class MithrandirStatus:
             self.findings,
             list(self.decisions_needed),
             list(self.draft_prs),
+            list(self.scanner_errors),
+            list(self.scanner_repeated),
         )
         quiet_exempt = (
             bool(self.quiet_exempt)
@@ -265,6 +293,8 @@ class MithrandirStatus:
             "ended_reason": self.ended_reason,
             "repos": list(self.repos),
             "scanner_counts": dict(self.scanner_counts),
+            "scanner_errors": list(self.scanner_errors),
+            "scanner_repeated": list(self.scanner_repeated),
             "findings": self.findings.to_dict(),
             "draft_prs": [p.to_dict() for p in self.draft_prs],
             "decisions_needed": [d.to_dict() for d in self.decisions_needed],

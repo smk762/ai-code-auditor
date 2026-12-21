@@ -29,6 +29,7 @@ Night conductor scans `dev` on every `smk762/argus-*` repo except `argus-docs` (
 | Detectors | [argus-retina](https://github.com/smk762/argus-retina) | Shared detector servers (NudeNet, EraX-NSFW, watermark, OCR), one image per model behind one HTTP contract; they score, callers decide |
 | GPU broker | [argus-iris](https://github.com/smk762/argus-iris) | GPU lease broker: decides whether a GPU job may start, on which node and what to unload first; never runs the work |
 | Homelab intel | [argus-scout](https://github.com/smk762/argus-scout) | Advisory homelab intelligence: reads Prometheus and status events, briefs and recommends, never acts; speaks through echo and mask |
+| Acting agent | [argus-squire](https://github.com/smk762/argus-squire) | The suite's acting agent (planning): acts only through a broker it can't change, which enforces permission tiers, caps and allowlists, holds credentials and writes an audit record first |
 | Releases | [argus-herald](https://github.com/smk762/argus-herald) | Release broadcaster: drafts announcements from PyPI, GitHub Releases, feeds and mint's teasers; publishes only after a person approves |
 | Docs | [argus-handbook](https://github.com/smk762/argus-handbook) | The suite's public docs site: external service setup, the moderation stack, each package's docs behind an opsec gate |
 | Infra | [argus-halo](https://github.com/smk762/argus-halo) | Public demo infra (Hetzner, Terraform, Cloudflare) |
@@ -64,6 +65,7 @@ Night conductor scans `dev` on every `smk762/argus-*` repo except `argus-docs` (
   iris (GPU leases) ──► voluptas / lens / agent-composer (residents)
   herald (releases)
   scout (homelab) ──► echo / mask
+  squire (acting agent, via its broker; planning)
   curator / darkroom / proof / lens ──► retina (detectors)
 
   cortex (shared contracts)     ci / pkg-template (tooling)     handbook (docs)

@@ -1,10 +1,19 @@
 """Per-repo validation runner: detect language, run test suite, return ValidationResult.
 
-Designed to be called both on live repo paths and on temporary copies (used by the
-repair loop to test a patch before surfacing it to the user).
+``validate_patch`` never runs on a checkout: the route exports the ``dev`` tip (``validate_base``),
+applies the patch, and calls :func:`validate_patch_tree`. That maps each changed ``.py`` file to its
+nearest project (:func:`project_root`; TS/JS goes to ``validate_node``), builds the project's test env
+from what it declares, runs its tests with no network route out (``netns``), and reruns failures on the
+unpatched tree so only what the patch broke counts. A complete unpatched run is kept per commit and test env
+(``validate_base_cache``): the next patch on that commit reruns only its own suspect failures there, not the
+suite. Whether a pass resolves a pack is ``evidence``'s call.
+
+:func:`validate_repo` runs a whole repo's suite by language, on a repo path or a temporary copy (the
+repair loop tests a patch that way before surfacing it to the user).
 """
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import re
@@ -18,14 +27,23 @@ from typing import Any, Callable
 
 from packaging.utils import canonicalize_name
 
+from argus_cortex.fs import PathRefused, safe_join
+
+from auditor.change_kinds import is_test_file
 from auditor.config import RepoConfig
 from auditor.contracts import ValidationResult
 from auditor.repo_resolver import resolve_repo_path
+from auditor.safe_paths import tree_file
+from auditor.install_cause import public_cause, without_passed_retries
 from auditor.proc import child_env, run as proc_run
-from auditor import validate_cache
+from auditor import netns, tripwire, validate_cache, validate_result_cache
+from auditor.validate_base_cache import BaseRuns
 
 logger = logging.getLogger(__name__)
 
+NO_PROJECT = "no recognised project type (no pyproject.toml, package.json, go.mod, or Cargo.toml)"
+NOTHING_TO_RUN = "none"  # tool: nothing could judge the patch (#405, #399); evidence counts it as no tests run
+_LINTED_SUFFIXES = (".py", ".pyi", ".ipynb")  # what the lint_only fallback (ruff/flake8) reads
 _OUTPUT_LIMIT = 8000  # chars — cap raw_output to avoid huge payloads
 _SUMMARY_LINE_LIMIT = 20  # max lines returned by extract_failure_summary
 
@@ -58,7 +76,7 @@ def validate_repo(
 
     lang = _detect_language(repo_path)
     if lang is None:
-        return _skipped("no recognised project type (no pyproject.toml, package.json, go.mod, or Cargo.toml)")
+        return _skipped(NO_PROJECT)
 
     if lang == "python":
         return _run_python(repo_path, timeout_s)
@@ -80,7 +98,7 @@ def _run_python(repo_path: Path, timeout_s: int) -> ValidationResult:
         # Fall back to flake8/ruff lint only
         return _run_lint_only_python(repo_path, timeout_s)
     cmd = pytest_bin + ["-x", "--tb=short", "-q"]
-    return _exec(cmd, cwd=repo_path, tool="pytest", timeout_s=timeout_s)
+    return _exec_confined(cmd, cwd=repo_path, tool="pytest", timeout_s=timeout_s)
 
 
 def _run_node(repo_path: Path, timeout_s: int) -> ValidationResult:
@@ -92,7 +110,7 @@ def _run_node(repo_path: Path, timeout_s: int) -> ValidationResult:
     # forward it when the test script clearly uses a supporting runner.
     if _node_runner_supports_pass_with_no_tests(repo_path):
         cmd.append("--passWithNoTests")
-    return _exec(cmd, cwd=repo_path, tool="npm_test", timeout_s=timeout_s)
+    return _exec_confined(cmd, cwd=repo_path, tool="npm_test", timeout_s=timeout_s)
 
 
 _PASS_WITH_NO_TESTS_RUNNERS = ("jest", "vitest", "playwright", "bun")
@@ -116,18 +134,32 @@ def _table(value: object) -> dict:
     return value if isinstance(value, dict) else {}
 
 
+UNISOLATED_TOOLCHAIN = ("{tool} can't run isolated yet: it fetches modules and builds (build.rs, cgo) as it tests, "
+                        "so validate_patch would run the patch's code on the host with network access. Not run; "
+                        f"{netns.MODE_ENV}={netns.ALLOW} or the project in config/{netns.CONFIG_FILE} runs it anyway")
+
+
+def _unisolated_ok(repo_path: Path) -> bool:
+    """Go and Rust tests have no sandbox yet: they run only where the host or the project opted out of one."""
+    return netns.mode() == netns.ALLOW or bool(netns.allowance(repo_path))
+
+
 def _run_go(repo_path: Path, timeout_s: int) -> ValidationResult:
     if shutil.which("go") is None:
         return _skipped("go not installed")
+    if not _unisolated_ok(repo_path):
+        return _skipped(UNISOLATED_TOOLCHAIN.format(tool="go test"))
     cmd = ["go", "test", "./..."]
-    return _exec(cmd, cwd=repo_path, tool="go_test", timeout_s=timeout_s)
+    return _exec_confined(cmd, cwd=repo_path, tool="go_test", timeout_s=timeout_s)
 
 
 def _run_rust(repo_path: Path, timeout_s: int) -> ValidationResult:
     if shutil.which("cargo") is None:
         return _skipped("cargo not installed")
+    if not _unisolated_ok(repo_path):
+        return _skipped(UNISOLATED_TOOLCHAIN.format(tool="cargo test"))
     cmd = ["cargo", "test"]
-    return _exec(cmd, cwd=repo_path, tool="cargo_test", timeout_s=timeout_s)
+    return _exec_confined(cmd, cwd=repo_path, tool="cargo_test", timeout_s=timeout_s)
 
 
 def _run_lint_only_python(repo_path: Path, timeout_s: int) -> ValidationResult:
@@ -136,22 +168,32 @@ def _run_lint_only_python(repo_path: Path, timeout_s: int) -> ValidationResult:
         if shutil.which(linter) is None:
             continue
         cmd = [linter, str(repo_path)] if linter == "flake8" else [linter, "check", str(repo_path)]
-        return _exec(cmd, cwd=repo_path, tool="lint_only", timeout_s=timeout_s)
+        return _exec_confined(cmd, cwd=repo_path, tool="lint_only", timeout_s=timeout_s)
     return _skipped("no Python test runner (pytest/unittest) or linter (ruff/flake8) found")
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _exec_confined(cmd: list[str], cwd: Path, tool: str, timeout_s: int) -> ValidationResult:
+    """:func:`_exec` for a command that runs the tree's own code or config, which a patch wrote: confined as
+    every other patch run is (:mod:`auditor.netns`), and skipped where it can't be."""
+    net = netns.plan_for(cwd)
+    if net.skip:
+        return _skipped(net.skip)
+    return _exec(cmd, cwd=cwd, tool=tool, timeout_s=timeout_s, net=net)
+
 
 def _exec(
     cmd: list[str],
     cwd: Path,
     tool: str,
     timeout_s: int,
+    net: netns.Plan | None = None,
 ) -> ValidationResult:
     t0 = time.monotonic()
     try:
         proc = proc_run(
-            cmd,
+            net.wrap(cmd) if net else cmd,
             cwd=cwd,
             capture_output=True,
             text=True,
@@ -161,7 +203,12 @@ def _exec(
             env=child_env(),
         )
         elapsed = int((time.monotonic() - t0) * 1000)
-        combined = (proc.stdout + proc.stderr)[-_OUTPUT_LIMIT:]
+        if net and (why := netns.setup_failed(proc.returncode, proc.stderr)):
+            return _skipped(f"isolation failed, so nothing ran: {why}")
+        # Search the whole log, then keep only the tail: a network error early in a long run
+        # falls outside the stored raw_output and must still read as NEEDS_NETWORK (#274).
+        full = proc.stdout + proc.stderr
+        combined = full[-_OUTPUT_LIMIT:]
         passed = proc.returncode == 0
         errors: list[str] = []
         if not passed:
@@ -170,12 +217,15 @@ def _exec(
             tail = proc.stderr.strip()[-1000:] or proc.stdout.strip()[-1000:]
             if tail:
                 errors.append(tail)
+        # the network it doesn't have here, not the patch (#274)
+        cut_off = bool(net and net.isolate and not passed and netns.NETWORK_FAILURE_RE.search(full))
         return ValidationResult(
             passed=passed,
             tool=tool,
             duration_ms=elapsed,
             errors=errors,
-            raw_output=combined,
+            raw_output=f"{net.note}\n{combined}" if net and net.note else combined,
+            skipped_reason=netns.NEEDS_NETWORK if cut_off else "",
         )
     except subprocess.TimeoutExpired:
         elapsed = int((time.monotonic() - t0) * 1000)
@@ -225,7 +275,7 @@ def suggest_test_commands(repo_path: Path, file_path: str = "") -> tuple[str, li
     if rel.endswith(validate_node.CODE_EXTS):
         root = validate_node.node_root(repo_path, rel)
         checks = validate_node.project_checks(root) if root is not None else []
-        if checks:
+        if root is not None and checks:
             sub = root.relative_to(repo_path.resolve()).as_posix()
             prefix = f"cd {shlex.quote(sub)} && " if sub != "." else ""
             return validate_node.TOOL, [prefix + "npm ci", *(prefix + "npm " + " ".join(a) for _, a in checks)]
@@ -250,24 +300,25 @@ def suggest_test_commands(repo_path: Path, file_path: str = "") -> tuple[str, li
 
 
 def _find_python_runner(repo_path: Path) -> list[str] | None:
-    """Return the pytest invocation to use, or None if no runner is found."""
-    # Prefer the venv's pytest
-    for venv_dir in (".venv", "venv", ".env", "env"):
-        venv_pytest = repo_path / venv_dir / "bin" / "pytest"
-        if venv_pytest.is_file():
-            return [str(venv_pytest)]
+    """The pytest invocation to use, or None if no runner is found. Never one inside *repo_path*: that tree is a
+    patch's, and a runner the patch supplies would decide its own result."""
     # System pytest
     if shutil.which("pytest"):
         return ["pytest"]
     # python -m pytest
     python_bin = shutil.which("python3") or shutil.which("python")
     if python_bin:
-        result = subprocess.run(
-            [python_bin, "-m", "pytest", "--version"],
-            capture_output=True,
-        )
+        try:
+            # -P: the patch tree is the cwd of the run, and must not be able to shadow pytest.
+            result = subprocess.run(
+                [python_bin, "-P", "-m", "pytest", "--version"],
+                capture_output=True,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
         if result.returncode == 0:
-            return [python_bin, "-m", "pytest"]
+            return [python_bin, "-P", "-m", "pytest"]
     return None
 
 
@@ -303,18 +354,17 @@ def _skipped(reason: str) -> ValidationResult:
 
 # ── Failure summary (LLM-friendly compact output) ────────────────────────────
 
-def extract_failure_summary(raw_output: str, tool: str) -> list[str]:
+def extract_failure_summary(raw_output: str, tool: str, errors: list[str] | None = None) -> list[str]:
     """Extract the most actionable failure lines from test runner output.
 
     Returns at most ``_SUMMARY_LINE_LIMIT`` lines, chosen to be maximally
     informative for a local LLM with a limited context window.  Strips
     boilerplate (progress bars, timing lines, PASSED lines) and keeps only
-    failed-test names and short error messages.
+    failed-test names and short error messages. When the output holds nothing
+    else (a timeout or a runner that never started leaves it empty), the end of
+    *errors* stands in, so a summary never consists of headers alone (#382).
     """
-    if not raw_output:
-        return []
-
-    lines = raw_output.splitlines()
+    lines = (raw_output or "").splitlines()
 
     result: list[str] = []
     for part in tool.split("+"):  # a composite tool ("pytest+npm_checks") reads each part's own way
@@ -326,6 +376,9 @@ def extract_failure_summary(raw_output: str, tool: str) -> list[str]:
     # Universal fallback: last N non-empty, non-boilerplate lines
     if not result:
         result = [l for l in lines if l.strip() and not _is_boilerplate(l)][-10:]
+    if not result:
+        err_lines = [l for e in errors or [] for l in str(e).splitlines()]
+        result = [l for l in err_lines if not _is_boilerplate(l)][-10:]
 
     return result[:_SUMMARY_LINE_LIMIT]
 
@@ -340,6 +393,12 @@ def _is_boilerplate(line: str) -> bool:
         return True
     # only a bare rule: "==== FAILURES ====" or "==== 2 failed, 3 passed in 1s ====" carry the verdict
     if re.fullmatch(r"[=\-]{5,}", stripped):
+        return True
+    # no letter or digit at all: rules, progress dots, the root project's "== ." header (#382)
+    if not re.search(r"[^\W_]", stripped):
+        return True
+    # validate_patch_tree's project header ("== web") says where, not what failed
+    if re.fullmatch(r"== \S+", stripped):
         return True
     # a fully clean count line; one that also reports errors, warnings or xpasses is kept
     if re.fullmatch(r"=*\s*\d+ passed(?:, \d+ (?:skipped|deselected|xfailed))*(?: in [\d.]+s(?: \([^)]*\))?)?\s*=*",
@@ -431,6 +490,8 @@ _CI_TEST_EXTRAS_RE = re.compile(r"^\s*test-extras:\s*[\"']?([A-Za-z0-9_,\s-]+?)[
 # or `pip install -e ".[server,dev]"` / `uv pip install ".[dev,cli]"` (realms, quarry).
 _CI_INSTALL_EXTRAS_RE = re.compile(r"\binstall\b[^\n]*?[\"']?\.\[([A-Za-z0-9_,\s-]+)\]")
 _CI_ALL_EXTRAS_RE = re.compile(r"--all-extras\b")
+# One extra per option: `uv sync --locked --extra server --extra dev` (realms). Not `--extra-index-url`.
+_CI_EXTRA_OPT_RE = re.compile(r"(?<!\S)--extra(?:=|[ \t]+)[\"']?([A-Za-z0-9][A-Za-z0-9._-]*)")
 ALL_EXTRAS = "*"  # in ci_test_extras(): CI installs every extra the project declares
 # Fatal-only lint (syntax errors, undefined names, bad comparisons): what flake8 calls the "E9,F63,F7,F82"
 # set. Style rules are left out on purpose, and --isolated ignores repo config that would add them.
@@ -464,8 +525,8 @@ def project_root(tree: Path, rel_path: str) -> Path:
 
 def ci_test_extras(root: Path) -> list[str]:
     """Extras the repo's CI installs for its tests, from the nearest ``.github/workflows`` at or
-    above *root*: argus-ci's ``test-extras`` input, extras a step installs (``.[a,b]``), and
-    :data:`ALL_EXTRAS` for ``--all-extras``. [] when none is set.
+    above *root*: argus-ci's ``test-extras`` input, extras a step installs (``.[a,b]``,
+    ``--extra a``), and :data:`ALL_EXTRAS` for ``--all-extras``. [] when none is set.
 
     Only jobs that run tests count. argus-proof's ``score-imports`` job installs ``.[score]`` (torch,
     transformers) only to check that it imports; its tests run without it, and with it its scorers
@@ -477,6 +538,7 @@ def ci_test_extras(root: Path) -> list[str]:
                 continue
             for m in [*_CI_TEST_EXTRAS_RE.finditer(job), *_CI_INSTALL_EXTRAS_RE.finditer(job)]:
                 found += [e.strip() for e in m.group(1).split(",") if e.strip()]
+            found += _CI_EXTRA_OPT_RE.findall(job)
             if _CI_ALL_EXTRAS_RE.search(job):
                 found.append(ALL_EXTRAS)
     return list(dict.fromkeys(found))
@@ -533,31 +595,85 @@ _PLAIN_REQ_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9_,-]+\])?
 # A fixed list, never the import name itself: a patch's imports must not pick what pip installs.
 _IMPORT_DISTS = {"yaml": "pyyaml", "toml": "toml", "tomli": "tomli", "requests": "requests",
                  "jsonschema": "jsonschema", "httpx": "httpx", "PIL": "pillow", "numpy": "numpy"}
-_IMPORT_RE = re.compile(r"^\s*(?:import|from)\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
+# Dotted names too (`import auditor.x`, `from auditor.x import run`): the top-level token alone
+# never names the module file under that package.
+_IMPORT_RE = re.compile(
+    r"^\s*(?:import|from)\s+([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)", re.MULTILINE)
+
+
+def _workflow_home(root: Path) -> Path | None:
+    """The nearest directory at or above *root*, within its repo, that holds ``.github/workflows``."""
+    for d in (root, *root.parents[:4]):  # a project dir is at most a few levels into its repo
+        if (d / ".github" / "workflows").is_dir():
+            return d
+        if (d / ".git").exists():
+            break
+    return None
 
 
 def _workflow_texts(root: Path) -> list[str]:
     """Texts of the workflows in the nearest ``.github/workflows`` at or above *root*, within its repo."""
-    for d in (root, *root.parents[:4]):  # a project dir is at most a few levels into its repo
-        wf = d / ".github" / "workflows"
-        if wf.is_dir():
-            out = []
-            for f in sorted([*wf.glob("*.yml"), *wf.glob("*.yaml")]):
-                try:
-                    out.append(f.read_text(encoding="utf-8", errors="replace"))  # a stray non-UTF-8 byte
-                except OSError:
-                    continue
-            return out
-        if (d / ".git").exists():
-            break
-    return []
+    home = _workflow_home(root)
+    if home is None:
+        return []
+    wf = home / ".github" / "workflows"
+    out = []
+    for f in sorted([*wf.glob("*.yml"), *wf.glob("*.yaml")]):
+        try:
+            out.append(f.read_text(encoding="utf-8", errors="replace"))  # a stray non-UTF-8 byte
+        except OSError:
+            continue
+    return out
+
+
+_NOT_A_COMMAND_RE = re.compile(r"^\s*(?:#|(?:-\s+)?name:)")
+
+
+def _install_lines(root: Path) -> list[str]:
+    """:func:`_workflow_texts` without comment lines and step names, for reading what CI installs: argus-ci's
+    comment "`uv pip install --system` is permission denied" read as three packages, and pip refused the env
+    (#839). A step named "pip install deps and run tests" would be read the same way."""
+    return ["\n".join(ln for ln in text.splitlines() if not _NOT_A_COMMAND_RE.match(ln))
+            for text in _workflow_texts(root)]
+
+
+def _pip_requirement_args(toks: list[str]) -> list[str]:
+    """The files a pip install's tokens name with ``-r`` (``-r f``, ``-rf``, ``--requirement=f``)."""
+    out: list[str] = []
+    for i, t in enumerate(toks):
+        if t in ("-r", "--requirement"):
+            out += toks[i + 1:i + 2]
+        elif t.startswith("--requirement="):
+            out.append(t.split("=", 1)[1])
+        elif t.startswith("-r") and not t.startswith("--"):
+            out.append(t[2:].lstrip("="))
+    return [f for f in out if f]
+
+
+def ci_requirement_files(root: Path) -> list[Path]:
+    """Requirement files the repo's CI installs (``pip install -r scripts/requirements.txt``), read from the
+    repo root that holds the workflows. A path that is absolute, leads out of that root or holds an
+    expression (``$X``) is skipped: the audited repo must not make us read host files. A step's
+    ``working-directory:`` or ``cd`` isn't followed: every path is read from the repo root."""
+    home = _workflow_home(root)
+    if home is None:
+        return []
+    found: list[Path] = []
+    for text in _install_lines(root):
+        for m in _CI_PIP_INSTALL_RE.finditer(text):
+            if "$" in m.group(1):
+                continue
+            for rel in _pip_requirement_args([t.strip("'\"") for t in m.group(1).split()]):
+                if (path := tree_file(home, rel)) is not None:
+                    found.append(path)
+    return list(dict.fromkeys(found))
 
 
 def ci_tool_deps(root: Path) -> list[str]:
     """Packages the repo's CI installs by name (``--with a,b``, ``pip install a b``), for a repo
     with no declared dependencies. Paths, editable installs, options and expressions are skipped."""
     found: list[str] = []
-    for text in _workflow_texts(root):
+    for text in _install_lines(root):
         for m in _CI_WITH_RE.finditer(text):
             found += m.group(1).split(",")
         for m in _CI_PIP_INSTALL_RE.finditer(text):
@@ -581,7 +697,10 @@ def loose_tests(root: Path, files: list[str]) -> dict[str, list[str]]:
     every ``test_*.py`` / ``*_test.py`` in each changed file's directory, grouped by that directory."""
     groups: dict[str, list[str]] = {}
     for d in sorted({str(Path(f).parent) for f in files}):
-        dir_ = root / d
+        try:
+            dir_ = root if d in {".", ""} else safe_join(root, d, label="test dir")
+        except PathRefused:
+            continue
         tests = sorted(str((dir_ / n.name).relative_to(root)) for n in dir_.glob("*.py")
                        if _LOOSE_TEST_RE.match(n.name) and n.is_file()) if dir_.is_dir() else []
         if tests:
@@ -589,13 +708,47 @@ def loose_tests(root: Path, files: list[str]) -> dict[str, list[str]]:
     return groups
 
 
+def _local_import_files(root: Path, importer: Path, mod: str) -> list[Path]:
+    """Files *mod* names under *root*, or ``[]`` when it is not a local import.
+
+    Beside *importer* first (a loose test puts its directory on ``sys.path``): ``mod.py``, then the
+    package ``mod/__init__.py``. Then the same two at the repository root, which pytest and an
+    explicit ``sys.path`` insert make importable, including a package path like ``auditor.x``.
+    Parent ``__init__.py`` files are included because importing the child runs them. A hit wins
+    over the third-party map.
+    """
+    parts = mod.split(".")
+    bases: list[Path] = []
+    parent = importer.parent
+    if parent.parts not in ((), (".",)):  # a test at the root has no distinct sibling directory
+        bases.append(parent)
+    bases.append(Path())
+    for base in bases:
+        acc = base
+        parents: list[Path] = []
+        for part in parts[:-1]:
+            init = acc / part / "__init__.py"
+            if tree_file(root, init):
+                parents.append(init)
+            acc = acc / part
+        leaf_py = acc / f"{parts[-1]}.py"
+        leaf_init = acc / parts[-1] / "__init__.py"
+        if tree_file(root, leaf_py):
+            return [*parents, leaf_py]
+        if tree_file(root, leaf_init):
+            return [*parents, leaf_init]
+    return []
+
+
 def loose_test_deps(root: Path, tests: list[str]) -> list[str]:
     """What a markerless root's tests need: the packages its CI installs by name, plus the
     distributions of known third-party modules the test files import (:data:`_IMPORT_DISTS`)."""
     deps = ci_tool_deps(root)
     have = {_dist_name(d) for d in deps}
-    # The tests, and the modules beside them they import: argus-cull's test_make_fixture imports
+    # The tests, and the modules they import. Beside them: argus-cull's test_make_fixture imports
     # make_fixture, which imports PIL, so reading the test file alone missed Pillow (6 tests skipped).
+    # A package (``mod/__init__.py``) and a root-level module (sys.path, or ``auditor.x``) are local
+    # too; only a name that names neither falls back to the third-party map.
     files = [Path(t) for t in tests]
     seen: set[Path] = set()
     while files:
@@ -603,15 +756,16 @@ def loose_test_deps(root: Path, tests: list[str]) -> list[str]:
         if rel in seen:
             continue
         seen.add(rel)
+        path = tree_file(root, rel)
         try:
-            text = (root / rel).read_text(encoding="utf-8", errors="replace")
+            text = path.read_text(encoding="utf-8", errors="replace") if path else ""
         except OSError:
             continue
         for mod in _IMPORT_RE.findall(text):
-            if (root / rel.parent / f"{mod}.py").is_file():
-                files.append(rel.parent / f"{mod}.py")
+            if local := _local_import_files(root, rel, mod):
+                files.extend(local)
                 continue
-            dist = _IMPORT_DISTS.get(mod)
+            dist = _IMPORT_DISTS.get(mod.split(".", 1)[0])
             if dist and dist not in have:  # a CI pin of the same package wins
                 have.add(dist)
                 deps.append(dist)
@@ -625,7 +779,24 @@ def _dist_name(spec: str) -> str:
 
 def _declared_deps(root: Path) -> tuple[list[Path], list[str]]:
     """Requirement files and pyproject dependency specs of *root*: the project's dependencies
-    plus its dev/test extras and the extras its CI installs for tests (:func:`ci_test_extras`)."""
+    plus its dev/test extras and the extras its CI installs for tests (:func:`ci_test_extras`).
+
+    A project that declares none of its own gets what its repo's CI installs instead: the requirement
+    files it names (:func:`ci_requirement_files`) and the packages it names (:func:`ci_tool_deps`).
+    argus-ci and argus-halo are projects only through a root ``tests/`` dir; their CI installs
+    hypothesis and pyyaml by ``--with`` and by ``-r scripts/requirements.txt``, so their tests didn't
+    collect and every patch validated on lint alone (#839). Only such a root: a project with a marker
+    that declares nothing (a Poetry pyproject, setup.py alone) keeps the env it had, since every workflow
+    job's installs, release and docs jobs included, could conflict there. A markerless root gets CI's
+    packages through :func:`loose_test_deps`."""
+    req_files, specs = _own_declared_deps(root)
+    if req_files or specs or not tests_only_project(root):
+        return req_files, specs
+    return ci_requirement_files(root), ci_tool_deps(root)
+
+
+def _own_declared_deps(root: Path) -> tuple[list[Path], list[str]]:
+    """:func:`_declared_deps` from *root*'s own requirement files and pyproject only."""
     req_files = [root / n for n in _REQUIREMENT_FILES if (root / n).is_file()]
     specs: list[str] = []
     pyproject = root / "pyproject.toml"
@@ -633,17 +804,20 @@ def _declared_deps(root: Path) -> tuple[list[Path], list[str]]:
         import tomllib
 
         try:
-            project = (tomllib.loads(pyproject.read_text(encoding="utf-8")).get("project") or {})
+            project = _table(tomllib.loads(pyproject.read_text(encoding="utf-8")).get("project"))
         except (OSError, ValueError):
             project = {}
-        extras = project.get("optional-dependencies") or {}
+        # what isn't a list of requirements is ignored, as a malformed [project] is: one bad file, not a crash
+        extras = {name: [str(s) for s in deps] for name, deps in _table(project.get("optional-dependencies")).items()
+                  if isinstance(deps, list)}
+        deps = project.get("dependencies")
         own = canonicalize_name(str(project.get("name") or ""))
-        specs += _expand_self_refs([str(s) for s in project.get("dependencies") or []], own, extras)
+        specs += _expand_self_refs([str(s) for s in deps] if isinstance(deps, list) else [], own, extras)
         names = [*_PYPROJECT_EXTRAS, *ci_test_extras(root)]
         if ALL_EXTRAS in names:
             names = [*_PYPROJECT_EXTRAS, *extras]
         for name in dict.fromkeys(n for n in names if n != ALL_EXTRAS):
-            specs += _expand_self_refs([str(s) for s in extras.get(name) or []], own, extras, frozenset({name}))
+            specs += _expand_self_refs(extras.get(name, []), own, extras, frozenset({name}))
     return req_files, list(dict.fromkeys(specs))
 
 
@@ -743,7 +917,7 @@ def requires_python(root: Path) -> str:
     import tomllib
 
     try:
-        project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8")).get("project") or {}
+        project = _table(tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8")).get("project"))
     except (OSError, ValueError):
         return ""
     return str(project.get("requires-python") or "").strip()
@@ -752,17 +926,24 @@ def requires_python(root: Path) -> str:
 def test_python(root: Path, here: str = "") -> tuple[str, str]:
     """``(minor, "")`` for the interpreter *root*'s tests should run on, or ``("", error)``.
 
-    The image's own interpreter when it satisfies the project's ``requires-python`` (or the project
-    declares none): nothing to download, and envs keep their cache keys. Otherwise the oldest
-    minor version that satisfies it, which is what a project's CI most often tests first (#141)."""
+    With ``validate.use_ci_python`` on (off by default: ai-code-auditor's suite on 3.12 passed the 600 s
+    per-run limit), the one Python version every ``python-version`` in the project's own CI workflows names
+    (:func:`ci_python`), when it satisfies ``requires-python``: a check that passes in CI must not fail
+    here for the interpreter alone (ai-code-auditor's CI ran 3.12 while the image ran 3.11, and its
+    review-key test reads 3.12+'s f-string tokens; the image has run CI's pin since #557). Else the
+    image's own interpreter when it satisfies the project's ``requires-python`` (or the project declares
+    none): nothing to download, and envs keep their cache keys. Otherwise the oldest minor version that satisfies it, which is what a project's
+    CI most often tests first (#141)."""
     import sys
 
     from packaging.specifiers import InvalidSpecifier, SpecifierSet
 
     here = here or f"{sys.version_info[0]}.{sys.version_info[1]}"
     spec_text = requires_python(root)
+    use_ci = _use_ci_python()
     if not spec_text:
-        return here, ""
+        ci = ci_python(root) if use_ci else ""
+        return (ci if ci in TEST_PYTHONS else here), ""
     try:
         spec = SpecifierSet(spec_text)
     except InvalidSpecifier:
@@ -775,12 +956,38 @@ def test_python(root: Path, here: str = "") -> tuple[str, str]:
         probes = {f"{minor}.{patch}" for patch in range(100)} | {v for v in named if v.startswith(f"{minor}.")}
         return any(spec.contains(v) for v in probes)
 
+    ci = ci_python(root) if use_ci else ""
+    if ci and ci != here and ci in TEST_PYTHONS and fits(ci):
+        return ci, ""  # what the project's CI tests on: the image's interpreter can fail what CI passes
     if fits(here):
         return here, ""
     for minor in TEST_PYTHONS:
         if fits(minor):
             return minor, ""
     return "", f"no supported Python satisfies requires-python {spec_text!r} (tried {', '.join(TEST_PYTHONS)})"
+
+
+_CI_PYTHON_RE = re.compile(r"^\s*-?\s*python-version\s*:\s*(.+?)\s*(?:#.*)?$", re.M)
+
+
+def _use_ci_python() -> bool:
+    """``validate.use_ci_python`` in config/limits.yaml: off unless set (see that file for why)."""
+    from auditor import limits
+
+    return limits.flag("validate.use_ci_python")
+
+
+def ci_python(root: Path) -> str:
+    """The minor version (``3.12``) every ``python-version:`` in *root*'s CI workflows names, or "" when they
+    name none, disagree, or use anything but a plain version (a matrix, an expression, a list)."""
+    found: set[str] = set()
+    for text in _workflow_texts(root):
+        for raw in _CI_PYTHON_RE.findall(text):
+            m = re.fullmatch(r"""["']?(\d+)\.(\d+)(?:\.\d+)?["']?""", raw.strip())
+            if not m:
+                return ""
+            found.add(f"{m.group(1)}.{m.group(2)}")
+    return found.pop() if len(found) == 1 else ""
 
 
 def _uv() -> str:
@@ -799,6 +1006,22 @@ def venv_python_version(python: Path) -> str:
     return m.group(1) if m else ""
 
 
+def _interpreter_starts(python: Path) -> bool:
+    """Whether a cached env's interpreter runs here. False only when it can't: its link leads nowhere, it isn't
+    executable here, or it exits with an error. A check that says nothing about the env (a timeout, a kill, the
+    host out of processes) keeps it: another run may be using it.
+
+    ``-I -S``: no ``site``, so no ``.pth`` file of an installed package runs outside the sandbox."""
+    try:
+        done = subprocess.run([str(python), "-I", "-S", "-c", ""], capture_output=True, timeout=60, check=False,
+                              env=child_env())
+    except subprocess.TimeoutExpired:
+        return True
+    except OSError as exc:
+        return exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.EACCES, errno.ENOEXEC, errno.ELOOP)
+    return done.returncode <= 0
+
+
 def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None) -> tuple[Path | None, str]:
     """Python of a venv holding *root*'s declared deps plus pytest; built once per deps hash.
 
@@ -806,7 +1029,11 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
     itself (``-e .``, ``.``) are skipped: the venv outlives this tree, and tests import the
     patched code through PYTHONPATH instead. *extra* adds specs (a markerless root's
     :func:`loose_test_deps`). The interpreter is :func:`test_python`'s: the image's own, or one uv
-    provides when the project's ``requires-python`` rules the image's out."""
+    provides when the project's ``requires-python`` rules the image's out.
+
+    The host and the API container share *cache_dir* under different paths, and uv links an env to its interpreter
+    by absolute path. So a uv env's key and uv's interpreter directory are *cache_dir*'s own, and an env whose
+    interpreter doesn't start here is built again, never handed out (#1294)."""
     import fcntl
     import hashlib
     import sys
@@ -820,20 +1047,28 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
     if not minor:
         return None, why
     here = f"{sys.version_info[0]}.{sys.version_info[1]}"
-    # the image's interpreter keys on its full version, as before; a uv one on the minor it asked for
-    interp = sys.version if minor == here else f"uv-python-{minor}"
-    key = hashlib.sha256("\n".join([interp, *sorted(lines)]).encode()).hexdigest()[:16]
     cache_dir = cache_dir.resolve()  # tests run from the project dir, so a relative path would break
+    # the image's interpreter keys on its full version, as before; a uv one on the minor it asked for and the path
+    # the cache has here, which its links hold
+    interp = sys.version if minor == here else f"uv-python-{minor} {cache_dir}"
+    uv_pythons = cache_dir / f".uv-python-{hashlib.sha256(str(cache_dir).encode()).hexdigest()[:8]}"
+    key = hashlib.sha256("\n".join([interp, *sorted(lines)]).encode()).hexdigest()[:16]
     cache_dir.mkdir(parents=True, exist_ok=True)
     venv = cache_dir / f"{root.name or 'repo'}-{key}"
     python = venv / "bin" / "python"
     with open(cache_dir / f".{venv.name}.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # one build per env; others wait, then reuse it
         if (venv / ".ready").exists():
-            validate_cache.touch(venv)  # last use, for eviction
-            return python, ""
+            if _interpreter_starts(python):
+                validate_cache.touch(venv)  # last use, for eviction
+                validate_result_cache.note_env(python)
+                return python, ""
+            logger.warning("cached test env %s has an interpreter that doesn't start here; building it again", venv.name)
         shutil.rmtree(venv, ignore_errors=True)
         reqs = cache_dir / f".{venv.name}.txt"
+        scratch = cache_dir / f".{venv.name}.tmp"
+        shutil.rmtree(scratch, ignore_errors=True)
+        scratch.mkdir(mode=0o700)
         reqs.write_text("\n".join(["pytest", *lines]) + "\n", encoding="utf-8")
         try:
             if minor == here:
@@ -844,24 +1079,61 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                 # writable); --seed puts pip in the venv so the install below is the same either way.
                 proc_run([_uv(), "venv", "--seed", "--python", minor, str(venv)], check=True,
                          capture_output=True, text=True, timeout=VENV_BUILD_TIMEOUT_S,
-                         env=child_env(UV_PYTHON_INSTALL_DIR=str(cache_dir / ".uv-python"),
+                         env=child_env(UV_PYTHON_INSTALL_DIR=str(uv_pythons),
                                        UV_CACHE_DIR=str(cache_dir / ".uv-cache"),
                                        UV_PYTHON_DOWNLOADS="automatic", UV_NO_CONFIG="1"))
+            # pip runs a package's build code (an sdist's setup.py) and the patch picks the packages: confined
+            # to the venv, the pip cache and temp, it can't read the tree or the host to send them anywhere.
+            # Its config is off: a pip.conf under the (unreadable) HOME would fail the run, and one there
+            # mustn't redirect the index either.
+            pip_cache = cache_dir / ".pip-cache"
+            pip_cache.mkdir(exist_ok=True)
+            # Its own HOME and TMPDIR unless a tripwire gives the run decoy ones: never the system temp dir,
+            # where the trees under test are exported.
+            own = {} if tripwire.active() else {"HOME": str(scratch), "TMPDIR": str(scratch), "TMP": str(scratch),
+                                                "TEMP": str(scratch)}
+            install, why = netns.install_wrap(
+                [str(python), "-m", "pip", "install", "-q", "--disable-pip-version-check", "-r", str(reqs)],
+                rw=[venv, pip_cache, scratch], ro=[reqs, uv_pythons])
+            if not install:
+                shutil.rmtree(venv, ignore_errors=True)
+                return None, why
             # pip's default cache is under HOME, which is / (unwritable) for the container's uid.
-            proc_run([str(python), "-m", "pip", "install", "-q", "--disable-pip-version-check",
-                            "-r", str(reqs)], check=True, capture_output=True, text=True,
-                           timeout=VENV_BUILD_TIMEOUT_S,
-                           env=child_env(PIP_CACHE_DIR=str(cache_dir / ".pip-cache")))
+            proc_run(install, check=True, capture_output=True, text=True, timeout=VENV_BUILD_TIMEOUT_S,
+                     env=child_env(PIP_CACHE_DIR=str(pip_cache), PIP_CONFIG_FILE=os.devnull, **own))
         except subprocess.CalledProcessError as exc:
             shutil.rmtree(venv, ignore_errors=True)
-            return None, ((exc.stderr or exc.stdout or "").strip()[-800:] or str(exc))
+            return None, (without_passed_retries(exc.stderr or exc.stdout or "").strip()[-800:] or str(exc))
         except (subprocess.TimeoutExpired, OSError) as exc:
             shutil.rmtree(venv, ignore_errors=True)
             return None, str(exc)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
         (venv / ".ready").write_text(key, encoding="utf-8")
         logger.info("built test venv %s for %s", venv.name, root)
         validate_cache.evict_in_background(cache_dir)
+        validate_result_cache.note_env(python)
         return python, ""
+
+
+# `pytest ... -n auto`, `-n4`, `--numprocesses=8`: a repo whose CI runs its suite split across pytest-xdist workers.
+_CI_PARALLEL_RE = re.compile(r"\bpytest\b[^\n#]*\s(?:-n[ =]?|--numprocesses[ =])(?:auto|logical|[1-9]\d*)\b")
+
+
+def parallel_args(root: Path, python: Path) -> list[str]:
+    """The pytest options that split *root*'s suite across ``validate.test_workers`` workers, or none.
+
+    Only a repo whose own CI runs pytest with ``-n`` is split, since nothing else says its tests can share a machine
+    (one that leans on another test's leftovers would fail here and pass there), and only in a test env that holds
+    pytest-xdist. The count is ours, not CI's ``auto``: several validations share this host."""
+    from auditor import limits
+
+    workers = limits.count("validate.test_workers")
+    if workers < 2 or not any(_CI_PARALLEL_RE.search(text) for text in _install_lines(root)):
+        return []
+    if not any((python.parent.parent / "lib").glob("python*/site-packages/xdist/__init__.py")):
+        return []
+    return ["-n", str(workers)]
 
 
 def _lint_files(tree: Path, files: list[str], timeout_s: int) -> ValidationResult:
@@ -883,28 +1155,46 @@ def _lint_files(tree: Path, files: list[str], timeout_s: int) -> ValidationResul
 
 def _run_project_tests(root: Path, python: Path, timeout_s: int,
                        only: list[str] | None = None) -> tuple[str, ValidationResult]:
-    """Run *root*'s tests. Returns ``(outcome, result)``: ``ran``, ``no_tests`` or ``env_gap``.
+    """Run *root*'s tests. Returns ``(outcome, result)``: ``ran``, ``no_tests``, ``env_gap`` or ``no_network``.
 
     ``env_gap``: collection failed on a missing module, so the env, not the patch, is the
     problem (a dependency the project doesn't declare, such as torch from a base image).
+    ``no_network``: the tests didn't run, because they couldn't be cut off from the network
+    (:mod:`auditor.netns`); ``skipped_reason`` says why. Never a pass or a failure.
     *only* limits the run to those test ids (a rerun of suspected flakes)."""
     import os
 
+    from auditor import netns
+
+    net = netns.plan_for(root)
+    if net.skip:
+        return "no_network", ValidationResult(passed=False, tool="pytest", duration_ms=0, errors=[],
+                                              raw_output=net.skip, skipped_reason=net.skip)
+
     paths = [str(root / "src")] if (root / "src").is_dir() else []
     env = child_env(PYTHONPATH=os.pathsep.join([*paths, str(root)]), PYTHONDONTWRITEBYTECODE="1")
-    validate_cache.touch_venv(python)  # in use again: eviction must not take it mid-run
+    if not validate_cache.touch_venv(python):  # in use again: eviction must not take it mid-run
+        # An env problem, not the patch's: never a test result in either direction (#291).
+        return "env_gap", ValidationResult(passed=False, tool="pytest", duration_ms=0,
+                                           errors=[validate_cache.ENV_GONE],
+                                           raw_output=f"ImportError: cannot run tests: {validate_cache.ENV_GONE}")
     t0 = time.monotonic()
     try:
-        proc = proc_run([str(python), "-m", "pytest", "-q", "--tb=short", "-rsfE", "-p", "no:cacheprovider",
-                         *(["--", *only] if only else [])],
-                              cwd=root, env=env, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=timeout_s)
+        proc = proc_run(net.wrap([str(python), "-m", "pytest", "-q", "--tb=short", "-rsfE", "-p", "no:cacheprovider",
+                                  # a rerun of suspects stays serial: it tells a flake from a failure
+                                  *(["--", *only] if only else parallel_args(root, python))]),
+                        cwd=root, env=env, capture_output=True, text=True, encoding="utf-8",
+                        errors="replace", timeout=timeout_s)
     except subprocess.TimeoutExpired:
         return "ran", ValidationResult(passed=False, tool="pytest", duration_ms=int((time.monotonic() - t0) * 1000),
                                        errors=[f"tests timed out after {timeout_s}s"], raw_output="")
     except OSError as exc:  # the env's interpreter is gone or broken: an env problem, not the patch's
         return "env_gap", ValidationResult(passed=False, tool="pytest", duration_ms=0, errors=[str(exc)],
                                            raw_output=f"ImportError: cannot run tests: {exc}")
+    if why := netns.setup_failed(proc.returncode, proc.stderr):
+        reason = f"network isolation failed, so the tests didn't run: {why}"
+        return "no_network", ValidationResult(passed=False, tool="pytest", duration_ms=0, errors=[],
+                                              raw_output=reason, skipped_reason=reason)
     counts = pytest_counts(proc.stdout)
     # Counted, then dropped: a skip reason ("No module named …") must not read as an env gap or crowd out a failure.
     stdout = _SKIP_RE.sub("", proc.stdout)
@@ -916,11 +1206,15 @@ def _run_project_tests(root: Path, python: Path, timeout_s: int,
                            duration_ms=int((time.monotonic() - t0) * 1000),
                            errors=[] if proc.returncode == 0 else [error],
                            raw_output=out, tests=counts)
+    if net.isolate and proc.returncode not in (0, 5) and netns.NETWORK_FAILURE_RE.search(full):
+        res.skipped_reason = netns.NEEDS_NETWORK  # a failure still, unless the base fails the same way
     if proc.returncode == 5:  # pytest: no tests collected
         return "no_tests", res
     # only collection errors, at least one from a missing module, and no test ran at all. Judged on
     # the whole output: the first ModuleNotFoundError can fall outside the stored tail.
     if proc.returncode != 0 and _ENV_GAP_RE.search(full) and not _RESULT_COUNTS_RE.search(full):
+        # from the whole output too, for the reason a person reads (_env_gap_cause)
+        res.tests = {**counts, "missing_modules": list(dict.fromkeys(_MISSING_MODULE_RE.findall(full)))}
         return "env_gap", res
     return "ran", res
 
@@ -967,27 +1261,68 @@ def stub_version_files(root: Path) -> list[str]:
     return written
 
 
+_STUB_INSTALLER = "ai-code-auditor-validate\n"
+
+
+def _validator_stub(path: Path) -> bool:
+    """A ``*.dist-info`` this validator wrote. A tree that ships its own (pip's RECORD, or any other
+    INSTALLER) is left alone. A stub from a run before the tag existed is only METADATA and entry points."""
+    if not path.is_dir():
+        return False
+    installer_path = path / "INSTALLER"
+    # Existence, not decoded text: an empty or unreadable INSTALLER is still someone else's tree.
+    # The METADATA-only fallback is only for a stub from before the tag, which has no INSTALLER at all.
+    if installer_path.exists():
+        try:
+            return installer_path.read_text(encoding="utf-8") == _STUB_INSTALLER
+        except (OSError, UnicodeDecodeError):
+            return False
+    if (path / "RECORD").exists() or (path / "WHEEL").exists():
+        return False
+    return (path / "METADATA").is_file()
+
+
 def _stub_dist_info(root: Path, data: dict) -> str | None:
     """Metadata for *root*'s project, so ``importlib.metadata`` finds it as CI's install would.
 
     The venv never installs the project (tests import the tree through PYTHONPATH), so a test that
     reads its own installed version or entry points failed only here: argus-cortex's health body
-    reported ``0.0.0+unknown``. *root* is on PYTHONPATH, where importlib looks for ``*.dist-info``."""
+    reported ``0.0.0+unknown``. *root* is on PYTHONPATH, where importlib looks for ``*.dist-info``.
+    A stub this validator wrote is rewritten when the project's name, version or entry points change;
+    one the tree ships is left in place."""
     project = _table(data.get("project"))
     name = project.get("name")
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
         return None
-    version = project.get("version") if isinstance(project.get("version"), str) else "0.0.0+validate"
+    version = project.get("version")
+    # the repo's own text names a directory: a "/" or ".." in it would put the stub outside *root*
+    if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+!_-]*", version) or ".." in version:
+        version = "0.0.0+validate"
     info = root / f"{canonicalize_name(name).replace('-', '_')}-{version}.dist-info"
-    if any(root.glob("*.dist-info")):
-        return None  # the tree ships its own, or an earlier run wrote one
+    found = list(root.glob("*.dist-info"))
+    if any(not _validator_stub(p) for p in found):
+        return None
     groups = {"console_scripts": _table(project.get("scripts")), "gui_scripts": _table(project.get("gui-scripts")),
               **{g: _table(eps) for g, eps in _table(project.get("entry-points")).items()}}
     entry_points = "".join(f"[{g}]\n" + "".join(f"{k} = {v}\n" for k, v in eps.items()) + "\n"
                            for g, eps in groups.items() if eps)
+    metadata = f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
     try:
+        current_ep = (info / "entry_points.txt").read_text(encoding="utf-8") if info.is_dir() else None
+        current_md = (info / "METADATA").read_text(encoding="utf-8") if info.is_dir() else None
+    except (OSError, UnicodeDecodeError):
+        current_ep = current_md = None
+    same = (found == [info] and current_md == metadata
+            and (current_ep or "") == entry_points
+            and (info / "INSTALLER").is_file())
+    if same:
+        return None
+    try:
+        for old in found:
+            shutil.rmtree(old)
         info.mkdir()
-        (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n", encoding="utf-8")
+        (info / "METADATA").write_text(metadata, encoding="utf-8")
+        (info / "INSTALLER").write_text(_STUB_INSTALLER, encoding="utf-8")
         if entry_points:
             (info / "entry_points.txt").write_text(entry_points, encoding="utf-8")
     except OSError:
@@ -1064,15 +1399,60 @@ def _has_project(root: Path) -> bool:
     return tests.is_dir() and next(tests.rglob("*.py"), None) is not None
 
 
+# Files that say how a root's tests run together: a project marker, or pytest's own config.
+_TESTS_TOGETHER = (*_PROJECT_MARKERS, "pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg", "conftest.py")
+
+
+def tests_only_project(root: Path) -> bool:
+    """A project only through its ``tests/`` dir: no project marker and no pytest config (argus-ci,
+    argus-halo). Nothing says how its tests run together, and argus-ci's can't: each tool's directory has its
+    own ``check.py`` that its tests import by that name, so in one interpreter the first one imported wins. Its
+    CI runs each directory on its own, and so does validate_patch (:func:`project_test_groups`, #839)."""
+    return _has_project(root) and not any((root / m).exists() for m in _TESTS_TOGETHER)
+
+
+# Directories whose files are never a project's tests: test data, installed packages, caches. The test-env
+# report skips the same ones.
+TEST_DATA_DIRS = frozenset({"fixtures", "testdata", "node_modules", ".git", ".venv", "venv", "__pycache__",
+                            "site-packages", ".tox"})
+
+
+def project_test_groups(root: Path) -> dict[str, list[str]]:
+    """Every test file of a :func:`tests_only_project`, grouped by directory as :func:`loose_tests` groups them.
+    Files under test data (argus-ci's ``suite-rules/fixtures/*/tests/test_cli.py`` imports a package only its
+    sample project has) and files of a nested project (argus-halo's ``scripts/``) are left out. Neither kind of
+    directory is walked into."""
+    root = root.resolve()
+    groups: dict[str, list[str]] = {}
+    for d, dirs, files in os.walk(root):
+        here = Path(d)
+        dirs[:] = sorted(n for n in dirs if n not in TEST_DATA_DIRS and not _has_project(here / n))
+        tests = sorted(n for n in files if _LOOSE_TEST_RE.match(n) and (here / n).is_file())
+        if tests:
+            rel = here.relative_to(root)
+            groups[str(rel)] = [str(rel / n) for n in tests]
+    return dict(sorted(groups.items()))
+
+
+def _docs_or_config_only(changed: list[str]) -> bool:
+    from auditor.change_kinds import classify_changes
+
+    ch = classify_changes(changed)
+    return bool(changed) and not ch["code"] and not ch["tests"]
+
+
 def validate_patch_tree(
     repo: RepoConfig, tree: Path, changed: list[str], *, timeout_s: int = 120, cache_dir: Path | None = None,
     base_tree: "Callable[[], Path | None] | None" = None, node_cache_dir: Path | None = None,
+    base_runs: BaseRuns | None = None,
 ) -> ValidationResult:
     """Validate a patched clean *tree*: Python projects and npm projects the patch touches.
 
     Python: lint the changed .py files, then test each touched project. Passes when lint passes
     and every project whose tests ran passed; when no tests could run (none exist, the env failed
     to build, or a module was missing), the lint result stands (``lint_only``) with a note saying why.
+    When one touched project's tests ran and another's didn't, the tool is ``pytest+lint_only``: the
+    evidence bar (``evidence.tests_ran``) doesn't take the one run as covering the other project.
 
     TypeScript/JavaScript (:mod:`auditor.validate_node`): each touched npm project runs its
     typecheck, lint, ``*:check`` and test scripts. A changed TS/JS file that got no check at all
@@ -1083,32 +1463,63 @@ def validate_patch_tree(
     Patches with neither go to :func:`validate_repo` for the repo's own language.
 
     *base_tree* returns the same tree without the patch (built on demand). When a test or check
-    fails, it runs there too, and only failures the patch introduced count."""
+    fails, it runs there too, and only failures the patch introduced count. *base_runs* keeps a Python
+    project's complete base run per commit and test env (:mod:`auditor.validate_base_cache`), so a later patch
+    on the same commit reruns only its own suspect failures there instead of the whole suite."""
     from auditor import validate_node
 
-    py = sorted({f for f in changed if f.endswith(".py") and (tree / f).is_file()})
+    py = sorted({f for f in changed if f.endswith(".py") and tree_file(tree, f)})
     # A .py file the patch deletes or renames away still picks its project's tests: a removed
     # module breaks whatever imports it. Only files that exist are linted.
     py_projects = sorted({f for f in changed if f.endswith(".py")})
     js = validate_node.node_files(tree, changed)
+    if not py_projects and not js and _detect_language(tree) == "node" and (tree / "package.json").is_file():
+        # A config, workflow or docs patch in a Node repo: validate_repo's `npm test` installs nothing, so it failed
+        # on "vitest: not found" whatever the patch changed. Check the root project the way a JS patch is.
+        js = ["package.json"]
     if not py_projects and not js:  # a patch that only deletes .py files still tests their projects
-        return validate_repo(repo, path_override=tree, timeout_s=timeout_s)
+        whole = validate_repo(repo, path_override=tree, timeout_s=timeout_s)
+        if whole.skipped_reason == NO_PROJECT and _docs_or_config_only(changed):
+            # The repo's projects live in subdirectories (argus-handbook's web/), so its root has nothing to run,
+            # and the patch touches only docs or config there. A skip would stop the evidence bar before its
+            # docs/config rule (non_code); with code or tests in the patch, the skip stands.
+            return ValidationResult(passed=True, tool=NOTHING_TO_RUN, duration_ms=0, errors=[],
+                                    raw_output="no project at the repo root and the patch changes only docs or "
+                                               "config: nothing to run")
+        if whole.tool == "lint_only" and not any(f.endswith(_LINTED_SUFFIXES) for f in changed):
+            # No test runner, so validate_repo linted the whole tree. The linter reads only Python files and the
+            # patch changes none, so every finding is in code it leaves alone and would fail it whatever it
+            # changed (#399: docs/config; #484: a UI caption). Nothing ran on the patch, so the evidence bar
+            # still wants a test or a waiver for any code in it (tests_ran is false for NOTHING_TO_RUN).
+            return ValidationResult(passed=True, tool=NOTHING_TO_RUN, duration_ms=0, errors=[],
+                                    raw_output="no tests to run and the patch changes no Python file: a lint "
+                                               "of the repo's untouched code says nothing about it")
+        return whole
     cache = cache_dir or Path(".validate_venvs")
     notes: list[str] = []
     ran: list[tuple[str, ValidationResult]] = []
     tools: list[str] = []
     duration = 0
     skip_reasons: list[str] = []
+    lint_only: list[str] = []
     if py_projects:
         if py:
             lint = _lint_files(tree, py, timeout_s)
             if not lint.passed:
                 return lint
             duration += lint.duration_ms
-        py_ran = _test_python_projects(tree, py_projects, cache, base_tree, timeout_s, notes)
+        py_skips: list[str] = []
+        py_ran = _test_python_projects(tree, py_projects, cache, base_tree, timeout_s, notes, py_skips,
+                                       lint_only=lint_only, base_runs=base_runs)
         ran += py_ran
+        if py_skips:
+            skip_reasons.append("Python tests not run: " + "; ".join(py_skips))
         if py_ran:
             tools.append("pytest")
+            if lint_only:  # another touched project got lint alone: its tests passing isn't shown by these
+                tools.append("lint_only")
+        elif py_skips:  # lint alone never stands in for tests that couldn't be isolated
+            pass
         elif py:
             tools.append("lint_only")
         else:  # every changed .py was deleted: nothing to lint, and no tests ran either
@@ -1122,6 +1533,8 @@ def validate_patch_tree(
         ran += node.ran
         notes += node.notes
         unvalidated = node.unvalidated
+        if not node.ran and not unvalidated:  # e.g. a deleted .js outside any npm project: nothing looked at it
+            unvalidated = [f"no check ran on {', '.join(js[:5])}"]
         if node.ran:
             tools.append(validate_node.SYNTAX_TOOL if node.syntax_only else validate_node.TOOL)
     tool = "+".join(dict.fromkeys(tools)) or "skipped"
@@ -1130,6 +1543,15 @@ def validate_patch_tree(
     tests = merge_counts([r.tests for _, r in ran if r.tool == "pytest"])
     base_failures = {lbl: lists for _, r in ran for lbl, lists in r.base_failures.items()}
     failed = [(lbl, r) for lbl, r in ran if not r.passed]
+    if failed and all(r.skipped_reason == netns.NEEDS_NETWORK for _, r in failed):
+        # every failure the patch is charged with reads as a test reaching for the network it doesn't have
+        # here: not judged either way (#274)
+        reason = "; ".join(f"{lbl}: {r.skipped_reason}" for lbl, r in failed)
+        return ValidationResult(
+            passed=False, tool="skipped", duration_ms=duration, errors=[e for _, r in failed for e in r.errors],
+            raw_output="\n".join([reason, *(f"== {lbl}\n{r.raw_output}" for lbl, r in failed)])[-_OUTPUT_LIMIT:],
+            skipped_reason=reason[:1000], tests=tests, base_failures=base_failures,
+        )
     if failed:
         return ValidationResult(
             passed=False, tool=tool, duration_ms=duration,
@@ -1159,15 +1581,22 @@ def validate_patch_tree(
                                 skipped_reason=reason[:1000], tests=tests, base_failures=base_failures)
     return ValidationResult(
         passed=True, tool=tool, duration_ms=duration, errors=[], tests=tests, base_failures=base_failures,
+        lint_only_why=lint_only,
         raw_output="\n".join(x for x in (head, note) if x)[-_OUTPUT_LIMIT:],
     )
 
 
 def _test_python_projects(
     tree: Path, py: list[str], cache: Path, base_tree: "Callable[[], Path | None] | None", timeout_s: int,
-    notes: list[str],
+    notes: list[str], skips: list[str], *, lint_only: list[str] | None = None, base_runs: BaseRuns | None = None,
 ) -> list[tuple[str, ValidationResult]]:
-    """Run the tests of each Python project *py* touches; returns (label, result) for those that ran."""
+    """Run the tests of each Python project *py* touches; returns (label, result) for those that ran.
+    A project whose tests couldn't be cut off from the network goes on *skips*, never on *notes*: lint
+    alone must not pass a patch whose tests were never run (#274). One that falls back to lint (no tests,
+    its env didn't build, a module missing) is noted and goes on *lint_only* with its cause: the result then
+    names ``lint_only`` beside ``pytest``, and the evidence bar doesn't read the other projects' run as
+    covering it."""
+    lint_only = [] if lint_only is None else lint_only
     ran: list[tuple[str, ValidationResult]] = []
     for root in sorted({project_root(tree, f) for f in py}):
         label = str(root.relative_to(tree.resolve())) if root != tree.resolve() else "."
@@ -1177,56 +1606,155 @@ def _test_python_projects(
             if not groups:
                 notes.append(f"{label}: no project (pyproject, setup.py, requirements or tests/) and no "
                              f"test_*.py beside {', '.join(mine)}; lint only")
+                lint_only.append(f"{label}: no project and no test_*.py beside the code")
                 continue
-            ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes)
+            ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips, lint_only, py, base_runs)
+            continue
+        if tests_only_project(root):
+            if not (groups := project_test_groups(root)):
+                notes.append(f"{label}: no test_*.py in its tests/ or beside its code, lint only")
+                lint_only.append(f"{label}: no test_*.py in its tests/ or beside its code")
+                continue
+            ran += _test_loose(root, tree, groups, cache, base_tree, timeout_s, notes, skips, lint_only, py, base_runs,
+                               every_dir=True)
+            continue
+        if skip := netns.plan_for(root).skip:  # the tests couldn't run isolated: don't build their env either
+            skips.append(f"{label}: {skip}")
             continue
         python, err = ensure_test_venv(root, cache)
         if python is None:
             notes.append(f"{label}: test env did not build, lint only: {err[:300]}")
+            lint_only.append(f"{label}: {_ENV_NOT_BUILT}{public_cause(err)}")
             continue
         stubbed = stub_version_files(root)
         if stubbed:
             notes.append(f"{label}: wrote a stub for the build-generated {', '.join(stubbed)}")
         outcome, res = _run_project_tests(root, python, timeout_s)
-        if outcome == "no_tests":
+        if outcome == "no_network":
+            skips.append(f"{label}: {res.skipped_reason}")
+        elif outcome == "no_tests":
             notes.append(f"{label}: no tests collected, lint only")
+            lint_only.append(f"{label}: no tests collected")
         elif outcome == "env_gap":
             notes.append(f"{label}: tests need a module the env lacks, lint only: {_env_gap_line(res)}")
+            lint_only.append(f"{label}: {_env_gap_cause(res, root, tree, py)}")
         elif not res.passed and base_tree is not None:
-            res = _against_base(root, tree, base_tree, python, timeout_s, res, label, notes)
+            res = _against_base(root, tree, base_tree, python, timeout_s, res, label, notes, kept=base_runs)
             ran.append((label, res))
         else:
             ran.append((label, res))
+        if outcome != "no_network" and (net_note := netns.plan_for(root).note):
+            notes.append(f"{label}: {net_note}")
     return ran
 
 
 def _test_loose(
     root: Path, tree: Path, groups: dict[str, list[str]], cache: Path,
-    base_tree: Callable[[], Path | None] | None, timeout_s: int, notes: list[str],
+    base_tree: Callable[[], Path | None] | None, timeout_s: int, notes: list[str], skips: list[str],
+    lint_only: list[str], changed: list[str], base_runs: BaseRuns | None = None, *, every_dir: bool = False,
 ) -> list[tuple[str, ValidationResult]]:
     """Run a markerless root's loose tests (#102), one pytest run per directory so one file that
-    fails to collect doesn't stop the rest. They run from *root*, as the repo's CI runs them."""
+    fails to collect doesn't stop the rest. They run from *root*, as the repo's CI runs them.
+
+    *every_dir*: *groups* is every directory of a :func:`tests_only_project`, not just the ones the patch
+    touches. A directory there whose ``test_*.py`` holds no tests (a helpers module) lost no coverage: it is
+    noted, never put on *lint_only*, or one such file would mark every patch to the repo lint only (#839)."""
     ran: list[tuple[str, ValidationResult]] = []
+    if skip := netns.plan_for(root).skip:  # the tests couldn't run isolated: don't build their env either
+        skips += [f"{d if root == tree.resolve() else f'{_label(root, tree)}/{d}'}: {skip}" for d in groups]
+        return ran
     python, err = ensure_test_venv(root, cache, loose_test_deps(root, [t for ts in groups.values() for t in ts]))
     if python is None:
         notes.append(f"{_label(root, tree)}: test env did not build, lint only: {err[:300]}")
+        lint_only += [f"{d if root == tree.resolve() else f'{_label(root, tree)}/{d}'}: {_ENV_NOT_BUILT}{public_cause(err)}"
+                      for d in groups]
         return ran
     for d, tests in groups.items():
         label = d if root == tree.resolve() else f"{_label(root, tree)}/{d}"
         outcome, res = _run_project_tests(root, python, timeout_s, only=tests)
-        if outcome == "no_tests":
+        if outcome == "no_network":
+            skips.append(f"{label}: {res.skipped_reason}")
+        elif outcome == "no_tests" and every_dir:
+            notes.append(f"{label}: no tests collected from {', '.join(tests)}")
+        elif outcome == "no_tests":
             notes.append(f"{label}: no tests collected from {', '.join(tests)}, lint only")
+            lint_only.append(f"{label}: no tests collected")
         elif outcome == "env_gap":
             notes.append(f"{label}: tests need a module the env lacks, lint only: {_env_gap_line(res)}")
+            lint_only.append(f"{label}: {_env_gap_cause(res, root, tree, changed)}")
         else:
             if not res.passed and base_tree is not None:
-                res = _against_base(root, tree, base_tree, python, timeout_s, res, label, notes, only=tests)
+                res = _against_base(root, tree, base_tree, python, timeout_s, res, label, notes, only=tests,
+                                    kept=base_runs)
             ran.append((label, res))
+    if ran and (net_note := netns.plan_for(root).note):
+        notes.append(f"{_label(root, tree)}: {net_note}")
     return ran
 
 
 def _label(root: Path, tree: Path) -> str:
     return str(root.relative_to(tree.resolve())) if root != tree.resolve() else "."
+
+
+_ENV_NOT_BUILT = "the test env did not build"
+_MISSING_MODULE_RE = re.compile(r"No module named '([\w.]+)'")
+
+
+def _env_gap_cause(res: ValidationResult, root: Path, tree: Path, changed: list[str]) -> str:
+    """Why an ``env_gap`` run loaded no tests: what the env lacks, or a module of the repo's own the patch broke.
+    Module names and fixed text only: pytest's ImportError line and an OSError can hold this host's paths."""
+    if validate_cache.ENV_GONE in res.errors:
+        return "the cached test env was evicted mid-run; validate again"
+    if "missing_modules" not in res.tests:  # pytest never started
+        return "the test env's interpreter did not start"
+    names = res.tests["missing_modules"]
+    if not names:
+        return "the tests failed at import, not on a missing module"
+    here = root.relative_to(tree.resolve())
+    removed = []  # this project's modules the patch took away, as imported from its root or src/
+    for p in (Path(f) for f in changed if not (tree / f).is_file()):
+        if p.is_relative_to(here):
+            parts = p.relative_to(here).with_suffix("").parts
+            removed.append("." + ".".join(parts) + ".")
+            if parts[0] == "src":
+                removed.append("." + ".".join(parts[1:]) + ".")
+            # a package gone whole from beside the tests, whose folder pytest puts on the path (tests/helpers/)
+            gone = tree / p.parent
+            while not gone.parent.exists():
+                gone = gone.parent
+            if not gone.exists() and p.name != "__init__.py" and not is_test_file(p.name) and any(gone.parent.glob("test_*.py")):
+                removed.append(f".{gone.name}.")
+    own: list[str] = []
+    unsure: list[str] = []
+    lacks: list[str] = []
+    for n in names:
+        if any(r.startswith(f".{n}.") or r.endswith(f".{n}.") for r in removed):
+            own.append(n)
+        else:
+            {"own": own, "folder": unsure, "": lacks}[_in_project(root, n.split(".")[0])].append(n)
+    return "; ".join(text for found, text in (
+        (lacks, f"the env lacks {_listed(lacks)}"),
+        (own, f"the tests can't load {_listed(own)} (repo code, by name)"),
+        (unsure, f"the tests can't load {_listed(unsure)}: either a dependency is missing, or a file in the repo's "
+                 "folder of that name"),
+    ) if found)
+
+
+def _in_project(root: Path, top: str) -> str:
+    """``own`` when *top* is the repo's module or package where the tests' path looks (*root* and its ``src``).
+    ``folder`` for a folder with no ``__init__.py``: it may be the repo's namespace package, or only share the name of
+    a missing dependency, which it then stands in for (``alembic/`` with alembic not installed)."""
+    try:
+        for d in (root, root / "src"):
+            if (d / f"{top}.py").is_file() or (d / top / "__init__.py").is_file():
+                return "own"
+        return "folder" if any((d / top).is_dir() for d in (root, root / "src")) else ""
+    except OSError:  # a name no file can have (too long)
+        return ""
+
+
+def _listed(names: list[str]) -> str:
+    return ", ".join(n[:80] for n in names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
 
 
 def _env_gap_line(res: ValidationResult) -> str:
@@ -1237,12 +1765,18 @@ def _env_gap_line(res: ValidationResult) -> str:
 def _against_base(
     root: Path, tree: Path, base_tree: "Callable[[], Path | None]", python: Path, timeout_s: int,
     res: ValidationResult, label: str, notes: list[str], only: list[str] | None = None,
+    kept: BaseRuns | None = None,
 ) -> ValidationResult:
     """Re-judge a failing run by what the patch broke: failures also present without it don't count.
 
     A test that fails only with the patch is run once more on the patched tree, and one that then
     passes is a flake, not the patch's (#97). Tests that *error* on both trees are reported apart
-    from ones that fail on both: an error at setup usually means the test env, not the repo."""
+    from ones that fail on both: an error at setup usually means the test env, not the repo.
+
+    With *kept* holding a complete base run of this commit, project, test selection and env, the whole
+    suite isn't run on the base again: the patch's failures that run listed are run on the base tree alone,
+    and only those failing there again are set aside (:mod:`auditor.validate_base_cache`). Every other
+    failure counts as the patch's, as when the base suite runs. A complete base run is kept for the next."""
     patched = _failed_ids(res.raw_output)
     if not patched or _reported_failures(res.raw_output) > len(_failure_lines(res.raw_output)):
         # the stored output is a tail: when pytest counts more failures than it shows lines for, the
@@ -1263,11 +1797,28 @@ def _against_base(
     base_only = [t for t in only if (base_root / t).is_file()] if only else None
     if only and not base_only:  # every test file is new in the patch: nothing to compare with
         return res
-    outcome, base_res = _run_project_tests(base_root, python, timeout_s, only=base_only)
-    if outcome != "ran":
-        return res
+    key = kept.key(project=str(rel), only=base_only, python=python, plan=netns.plan_for(base_root)) if kept else ""
+    prior = kept.get(key) if kept and key else None
+    if prior is not None:
+        suspects = sorted(patched & {*prior["failed"], *prior["errored"]})
+        base_res = ValidationResult(passed=True, tool="pytest", duration_ms=0, errors=[], raw_output="")
+        if suspects:  # confirmed on the base tree now: a kept flake or a since-fixed test excuses nothing
+            outcome, base_res = _run_project_tests(base_root, python, timeout_s, only=suspects)
+            if outcome != "ran":
+                return res
+        already = _failed_ids(base_res.raw_output) & set(suspects)
+        notes.append(f"{label}: compared with a kept complete run of the base commit in this test env; "
+                     f"{len(suspects)} of the patch's failure(s) it listed were re-run on the base tree, "
+                     f"{len(already)} failed there again")
+    else:
+        outcome, base_res = _run_project_tests(base_root, python, timeout_s, only=base_only)
+        if outcome != "ran":
+            return res
+        already = _failed_ids(base_res.raw_output)
+        if kept is not None and key and _complete_run(base_res) and not tripwire.tripped():
+            errored_on_base = set(_ERRORED_ID_RE.findall(base_res.raw_output)) & already
+            kept.put(key, failed=already - errored_on_base, errored=errored_on_base, duration_ms=base_res.duration_ms)
     duration = res.duration_ms + base_res.duration_ms
-    already = _failed_ids(base_res.raw_output)
     new = sorted(patched - already)
     flaky: list[str] = []
     if new:
@@ -1275,7 +1826,10 @@ def _against_base(
         duration += rerun.duration_ms
         if r_outcome == "ran" and rerun.passed:
             flaky, new = new, []
-        elif r_outcome == "ran" and (still := _failed_ids(rerun.raw_output)):
+        elif (r_outcome == "ran" and (still := _failed_ids(rerun.raw_output))
+              and _reported_failures(rerun.raw_output) <= len(_failure_lines(rerun.raw_output))):
+            # only a complete list splits them: from a cut-off tail, a test missing from it may still
+            # have failed, so every new failure stands
             flaky, new = sorted(set(new) - still), sorted(set(new) & still)
     if new:
         res.raw_output = (f"new failures from this patch: {', '.join(new)}\n" + res.raw_output)[-_OUTPUT_LIMIT:]
@@ -1294,6 +1848,21 @@ def _against_base(
     lists = {k: v for k, v in (("failed", failed), ("errored", errored), ("flaky", flaky)) if v}
     return ValidationResult(passed=True, tool="pytest", duration_ms=duration, errors=[], raw_output=res.raw_output,
                             tests=res.tests, base_failures={label: lists} if lists else {})
+
+
+_SUMMARY_TOTALS_RE = re.compile(r"\b\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed)\b")
+
+
+def _complete_run(res: ValidationResult) -> bool:
+    """Whether *res* is a whole pytest run worth keeping: it finished with pytest's summary line, and its
+    output lists every failure that line counts. A timeout, a crash or a cut-off tail is not."""
+    out = res.raw_output
+    last = next((ln for ln in reversed(out.splitlines()) if re.search(r"\bin [\d.]+s\b", ln)), "")
+    if not last or not _SUMMARY_TOTALS_RE.search(last):
+        return False
+    if any("timed out" in e for e in res.errors):
+        return False
+    return _reported_failures(out) <= len(_failure_lines(out))
 
 
 def _abbreviated(ids: list[str], limit: int = 400) -> str:

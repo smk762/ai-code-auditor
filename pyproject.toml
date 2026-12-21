@@ -5,7 +5,7 @@ description = "Local-first multi-repo AI code auditor with governance and copilo
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = [
   "packaging>=23",  # requires-python matching for per-project test interpreters (#141)
   "pyyaml>=6.0",
@@ -16,17 +16,31 @@ dependencies = [
   "psycopg[binary]>=3.2.0",
   "redis>=5.0.7",
   "boto3>=1.34.0",
-  "PyJWT>=2.9.0",
+  # [crypto]: RS256, the merge route signs its GitHub App JWT with it (auditor/merge_app.py)
+  "PyJWT[crypto]>=2.9.0",
   "fastapi>=0.111.0",
-  # the /mcp server (#239). <2: the pinned semgrep in .[rules] requires mcp==1.29.0
-  "mcp>=1.29,<2",
+  # the /mcp server (#239). 2.x: MCPServer (1.x's FastMCP renamed); 1.x before 1.30 carried the session,
+  # bearer-token and redirect advisories.
+  "mcp>=2.3,<3",
   "uvicorn[standard]>=0.29.0",
   "graphviz>=0.20.0",
   "markdown-it-py>=3.0.0",
+  # static_tools runs it on every scan (a curated rule set, static_tools.DEFAULT_BANDIT_TESTS); before this it was
+  # never installed, so the scans' bandit pass silently found nothing (#364's canary).
+  "bandit>=1.9.4,<1.10",
   # argus-iris GPU leases around local-Ollama work (auditor/gpu_lease.py, #51): cortex's broker client.
   # 0.13 speaks lease_version 1.1 (progress) and re-registers gpu-tenant.yaml after a broker restart.
-  # 0.14: argus_cortex.hashing.sha256_hex (wiki/public.py).
-  "argus-cortex[remote]>=0.14,<0.15",
+  # 0.14: argus_cortex.hashing.sha256_hex (wiki/public.py). 0.20: its broker client sends no token to a
+  # plain-http broker host unless ARGUS_PLAIN_HTTP_KEY_HOSTS names it (#771). 0.21: the floor this is tested
+  # against; a GPU lock directory every user can write (/tmp/argus-gpu) is refused, which only matters with
+  # ARGUS_GPU_COORDINATOR=lease or ARGUS_GPU_BROKER_FALLBACK=lease (here that lease fails open, unleased);
+  # auth.admin_bearer is the suite's admin check, not adopted yet (#771). 0.23: the floor this is tested against;
+  # fs.fsync_dir (so fs.write_atomic and fsutil's writers) raises a real directory fsync failure instead of
+  # ignoring it, and the temp-directory GPU lock moved to <tempdir>/argus-gpu-<uid>/argus-gpu.lock.
+  "argus-cortex[remote]>=0.23.0,<0.24",
+  # Its token patterns screen scanned-repo text for committed credentials before any model request
+  # (auditor/secret_screen.py, #759), in-process per chunk. Pinned: a new release can change what is replaced.
+  "detect-secrets==1.5.0",
 ]
 
 [project.optional-dependencies]
@@ -36,14 +50,33 @@ semantic = [
 conductor = [
   "litellm>=1.55.0",
 ]
-# argus-ci suite rules (#55): the semgrep pin matches argus-ci suite-rules/catalogue.toml.
-rules = [
-  "semgrep==1.180.0",
+# `ai-audit provider-usage sync` (auditor/google_collectors.py, #1019): Google's bill from its BigQuery export and live
+# API usage from Cloud Monitoring. Only the host that runs the timer needs it; the image serves what it stored.
+google = [
+  "google-cloud-bigquery>=3.30,<4",
+  "google-cloud-monitoring>=2.27,<3",
+]
+# What the image installs beyond the runtime: ruff lints patched files in validate_patch. Same pin as dev's.
+image = [
+  "ruff==0.17.6",
 ]
 dev = [
   "pytest>=8.0.0",
   "httpx>=0.27.0",
-  "ruff>=0.6.0",
+  "ruff==0.17.6",  # the lint workflow's
+  # The collectors' tests build Google's own request and answer types, with a fake client.
+  "google-cloud-bigquery>=3.30,<4",
+  "google-cloud-monitoring>=2.27,<3",
+  # Property and model-based tests (tests/test_parser_properties.py, tests/test_pack_lifecycle_model.py)
+  "hypothesis==6.170.35",
+  # Pinned with their stubs: a new release can find new errors with no change here (tests/test_typecheck.py).
+  "mypy==2.4.1",
+  "types-PyYAML==6.0.12.20261206",
+  "types-requests==2.33.0.20261030",
+  # Pinned: a new release can change what counts as unused (tests/test_dead_code.py).
+  "vulture==2.16",
+  # CI runs the suite in parallel workers (tests/test_lockfile.py::test_ci_runs_the_suite_in_parallel_workers).
+  "pytest-xdist==3.8.0",
 ]
 
 [project.scripts]
@@ -60,6 +93,15 @@ Issues = "https://github.com/smk762/ai-code-auditor/issues"
 requires = ["setuptools>=77.0"]  # SPDX license string
 build-backend = "setuptools.build_meta"
 
+[tool.mypy]
+python_version = "3.12"
+files = ["auditor", "conductor", "pipelines", "patterns", "semantic", "wiki", "ecosystem", "copilot", "cli.py"]
+ignore_missing_imports = true
+# `pack.status == "resolvd"` is an error: a Literal status compared with a value it can never be
+strict_equality = true
+# a `type: ignore` mypy no longer needs is an error, so a stale one can't sit there to be copied (tests/test_waiver_ratchet.py)
+warn_unused_ignores = true
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 
@@ -71,5 +113,5 @@ py-modules = ["cli"]
 include = ["auditor*", "conductor*", "ecosystem*", "patterns*", "semantic*", "copilot*", "pipelines*", "qa*", "wiki*"]
 
 [tool.setuptools.package-data]
-# Web UI pages and shared assets served by audit-api (auditor/ui.py).
-auditor = ["static/*"]
+# Served by audit-api at GET /audit/house-rules.
+auditor = ["house_rules.md"]

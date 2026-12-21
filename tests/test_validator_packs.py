@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import validator
+from auditor import netns, validator
 from auditor.contracts import ValidationResult
 from auditor.validator import suggest_test_commands
 
@@ -195,6 +195,15 @@ def test_non_table_pyproject_values_do_not_crash(tmp_path: Path, toml: str) -> N
     assert validator.stub_version_files(tmp_path) == []
 
 
+@pytest.mark.parametrize("version", ["1/../../../outside", "../x", "/abs"])
+def test_dist_info_stub_stays_inside_the_root(tmp_path: Path, version: str) -> None:  # 8b53170dbc
+    root = tmp_path / "a" / "b" / "repo"
+    root.mkdir(parents=True)
+    (root / "pyproject.toml").write_text(f'[project]\nname = "p"\nversion = "{version}"\n', encoding="utf-8")
+    assert validator.stub_version_files(root) == ["p-0.0.0+validate.dist-info"]
+    assert [d for d in tmp_path.rglob("*.dist-info") if d.parent != root] == []
+
+
 def test_write_probe_never_deletes_an_existing_file(tmp_path: Path) -> None:  # 833ebdfbd9
     keep = tmp_path / ".ai_audit_write_probe"
     keep.write_text("someone else's\n", encoding="utf-8")
@@ -272,3 +281,41 @@ def test_every_base_failure_is_listed_whole(tmp_path: Path, monkeypatch) -> None
 def test_failed_ids_keep_spaces_inside_the_param_id() -> None:
     out = "FAILED tests/t.py::test_x[has space] - boom\nERROR tests/t.py::test_y[a b]\n"
     assert set(validator._failed_ids(out)) == {"tests/t.py::test_x[has space]", "tests/t.py::test_y[a b]"}
+
+
+def test_a_truncated_rerun_never_turns_new_failures_into_flakes(tmp_path: Path, monkeypatch) -> None:  # 51461bfdb4
+    # Two tests fail only with the patch. Their rerun fails both again, but its stored tail shows one:
+    # the other is not a flake, and the patch's failure stands.
+    (tmp_path / "base").mkdir()
+    patched = "FAILED tests/test_a.py::test_x - boom\nFAILED tests/test_a.py::test_y - boom\n2 failed in 1.0s\n"
+    base = "1 passed in 1.0s\n"
+    rerun = "FAILED tests/test_a.py::test_y - boom\n2 failed in 1.0s\n"
+    outs = iter([("ran", ValidationResult(passed=True, tool="pytest", duration_ms=1, errors=[], raw_output=base)),
+                 ("ran", _failing(rerun))])
+    monkeypatch.setattr(validator, "_run_project_tests", lambda *a, **k: next(outs))
+    res = validator._against_base(tmp_path, tmp_path, lambda: tmp_path / "base", Path(sys.executable), 30,
+                                  _failing(patched), ".", [])
+    assert not res.passed and "test_x" in res.raw_output.splitlines()[0]
+
+
+def test_a_network_error_before_the_stored_tail_is_needs_network(tmp_path: Path, monkeypatch) -> None:
+    # pack-ai-code-auditor-94ce5432e2: NETWORK_FAILURE_RE must see the whole command log.
+    # Truncating first drops an early network error and records a real failure.
+    marker = "Temporary failure in name resolution"
+    code = f"import sys; sys.stdout.write({marker!r} + '\\n' + 'x' * 100000); sys.exit(1)"
+    monkeypatch.setattr(netns.Plan, "wrap", lambda self, cmd: list(cmd))
+    res = validator._exec([sys.executable, "-c", code], cwd=tmp_path, tool="pytest", timeout_s=30,
+                          net=netns.Plan(isolate=True))
+    assert not res.passed and res.skipped_reason == netns.NEEDS_NETWORK
+    assert marker not in res.raw_output and len(res.raw_output) < 100000
+
+
+def test_loose_tests_never_lists_tests_outside_the_root(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-b75a69a713
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (outside / "test_x.py").write_text("import yaml\n")
+    (root / "test_ok.py").write_text("import numpy\n")
+    assert validator.loose_tests(root, ["ok.py"]) == {".": ["test_ok.py"]}
+    assert validator.loose_tests(root, ["../outside/x.py"]) == {}

@@ -14,6 +14,9 @@ import os
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import PathRefused, safe_join
+
+from auditor import secret_screen
 from wiki import citations
 from wiki import notes as notes_mod
 from wiki import pages as pages_mod
@@ -42,7 +45,10 @@ def _context(repo, output_dir: Path) -> str:
     d = output_dir / "wiki" / repo.name
     wiki = []
     for slug in pages_mod.PAGES:
-        p = d / f"{slug}.md"
+        try:
+            p = safe_join(d, f"{slug}.md", label="wiki page")
+        except PathRefused:
+            continue
         if p.is_file():
             wiki.append(p.read_text(encoding="utf-8"))
     if wiki:
@@ -51,23 +57,18 @@ def _context(repo, output_dir: Path) -> str:
 
 
 def _anthropic(model: str, effort: str, context: str, question: str, client: Any = None) -> tuple[str, str, float]:
-    from auditor.spend_ledger import get_ledger
+    from auditor.llm_client import anthropic_create
 
-    ledger = get_ledger()
-    ledger.check(LANE)
-    if client is None:
-        import anthropic
-
-        client = anthropic.Anthropic(max_retries=2)
-    msg = client.messages.create(
-        model=model,
+    # the README and notes are the repo's text: committed credentials are replaced (auditor/secret_screen.py)
+    msg, cost = anthropic_create(
+        LANE, model, note="ask", client=client, max_retries=2,
         max_tokens=MAX_TOKENS,
         output_config={"effort": effort},
-        system=[{"type": "text", "text": ASK_SYSTEM},
-                {"type": "text", "text": context, "cache_control": {"type": "ephemeral"}}],
-        messages=[{"role": "user", "content": question}],
+        system=secret_screen.screen_request([{"type": "text", "text": ASK_SYSTEM},
+                                             {"type": "text", "text": context, "cache_control": {"type": "ephemeral"}}],
+                                            where="ask"),
+        messages=secret_screen.screen_request([{"role": "user", "content": question}], where="ask"),
     )
-    cost = ledger.record_usage(LANE, getattr(msg, "model", model) or model, msg.usage, note="ask")
     text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
     return text, msg.stop_reason or "", cost
 

@@ -105,3 +105,63 @@ def test_scanner_run_has_a_timeout(tmp_path: Path, monkeypatch):
     assert seen["timeout"] == 5
     assert "timed out" in res.error
     assert res.exit_codes.get("run-scanners") == 124
+
+
+def test_a_missing_scanner_makes_the_run_incomplete(tmp_path: Path, monkeypatch):
+    import conductor.scanners as sc
+
+    def script(args, *, env, stdout, timeout):
+        out = Path(env["SECURITY_OUT"])
+        for t in sc.SCANNER_TOOLS:
+            (out / f"{t}.sarif").write_text('{"version":"2.1.0","runs":[]}', encoding="utf-8")
+        (out / "exit-codes.txt").write_text("semgrep=1\ngitleaks=127\nosv=0\n", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(sc, "_run_in_group", script)
+    res = sc.run_scanners(tmp_path, tmp_path / "out")
+    assert "gitleaks not installed" in res.error
+    assert "semgrep" not in res.error  # 1 means it found something, not that it failed
+    assert res.exit_codes["run-scanners"] == 1
+
+
+def _stub(bin_dir: Path, name: str, rc: int) -> None:
+    # Writes an empty SARIF to the path after the output flag, then exits with rc.
+    body = (
+        "#!/usr/bin/env bash\n"
+        'while [ $# -gt 0 ]; do case "$1" in --sarif-output=*) f="${1#*=}";;'
+        ' --report-path|--output-file) shift; f="$1";; esac; shift; done\n'
+        '[ -n "${f:-}" ] && echo \'{"version":"2.1.0","runs":[]}\' > "$f"\n'
+        f"exit {rc}\n"
+    )
+    p = bin_dir / name
+    p.write_text(body, encoding="utf-8")
+    p.chmod(0o755)
+
+
+def test_the_script_records_each_scanners_real_exit_code(tmp_path: Path):
+    import os
+    import subprocess
+
+    import conductor.scanners as sc
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _stub(bin_dir, "semgrep", 1)
+    _stub(bin_dir, "gitleaks", 2)
+    _stub(bin_dir, "osv-scanner", 0)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    out = tmp_path / "out"
+    script = Path(sc.__file__).resolve().parents[1] / "scripts" / "security" / "run-scanners.sh"
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "SECURITY_OUT": str(out)}
+    subprocess.run(["bash", str(script), str(repo)], env=env, check=True, capture_output=True)
+    codes = (out / "exit-codes.txt").read_text(encoding="utf-8").split()
+    assert codes == ["semgrep=1", "gitleaks=2", "osv=0"]
+
+
+def test_the_script_finds_scanners_outside_the_units_path():
+    import conductor.scanners as sc
+
+    script = Path(sc.__file__).resolve().parents[1] / "scripts" / "security" / "run-scanners.sh"
+    text = script.read_text(encoding="utf-8")
+    assert '/.venv/bin' in text and '$HOME/.local/bin' in text

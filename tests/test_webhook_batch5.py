@@ -49,8 +49,13 @@ def test_an_http_error_logs_only_the_host(monkeypatch: pytest.MonkeyPatch, caplo
         ("https://u:pw@h.example/x?k=v", "https://h.example/…"),
         ("http://h", "http://h"),
         ("nope", "<webhook url>"),
+        # pack-ai-code-auditor-e0041cd71f: a bad port raised ValueError out of the function meant to make
+        # any URL safe to log, so the delivery it guards crashed instead of reporting
+        ("https://hooks.example.com:${PORT}/services/T0/B0/s3cret", "<webhook url>"),
+        ("https://h.example:99999/x", "<webhook url>"),
+        ("https://[::1/x", "<webhook url>"),
     ],
-    ids=["path", "userinfo", "bare", "garbage"],
+    ids=["path", "userinfo", "bare", "garbage", "template-port", "port-out-of-range", "bad-ipv6"],
 )
 def test_redact_url(url: str, shown: str) -> None:
     from conductor.webhook import redact_url

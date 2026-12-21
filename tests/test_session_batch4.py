@@ -25,7 +25,7 @@ def test_dry_run_outside_the_window_is_not_cancelled(monkeypatch: pytest.MonkeyP
         return [_found("t1", "bug in a")]
 
     monkeypatch.setattr(cs, "run_workers_parallel", _workers)
-    out = cs.run_rest_session(dry_run=True, enable_pr_review=False, send_webhook=False, ingest_rag=False)
+    out = cs.run_rest_session(dry_run=True, enable_pr_review=False, enable_draft_prs=True, send_webhook=False, ingest_rag=False)
     status = out["status"]
 
     assert cancel_seen == [False]
@@ -41,9 +41,24 @@ def test_overlap_skip_is_not_also_a_dismissal(monkeypatch: pytest.MonkeyPatch, t
     monkeypatch.setattr(cs, "overlap_reason", lambda **_k: "open PR #7 touches x.py")
     monkeypatch.setattr(cs, "fetch_repo_awareness", lambda _p, repo_slug="": RepoAwareness(repo="a"))
 
-    out = cs.run_rest_session(force=True, enable_pr_review=False, send_webhook=False, ingest_rag=False)
+    out = cs.run_rest_session(force=True, enable_pr_review=False, enable_draft_prs=True, send_webhook=False, ingest_rag=False)
     findings = out["status"]["findings"]
 
     assert created == []
     assert findings["confirmed"] == 1
     assert findings["dismissed"] == 0
+
+
+def test_the_session_gives_running_workers_the_configured_grace(monkeypatch: pytest.MonkeyPatch,
+                                                                 tmp_path: Path) -> None:
+    """#529: ``inflight_grace_s`` reaches the worker pool; it was loaded and never read."""
+    _setup(monkeypatch, tmp_path, [_task("t1", "a", tmp_path)], [], freeze_after_first=False, pr_repos=set())
+    seen: list[Any] = []
+
+    def _workers(pending: list[Any], **k: Any) -> list[WorkerResult]:
+        seen.append(k.get("grace_s"))
+        return [_found("t1", "bug in a")]
+
+    monkeypatch.setattr(cs, "run_workers_parallel", _workers)
+    cs.run_rest_session(force=True, enable_pr_review=False, enable_draft_prs=False, send_webhook=False, ingest_rag=False)
+    assert seen == [cs.load_rest_windows().inflight_grace_s]

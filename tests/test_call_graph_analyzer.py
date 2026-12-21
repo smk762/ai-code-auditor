@@ -151,3 +151,101 @@ def test_unparseable_file_is_skipped_not_fatal(tmp_path: Path) -> None:
     ok = _write(repo / "client.py", 'import os, httpx\nhttpx.get(os.getenv("GOTHMOG_URL"))\n')
     edges = analyze_call_graph({"gen": [deep, ok]}, _RULES)
     assert [(e.from_repo, e.to_service) for e in edges] == [("gen", "gothmog")]
+
+
+def test_the_suite_config_sees_direct_calls_to_iris_and_atlas(tmp_path: Path) -> None:
+    """A direct call built from the broker or atlas URL is an edge to check, not invisible (argus-atlas
+    audit packs ARCH-ATLAS-002, ATLAS-INV-003): a lessee's call is allowed, an unlisted caller's is not,
+    and atlas's own ATLAS_* settings are not calls to atlas."""
+    import yaml
+
+    config = Path(__file__).resolve().parent.parent / "config" / "architecture_rules.yaml"
+    rules = yaml.safe_load(config.read_text(encoding="utf-8"))["call_graph_rules"]
+    calls = {
+        "argus-atlas": 'import os, httpx\nhttpx.post(os.environ["ARGUS_GPU_BROKER_URL"] + "/leases")\n'
+        'httpx.get(os.environ["ATLAS_OVERPASS_URL"])\n',
+        "argus-cull": 'import os, httpx\nhttpx.get(os.environ["IRIS_URL"] + "/health")\n'
+        'httpx.get(os.environ["ATLAS_URL"] + "/jobs")\n',
+    }
+    files = {}
+    for repo, body in calls.items():
+        (tmp_path / repo).mkdir()
+        files[repo] = [_write(tmp_path / repo / "client.py", body)]
+    edges = {
+        (e.from_repo, e.to_service): e.allowed for e in analyze_call_graph(files, rules)
+    }
+    assert edges == {
+        ("argus-atlas", "argus-iris"): True,
+        ("argus-cull", "argus-iris"): False,
+        ("argus-cull", "argus-atlas"): False,
+    }
+
+
+def test_an_open_target_takes_calls_from_any_repo_but_a_library(tmp_path: Path) -> None:
+    """#346: `from: "*"` used to be stored as the literal pair ("*", target), so it allowed nothing; and the
+    shared library must call no service, so the open edge never covers it."""
+    rules = {"service_url_env_vars": [{"env_fragment": "COMPOSER", "service": "composer"}],
+             "allowed_calls": [{"from": "*", "to": "composer"}]}
+    files = {}
+    for repo in ("worker-a", "core-lib"):
+        d = tmp_path / repo
+        d.mkdir()
+        files[repo] = [_write(d / "c.py", 'import os, httpx\nU = os.getenv("COMPOSER_URL")\nhttpx.get(U)\n')]
+    roles = [{"name": "worker-a", "role": "worker"}, {"name": "core-lib", "role": "library"}]
+    allowed = {e.from_repo: e.allowed for e in analyze_call_graph(files, rules, service_roles=roles)}
+    assert allowed == {"worker-a": True, "core-lib": False}
+
+
+def test_a_domain_rule_forbids_by_role_and_never_its_owner() -> None:
+    from patterns.boundary_violation_detector import detect_boundary_violations
+
+    roles = [{"name": "lib", "role": "library"}, {"name": "w", "role": "worker"}, {"name": "t", "role": "tooling"}]
+    rule = [{"domain": "schema", "owner": "lib", "forbidden_in_roles": ["worker", "tooling", "library"]}]
+    cluster = [{"domain": "schema", "symbol": "s", "repos": ["lib", "w", "t"], "units": []}]
+    hit = detect_boundary_violations(cluster, rule, service_roles=roles)
+    assert sorted(v.entities[0] for v in hit) == ["t", "w"]  # by role, and never the owner
+    assert detect_boundary_violations(cluster, rule) == []  # no roles to resolve: nothing forbidden
+
+
+def test_retina_detector_urls_map_to_retina_in_the_shipped_rules(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-2a0e26cd10: substring matching gave LENS_OCR_URL to argus-lens and the
+    # curator/darkroom NudeNet URLs to the callers themselves, so their allowed retina calls read as violations
+    import yaml
+
+    shipped = Path(__file__).resolve().parents[1] / "config" / "architecture_rules.yaml"
+    rules = yaml.safe_load(shipped.read_text(encoding="utf-8"))
+    cases = {"argus-lens": "LENS_OCR_URL", "argus-curator": "ARGUS_CURATOR_NUDENET_URL",
+             "argus-darkroom": "ARGUS_DARKROOM_NUDENET_URL", "argus-proof": "PROOF_NUDENET_URL"}
+    files = {}
+    for repo, var in cases.items():
+        d = tmp_path / repo
+        d.mkdir()
+        files[repo] = [_write(d / "c.py", f'import os, httpx\nU = os.getenv("{var}")\nhttpx.post(U)\n')]
+    files["argus-curator"].append(_write(tmp_path / "argus-curator" / "e.py",
+                                         'import os, httpx\nhttpx.post(os.environ["ARGUS_CURATOR_ERAX_URL"])\n'))
+    edges = analyze_call_graph(files, rules["call_graph_rules"], service_roles=rules.get("service_roles"))
+    assert {(e.from_repo, e.to_service) for e in edges} == {(r, "argus-retina") for r in cases}
+    assert all(e.allowed for e in edges)
+
+
+def test_the_owner_is_never_forbidden_even_when_its_rule_lists_it() -> None:
+    """pack-ai-code-auditor-875d022f49: `-` binds tighter than `|`, so the owner stayed in an explicit forbidden_in."""
+    from patterns.boundary_violation_detector import detect_boundary_violations
+
+    rule = [{"domain": "schema", "owner": "lib", "forbidden_in": ["lib", "w"]}]
+    cluster = [{"domain": "schema", "symbol": "s", "repos": ["lib", "w"], "units": []}]
+    assert sorted(v.entities[0] for v in detect_boundary_violations(cluster, rule)) == ["w"]
+
+
+def test_a_request_call_reads_the_url_after_the_verb(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-00476993c1: requests.request("POST", url) took the verb for the URL and missed the edge
+    somnus = tmp_path / "somnus"
+    somnus.mkdir()
+    f = _write(
+        somnus / "proxy.py",
+        'import os, requests, httpx\nIMOGEN_URL = os.getenv("IMOGEN_URL")\nrequests.request("POST", IMOGEN_URL)\n'
+        'httpx.request("GET", url=IMOGEN_URL)\nrequests.get(*["x"])\n',
+    )
+    edges = analyze_call_graph(repo_files={"somnus": [f]}, call_graph_rules=_RULES)
+    (edge,) = [e for e in edges if e.to_service == "imogen"]
+    assert edge.allowed is False and len(edge.evidence) == 2

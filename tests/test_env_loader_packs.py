@@ -36,3 +36,88 @@ def test_export_prefix_and_quote_pairs(tmp_path: Path, monkeypatch: pytest.Monke
     finally:
         for name in names:
             os.environ.pop(name, None)
+
+
+# ── the Argus suite file ─────────────────────────────────────────────────────
+
+SUITE_NAMES = ("SUITEH_ONLY", "SUITEH_BOTH", "SUITEH_PROC")
+
+
+@pytest.fixture
+def suite_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A checkout .env and a suite file, with the suite file named by ARGUS_ENV_FILE, as cortex reads it."""
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / ".env").write_text("SUITEH_BOTH=from-dotenv\n", encoding="utf-8")
+    suite = tmp_path / "suite.env"
+    suite.write_text("SUITEH_ONLY=from-suite\nSUITEH_BOTH=from-suite\nSUITEH_PROC=from-suite\n", encoding="utf-8")
+    monkeypatch.chdir(checkout)
+    monkeypatch.setenv("ARGUS_ENV_FILE", str(suite))
+    for name in SUITE_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    yield suite
+    import os
+
+    for name in SUITE_NAMES:
+        os.environ.pop(name, None)
+
+
+def test_the_suite_file_supplies_what_dotenv_and_the_process_dont(suite_env, monkeypatch, caplog):
+    import os
+
+    monkeypatch.setenv("SUITEH_PROC", "from-process")
+    with caplog.at_level("WARNING", logger="auditor.env_loader"):
+        load_env_file()
+    assert os.environ["SUITEH_ONLY"] == "from-suite"
+    assert os.environ["SUITEH_BOTH"] == "from-dotenv"  # a checkout's .env overrides the suite default
+    assert os.environ["SUITEH_PROC"] == "from-process"
+    # the clash is named, and no value is logged
+    assert "SUITEH_BOTH" in caplog.text and "from-" not in caplog.text
+
+
+def test_a_blank_dotenv_line_does_not_clear_the_suite_files_key(suite_env, tmp_path):
+    # pack-ai-code-auditor-208c2d1345: .env.example shipped ANTHROPIC_API_KEY= and the like; copied unedited, the
+    # blank line won over the suite file's real key and nightly calls ran keyless.
+    import os
+
+    (tmp_path / "checkout" / ".env").write_text("SUITEH_ONLY=\nSUITEH_BOTH=from-dotenv\n", encoding="utf-8")
+    load_env_file()
+    assert os.environ["SUITEH_ONLY"] == "from-suite"
+    assert os.environ["SUITEH_BOTH"] == "from-dotenv"
+
+
+def test_argus_env_file_off_reads_no_suite_file(suite_env, monkeypatch):
+    import os
+
+    monkeypatch.setenv("ARGUS_ENV_FILE", "off")
+    load_env_file()
+    assert "SUITEH_ONLY" not in os.environ
+
+
+def test_the_suite_file_is_looked_up_in_cortex_order(tmp_path: Path):
+    from auditor.env_loader import ETC_SUITE_FILE, suite_file, suite_file_candidates
+
+    home = tmp_path / "home"
+    assert suite_file_candidates({}, home) == [home / ".config/argus/suite.env", ETC_SUITE_FILE]
+    assert suite_file_candidates({"XDG_CONFIG_HOME": str(tmp_path / "x")}, home)[0] == tmp_path / "x/argus/suite.env"
+    assert suite_file_candidates({"ARGUS_ENV_FILE": "none"}, home) == []
+    # cortex >= 0.20 ignores a relative XDG_CONFIG_HOME (the XDG spec): it would name a file under the cwd
+    assert suite_file_candidates({"XDG_CONFIG_HOME": "rel"}, home) == [home / ".config/argus/suite.env", ETC_SUITE_FILE]
+    (home / ".config/argus").mkdir(parents=True)
+    (home / ".config/argus/suite.env").write_text("A=1\n", encoding="utf-8")
+    assert suite_file({}, home) == home / ".config/argus/suite.env"  # the first that exists, and only that one
+
+
+def test_tests_never_read_the_hosts_suite_file():
+    import os
+
+    assert os.environ.get("ARGUS_ENV_FILE") == "off"  # tests/conftest.py
+
+
+def test_a_later_duplicate_key_overrides_the_earlier_one(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-15460bd31c: first-wins disagreed with a sourced env file
+    from auditor.env_loader import read_env
+
+    path = tmp_path / "dup.env"
+    path.write_text("PACKH_DUP=first\nPACKH_DUP=second\n", encoding="utf-8")
+    assert read_env(path)["PACKH_DUP"] == "second"

@@ -3,7 +3,7 @@
 # guard hook in .claude/settings.local.json) into the working checkouts (~/<name>) of the repos in
 # config/ecosystem.yaml, never a scan mirror. Local files only; no git commits.
 #
-#   bash scripts/install_agent_pack_awareness.sh [--dry-run] [--repo NAME | --path DIR ...] [--api-base URL]
+#   bash scripts/install_agent_pack_awareness.sh [--dry-run] [--repo NAME | --path DIR ... [--name REPO]] [--api-base URL]
 #                                                [--force] [--no-guard-hook | --hook-only]
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

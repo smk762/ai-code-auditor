@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from auditor.contracts import CodeUnit
@@ -17,24 +19,35 @@ def test_indented_method_gets_a_fingerprint() -> None:
     assert ecb._extract_signature(method, "python") == {"kind": "function", "args": 2, "raises": 0}
 
 
-def test_lsh_miss_on_a_large_corpus_skips_the_all_pairs_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_lsh_miss_on_a_large_corpus_skips_the_all_pairs_fallback(monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
     units = [
         _unit("a", "r1", "def alpha(x):\n    return x + 1\n"),
         _unit("b", "r2", "def beta(items, key):\n    return sorted(items, key=key)\n"),
         _unit("c", "r3", "def gamma():\n    raise RuntimeError('nope')\n"),
     ]
     monkeypatch.setattr(ecb, "_candidate_pairs_from_buckets", lambda buckets: set())
+    set_limits({"dedupe.min_statements": 1})  # these one-line fixtures aren't about wrappers
     calls: list[int] = []
     real = ecb._all_cross_repo_pairs
     monkeypatch.setattr(ecb, "_all_cross_repo_pairs", lambda us: calls.append(len(us)) or real(us))
 
-    monkeypatch.setenv("AI_AUDIT_DUP_FALLBACK_MAX", "2")
+    set_limits({"dedupe.fallback_max": 2})
     assert ecb.detect_duplicate_clusters(units) == []
     assert calls == []
 
-    monkeypatch.setenv("AI_AUDIT_DUP_FALLBACK_MAX", "50")  # small corpus: exhaustive check is cheap
+    set_limits({"dedupe.fallback_max": 50})  # small corpus: exhaustive check is cheap
     ecb.detect_duplicate_clusters(units)
     assert calls == [3]
+
+
+def test_same_repo_lsh_pairs_still_fall_back_to_cross_repo_pairs(monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
+    """LSH hits that are all inside one repo must not skip the cross-repo fallback."""
+    src = "def fetch(url, timeout):\n    return session.get(url, timeout=timeout)\n"
+    units = [_unit("a", "r1", src), _unit("a2", "r1", src), _unit("b", "r2", src)]
+    monkeypatch.setattr(ecb, "_candidate_pairs_from_buckets", lambda buckets: {("a", "a2")})
+    set_limits({"dedupe.min_statements": 1, "dedupe.fallback_max": 50})
+    clusters = ecb.detect_duplicate_clusters(units)
+    assert clusters and set(clusters[0]["repos"]) == {"r1", "r2"}
 
 
 # ── parse failures, signatures, churn and domains ───────────────────────────
@@ -117,3 +130,37 @@ def test_churn_counts_each_file_once(tmp_path, monkeypatch: pytest.MonkeyPatch) 
 ])
 def test_domain_is_inferred_from_whole_tokens(symbol: str, domain: str) -> None:
     assert ecb._infer_domain(symbol) == domain
+
+
+def test_a_one_line_wrapper_is_never_an_extraction_candidate() -> None:
+    """#346 (ext-shar-033): each repo's `version` command prints its own package's version; nothing to share."""
+    wrappers = [_unit(f"v{i}", f"r{i}", f'@app.command()\ndef version():\n    """Print the version."""\n'
+                                       f'    typer.echo(pkg{i}.__version__)\n') for i in range(3)]
+    assert all(ecb._is_trivial_wrapper(u, 2) for u in wrappers)
+    assert ecb.detect_duplicate_clusters(wrappers) == []
+    # a single long statement is still logic, and so is anything with two statements
+    long_one = _unit("l", "r1", "def pick(rows):\n    return [r for r in rows\n            if r.ok\n            and r.score > 3]\n")
+    two = _unit("t", "r2", "def norm(x):\n    x = x.strip()\n    return x.lower()\n")
+    assert not ecb._is_trivial_wrapper(long_one, 2) and not ecb._is_trivial_wrapper(two, 2)
+    assert not ecb._is_trivial_wrapper(_unit("k", "r3", "class A:\n    pass\n"), 2)
+
+
+def test_lsh_buckets_keyed_by_band_and_chunk_do_not_collide_on_hash() -> None:
+    m = sys.hash_info.modulus
+    chunk_a = (1, 2)
+    chunk_b = (1 + m, 2)
+    assert chunk_a != chunk_b
+    assert hash(chunk_a) == hash(chunk_b)
+
+    signatures = {
+        "u1": [1, 2, 3, 4],
+        "u2": [1 + m, 2, 5, 6],
+        "u3": [1, 2, 7, 8],
+        "u4": [9, 10, 1, 2],
+    }
+    buckets = ecb._lsh_buckets(signatures, bands=2, rows=2)
+
+    assert buckets[(0, chunk_a)] == ["u1", "u3"]
+    assert buckets[(0, chunk_b)] == ["u2"]
+    assert buckets[(1, chunk_a)] == ["u4"]
+    assert ecb._candidate_pairs_from_buckets(buckets) == {("u1", "u3")}

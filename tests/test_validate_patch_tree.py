@@ -175,16 +175,87 @@ def test_lint_failure_stops_before_tests(tmp_path: Path, host_python) -> None:
     assert host_python == []
 
 
-@pytest.mark.parametrize("files,note", [
-    ({"svc/app/a.py": "X = 1\n"}, "no tests collected"),
+@pytest.mark.parametrize("files,note,why", [
+    ({"svc/app/a.py": "X = 1\n"}, "no tests collected", "svc: no tests collected"),
     ({"svc/app/a.py": "X = 1\n", "svc/tests/test_a.py": "import not_a_real_module_xyz\n\ndef test_a():\n    pass\n"},
-     "tests need a module the env lacks"),
+     "tests need a module the env lacks", "svc: the env lacks not_a_real_module_xyz"),
 ])
-def test_lint_stands_when_no_tests_can_run(tmp_path: Path, host_python, files, note) -> None:
+def test_lint_stands_when_no_tests_can_run(tmp_path: Path, host_python, files, note, why) -> None:
     _write(tmp_path, {"svc/requirements.txt": "", **files})
     r = validate_patch_tree(_Repo(), tmp_path, ["svc/app/a.py"])
     assert r.passed and r.tool == "lint_only"
     assert "lint passed; no tests ran" in r.raw_output and note in r.raw_output
+    assert r.lint_only_why == [why]  # goes into public PR comments: the module's name, never a path
+
+
+def test_a_patch_that_breaks_its_own_imports_is_not_blamed_on_the_env(tmp_path: Path, host_python) -> None:
+    uses = "from {} import f\n\ndef test_f():\n    assert f\n"
+    _write(tmp_path, {"svc/requirements.txt": "", "svc/app/calc2.py": "def f():\n    pass\n",
+                      "svc/tests/test_a.py": uses.format("app.calc"),  # app/calc.py renamed to calc2.py
+                      "svc/tests/test_b.py": uses.format("helper"),    # helper.py deleted
+                      "svc/tests/test_c.py": uses.format("not_a_real_module_xyz")})
+    r = validate_patch_tree(_Repo(), tmp_path, ["svc/app/calc.py", "svc/app/calc2.py", "svc/helper.py"])
+    assert r.lint_only_why == ["svc: the env lacks not_a_real_module_xyz; the tests can't load app.calc, helper "
+                               "(repo code, by name)"]
+
+
+@pytest.mark.parametrize("files,missing,why", [
+    # alembic not installed, beside the repo's own alembic/: can't tell, so it doesn't call it repo code
+    ({"svc/nodep_xyz/env.py": ""}, "nodep_xyz.config", "the tests can't load nodep_xyz.config: either a dependency is "
+     "missing, or a file in the repo's folder of that name"),
+    ({"svc/pkg/__init__.py": ""}, "pkg.new", "the tests can't load pkg.new (repo code, by name)"),
+    ({"other/nodep_xyz/b.py": ""}, "nodep_xyz", "the env lacks nodep_xyz"),  # the patch deletes a.py beside it, below
+    ({}, "x" * 300, "the env lacks " + "x" * 80),  # longer than a file name may be
+])
+def test_a_missing_module_is_placed_by_what_the_repo_holds(tmp_path: Path, host_python, files, missing, why) -> None:
+    _write(tmp_path, {"svc/requirements.txt": "", "svc/a.py": "X = 1\n", **files,
+                      "svc/tests/test_a.py": f"import {missing}\n\ndef test_a():\n    pass\n"})
+    r = validate_patch_tree(_Repo(), tmp_path, ["svc/a.py", "other/nodep_xyz/a.py"])
+    assert "svc: " + why in r.lint_only_why
+
+
+@pytest.mark.parametrize("deleted,imported", [("svc/tests/helpers/new.py", "helpers"),
+                                              ("svc/tests/helpers/sub/x.py", "helpers"), ("svc/src/foo.py", "src.foo"),
+                                              ("svc/src/foo.py", "foo")])
+def test_a_deleted_module_is_the_patchs_doing_wherever_it_lived(tmp_path: Path, host_python, deleted, imported) -> None:
+    _write(tmp_path, {"svc/requirements.txt": "", "svc/src/keep.txt": "",
+                      "svc/tests/test_a.py": f"import {imported}\n\ndef test_a():\n    pass\n"})
+    r = validate_patch_tree(_Repo(), tmp_path, [deleted, "svc/tests/test_a.py"])
+    assert r.lint_only_why == [f"svc: the tests can't load {imported} (repo code, by name)"]
+
+
+def test_a_deleted_folder_of_tests_is_no_module_of_the_repos(tmp_path: Path, host_python) -> None:
+    _write(tmp_path, {"svc/requirements.txt": "", "svc/tests/test_a.py": "import zzredis\n\ndef test_a():\n    pass\n"})
+    r = validate_patch_tree(_Repo(), tmp_path, ["svc/tests/zzredis/__init__.py", "svc/tests/zzredis/test_c.py",
+                                            "svc/tests/test_a.py"])
+    assert r.lint_only_why == ["svc: the env lacks zzredis"]
+
+
+def test_a_sandbox_that_fails_to_start_is_named_without_host_folders(tmp_path: Path, host_python, monkeypatch, caplog) -> None:
+    from auditor import awaiting_evidence, netns
+
+    _write(tmp_path, {"svc/requirements.txt": "", "svc/tests/test_a.py": "def test_a():\n    pass\n"})
+    real = netns.setup_failed
+    monkeypatch.setattr(netns, "setup_failed", lambda code, out: real(
+        netns.EXIT_SETUP_FAILED, f"{netns.SENTINEL} mount /home/someone/x: EPERM"))
+    r = validate_patch_tree(_Repo(), tmp_path, ["svc/tests/test_a.py"])
+    assert r.tool == "skipped" and "/home/someone" not in r.skipped_reason and "/home/someone" in caplog.text
+    body = {"passed": False, "skipped": True, "skipped_reason": r.skipped_reason, "errors": r.errors}
+    assert awaiting_evidence.classify(body, ["p"])[0] == "env"  # tried again another night
+
+
+def test_a_renamed_symbol_is_not_blamed_on_the_env(tmp_path: Path, host_python) -> None:
+    _write(tmp_path, {"svc/requirements.txt": "", "svc/app/calc.py": "def g():\n    pass\n",
+                      "svc/tests/test_a.py": "from app.calc import f\n\ndef test_f():\n    assert f\n"})
+    r = validate_patch_tree(_Repo(), tmp_path, ["svc/app/calc.py"])
+    assert r.lint_only_why == ["svc: the tests failed at import, not on a missing module"]
+
+
+def test_a_run_that_never_started_says_so(tmp_path: Path, host_python, monkeypatch) -> None:
+    _write(tmp_path, {"svc/requirements.txt": "", "svc/app/a.py": "X = 1\n"})
+    monkeypatch.setattr(validator.validate_cache, "touch_venv", lambda python: False)
+    r = validate_patch_tree(_Repo(), tmp_path, ["svc/app/a.py"])
+    assert r.lint_only_why == ["svc: the cached test env was evicted mid-run; validate again"]
 
 
 def test_env_build_failure_falls_back_to_lint(tmp_path: Path, monkeypatch) -> None:
@@ -192,6 +263,7 @@ def test_env_build_failure_falls_back_to_lint(tmp_path: Path, monkeypatch) -> No
     _write(tmp_path, {"svc/requirements.txt": "nope==9", "svc/app/a.py": "X = 1\n"})
     r = validate_patch_tree(_Repo(), tmp_path, ["svc/app/a.py"])
     assert r.passed and r.tool == "lint_only" and "test env did not build" in r.raw_output
+    assert r.lint_only_why == ["svc: the test env did not build: a package or version was not found"]  # pip's output stays out: it can name private hosts
 
 
 def test_non_python_patch_uses_repo_validator(tmp_path: Path, monkeypatch) -> None:
@@ -285,6 +357,19 @@ def test_ci_extras_from_install_steps_and_all_extras(tmp_path: Path) -> None:
                                                       "typer>=0.12", "pillow>=11.0"}
 
 
+def test_ci_extras_from_uv_sync_extra_options(tmp_path: Path) -> None:
+    # argus-realms moved from ".[server,dev]" to `uv sync --extra server --extra dev`: the venv lost fastapi,
+    # its tests stopped collecting and every patch was lint-only.
+    _write(tmp_path, {
+        ".github/workflows/ci.yml": (
+            "jobs:\n  python:\n    steps:\n"
+            "      - run: uv sync --locked --python \"$PYTHON\" --extra server --extra=dev --extra-index-url gpu\n"
+            "      - run: make test\n"
+            "  docs:\n    steps:\n      - run: uv sync --extra docs && make docs\n"),
+    })
+    assert validator.ci_test_extras(tmp_path) == ["server", "dev"]  # not the docs job's, nor an index URL
+
+
 def test_venv_build_uses_a_writable_pip_cache(tmp_path: Path, monkeypatch) -> None:
     envs: list[dict] = []
 
@@ -314,6 +399,7 @@ def test_ensure_test_venv_builds_once_per_deps(tmp_path: Path, monkeypatch) -> N
 
     monkeypatch.setattr(validator.subprocess, "run", fake_run)
     monkeypatch.setattr(validator, "proc_run", fake_run)
+    monkeypatch.setattr(validator, "_interpreter_starts", lambda python: True)
     proj = tmp_path / "svc"
     _write(proj, {"requirements.txt": "httpx\n-e .\n",
                   "pyproject.toml": '[project]\nname="s"\ndependencies=["fastapi"]\n'
@@ -524,6 +610,91 @@ def test_the_project_gets_installed_metadata(tmp_path: Path) -> None:
     assert validator.stub_version_files(odd) == []
 
 
+def test_a_validator_stub_is_rewritten_when_the_version_changes(tmp_path: Path) -> None:
+    import importlib.metadata as md
+
+    _write(tmp_path, {"pyproject.toml": '[project]\nname = "p"\nversion = "1.0.0"\n'})
+    assert validator.stub_version_files(tmp_path) == ["p-1.0.0.dist-info"]
+    _write(tmp_path, {"pyproject.toml": '[project]\nname = "p"\nversion = "2.0.0"\n'
+                                        '[project.scripts]\nrun = "p.cli:main"\n'})
+    assert validator.stub_version_files(tmp_path) == ["p-2.0.0.dist-info"]
+    assert not (tmp_path / "p-1.0.0.dist-info").exists()
+    dist = next(md.distributions(path=[str(tmp_path)]))
+    assert dist.version == "2.0.0"
+    assert ("console_scripts", "run", "p.cli:main") in {(e.group, e.name, e.value) for e in dist.entry_points}
+
+
+def test_a_shipped_dist_info_is_not_replaced(tmp_path: Path) -> None:
+    shipped = tmp_path / "p-9.9.9.dist-info"
+    shipped.mkdir()
+    (shipped / "METADATA").write_text("Metadata-Version: 2.1\nName: p\nVersion: 9.9.9\n", encoding="utf-8")
+    (shipped / "WHEEL").write_text("Wheel-Version: 1.0\n", encoding="utf-8")
+    _write(tmp_path, {"pyproject.toml": '[project]\nname = "p"\nversion = "1.0.0"\n'})
+    assert validator.stub_version_files(tmp_path) == []
+    assert "Version: 9.9.9" in (shipped / "METADATA").read_text(encoding="utf-8")
+
+
+def test_an_empty_or_unreadable_installer_is_not_our_stub(tmp_path: Path) -> None:
+    # stub_version_files deletes a dist-info it classifies as its own. A tree that ships INSTALLER
+    # must be left alone even when that file is empty or cannot be decoded; only a missing INSTALLER
+    # may fall back to the METADATA-only stub.
+    meta = "Metadata-Version: 2.1\nName: p\nVersion: 9.9.9\n"
+    pyproject = '[project]\nname = "p"\nversion = "1.0.0"\n'
+
+    def foreign(root: Path, write_installer) -> Path:
+        info = root / "p-9.9.9.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(meta, encoding="utf-8")
+        write_installer(info / "INSTALLER")
+        _write(root, {"pyproject.toml": pyproject})
+        return info
+
+    empty = foreign(tmp_path / "empty", lambda p: p.write_text("", encoding="utf-8"))
+    assert validator.stub_version_files(empty.parent) == []
+    assert empty.joinpath("INSTALLER").read_text(encoding="utf-8") == ""
+    assert empty.joinpath("METADATA").read_text(encoding="utf-8") == meta
+    assert not (empty.parent / "p-1.0.0.dist-info").exists()
+
+    binary = foreign(tmp_path / "binary", lambda p: p.write_bytes(b"\xff\xfe"))
+    assert validator.stub_version_files(binary.parent) == []
+    assert binary.joinpath("INSTALLER").read_bytes() == b"\xff\xfe"
+    assert not (binary.parent / "p-1.0.0.dist-info").exists()
+
+    blocked = foreign(tmp_path / "blocked", lambda p: p.mkdir())
+    assert validator.stub_version_files(blocked.parent) == []
+    assert blocked.joinpath("INSTALLER").is_dir()
+    assert not (blocked.parent / "p-1.0.0.dist-info").exists()
+
+    legacy = tmp_path / "legacy"
+    old = legacy / "p-1.0.0.dist-info"
+    old.mkdir(parents=True)
+    (old / "METADATA").write_text("Metadata-Version: 2.1\nName: p\nVersion: 1.0.0\n", encoding="utf-8")
+    _write(legacy, {"pyproject.toml": pyproject})
+    assert validator.stub_version_files(legacy) == ["p-1.0.0.dist-info"]
+    assert (old / "INSTALLER").read_text(encoding="utf-8") == "ai-code-auditor-validate\n"
+
+
+def test_python_m_pytest_does_not_import_a_pytest_from_the_patch_tree(tmp_path: Path, monkeypatch) -> None:
+    import shutil
+
+    from auditor.config import RepoConfig
+
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "p"\nversion = "1"\n', encoding="utf-8")
+    (tmp_path / "pytest.py").write_text("import sys\nprint('shadowed')\nsys.exit(0)\n", encoding="utf-8")
+    real = shutil.which
+
+    def which(cmd: str, *args, **kwargs):
+        if cmd == "pytest":
+            return None
+        if cmd in ("python3", "python"):
+            return sys.executable
+        return real(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(validator.shutil, "which", which)
+    result = validator.validate_repo(RepoConfig(name="p", path=str(tmp_path)), path_override=tmp_path, timeout_s=60)
+    assert "shadowed" not in result.raw_output
+
+
 def test_loose_test_deps_follow_the_modules_beside_the_test(tmp_path: Path) -> None:
     # argus-cull: the test imports make_fixture (beside it), which imports PIL. Pillow was never installed.
     _write(tmp_path, {
@@ -533,3 +704,119 @@ def test_loose_test_deps_follow_the_modules_beside_the_test(tmp_path: Path) -> N
         "scripts/helper.py": "import numpy as np\nimport make_fixture\n",  # a loop is read once
     })
     assert validator.loose_test_deps(tmp_path, ["scripts/test_make.py"]) == ["pillow", "numpy"]
+
+
+def test_loose_test_deps_follow_root_modules_and_packages(tmp_path: Path) -> None:
+    # Sibling ``mod.py`` was the only local hit. A root module (pytest puts the root on sys.path),
+    # a package (``mod/__init__.py``, beside the test or at the root) and a package path
+    # (``auditor.x``) were never scanned, so their third-party imports were never installed.
+    # A root ``yaml.py`` is that module, not PyYAML.
+    _write(tmp_path, {
+        ".git/HEAD": "",
+        "scripts/test_scan.py": (
+            "import rootmod\n"
+            "import helper\n"
+            "import tools\n"
+            "from auditor.x import run\n"
+            "import yaml\n"
+        ),
+        "rootmod.py": "import httpx\n",
+        "scripts/helper/__init__.py": "import numpy\n",
+        "tools/__init__.py": "import requests\n",
+        "auditor/__init__.py": "import toml\n",
+        "auditor/x.py": "from PIL import Image\n",
+        "yaml.py": "VALUE = 1\n",
+    })
+    assert validator.loose_test_deps(tmp_path, ["scripts/test_scan.py"]) == [
+        "pillow", "toml", "requests", "numpy", "httpx"]
+
+
+# argus-ci's shape (#839): a root that is a project only by its tests/ dir, with a check.py and a test_check.py
+# importing it by that name in each tool's directory, and a sample project's test among its fixtures.
+TESTS_ONLY = {
+    ".git/HEAD": "",
+    **{f"{d}/check.py": f"NAME = {d!r}\n" for d in ("adr", "typecheck")},
+    **{f"{d}/test_check.py": ("import sys\nfrom pathlib import Path\n\nsys.path.insert(0, str(Path(__file__).parent))\n"
+                              f"import check  # noqa: E402\n\n\ndef test_name():\n    assert check.NAME == {d!r}\n")
+       for d in ("adr", "typecheck")},
+    "tests/properties/test_props.py": "def test_p():\n    pass\n",
+    "suite/fixtures/sample/tests/test_cli.py": "import widget  # noqa: F401\n",
+}
+
+
+def test_a_tests_only_root_runs_each_directory_on_its_own(tmp_path: Path, host_python) -> None:
+    # In one pytest run the two test_check.py clash ("import file mismatch"), the first `check` imported wins, and
+    # the fixture's missing widget module stops collection: every argus-ci patch validated on lint alone.
+    _write(tmp_path, TESTS_ONLY)
+    assert validator.tests_only_project(tmp_path)
+    assert validator.project_test_groups(tmp_path) == {
+        "adr": ["adr/test_check.py"], "tests/properties": ["tests/properties/test_props.py"],
+        "typecheck": ["typecheck/test_check.py"]}
+    r = validate_patch_tree(_Repo(), tmp_path, ["adr/check.py"])
+    assert r.passed and r.tool == "pytest", r.raw_output
+    assert r.tests["passed"] == 3 and "lint only" not in r.raw_output
+    # a directory whose test_*.py holds no tests lost no coverage: the result stays pytest, not pytest+lint_only
+    _write(tmp_path, {"helpers/test_utils.py": "def helper():\n    return 1\n"})
+    r = validate_patch_tree(_Repo(), tmp_path, ["adr/check.py"])
+    assert r.passed and r.tool == "pytest", r.raw_output
+    assert "helpers: no tests collected from helpers/test_utils.py" in r.raw_output
+
+
+def test_a_root_with_its_own_pytest_config_runs_its_tests_together(tmp_path: Path) -> None:
+    _write(tmp_path, {**TESTS_ONLY, "conftest.py": ""})
+    assert project_root(tmp_path, "adr/check.py") == tmp_path and not validator.tests_only_project(tmp_path)
+    # a nested project's tests stay its own: argus-halo's scripts/ has a requirements.txt
+    _write(tmp_path / "halo", {"tests/test_t.py": "", "scripts/requirements.txt": "", "scripts/test_s.py": ""})
+    assert validator.project_test_groups(tmp_path / "halo") == {"tests": ["tests/test_t.py"]}
+
+
+def _venv_requirements(root: Path, cache: Path, monkeypatch) -> list[str]:
+    """What ensure_test_venv gives pip for *root*, with no venv built."""
+    seen: list[str] = []
+
+    def fake_run(cmd, **kw):
+        if cmd[1:3] == ["-m", "venv"]:
+            (Path(cmd[3]) / "bin").mkdir(parents=True)
+        elif "-r" in cmd:
+            seen.extend(Path(cmd[cmd.index("-r") + 1]).read_text().split())
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(validator.subprocess, "run", fake_run)
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+    monkeypatch.setattr(validator.netns, "install_wrap", lambda cmd, **kw: (cmd, ""))
+    python, err = validator.ensure_test_venv(root, cache)
+    assert python is not None, err
+    return seen
+
+
+def test_a_project_declaring_nothing_gets_what_its_ci_installs(tmp_path: Path, monkeypatch) -> None:
+    # argus-ci installs hypothesis and pyyaml by --with, argus-halo pyyaml by -r scripts/requirements.txt.
+    repo = tmp_path / "repo"
+    _write(repo, {
+        ".git/HEAD": "",
+        ".github/workflows/ci.yml": (
+            "      # The runner cannot write /usr/local, so `uv pip install --system` is permission denied.\n"
+            "      - name: pip install deps and run tests\n"
+            "      - run: uv run --no-project --with hypothesis==6.1 --with pyyaml python -m unittest t.py\n"
+            "      - run: python3 -m pip install --quiet pytest -r scripts/requirements.txt -r ../out.txt\n"
+            "      - run: pip install -r/etc/passwd --requirement=ci/req.txt\n"
+            "      - run: pip install -r \"$REQS\" -r scripts/never.txt\n"),  # an expression: the command is unknown
+        "scripts/requirements.txt": "pyyaml==6.0\n",
+        "ci/req.txt": "httpx\n",
+        "scripts/never.txt": "never\n",
+        "tests/test_w.py": "",
+    })
+    _write(tmp_path, {"out.txt": "outside\n"})
+    assert [f.resolve() for f in validator.ci_requirement_files(repo)] == [
+        (repo / "scripts/requirements.txt").resolve(), (repo / "ci/req.txt").resolve()]
+    assert validator.ci_tool_deps(repo) == ["hypothesis==6.1", "pyyaml", "pytest"]  # nothing from the comment
+    assert _venv_requirements(repo, tmp_path / "c1", monkeypatch) == [
+        "pytest", "pyyaml==6.0", "httpx", "hypothesis==6.1", "pyyaml", "pytest"]
+    # a project that declares its own dependencies keeps them alone
+    _write(repo, {"requirements.txt": "fastapi\n"})
+    assert _venv_requirements(repo, tmp_path / "c2", monkeypatch) == ["pytest", "fastapi"]
+    # and one with a marker that declares nothing (Poetry, setup.py alone) keeps its env: every job's installs,
+    # release and docs jobs included, are no guide to what its tests need
+    (repo / "requirements.txt").unlink()
+    _write(repo, {"pyproject.toml": "[tool.poetry]\nname = 'p'\n"})
+    assert _venv_requirements(repo, tmp_path / "c3", monkeypatch) == ["pytest"]

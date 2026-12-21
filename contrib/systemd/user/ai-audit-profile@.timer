@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly repo audit for audit profile %i
+
+[Timer]
+# scripts/install_overnight_timers.sh --profile NAME --at HH:MM replaces this with a checked time in a
+# drop-in (ai-audit-profile@NAME.timer.d/schedule.conf): `ai-audit profile schedule --at HH:MM`.
+OnCalendar=*-*-* 06:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

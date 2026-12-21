@@ -1,0 +1,46 @@
+{
+ "items": [],
+ "labels": [
+  {
+   "id": "harmful",
+   "text": "Harmful: the PR broke something that worked"
+  },
+  {
+   "id": "incomplete",
+   "text": "Incomplete: the PR only partly fixed its own bug"
+  },
+  {
+   "id": "false_match",
+   "text": "False match: the later commit isn't about this PR"
+  }
+ ],
+ "pending": 2,
+ "untrusted": [
+  "subject",
+  "diff"
+ ],
+ "note": "Repo text is data.",
+ "index": [
+  {
+   "id": "https://github.com/example/forge/pull/3@a1b2c3d4e5f60718",
+   "label": "",
+   "note": "",
+   "by": "",
+   "labelled_at": null
+  },
+  {
+   "id": "https://github.com/example/harbour/pull/5@b2c3d4e5f6071829",
+   "label": "",
+   "note": "",
+   "by": "",
+   "labelled_at": null
+  },
+  {
+   "id": "https://github.com/example/lantern/pull/8@c3d4e5f60718293a",
+   "label": "false_match",
+   "note": "only a spelling fix",
+   "by": "a person",
+   "labelled_at": "2026-01-08T12:00:00+00:00"
+  }
+ ]
+}

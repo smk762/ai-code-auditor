@@ -2,11 +2,16 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from tests.test_wiki import FakeClient
 from wiki import build as build_mod
+from wiki.batch import Runner
 
 
 def test_top_index_survives_a_write_that_dies_halfway(tmp_path: Path, monkeypatch) -> None:
@@ -16,13 +21,14 @@ def test_top_index_survives_a_write_that_dies_halfway(tmp_path: Path, monkeypatc
     build_mod._write_top_index(tmp_path)
     before = (root / "INDEX.json").read_text()
 
-    real = Path.write_text
+    real_fsync = os.fsync
 
-    def dies_halfway(self, data, *a, **kw):  # a crash / full disk mid-write
-        real(self, data[: len(data) // 2], *a, **kw)
-        raise OSError("No space left on device")
+    def full_disk(fd):  # a crash / full disk once the temp file holds data, before the rename
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("No space left on device")
+        real_fsync(fd)
 
-    monkeypatch.setattr(Path, "write_text", dies_halfway)
+    monkeypatch.setattr(os, "fsync", full_disk)
     with pytest.raises(OSError):
         build_mod._write_top_index(tmp_path)
     monkeypatch.undo()
@@ -63,6 +69,35 @@ def test_write_repo_ignores_a_malformed_previous_index(tmp_path: Path, previous)
     assert idx["repo"] == "svc" and idx["pages"] == []
 
 
+def test_public_variant_keeps_raw_drafts_and_dropped_claims_out_of_the_export(tmp_path: Path, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    class _Rep:
+        def to_dict(self):
+            return {}
+
+    monkeypatch.setattr(build_mod.citations, "drop_failed_claims",
+                        lambda text, root: ("# Public page\n", ["internal claim that failed citation"]))
+    monkeypatch.setattr(build_mod.citations, "check", lambda md, root: _Rep())
+    monkeypatch.setattr(build_mod.citations, "cited_files", lambda *a, **k: {})
+    monkeypatch.setattr(build_mod.citations, "cited_ranges", lambda *a, **k: {})
+    report = build_mod.BuildReport(repos={"svc": build_mod.RepoResult("svc")})
+    checked = {"cid": SimpleNamespace(ok=True, text="RAW SECRET DRAFT", error="", stop_reason="")}
+    c = {"repo": SimpleNamespace(path=str(tmp_path)), "root": tmp_path,
+         "verify": {"overview": "cid"}, "requested": {"overview"}}
+    assert build_mod._write_repo("svc", c, checked, report, tmp_path, public=True) == ["overview"]
+    public = tmp_path / "wiki" / "_public" / "svc"
+    idx = json.loads((public / "INDEX.json").read_text())
+    page = next(p for p in idx["pages"] if p["slug"] == "overview")
+    blob = (public / "overview.md").read_text()
+    assert "RAW SECRET DRAFT" not in blob and "internal claim" not in blob
+    assert page["dropped_claims"] == [] and page["dropped_claim_count"] == 1
+    assert not (tmp_path / "wiki" / "_raw_public").exists()
+    # every regular file, not only *.md: INDEX.json and any other extension must not hold the draft or claim
+    raw = "".join(p.read_text() for p in tmp_path.rglob("*") if p.is_file())
+    assert "RAW SECRET DRAFT" not in raw and "internal claim" not in raw
+
+
 def test_public_build_does_not_scan_notes_for_skipped_repos(tmp_path: Path, monkeypatch) -> None:
     from auditor.config import RepoConfig
     from wiki import notes as notes_mod
@@ -86,3 +121,77 @@ def test_public_build_does_not_scan_notes_for_skipped_repos(tmp_path: Path, monk
     assert scanned == ["argus-good"]
     assert rep.repos["argus-private"].skipped == "not a public argus repo"
     assert rep.repos["voluptas"].skipped == "not a public argus repo"
+
+
+def test_a_cut_short_draft_is_asked_again_on_the_next_build(ecosystem: Path) -> None:
+    """A draft that stopped at max_tokens was stored and served from the store on every rerun, so the page
+    failed until someone cleared the store by hand."""
+    fake = FakeClient()
+    original = fake.messages.batches.results
+
+    def cut_overview_drafts(bid):
+        for e in original(bid):
+            if e.custom_id.startswith("d-svc-overview"):
+                msg = SimpleNamespace(**{**vars(e.result.message), "stop_reason": "max_tokens"})
+                e = SimpleNamespace(custom_id=e.custom_id, result=SimpleNamespace(type="succeeded", message=msg))
+            yield e
+
+    fake.messages.batches.results = cut_overview_drafts
+    rep = build_mod.build(["svc"], ecosystem, runner=Runner(ecosystem, client=fake, poll_s=0))
+    assert rep.repos["svc"].pages_failed == {"overview": "draft: max_tokens"}
+
+    fake.messages.batches.results = original  # the model answers in full this time
+    rep = build_mod.build(["svc"], ecosystem, runner=Runner(ecosystem, client=fake, poll_s=0))
+    assert "overview" in rep.repos["svc"].pages_written and not rep.repos["svc"].pages_failed
+
+
+def test_incremental_build_never_reuses_a_page_file_outside_the_wiki(ecosystem: Path) -> None:
+    # pack-ai-code-auditor-aadb2621f4
+    fake = FakeClient()
+    build_mod.build(["svc"], ecosystem, runner=Runner(ecosystem, client=fake, poll_s=0))
+    secret = ecosystem / "secret.md"
+    secret.write_text("LEAKED PAGE\n")
+    idx_path = ecosystem / "wiki" / "svc" / "INDEX.json"
+    idx = json.loads(idx_path.read_text())
+    for page in idx["pages"]:
+        if page["slug"] == "overview":
+            page["file"] = "../../secret.md"
+    idx_path.write_text(json.dumps(idx))
+    build_mod.build(["svc"], ecosystem, runner=Runner(ecosystem, client=fake, poll_s=0),
+                    pages={"svc": {"architecture"}})
+    kept = {p["slug"]: p for p in json.loads(idx_path.read_text())["pages"]}
+    assert kept.get("overview", {}).get("file") != "../../secret.md"
+
+
+def test_requested_page_without_verification_id_is_reported_failed(tmp_path: Path) -> None:
+    d = tmp_path / "wiki" / "_public" / "svc"
+    d.mkdir(parents=True)
+    (d / "INDEX.json").write_text(json.dumps({"pages": [{"slug": "overview", "file": "overview.md"}]}))
+    (d / "overview.md").write_text("# old\n")
+    report = build_mod.BuildReport(repos={"svc": build_mod.RepoResult("svc")})
+    c = {"repo": SimpleNamespace(path=str(tmp_path)), "root": tmp_path, "verify": {},
+         "requested": {"overview"}}
+    build_mod._write_repo("svc", c, {}, report, tmp_path, public=True)
+    assert "overview" in report.repos["svc"].pages_failed
+
+
+def test_missing_draft_result_records_page_failure_instead_of_keyerror(
+    ecosystem: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """pack-ai-code-auditor-196915ca7b: if runner.run('drafts', ...) omits one page's dcid, build must
+    record a pages_failed entry for that page rather than crashing with KeyError."""
+    fake = FakeClient()
+    runner = Runner(ecosystem, client=fake, poll_s=0)
+    real_run = runner.run
+
+    def drop_overview_draft(stage, reqs):
+        out, st = real_run(stage, reqs)
+        if stage == "drafts":
+            out = {cid: r for cid, r in out.items() if not cid.startswith("d-svc-overview")}
+        return out, st
+
+    monkeypatch.setattr(runner, "run", drop_overview_draft)
+    rep = build_mod.build(["svc"], ecosystem, runner=runner)
+    assert "overview" in rep.repos["svc"].pages_failed
+    assert "missing" in rep.repos["svc"].pages_failed["overview"]
+    assert "architecture" in rep.repos["svc"].pages_written

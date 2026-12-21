@@ -15,11 +15,14 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import PathRefused, safe_join
 from argus_cortex.timestamps import utc_now_iso
 
+from auditor import secret_screen
 from auditor.fsutil import atomic_write_text
-from auditor.repo_resolver import resolve_scan_root
+from auditor.repo_resolver import RESOLVE_ERRORS, resolve_scan_root
 from auditor.spend_ledger import BudgetExceeded, get_ledger
+from auditor.textio import LENIENT_TEXT
 from wiki import citations, notes as notes_mod, pages as pages_mod
 from wiki.batch import LANE, Request, Runner, StageStats, estimate_usd, request_id
 from wiki.findings import build_findings_page
@@ -40,7 +43,7 @@ def wiki_dir(output_dir: str | Path) -> Path:
 
 def _git(path: Path, *args: str) -> str | None:
     try:
-        r = subprocess.run(["git", "-C", str(path), *args], capture_output=True, text=True, timeout=10)
+        r = subprocess.run(["git", "-C", str(path), *args], capture_output=True, timeout=10, **LENIENT_TEXT)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if r.returncode != 0:
@@ -84,13 +87,6 @@ def _stage(report: BuildReport, name: str, st: StageStats) -> None:
     report.cost_usd += st.cost_usd
 
 
-def load_index(output_dir: str | Path, repo: str) -> dict[str, Any] | None:
-    try:
-        return json.loads((wiki_dir(output_dir) / repo / "INDEX.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-
 def _write_top_index(output_dir: str | Path) -> None:
     root = wiki_dir(output_dir)
     repos = {}
@@ -118,6 +114,9 @@ def build(repo_names: list[str] | None, output_dir: str | Path, *, mode: str = "
 
     ``pages`` limits the build to some pages per repo (incremental rebuilds, wiki/refresh.py);
     pages not listed keep their current version and index entry."""
+    from auditor.profile import refuse
+
+    refuse("a wiki build")  # public or suite-only (auditor/profile.py)
     from auditor.config import load_ecosystem_config
 
     out = Path(output_dir)
@@ -127,7 +126,7 @@ def build(repo_names: list[str] | None, output_dir: str | Path, *, mode: str = "
         raise ValueError(f"unknown or disabled repos: {', '.join(unknown)}")
     repos = [enabled[n] for n in (repo_names or sorted(enabled))]
     report = BuildReport(dry_run=dry_run)
-    scrub = lambda s: s  # noqa: E731
+    scrub = lambda s: s
     eco_text = None
     if public:
         from wiki.public import public_inputs
@@ -147,7 +146,12 @@ def build(repo_names: list[str] | None, output_dir: str | Path, *, mode: str = "
             continue
         try:
             jobs, cached, oversize = notes_mod.scan_notes(repo, out)
-        except Exception as exc:  # noqa: BLE001 — e.g. mirror missing; other repos go on
+        except RESOLVE_ERRORS as exc:  # e.g. mirror missing or unreadable: expected; other repos go on
+            logger.warning("wiki build: can't scan %s: %s", repo.name, exc)
+            res.skipped = f"cannot scan: {type(exc).__name__}: {exc}"[:300]
+            continue
+        except Exception as exc:  # anything else is a bug; other repos still go on
+            logger.warning("wiki build: can't scan %s: %s", repo.name, exc, exc_info=True)
             res.skipped = f"cannot scan: {type(exc).__name__}: {exc}"[:300]
             continue
         res.notes_cached, res.oversize = cached, oversize
@@ -189,8 +193,10 @@ def build(repo_names: list[str] | None, output_dir: str | Path, *, mode: str = "
         if not repo_notes:
             res.skipped = "no file notes"
             continue
-        structure = scrub(structure_block(repo))
-        context = scrub(pages_mod.repo_context(repo, repo_notes, structure, ecosystem_text=eco_text))
+        raw_structure = structure_block(repo)
+        structure = scrub(raw_structure)
+        # scrubbed block by block, so a block scrubbing leaves alone stays byte-identical to the internal one
+        context = pages_mod.context_blocks(repo, repo_notes, raw_structure, ecosystem_text=eco_text, scrub=scrub)
         wanted = [p for p in pages_mod.PAGES if pages is None or p in pages.get(repo.name, set())]
         ctx[repo.name] = {"repo": repo, "structure": structure, "root": resolve_scan_root(repo), "drafts": {},
                           "requested": set(wanted)}
@@ -205,13 +211,19 @@ def build(repo_names: list[str] | None, output_dir: str | Path, *, mode: str = "
         report.stopped = str(exc)
         return report
     _stage(report, "drafts", st)
+    # an unusable draft (cut short, refused) is stored by the runner like any reply: drop it, as the notes stage
+    # does, or every rerun would be served the same failure from the store instead of asking again
+    runner.forget([cid for cid, d in drafts.items() if not d.ok and not d.unpaid])  # an uncharged one stays owed
 
     # ── 3. check-and-fix ─────────────────────────────────────────────────────
     verify_reqs: list[Request] = []
     for name, c in ctx.items():
         c["verify"] = {}
         for page, dcid in c["drafts"].items():
-            d = drafts[dcid]
+            d = drafts.get(dcid)
+            if d is None:
+                report.repos[name].pages_failed[page] = "draft: missing result"
+                continue
             if not d.ok:
                 report.repos[name].pages_failed[page] = f"draft: {d.error or d.stop_reason}"
                 continue
@@ -226,6 +238,7 @@ def build(repo_names: list[str] | None, output_dir: str | Path, *, mode: str = "
         report.stopped = str(exc)
         return report
     _stage(report, "verify", st)
+    runner.forget([cid for cid, r in checked.items() if not r.ok and not r.unpaid])  # a failed check: asked again
 
     # ── 4. citation pass + write ─────────────────────────────────────────────
     for name, c in ctx.items():
@@ -246,11 +259,14 @@ def _estimate_pages(repos, report: BuildReport, out: Path, jobs_by_repo, batch: 
             continue
         repo_notes = notes_mod.load_notes(repo, out)
         structure = structure_block(repo)
-        context = pages_mod.repo_context(repo, repo_notes, structure) + "x" * (EST_NOTE_CHARS * len(jobs_by_repo.get(repo.name, [])))
+        blocks = pages_mod.context_blocks(repo, repo_notes, structure)
+        blocks[1] += "x" * (EST_NOTE_CHARS * len(jobs_by_repo.get(repo.name, [])))
+        context = "".join(blocks)
         for page in pages_mod.PAGES:
             if pages is not None and page not in pages.get(repo.name, set()):
                 continue
-            total += estimate_usd(pages_mod.draft_params(page, context), EST_OUTPUT["draft"], batch=batch)
+            # priced as uncached input: what a build costs with no cache hit at all (estimates run high)
+            total += estimate_usd(pages_mod.draft_params(page, blocks), EST_OUTPUT["draft"], batch=batch)
             # check-and-fix sends structure + cited code (~1/3 of the context) + the draft
             fake = pages_mod.verify_params(page, "x" * 24_000, structure, "x" * (len(context) // 3))
             total += estimate_usd(fake, EST_OUTPUT["verify"], batch=batch)
@@ -264,12 +280,14 @@ def _write_repo(name: str, c: dict[str, Any], checked: dict, report: BuildReport
     d = wiki_dir(out) / "_public" / name if public else wiki_dir(out) / name
     d.mkdir(parents=True, exist_ok=True)
     try:
-        prev_pages = json.loads((d / "INDEX.json").read_text(encoding="utf-8")).get("pages", [])
+        prev_idx = json.loads((d / "INDEX.json").read_text(encoding="utf-8"))
+        prev_pages = prev_idx.get("pages", []) if isinstance(prev_idx, dict) else []
         # only entries naming a slug and a file can be reused; a malformed index counts as none
         previous = {p["slug"]: p for p in prev_pages
                     if isinstance(p, dict) and isinstance(p.get("slug"), str) and isinstance(p.get("file"), str)}
+        prev_attempted = prev_idx.get("attempted_at") if isinstance(prev_idx, dict) else None
     except (OSError, ValueError, AttributeError, TypeError):
-        previous = {}
+        previous, prev_attempted = {}, None
     base = Path(repo.path) if "://" not in (repo.path or "") else root
     sha, branch = _git(base, "rev-parse", "HEAD"), _git(base, "rev-parse", "--abbrev-ref", "HEAD")
     entries: dict[str, dict[str, Any]] = {}
@@ -277,7 +295,11 @@ def _write_repo(name: str, c: dict[str, Any], checked: dict, report: BuildReport
 
     for page, (title, _brief) in pages_mod.PAGES.items():
         if page not in c.get("requested", set(pages_mod.PAGES)):
-            if page in previous and (d / previous[page]["file"]).is_file():
+            try:
+                kept = page in previous and safe_join(d, previous[page]["file"], label="page file").is_file()
+            except PathRefused:
+                kept = False
+            if kept:
                 entries[page] = previous[page]  # not part of this (incremental) build: unchanged
             continue
         cid = c["verify"].get(page)
@@ -285,15 +307,26 @@ def _write_repo(name: str, c: dict[str, Any], checked: dict, report: BuildReport
         if r is None or not r.ok:
             if r is not None:
                 res.pages_failed[page] = f"check-and-fix: {r.error or r.stop_reason}"
-            if page in previous and (d / previous[page]["file"]).is_file():
+            else:  # no verification result (its draft failed, or the id is gone): still a failure
+                res.pages_failed.setdefault(page, "check-and-fix: no verification result")
+            try:
+                kept = page in previous and safe_join(d, previous[page]["file"], label="page file").is_file()
+            except PathRefused:
+                kept = False
+            if kept:
                 entries[page] = previous[page] | {"stale": True}
             continue
         # keep the checked text before the citation pass, so a checker change can be
-        # re-applied later without paying for the model calls again
-        raw_dir = wiki_dir(out) / ("_raw_public" if public else "_raw") / name
-        raw_dir.mkdir(parents=True, exist_ok=True)
-        (raw_dir / f"{page}.md").write_text(r.text or "", encoding="utf-8")
-        md, dropped = citations.drop_failed_claims(r.text or "", root)
+        # re-applied later without paying for the model calls again. The public tree
+        # gets only the citation-checked page: the raw draft and the dropped claim
+        # strings are internal.
+        # model prose, served and exported: a credential that slipped past the request screen stops here (#759)
+        raw_text = secret_screen.redact(r.text or "", where=f"wiki {name}/{page}")
+        if not public:
+            raw_dir = wiki_dir(out) / "_raw" / name
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            (raw_dir / f"{page}.md").write_text(raw_text, encoding="utf-8")
+        md, dropped = citations.drop_failed_claims(raw_text, root)
         rep = citations.check(md, root)
         (d / f"{page}.md").write_text(md, encoding="utf-8")
         written.append(page)
@@ -301,7 +334,9 @@ def _write_repo(name: str, c: dict[str, Any], checked: dict, report: BuildReport
         res.dropped_claims += len(dropped)
         entries[page] = {"slug": page, "title": title, "file": f"{page}.md", "generated_at": utc_now_iso(),
                          "source_sha": sha, "words": len(md.split()), "citations": rep.to_dict(),
-                         "dropped_claims": dropped[:30], "cited_files": citations.cited_files(md, root),
+                         "dropped_claims": [] if public else dropped[:30],
+                         "dropped_claim_count": len(dropped),
+                         "cited_files": citations.cited_files(md, root),
                          "cited_ranges": citations.cited_ranges(md, root),
                          "generator": "llm", "model": pages_mod.PAGE_MODEL}
 
@@ -312,8 +347,15 @@ def _write_repo(name: str, c: dict[str, Any], checked: dict, report: BuildReport
                                   "generated_at": utc_now_iso(), "source_sha": sha, "generator": "data",
                                   "citations": citations.check(fmd, root).to_dict(), "cited_files": {}}
     order = list(pages_mod.PAGES) + [FINDINGS_SLUG]
+    # every page this build tried, including one that failed and left no entry: a retry waits out the interval
+    attempted = {k: v for k, v in (prev_attempted or {}).items()
+                 if isinstance(k, str) and isinstance(v, str)} if isinstance(prev_attempted, dict) else {}
+    tried = utc_now_iso()
+    for page in c.get("requested", set(pages_mod.PAGES)):
+        attempted[page] = tried
     index = {
-        "repo": name, "branch": branch, "source_sha": sha, "built_at": utc_now_iso(), "variant": "public" if public else "internal",
+        "repo": name, "branch": branch, "source_sha": sha, "built_at": tried, "attempted_at": attempted,
+        "variant": "public" if public else "internal",
         "models": {"notes": notes_mod.NOTES_MODEL, "pages": pages_mod.PAGE_MODEL, "effort": pages_mod.PAGE_EFFORT},
         "notes": {"cached": res.notes_cached, "written": res.notes_written, "failed": res.notes_failed,
                   "oversize_skipped": res.oversize},

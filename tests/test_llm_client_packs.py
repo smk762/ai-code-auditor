@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from auditor.contracts import CodeUnit
-from auditor.llm_client import _heuristic_findings, _parse_findings_json, _safe_line
+from auditor.llm_client import _heuristic_findings, _parse_findings_json, finding_line
 
 
 def _unit(text: str, start: int = 10) -> CodeUnit:
@@ -18,13 +18,49 @@ def _kinds(text: str) -> dict[str, int]:
 
 
 @pytest.mark.parametrize("value", [float("inf"), float("-inf")])
-def test_safe_line_infinite_falls_back(value):
-    assert _safe_line(value, 7) == 7
+def test_an_infinite_line_falls_back(value):
+    assert finding_line(value, _unit("x", start=7)) == 7
 
 
 def test_overflowing_line_in_llm_json_does_not_abort_parsing():
-    findings = _parse_findings_json('[{"title": "a", "line": 1e999}, {"title": "b", "line": 3}]', _unit("x"))
-    assert [(f.title, f.line) for f in findings] == [("a", 10), ("b", 3)]
+    findings = _parse_findings_json('[{"title": "a", "line": 1e999}, {"title": "b", "line": 3}]', _unit("x\ny\nz"))
+    assert [(f.title, f.line) for f in findings] == [("a", 10), ("b", 12)]
+
+
+_CODE = "def f(p):\n    x = load(p)\n    save(x,  p)\n    save(x,  p)\n    return JSONResponse(status_code=503)"
+
+
+@pytest.mark.parametrize("value,line", [
+    (2, 11), (2.0, 11), ("2", 11), ("L2", 11), ("lines 2-4", 11), ("2-3, 5", 11),  # counted from the unit's top
+    ("return JSONResponse(status_code=503)", 14), ("`x  = load(p)`", 11),  # quoted code
+    ("x = load(p) ... save", 11), ("x = load(p); save(x, p)", 11), ("x = load(p)\nsave(x, p)", 11),
+    ("save(x, p)", 10), ("return Missing(status_code=503)", 10), ("return", 10),  # twice, absent, too short
+    (0, 10), (-1, 10), (6, 10), (9999, 10), (None, 10), ([], 10), ("", 10),  # outside the unit, or no line
+])
+def test_a_models_line_is_placed_in_the_file(value, line):
+    assert finding_line(value, _unit(_CODE)) == line
+
+
+def test_a_line_of_stitched_module_code_is_placed_in_its_own_run():
+    unit = _unit("A = 1\nB = 2\nC = 3", start=4)
+    unit.ast_features["segments"] = [[4, 5], [40, 40]]
+    assert [finding_line(n, unit) for n in (1, 2, 3)] == [4, 5, 40]
+
+
+def test_a_cached_reply_follows_a_unit_that_moved(tmp_path, monkeypatch):
+    # The review key hashes the unit's text, not its place, so a move is a cache hit. The stored
+    # reply still counts lines from the top of that text; analyze_code must place them in the file
+    # the unit now occupies, not where it sat when the reply was cached.
+    from auditor.llm_cache import ReviewCache
+
+    reply = '[{"title": "a", "line": 2}]'
+    calls = []
+    client = _ollama("http://packs-cache/api/generate")
+    client.cache = ReviewCache(tmp_path / "cache.db", ttl_days=1)
+    monkeypatch.setattr(client, "generate", lambda prompt, **kw: calls.append(prompt) or reply)
+    placed = [client.analyze_code(_unit(_CODE, start=s))[0].line for s in (10, 500)]
+    assert len(calls) == 1 and client.cache_hits == 1
+    assert placed == [11, 501]
 
 
 @pytest.mark.parametrize("text", [

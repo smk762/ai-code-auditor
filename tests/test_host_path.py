@@ -33,18 +33,27 @@ def test_every_loader_expands_the_checked_in_config(monkeypatch: pytest.MonkeyPa
     monkeypatch.setenv("AI_AUDIT_HOST_HOME", "/home/host")
     repos = {r.name: r.path for r in load_ecosystem_config(ROOT / "config/ecosystem.yaml").repos}
     cfg = load_mirrors_config(ROOT / "config/repo_mirrors.yaml")
-    assert repos == {m["name"]: m["path"] for m in cfg["mirrors"]}
-    assert all(p.startswith("/home/host/") for p in [*repos.values(), cfg["mirror_root"]])
+    mirrors = {m["name"]: m["path"] for m in cfg["mirrors"]}
+    # The scan loader drops enabled: false. Those repos stay in the mirror set, and their paths still expand.
+    raw = yaml.safe_load((ROOT / "config/ecosystem.yaml").read_text(encoding="utf-8"))
+    disabled = {r["name"] for r in raw["repos"] if r.get("enabled") is False}
+    assert repos == {n: p for n, p in mirrors.items() if n not in disabled}
+    assert set(mirrors) - set(repos) == disabled
+    assert all(p.startswith("/home/host/") for p in [*mirrors.values(), cfg["mirror_root"]])
     assert Path(repos["ai-code-auditor"]) in git_ops.scan_source_paths()
 
 
 def test_compose_passes_the_hosts_home_to_every_service() -> None:
     services = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))["services"]
-    assert all("AI_AUDIT_HOST_HOME=${HOME}" in s["environment"] for s in services.values())
+    services.pop("audit-web")  # nginx over static files: it runs none of this code and reads no config
+    assert services and all("AI_AUDIT_HOST_HOME=${HOME}" in s["environment"] for s in services.values())
+
+
+SHIPPED_TEXT = {".py", ".yaml", ".yml", ".sh", ".md", ".service", ".timer", ".json", ".toml", ".ini", ".cfg", ".env"}
 
 
 def test_no_home_directory_is_checked_in() -> None:
     shipped = [ROOT / "docker-compose.yml", ROOT / "CLAUDE.md", ROOT / "AGENTS.md",
                *(p for d in ("auditor", "conductor", "config", "contrib", "scripts")
-                 for p in (ROOT / d).rglob("*") if p.suffix in {".py", ".yaml", ".sh", ".md", ".service", ".timer"})]
-    assert not [str(p) for p in shipped if "/home/smk" in p.read_text(encoding="utf-8")]
+                 for p in (ROOT / d).rglob("*") if p.suffix in SHIPPED_TEXT)]
+    assert not [str(p) for p in shipped if "/home/smk" in p.read_text(encoding="utf-8", errors="replace")]

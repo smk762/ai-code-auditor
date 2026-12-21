@@ -56,7 +56,7 @@ def built(tmp_path: Path, monkeypatch) -> tuple[Path, Path]:
         auth_code_env = "AI_AUDIT_AUTH_CODE"
 
     monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(out))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "http://audit.example")
     return out, repo
 
@@ -161,7 +161,7 @@ def test_ask_rejects_bad_input_and_handles_refusal(built, claude) -> None:
 def test_ask_endpoint(client: TestClient, built, claude, monkeypatch) -> None:
     out, _ = built
     monkeypatch.setattr("wiki.ask._anthropic", lambda model, effort, ctx, q, client=None: (
-        "Built by `create_app` [app.py:L9-L11].", "end_turn", 0.002))
+        "## Storage\n\nBuilt by `create_app` [app.py:L9-L11].", "end_turn", 0.002))
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "tok")
     assert client.post("/audit/wiki/svc/ask", json={"question": "how?"}).status_code == 401
     h = {"X-API-Token": "tok"}
@@ -169,6 +169,7 @@ def test_ask_endpoint(client: TestClient, built, claude, monkeypatch) -> None:
     assert r.status_code == 200
     body = r.json()
     assert "create_app" in body["answer_html"] and body["source_sha"]
+    assert 'id="answer-storage"' in body["answer_html"]  # the page it is shown on may have a "Storage" section too
     assert client.post("/audit/wiki/nope/ask", json={"question": "q"}, headers=h).status_code == 404
     assert client.post("/audit/wiki/svc/ask", json={"question": ""}, headers=h).status_code == 422
 

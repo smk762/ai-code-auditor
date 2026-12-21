@@ -83,3 +83,14 @@ def test_the_hold_counts_only_packs_that_could_close_as_not_reported() -> None:
     assert p["closures"] == []
     forced = pack_gc.plan_architecture(entries, [], {"unread", "read"}, unread_repos={"unread"}, force=True)
     assert len(forced["closures"]) == 12
+
+
+@pytest.mark.parametrize("where", ["no_git_dir", "no_ref"])
+def test_an_unreadable_mirror_lists_as_unknown_not_empty(tmp_path: Path, where: str) -> None:
+    repo = tmp_path / "m"
+    repo.mkdir()
+    if where == "no_ref":
+        _git(repo, "init", "-q")  # a .git with no commit: neither origin/dev nor HEAD resolves
+    m = Mirror(repo)
+    assert not m.ok
+    assert m.files() is None  # unknown: never the empty listing of a repo with no files

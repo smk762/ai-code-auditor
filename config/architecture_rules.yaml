@@ -29,7 +29,7 @@ rules:
     severity: HIGH
     forbid:
       - from_roles: [library]
-        to_roles: [worker, ui, tooling]
+        to_roles: [worker, ui, tooling, gateway]
 
 # Service roles for the Argus suite + shared dependencies.
 service_roles:
@@ -81,6 +81,9 @@ service_roles:
     role: worker
   - name: argus-scout
     role: worker
+  # the acting agent: acts only through its own broker (planning; nothing acts yet)
+  - name: argus-squire
+    role: worker
   # the maintainers' release broadcaster (its own loopback UI), not a UI over a worker
   - name: argus-herald
     role: tooling
@@ -93,7 +96,10 @@ service_roles:
   - name: argus-pkg-template
     role: tooling
   - name: agent-composer
-    role: worker
+    # The suite's chat/RAG gateway: rag-chat serves its own pages (chat, history, API keys,
+    # generate, Pipeline Lab, guard, voice) next to the APIs, so it is not a headless worker
+    # (ui_in_worker applies to worker/orchestrator roles only).
+    role: gateway
   - name: voluptas
     role: worker
   - name: dragonhound-site
@@ -219,14 +225,26 @@ call_graph_rules:
     - from: argus-realms
       to: argus-iris
       note: "Bake runner checks GET /health and warms comfyui (POST /services/comfyui/warm; IRIS_URL, curl)"
+    # `from: "*"`: any repo may call it, except a library (argus-cortex calls no service; #346)
     - from: "*"
       to: agent-composer
       note: "Suite consumes chat/RAG via agent-composer"
-    - from: "*"
-      to: argus-cortex
-      note: "Shared taxonomy / wire schemas"
+    # No edge to argus-cortex: it is a library on PyPI, runs no server and has no image. Callers import
+    # it; its CORTEX_*_URL settings are store URLs (Postgres, Qdrant, S3), not a cortex service (#346).
 
+  # Matched as substrings, first entry first (ecosystem/call_graph_analyzer.py): a narrower fragment must
+  # come before a broader one it contains.
   service_url_env_vars:
+    # argus-retina's detectors under their callers' names (ARGUS_CURATOR_NUDENET_URL, PROOF_NUDENET_URL,
+    # _ERAX_URL, _WATERMARK_URL, LENS_OCR_URL): before CURATOR, DARKROOM and LENS, which they contain.
+    - env_fragment: NUDENET
+      service: argus-retina
+    - env_fragment: _ERAX_URL
+      service: argus-retina
+    - env_fragment: _WATERMARK_URL
+      service: argus-retina
+    - env_fragment: LENS_OCR
+      service: argus-retina
     - env_fragment: AGENT_COMPOSER
       service: agent-composer
     - env_fragment: RAG_
@@ -235,26 +253,34 @@ call_graph_rules:
       service: voluptas
     - env_fragment: VOLUPTAS
       service: voluptas
-    - env_fragment: ARGUS_CORTEX
-      service: argus-cortex
     - env_fragment: DARKROOM
       service: argus-darkroom
     - env_fragment: CURATOR
       service: argus-curator
     - env_fragment: LENS
       service: argus-lens
+    # argus-iris: the broker URL every lessee is given (ARGUS_GPU_BROKER_URL) and the names its own
+    # tools and Realms use (IRIS_URL, IRIS_BROKER_URL). IRIS_AGENT_URL is iris's node agent, inside
+    # argus-iris, so it is left unmapped.
+    - env_fragment: GPU_BROKER
+      service: argus-iris
+    - env_fragment: IRIS_URL
+      service: argus-iris
+    - env_fragment: IRIS_BROKER_URL
+      service: argus-iris
+    # argus-atlas's API as its callers name it. Narrower than ATLAS: atlas's own ATLAS_OVERPASS_URL,
+    # ATLAS_DEM_DIR and the like are not calls to atlas.
+    - env_fragment: ATLAS_URL
+      service: argus-atlas
 
 domain_ownership:
   - domain: taxonomy_and_wire_schema
     description: "Shared Argus taxonomy and versioned wire schemas — owned by argus-cortex"
     owner: argus-cortex
     severity: HIGH
-    forbidden_in:
-      - argus-cull
-      - argus-safelight
-      - argus-lightbox
-      - argus-sightline
-      - argus-assay
+    # every repo that consumes cortex, not just the UIs (#346). Inert until the duplicate scan infers
+    # this domain from a cluster's symbols (patterns/extraction_candidate_builder.py _DOMAIN_RULES).
+    forbidden_in_roles: [ui, worker, tooling, gateway]
 
   - domain: comfyui_runtime
     description: "ComfyUI process and GPU sidecar control — owned by voluptas"

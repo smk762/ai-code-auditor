@@ -1,0 +1,378 @@
+{
+ "generated_at": "2026-01-10T06:00:00+00:00",
+ "profile": null,
+ "defines": {
+  "unit": {
+   "text": "Trust is held per agent and risk tier.",
+   "source": "auditor/autonomy.py"
+  },
+  "tiers": [
+   {
+    "tier": "LOW",
+    "severities": [
+     "LOW",
+     "INFO"
+    ],
+    "n": 30,
+    "failure_rate_bound": 0.095,
+    "tolerance": 0.06,
+    "meaning": "30 clean merges in a row",
+    "source": "config/autonomy.yaml"
+   },
+   {
+    "tier": "MEDIUM",
+    "severities": [
+     "MEDIUM"
+    ],
+    "n": 45,
+    "failure_rate_bound": 0.095,
+    "tolerance": 0.06,
+    "meaning": "45 clean merges in a row",
+    "source": "config/autonomy.yaml"
+   },
+   {
+    "tier": "HIGH",
+    "severities": [
+     "HIGH",
+     "CRITICAL"
+    ],
+    "n": 60,
+    "failure_rate_bound": 0.095,
+    "tolerance": 0.05,
+    "meaning": "60 clean merges in a row",
+    "source": "config/autonomy.yaml"
+   }
+  ],
+  "identity": [
+   {
+    "where": "validate_patch",
+    "how": "the agent's own token",
+    "source": "auditor/agent_tokens.py"
+   }
+  ],
+  "harm": [
+   {
+    "rule": "A revert within 7 days breaks the run",
+    "source": "config/autonomy.yaml",
+    "applies": true,
+    "key": "revert"
+   },
+   {
+    "rule": "A fix-forward breaks it only when a person labels it harmful",
+    "source": "config/autonomy.yaml",
+    "applies": true,
+    "key": "label"
+   }
+  ],
+  "effectiveness": [
+   {
+    "rule": "A pack that comes back counts against the agent",
+    "source": "config/autonomy.yaml",
+    "applies": true,
+    "key": "signal"
+   },
+   {
+    "rule": "Disputed packs count too",
+    "source": "config/autonomy.yaml",
+    "applies": false,
+    "key": "disputed"
+   }
+  ],
+  "evidence_kinds": [
+   {
+    "kind": "repro",
+    "needs": "a test that fails on dev and passes with the fix",
+    "source": "auditor/evidence.py"
+   },
+   {
+    "kind": "waiver",
+    "needs": "a reason no test can show it",
+    "source": "auditor/evidence.py"
+   }
+  ],
+  "settings": [
+   {
+    "key": "ceiling",
+    "value": "merge",
+    "meaning": "the highest rank an agent can reach",
+    "source": "config/autonomy.yaml"
+   },
+   {
+    "key": "earn",
+    "value": {
+     "LOW": 30,
+     "MEDIUM": 45,
+     "HIGH": 60
+    },
+    "meaning": "the harm run merge needs",
+    "source": "config/autonomy.yaml"
+   },
+   {
+    "key": "tiers",
+    "value": [
+     "LOW",
+     "MEDIUM",
+     "HIGH"
+    ],
+    "meaning": "risk tiers, lowest first",
+    "source": "config/autonomy.yaml"
+   },
+   {
+    "key": "mature_days",
+    "value": 7,
+    "meaning": "days before a merged PR counts",
+    "source": "config/autonomy.yaml"
+   }
+  ]
+ },
+ "earned": {
+  "start": {
+   "rank": "pr",
+   "source": "config/autonomy.yaml"
+  },
+  "earn": [
+   {
+    "rule": "A harm run of N mature verified PRs",
+    "source": "config/autonomy.yaml"
+   },
+   {
+    "rule": "The rate of packs that came back is below the tolerance",
+    "source": "config/autonomy.yaml"
+   }
+  ],
+  "demote": [
+   {
+    "rule": "One harmful PR restarts the run",
+    "source": "config/autonomy.yaml"
+   },
+   {
+    "rule": "A failing gate that suspends drops every agent",
+    "source": "config/autonomy.yaml"
+   }
+  ],
+  "predecessors": [
+   {
+    "new": "claude-code:sonnet-demo",
+    "replaces": "claude-code:sonnet-old",
+    "rule": "starts one rank below it",
+    "source": "config/autonomy.yaml"
+   }
+  ],
+  "predecessor_rule": {
+   "rule": "A new model starts one rank below the one it replaces",
+   "source": "config/autonomy.yaml"
+  },
+  "cost": "Cost never moves a rank.",
+  "schedule": "The state is worked out every night."
+ },
+ "unlocks": {
+  "ranks": [
+   {
+    "rank": "report",
+    "order": 0,
+    "level": "report_only",
+    "permits": "Writes findings only",
+    "marks": [
+     "floor"
+    ],
+    "reached": "by demotion",
+    "source": "auditor/autonomy.py"
+   },
+   {
+    "rank": "pr",
+    "order": 1,
+    "level": "ready_pr",
+    "permits": "Opens PRs a person merges",
+    "marks": [
+     "default"
+    ],
+    "reached": "from the start",
+    "source": "auditor/autonomy.py"
+   },
+   {
+    "rank": "merge",
+    "order": 2,
+    "level": "auto_merge",
+    "permits": "The server merges on green CI",
+    "marks": [
+     "ceiling"
+    ],
+    "reached": "by its record",
+    "source": "auditor/autonomy.py"
+   }
+  ],
+  "tokens": {
+   "scopes": [
+    {
+     "scope": "work",
+     "permits": "claim packs, validate patches, ask for a merge",
+     "source": "auditor/agent_tokens.py"
+    }
+   ],
+   "work_routes": [
+    {
+     "method": "POST",
+     "route": "/audit/validate-patch",
+     "source": "auditor/agent_tokens.py"
+    }
+   ],
+   "max_scope_by_model": [
+    {
+     "model": "opus-demo",
+     "max_scope": "work",
+     "source": "config/models.yaml"
+    }
+   ],
+   "unlisted_model": "A model that isn't listed may hold none."
+  },
+  "model_tiers": {
+   "rules": [
+    {
+     "when": "a HIGH or security pack",
+     "tier": "HIGH",
+     "models": [
+      "opus-demo"
+     ],
+     "agents": [
+      "claude-code:opus-demo"
+     ],
+     "max_token_scope": [
+      "work"
+     ],
+     "source": "config/models.yaml"
+    },
+    {
+     "when": "any other pack",
+     "tier": "LOW",
+     "models": [
+      "sonnet-demo",
+      "grok-demo"
+     ],
+     "agents": [
+      "claude-code:sonnet-demo",
+      "fix-loop:grok-demo"
+     ],
+     "max_token_scope": [
+      "work",
+      "work"
+     ],
+     "comparison": "low-winter",
+     "source": "config/models.yaml"
+    }
+   ],
+   "comparisons": [
+    {
+     "name": "low-winter",
+     "tier": "LOW",
+     "salt": "low-winter",
+     "deal": "sha256",
+     "start": "2026-01-01",
+     "covers_pct": 100.0,
+     "rule": "half each by a hash of the pack id",
+     "note": "",
+     "sample": null,
+     "sample_per_arm": null,
+     "source": "config/comparisons.yaml:4",
+     "arms": [
+      {
+       "agent": "claude-code:opus-demo",
+       "model": "opus-demo",
+       "share_pct": 50.0,
+       "stop": null,
+       "night_budget_usd": null,
+       "max_token_scope": "work",
+       "outside": false,
+       "source": "config/comparisons.yaml:9"
+      },
+      {
+       "agent": "fix-loop:grok-demo",
+       "model": "grok-demo",
+       "share_pct": 50.0,
+       "stop": null,
+       "night_budget_usd": 5.0,
+       "max_token_scope": "work",
+       "outside": true,
+       "source": "config/comparisons.yaml:11"
+      }
+     ]
+    }
+   ],
+   "comparisons_source": "config/comparisons.yaml",
+   "comparisons_page": "/ui/trust/comparisons",
+   "security_title_pattern": "injection|secret",
+   "note": "The pack loop picks the model by the pack's tier."
+  }
+ },
+ "overrides": {
+  "suspensions": {
+   "rule": "A suspended agent opens PRs only.",
+   "source": "config/autonomy.yaml",
+   "active": [
+    {
+     "action": "suspend",
+     "id": "sus-20260109-07",
+     "repo": "lantern",
+     "finding_class": "race",
+     "agent": "fix-loop:grok-demo",
+     "reason": "two reverts in one week",
+     "by": "nightly gates",
+     "at": "2026-01-09T02:00:00+00:00",
+     "gates": []
+    }
+   ]
+  },
+  "config_overrides": {
+   "rule": "A pin holds a rank whatever the record earns.",
+   "source": "config/autonomy.yaml",
+   "entries": [
+    {
+     "agent": "fix-loop:grok-demo",
+     "tier": "LOW",
+     "repo": "*",
+     "rank": "pr",
+     "reason": "new provider: a person merges for now"
+    },
+    {
+     "agent": "claude-code:opus-demo",
+     "tier": "HIGH",
+     "repo": "lantern",
+     "rank": "report",
+     "reason": "lantern is being handed over"
+    }
+   ]
+  },
+  "sensitive": {
+   "rule": "A person merges these at every rank.",
+   "source": "config/autonomy.yaml",
+   "classes": [
+    "auth"
+   ],
+   "security_classes": [
+    "injection"
+   ],
+   "paths": [
+    "**/migrations/**"
+   ],
+   "title_patterns": [
+    "password"
+   ],
+   "security_title_pattern": "injection|secret",
+   "cap": "pr"
+  },
+  "policy_paths": {
+   "rule": "No agent merges a change to its own rules.",
+   "source": "config/autonomy.yaml",
+   "paths": [
+    "config/autonomy.yaml"
+   ],
+   "cap": "pr"
+  },
+  "merge_caps": [
+   {
+    "when": "The PR deletes data",
+    "cap": "pr",
+    "source": "auditor/autonomy.py"
+   }
+  ]
+ }
+}

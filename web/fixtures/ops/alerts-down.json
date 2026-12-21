@@ -1,0 +1,42 @@
+{
+ "ran_at": "2026-11-20T14:04:00+00:00",
+ "alerts": [
+  {
+   "name": "services:rag-search",
+   "kind": "service",
+   "level": "critical",
+   "text": "Wiki and pack search (rag-chat) is down: connection refused",
+   "next_step": "Start rag-chat, or fix RAG_CHAT_URL in .env and recreate audit-api",
+   "affects": [
+    "agents' search",
+    "wiki search"
+   ],
+   "since": "2026-11-20T12:04:00+00:00",
+   "commands": []
+  },
+  {
+   "name": "jobs:ai-audit-rest",
+   "kind": "job",
+   "level": "critical",
+   "text": "rest: its timer is off, so it will not run",
+   "next_step": "Turn its timer on",
+   "affects": [
+    "rest"
+   ],
+   "since": "2026-11-20T14:04:00+00:00",
+   "commands": [
+    "systemctl --user enable --now ai-audit-rest.timer"
+   ]
+  },
+  {
+   "name": "spend:xai:credit",
+   "kind": "check",
+   "level": "critical",
+   "text": "xAI credit has run out",
+   "next_step": "Top up the account",
+   "affects": [],
+   "since": "2026-11-20T14:04:00+00:00",
+   "commands": []
+  }
+ ]
+}

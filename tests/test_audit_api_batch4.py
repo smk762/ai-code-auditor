@@ -28,7 +28,7 @@ def test_second_regenerate_is_refused_until_the_first_ends(monkeypatch: pytest.M
     import wiki.refresh
 
     _one_repo(monkeypatch, tmp_path)
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     release, started, done = threading.Event(), threading.Event(), threading.Event()
 
     def slow_refresh(out, repos, force=False):
@@ -42,6 +42,8 @@ def test_second_regenerate_is_refused_until_the_first_ends(monkeypatch: pytest.M
     client = TestClient(audit_api.app)
     assert client.post("/audit/wiki/r1/regenerate").status_code == 202
     assert client.post("/audit/wiki/r1/regenerate").status_code == 409
+    for path in ("/audit/wiki/refresh", "/audit/wiki/r1/refresh.json"):  # or the page would never start polling
+        assert client.get(path).json()["running"] is True, path
     assert started.wait(5)
     release.set()
     assert done.wait(5)
@@ -130,7 +132,7 @@ def _pack_update(monkeypatch: pytest.MonkeyPatch, tmp_path, updated, rag):
     import conductor.publish
 
     calls: list = []
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     monkeypatch.setattr(audit_api, "_load_pack_for_repo", lambda pid, repo: ({"id": pid}, ""))
     monkeypatch.setattr(auditor.agent_pack, "update_pack_status", lambda *a, **k: updated)
     monkeypatch.setattr(auditor.agent_pack, "refresh_pack_rag", lambda out, p: (calls.append(p), rag(p)))

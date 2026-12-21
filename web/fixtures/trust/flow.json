@@ -1,0 +1,240 @@
+{
+ "generated_at": "2026-01-10T06:00:00+00:00",
+ "record": {
+  "generated_at": "2026-01-10T02:30:00+00:00",
+  "since": "2026-01-03T02:30:00+00:00",
+  "until": "2026-01-10T02:30:00+00:00"
+ },
+ "range": "week",
+ "note": "Who merges is today's answer for the pack alone. The merge route also checks the files the PR changed, the other packs in it and its CI, so a PR can still wait for a person.",
+ "repos": {
+  "forge": 118,
+  "harbour": 79,
+  "lantern": 53
+ },
+ "flows": [
+  {
+   "tier": "HIGH",
+   "agent": "claude-code:opus-demo",
+   "merger": "person",
+   "packs": 24
+  },
+  {
+   "tier": "MEDIUM",
+   "agent": "claude-code:opus-demo",
+   "merger": "person",
+   "packs": 61
+  },
+  {
+   "tier": "LOW",
+   "agent": "claude-code:opus-demo",
+   "merger": "earned",
+   "packs": 38
+  },
+  {
+   "tier": "LOW",
+   "agent": "claude-code:opus-demo",
+   "merger": "person",
+   "packs": 5
+  },
+  {
+   "tier": "MEDIUM",
+   "agent": "claude-code:sonnet-demo",
+   "merger": "person",
+   "packs": 47
+  },
+  {
+   "tier": "LOW",
+   "agent": "claude-code:sonnet-demo",
+   "merger": "grant:gr-20260108-aa01",
+   "packs": 33
+  },
+  {
+   "tier": "LOW",
+   "agent": "claude-code:sonnet-demo",
+   "merger": "person",
+   "packs": 12
+  },
+  {
+   "tier": "LOW",
+   "agent": "fix-loop:grok-demo",
+   "merger": "person",
+   "packs": 20
+  },
+  {
+   "tier": "LOW",
+   "agent": "fix-loop:grok-demo",
+   "merger": "no_pr",
+   "packs": 4
+  },
+  {
+   "tier": "LOW",
+   "agent": "cursor:grok-demo",
+   "merger": "person",
+   "packs": 6
+  }
+ ],
+ "results": [
+  {
+   "agent": "claude-code:opus-demo",
+   "tier": "HIGH",
+   "resolved": 15,
+   "unverified": 0,
+   "wontfix": 5,
+   "returned": 3,
+   "none": 1
+  },
+  {
+   "agent": "claude-code:opus-demo",
+   "tier": "LOW",
+   "resolved": 30,
+   "unverified": 1,
+   "wontfix": 6,
+   "returned": 4,
+   "none": 2
+  },
+  {
+   "agent": "claude-code:opus-demo",
+   "tier": "MEDIUM",
+   "resolved": 41,
+   "unverified": 2,
+   "wontfix": 9,
+   "returned": 5,
+   "none": 4
+  },
+  {
+   "agent": "claude-code:sonnet-demo",
+   "tier": "LOW",
+   "resolved": 36,
+   "unverified": 2,
+   "wontfix": 4,
+   "returned": 1,
+   "none": 2
+  },
+  {
+   "agent": "claude-code:sonnet-demo",
+   "tier": "MEDIUM",
+   "resolved": 33,
+   "unverified": 0,
+   "wontfix": 8,
+   "returned": 2,
+   "none": 4
+  },
+  {
+   "agent": "fix-loop:grok-demo",
+   "tier": "LOW",
+   "resolved": 14,
+   "unverified": 5,
+   "wontfix": 0,
+   "returned": 3,
+   "none": 2
+  },
+  {
+   "agent": "cursor:grok-demo",
+   "tier": "LOW",
+   "resolved": 5,
+   "unverified": 0,
+   "wontfix": 0,
+   "returned": 1,
+   "none": 0
+  }
+ ],
+ "repo": null,
+ "shared_token_packs": 7,
+ "open": {
+  "LOW": 212,
+  "MEDIUM": 148,
+  "HIGH": 19
+ },
+ "grants": [
+  {
+   "id": "gr-20260108-aa01",
+   "agent": "claude-code:sonnet-demo",
+   "repos": [
+    "forge",
+    "harbour"
+   ],
+   "tier_ceiling": "LOW",
+   "reason": "a good year of small fixes before records began",
+   "by": "Robin",
+   "expires": "2026-01-15T09:00:00+00:00"
+  }
+ ],
+ "reasons": {
+  "earned": {
+   "the agent's own rank": 38
+  },
+  "grant:gr-20260108-aa01": {
+   "a person's grant": 33
+  },
+  "no_pr": {
+   "suspended or pinned at report: it opens no PR": 4
+  },
+  "person": {
+   "the agent's rank is pr, and no grant covers it": 167,
+   "sensitive: a person signs it off at every rank": 8
+  }
+ },
+ "ranks": [
+  {
+   "agent": "claude-code:opus-demo",
+   "tier": "LOW",
+   "rank": "merge"
+  },
+  {
+   "agent": "claude-code:opus-demo",
+   "tier": "MEDIUM",
+   "rank": "pr"
+  },
+  {
+   "agent": "claude-code:opus-demo",
+   "tier": "HIGH",
+   "rank": "pr"
+  },
+  {
+   "agent": "claude-code:sonnet-demo",
+   "tier": "LOW",
+   "rank": "pr"
+  },
+  {
+   "agent": "claude-code:sonnet-demo",
+   "tier": "MEDIUM",
+   "rank": "pr"
+  },
+  {
+   "agent": "claude-code:sonnet-demo",
+   "tier": "HIGH",
+   "rank": "pr"
+  },
+  {
+   "agent": "fix-loop:grok-demo",
+   "tier": "LOW",
+   "rank": "pr"
+  },
+  {
+   "agent": "fix-loop:grok-demo",
+   "tier": "MEDIUM",
+   "rank": "pr"
+  },
+  {
+   "agent": "fix-loop:grok-demo",
+   "tier": "HIGH",
+   "rank": "pr"
+  },
+  {
+   "agent": "cursor:grok-demo",
+   "tier": "LOW",
+   "rank": "pr"
+  },
+  {
+   "agent": "cursor:grok-demo",
+   "tier": "MEDIUM",
+   "rank": "pr"
+  },
+  {
+   "agent": "cursor:grok-demo",
+   "tier": "HIGH",
+   "rank": "pr"
+  }
+ ]
+}

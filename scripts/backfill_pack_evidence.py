@@ -22,9 +22,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from auditor.agent_pack import (
     AgentCodingPack,
@@ -63,12 +61,13 @@ def plan(output_dir: Path) -> tuple[dict[str, dict[str, Any]], Counter[str]]:
     """Evidence to restore per pack id, and why the others are left alone."""
     import yaml
 
-    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    from auditor import yamlio
+
     todo: dict[str, dict[str, Any]] = {}
     skipped: Counter[str] = Counter()
     for path in sorted(packs_dir(output_dir).glob("*.yaml")):
         try:
-            data = yaml.load(path.read_text(encoding="utf-8"), Loader=loader)
+            data = yamlio.safe_load(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, yaml.YAMLError):
             skipped["unreadable"] += 1
             continue

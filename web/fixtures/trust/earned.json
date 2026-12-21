@@ -1,0 +1,13 @@
+{
+  "generated_at": "2026-01-14T09:00:00+00:00",
+  "note": "Rank is earned on merged PRs that were checked, have sat for the maturing period and did no harm, not on packs claimed. A harmful PR starts the run again. PRs from agents the server could not name count for none.",
+  "mature_days": 7,
+  "unnamed_prs": 12,
+  "units": [
+    {"agent": "claude-code:opus-demo", "tier": "HIGH", "rank": "pr", "needs": 150, "prs": 108, "run": 69, "pending": 33, "unproven": 6, "harms": 0, "uncounted": 0, "earlier": 0},
+    {"agent": "claude-code:opus-demo", "tier": "LOW", "rank": "merge", "needs": 30, "prs": 36, "run": 29, "pending": 5, "unproven": 2, "harms": 0, "uncounted": 0, "earlier": 0},
+    {"agent": "fix-loop:grok-demo", "tier": "LOW", "rank": "report", "needs": 30, "prs": 256, "run": 12, "pending": 240, "unproven": 2, "harms": 1, "uncounted": 0, "earlier": 1},
+    {"agent": "cursor:grok-demo", "tier": "LOW", "rank": "pr", "needs": 30, "prs": 20, "run": 4, "pending": 16, "unproven": 0, "harms": 0, "uncounted": 0, "earlier": 0},
+    {"agent": "claude-code:sonnet-demo", "tier": "LOW", "rank": "merge", "needs": 30, "prs": 21, "run": 10, "pending": 11, "unproven": 0, "harms": 0, "uncounted": 0, "earlier": 0}
+  ]
+}

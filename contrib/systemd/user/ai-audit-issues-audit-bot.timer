@@ -1,0 +1,9 @@
+[Unit]
+Description=Cleanup crew issues-audit-bot daily at 08:45 (opt-in: install_overnight_timers.sh --cleanup-crew)
+
+[Timer]
+OnCalendar=*-*-* 08:45:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

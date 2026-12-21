@@ -35,6 +35,11 @@ alembic upgrade head
 
 Each entry under `repos` in `config/ecosystem.yaml` needs a `name` and a `path`. `subpath` limits the scan to one folder.
 
+`allow_outside_models: true` lets a model that is neither Anthropic nor local (OpenAI, xAI, Gemini) see that
+repo's code and findings. It is off by default. With it off, an outside scan provider, conductor model, remote
+embedder, outside judge or fix-loop session (Grok, Gemini in the pack loop) refuses the repo. A call that covers no single repo is allowed only when every
+enabled repo has opted in. Ollama, and an OpenAI-compatible server on a loopback or private address, count as local.
+
 ```yaml
 repos:
   # A clone on disk: the checked-out commit is scanned and `branch` is not applied.
@@ -53,13 +58,20 @@ repos:
 ```
 
 Patch validation, the structure scan and the seeded evals read the mirrors in `config/repo_mirrors.yaml`, from
-`origin/<branch>`. `ai-audit rest-run` syncs mirrors first. `bash scripts/sync_repo_mirrors.sh` does it by hand. A mirror
+`origin/<branch>`. `ai-audit rest-run` syncs mirrors first, and the pack loop fetches a repo's mirror (its `origin/*`
+refs and tags only, never its work tree) before its first session of a run. A repo whose fetch fails has its packs
+skipped that run (its PRs' CI fixes still run); the night page, the loop's report and a `notice` to the status
+webhooks (once a night while the same repos and causes last) name the repo, the cause (a left lock file,
+credentials, the network, no such repo) and what to do, and git's own output stays in the server log, its URL
+credentials taken out. `bash scripts/sync_repo_mirrors.sh` does it by hand.
+A sync fetches every branch and tag (a tag moved upstream moves too); a failed fetch is a failed sync. A mirror
 with a unique local commit is never reset.
 
 ## Docker
 
 ```bash
-docker compose up -d --build audit-api        # HTTP API and web UI on port 8765
+docker compose up -d --build audit-api        # HTTP API on port 8765
+docker compose up -d --build audit-web        # web app on port 8766, the API behind it on the same address
 docker compose run --rm --no-deps --build auditor   # one ecosystem pass, then exit
 ```
 
@@ -67,8 +79,33 @@ docker compose run --rm --no-deps --build auditor   # one ecosystem pass, then e
   read-only.
 - `DATABASE_URL` and `REDIS_URL` must be reachable from the container, so not `127.0.0.1` unless it uses host networking.
 - The base service reserves an NVIDIA GPU. Remove the `deploy` block on a host without one.
-- Set `AI_AUDIT_API_TOKEN` (`openssl rand -hex 32`). Read-only pages need no authentication, so keep the port on loopback
-  (`AUDIT_API_BIND_IP=127.0.0.1`) or a trusted network.
+- Set `AI_AUDIT_API_TOKEN` (`openssl rand -hex 32`). Without it (or agent tokens, or `AI_AUDIT_AUTH_MODE`) every write
+  route answers 401; `AI_AUDIT_AUTH_OPEN=1` lets a local dev API take writes unauthenticated, never a served one.
+  Read-only pages need no authentication, and they show findings and spend for every repo and profile. So keep the
+  port on loopback: `docker-compose.yml` binds `127.0.0.1` unless `AUDIT_API_BIND_IP` says otherwise. Set it to
+  another address only behind a trusted proxy or on a trusted network.
+- That shared token is for people and the CLI. Coding agents each get their own work-scoped token
+  (`ai-audit agent-token add --agent <listed agent id> --scope work --suite-line`, kept as `AI_AUDIT_AGENT_TOKEN`;
+  only the models in `agent_tokens.LISTED_MODELS` work packs); the pack loop
+  mints its sessions' tokens itself, 0600 under `~/.config/ai-code-auditor/agent-sessions/` (#270).
+- Agent tokens can also be issued, labelled by machine, rotated and revoked at `/ui/agents/tokens` (a person only:
+  no agent token, admin scope included; #512). The API writes the token store, so compose mounts `~/.config/ai-code-auditor/agents` read-write; the host
+  CLI and the API share its lock. Rebuild the API after pulling that change (`docker compose up -d --build
+  audit-api`), or the routes answer with a read-only file system error.
+
+### The web app
+
+`audit-web` ([web/](../web)) serves the pages and passes every API path on to `audit-api`, so a browser needs one
+address. Point people's address at it (port 8766, `AUDIT_WEB_PORT`, loopback unless `AUDIT_WEB_BIND_IP` says
+otherwise; the same caution as the API's port applies, since it reaches every route). Agents, the CLI and webhooks can
+keep the API's own address.
+
+The API serves no pages. Set `AI_AUDIT_WEB_URL` to the web app's address, and a link that was handed out with the
+API's address (`http://<host>:8765/ui/packs/<id>`) leads to the same page there; without it the API answers 404 and
+names this setting. Addresses that changed, such as `/audit/usage`, are redirected by the app.
+
+Each container is rebuilt without the other, and the app serves its pages while the API is down. Rebuild the API first
+when both changed: a page may need a route the running API lacks.
 
 ## Nightly timers
 
@@ -76,13 +113,240 @@ docker compose run --rm --no-deps --build auditor   # one ecosystem pass, then e
 bash scripts/install_overnight_timers.sh      # systemd user timers
 ```
 
-Units are in [contrib/systemd/user](../contrib/systemd/user). Set `AI_AUDIT_REST_TZ` to the host's timezone; the window
+Units are in [contrib/systemd/user](../contrib/systemd/user), all in the host's local time:
+
+| Timer | When | Runs |
+|---|---|---|
+| `ai-audit-rest` | daily 00:30 | `rest-run`: mirror sync, then the night conductor's missions until the window closes |
+| `ai-audit-batch-review` | daily 00:45, after the 00:30 rest session (a few minutes) | `repo-run --batch`: the nightly repo audit of changed code (Batch API), then GC and the pack stages, then starts the pack loop and runs revalidate, merge reconciliation, trust and gates beside it |
+| `ai-audit-pack-loop` | once the batch review's packs are ready (it runs its tail beside the loop), else when the batch review ends, succeeded or failed; only the night's first start runs (`auditor/night_start.py`) | first `ai-audit compare run` on a comparison's fixed sample for `pack_loop.compare_window_minutes`, then `ai-audit pack-loop` (`auditor/pack_loop.py`): one session per resolvable pack, most severe first, `pack_loop.night_sessions` at once and at most `pack_loop.night_sessions_per_provider` of them one provider's, under the night budget, session cap and each provider's per-severity pack count in `config/limits.yaml` (`spend.pack_loop_night_usd` per model provider, `spend.pack_loop_session_usd`, `pack_loop.night_packs_per_severity`), or 08:00. Skipped while Anthropic's night budget is null. Grok and Gemini take the share of MEDIUM and LOW packs their hash-split comparisons in `config/comparisons.yaml` give them, in the fix loop (`auditor/fix_loop.py`: file tools, no shell), each under its own provider's night budget; they need `XAI_API_KEY` and `GEMINI_API_KEY` in the unit's environment. Each pack's result goes to `reports/pack_loop/<date>.jsonl`; the work page shows the last run (`GET /audit/pack-loop.json`) |
+| `ai-audit-pack-loop-day` | daily 15:00, opt-in (`install_overnight_timers.sh --day-pack-loop`; the default install leaves it out) | `ai-audit pack-loop --budget-usd 5 --per-pack-usd 3 --limit 10 --claude-only --until 16:00`: the same loop by day, on Claude alone, under its own $5. `--claude-only` gives Grok and Gemini no budget, so the packs their comparisons deal wait for the night; it never claims a night (`auditor/night_start.py`), and `pack_loop.run_lock` keeps it off a running night loop. Its spend is in the same `pack_loop` lane as the night's, so the month's lane cap covers both. Change the budget or time with `systemctl --user edit`. Until a host enables it, `/ui/timers` shows it paused, not off |
+| `ai-audit-docker-ecosystem` | daily 02:00 | the ecosystem run, in Docker |
+| `ai-audit-merge-poll` | hourly | the merge refresh of packs and RAG |
+| `ai-audit-wiki-refresh` | Sunday 04:30 | stale wiki pages, then the gated publish |
+| `ai-audit-hunt-weekly` | Sunday 19:00 | `ai-audit hunt-weekly`: the bughunt tool loop on Opus over the 6 repos that changed most, in the `hunter_weekly` lane ($15/month cap). Each run's cost and new vs already-known findings go to `reports/conductor/weekly_hunt.jsonl` |
+| `ai-audit-stranded` | daily 17:00 | `ai-audit stranded`: agent work left outside a PR (uncommitted, unpushed, pushed with no PR) in every suite checkout and its worktrees, and open PRs that are red, conflicting or labelled `needs-human`, to `reports/stranded.json`. Reports only; `--prune` removes merged, clean worktrees |
+| `ai-audit-watchdog` | hourly | `ai-audit watchdog` (#364): a free model check per lane, spend lanes gone quiet, merges the poll stopped retrying, repos the poll can't read, a scanner canary, provider spend that stopped, jumped or heads for its cap (or recorded credit running out), and models with no price or a price change coming (#501; thresholds under `watchdog` in `config/limits.yaml`), then the model check and canary again inside `audit-api`. Writes `reports/watchdog.json` (`GET /audit/watchdog.json`), sends each failure to the status webhooks once a day, each recovery once and each notice (an unpriced model, a price change) once. No paid model |
+| `ai-audit-replay` | Sunday 22:00 | `ai-audit replay`, the history replay. The informational `replay.identity` gate reads its report and is `insufficient` once that is 8 days old |
+| `ai-audit-provider-usage` | every 5 minutes | `ai-audit provider-usage sync` (#1019): Google's bill, live API usage and Antigravity's quotas, each read when it is due. It does nothing until a source is set up ([below](#googles-bill-live-usage-and-antigravity-quotas)) |
+
+Set `AI_AUDIT_REST_TZ` to the host's timezone; the window
 is in `config/rest_windows.yaml`. `ai-audit rest-run --force` runs outside it, and `--dry-run` stubs the workers.
+
+### Why this schedule
+
+Each cadence is set by what the job's cost follows and what its findings turn into. Reviewed 2026-12-08 against the
+pack index, the action log (3 to 8 December) and three nights of the pack loop; the numbers below are from that
+review, so check them again before changing a timer.
+
+| Job | Cadence | Why |
+|---|---|---|
+| Merge refresh | hourly | A finding reaches an agent while the change is still fresh. Its packs are worked: 1,414 resolved with evidence, 205 of them HIGH. The nightly scan re-reported none of them, so this lane is not a preview of the nightly one |
+| Batch review | nightly | Reviews are cached by the code's content (`auditor/llm_cache.py`), so cost follows churn, not how often the timer fires: a second run the same night would cost nothing and find nothing. 74% of its packs end resolved, 13% wontfix. Files still churning wait up to 3 days (`auditor/batch_review.py`) |
+| Pack loop | after the batch review | It works the packs that scan just ranked. Claude's sessions end early, on their night budget or three misses in a row; Grok's and Gemini's run on until 08:00, so their clearance rate is set by the hours left and `pack_loop.night_sessions` (3: validation on the host slows past that), not by rate limits |
+| Ecosystem run | nightly | No paid model; it needs the night's mirror sync |
+| Readiness, trust metrics | nightly, inside the batch review | No paid model; they read the mirrors the rest run just synced |
+| Wiki refresh, weekly hunt, replay | weekly | Each rereads whole repos, so a week of merges is the smallest change worth its cost. Wiki pages also wait `wiki.min_interval_days` |
+| Watchdog, merge poll | hourly | Both are free, and each hour a stage runs and produces nothing is an hour of merges unreviewed |
+
+Changes considered and not made:
+
+- **Hold merge-refresh findings until the nightly scan confirms them.** The lane looked noisy: 41% of its packs were
+  `wontfix` against 23% resolved. About two thirds of those closures were one bulk triage on 2026-12-06 of findings in
+  files that only imported the change, a fault fixed in #433, not findings a person judged wrong. Holding the lane
+  would have kept the 1,414 evidenced fixes above from agents until a scan that never re-reports them.
+- **Run the pack loop longer or more often.** Of 63 sessions, 25 resolved a pack, 20 found the finding wrong and 14
+  handed the pack back; half the loop's spend resolved nothing. More sessions would buy the same ratio. Checking a
+  finding against `dev` before a session starts comes first.
+- **Scan less often to save money.** The batch review already costs nothing for unchanged code. Its spend follows the
+  suite's churn (every repo had 50 or more commits in 30 days), which a slower timer delays without reducing.
+
+What would change this: a lane whose cost per evidenced resolution is far from the others', or a job whose findings
+are mostly closed unworked. `reports/api_actions.jsonl` says which job sent each `validate_patch` (its `origin`) and
+where each run's time went (`detail`), which is what a change to the validator's schedule or caching should be
+judged on.
+
+## Google's bill, live usage and Antigravity quotas
+
+The spend ledger counts only the auditor's own calls. `ai-audit provider-usage sync` reads what Google counted, on the
+host, and the **Usage > Google** page (`/ui/usage/google`) and `ai-audit provider-usage show` show it. The first two
+sources are off until set up, quotas are read wherever `agy` is found, and the API container needs no Google credential.
+
+1. Install the libraries on the host: `pip install -e .[google]`.
+2. Give the host Google credentials: a service account's key file in `GOOGLE_APPLICATION_CREDENTIALS`, or
+   `gcloud auth application-default login`. It needs these roles and no others: BigQuery Job User on the project that
+   holds the export, BigQuery Data Viewer on the export's dataset, and Monitoring Viewer on each project to watch.
+3. Set what you want read in `.env`:
+
+| Source | Set | Read | Needs |
+|---|---|---|---|
+| Bill | `GCP_BILLING_BQ_TABLE` | hourly | Cloud Billing's *standard usage cost* export to BigQuery, switched on in the console. A new export takes up to a day to fill |
+| Live usage | `GCP_MONITORING_PROJECTS` | every 10 minutes | the Cloud Monitoring API enabled in each project |
+| Antigravity quotas | `AGY_CLI_PATH`, only if `agy` isn't on the PATH, in `~/.local/bin` or in `~/.gemini/bin` | every 10 minutes | `agy` 1.5.22 or later, signed in on this host |
+
+If you signed `agy` in over SSH (where it stores its token in a file instead of the desktop keyring), set
+`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` in `.env` so the systemd timer finds that login. If `agy` is signed in on another
+machine, point `AGY_CLI_PATH` at a small script that runs it there:
+`exec ssh -o BatchMode=yes <machine> agy usage --json`.
+
+What the figures mean:
+
+- The bill is converted to USD at each line's own exchange rate. Credits are negative, so net is cost plus credits.
+- The balance left is your last reading (`ai-audit credit set gemini <usd>`, in USD) minus the net bill for the hours
+  after it. Google's bill can lag by a day or more; the page says how far it reaches.
+  A new export starts at the earliest on the first day of the month before, so a reading older than that gives no
+  balance: take a new one.
+- Promotional credit is already taken off the net bill. Its own remaining balance isn't tracked.
+
+## Audit profiles
+
+A profile audits a repo set apart from the one in `config/`: a client's repo, a side project, anything whose findings
+shouldn't mix with the main set's metrics, packs or public docs. It is a directory outside git, by default
+`~/.config/ai-code-auditor/profiles/<name>/`:
+
+| File | What it holds |
+|---|---|
+| `profile.yaml` | `budget_usd` (required: the profile's monthly cap), and optionally `state_dir`, `database_url_env`, `api_base_url`, `rag`, `status_webhooks` |
+| `ecosystem.yaml`, `repo_mirrors.yaml` | Its repo set and mirrors, in the same schema as `config/`. Each repo is scanned from `~/mirrors/<name>` |
+| `architecture_rules.yaml`, `autonomy.yaml`, `ecosystem.md` | Optional. Absent means no rules, no PRs and no roles, never the main set's |
+| any other `config/*.yaml` | Optional override of the shared file, such as `generator.yaml` |
+
+Start from the example and validate it:
+
+```bash
+mkdir -p ~/.config/ai-code-auditor/profiles
+cp -r contrib/profiles/example ~/.config/ai-code-auditor/profiles/<name>   # then edit the copy
+ai-audit --profile <name> profile show
+ai-audit --profile <name> repo-run --sync-mirrors --batch --estimate     # prices the run, no API calls
+```
+
+`--profile <name>` (before the command) or `AI_AUDIT_PROFILE_DIR=<dir>` selects it in any process, the API included.
+Selecting it moves every state path (reports, packs, caches, decisions, the graph and a SQLite findings DB) under the
+profile's `state_dir`, and overrides the `.env` values that point at the main set's state or services. Without a
+profile nothing changes.
+
+In a profile:
+
+- Nothing is published: wiki builds and exports, the public topology, the demo tape and the docs bundle are refused,
+  as are the ecosystem run, the agent-awareness install and GitHub labels.
+- Status webhooks go only to the profile's own `status_webhooks`, and RAG only to its own `rag` collection. Without
+  them nothing is sent. Search is refused.
+- The suite-rules catalogue isn't run, and the scan prompt carries only the profile's own `ecosystem.md` roles.
+- Autonomy is `report` (packs, no PRs) until the profile's `autonomy.yaml` raises `default` and `ceiling`.
+  Activation points `AI_AUDIT_AUTONOMY_CONFIG` at that file; outside a profile the variable is honoured only when it
+  names the checkout's `config/autonomy.yaml`, and any other path refuses every merge, tag and trust recompute.
+- Spend is tagged with the profile in the shared ledger. Its lanes are its own, it stops at `budget_usd`, and it
+  still counts toward `spend.total_usd` in `config/limits.yaml`. `ai-audit --profile <name> budget` shows it, and the default
+  `ai-audit budget` lists every profile's total.
+
+A nightly timer per profile runs `repo-run --sync-mirrors --batch` from the template units
+`ai-audit-profile@.service` and `.timer`:
+
+```bash
+ai-audit profile schedule --at 06:30         # checks the start time (the host's local time)
+bash scripts/install_overnight_timers.sh --profile <name> --at 06:30 [--no-enable]
+```
+
+The installer refuses a profile that doesn't validate, and a start time whose run (assumed an hour long) would overlap
+the rest window, another overnight timer or a GPU lease window listed in `config/gpu_lease.yaml`. A private repo clones
+and fetches with the timer host's git credentials.
+
+## Server-side merge
+
+`POST /audit/autonomy/merge {repo, pr}` (#546 task 5, `auditor/server_merge.py`) merges an agent's PR with the
+server's own GitHub identity when decide (or a person's merge grant) allows it, CI is green on the head it judged,
+the repo's CI is a merge signal and no person holds the PR (the `needs-human` label, a review requesting changes, an
+unresolved review thread). The trust policy page (`/ui/trust/policy`) lists every condition. Two things make it
+the only way into `dev`, and both are the owner's to set up: nothing in this repo changes a GitHub setting.
+
+**1. A merge identity of its own.** Not the owner's account and not the read token (`GITHUB_TOKEN`), so the forge can
+tell the route's merges from a person's, and the identity can be cut off alone. It is one of two kinds, never both:
+with both set, or an App missing its ID or key file, the route refuses every merge and the trust policy page says
+why. Unset, the route merges nothing; it never falls back to `GITHUB_TOKEN`.
+
+- **A GitHub App** (the intended setup). The route mints its own installation token for each merge
+  (`auditor/merge_app.py`): a JWT signed with the App's key, then a token scoped to the one repository being merged
+  and to the permissions below, reused until five minutes before its hour is up. A mint that fails (bad key, App
+  not installed on the repo, a permission not granted, this host's clock off, GitHub down) refuses the merge with
+  its own reason (`merge_credential_failed`).
+  1. Create the App (Settings → Developer settings → GitHub Apps → New): no webhook, "Only on this account".
+     Repository permissions: **Contents: Read and write** (the merge itself), **Pull requests: Read** (the PR
+     and its labels, reviews and threads), **Checks: Read**, **Commit statuses: Read**; Metadata: Read comes with it.
+     Nothing else: a PR that changes `.github/workflows/` then can't be merged by the App (that needs Workflows:
+     write), and a person merges it.
+  2. Generate a private key, and keep it as a file under your home, mode 0600, e.g.
+     `~/.config/ai-code-auditor/merge-app.pem`. Never under `/etc`, `/opt` or `/usr`: a confined validate_patch run
+     can read those, and the route refuses a key there (`key_exposed`).
+  3. Install the App on the suite repos only ("Only select repositories").
+  4. In this checkout's `.env` (not the suite file, which compose doesn't interpolate), with `AI_AUDIT_MERGE_TOKEN`
+     unset:
+     ```
+     AI_AUDIT_MERGE_APP_ID=<the App ID or client ID>
+     AI_AUDIT_MERGE_APP_KEY_FILE=/home/<you>/.config/ai-code-auditor/merge-app.pem
+     # optional; looked up per repo when unset
+     # AI_AUDIT_MERGE_APP_INSTALLATION_ID=
+     ```
+     `docker-compose.yml` mounts that file read-only into the containers at the same path, so the one setting works
+     in the API, the nightly reconciliation and the host CLI.
+  5. Rebuild the API (`docker compose up -d --build audit-api`), then check it in one command:
+     `ai-audit merge-enforcement credential` mints one token per suite repo, prints the identity it merges as
+     (`<app-slug>[bot]`) and `OK`, or each repo's reason, and never the token.
+- **Machine account with a fine-grained token**: a separate GitHub user, added as a collaborator on each suite repo,
+  with a fine-grained personal access token limited to those repos and the permissions above, as
+  `AI_AUDIT_MERGE_TOKEN`. Rotate it before it expires, as with the agent tokens.
+
+**2. A rule on `dev` that only that identity and the owner can merge into it.** In each suite repo, a branch ruleset
+(Settings → Rules → Rulesets) targeting `dev`:
+
+- **Restrict updates**: only actors on the bypass list may update `dev`. A PR merge is an update.
+- **Bypass list**: the merge identity (for an App, add it under "Apps", pull requests only), and the owner (the
+  Repository admin role, pull requests only) for releases and hand merges. Never "always" for the merge identity:
+  it holds Contents write, and with an "always" bypass its token could also update `dev` by a direct push, past the
+  route's checks. Which
+  actors a bypass list can name depends on whether the repo belongs to a user or an organization. Check it there,
+  and don't add a role that every collaborator holds.
+- Keep the existing `dev` rules (require a PR, block force pushes and deletion).
+
+Classic branch protection can do the same with "Restrict who can push", but only in organization repos.
+
+**What reads it, read-only, with the read token:**
+
+- `ai-audit merge-enforcement check` reports each suite repo's `dev` as one of:
+  - `restricted`: updates are restricted, with the actors on the list where the token can read them;
+  - `open`: anyone with write access can merge;
+  - `unknown`: the token couldn't read the rules. Reading a bypass list or classic protection needs admin read.
+  With a GitHub App as the merge credential, each repo also says whether the App is installed there and whether it
+  is on `dev`'s bypass list (unknown where the list couldn't be read).
+- `ai-audit merge-enforcement credential` says which merge credential is configured and, for an App, mints one
+  token per repo and reports success or the reason, without printing a token.
+- `ai-audit merge-enforcement reconcile`, which the nightly repo audit also runs, sorts every PR merged into `dev`
+  in the last 14 days by who GitHub says merged it, against the route's log (`reports/server_merges.jsonl`) by
+  merge commit sha. Set `AI_AUDIT_MERGE_IDENTITY` (the login the merge credential acts as; with an App and this
+  unset, it is read from the App's slug) and `AI_AUDIT_MERGE_OWNER` (your login) beside it:
+  - a merge by the merge identity must be in the route's log; one that isn't means the credential was used elsewhere;
+  - a merge by the owner is a person's: listed and counted, never an alert;
+  - a merge by anyone else bypassed the route.
+  Until a merge identity is set, every merge outside the log is "a person's or unattributed" and nothing alerts.
+  The route's share of merges is the metric that judges this change. It writes `reports/merge_reconciliation.json`.
+- The hourly watchdog's `merges` check fails on a merge identity merge the log lacks, and sends a notice for one by
+  anyone else.
+
+Where `dev` is `restricted`, an out-of-band merge is refused, except one made with the owner's own login through
+its admin bypass: the reconciliation lists that as the owner's merge. So an agent session should not carry the
+owner's GitHub login; the house rules forbid agents every merge but the route's. Everywhere else, an out-of-band
+merge is caught the next morning.
+
+A known gap: the merge credential holds Contents write, so the route is the only way into `dev` only while the
+ruleset holds. A direct push to `dev` (by the credential where its bypass is "always" or `dev` isn't restricted, or
+by anyone where `dev` is `open`) is no PR merge: neither the reconciliation nor the watchdog's `merges` check sees
+it, since both read only PRs merged into `dev`. Keep the bypass at pull requests only, and look for `dev` commits
+that no merged PR produced (`git log --first-parent origin/dev` against the PRs' merge commits) when in doubt.
 
 ## Status reports and webhooks
 
 At wrap-up the rest session writes a status envelope, served at `GET /reports/mithrandir/LATEST.json`, and posts it to
-`AI_AUDIT_MITHRANDIR_WEBHOOK_URL` when set. `AI_AUDIT_STATUS_WEBHOOKS` adds targets as a JSON list of
+`AI_AUDIT_MITHRANDIR_WEBHOOK_URL` when set, with `AI_AUDIT_MITHRANDIR_WEBHOOK_TOKEN` as the bearer token (the same
+value as mithrandir's `MITHRANDIR_EVENTS_TOKEN`). `AI_AUDIT_STATUS_WEBHOOKS` adds targets as a JSON list of
 `{"name", "url", "token_env"}`. `token_env` names the variable with that target's bearer token; when it is empty the
 target is skipped rather than sent without a token.
 

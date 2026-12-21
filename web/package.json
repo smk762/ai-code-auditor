@@ -1,0 +1,40 @@
+{
+  "name": "ai-code-auditor-web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build && node scripts/csp.mjs out",
+    "preview": "node scripts/serve.mjs",
+    "lint": "eslint --max-warnings 0",
+    "typecheck": "next typegen && tsc --noEmit",
+    "test": "vitest run",
+    "e2e": "playwright test",
+    "api:types": "openapi-typescript openapi.json -o src/lib/api-types.ts",
+    "api:check": "openapi-typescript openapi.json -o src/lib/api-types.ts --check"
+  },
+  "dependencies": {
+    "chart.js": "4.6.3",
+    "d3": "7.9.2",
+    "lucide-react": "1.92.0",
+    "next": "16.5.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "@types/d3": "7.4.3",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "eslint": "10.16.0",
+    "eslint-config-next": "16.5.1",
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

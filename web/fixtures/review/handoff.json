@@ -1,0 +1,7 @@
+{
+  "repo": "lantern",
+  "pr": 210,
+  "prompt": "Register PR lantern#210 with your own agent token. The server takes the agent from the token, checks on the forge that the PR is open against dev, and appends a record. Registering does not merge the PR and does not change merge trust.\n\ncurl -s -X POST https://audit.example/audit/prs/opened -H 'Content-Type: application/json' -H \"X-API-Token: $AI_AUDIT_AGENT_TOKEN\" -d '{\"repo\":\"lantern\",\"pr\":210}'",
+  "url": "https://audit.example/audit/prs/opened/handoff?repo=lantern&pr=210",
+  "instruction": "Fetch your instructions from the ai-code-auditor and follow them: curl -s 'https://audit.example/audit/prs/opened/handoff?repo=lantern&pr=210&format=text'"
+}

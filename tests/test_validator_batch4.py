@@ -98,3 +98,35 @@ def test_patch_that_only_deletes_py_files_tests_their_project(tmp_path: Path, mo
     res = validator.validate_patch_tree(_Repo(), tmp_path, ["a/mod.py"], cache_dir=tmp_path / "cache")
     assert tested == [tmp_path.resolve()]
     assert not res.passed and res.tool == "pytest"  # the removal broke an import: not a lint pass
+
+
+@pytest.mark.parametrize("outcome", ["no_tests", "env_gap", "no_env"])
+def test_a_project_left_to_lint_marks_the_run_lint_only(tmp_path: Path, monkeypatch, outcome: str) -> None:
+    # 9780232f5b: svc_b's tests never ran, so svc_a's passing run must not read as covering the patch
+    from auditor import evidence, netns
+    _write(tmp_path, {"svc_a/pyproject.toml": "[project]\nname='a'\n", "svc_a/a.py": "X = 1\n",
+                      "svc_b/pyproject.toml": "[project]\nname='b'\n", "svc_b/b.py": "Y = 1\n"})
+    monkeypatch.setattr(netns, "plan_for", lambda root: netns.Plan(isolate=False))
+    monkeypatch.setattr(validator, "_lint_files", lambda tree, files, t: ValidationResult(True, "lint_only", 1, [], ""))
+
+    def venv(root, cache, extra=None):
+        if outcome == "no_env" and root.name == "svc_b":
+            return None, "pip failed"
+        return Path(sys.executable), ""
+
+    def fake_tests(root, python, timeout_s, only=None):
+        if root.name == "svc_b":
+            return outcome, ValidationResult(passed=True, tool="pytest", duration_ms=1, errors=[],
+                                             raw_output="ModuleNotFoundError: No module named 'x'\n")
+        return "ran", ValidationResult(passed=True, tool="pytest", duration_ms=1, errors=[],
+                                       raw_output="1 passed in 0.1s\n")
+
+    monkeypatch.setattr(validator, "ensure_test_venv", venv)
+    monkeypatch.setattr(validator, "_run_project_tests", fake_tests)
+    res = validator.validate_patch_tree(_Repo(), tmp_path, ["svc_a/a.py", "svc_b/b.py"], cache_dir=tmp_path / "c")
+    assert res.passed and res.tool == "pytest+lint_only", (res.tool, res.raw_output)
+    assert not evidence.tests_ran(res.tool, res.tests)
+
+    # every touched project ran: plain pytest, as before
+    res = validator.validate_patch_tree(_Repo(), tmp_path, ["svc_a/a.py"], cache_dir=tmp_path / "c")
+    assert res.tool == "pytest" and evidence.tests_ran(res.tool, res.tests)

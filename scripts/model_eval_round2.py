@@ -22,26 +22,24 @@ import random
 import sys
 import threading
 import traceback
-from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import model_eval as me
+from auditor.chunker import extract_code_units
+from auditor.config import ModelProviderConfig, load_ecosystem_config
+from auditor.ecosystem_briefing import build_repo_briefing
+from auditor.llm_client import AUDIT_INSTRUCTIONS_V2, LLMClient, _parse_findings_json, anthropic_sdk_client
+from auditor.repo_resolver import resolve_scan_root
+from auditor.repo_scanner import scan_repo
+
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "scripts"))
-
-import anthropic  # noqa: E402
-
-import model_eval as me  # noqa: E402
-from auditor.chunker import extract_code_units  # noqa: E402
-from auditor.config import ModelProviderConfig, load_ecosystem_config  # noqa: E402
-from auditor.ecosystem_briefing import build_repo_briefing  # noqa: E402
-from auditor.llm_client import AUDIT_INSTRUCTIONS_V2, LLMClient, _parse_findings_json  # noqa: E402
-from auditor.repo_resolver import resolve_scan_root  # noqa: E402
-from auditor.repo_scanner import scan_repo  # noqa: E402
 
 HAIKU_V2 = me.Arm("haiku-v2", "claude-haiku-5-5", "low")
 VERIFIER = me.Arm("verifier", "claude-opus-5-5", "medium")
@@ -96,7 +94,7 @@ def main() -> int:
     base = Path(args.base)
 
     # ── Rebuild the exact round-1 units ─────────────────────────────────────
-    wanted = {u["id"]: u for u in json.loads((base / "sample.json").read_text())}
+    wanted = {u["id"]: u for u in json.loads((base / "sample.json").read_text(encoding="utf-8"))}
     units, roots, briefs = {}, {}, {}
     for repo in load_ecosystem_config().repos:
         if repo.name not in {u["repo"] for u in wanted.values()}:
@@ -145,13 +143,13 @@ def main() -> int:
 
     # ── Reused round-1 results ──────────────────────────────────────────────
     results: dict[tuple[str, str], dict] = {}
-    for line in (base / "raw.jsonl").open():
+    for line in (base / "raw.jsonl").open(encoding="utf-8"):
         r = json.loads(line)
         for new_name, old_name in REUSED.items():
             if r["arm"] == old_name and r["unit"] in units:
                 results[(new_name, r["unit"])] = r
 
-    client = anthropic.Anthropic(max_retries=4)
+    client = anthropic_sdk_client(max_retries=4)
 
     # ── Haiku with v2 prompt ────────────────────────────────────────────────
     def run_v2(uid: str) -> None:

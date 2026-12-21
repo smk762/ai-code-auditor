@@ -153,8 +153,10 @@ def brief(repo: str, where: str) -> str:
     """The brief an agent gets for one pack, before any patch."""
     from auditor.agent_pack import AgentCodingPack, list_packs, load_pack
 
-    pack = next(p for p in list_packs("reports", repo=repo, layer="specialist")
-                if where in p["file_path"] and p["severity"] == "HIGH")
+    pack = next((p for p in list_packs("reports", repo=repo, layer="specialist")
+                 if where in p["file_path"] and p["severity"] == "HIGH"), None)
+    if pack is None:
+        raise LookupError(f"no HIGH specialist pack for {repo} whose path contains {where!r}")
     return AgentCodingPack.from_dict(load_pack("reports", pack["id"])).to_brief_md()
 
 
@@ -208,7 +210,7 @@ def run(ws: Path) -> None:
     ecosystem_audit.run()
     reports = ws / "reports"
     OUT.mkdir(parents=True, exist_ok=True)
-    for old in OUT.glob("*.md"):
+    for old in OUT.glob("*.example.md"):  # only what this script writes: a README or note beside them stays
         old.unlink()
     for name in ("nightly_repo_report", "security_report", "architecture_violations", "extraction_candidates"):
         publish(ws, (reports / f"{name}.md").read_text(encoding="utf-8"), f"{name}.example.md")

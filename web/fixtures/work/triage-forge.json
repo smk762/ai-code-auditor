@@ -1,0 +1,109 @@
+{
+  "repo": "forge",
+  "kind": "",
+  "tasks": [
+    {
+      "kind": "urgent",
+      "repo": "forge",
+      "path": "forge/api.py",
+      "title": "Upload is read into memory whole",
+      "why": "",
+      "severity": "HIGH",
+      "by_severity": {
+        "HIGH": 1
+      },
+      "packs": 1,
+      "ids": [
+        "pack-forge-0000"
+      ],
+      "reported": {
+        "too_big": 1
+      },
+      "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0000&format=text"
+    },
+    {
+      "kind": "file",
+      "repo": "forge",
+      "path": "forge/cli.py",
+      "title": "A failed export exits 0",
+      "why": "",
+      "severity": "MEDIUM",
+      "by_severity": {
+        "MEDIUM": 20,
+        "LOW": 10
+      },
+      "packs": 30,
+      "ids": [
+        "pack-forge-0010",
+        "pack-forge-0011",
+        "pack-forge-0012",
+        "pack-forge-0013",
+        "pack-forge-0014",
+        "pack-forge-0015",
+        "pack-forge-0016",
+        "pack-forge-0017",
+        "pack-forge-0018",
+        "pack-forge-0019",
+        "pack-forge-0020",
+        "pack-forge-0021",
+        "pack-forge-0022",
+        "pack-forge-0023",
+        "pack-forge-0024",
+        "pack-forge-0025",
+        "pack-forge-0026",
+        "pack-forge-0027",
+        "pack-forge-0028",
+        "pack-forge-0029",
+        "pack-forge-0030",
+        "pack-forge-0031",
+        "pack-forge-0032",
+        "pack-forge-0033",
+        "pack-forge-0034"
+      ],
+      "reported": {},
+      "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0010,pack-forge-0011,pack-forge-0012,pack-forge-0013,pack-forge-0014,pack-forge-0015,pack-forge-0016,pack-forge-0017,pack-forge-0018,pack-forge-0019,pack-forge-0020,pack-forge-0021,pack-forge-0022,pack-forge-0023,pack-forge-0024,pack-forge-0025,pack-forge-0026,pack-forge-0027,pack-forge-0028,pack-forge-0029,pack-forge-0030,pack-forge-0031,pack-forge-0032,pack-forge-0033,pack-forge-0034&format=text"
+    },
+    {
+      "kind": "person",
+      "repo": "forge",
+      "path": "config/limits.yaml",
+      "title": "The cap is read once per process",
+      "why": "a harness file (prompt, guard, seed, evidence, autonomy, loop control): needs a person and a harness-change",
+      "severity": "MEDIUM",
+      "by_severity": {
+        "MEDIUM": 1,
+        "LOW": 1
+      },
+      "packs": 2,
+      "ids": [
+        "pack-forge-0040",
+        "pack-forge-0041"
+      ],
+      "reported": {},
+      "url": "$AI_AUDIT_PUBLIC_BASE_URL/audit/work/handoff?repo=forge&ids=pack-forge-0040,pack-forge-0041&format=text"
+    }
+  ],
+  "total": 3,
+  "limit": 50,
+  "offset": 0,
+  "counts": {
+    "urgent": 1,
+    "file": 1,
+    "person": 1
+  },
+  "min_file_packs": 5,
+  "repos": [
+    {
+      "repo": "forge",
+      "urgent": 1,
+      "file": 1,
+      "person": 1
+    },
+    {
+      "repo": "harbour",
+      "urgent": 1,
+      "file": 0,
+      "person": 0
+    }
+  ]
+}

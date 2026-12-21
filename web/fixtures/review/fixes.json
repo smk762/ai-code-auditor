@@ -1,0 +1,239 @@
+{
+  "generated_at": "2026-01-10T12:00:00+00:00",
+  "days": 30,
+  "totals": {
+    "sessions": 4,
+    "prs": 4,
+    "cleared": 2,
+    "still_blocked": 1,
+    "handed_over": 0,
+    "failed": 0,
+    "closed": 0,
+    "waiting": 1,
+    "unknown": 0,
+    "judged": 3,
+    "cleared_rate": 0.6667,
+    "usd": 2.31,
+    "usd_per_cleared": 1.155
+  },
+  "blocked": {
+    "cleared": 3,
+    "open": 2,
+    "cleared_without_session": 1,
+    "hours_median": 0.6
+  },
+  "agents": [
+    {
+      "sessions": 2,
+      "prs": 2,
+      "cleared": 1,
+      "still_blocked": 1,
+      "handed_over": 0,
+      "failed": 0,
+      "closed": 0,
+      "waiting": 0,
+      "unknown": 0,
+      "judged": 2,
+      "cleared_rate": 0.5,
+      "usd": 0.41,
+      "usd_per_cleared": 0.41,
+      "agent": "claude-code:claude-sonnet-5.5",
+      "blocked_hours_median": 0.4
+    },
+    {
+      "sessions": 2,
+      "prs": 2,
+      "cleared": 1,
+      "still_blocked": 0,
+      "handed_over": 0,
+      "failed": 0,
+      "closed": 0,
+      "waiting": 1,
+      "unknown": 0,
+      "judged": 1,
+      "cleared_rate": 1.0,
+      "usd": 1.9,
+      "usd_per_cleared": 1.9,
+      "agent": "fix-loop:grok-4.7",
+      "blocked_hours_median": 1.5
+    }
+  ],
+  "fixes": [
+    {
+      "url": "https://github.com/acme/lantern/pull/212",
+      "repo": "lantern",
+      "number": 212,
+      "was": "red",
+      "kind": "fix",
+      "agent": "fix-loop:grok-4.7",
+      "author": "",
+      "started_at": "2026-01-10T09:30:00+00:00",
+      "minutes": 5.6,
+      "usd": 0.95,
+      "billing": "api",
+      "outcome": "waiting",
+      "cleared_at": null,
+      "blocked_hours": null,
+      "pr_state": "pending",
+      "result": "pushed the missing import",
+      "session_id": "s-212",
+      "bot": "red_ci_bot"
+    },
+    {
+      "url": "https://github.com/acme/lantern/pull/210",
+      "repo": "lantern",
+      "number": 210,
+      "was": "conflict",
+      "kind": "fix",
+      "agent": "fix-loop:grok-4.7",
+      "author": "cursor:grok-4.7",
+      "started_at": "2026-01-10T09:30:00+00:00",
+      "minutes": 5.6,
+      "usd": 0.95,
+      "billing": "api",
+      "outcome": "cleared",
+      "cleared_at": "2026-01-10T10:00:00+00:00",
+      "blocked_hours": 1.5,
+      "pr_state": "green",
+      "result": "pushed kept both sides of the parser change",
+      "session_id": "s-210",
+      "bot": "conflict_resolution_bot"
+    },
+    {
+      "url": "https://github.com/acme/harbour/pull/199",
+      "repo": "harbour",
+      "number": 199,
+      "was": "red",
+      "kind": "fix",
+      "agent": "claude-code:claude-sonnet-5.5",
+      "author": "",
+      "started_at": "2026-01-10T09:30:00+00:00",
+      "minutes": 5.6,
+      "usd": 0.41,
+      "billing": "api",
+      "outcome": "still_blocked",
+      "cleared_at": null,
+      "blocked_hours": null,
+      "pr_state": "red",
+      "result": "pushed the missing import",
+      "session_id": "s-199",
+      "bot": "red_ci_bot"
+    },
+    {
+      "url": "https://github.com/acme/forge/pull/12",
+      "repo": "forge",
+      "number": 12,
+      "was": "review",
+      "kind": "review",
+      "agent": "claude-code:claude-sonnet-5.5",
+      "author": "",
+      "started_at": "2026-01-10T09:30:00+00:00",
+      "minutes": 5.6,
+      "usd": 0.0,
+      "billing": "plan",
+      "outcome": "cleared",
+      "cleared_at": "2026-01-10T09:50:00+00:00",
+      "blocked_hours": 0.4,
+      "pr_state": "green",
+      "result": "reviewed 2 findings, both fixed",
+      "session_id": "s-12",
+      "bot": "review_bot"
+    }
+  ],
+  "total": 4,
+  "limit": 50,
+  "offset": 0,
+  "bots": [
+    {
+      "bot": "conflict_resolution_bot",
+      "works": "conflict",
+      "enabled": true,
+      "status": "ok",
+      "why": "",
+      "requested_by": "",
+      "last_pass": {
+        "started_at": "2026-01-10T11:56:00+00:00",
+        "looked_at": 0,
+        "stopped": "",
+        "held": 0,
+        "waiting": [],
+        "merged": [],
+        "closable": []
+      }
+    },
+    {
+      "bot": "red_ci_bot",
+      "works": "red",
+      "enabled": true,
+      "status": "ok",
+      "why": "",
+      "requested_by": "",
+      "last_pass": {
+        "started_at": "2026-01-10T11:56:00+00:00",
+        "looked_at": 2,
+        "stopped": "",
+        "held": 1,
+        "waiting": [
+          {
+            "url": "https://github.com/acme/harbour/pull/77",
+            "why": "a registered PR: its author takes it at GET /audit/work/unblock"
+          }
+        ],
+        "merged": [],
+        "closable": []
+      }
+    },
+    {
+      "bot": "review_bot",
+      "works": "review",
+      "enabled": false,
+      "status": "off",
+      "why": "",
+      "requested_by": "",
+      "last_pass": null
+    },
+    {
+      "bot": "merge_bot",
+      "works": "green",
+      "enabled": true,
+      "status": "ok",
+      "why": "",
+      "requested_by": "",
+      "last_pass": {
+        "started_at": "2026-01-10T11:56:00+00:00",
+        "looked_at": 2,
+        "stopped": "",
+        "held": 0,
+        "merged": [
+          "https://github.com/acme/lantern/pull/214"
+        ],
+        "waiting": [
+          {
+            "url": "https://github.com/acme/lantern/pull/215",
+            "why": "the server won't merge it: decide answers rank pr for MEDIUM, not merge"
+          }
+        ],
+        "closable": []
+      }
+    },
+    {
+      "bot": "issues_audit_bot",
+      "works": "issues",
+      "enabled": true,
+      "status": "ok",
+      "why": "",
+      "requested_by": "",
+      "last_pass": {
+        "started_at": "2026-01-10T02:30:00+00:00",
+        "looked_at": 9,
+        "stopped": "",
+        "held": 0,
+        "merged": [],
+        "closable": [
+          "https://github.com/acme/lantern/issues/31"
+        ],
+        "waiting": []
+      }
+    }
+  ]
+}

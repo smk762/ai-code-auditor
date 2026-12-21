@@ -25,11 +25,20 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import PathRefused, safe_join
+
 from auditor.brand import STAGES, has_mark, stage_of
 
 logger = logging.getLogger(__name__)
 
 ECOSYSTEM_DOC = Path(__file__).resolve().parents[1] / "ecosystem" / "ecosystem.md"
+
+
+def _ecosystem_doc() -> Path:
+    """``ECOSYSTEM_DOC``, or in an audit profile only the profile's own ``ecosystem.md`` (``auditor/profile.py``)."""
+    from auditor.profile import active, ecosystem_doc
+
+    return ECOSYSTEM_DOC if active() is None else ecosystem_doc()
 MIN_FILES = 2  # a service mentioned in a single file is shown in details, not drawn
 MAX_EVIDENCE = 3
 
@@ -57,15 +66,17 @@ SERVICES: dict[str, tuple[str, str, str, str, str | None]] = {
 _SERVICE_RE = {k: re.compile(v[3]) for k, v in SERVICES.items()}
 
 
-def _scoped(pattern: str) -> str:
-    """A pattern as one alternative of a combined regex (a leading ``(?i)`` becomes ``(?i:...)``)."""
-    return f"(?i:{pattern[4:]})" if pattern.startswith("(?i)") else f"(?:{pattern})"
-
-
-# One pass per file says whether any service pattern can match; the per-service patterns then
-# run only on the few files that hit. Searching every file with every pattern took ~8 s of
-# GIL-bound CPU per rebuild, stalling every other API request (tests/test_hot_paths.py).
-_ANY_SERVICE_RE = re.compile("|".join(_scoped(v[3]) for v in SERVICES.values()))
+# Lower-case words, one of which is in any text a service's pattern matches. A pattern runs only on a file holding one:
+# a substring test is far cheaper than a case-insensitive regex, and running every pattern over every mirror took about
+# 10 s per rebuild. tests/test_hot_paths.py holds each branch of each pattern to a word here.
+SERVICE_WORDS: dict[str, tuple[str, ...]] = {
+    "comfyui": ("comfy",), "rag": ("rag", ":9150", ":9050"), "ollama": ("ollama", ":11434"), "openai": ("openai",),
+    "anthropic": ("anthropic",), "nudenet": ("nudenet",), "singguard": ("guard",), "qdrant": ("qdrant", ":6333"),
+    "postgres": ("psycopg", "postgres", "asyncpg"), "redis": ("redis",), "s3": ("minio", "boto3"),
+    "ipfs": ("ipfs", "pinata"), "ethereum": ("web3", "erc", "ethers"), "mithrandir": ("mithrandir",),
+    "huggingface": ("huggingface", "hf_hub"), "diffusers": ("diffusers",), "trainers": ("kohya", "onetrainer"),
+    "geo": ("pdal", "gdal", "osgeo", "rasterio"),
+}
 
 _cache: dict[str, Any] = {"key": None, "data": None}
 _lock = threading.Lock()
@@ -142,7 +153,7 @@ def _resolve(short: str, names: set[str]) -> str | None:
 
 def _scan(repos: list[Any]) -> tuple[dict[str, dict[str, list]], dict[str, dict[str, list]], dict[str, int]]:
     """(imports[a][b] = evidence, uses[a][service] = evidence, files scanned per repo)."""
-    from auditor.repo_resolver import resolve_scan_root
+    from auditor.repo_resolver import RESOLVE_ERRORS, resolve_scan_root
     from wiki.sources import MAX_FILE_CHARS, read_text, source_files
 
     modules = {r.name: r.name.replace("-", "_") for r in repos}
@@ -155,7 +166,7 @@ def _scan(repos: list[Any]) -> tuple[dict[str, dict[str, list]], dict[str, dict[
         try:
             root = resolve_scan_root(repo)
             paths = source_files(repo)
-        except Exception:  # noqa: BLE001, S112 — a missing mirror just has no edges
+        except RESOLVE_ERRORS:  # a missing mirror just has no edges
             continue
         for f in paths:
             rel = f.relative_to(root).as_posix()
@@ -169,10 +180,10 @@ def _scan(repos: list[Any]) -> tuple[dict[str, dict[str, list]], dict[str, dict[
                 for other, rx in import_re.items():
                     if other != repo.name and (m := rx.search(text)):
                         imports[repo.name][other].append({"path": rel, "line": text.count("\n", 0, m.start()) + 1})
-            if _ANY_SERVICE_RE.search(text):
-                for sid, rx in _SERVICE_RE.items():
-                    if m := rx.search(text):
-                        uses[repo.name][sid].append({"path": rel, "line": text.count("\n", 0, m.start()) + 1})
+            low = text.lower()
+            for sid, rx in _SERVICE_RE.items():
+                if any(w in low for w in SERVICE_WORDS[sid]) and (m := rx.search(text)):
+                    uses[repo.name][sid].append({"path": rel, "line": text.count("\n", 0, m.start()) + 1})
     return imports, uses, dict(files)
 
 
@@ -199,9 +210,9 @@ def _facets(path: str) -> list[dict[str, str]]:
 
     def text(rel: str) -> str:
         try:
-            p = root / rel
+            p = safe_join(root, rel, label="tracked path")
             return p.read_text(encoding="utf-8", errors="replace") if p.stat().st_size < 400_000 else ""
-        except OSError:
+        except (OSError, PathRefused):
             return ""
 
     def hit(facet: str, evidence: str) -> None:
@@ -241,7 +252,7 @@ def _facets(path: str) -> list[dict[str, str]]:
 def _badges(facets: list[dict[str, str]]) -> list[str]:
     """At most two short tags for the map: UI and/or API, else the repo's main kind."""
     names = [f["facet"] for f in facets]
-    main = [n for n in ("UI", "API") if n in names]
+    main: list[str] = [n for n in ("UI", "API") if n in names]
     return main or names[:1]
 
 
@@ -263,14 +274,20 @@ BUILD_TIMEOUT_S = 300
 def _reap(ex: Any, deadline_s: float = 10.0) -> None:
     """Stop every worker of *ex* and make sure it's gone. SIGTERM first, SIGKILL for one that
     ignores it, and keep looking until none is alive: the pool can start a replacement worker
-    while the first one is dying, and one terminate() pass would leave that one running."""
+    while the first one is dying, and one terminate() pass would leave that one running.
+
+    shutdown() sets the executor's ``_processes`` and ``_executor_manager_thread`` to None, so both
+    are taken first: the manager thread keeps adding to that same process table after shutdown."""
     seen: dict[int, Any] = {}
+    table = getattr(ex, "_processes", None)
+    thread = getattr(ex, "_executor_manager_thread", None)
 
     def collect() -> None:
-        for proc in list((getattr(ex, "_processes", None) or {}).values()):
-            seen.setdefault(id(proc), proc)
+        for procs in (table, getattr(ex, "_processes", None)):
+            for proc in list((procs or {}).values()):
+                seen.setdefault(id(proc), proc)
 
-    collect()  # before shutdown(), which drops the executor's process table
+    collect()
     stop = time.monotonic() + deadline_s
     ex.shutdown(wait=False, cancel_futures=True)
     while True:
@@ -285,9 +302,9 @@ def _reap(ex: Any, deadline_s: float = 10.0) -> None:
             if proc.is_alive():
                 proc.kill()
                 proc.join(1)
-    thread = getattr(ex, "_executor_manager_thread", None)
     if thread is not None:
         thread.join(2)
+    collect()
     for proc in seen.values():  # pick up anything the manager thread started on its way out
         if proc.is_alive():
             proc.kill()
@@ -306,7 +323,7 @@ def _build_isolated(out: Path, repos: list[Any], side: Path) -> dict[str, Any]:
     ex = ProcessPoolExecutor(max_workers=1, mp_context=multiprocessing.get_context("spawn"))
     try:
         # Inputs go in as arguments: the child imports this module afresh and sees only defaults.
-        result = ex.submit(_build, out, repos, side, ECOSYSTEM_DOC).result(timeout=BUILD_TIMEOUT_S)
+        result = ex.submit(_build, out, repos, side, _ecosystem_doc()).result(timeout=BUILD_TIMEOUT_S)
     except FutureTimeout:
         # A running future can't be cancelled and shutdown(wait=True) would wait for it, so the
         # timeout only bounds anything if the hung child is killed.
@@ -328,8 +345,9 @@ def topology_data(output_dir: str | Path, *, isolate: bool = False) -> dict[str,
     out = Path(output_dir)
     repos = [r for r in load_ecosystem_config().repos if r.enabled]
     side = out / "service_topology.json"
+    doc = _ecosystem_doc()
     key = (str(out.resolve()), tuple((r.name, _head(r.path)) for r in repos),
-           ECOSYSTEM_DOC.stat().st_mtime if ECOSYSTEM_DOC.is_file() else 0,
+           doc.stat().st_mtime if doc.is_file() else 0,
            side.stat().st_mtime if side.is_file() else 0)
     with _lock:
         if _cache["key"] == key:
@@ -355,7 +373,7 @@ def _build(out: Path, repos: list[Any], side: Path, doc_path: Path | None = None
     from auditor.merge_poll import load_state, merge_poll_state_path
 
     names = {r.name for r in repos}
-    doc_path = doc_path or ECOSYSTEM_DOC
+    doc_path = doc_path or _ecosystem_doc()
     doc = doc_path.read_text(encoding="utf-8") if doc_path.is_file() else ""
     meta, flow_short = parse_ecosystem_doc(doc)
     try:  # optional enrichment: a half-written or malformed sidecar just adds nothing
@@ -372,7 +390,7 @@ def _build(out: Path, repos: list[Any], side: Path, doc_path: Path | None = None
                   if isinstance(e, dict) and isinstance(e.get("from"), str) and isinstance(e.get("to"), str)]
     try:
         poll = load_state(merge_poll_state_path(out)).get("repos") or {}
-    except Exception as exc:  # noqa: BLE001 — optional enrichment, but say it is missing
+    except OSError as exc:  # optional enrichment, but say it is missing (an unreadable state reads as empty already)
         logger.warning("topology: no merge-poll state: %s", exc)
         poll = {}
     imports, uses, files = _scan(repos)

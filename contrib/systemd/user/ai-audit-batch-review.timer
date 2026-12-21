@@ -1,8 +1,8 @@
 [Unit]
-Description=Nightly Opus batch review of changed code (01:30 local)
+Description=Nightly Opus batch review of changed code (00:45 local)
 
 [Timer]
-OnCalendar=*-*-* 01:30:00
+OnCalendar=*-*-* 00:45:00
 Persistent=true
 
 [Install]

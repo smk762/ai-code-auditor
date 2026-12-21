@@ -4,6 +4,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from auditor import class_packs as cp
 
 
@@ -33,3 +35,22 @@ def test_export_timeout_returns_false(tmp_path: Path, monkeypatch) -> None:
 
 def test_export_missing_mirror_returns_false(tmp_path: Path) -> None:
     assert cp._export(tmp_path / "gone", "dev", tmp_path / "out") is False
+
+
+@pytest.mark.parametrize("code, select", [
+    ("EM101", ["E"]), ("ERA001", ["E", "F"]), ("FBT001", ["F"]), ("FURB101", ["F"]), ("SIM102", ["S"]),
+    ("BLE001", ["B"]), ("DTZ001", ["D"]), ("NPY002", ["N"]), ("PTH100", ["PT"]), ("ANN001", ["A"]),
+])
+def test_a_selector_never_covers_another_linter_that_shares_its_letters(code, select):
+    # pack-ai-code-auditor-eead2e6ea8: a plain string prefix let "E" select EM101 and "PT" PTH100.
+    from auditor.class_packs import _selected
+    assert not _selected(code, select)
+
+
+@pytest.mark.parametrize("code, select", [
+    ("E501", ["E"]), ("F401", ["E", "F"]), ("B905", ["B9"]), ("S110", ["S110"]), ("PLR2004", ["PL"]),
+    ("PLC0414", ["PLC"]), ("PTH100", ["PTH"]), ("EM101", ["EM"]), ("C901", ["C"]), ("RUF100", ["ALL"]),
+])
+def test_a_selector_still_covers_its_own_linters_codes(code, select):
+    from auditor.class_packs import _selected
+    assert _selected(code, select)

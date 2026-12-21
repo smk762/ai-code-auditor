@@ -88,13 +88,14 @@ It combines static analysis, LLM-assisted review, architecture governance, patte
 
 ### 3.1 Duplicate Detection Tuning Knobs
 
-Hybrid duplicate detection and extraction gating are configurable via `.env`:
+Hybrid duplicate detection and extraction gating are set in `config/limits.yaml` under `dedupe`:
 
-- `AI_AUDIT_DUP_AST_MIN` (default `0.72`)
-- `AI_AUDIT_DUP_EMBED_MIN` (default `0.78`)
-- `AI_AUDIT_DUP_SIG_MIN` (default `0.60`)
-- `AI_AUDIT_DUP_LSH_BANDS` (default `8`)
-- `AI_AUDIT_DUP_LSH_ROWS` (default `8`)
+- `ast_min` (default `0.72`)
+- `embed_min` (default `0.78`)
+- `sig_min` (default `0.60`)
+- `lsh_bands` (default `8`)
+- `lsh_rows` (default `8`)
+- `min_statements` (default `2`) and `fallback_max` (default `200`)
 
 ## 4) Section 21 (Shared Package Discovery) - Implemented
 

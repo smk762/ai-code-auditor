@@ -72,7 +72,7 @@ def test_delete_url_and_documents(fake) -> None:
 
 
 def test_sync_retires_only_what_the_send_replaced(fake) -> None:
-    docs = lambda *ids: [{"id": i, "text": i} for i in ids]  # noqa: E731
+    docs = lambda *ids: [{"id": i, "text": i} for i in ids]
     r = rag_client.sync_documents(None, "s", docs("a", "b", "c"), tags=["t"])
     assert r["retired"] == 0 and _ledger() == {"s": ["a", "b", "c"]}
     r = rag_client.sync_documents(None, "s", docs("a", "d"), tags=["t"], considered=lambda i: i != "c")
@@ -168,7 +168,7 @@ def test_every_status_writer_refreshes_the_pack_doc(fake, tmp_path, monkeypatch)
 
     agent_pack.write_pack(_mk_pack("pack-a", repo="argus-cortex"), tmp_path)
     agent_pack.ingest_packs_to_rag([_mk_pack("pack-a")], output_dir=tmp_path)
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     res = _resolve_pack_after_validation("pack-a", repo="argus-cortex", tool="pytest")
     assert res["updated"] is True
     assert fake.deleted_ids == ["agent-pack::pack-a"]

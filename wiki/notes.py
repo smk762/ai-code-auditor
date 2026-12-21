@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import PathRefused, safe_join
+
 from auditor.repo_resolver import resolve_scan_root
 from wiki.sources import MAX_FILE_CHARS, numbered, read_text, rel, source_files
 
@@ -78,7 +80,10 @@ def note_key(relpath: str, text: str) -> str:
 
 def _find_note(output_dir: str | Path, repo: str, key: str) -> Path | None:
     for base in (notes_dir(output_dir), legacy_notes_dir(output_dir)):
-        p = base / repo / f"{key}.json"
+        try:
+            p = safe_join(base, f"{repo}/{key}.json", label="note")
+        except PathRefused:
+            continue
         if p.is_file():
             return p
     return None
@@ -135,8 +140,16 @@ def save_note(job: NoteJob, text: str, output_dir: str | Path) -> bool:
         return False
     if not isinstance(note, dict) or not all(k in note for k in NOTE_SCHEMA["required"]):
         return False
+    from auditor import secret_screen
+
+    # model prose about repo code: every string field redacted (#759 task 3)
+    note, _ = secret_screen.screen_stored(note, where=f"wiki note {job.repo}/{job.path}", prose=True)
     note.update(path=job.path, lines=job.text.count("\n") + 1)
-    out = notes_dir(output_dir) / job.repo / f"{job.key}.json"
+    try:
+        repo_dir = safe_join(notes_dir(output_dir), job.repo, label="note repo")
+        out = safe_join(repo_dir, f"{job.key}.json", label="note")
+    except PathRefused:
+        return False
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(note, indent=1), encoding="utf-8")
     return True

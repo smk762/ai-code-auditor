@@ -7,6 +7,7 @@ the GIL and stalled every other request."""
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -68,7 +69,7 @@ def test_agent_hot_paths_cost_the_same_at_any_pack_count(tmp_path: Path, monkeyp
     assert max(large.values()) <= 3, large
 
 
-def test_topology_patterns_run_only_on_files_the_prefilter_admits(monkeypatch, tmp_path: Path) -> None:
+def test_topology_patterns_run_only_on_files_holding_one_of_their_words(monkeypatch, tmp_path: Path) -> None:
     from types import SimpleNamespace
 
     from auditor import repo_resolver
@@ -99,19 +100,43 @@ def test_topology_patterns_run_only_on_files_the_prefilter_admits(monkeypatch, t
                                                                                "qdrant": ["vec.py"]}
 
 
-@pytest.mark.parametrize("pattern", [v[3] for v in ui_topology.SERVICES.values()])
-def test_topology_prefilter_admits_whatever_a_service_pattern_matches(pattern: str) -> None:
-    import re
+def _branches(pattern: str) -> list[str]:
+    """A pattern's top-level alternatives, with every group, set and optional character blanked out."""
+    out, depth = [""], 0
+    # `[^)]` not `.`: `)?` / `)*` quantifies a group. Eating the closer leaves depth stuck
+    # above zero, so a later top-level `|` is treated as nested and never split.
+    for ch in re.sub(r"\[[^\]]*\]|\\[bB]|[^)][?*]", " ", pattern.removeprefix("(?i)").replace("(ql)?", " ")):
+        depth += (ch == "(") - (ch == ")")
+        if ch == "|" and not depth:
+            out.append("")
+        else:
+            out[-1] += " " if depth or ch == ")" else ch
+    return out
 
-    # Each service pattern must be an alternative of the prefilter, so the prefilter never hides a match.
-    assert ui_topology._scoped(pattern) in ui_topology._ANY_SERVICE_RE.pattern
-    assert re.compile(ui_topology._scoped(pattern)).pattern  # compiles on its own
+
+@pytest.mark.parametrize("sid", sorted(ui_topology.SERVICES))
+def test_every_branch_of_a_service_pattern_needs_one_of_its_words(sid: str) -> None:
+    # A branch without one is a service the map would silently miss.
+    for branch in _branches(ui_topology.SERVICES[sid][3]):
+        assert any(w in branch.lower() for w in ui_topology.SERVICE_WORDS[sid]), f"{sid}: {branch!r}"
+
+
+def test_the_branch_check_sees_a_word_that_is_optional_or_in_a_group() -> None:
+    assert _branches(r"(?i)a(b|c)|de?\b") == ["a     ", "d  "]
+
+
+def test_quantified_group_close_does_not_hide_a_top_level_alternative() -> None:
+    # `)?` / `)*` must stay a group close plus a quantifier, not an optional character.
+    assert _branches(r"(a|b)?|c") == ["     ?", "c"]
+    assert _branches(r"(a|b)*|c") == ["     *", "c"]
 
 
 def test_topology_rebuilds_outside_the_api_process(monkeypatch, tmp_path: Path) -> None:
     calls = {}
-    monkeypatch.setattr("auditor.ui_topology.topology_data", lambda out, **kw: calls.update(kw) or {})
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(tmp_path))
+    empty = {"nodes": [], "edges": [], "mentions": [], "groups": {}, "stage_colours": {}, "counts": {},
+             "topology_generated_at": None, "min_files": 2}
+    monkeypatch.setattr("auditor.ui_topology.topology_data", lambda out, **kw: calls.update(kw) or empty)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     assert TestClient(audit_api.app).get("/audit/topology/map.json").status_code == 200
     assert calls == {"isolate": True}
 
@@ -131,10 +156,10 @@ def test_slow_by_design_routes_are_not_counted(monkeypatch) -> None:
     assert audit_api.SLOW_BY_DESIGN <= routes  # a renamed route can't silently drop its exemption
 
 
-def test_validations_over_the_cap_get_429_not_a_queue(monkeypatch) -> None:
+def test_validations_over_the_cap_get_429_not_a_queue(monkeypatch, set_limits) -> None:
     import threading
 
-    monkeypatch.setenv("AI_AUDIT_VALIDATE_MAX_CONCURRENT", "1")
+    set_limits({"validate.max_concurrent": 1})
     monkeypatch.setattr(audit_api, "_validate_slots", None)
     monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
     started, release = threading.Event(), threading.Event()
@@ -153,12 +178,23 @@ def test_validations_over_the_cap_get_429_not_a_queue(monkeypatch) -> None:
     first.start()
     assert started.wait(5)
     busy = client.post("/audit/validate_patch", json=body)
-    assert busy.status_code == 429 and busy.headers["Retry-After"] == "30"
+    assert busy.status_code == 429 and 30 <= int(busy.headers["Retry-After"]) <= 40
     release.set()
     first.join(10)
     started.clear()
     release.set()
     assert client.post("/audit/validate_patch", json=body).status_code == 200  # the slot came back
+
+
+def test_a_busy_validator_spreads_its_refused_clients_out(monkeypatch) -> None:
+    from collections import deque
+
+    monkeypatch.setattr(audit_api, "_validate_refusals", deque(maxlen=500))
+    waits = [audit_api._retry_after_s(1000.0) for _ in range(100)]
+    top = audit_api.VALIDATE_RETRY_AFTER_MAX_S
+    assert 30 <= waits[0] <= 40 and min(waits[-20:]) >= top and max(waits) <= top + top // 3
+    assert len(set(waits[-20:])) > 1  # refused together, they don't return together
+    assert audit_api._retry_after_s(1061.0) <= 40  # a quiet minute resets it
 
 
 def _decision_reads(tmp_path: Path, monkeypatch, n_other: int) -> list[int]:
@@ -212,3 +248,123 @@ def _decision_reads(tmp_path: Path, monkeypatch, n_other: int) -> list[int]:
 def test_a_decision_costs_the_same_at_any_pack_count(tmp_path: Path, monkeypatch) -> None:
     few, many = (_decision_reads(tmp_path, monkeypatch, n) for n in (2, 40))
     assert few == many
+
+
+def test_action_records_and_agent_usage_are_served_never_built_in_the_api_process(monkeypatch, tmp_path: Path) -> None:
+    """Both read every changed pack's YAML (seconds at 8,000 packs): the GETs serve what the nightly run, the pack
+    loop or the refresh route's child process stored, and filter it in memory."""
+    from auditor import action_record, agent_usage, usage_store
+
+    write_pack(_mk_pack("pack-a", kind="nightly"), tmp_path)
+    rebuild_index(tmp_path)
+    usage_store.refresh(tmp_path)
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+
+    def built(*_a, **_k):
+        raise AssertionError("built in the API process")
+
+    for mod, name in ((action_record, "records"), (action_record, "build"), (action_record, "query"),
+                      (agent_usage, "usage"), (agent_usage, "compute"), (agent_usage, "load_pack_records"),
+                      (usage_store, "refresh")):
+        monkeypatch.setattr(mod, name, built)
+    client = TestClient(audit_api.app)
+    for url in ("/audit/actions/records.json", "/audit/actions/summary.json", "/audit/agents/usage.json",
+                "/audit/actions/records.json?action_type=claim&group_by=agent"):
+        assert client.get(url).status_code == 200, url
+    # a window the stored file doesn't hold is refused, never built here
+    r = client.get("/audit/actions/records.json", params={"since": "2020-01-01"})
+    assert r.status_code == 400 and "ai-audit actions" in r.json()["detail"]
+    calls = []
+    monkeypatch.setattr(usage_store, "refresh_isolated", lambda out: calls.append(out) or {})
+    monkeypatch.delenv("AI_AUDIT_API_TOKEN", raising=False)
+    monkeypatch.setenv("AI_AUDIT_AUTH_OPEN", "1")
+    assert client.post("/audit/actions/refresh").status_code == 200 and calls == [str(tmp_path)]
+
+
+def test_the_refresh_builds_in_a_child_process(tmp_path: Path) -> None:
+    from auditor import usage_store
+
+    write_pack(_mk_pack("pack-a", kind="nightly"), tmp_path)
+    rebuild_index(tmp_path)
+    head = usage_store.refresh_isolated(tmp_path)
+    assert head["generated_at"] and usage_store.load_records(tmp_path) and usage_store.load_usage(tmp_path)
+
+
+def test_a_prs_github_reads_go_out_together(monkeypatch) -> None:
+    """/audit/autonomy/decide reads the PR, its commits, its diff and its files from GitHub on every call (#61):
+    one after another, each paying its own connection and lookup, they took 19 s. The barrier lets no read finish
+    until all four are in flight, so reads made one at a time break it."""
+    import threading
+
+    from auditor import awaiting_evidence as ae
+
+    hub = ae.GitHubHub(token="t")
+    together = threading.Barrier(4, timeout=10)
+    sha = "b" * 40
+    diff = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n"
+
+    def call(method, path, body=None, accept="application/vnd.github+json"):
+        together.wait()
+        if "diff" in accept:
+            return diff
+        if "/commits" in path:
+            return [{"commit": {"message": "fix\n\nPack: pack-a"}}]
+        if "/files" in path:
+            return [{"filename": "x.py", "status": "modified", "sha": sha}]
+        return {"title": "t", "draft": True, "state": "open", "head": {"sha": "c" * 40}, "body": "b"}
+
+    monkeypatch.setattr(hub, "_call", call)
+    # the same answer the serial reads gave
+    assert hub.pull("o/r", 7) == {"title": "t", "draft": True, "state": "open", "head": "c" * 40, "node_id": "",
+                                  "body": "b",
+                                  "messages": ["fix\n\nPack: pack-a"], "diff": diff,
+                                  "files": [{"filename": "x.py", "status": "modified", "sha": sha}]}
+
+
+def test_a_failed_read_still_fails_the_pull(monkeypatch) -> None:
+    """Reading in parallel must not swallow an error: a PR that can't be read derives nothing (merge_trust)."""
+    from auditor import awaiting_evidence as ae
+
+    hub = ae.GitHubHub(token="t")
+
+    def call(method, path, body=None, accept="application/vnd.github+json"):
+        if "diff" in accept:
+            raise OSError("GitHub is down")
+        return [] if "/commits" in path or "/files" in path else {"title": "t"}
+
+    monkeypatch.setattr(hub, "_call", call)
+    with pytest.raises(OSError, match="GitHub is down"):
+        hub.pull("o/r", 7)
+
+
+def test_usage_json_is_built_once_until_the_ledger_changes(monkeypatch) -> None:
+    """Pages poll /audit/usage.json every few seconds; each build is ~0.3 s of CPU in the API process. A poll with
+    nothing new in the ledger serves the last build; any spend written rebuilds it, so it is never behind the
+    ledger."""
+    from auditor import usage_dashboard
+    from auditor.spend_ledger import get_ledger
+
+    builds = []
+    real = usage_dashboard.usage_data
+    monkeypatch.setattr(usage_dashboard, "usage_data", lambda r="month": builds.append(r) or real(r))
+    client = TestClient(audit_api.app)
+    first = client.get("/audit/usage.json", params={"range": "month"})
+    assert first.status_code == 200 and first.headers["content-type"] == "application/json"
+    assert client.get("/audit/usage.json", params={"range": "month"}).content == first.content
+    assert client.get("/audit/usage.json").content == first.content  # no range is the month
+    assert builds == ["month"]
+    client.get("/audit/usage.json", params={"range": "7d"})
+    assert builds == ["month", "7d"]  # each range has its own
+
+    get_ledger().record("audit", "claude-haiku-5-5", 1_000_000, 0, note="argus-cortex")  # $0.10
+    after = client.get("/audit/usage.json", params={"range": "month"}).json()
+    assert builds == ["month", "7d", "month"]
+    assert after["month"]["spent"] == pytest.approx(first.json()["month"]["spent"] + 0.1)
+    # the same answer as building it directly
+    fresh = real("month")
+    assert {k: v for k, v in after.items() if k != "generated_at"} == \
+        {k: v for k, v in fresh.items() if k != "generated_at"}
+
+    monkeypatch.setattr(usage_dashboard, "MEMO_TTL_S", 0.0)  # past its age it is rebuilt even with no new spend
+    client.get("/audit/usage.json", params={"range": "month"})
+    assert builds[-1] == "month" and len(builds) == 4

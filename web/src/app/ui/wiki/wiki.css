@@ -1,0 +1,40 @@
+.wiki-home td { vertical-align: top; }
+.wiki-home .name { font-weight: 600; }
+.wiki-home .hits { list-style: none; margin: 0; padding: 0; }
+.wiki-home .hits li { padding: 10px 0; border-top: 1px solid var(--border); }
+.wiki-home .hits p { margin: 2px 0 0; font-size: 13px; color: var(--text-secondary); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.wiki-home input[type="search"] { width: min(380px, 100%); }
+.fresh.ok { color: var(--ok); } .fresh.warn { color: var(--warn); }
+
+.wiki { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px; align-items: start; }
+.wiki aside { position: sticky; top: 12px; }
+/* `>`: the Ask dialog is in this aside too, and its answer has lists and links of its own */
+.wiki aside > ul { list-style: none; margin: 4px 0 10px; padding: 0; display: grid; gap: 2px; }
+.wiki aside > ul a { display: block; padding: 5px 8px; border-radius: 6px; color: var(--text-secondary); text-decoration: none; font-size: 13px; }
+.wiki aside > ul a:hover { background: var(--surface-2); color: var(--text-primary); }
+.wiki aside > ul a[aria-current="page"] { background: var(--surface-2); color: var(--text-primary); font-weight: 600; }
+.wiki aside .more { display: grid; gap: 6px; font-size: 12px; justify-items: start; }
+.wiki .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12px; color: var(--text-secondary); margin-bottom: 10px; }
+.wiki .regen { margin-left: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wiki .prose { max-width: none; }
+.wiki .prose a code { background: none; padding: 0; font-size: 11px; color: var(--link); overflow-wrap: anywhere; }
+.wiki .prose > :first-child { margin-top: 0; }
+.wiki .prose pre code.language-mermaid::before { content: "diagram source (mermaid)"; display: block; font-size: 11px; color: var(--text-muted); margin-bottom: 6px; }
+.wiki footer { margin-top: 14px; font-size: 12px; color: var(--text-muted); }
+.wiki footer summary { cursor: pointer; color: var(--text-secondary); margin-top: 6px; }
+.wiki footer li { margin-bottom: 4px; }
+@media (max-width: 900px) {
+  .wiki { grid-template-columns: minmax(0, 1fr); }
+  .wiki aside { position: static; }
+  .wiki aside > ul { display: flex; flex-wrap: wrap; }
+  .wiki .regen { margin-left: 0; }
+}
+
+dialog.ask { border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; width: min(760px, calc(100vw - 24px)); max-height: calc(100vh - 48px); overflow-y: auto; background: var(--surface-1); color: var(--text-primary); }
+dialog.ask::backdrop { background: rgba(0, 0, 0, .35); }
+dialog.ask header { display: flex; justify-content: space-between; align-items: center; }
+dialog.ask h2 { font-size: 15px; margin: 0; }
+dialog.ask .hint { font-size: 12px; color: var(--text-muted); margin: 6px 0 10px; }
+dialog.ask textarea { width: 100%; resize: vertical; }
+dialog.ask .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; font-size: 12px; }
+dialog.ask .answer { border-top: 1px solid var(--border); margin-top: 10px; overflow-wrap: anywhere; }

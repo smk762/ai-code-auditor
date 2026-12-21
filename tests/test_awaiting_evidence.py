@@ -1,0 +1,597 @@
+"""The nightly re-validation of PRs held as drafts for want of validate_patch evidence (auditor/awaiting_evidence.py)."""
+from __future__ import annotations
+
+import io
+import json
+import urllib.error
+from pathlib import Path
+
+import pytest
+
+from auditor import awaiting_evidence as ae
+
+BASE = "b" * 40
+HEAD = "a" * 40
+PACK = "pack-ai-code-auditor-0123456789"
+
+
+class FakeHub:
+    def __init__(self, prs):
+        self.prs = prs
+        self.comments: list[tuple[int, str]] = []
+        self.label_calls: list[tuple[int, list[str], list[str]]] = []
+        self.ready: list[str] = []
+        self.compared: list[tuple[str, str, str]] = []
+
+    def open_prs(self, owner, label, *, query=""):
+        assert label in (ae.LABEL, ae.LEGACY)
+        return [p for p in self.prs if label in p.get("labels", ())]
+
+    def compare(self, slug, base, head):
+        self.compared.append((slug, base, head))
+        return BASE, "diff --git a/x.py b/x.py\n"
+
+    def comment(self, slug, number, body):
+        self.comments.append((number, body))
+
+    def labels(self, slug, number, *, add, remove):
+        self.label_calls.append((number, add, remove))
+
+    def mark_ready(self, node_id):
+        self.ready.append(node_id)
+
+
+def _pr(number=7, head=HEAD, labels=(ae.LABEL,), repo="ai-code-auditor", draft=True, packs=(PACK,)):
+    msgs = [f"Fix it\n\nPack: {p}\n" for p in packs]
+    return {"url": f"https://github.com/o/{repo}/pull/{number}", "number": number, "node_id": f"PR_{number}",
+            "draft": draft, "body": "Draft: evidence", "head": head, "base_branch": "dev", "repo": repo, "slug": f"o/{repo}",
+            "labels": list(labels), "messages": msgs}
+
+
+def _passed(*packs, evidence="repro"):
+    return {"passed": True, "patch_applied": True,
+            "packs": [{"id": p, "status": "resolved", "evidence": evidence, "updated": True} for p in packs]}
+
+
+TIMED_OUT = {"passed": False, "patch_applied": True, "errors": ["tests timed out after 600s"], "failure_summary": ["== ."]}
+
+
+def _handed(reason):
+    """The one label call of a handoff: needs-human and the reason on, needs-evidence kept (#1456)."""
+    return [(7, [ae.NEEDS_HUMAN, reason], [])]
+
+
+def _run(tmp_path, hub, post, **kw):
+    return ae.run(tmp_path, hub=hub, post=post, repos={"ai-code-auditor"}, **kw)
+
+
+def test_a_proven_pr_is_commented_unlabelled_and_marked_ready_never_merged(tmp_path):
+    hub, sent = FakeHub([_pr()]), []
+    rep = _run(tmp_path, hub, lambda body: sent.append(body) or _passed(PACK))
+    assert rep["counts"] == {"proven": 1}
+    assert sent == [{"repo": "ai-code-auditor", "patch": "diff --git a/x.py b/x.py\n", "pack_ids": [PACK],
+                     "base_ref": BASE, "timeout_s": 1200, "agent": "ai-audit:awaiting-evidence"}]
+    assert hub.compared == [("o/ai-code-auditor", "dev", HEAD)]
+    assert hub.label_calls == [(7, [], [ae.LABEL])]
+    assert hub.ready == ["PR_7"]
+    assert PACK in hub.comments[0][1] and "repro" in hub.comments[0][1]
+    assert not hasattr(hub, "merge") and "merge(" not in Path(ae.__file__).read_text(encoding="utf-8")
+
+
+def test_a_ready_pr_is_not_marked_ready_again(tmp_path):
+    hub = FakeHub([_pr(draft=False)])
+    _run(tmp_path, hub, lambda body: _passed(PACK))
+    assert hub.ready == [] and hub.label_calls == [(7, [], [ae.LABEL])]
+
+
+def test_a_label_failure_posts_no_comment_so_the_next_night_does_not_repeat_it(tmp_path):
+    """Comment used to run before labels. A failed label update left LABEL on the PR, and every later night
+    posted the same verdict again. Ready runs first so that failure still leaves the label on."""
+    order: list[str] = []
+    label_fails = {"n": 1}
+
+    class Hub(FakeHub):
+        def comment(self, slug, number, body):
+            order.append("comment")
+            super().comment(slug, number, body)
+
+        def labels(self, slug, number, *, add, remove):
+            order.append("labels")
+            if label_fails["n"]:
+                label_fails["n"] -= 1
+                raise RuntimeError("labels down")
+            super().labels(slug, number, add=add, remove=remove)
+
+        def mark_ready(self, node_id):
+            order.append("ready")
+            super().mark_ready(node_id)
+            for pr in self.prs:
+                if pr.get("node_id") == node_id:
+                    pr["draft"] = False
+
+    hub = Hub([_pr()])
+    rep = _run(tmp_path, hub, lambda b: _passed(PACK))
+    assert rep["counts"] == {"proven": 1}
+    assert order == ["ready", "labels"] and hub.comments == [] and hub.label_calls == []
+    assert hub.ready == ["PR_7"]
+    assert "PR update failed" in rep["outcomes"][0]["detail"]
+
+    rep = _run(tmp_path, hub, lambda b: _passed(PACK))
+    assert rep["counts"] == {"proven": 1}
+    assert len(hub.comments) == 1 and hub.label_calls == [(7, [], [ae.LABEL])]
+    assert order == ["ready", "labels", "labels", "comment"]
+
+
+def test_a_comment_failure_puts_the_label_back_so_the_verdict_is_not_lost(tmp_path):
+    """Comment runs after the label change. A failed comment used to leave the PR unselected: the label already
+    gone, and for a handoff needs-human on, so no later night posted the verdict."""
+    comment_fails = {"n": 1}
+
+    class Hub(FakeHub):
+        def comment(self, slug, number, body):
+            if comment_fails["n"]:
+                comment_fails["n"] -= 1
+                raise RuntimeError("comments down")
+            super().comment(slug, number, body)
+
+        def mark_ready(self, node_id):
+            super().mark_ready(node_id)
+            for pr in self.prs:
+                if pr.get("node_id") == node_id:
+                    pr["draft"] = False
+
+    hub = Hub([_pr()])
+    rep = _run(tmp_path, hub, lambda b: _passed(PACK))
+    assert hub.comments == [] and hub.ready == ["PR_7"]
+    assert hub.label_calls == [(7, [], [ae.LABEL]), (7, [ae.LABEL], [])]
+    assert "PR update failed" in rep["outcomes"][0]["detail"]
+
+    rep = _run(tmp_path, hub, lambda b: _passed(PACK))
+    assert len(hub.comments) == 1 and hub.label_calls[-1] == (7, [], [ae.LABEL])
+    assert rep["counts"] == {"proven": 1}
+
+
+def test_a_failed_handoff_comment_takes_needs_human_back_off(tmp_path):
+    """needs-human alone drops the PR from the nightly selection. A comment that fails after that add must not leave
+    it on, or the reason is never posted."""
+    comment_fails = {"n": 1}
+
+    class Hub(FakeHub):
+        def comment(self, slug, number, body):
+            if comment_fails["n"]:
+                comment_fails["n"] -= 1
+                raise RuntimeError("comments down")
+            super().comment(slug, number, body)
+
+    hub = Hub([_pr()])
+    failed = {"passed": False, "patch_applied": True, "errors": ["assert 1 == 2"],
+              "failure_summary": ["assert 1 == 2"]}
+    rep = _run(tmp_path, hub, lambda b: failed)
+    assert hub.comments == []
+    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN, "test-failing"], []), (7, [], [ae.NEEDS_HUMAN, "test-failing"])]
+    assert "PR update failed" in rep["outcomes"][0]["detail"]
+
+    rep = _run(tmp_path, hub, lambda b: failed)
+    assert len(hub.comments) == 1 and hub.label_calls[-1] == (7, [ae.NEEDS_HUMAN, "test-failing"], [])
+    assert rep["counts"] == {"failed": 1}
+
+
+def test_a_ready_failure_drops_no_label_and_posts_no_comment(tmp_path):
+    """Dropping the label before mark_ready left a proven draft unselected: still a draft, no comment,
+    and the next night never saw it."""
+    ready_fails = {"n": 1}
+
+    class Hub(FakeHub):
+        def mark_ready(self, node_id):
+            if ready_fails["n"]:
+                ready_fails["n"] -= 1
+                raise RuntimeError("graphql down")
+            super().mark_ready(node_id)
+
+    hub = Hub([_pr()])
+    rep = _run(tmp_path, hub, lambda b: _passed(PACK))
+    assert rep["counts"] == {"proven": 1}
+    assert hub.ready == [] and hub.label_calls == [] and hub.comments == []
+    assert "PR update failed" in rep["outcomes"][0]["detail"]
+
+    rep = _run(tmp_path, hub, lambda b: _passed(PACK))
+    assert hub.ready == ["PR_7"] and hub.label_calls == [(7, [], [ae.LABEL])] and len(hub.comments) == 1
+
+
+def test_env_failures_retry_quietly_then_escalate_and_a_new_head_resets_the_count(tmp_path):
+    hub = FakeHub([_pr()])
+    for night in range(1, ae.MAX_ENV_FAILURES):
+        rep = _run(tmp_path, hub, lambda body: TIMED_OUT)
+        assert rep["counts"] == {"env": 1}
+        assert rep["prs"][_pr()["url"]]["env_failures"] == night
+        assert hub.comments == [] and hub.label_calls == []
+    hub.prs = [_pr(head="c" * 40)]  # the agent pushed: the count starts again
+    rep = _run(tmp_path, hub, lambda body: TIMED_OUT)
+    assert rep["counts"] == {"env": 1} and rep["prs"][_pr()["url"]]["env_failures"] == 1
+    for _ in range(ae.MAX_ENV_FAILURES - 1):
+        rep = _run(tmp_path, hub, lambda body: TIMED_OUT)
+    assert rep["counts"] == {"escalated": 1}
+    assert hub.label_calls == _handed("test-timeout")
+    assert "timed out" in hub.comments[0][1] and rep["prs"][_pr()["url"]]["result"] == "escalated"  # remembered by head
+
+
+@pytest.mark.parametrize("fail", [
+    TimeoutError("timed out"),                                   # the read: the server is still running it
+    urllib.error.URLError(TimeoutError("timed out")),            # the connect
+    urllib.error.HTTPError("u", 408, "Request Timeout", {}, None),  # a proxy or server gave up waiting
+])
+def test_no_answer_in_time_counts_toward_the_commit_so_it_cannot_retry_every_night(tmp_path, fail):
+    """A client timeout used to be an uncounted error: retried every night, forever, on the same commit."""
+    hub = FakeHub([_pr()])
+
+    def post(body):
+        raise fail
+
+    for night in range(1, ae.MAX_ENV_FAILURES):
+        rep = _run(tmp_path, hub, post)
+        assert rep["counts"] == {"env": 1} and rep["prs"][_pr()["url"]]["env_failures"] == night
+    rep = _run(tmp_path, hub, post)
+    assert rep["counts"] == {"escalated": 1}
+    assert hub.label_calls == _handed("test-timeout")
+
+
+def test_a_gateway_timeout_counts_as_still_running_not_an_uncounted_retry(tmp_path):
+    """504: a reverse proxy gave up waiting for the upstream, so the run may still be going.
+
+    It must count like a client timeout. Treating it as a plain 5xx retried the same commit every night
+    and could start a second validate_patch while the first was still running.
+    """
+    hub = FakeHub([_pr()])
+
+    def post(body):
+        raise urllib.error.HTTPError("u", 504, "Gateway Timeout", {}, None)
+
+    for night in range(1, ae.MAX_ENV_FAILURES):
+        rep = _run(tmp_path, hub, post)
+        assert rep["counts"] == {"env": 1} and rep["prs"][_pr()["url"]]["env_failures"] == night
+        assert hub.comments == [] and hub.label_calls == []
+    rep = _run(tmp_path, hub, post)
+    assert rep["counts"] == {"escalated": 1}
+    assert hub.label_calls == _handed("test-timeout")
+
+
+def test_a_refusal_by_the_open_timeout_circuit_counts_as_a_timeout(tmp_path):
+    from auditor import validate_circuit
+
+    refused = {"passed": False, "skipped": True, "patch_applied": True, "errors": [], "circuit": "open",
+               "skipped_reason": "validate_patch refuses ai-code-auditor on base commit abc: its tests timed out "
+                                 f"2 run(s) in a row. Way past: {validate_circuit.CLEAR_HINT}"}
+    assert ae.classify(refused, [PACK])[0] == "env"
+
+
+def test_the_default_per_run_timeout_is_the_validator_limit(tmp_path, set_limits):
+    set_limits({"validate.test_timeout_s": 900})
+    sent = []
+    _run(tmp_path, FakeHub([_pr()]), lambda body: sent.append(body) or _passed(PACK))
+    assert sent[0]["timeout_s"] == 900
+
+
+@pytest.mark.parametrize(("body", "result", "reason"), [
+    ({"passed": False, "patch_applied": True, "errors": [], "failure_summary": ["test_x failed"]}, "failed",
+     "test-failing"),
+    ({"passed": True, "patch_applied": True,
+      "packs": [{"id": PACK, "status": "unverified", "reason": "no test fails on dev"}]}, "weak", "test-missing"),
+    ({"passed": False, "patch_applied": False, "patch_error": "does not apply"}, "no_patch", "evidence-stale"),
+])
+def test_a_real_failure_goes_to_a_person_at_once(tmp_path, body, result, reason):
+    hub = FakeHub([_pr()])
+    rep = _run(tmp_path, hub, lambda b: body)
+    assert rep["counts"] == {result: 1}
+    assert hub.label_calls == _handed(reason) and hub.ready == []
+    assert hub.comments[0][1].startswith(ae.NEEDS_HUMAN)
+
+
+def test_one_unresolved_pack_of_two_is_weak_not_proven(tmp_path):
+    other = "pack-ai-code-auditor-9999999999"
+    hub = FakeHub([_pr(packs=(PACK, other))])
+    rep = _run(tmp_path, hub, lambda b: _passed(PACK))
+    assert rep["counts"] == {"weak": 1} and hub.ready == []
+
+
+def test_a_pr_naming_no_pack_is_never_validated(tmp_path):
+    hub, sent = FakeHub([_pr(packs=())]), []
+    rep = _run(tmp_path, hub, lambda b: sent.append(b) or _passed())
+    assert rep["counts"] == {"no_packs": 1} and sent == [] and hub.compared == []
+    assert hub.label_calls == _handed("evidence-stale")
+
+
+def test_needs_human_prs_and_other_repos_are_left_alone(tmp_path):
+    hub, sent = FakeHub([_pr(1, labels=(ae.LABEL, ae.NEEDS_HUMAN)), _pr(2, repo="elsewhere")]), []
+    rep = _run(tmp_path, hub, lambda b: sent.append(b) or _passed(PACK))
+    assert rep["outcomes"] == [] and sent == [] and hub.comments == []
+
+
+def test_a_dry_run_validates_nothing_and_writes_nothing(tmp_path):
+    hub, sent = FakeHub([_pr()]), []
+    rep = _run(tmp_path, hub, lambda b: sent.append(b) or _passed(PACK), dry_run=True)
+    assert rep["counts"] == {"dry_run": 1} and sent == []
+    assert hub.comments == [] and hub.label_calls == [] and not (tmp_path / ae.REPORT_NAME).exists()
+
+
+def _http(code):
+    return urllib.error.HTTPError("u", code, "x", {}, io.BytesIO(b'{"detail":"unknown pack"}'))
+
+
+def test_a_refused_request_goes_to_a_person_and_a_down_api_retries_uncounted(tmp_path):
+    hub = FakeHub([_pr()])
+
+    def down(body):
+        raise _http(502)
+
+    rep = _run(tmp_path, hub, down)
+    assert rep["counts"] == {"error": 1} and hub.comments == [] and rep["prs"] == {}
+
+    def refused(body):
+        raise _http(422)
+
+    rep = _run(tmp_path, hub, refused)
+    assert rep["counts"] == {"rejected": 1} and "unknown pack" in hub.comments[0][1]
+    assert hub.label_calls == _handed("evidence-stale")
+
+
+@pytest.mark.parametrize("code", [409, 429])
+def test_a_retryable_client_error_leaves_the_pr_for_the_next_night(tmp_path, code):
+    """409/429 are transient (conflict, every validation slot busy), not a permanent rejection. A 408 counts like a
+    timeout instead (test_no_answer_in_time_counts_toward_the_commit_so_it_cannot_retry_every_night)."""
+    hub = FakeHub([_pr()])
+
+    def limited(body):
+        raise _http(code)
+
+    rep = _run(tmp_path, hub, limited)
+    assert rep["counts"] == {"error": 1}
+    assert hub.comments == [] and hub.label_calls == [] and hub.ready == []
+    assert rep["prs"] == {}
+
+
+def test_packs_come_from_trailers_and_the_body_in_order_once():
+    pr = {"messages": [f"x\n\nPack: {PACK}\n"], "body": f"| `{PACK}` |\nalso pack-ai-code-auditor-aaaaaaaaaa"}
+    assert ae.pack_ids(pr) == [PACK, "pack-ai-code-auditor-aaaaaaaaaa"]
+
+
+def test_a_pack_word_in_the_body_is_not_a_pack(tmp_path):
+    """PR #1105: "pack-loop" in the description was sent as a pack, never resolved, and put the PR with a person."""
+    pr = _pr() | {"body": "An empty pack-loop branch; see pack-summary.\n\n| Pack | Class |\n|---|---|\n"
+                          f"| `{PACK}` `pack-loop race` | x |\n| `pack-class-fail-open` `t` | y |\n"}
+    assert ae.pack_ids(pr) == [PACK, "pack-class-fail-open"]
+    hub, sent = FakeHub([_pr() | {"body": "Draft: evidence\n\nAn empty pack-loop branch."}]), []
+    _run(tmp_path, hub, lambda body: sent.append(body) or _passed(PACK))
+    assert sent[0]["pack_ids"] == [PACK] and hub.ready
+
+
+def test_the_report_keeps_only_prs_still_waiting(tmp_path):
+    hub = FakeHub([_pr()])
+    _run(tmp_path, hub, lambda b: TIMED_OUT)
+    assert list(json.loads((tmp_path / ae.REPORT_NAME).read_text())["prs"]) == [_pr()["url"]]
+    _run(tmp_path, hub, lambda b: _passed(PACK))
+    assert json.loads((tmp_path / ae.REPORT_NAME).read_text())["prs"] == {}
+
+
+def test_the_pipeline_tail_never_raises(tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("no token")
+
+    monkeypatch.setattr(ae, "run", boom)
+    assert ae.run_quietly(tmp_path) == {"error": "no token"}
+    monkeypatch.setenv("AI_AUDIT_AWAITING_EVIDENCE", "0")
+    assert "skipped" in ae.run_quietly(tmp_path)
+
+
+def test_a_skip_a_retry_cannot_change_goes_to_a_person_at_once(tmp_path):
+    hub = FakeHub([_pr()])
+    skipped = {"passed": False, "skipped": True, "patch_applied": True, "errors": [],
+               "skipped_reason": "no recognised project type (no pyproject.toml, package.json, go.mod, or Cargo.toml)"}
+    rep = _run(tmp_path, hub, lambda b: skipped)
+    assert rep["counts"] == {"unrunnable": 1} and "no recognised project type" in hub.comments[0][1]
+    assert hub.label_calls == _handed("test-env-error")
+
+
+def test_a_sandbox_that_failed_to_start_is_retried(tmp_path):
+    hub = FakeHub([_pr()])
+    skipped = {"passed": False, "skipped": True, "patch_applied": True, "errors": [],
+               "skipped_reason": "network isolation failed, so the check didn't run: unshare: EPERM"}
+    rep = _run(tmp_path, hub, lambda b: skipped)
+    assert rep["counts"] == {"env": 1} and hub.comments == []
+
+
+def _paged_hub(monkeypatch, n_commits: int) -> ae.GitHubHub:
+    """A GitHubHub whose REST calls answer from a PR of *n_commits* commits, 100 to a page as GitHub does."""
+    hub = ae.GitHubHub(token="t")
+
+    def call(method, path, body=None, accept="application/vnd.github+json"):
+        if "diff" in accept:
+            return "diff --git a/x b/x\n"
+        if "/commits" not in path:
+            return {"title": "t", "head": {"sha": HEAD}}
+        page = int(path.rsplit("page=", 1)[1]) if "&page=" in path else 1
+        start = (page - 1) * 100
+        return [{"commit": {"message": f"c{i}"}} for i in range(start, min(start + 100, n_commits))]
+
+    monkeypatch.setattr(hub, "_call", call)
+    return hub
+
+
+def test_pull_reads_every_page_of_a_prs_commits(monkeypatch) -> None:
+    # A Pack: trailer on commit 150 must reach merge_trust: the first page alone stops at 100.
+    msgs = _paged_hub(monkeypatch, 180).pull("o/r", 1)["messages"]
+    assert msgs == [f"c{i}" for i in range(180)]
+
+
+def test_pull_refuses_a_pr_at_githubs_commit_listing_cap(monkeypatch) -> None:
+    # GitHub lists no more than 250: past that, a trust decision would rest on a list cut short.
+    with pytest.raises(RuntimeError, match="commit messages can't all be read"):
+        _paged_hub(monkeypatch, ae.PR_COMMITS_CAP).pull("o/r", 1)
+
+
+def _files_hub(monkeypatch, n_files: int, *, fail_page: int = 0) -> ae.GitHubHub:
+    """A GitHubHub whose PR has *n_files* files, 100 to a page; *fail_page* raises on that page."""
+    hub = ae.GitHubHub(token="t")
+
+    def call(method, path, body=None, accept="application/vnd.github+json"):
+        if "diff" in accept:
+            return "diff --git a/x b/x\n"
+        if "/commits" in path:
+            return []
+        if "/files" not in path:
+            return {"title": "t", "head": {"sha": HEAD}}
+        page = int(path.rsplit("page=", 1)[1])
+        if page == fail_page:
+            raise OSError("GitHub is down")
+        start = (page - 1) * 100
+        return [{"filename": f"f{i}", "status": "modified", "sha": f"{i:040x}", "patch": "x"}
+                for i in range(start, min(start + 100, n_files))]
+
+    monkeypatch.setattr(hub, "_call", call)
+    return hub
+
+
+def _search_hub(monkeypatch, n_commits: int, *, has_previous: bool | None):
+    """GraphQL search returns only the last 100 commit messages; REST pages the whole PR, as GitHub does."""
+    hub = ae.GitHubHub(token="t")
+    queried: list[str] = []
+
+    def graphql(query, variables):
+        queried.append(query)
+        commits: dict = {"nodes": [{"commit": {"message": f"recent {i}"}}
+                                    for i in range(max(0, n_commits - 100), n_commits)]}
+        if has_previous is not None:
+            commits["pageInfo"] = {"hasPreviousPage": has_previous}
+        return {"search": {"pageInfo": {"hasNextPage": False}, "nodes": [{
+            "id": "PR_1", "number": 1, "url": "https://github.com/o/r/pull/1", "isDraft": True, "body": "",
+            "headRefOid": HEAD, "baseRefName": "dev",
+            "repository": {"name": "r", "nameWithOwner": "o/r"},
+            "labels": {"nodes": [{"name": ae.LABEL}]},
+            "commits": commits,
+        }]}}
+
+    def call(method, path, body=None, accept="application/vnd.github+json"):
+        assert "/commits" in path, path
+        page = int(path.rsplit("page=", 1)[1]) if "&page=" in path else 1
+        start = (page - 1) * 100
+        return [{"commit": {"message": f"Fix\n\nPack: {PACK}\n" if i == 0 else f"c{i}"}}
+                for i in range(start, min(start + 100, n_commits))]
+
+    monkeypatch.setattr(hub, "_graphql", graphql)
+    monkeypatch.setattr(hub, "_call", call)
+    return hub, queried
+
+
+def test_open_prs_does_not_drop_commit_messages_past_100(monkeypatch) -> None:
+    """A Pack: trailer older than the search query's commits(last: 100) must still be re-validated."""
+    hub, queried = _search_hub(monkeypatch, 180, has_previous=True)
+    prs = hub.open_prs("smk762", ae.LABEL)
+    assert "hasPreviousPage" in queried[0]
+    assert prs[0]["messages"][0].startswith("Fix")
+    assert ae.pack_ids(prs[0]) == [PACK]
+    assert len(prs[0]["messages"]) == 180
+
+
+def test_open_prs_refetches_a_full_page_that_does_not_say_it_is_complete(monkeypatch) -> None:
+    # Without pageInfo, 100 nodes is indistinguishable from a list GitHub cut off. Don't trust it.
+    hub, _queried = _search_hub(monkeypatch, 100, has_previous=None)
+    assert ae.pack_ids(hub.open_prs("smk762", ae.LABEL)[0]) == [PACK]
+
+
+def test_open_prs_keeps_a_short_commit_list_without_another_read(monkeypatch) -> None:
+    hub = ae.GitHubHub(token="t")
+
+    def graphql(query, variables):
+        return {"search": {"pageInfo": {"hasNextPage": False}, "nodes": [{
+            "id": "PR_1", "number": 1, "url": "https://github.com/o/r/pull/1", "isDraft": True, "body": "",
+            "headRefOid": HEAD, "baseRefName": "dev",
+            "repository": {"name": "r", "nameWithOwner": "o/r"},
+            "labels": {"nodes": [{"name": ae.LABEL}]},
+            "commits": {"pageInfo": {"hasPreviousPage": False},
+                        "nodes": [{"commit": {"message": f"Fix\n\nPack: {PACK}\n"}}]},
+        }]}}
+
+    def call(*_a, **_k):
+        raise AssertionError("short page is complete")
+
+    monkeypatch.setattr(hub, "_graphql", graphql)
+    monkeypatch.setattr(hub, "_call", call)
+    assert ae.pack_ids(hub.open_prs("smk762", ae.LABEL)[0]) == [PACK]
+
+
+def test_open_prs_refuses_when_github_cannot_list_every_commit(monkeypatch) -> None:
+    hub, _queried = _search_hub(monkeypatch, ae.PR_COMMITS_CAP, has_previous=True)
+    with pytest.raises(RuntimeError, match="commit messages can't all be read"):
+        hub.open_prs("smk762", ae.LABEL)
+
+
+def test_pull_lists_every_file_with_its_blob_or_none_when_it_cant(monkeypatch) -> None:
+    """merge_trust matches a binary file by its blob at the PR's head (#546): a partial list must never stand in."""
+    files = _files_hub(monkeypatch, 150).pull("o/r", 1)["files"]
+    assert len(files) == 150 and files[149] == {"filename": "f149", "status": "modified", "sha": f"{149:040x}"}
+    assert _files_hub(monkeypatch, ae.PR_FILES_CAP).pull("o/r", 1)["files"] is None  # GitHub cuts the list here
+    assert _files_hub(monkeypatch, 150, fail_page=2).pull("o/r", 1)["files"] is None
+
+
+def test_a_failed_label_removal_undoes_the_add_so_the_pr_stays_selectable(monkeypatch) -> None:
+    """needs-human alone drops the PR from the nightly selection. If that add sticks and the needs-evidence
+    remove then fails, the handoff comment never posts and no later night retries it."""
+    hub = ae.GitHubHub(token="t")
+    calls: list[tuple[str, str]] = []
+
+    def call(method, path, body=None, accept="application/vnd.github+json"):
+        calls.append((method, path))
+        if method == "DELETE" and path.endswith("/labels/needs-evidence"):
+            raise urllib.error.HTTPError("u", 500, "down", {}, io.BytesIO(b""))
+        return {}
+
+    monkeypatch.setattr(hub, "_call", call)
+    with pytest.raises(urllib.error.HTTPError):
+        hub.labels("o/r", 7, add=[ae.NEEDS_HUMAN], remove=[ae.LABEL])
+    assert ("DELETE", "/repos/o/r/issues/7/labels/needs-human") in calls
+    assert ("DELETE", "/repos/o/r/issues/7/labels/needs-evidence") in calls
+
+
+def test_a_failed_label_removal_does_not_strip_a_label_already_on_the_pr(monkeypatch) -> None:
+    """A person can add needs-human while validation runs. The add is then a no-op, and undoing it would take
+    their hold off."""
+    hub = ae.GitHubHub(token="t")
+    calls: list[tuple[str, str]] = []
+
+    def call(method, path, body=None, accept="application/vnd.github+json"):
+        calls.append((method, path))
+        if method == "GET":
+            return [{"name": ae.NEEDS_HUMAN}]
+        if method == "DELETE" and path.endswith("/labels/needs-evidence"):
+            raise urllib.error.HTTPError("u", 500, "down", {}, io.BytesIO(b""))
+        return {}
+
+    monkeypatch.setattr(hub, "_call", call)
+    with pytest.raises(urllib.error.HTTPError):
+        hub.labels("o/r", 7, add=[ae.NEEDS_HUMAN], remove=[ae.LABEL])
+    assert ("DELETE", "/repos/o/r/issues/7/labels/needs-human") not in calls
+    assert ("DELETE", "/repos/o/r/issues/7/labels/needs-evidence") in calls
+
+
+def test_removing_a_label_encodes_its_name(monkeypatch) -> None:
+    from auditor import http_open
+
+    seen: list[tuple[str, str]] = []
+
+    class _Resp:
+        def read(self) -> bytes:
+            return b""
+
+        def __enter__(self) -> _Resp:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    def urlopen(req, timeout=60):
+        seen.append((req.method, req.full_url))
+        return _Resp()
+
+    monkeypatch.setattr(http_open, "urlopen", urlopen)
+    ae.GitHubHub("t").labels("o/r", 3, add=[], remove=["awaiting evidence", "a/b"])
+    assert ("DELETE", "https://api.github.com/repos/o/r/issues/3/labels/awaiting%20evidence") in seen
+    assert ("DELETE", "https://api.github.com/repos/o/r/issues/3/labels/a%2Fb") in seen

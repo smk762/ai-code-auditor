@@ -109,7 +109,7 @@ def test_off_by_default_takes_no_lease_and_calls_the_configured_endpoint(monkeyp
     assert urls == [LOCAL] and c.lease_events == []
 
 
-def test_a_cloud_provider_never_leases(monkeypatch) -> None:
+def test_a_cloud_provider_never_leases(monkeypatch, outside_models_allowed) -> None:
     coord = _use(monkeypatch, FakeCoordinator())
     urls = _record_posts(monkeypatch)
     c = _client("openai-compatible", endpoint="https://api.example/v1/chat/completions")
@@ -255,9 +255,41 @@ def test_a_scope_takes_one_lease_at_its_first_model_call(monkeypatch) -> None:
 
 # --- fails open ---------------------------------------------------------------------------------------------------
 
-def _broker(handler) -> BrokerCoordinator:
-    return BrokerCoordinator("http://broker.test:8120", tenant="ai-code-auditor", token="t",
+def _broker(handler, url: str = "https://broker.test:8120") -> BrokerCoordinator:
+    return BrokerCoordinator(url, tenant="ai-code-auditor", token="t",
                              fallback=NullCoordinator(), transport=httpx.MockTransport(handler))
+
+
+def _granting_broker(seen: list[httpx.Request]):
+    def broker(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/leases":
+            return httpx.Response(200, json={"lease_version": "1.1", "lease_id": "abc", "state": "granted",
+                                             "node": "jarrah", "base_url": "http://jarrah:11434", "ttl_s": 60})
+        return httpx.Response(200, json={"lease_version": "1.1", "lease_id": "abc", "state": "released"})
+
+    return broker
+
+
+def test_a_plain_http_broker_gets_no_token_and_fails_open(monkeypatch) -> None:
+    """cortex >= 0.20 (#771): over plain http to a host that is neither loopback nor in ARGUS_PLAIN_HTTP_KEY_HOSTS
+    the broker token is never sent; the broker counts as unreachable and the work runs ungated on the configured
+    endpoint. Configure the broker as https, or list its host:port in ARGUS_PLAIN_HTTP_KEY_HOSTS."""
+    monkeypatch.delenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", raising=False)
+    seen: list[httpx.Request] = []
+    _use(monkeypatch, _broker(_granting_broker(seen), url="http://broker.test:8120"))
+    with _lease() as grant:
+        assert (grant.state, grant.endpoint) == ("fallback", LOCAL)
+    assert not any("authorization" in r.headers for r in seen)
+
+
+def test_a_plain_http_broker_listed_in_plain_http_key_hosts_gets_its_token(monkeypatch) -> None:
+    monkeypatch.setenv("ARGUS_PLAIN_HTTP_KEY_HOSTS", "broker.test:8120")
+    seen: list[httpx.Request] = []
+    _use(monkeypatch, _broker(_granting_broker(seen), url="http://broker.test:8120"))
+    with _lease() as grant:
+        assert (grant.state, grant.endpoint) == ("granted", "http://jarrah:11434/api/generate")
+    assert seen and all(r.headers.get("authorization") == "Bearer t" for r in seen)
 
 
 def test_unreachable_broker_fails_open_to_the_configured_endpoint(monkeypatch) -> None:
@@ -388,10 +420,33 @@ def test_tenant_manifest_validates_and_matches_the_code() -> None:
     manifest = TenantManifest.model_validate(raw)
     assert manifest.tenant == gpu_lease.TENANT
     kinds = {k.kind: k for k in manifest.kinds}
-    assert set(kinds) == {gpu_lease.KIND_REPO, gpu_lease.KIND_CALL}
+    assert set(kinds) == {gpu_lease.KIND_REPO, gpu_lease.KIND_CALL, gpu_lease.KIND_EMBED}
     for k in kinds.values():
         model = k.target.removeprefix("ollama:")
         assert (k.vram_mb, k.model_mb, k.priority) == (gpu_lease.vram_mb(model), gpu_lease.model_mb(model),
                                                        gpu_lease.PRIORITY)
     generator = yaml.safe_load(Path("config/generator.yaml").read_text(encoding="utf-8"))
     assert kinds[gpu_lease.KIND_REPO].target == f"ollama:{generator['providers']['ollama']['model']}"
+    embedder = yaml.safe_load(Path("config/embedder.yaml").read_text(encoding="utf-8"))
+    assert kinds[gpu_lease.KIND_EMBED].target == f"ollama:{embedder['providers']['ollama']['model']}"
+
+
+def test_an_unforeseen_error_taking_the_lease_neither_escapes_nor_leaves_the_scope_silently_unleased(monkeypatch) -> None:
+    """pack-ai-code-auditor-b46a9b2c33: anything but GpuLeaseUnavailable out of ollama_lease escaped generate(),
+    and the scope's later calls then ran with no lease and no record of it."""
+    import auditor.llm_client as lc
+
+    def broken(*a: Any, **k: Any):
+        raise ConnectionError("iris unreachable")
+
+    monkeypatch.setattr(lc, "ollama_lease", broken)
+    posts = _record_posts(monkeypatch)
+    c = _client()
+    with c.gpu_lease("r1"):
+        c.generate("a")
+        c.generate("b")
+    assert len(posts) == 2 and all(p.startswith(LOCAL) for p in posts)  # fails open, as ollama_lease does
+    assert c.lease_counts["unleased"] == 1  # one lease attempt for the scope, on the run's record
+    assert "ConnectionError: iris unreachable" in c.lease_events[0]["detail"]
+    c.generate("outside any scope")
+    assert c.lease_counts["unleased"] == 2 and len(posts) == 3

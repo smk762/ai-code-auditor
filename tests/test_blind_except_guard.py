@@ -22,10 +22,12 @@ in the repo's own code.
 from __future__ import annotations
 
 import ast
+import io
 import re
 import shutil
 import subprocess
 import sys
+import tokenize
 from pathlib import Path
 
 import pytest
@@ -130,24 +132,44 @@ def _reason_below(lines: list[str], lineno: int) -> bool:
     return len(" ".join(text).strip(" —-:")) >= MIN_REASON
 
 
+def _comments(source: str) -> dict[int, str]:
+    """``lineno -> comment`` for every Python comment token in *source*."""
+    return {
+        tok.start[0]: tok.string
+        for tok in tokenize.generate_tokens(io.StringIO(source).readline)
+        if tok.type == tokenize.COMMENT
+    }
+
+
 def findings(path: Path) -> list[str]:
     """``file:line`` for each blind except without a ``# noqa: BLE001``, and each such noqa with no reason."""
-    source = path.read_text(encoding="utf-8")
-    lines = source.splitlines()
+    return _scan(path.read_text(encoding="utf-8"), path, path.relative_to(REPO))
+
+
+def _scan(source: str, path: Path, rel: Path) -> list[str]:
+    # split on "\n" only: splitlines() also breaks on \f, \v, \x85, \u2028 ..., which ast and tokenize don't
+    lines = source.split("\n")
     tree = ast.parse(source, filename=str(path))
     imported = _imported(tree)
-    rel = path.relative_to(REPO)
+    comments = _comments(source)
     out: list[str] = []
     for node in ast.walk(tree):
         # ruff reports (and reads the noqa) on the line of the broad name, as here
         if (isinstance(node, ast.ExceptHandler) and (broad := _broad(node))
                 and not _handled(node.body, node.name, imported)
-                and not _NOQA_BLE.search(lines[broad.lineno - 1])):
+                and not _NOQA_BLE.search(comments.get(broad.lineno, ""))):
             out.append(f"{rel}:{broad.lineno} BLE001 blind except")
-    for i, line in enumerate(lines, 1):
-        if _NOQA_BLE.search(line) and not _reasoned_noqa(line, "BLE001") and not _reason_below(lines, i):
+    for i, comment in comments.items():
+        if _NOQA_BLE.search(comment) and not _reasoned_noqa(comment, "BLE001") and not _reason_below(lines, i):
             out.append(f"{rel}:{i} BLE001 noqa without a reason")
     return out
+
+
+def test_line_numbers_survive_exotic_line_breaks() -> None:
+    src = ("x = '\x0c\u2028'\n"
+           "try:\n    pass\nexcept Exception:  # noqa: BLE001\n"
+           "    # a long enough reason sits on the line below the marker\n    pass\n")
+    assert _scan(src, Path("t.py"), Path("t.py")) == []
 
 
 def test_fires_on_the_blind_fixture() -> None:
@@ -184,6 +206,24 @@ def test_ruff_agrees_on_the_fixtures() -> None:
 ])
 def test_a_noqa_needs_a_reason(line: str, ok: bool) -> None:
     assert _reasoned_noqa(line, "BLE001") is ok
+
+
+def test_ignores_noqa_in_strings_and_docstrings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sample = tmp_path / "sample.py"
+    sample.write_text(
+        '"""Example mentioning # noqa: BLE001"""\n'
+        'MARKER = "# noqa: BLE001"\n'
+        'def doc():\n'
+        '    """Multi-line docstring:\n'
+        '    # noqa: BLE001\n'
+        '    """\n'
+        '    try:\n'
+        '        f()\n'
+        '    except Exception: x = "# noqa: BLE001"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(sys.modules[__name__], "REPO", tmp_path)
+    assert findings(sample) == ["sample.py:9 BLE001 blind except"]
 
 
 def test_repo_has_no_unexplained_blind_except() -> None:

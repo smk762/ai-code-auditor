@@ -2,7 +2,8 @@
 
 Each gate names a component, a measured value, a threshold, and a minimum sample. Below the
 minimum the gate is ``insufficient``, not passed. A gate whose component hasn't been built yet
-is ``pending`` (none today). An *informational* gate (``INFORMATIONAL``) is measured and shown
+is ``pending`` (none today). Each sampled rate also carries exact bounds
+(``auditor/binomial.py``, #271), shown beside it; a gate still passes on its value. An *informational* gate (``INFORMATIONAL``) is measured and shown
 like any other but kept out of the exit criteria. ``evaluate()`` writes ``reports/trust_eval.json`` and appends a line to
 ``trust_eval_history.jsonl``. The exit criteria for epic #64 are computed from that history:
 
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -27,13 +29,19 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from auditor import binomial
+from auditor.fsutil import append_line, atomic_write_text
+
 logger = logging.getLogger(__name__)
+
+BOUND_LIMIT = 0.05  # #271: the bad rate a perfect gate's bound is reported against
 
 REPORT_NAME = "trust_eval.json"
 HISTORY_NAME = "trust_eval_history.jsonl"
 SEEDED_NAME = "eval_seeded.json"
 GUARD_SEEDED_NAME = "guard_seeded.json"
 SEEDED_MAX_AGE = timedelta(days=8)  # a weekly refresh plus slack; older results don't count
+REPLAY_NAME = "history_replay.json"  # auditor.history_replay.REPORT_NAME; not imported, it loads the pack emitter
 
 
 # Measured and shown, but not part of the exit criteria, with the reason.
@@ -51,6 +59,15 @@ INFORMATIONAL: dict[str, str] = {
     "guards.write_time": "informational: the write-time hook is advice, never evidence",
     # The prompt promotion gate (#224): a candidate prompt may replace the incumbent. Switching stays a commit.
     "prompts.promotion": "informational: a pass allows promoting the candidate prompt, by a commit (#224)",
+    # History replay (#63): one measurement so far (2026-12-03: 96.7% of 4623 by id, 100% by id or match key), and
+    # the misses are explained (packs born outside the replayed runs, emission changes mid-window). The 95% is
+    # provisional until more replays show how far it moves.
+    "replay.identity": "informational: provisional threshold, one replay measured (#63)",
+    # Class coverage (#724): the classifier abstains when its three models disagree ("leave a finding unclassified
+    # rather than guess"), so coverage and precision pull against each other. The owner chose 2026-12-12 to keep
+    # precision at 95% and show coverage without requiring it: on the test set, 68% coverage at 97% precision,
+    # and no voting rule or longer description tried reached both bars. An abstention only costs a shared fix.
+    "classes.coverage": "informational: precision is the bar; an abstention costs a shared fix, not a wrong one (#724)",
 }
 
 
@@ -68,15 +85,47 @@ class Gate:
     status: str = "pending"  # pass | fail | insufficient | pending
     note: str = ""
     informational: bool = False  # measured and shown, kept out of the exit criteria
+    # value is k of n sampled events, so it has an interval. Not for a verdict (prompts.promotion) or a census
+    # that counts every member, such as every rule's fixtures, where there is no sampling to bound.
+    rate: bool = True
+    # #271: exact bounds on the true rate, each one-sided at 95% (auditor/binomial.py). Shown only: a gate still
+    # passes on its point value; judging one on its bound is a per-gate decision recorded with harness-change.
+    interval: list[float] | None = None
+    # For a gate whose target is perfect (<= 0% or >= 100%): how far the worse bound is from it, and the
+    # sample that would bring the bad rate's upper bound under 5% if every trial from here on were good.
+    bound_note: str = ""
+
+    def __post_init__(self) -> None:
+        if self.op not in ("<=", ">="):  # judge() reads anything else as ">=": a typo would invert the gate
+            raise ValueError(f"gate {self.id}: op must be '<=' or '>=', not {self.op!r}")
 
     def judge(self, value: float | None, n: int, note: str = "") -> Gate:
         self.value, self.n, self.note = value, n, note
-        if value is None or n < self.min_n:
+        if value is None or math.isnan(value) or n < self.min_n:  # NaN: the metric could not be computed
             self.status = "insufficient"
         else:
             ok = value <= self.threshold if self.op == "<=" else value >= self.threshold
             self.status = "pass" if ok else "fail"
+        self._bounds()
         return self
+
+    def _bounds(self) -> None:
+        self.interval, self.bound_note = None, ""
+        if not self.rate or self.value is None or self.n <= 0 or not 0.0 <= self.value <= 1.0:
+            return
+        k = round(self.value * self.n)
+        lo, hi = binomial.interval(k, self.n)
+        self.interval = [lo, hi]
+        perfect = ((self.op == "<=" and self.threshold == 0.0) or (self.op == ">=" and self.threshold == 1.0))
+        if not perfect:
+            return
+        bad = k if self.op == "<=" else self.n - k
+        worst = hi if self.op == "<=" else 1.0 - lo
+        need = binomial.n_to_bound(bad, BOUND_LIMIT)
+        what, whats = ("failure", "failures") if self.op == "<=" else ("miss", "misses")
+        self.bound_note = (f"{bad} of {self.n}: the true {what} rate is below {worst:.1%} (95% one-sided); "
+                           + (f"n >= {need} with no more {whats} brings that under {BOUND_LIMIT:.0%}"
+                              if need else f"no sample brings it under {BOUND_LIMIT:.0%}"))
 
 
 def _since_bar(report: dict[str, Any]) -> tuple[int, int, int, str]:
@@ -92,13 +141,46 @@ def _since_bar(report: dict[str, Any]) -> tuple[int, int, int, str]:
     return sum(by.values()), int(fr.get("lint_only_since_bar") or 0), int(by.get("waiver") or 0), "since the bar"
 
 
+# trust.regressed counts a return of the same defect only (owner's decision, 2026-12-12, #724): the recurrence
+# matcher's rate times the hand-measured share of its matches that are the same defect (the `matched` labelling
+# round, recurrence_labels.matched_report). Only from a sample this big and this recent; else the raw rate stands.
+REGRESSED_SHARE_MIN_N = 30
+REGRESSED_SHARE_MAX_AGE_DAYS = 60
+
+
+def regressed_share_eval(output_dir: str | Path, *, now: datetime | None = None) -> dict[str, Any]:
+    """The same-defect share of the matcher's counted pairs, or ``{"why": ...}`` when it can't be used."""
+    from auditor import recurrence_labels
+
+    r = recurrence_labels.matched_report(output_dir)
+    same = r.get("same_issue") or {}
+    n = int(r.get("matched_labelled") or 0)
+    q = recurrence_labels.load_queue(output_dir, "matched") or {}
+    try:
+        built = datetime.fromisoformat(str(q.get("generated_at")))
+        # datetime.now().isoformat() and a date-only string have no offset; subtracting a naive
+        # datetime from datetime.now(UTC) raises TypeError instead of explaining the age.
+        built = built if built.tzinfo else built.replace(tzinfo=UTC)
+    except ValueError:
+        built = None
+    if same.get("precision") is None or n < REGRESSED_SHARE_MIN_N:
+        return {"why": f"same-defect share not measured ({n} of {REGRESSED_SHARE_MIN_N} counted pairs labelled)"}
+    if built is None or (now or datetime.now(UTC)) - built > timedelta(days=REGRESSED_SHARE_MAX_AGE_DAYS):
+        return {"why": f"same-defect share older than {REGRESSED_SHARE_MAX_AGE_DAYS} days: "
+                       "label a fresh round (`ai-audit embeddings matched --rebuild`)"}
+    return {"share": float(same["precision"]), "ci95": same.get("precision_ci95"), "n": n,
+            "at": built.date().isoformat()}
+
+
 def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
                 classes: dict[str, Any] | None = None, class_lifecycle: dict[str, Any] | None = None,
                 rules_fixtures: dict[str, Any] | None = None,
                 arch_contracts: dict[str, Any] | None = None,
                 guard_seeded: dict[str, Any] | None = None,
                 guard_hook: dict[str, Any] | None = None,
-                prompt_promotion: dict[str, Any] | None = None) -> list[Gate]:
+                prompt_promotion: dict[str, Any] | None = None,
+                history_replay: dict[str, Any] | None = None,
+                regressed_share: dict[str, Any] | None = None) -> list[Gate]:
     t = trust or {}
     gates: list[Gate] = []
 
@@ -134,12 +216,26 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
 
     # ── #52 trust metrics ──
     rc = t.get("recurrence") or {}
+    rate, share = rc.get("rate"), regressed_share or {}
+    if rate is not None and "share" in share:
+        value = round(rate * share["share"], 4)
+        lo, hi = share.get("ci95") or (None, None)
+        note = (f"{rate:.2%} matched x {share['share']:.0%} the same defect (n={share['n']}, sampled {share['at']}"
+                + (f"; share 95% CI {lo:.0%}-{hi:.0%}" if lo is not None else "") + ")")
+    else:
+        value, note = rate, share.get("why", "")
     gates.append(Gate("trust.regressed", "trust metrics", 52,
-                      "Resolved packs whose issue came back (regressions)", "<=", 0.05, 50)
-                 .judge(rc.get("rate"), int(rc.get("observed") or 0)))
+                      "Resolved packs whose defect came back (the same defect, not another in the same area: the "
+                      "matcher's rate times its hand-measured same-defect share; fleet-wide, every attribution: the "
+                      "trust ranks' effectiveness rate is per agent and tier, verified PRs only)", "<=", 0.05, 50)
+                 .judge(value, int(rc.get("observed") or 0), note))
     prs = t.get("agent_prs") or {}
+    from auditor import trust_metrics
+
     gates.append(Gate("trust.reverted", "trust metrics", 52,
-                      "Agent fix PRs reverted within 14 days (mature PRs only)", "<=", 0.02, 20)
+                      f"Agent fix PRs reverted at any time since merge (mature PRs only: merged "
+                      f"{prs.get('mature_days') or trust_metrics.mature_days()}+ days ago; fleet-wide: in the trust ranks one "
+                      f"revert is harm, which demotes its unit)", "<=", 0.02, 20)
                  .judge(prs.get("mature_rate"), int(prs.get("mature") or 0)))
     sp = t.get("scan_persistence") or {}
     gates.append(Gate("scan.persistence", "scanner", 52,
@@ -155,9 +251,11 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
     # ── #53 finding classes: measured on the blind, held-out gold set only ──
     test = ((classes or {}).get("sets") or {}).get("test") or {}
     none = "" if classes else "no gold set (~/.config/ai-code-auditor/eval/finding_classes_*.jsonl)"
+    # Judged by family (taxonomy `families:`): a same-family answer counts as right; exact precision is
+    # in the eval report beside it (precision vs precision_family).
     gates.append(Gate("classes.precision", "finding classes", 53,
-                      "Classifier precision on the held-out gold set (labelled blind, council-checked)", ">=", 0.95, 30)
-                 .judge(test.get("precision"), int(test.get("classified") or 0), none))
+                      "Classifier precision on the held-out gold set, same-family answers right (labelled blind)", ">=", 0.95, 30)
+                 .judge(test.get("precision_family", test.get("precision")), int(test.get("classified") or 0), none))
     gates.append(Gate("classes.coverage", "finding classes", 53,
                       "Held-out findings the classifier assigns a class (logic_error rows included)", ">=", 0.80, 50)
                  .judge(test.get("coverage"), int(test.get("n") or 0), none))
@@ -171,7 +269,8 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
     # ── #55 suite rules ──
     rf = rules_fixtures or {}
     gates.append(Gate("rules.fixtures", "suite rules", 55,
-                      "Every suite rule fires on its positive fixture and not its negative", ">=", 1.0, 5)
+                      "Every suite rule fires on its positive fixture and not its negative", ">=", 1.0, 5,
+                      rate=False)  # every rule, not a sample
                  .judge(rf.get("rate"), int(rf.get("n") or 0),
                         "" if rules_fixtures else "no suite-rules catalogue (argus-ci suite-rules/ on dev)"))
 
@@ -182,7 +281,7 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
                                f"not firing: {', '.join(failing)}" if failing else "")
     gates.append(Gate("arch.contracts", "architecture contracts", 57,
                       "Every architecture rule fires once on its seeded violation and never on a clean graph",
-                      ">=", 1.0, 1)
+                      ">=", 1.0, 1, rate=False)  # every rule, not a sample
                  .judge(ac.get("rate"), int(ac.get("n") or 0), note))
 
     # ── #63 seeded recall of proven class guards ──
@@ -216,10 +315,23 @@ def build_gates(trust: dict[str, Any] | None, seeded: dict[str, Any] | None,
     verdict = {"pass": 1.0, "fail": 0.0}.get(str(pp.get("status")))
     gates.append(Gate("prompts.promotion", "scanner", 224,
                       "The newest candidate scan prompt gains more than it loses on the eval set, losing no "
-                      "MEDIUM+ issue the incumbent finds", ">=", 1.0, 20)
-                 .judge(verdict, int(pp.get("medium_known") or 0) if verdict is not None else 0,
+                      "MEDIUM+ issue the incumbent finds", ">=", 1.0, 20, rate=False)
+                 .judge(verdict, int(pp.get("sample_n", pp.get("medium_known")) or 0) if verdict is not None else 0,
                         f"{pp.get('candidate')} against {pp.get('incumbent')} ({pp.get('eval')}): {pp.get('reason')}"
                         if pp else "no prompt gate run (scripts/model_eval.py --compare)"))
+    # ── #63 history replay: the stored runs re-emitted through today's emission path ──
+    hr = history_replay or {}
+    hr_fresh = bool(hr) and _age(hr.get("generated_at")) <= SEEDED_MAX_AGE
+    ident = hr.get("identity") or {}
+    gates.append(Gate("replay.identity", "history replay", 63,
+                      "Real finding packs whose id the history replay reproduces (same runs, today's emission path, "
+                      "the real lifecycle applied)", ">=", 0.95, 100)
+                 .judge(ident.get("rate") if hr_fresh else None, int(ident.get("real") or 0) if hr_fresh else 0,
+                        "no history replay (ai-audit replay)" if not hr else
+                        f"history replay is {_age(hr.get('generated_at')).days} days old (ai-audit replay)"
+                        if not hr_fresh else
+                        f"by id or match key {ident.get('rate_id_or_key')}; not reproduced: "
+                        f"{ident.get('real_only_by_reason')}"))
     return gates
 
 
@@ -342,7 +454,7 @@ def guard_hook_eval(out: Path) -> dict[str, Any] | None:
         return None
 
 
-def arch_contracts_eval(rules_path: str | Path = "config/architecture_rules.yaml") -> dict[str, Any]:
+def arch_contracts_eval(rules_path: str | Path | None = None) -> dict[str, Any]:
     """Every architecture rule against its seeded fixture (cheap: no scan). A rules file that fails
     to load is reported as an error with no rules, so the gate is insufficient, never passing."""
     from auditor.config import load_architecture_rules
@@ -357,7 +469,7 @@ def arch_contracts_eval(rules_path: str | Path = "config/architecture_rules.yaml
 
 def _read_json(path: Path) -> dict[str, Any] | None:
     try:
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
 
@@ -384,12 +496,14 @@ def evaluate(output_dir: str | Path | None = None, *, record: bool = True,
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
     from auditor.trust_metrics import HISTORY_NAME as TRUST_HISTORY
     from auditor.trust_metrics import REPORT_NAME as TRUST_REPORT
+    from auditor.trust_metrics import measured_without_scans
 
     from auditor.suite_rules import fixtures as rules_fixtures
 
     gates = build_gates(_read_json(out / TRUST_REPORT), _read_json(out / SEEDED_NAME), classes_eval(out),
                         class_lifecycle_eval(out), rules_fixtures(out), arch_contracts_eval(),
-                        _read_json(out / GUARD_SEEDED_NAME), guard_hook_eval(out), _prompt_promotion(out))
+                        _read_json(out / GUARD_SEEDED_NAME), guard_hook_eval(out), _prompt_promotion(out),
+                        _read_json(out / REPLAY_NAME), regressed_share_eval(out, now=now))
     for g in gates:
         if g.id in INFORMATIONAL:
             g.informational = True
@@ -405,38 +519,70 @@ def evaluate(output_dir: str | Path | None = None, *, record: bool = True,
                     "informational": sum(1 for g in gates if g.informational)},
         "exit": {
             "gates_two_weeks": gates_exit(history, now=datetime.fromisoformat(at)),
-            "metrics_four_weeks": metrics_exit(_read_jsonl(out / TRUST_HISTORY)),
+            "metrics_four_weeks": metrics_exit([r for r in _read_jsonl(out / TRUST_HISTORY)
+                                                if not measured_without_scans(r)]),
         },
     }
     report["exit"]["met"] = (report["exit"]["gates_two_weeks"]["met"] and report["exit"]["metrics_four_weeks"]["met"]
                              and report["summary"]["pending"] == 0)
     if record:
-        (out / REPORT_NAME).write_text(json.dumps(report, indent=1))
-        with (out / HISTORY_NAME).open("a") as fh:
-            fh.write(json.dumps({"at": at, "statuses": statuses}) + "\n")
+        append_line(out / HISTORY_NAME, json.dumps({"at": at, "statuses": statuses}))
+        atomic_write_text(out / REPORT_NAME, json.dumps(report, indent=1))
     return report
+
+
+WEEKLY = timedelta(days=7)
+WHILE_HELD = timedelta(hours=20)  # once a night, whatever time the night's run reaches the gates
+
+
+def _held_reports(out: Path) -> set[str]:
+    """The seeded reports behind the gates an automatic suspension waits on. Those evals re-run every night while it
+    holds, not weekly: a fix merged today lifts it tomorrow night, well inside its three days (suspension.DEADLINE).
+    The failing report's seed is kept (``_held_seed``), so the re-run judges the very sample that failed, even once the
+    ISO week has turned: a fresh sample that happens to pass is no proof of a fix."""
+    from auditor.gate_reports import GATE_REPORTS
+    from auditor.suspension import held_gates
+
+    try:
+        return {r for g in held_gates(out) if (r := GATE_REPORTS.get(g))}
+    except Exception:  # at worst the weekly schedule stands
+        logger.exception("suspension gates unreadable, seeded evals keep their weekly schedule")
+        return set()
+
+
+def _rerun_after(name: str, held: set[str]) -> timedelta:
+    return WHILE_HELD if name in held else WEEKLY
+
+
+def _held_seed(name: str, held: set[str], report: dict[str, Any] | None) -> dict[str, Any]:
+    """The runner's ``seed`` while a suspension waits on *name*: the seed of the report that failed. Otherwise none,
+    and the runner draws the current week's sample."""
+    seed = (report or {}).get("seed") if name in held else None
+    return {"seed": str(seed)} if seed is not None and seed != "" else {}
 
 
 def evaluate_quietly(output_dir: str | Path | None = None, *, seeded_runner: Callable[..., Any] | None = None,
                      guard_runner: Callable[..., Any] | None = None) -> dict[str, Any]:
-    """Pipeline tail: refresh each seeded eval when it's a week old, then evaluate. Never raises."""
+    """Pipeline tail: refresh each seeded eval when it's a week old (a night old while an automatic suspension waits on
+    its gates), then evaluate. Never raises."""
     if os.getenv("AI_AUDIT_TRUST_EVAL", "1").strip().lower() in {"0", "false", "no", "off"}:
         return {"skipped": "AI_AUDIT_TRUST_EVAL=0"}
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
+    held = _held_reports(out)
     try:
         s = _read_json(out / SEEDED_NAME)
-        if s is None or _age(s.get("at")) > timedelta(days=7):
+        if s is None or _age(s.get("at")) > _rerun_after(SEEDED_NAME, held):
             from auditor import eval_seeded
 
-            (seeded_runner or eval_seeded.run)(out)
+            (seeded_runner or eval_seeded.run)(out, **_held_seed(SEEDED_NAME, held, s))
     except Exception as exc:  # noqa: BLE001 — the gates report a stale seeded eval as insufficient
         logger.warning("seeded eval failed: %s", exc)
     try:
         gs = _read_json(out / GUARD_SEEDED_NAME)
-        if gs is None or _age(gs.get("at")) > timedelta(days=7):
+        if gs is None or _age(gs.get("at")) > _rerun_after(GUARD_SEEDED_NAME, held):
             from auditor import guard_seeded
 
-            (guard_runner or guard_seeded.run)(out)
+            (guard_runner or guard_seeded.run)(out, **_held_seed(GUARD_SEEDED_NAME, held, gs))
     except Exception as exc:  # noqa: BLE001 — the gate reports stale guard results as insufficient
         logger.warning("guard seeded eval failed: %s", exc)
     try:

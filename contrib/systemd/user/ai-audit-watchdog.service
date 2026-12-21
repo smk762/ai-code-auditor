@@ -1,0 +1,14 @@
+[Unit]
+Description=AI Code Auditor — early warning: a model, spend lane, merge retry, poll or scanner gone quiet (#364)
+Documentation=https://github.com/smk762/ai-code-auditor/issues/364
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/ai-code-auditor
+EnvironmentFile=-%h/ai-code-auditor/.env
+# Free: token counts and local scanners, no paid model. Runs model + canary again inside audit-api (docker exec).
+# Writes reports/watchdog.json and sends each failure to the status webhooks once a day; exits 1 on a failure.
+ExecStart=%h/ai-code-auditor/.venv/bin/ai-audit watchdog
+
+[Install]
+WantedBy=default.target

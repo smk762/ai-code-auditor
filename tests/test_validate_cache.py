@@ -148,3 +148,135 @@ def test_a_stamp_that_fails_is_logged_not_silent(tmp_path: Path, monkeypatch, ca
     monkeypatch.undo()
     validate_cache.touch(tmp_path / "not-an-entry")  # missing .ready: nothing to protect, nothing logged
     assert caplog.text == ""
+
+
+def test_a_relative_node_modules_link_stamps_the_entry_it_names(tmp_path: Path, monkeypatch) -> None:
+    now = time.time()
+    cache = tmp_path / "cache"
+    entry = _entry(cache, "web-1", used_days_ago=2, now=now)
+    (entry / "node_modules").mkdir()
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "node_modules").symlink_to(os.path.relpath(entry / "node_modules", root), target_is_directory=True)
+    elsewhere = tmp_path / "a" / "b"
+    elsewhere.mkdir(parents=True)
+    monkeypatch.chdir(elsewhere)  # a relative target must not be read against the cwd
+    validate_cache.touch_linked(root)
+    assert time.time() - (entry / ".ready").stat().st_mtime < 60
+
+
+def test_an_env_eviction_already_took_never_starts_a_test_process(tmp_path: Path, monkeypatch) -> None:
+    """#291: eviction unlinks .ready first, then rmtree. A run holding that env's python must not start
+    pytest in it: a dev run failing on half-deleted site-packages would read as fails-on-dev."""
+    import subprocess
+
+    from auditor import evidence, validate_node, validator
+
+    now = time.time()
+    cache = tmp_path / "cache"
+    venv = _stale_venv(cache, now)
+    (venv / ".ready").unlink()  # eviction's first step; the lock file stays
+    root = tmp_path / "proj"
+    root.mkdir()
+    started: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        started.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "1 passed", "")
+
+    for mod in (validator, evidence):
+        monkeypatch.setattr(mod, "proc_run", fake_run)
+    outcome, res = validator._run_project_tests(root, venv / "bin" / "python", 30)
+    assert outcome == "env_gap" and not res.passed and validate_cache.ENV_GONE in res.errors
+    outcomes, tail, _ = evidence._pytest_run(root, venv / "bin" / "python", ["tests/test_x.py"], 30)
+    assert outcomes == {} and tail == validate_cache.ENV_GONE
+
+    entry = _entry(cache, "web-1", used_days_ago=2, now=now)
+    (entry / "node_modules").mkdir()
+    (root / "node_modules").symlink_to(entry / "node_modules", target_is_directory=True)
+    (entry / ".ready").unlink()
+    r = validate_node._run(["true"], root, 30)
+    assert not r.passed and validate_node._env_gap_is_the_cause(root, "test", r.raw_output)  # skipped, not failed
+    assert started == []
+
+
+def test_a_venv_that_is_no_cache_entry_still_runs(tmp_path: Path) -> None:
+    """No .ready and no lock beside it: not a cache entry (a system interpreter), so nothing is refused."""
+    assert validate_cache.touch_venv(tmp_path / "usr" / "bin" / "python") is True
+    assert validate_cache.touch_linked(tmp_path) is True  # no node_modules link at all
+
+
+def test_a_reuse_between_the_last_check_and_the_removal_keeps_the_entry(tmp_path: Path, monkeypatch) -> None:
+    """The narrower window: a run's touch() lands after the evictor's re-check under the lock but before
+    the marker goes. The run then tests from the env, so it must not be removed."""
+    now = time.time()
+    e = _entry(tmp_path, "raced", used_days_ago=30, now=now)
+    real_last_used = validate_cache._last_used
+
+    def check_then_reuse(entry: Path) -> float:
+        used = real_last_used(entry)
+        validate_cache.touch(entry)  # a run stamps it right after the evictor read the old time
+        return used
+
+    monkeypatch.setattr(validate_cache, "_last_used", check_then_reuse)
+    assert not validate_cache._remove(tmp_path, e, idle_before=now - 3600)
+    assert (e / ".ready").exists() and (e / "lib" / "blob").exists()
+    assert validate_cache.touch(e)
+
+
+def test_a_touch_after_the_marker_is_taken_refuses_the_env(tmp_path: Path, monkeypatch) -> None:
+    now = time.time()
+    e = _entry(tmp_path, "taken", used_days_ago=30, now=now)
+    seen = []
+    monkeypatch.setattr(validate_cache.shutil, "rmtree", lambda p, ignore_errors=False: seen.append(
+        validate_cache.touch(Path(p))))
+    validate_cache._remove(tmp_path, e, idle_before=now - 3600)
+    assert seen == [False]  # a run arriving mid-removal gets ENV_GONE rather than a half-deleted env
+
+
+def _node_entry(cache_dir):
+    modules = cache_dir / "proj-abc/node_modules"
+    modules.mkdir(parents=True)
+    (modules.parent / ".ready").write_text("package-lock.json")
+    (cache_dir / ".proj-abc.lock").write_text("")
+    return modules
+
+
+def test_a_look_alike_outside_the_install_cache_is_not_a_cache_entry(tmp_path):
+    """pack-ai-code-auditor-201deb68c4: the markers are files a patch can commit to its own tree, and they were
+    all that was checked, so a confined run could be given a directory that only looked like a cache entry."""
+    from auditor import validate_cache
+
+    assert not validate_cache.is_cache_modules(_node_entry(tmp_path / "tree/vendor"))
+    assert not validate_cache.is_cache_modules(tmp_path / "tree/gone/node_modules")
+
+
+def test_only_an_entry_directly_in_a_cache_this_process_installed_into_counts(tmp_path):
+    from auditor import validate_cache
+
+    forged = _node_entry(tmp_path / "tree/vendor")
+    real = _node_entry(tmp_path / "cache")
+    validate_cache.register_root(tmp_path / "cache")
+    assert validate_cache.is_cache_modules(real) and not validate_cache.is_cache_modules(forged)
+    deeper = _node_entry(tmp_path / "cache/proj-abc/node_modules/pkg")  # inside the cache, not an entry of it
+    assert not validate_cache.is_cache_modules(deeper)
+    link = tmp_path / "tree/node_modules"
+    link.symlink_to(real)  # the link itself is not the entry; fs_paths passes its resolved target
+    assert not validate_cache.is_cache_modules(link) and validate_cache.is_cache_modules(link.resolve())
+
+
+def test_cache_markers_are_read_only_inside_the_entry(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-d4cf99f1b4
+    from auditor import validate_cache
+
+    real = _node_entry(tmp_path / "cache")
+    validate_cache.register_root(tmp_path / "cache")
+    assert validate_cache.is_cache_modules(real)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / ".ready").write_text("k")
+    fake = tmp_path / "cache" / "proj-abc" / "node_modules"
+    # a marker reached through a symlink out of the entry is not this entry's .ready
+    (tmp_path / "cache" / "proj-abc" / ".ready").unlink()
+    (tmp_path / "cache" / "proj-abc" / ".ready").symlink_to(outside / ".ready")
+    assert not validate_cache.is_cache_modules(fake)

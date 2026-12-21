@@ -1,0 +1,49 @@
+name: Bug report
+description: Report a defect, regression, or broken invariant
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: priority
+    attributes:
+      label: Priority
+      options:
+        - P0 — Do now (blocks work or getting worse)
+        - P1 — Next up
+        - P2 — Planned
+        - P3 — Backlog
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - area:packs
+        - area:evidence
+        - area:autonomy
+        - area:spend
+        - area:security
+        - ui
+        - other
+  - type: input
+    id: linked
+    attributes:
+      label: Linked packs, PRs, or issues
+      placeholder: "pack-ai-code-auditor-…, #1234"
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is broken and how to reproduce it (include file paths or failing test names)
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Concrete checkboxes describing what "done" means
+      placeholder: |
+        - [ ] Regression test fails on dev and passes with the fix
+        - [ ] Existing suite and CI checks pass
+    validations:
+      required: true

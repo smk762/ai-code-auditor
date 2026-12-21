@@ -1,0 +1,220 @@
+"""Work: the pack queue, its history (``auditor/work.py``), the clear-packs loop and the nightly pack loop."""
+from __future__ import annotations
+
+from typing import Literal
+
+from auditor.api_models import Shape
+
+Group = Literal["todo", "in_flight", "unverified", "resolved", "wontfix", "duplicate", "obsolete"]
+
+
+class RepoWork(Shape):
+    repo: str
+    todo: int
+    in_flight: int
+    unverified: int
+
+
+class WorkRow(Shape):
+    id: str
+    title: str
+    kind: str
+    kind_label: str
+    severity: str
+    score: float | None
+    status: str
+    group: Group
+    status_updated_at: str | None
+    path: str
+    line: int
+    draft_pr_url: str
+    finding_class: str
+    class_parent: str
+    class_exception: bool
+    repo: str
+    detected_at: str | None
+
+
+class WorkQueue(Shape):
+    repos: list[RepoWork]
+    repo: str
+    rows: list[WorkRow]
+    total: int
+    limit: int
+    offset: int
+    counts: dict[Group, int]
+    kinds: dict[str, int]
+    classes: list[str]
+    open: int
+    next_up: list[str]
+    next_up_repos: dict[str, str]
+    handoff_max: int
+
+
+class WorkPack(Shape):
+    pack: WorkRow
+    brief_html: str
+
+
+class WeekClosed(Shape):
+    week: str
+    resolved: int
+    wontfix: int
+    obsolete: int
+
+
+class NightOpen(Shape):
+    date: str
+    todo: int
+    in_flight: int
+    unverified: int
+
+
+class WorkHistory(Shape):
+    repos: list[RepoWork]
+    repo: str
+    trend_at: str | None
+    closed: list[WeekClosed]
+    backlog: list[NightOpen]
+
+
+class ClearPacks(Shape):
+    repo: str
+    severity: str
+    count: int | None
+    prompt: str
+    url: str
+    slash: str
+    instruction: str
+
+
+TaskKind = Literal["urgent", "file", "person"]
+
+
+class TriageRepo(Shape):
+    repo: str
+    urgent: int
+    file: int
+    person: int
+
+
+class TriageTask(Shape):
+    kind: TaskKind
+    repo: str
+    path: str
+    title: str
+    why: str
+    severity: str
+    by_severity: dict[str, int]
+    packs: int
+    ids: list[str]
+    reported: dict[str, int]  # feedback category that stops the loop: how many of the task's packs carry it
+    url: str
+
+
+class Triage(Shape):
+    repo: str
+    kind: str
+    tasks: list[TriageTask]
+    total: int
+    limit: int
+    offset: int
+    counts: dict[TaskKind, int]
+    min_file_packs: int
+    repos: list[TriageRepo]
+
+
+class PrLease(Shape):
+    agent: str
+    at: str
+    until: str
+
+
+class UnblockItem(Shape):
+    url: str
+    repo: str
+    number: int
+    state: Literal["red", "conflict", "review"]
+    branch: str
+    author: str
+    source: Literal["pack_loop", "registered"]
+    model: str
+    take: str
+    why: str
+    lease: PrLease | None
+    steps: list[str]
+
+
+class Unblock(Shape):
+    agent: str
+    mine: bool
+    items: list[UnblockItem]
+    others: int
+    prompt: str
+    url: str
+    instruction: str
+
+
+class LoopSkip(Shape):
+    id: str | None
+    repo: str | None
+    why: str
+
+
+class LoopOutcome(Shape):
+    id: str | None
+    repo: str | None
+    severity: str | None
+    title: str | None
+    model: str
+    tier: str
+    billing: str
+    status_after: str
+    cost_usd: float
+    minutes: float
+    pr_url: str
+    result: str
+    breaches: list[str]
+
+
+class LoopCi(Shape):
+    url: str | None
+    state: str | None
+    action: str | None
+    cost_usd: float
+
+
+class LoopRun(Shape):
+    started_at: str | None
+    stopped: str
+    spent: float
+    eligible: int
+    preflight: list[LoopSkip]
+    outcomes: list[LoopOutcome]
+    ci: list[LoopCi]
+
+
+class LoopTally(Shape):
+    sessions: int
+    spent: float
+    resolved: int
+    prs: int
+
+
+class LoopBilling(LoopTally):
+    attempts: int
+    limited: int
+    errors: int
+    mean_min: float | None
+
+
+class LoopDay(LoopTally):
+    date: str
+    preflight_skipped: int
+    by_model: dict[str, LoopTally]
+    by_billing: dict[str, LoopBilling]
+
+
+class PackLoop(Shape):
+    last: LoopRun | None
+    days: list[LoopDay]

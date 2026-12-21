@@ -3,9 +3,23 @@ x-auditor-base: &auditor-base
   # An init process as PID 1 reaps orphans. git detaches background gc, which is re-parented to
   # PID 1 on exit; uvicorn never reaps them, and ~75k zombies exhausted the container's pids.
   init: true
+  # Docker's default seccomp profile plus one rule: unshare(CLONE_NEWUSER|CLONE_NEWNET), exactly, so
+  # validate_patch can run a patch's tests with no network route out (auditor/netns.py, #274). Without
+  # it those tests are reported skipped ("network isolation unavailable"), never run unisolated.
+  security_opt:
+    - seccomp=./docker/seccomp-userns.json
   user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+  # The Argus suite file, then .env (auditor/env_loader.py): compose lets a later file win, so a checkout's .env
+  # overrides the suite file, as on the host. The person's own suite file comes after the host-wide one, so it wins
+  # a clash, as env_loader reads it first; compose reads both on the host, so ${HOME} is the person running it.
+  # A bare string is required and fails startup if the file is missing, so each entry is an optional dict.
   env_file:
-    - .env
+    - path: /etc/argus/suite.env
+      required: false
+    - path: ${HOME}/.config/argus/suite.env
+      required: false
+    - path: .env
+      required: false
   volumes:
     - ./reports:/app/reports
     - ./graph:/app/graph
@@ -14,7 +28,9 @@ x-auditor-base: &auditor-base
     # Approved architecture rules (AI_AUDIT_ARCH_RULES_PATH, default rules/architecture_rules.json):
     # outside git, written by the API's Approve button, merged into config/architecture_rules.yaml.
     - ./rules:/app/rules
-    - ./:/repos/ai-code-auditor
+    # The checkout itself, read-only: validate_patch runs untrusted patch tests in here, and a writable
+    # checkout would let them change code, scripts or config the host later runs. Writable paths are above.
+    - ./:/repos/ai-code-auditor:ro
     # Match repo `path:` entries in config/ecosystem.yaml (host paths → same path in container),
     # read-only. The wiki viewer, "Ask this repo" citations, repo cards and the topology scan all
     # read these mirrors; without them citations fail as "missing". Every repo is a git mirror
@@ -25,27 +41,29 @@ x-auditor-base: &auditor-base
     # below to the same host path). Writable for /ui/outcome-labels; a directory, because a bind-mounted
     # file can't be replaced by the atomic rename every writer uses.
     - ${HOME}/.config/ai-code-auditor/eval:${HOME}/.config/ai-code-auditor/eval
+    # Per-agent API token hashes (#270). Read-write (#512): the admin-only /audit/agents/tokens routes issue,
+    # rotate and revoke here, and the host's `ai-audit agent-token` writes the same file; both take the store's
+    # fcntl lock (tokens.yaml.lock) and replace the file atomically at 0600. Only this directory is writable:
+    # the session store (agent-sessions/, the pack loop's tokens in clear) is not mounted at all. A directory,
+    # so the atomic rename shows up on both sides. Create it first (`ai-audit agent-token list` does), or docker
+    # makes it owned by root.
+    - ${HOME}/.config/ai-code-auditor/agents:${HOME}/.config/ai-code-auditor/agents
+    # The merge route's GitHub App key (auditor/merge_app.py), read-only, at the same path as on the host so the one
+    # AI_AUDIT_MERGE_APP_KEY_FILE in .env works for the API, the nightly reconciliation and the host CLI. Set it in
+    # this checkout's .env (compose interpolates from .env, never from a suite file), outside the system
+    # directories a confined validate_patch run may read (/etc, /opt, /usr...: the route refuses a key there), e.g.
+    # under ~/.config/ai-code-auditor/. Unset, /dev/null is mounted at a placeholder and nothing reads it.
+    - ${AI_AUDIT_MERGE_APP_KEY_FILE:-/dev/null}:${AI_AUDIT_MERGE_APP_KEY_FILE:-/run/ai-audit-no-merge-app-key}:ro
+  # Only values compose computes go here. `environment:` beats env_file, and `${KEY}` is interpolated from the
+  # shell and this directory's .env alone, never from a suite file: a `KEY=${KEY}` pass-through for a key
+  # only the suite file holds would override it with an empty value. The env_files above supply the rest.
   environment:
     # Match the host clock so ledger/dashboard hours line up with the systemd timers.
     - TZ=${TZ:-Australia/Perth}
     # "~" in config/*.yaml means the host's home (mounted above); HOME is "/" in here.
     - AI_AUDIT_HOST_HOME=${HOME}
     - AI_AUDIT_EVAL_DIR=${HOME}/.config/ai-code-auditor/eval
-    - DATABASE_URL=${DATABASE_URL}
-    - DB_POOL_SIZE=${DB_POOL_SIZE}
-    - DB_MAX_OVERFLOW=${DB_MAX_OVERFLOW}
-    - DB_POOL_TIMEOUT=${DB_POOL_TIMEOUT}
-    - REDIS_URL=${REDIS_URL}
-    - S3_ENDPOINT_URL=${S3_ENDPOINT_URL}
-    - S3_ACCESS_KEY_ID=${S3_ACCESS_KEY_ID}
-    - S3_SECRET_ACCESS_KEY=${S3_SECRET_ACCESS_KEY}
-    - S3_BUCKET=${S3_BUCKET}
-    - S3_REGION=${S3_REGION}
-    - JWT_ISSUER=${JWT_ISSUER}
-    - JWT_AUDIENCE=${JWT_AUDIENCE}
-    - JWT_SECRET=${JWT_SECRET}
-    - JWT_ALGORITHM=${JWT_ALGORITHM}
-    - AI_AUDIT_LLM_ENDPOINT=${AI_AUDIT_LLM_ENDPOINT}
+    - AI_AUDIT_AGENT_TOKENS=${HOME}/.config/ai-code-auditor/agents/tokens.yaml
   deploy:
     resources:
       reservations:
@@ -88,3 +106,27 @@ services:
         alembic upgrade head &&
         exec uvicorn auditor.audit_api:app --host 0.0.0.0 --port 8765
       '
+
+  # The web app (web/): static pages, and one address for the browser, since nginx sends every API path on to
+  # audit-api. It has no env file, no mounts and no dependency on audit-api, so each is rebuilt and restarted without
+  # the other: `docker compose up -d --build audit-web`. Agents and scripts keep calling audit-api directly, so
+  # rebuilding this never cuts off a running validate_patch.
+  audit-web:  # nosemgrep: service-peer-label a UI for people; its API is audit-api, which is what a peer would call
+    build: ./web
+    container_name: audit-web
+    init: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      # Loopback-only by default, like the API.
+      - "${AUDIT_WEB_BIND_IP:-127.0.0.1}:${AUDIT_WEB_PORT:-8766}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

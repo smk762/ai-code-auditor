@@ -1,0 +1,260 @@
+# Agent house rules
+
+How an agent carries work from a pack (or any task) in a suite repo to a merged PR without a person
+prompting each step. The repo's own CLAUDE.md or AGENTS.md wins wherever it is stricter.
+
+The goal: no work left outside git, and no PR left waiting on conflicts or red CI that an agent could
+have cleared.
+
+## 1. Start in a fresh worktree from dev
+
+```bash
+git fetch origin && git worktree add ../<repo>-<topic> -b <type>/<topic> origin/dev
+```
+
+Cut it only after a fetch that worked: if `git fetch` fails, `origin/dev` is as old as your last fetch, so stop
+and say so rather than branch from it.
+
+Never work in a shared checkout (other sessions switch its branch and carry your changes into their
+commits), and never branch from `main`.
+
+## 2. Finish with a PR, without asking
+
+If you changed anything `dev` does not already contain, commit it (`TZ=UTC`, with the pack trailers from
+`pr-summary`), push, and open a PR into `dev`. For a pack fix, the commit's subject and the PR's title are the
+`title` `pr-summary` returns (built from the class, the file and the pack id), never the finding's title. Don't ask
+first: the PR is the review gate. Open it ready
+for review. Open it as a draft only when the change touches auth, secrets, migrations, data deletion or
+another sensitive area, or when it waits on something (a test that can't run yet, evidence still
+unverified), and say in its body what it waits for, starting with a `Draft:` line (§2).
+
+Once the PR is open, register it with your own agent token (MCP `pr_opened`, or the curl below), whether or not a
+pack produced it. The server records which agent opened it, from the token, after checking on the forge that the
+PR exists and is open against `dev`. It keeps the head at that moment and whether a pack backs the PR. A second
+call, from you or another agent, keeps the first record and logs the attempt. Registering does not merge the PR
+and does not change merge trust, decide or grants.
+
+```bash
+curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/prs/opened" \
+  -H "Content-Type: application/json" -H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" \
+  -d '{"repo":"<repo>","pr":<pr>}'
+```
+
+**Review a sensitive or big feature PR before it merges.** A PR into `dev` needs a review of its head when it
+touches a sensitive path, the merge policy or `.github/workflows/` (a pack PR too), or when no pack produced it (no
+`Pack:` trailer) and it adds 400 lines or more (`pre_merge_review.min_added_lines`). Hand it to a reviewer
+that didn't write it: a subagent with a fresh context (the Agent tool) that runs `/code-review high --fix <pr>` in a
+worktree of the PR's branch, naming the PR so the review covers its diff against `dev`. Brief it with the PR and these rules, not with your view of the change, and see it through from the session
+that opened the PR. The pack loop's CI pass does this for its own PRs. Before fixing, re-check each finding's severity
+against the code: the review over-grades, and in its pilot only 6 of 28 HIGH/MEDIUM findings were really MEDIUM+.
+Fix what stays MEDIUM or above in the PR; leave LOWs to the nightly scan. Commit the fixes and push them to the PR's own
+branch. Never open a second PR for them: GitHub then treats the two as a stack, which the ordinary merge calls refuse.
+Where a worktree that isn't yours to use has that branch checked out, review in a detached one
+(`git fetch origin && git worktree add --detach ../<repo>-review origin/<branch>`), push with
+`git push origin HEAD:<branch>`, and remove it when done. Don't cut a new local branch there: it has no PR, so the stop
+hook would ask you to open one. If the push is refused because the branch moved, fetch, merge `origin/<branch>`, read
+what came in, and push again; never force it. The session that opened the PR pulls the fixes before it commits again.
+Record the marker only for a head you examined and did not write. If you pushed fix commits, do not record the marker
+on that new head: those commits have not been reviewed. Leave them for a second reviewer (a fresh context, not the
+session that wrote the fixes) and record the marker only on the head that second pass examined. The `pre-merge review`
+status stays red until a marker names a reviewed head. Run this in the worktree you reviewed: it names that
+worktree's HEAD, not the PR's latest commit, which may have been pushed after you started:
+
+```bash
+gh pr comment <pr> --body "<!-- pre-merge-review head=$(git rev-parse HEAD) level=high -->
+Pre-merge review: <n> findings; left for the nightly scan: <n> LOW; not real: <n>."
+```
+
+A later push needs a new marker. Agent PRs from packs are exempt from the size floor only (they carry
+`validate_patch` evidence), not from the sensitive, merge-policy or workflow gates.
+
+A session never ends with uncommitted changes that `dev` does not already contain, or with commits that
+aren't in a PR. If you stop before the work is done, push anyway and open a draft PR whose body says
+where you stopped and why. A Claude Code Stop hook (`auditor.stranded`) holds the first stop of a session
+that would leave work like that, and `ai-audit stranded` sweeps every checkout daily for what got through.
+
+**Stale or obsolete.** Do not commit it and do not open a PR when the edit is an older copy of a file
+`dev` has already replaced, on a branch `dev` already contains (HEAD is an ancestor of `origin/dev`).
+That is a leftover on a merged branch, including one that puts back text a later commit on `dev` removed.
+Leave the checkout as it is, say in one line that you left it because it is stale, and stop. The stop
+hook and the sweep do not count that edit. A change `dev` does not already contain is still work: make
+it from a fresh worktree off `origin/dev` (§1), not as a commit on the merged branch.
+
+**No evidence yet.** When `validate_patch` can't finish (its test run times out, or its environment can't
+run the tests) and nothing else is wrong, don't retry it by hand or wait on it. Open the PR as a draft, say
+so in its body, and set the packs back to `open` with `blocked_by_env` feedback. Every draft's body starts with a
+line naming why it is one: `Draft: evidence`, `Draft: sensitive`, `Draft: blocked` (it waits on another PR or a
+person's decision), or several, as in `Draft: evidence, sensitive`. Registering the PR labels it
+`needs-evidence` with the reason (§8). Each night `ai-audit awaiting-evidence` re-validates the PRs whose
+reason a re-run can clear. On a pass it removes the evidence labels, and the nightly label sweep does the same
+for a PR proven some other way. A test that fails, or 3 timeouts on the same commit, adds `needs-human` and keeps
+`needs-evidence`, so the PR shows both. Code marks a proven draft ready only when its line says
+`Draft: evidence` and nothing else, and no `needs-human` is on it. Any other draft, or one with no line, stays a
+draft until you or a person mark it ready.
+
+**Waived for want of a test.** A waiver is the last resort: `validate_patch` judges the run first and records
+the evidence it shows, so pass one only when the answer says what is missing. When a pack does resolve on a
+waiver and a test could show the fix once something missing were added (a DOM or browser harness, a test for a
+script that has none, a dependency or service the validator's env lacks, a test runner `validate_patch` can't
+read), open an issue for the missing piece, or add the packs to the open one. It goes in the repo when the repo
+lacks it and in the auditor's repo when the validator does. Give the pack ids and what is missing, no finding
+detail, and link the issue from the PR body. Open nothing when no test could ever show it (docs, a decision
+record, real hardware). The answer's `pack.follow_up` says the same on every waived pack.
+
+## 3. Watch CI to a result
+
+```bash
+gh pr checks <pr> --watch
+```
+
+**Green.** Ask whether the server will merge it (MCP `merge_decide`):
+
+```bash
+curl -sG "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/decide" \
+  --data-urlencode "repo=<repo>" --data-urlencode "pr=<pr>"
+```
+
+Let curl encode each value (`-G --data-urlencode`), never a hand-built query string. You send only the repo and
+the PR number: the server reads the PR from GitHub and takes the packs, their tier and who you are from the
+`validate_patch` run that resolved packs on that exact diff and the token that made the call. Trailers and
+anything else you send don't count. A PR whose diff no such run matches (you changed it after validating, or
+validated with the shared token) never merges.
+
+If its `route` block answers `"would_merge": true`, ask the server to merge it with your own agent token: MCP
+`merge_pr`, or
+
+```bash
+curl -s -X POST "$AI_AUDIT_PUBLIC_BASE_URL/audit/autonomy/merge" -H "X-API-Token: $AI_AUDIT_AGENT_TOKEN" \
+  -H "Content-Type: application/json" -d '{"repo": "<repo>", "pr": <pr>}'
+```
+
+Otherwise, or when the route refuses, leave the PR open (ready for review unless it is a draft for a reason in §2)
+and comment one line on it saying why it waits (`route.reasons`, or the refusal's reasons). You're done. A refusal is the answer, not an
+obstacle: ask again only where its reason says to (CI still running, GitHub still working out whether it merges).
+
+The route also refuses while a person holds the PR: the `needs-human` label, a review requesting changes, or an
+unresolved review thread a person started. Do the work the hold asks for, push it and say so on the PR, but leave
+lifting the hold to a person: never remove the label, dismiss the review or resolve the thread to get a merge.
+
+Never merge any other way: no `gh pr merge` (with or without `--admin`), no bypass, no push to `dev` or `main`, no
+change to a ruleset or the merge App's settings, even where your GitHub login would allow it.
+
+A PR that touches `.github/workflows/`, a sensitive area (auth, secrets, migrations, data deletion, payments, a
+security fix) or the merge policy itself (`autonomy.yaml`, guard seeds, the evidence and reland rules, the kill
+switch, the merge route, these rules), conflict resolutions included, waits for a person whatever `decide` says:
+say so in its body.
+
+**Red.** Read the failure: `gh api repos/<owner>/<repo>/actions/jobs/<job>/logs | tail -200`, both from the check's URL
+(`gh run view <run> --log-failed` prints nothing for many runs).
+
+- A failure that looks unrelated or intermittent: rerun it once (`gh run rerun <run> --failed`).
+- A real failure: fix it on the same branch and push. Up to 3 attempts.
+- Never make CI pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing
+  a guard seed, or `--no-verify`. If those are the only ways to pass, you can't fix it.
+
+**Can't fix it?** Say so on the PR and stop. Add `needs-human` and the label that says why (§8), through the
+REST API: `gh pr edit --add-label` fails on these repos and changes nothing.
+
+```bash
+gh api repos/<owner>/<repo>/issues/<pr>/labels -f 'labels[]=needs-human' -f 'labels[]=fix-attempts-exhausted'
+gh pr comment <pr> --body-file why.md
+```
+
+`why.md` names the failing check, the cause, what you tried, and the way past it: what has to change
+or who has to act (a secret, a runner, a decision, a fix in another repo).
+
+## 4. Resolve conflicts without asking
+
+When your PR conflicts with `dev`, or `dev` moved under it, fix it:
+
+```bash
+git fetch origin && git merge origin/dev     # merge, never rebase a pushed branch, never merge main
+# resolve, run the tests, commit, push
+```
+
+Keep both sides' intent. Three cases need more than a textual merge:
+
+- **Alembic heads.** Two migrations on one parent: add a merge revision (`alembic merge heads`).
+- **Files that change behaviour by meaning**: prompts and the like. Resolve them, then say in a PR
+  comment how you combined the two sides.
+- **The merge policy**: `autonomy.yaml`, guard seeds, evidence rules. Don't resolve a conflict in
+  them: they decide whether you may merge, so add `needs-human` and `fix-attempts-exhausted` (via the REST call in §3)
+  and comment with both sides. A PR that changes them waits for a person (§3).
+
+If a conflict can't be resolved without choosing one side's intent over the other's, treat it like
+red CI you can't fix: add `needs-human` and `fix-attempts-exhausted` (via REST) and comment with the choice to be made.
+
+## 5. Releases: dev into main
+
+Only a person's decision starts a release, and only through a PR from `dev` into `main`.
+
+1. Review the release diff with `/code-review high` or higher, with `--fix`.
+2. Land each fix through a branch into `dev`. That updates the release PR.
+3. Open one issue for each finding left unfixed, and link them from the release PR.
+4. Merge once CI is green and every finding is fixed or has an issue.
+5. The release tag (`vX.Y.Z`) comes from the server's tag route under a person's `release` tag grant, not by hand
+   (§6).
+
+Agents never push to `main` and never merge `main` back into `dev`.
+
+## 6. Tags come only from the tag route
+
+`nightly-*`, `vX.Y.Z-rc.N` and `vX.Y.Z` tags are made by the server, with its own GitHub identity, through its tag
+route, and only where a person's live tag grant covers that repo at that level and every condition of the level
+holds at that moment (`GET /audit/autonomy/tag/decide`, MCP `tag_decide`, says which and why not). The nightly
+step asks every night for every granted repo, so nothing waits on you.
+
+Your work token may call the route (MCP `tag_repo`, `POST /audit/autonomy/tag`); who asks decides nothing. Ask it
+only when a person or your task asks for a tag, and only after `tag_decide` answers `"would_tag": true`. A refusal
+is the answer, as with a merge: don't work around it, don't ask again unless its reason says to.
+
+Never create, move, delete or push a `nightly-*` or `v*` tag yourself: no `git tag` pushed to the
+forge, no `git push --tags`, no `gh release create`, no tag or ref made through the GitHub API, even
+where your GitHub login would allow it.
+
+## 7. Clean up
+
+Once your PR has merged, remove its worktree and local branch:
+
+```bash
+git worktree remove ../<repo>-<topic> && git branch -d <type>/<topic>
+```
+
+## 8. Labels
+
+The server labels agent PRs (`auditor/pr_labels.py`). It does this when you register a PR and again each
+night, from the facts: the diff, the title, the packs, and the `validate_patch` runs on the exact diff. You
+don't need to label a PR yourself. You may add a label from this list when you know something the facts
+don't show (with the REST call in §3). Never add a label that isn't listed, and never remove `needs-human`,
+`hold-lifted`, `human-only` or a `touches-*` label: a person controls overrides. To **lift a hold** so the server
+won't re-add `needs-human` or `touches-*` on the next sweep, a person removes those labels and adds `hold-lifted`.
+To **take a PR away from agents** (including a sensitive PR that already carries `needs-human` + `touches-*`), a
+person adds `human-only`. Agents never add or remove `hold-lifted`. The server removes the evidence labels itself
+once evidence on the head proves the fix.
+
+Each primary label comes with at least one label that says why.
+
+| Label | Means |
+|---|---|
+| `needs-human` | A person must act before this merges; the merge route holds it |
+| `touches-auth` | Changes authentication or authorization (auth paths, the fail-open class, auth words) |
+| `touches-secrets` | Changes secrets, credentials or `.env` files |
+| `touches-security` | A security finding class or word, or another sensitive rule matched |
+| `touches-workflows` | Changes `.github/workflows` or actions: a person merges it |
+| `touches-harness` | Changes the merge policy, prompts, guards or agent instructions |
+| `touches-migrations` | Changes a database migration or SQL |
+| `touches-data-deletion` | Deletes, drops, purges or wipes data |
+| `touches-payments` | Changes payments, billing or checkout |
+| `fix-attempts-exhausted` | Agent sessions ran out of tries on red CI, a conflict or the review |
+| `agent-unavailable` | No agent that may work this PR can run unattended |
+| `human-only` | A person is handling this PR; agents must not push, fix or review it |
+| `hold-lifted` | A person lifted the hold; server will not re-add `needs-human` or `touches-*` |
+| `needs-evidence` | No `validate_patch` evidence on this head yet: the flag gardener agents look for |
+| `test-missing` | Tests pass, but nothing proves the fix: write a test that fails on dev and passes with it |
+| `test-env-error` | `validate_patch` couldn't run the tests (deps, services, no project) |
+| `test-timeout` | A `validate_patch` test run timed out; the nightly re-validation retries it |
+| `test-failing` | `validate_patch` ran the tests and one failed |
+| `evidence-stale` | No `validate_patch` run on this exact diff: never run, or the PR changed since |
+
+Sensitive matching errs toward false positives: a label on a PR that didn't need it costs a person a look,
+while a sensitive PR without one can merge unread.

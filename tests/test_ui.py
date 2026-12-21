@@ -10,91 +10,91 @@ from fastapi.testclient import TestClient
 
 from auditor import ui
 from auditor.db import AuditRun, FindingRecord
+from auditor.routes import moved as moved_routes
 from auditor.spend_ledger import get_ledger
 
 
-# ── nav + pages ──────────────────────────────────────────────────────────────
+# ── no pages here: they are the web app's ────────────────────────────────────
 
-def test_nav_marks_active_page() -> None:
-    nav = ui.nav_html("/audit/usage")
-    assert '<a href="/audit/usage" aria-current="page">Usage</a>' in nav
-    assert '<a href="/">Overview</a>' in nav
+def test_the_api_serves_no_page_and_needs_no_ui_file() -> None:
+    """The split of #716: a page in this process would tie the two deploys together again."""
+    from fastapi.responses import HTMLResponse
+    from fastapi.routing import APIRoute
+    from starlette.staticfiles import StaticFiles
 
+    from auditor.audit_api import app
 
-# Files under auditor/static/ that are not full pages, each with the reason. Every other *.html there
-# must use the shared shell. Empty today: every .html file is a whole page.
-NOT_PAGES: dict[str, str] = {}
-
-_SCRIPT = re.compile(r"<script\b[^>]*>.*?</script>", re.DOTALL | re.IGNORECASE)
-_STYLE_ATTR = re.compile(r"""\sstyle\s*=\s*["']([^"']*)""", re.IGNORECASE)
-
-
-def shell_violations(raw: str) -> list[str]:
-    """What keeps a page from using the shared shell. Markup may carry no style="" and no <style>;
-    a style="" built in a script is allowed only for a runtime value (one containing ${...})."""
-    problems = []
-    if ui.NAV_MARKER not in raw:
-        problems.append("no nav marker")
-    for asset in ("/audit/static/ui.css", "/audit/static/ui.js"):
-        if asset not in raw:
-            problems.append(f"does not link {asset}")
-    if "--surface-0:" in raw:
-        problems.append("defines tokens (they live only in ui.css)")
-    markup = _SCRIPT.sub("", raw)
-    if re.search(r"<style\b", markup, re.IGNORECASE):
-        problems.append("<style> block")
-    problems += [f"inline style={s!r}" for s in _STYLE_ATTR.findall(markup)]
-    for script in _SCRIPT.findall(raw):
-        problems += [f"static inline style={s!r} in a script" for s in _STYLE_ATTR.findall(script) if "${" not in s]
-    return problems
+    moved = [r.path for r in app.routes if getattr(r, "endpoint", None) is moved_routes.get_page]
+    assert sorted(moved) == sorted(moved_routes.PAGES)
+    for r in app.routes:
+        assert not isinstance(getattr(r, "app", None), StaticFiles), r.path
+        if isinstance(r, APIRoute) and r.path not in moved:
+            assert not r.path.startswith("/ui") and r.response_class is not HTMLResponse, r.path
+            assert "HTMLResponse" not in str(r.endpoint.__annotations__.get("return")), r.path
+    package = Path(ui.__file__).parent
+    assert [p.name for p in package.rglob("*") if p.suffix in (".html", ".css", ".js")] == []
 
 
-def _pages() -> list[str]:
-    return sorted(p.name for p in ui.STATIC_DIR.glob("*.html") if p.name not in NOT_PAGES)
+@pytest.mark.parametrize("path", ["/", "/ui", "/ui/packs/pack-forge-1?from=brief", "/ui/wiki/forge/overview", "/audit/usage",
+                                  "/audit/prs?repo=forge", "/audit/agents/usage", "/audit/agents/tokens"])
+def test_an_old_page_address_leads_to_the_web_app(client: TestClient, monkeypatch, path: str) -> None:
+    monkeypatch.setenv(moved_routes.WEB_URL_ENV, "https://audit.example/")
+    r = client.get(path, follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == f"https://audit.example{path}"
 
 
-def test_page_list_covers_every_static_html() -> None:
-    assert len(_pages()) >= 15  # the glob found the pages, not an empty or moved dir
-    assert set(NOT_PAGES) <= {p.name for p in ui.STATIC_DIR.glob("*.html")}
+def test_an_old_address_never_leads_off_the_web_app(client: TestClient, monkeypatch) -> None:
+    monkeypatch.setenv(moved_routes.WEB_URL_ENV, "https://audit.example")
+    for path in ("/ui//evil.example", "/ui/%2F%2Fevil.example", "/ui/@evil.example"):
+        assert client.get(path, follow_redirects=False).headers["location"].startswith("https://audit.example/ui/")
+    assert client.get("/ui/a%0d%0aSet-Cookie:x", follow_redirects=False).status_code == 404  # no line break reaches a header
 
 
-@pytest.mark.parametrize("page", _pages())
-def test_every_page_uses_shared_shell(page: str) -> None:
-    raw = (ui.STATIC_DIR / page).read_text(encoding="utf-8")
-    assert shell_violations(raw) == []
-    rendered = ui.render_page(page, "/")
-    assert ui.NAV_MARKER not in rendered and 'class="ui-nav"' in rendered
+@pytest.mark.parametrize("path", ["/ui/reports/a%23b.md?x=1", "/ui/packs/a%3Fb", "/ui/packs/a%25b"])
+def test_an_old_address_keeps_its_ids_encoding(client: TestClient, monkeypatch, path: str) -> None:
+    monkeypatch.setenv(moved_routes.WEB_URL_ENV, "https://audit.example")
+    assert client.get(path, follow_redirects=False).headers["location"] == f"https://audit.example{path}"
 
 
-@pytest.mark.parametrize("seeded, expected", [
-    ('<div style="margin-top:12px">', "inline style='margin-top:12px'"),
-    ("<style>.x { color: red; }</style>", "<style> block"),
-    ('<script>el.innerHTML = `<span style="margin:0">`;</script>', "static inline style='margin:0' in a script"),
-])
-def test_shell_check_catches_a_seeded_violation(seeded: str, expected: str) -> None:
-    clean = (ui.STATIC_DIR / "runs.html").read_text(encoding="utf-8")
-    assert shell_violations(clean) == []
-    assert expected in shell_violations(clean.replace("</main>", seeded + "</main>", 1))
+def test_the_apis_own_address_as_the_apps_is_no_redirect_loop(client: TestClient, monkeypatch) -> None:
+    monkeypatch.setenv(moved_routes.WEB_URL_ENV, "http://testserver")
+    assert client.get("/ui/packs/x", follow_redirects=False).status_code == 404
 
 
-def test_shell_check_allows_runtime_style_values_in_scripts() -> None:
-    clean = (ui.STATIC_DIR / "runs.html").read_text(encoding="utf-8")
-    seeded = clean.replace("</body>", '<script>x = `<i style="width:${w}%">`;</script></body>', 1)
-    assert shell_violations(seeded) == []
-    assert "no nav marker" in shell_violations(clean.replace(ui.NAV_MARKER, ""))
-    assert "does not link /audit/static/ui.css" in shell_violations(clean.replace("/audit/static/ui.css", "/x.css"))
+@pytest.mark.parametrize("value", ["", "javascript:alert(1)", "audit.example"])
+def test_without_the_apps_address_an_old_link_says_where_the_pages_are(client: TestClient, monkeypatch, value: str) -> None:
+    monkeypatch.setenv(moved_routes.WEB_URL_ENV, value)
+    r = client.get("/ui/packs/x", follow_redirects=False)
+    assert r.status_code == 404 and moved_routes.WEB_URL_ENV in r.json()["detail"]
 
 
-def test_landing_and_static_routes(client: TestClient) -> None:
-    for path in ("/", "/ui"):
-        r = client.get(path)
-        assert r.status_code == 200 and "Ecosystem overview" in r.text
-        assert '<a href="/" aria-current="page">Overview</a>' in r.text
-    usage = client.get("/audit/usage")
-    assert 'aria-current="page">Usage</a>' in usage.text
-    css = client.get("/audit/static/ui.css")
-    assert css.status_code == 200 and "--surface-0" in css.text
-    assert client.get("/audit/static/ui.js").status_code == 200
+def test_issuing_a_token_still_reaches_its_own_route() -> None:
+    """It is a POST to the address the tokens page had, so only a GET of it may be redirected."""
+    from auditor import ui_contract
+    from auditor.audit_api import app
+
+    assert all(r.methods <= {"GET", "HEAD"} for r in moved_routes.router.routes)
+    route = ui_contract.route_for(app, "POST", "/audit/agents/tokens")
+    assert route is not None and route.endpoint is not moved_routes.get_page
+
+
+# ── caching: a file served under one address is asked for again ──────────────
+
+def test_a_served_html_file_is_asked_for_again_every_time(client: TestClient, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    (tmp_path / "service_topology.html").write_text("<html>map</html>")
+    r = client.get("/audit/topology/legacy")
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
+
+
+def test_a_routes_own_cache_control_is_kept(client: TestClient, monkeypatch) -> None:
+    from auditor import brand
+
+    svg = '<svg xmlns="http://www.w3.org/2000/svg"></svg>'
+    monkeypatch.setattr(brand, "mark_svg", lambda out, pkg, variant: svg)
+    r = client.get("/audit/brand/packages/forge.svg")
+    assert r.status_code == 200 and r.headers["cache-control"] == "public, max-age=86400"
+    assert "cache-control" not in client.get("/audit/health").headers
 
 
 # ── markdown ─────────────────────────────────────────────────────────────────
@@ -122,8 +122,8 @@ def test_markdown_heading_ids_are_unique() -> None:
 
 # ── summary ──────────────────────────────────────────────────────────────────
 
-def test_summary_reads_runs_findings_packs_and_spend(tmp_path: Path, memdb, monkeypatch) -> None:
-    monkeypatch.setenv("AI_AUDIT_BUDGET_TOTAL_USD", "100")
+def test_summary_reads_runs_findings_packs_and_spend(tmp_path: Path, memdb, monkeypatch, set_limits) -> None:
+    set_limits({"spend.total_usd": 100})
     now = datetime.now(timezone.utc)
     with memdb() as s:
         # ecosystem runs store no findings rows; repo audits do
@@ -181,15 +181,7 @@ def test_summary_endpoint(client: TestClient, memdb) -> None:
     assert body["errors"] == []
 
 
-def test_pack_savings_page_in_shell(client: TestClient) -> None:
-    r = client.get("/ui/pack-savings")
-    assert r.status_code == 200
-    assert 'aria-current="page">Pack savings</a>' in r.text
-    assert "/audit/pack-savings.json" in r.text
-
-
 def test_heading_anchors_never_collide_with_a_natural_suffixed_slug() -> None:
-    import re
 
     out = ui.render_markdown("# Foo\n\n# Foo\n\n# Foo 1\n\n# Foo 1\n")
     ids = re.findall(r'<h1 id="([^"]+)"', out)

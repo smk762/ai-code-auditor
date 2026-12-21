@@ -3,13 +3,13 @@ from __future__ import annotations
 import ast
 from collections import defaultdict
 import hashlib
-import os
 from pathlib import Path
 import re
 import subprocess
 import textwrap
 from typing import Iterable
 
+from auditor import limits
 from auditor.contracts import CodeUnit
 
 
@@ -18,51 +18,36 @@ from auditor.contracts import CodeUnit
 _PARSE_ERRORS = (SyntaxError, ValueError, RecursionError, MemoryError)
 
 
-def _float_env(name: str, default: float) -> float:
-    raw = os.getenv(name)
-    if raw is None:
-        return default
-    try:
-        return float(raw)
-    except ValueError:
-        return default
-
-
-def _int_env(name: str, default: int) -> int:
-    raw = os.getenv(name)
-    if raw is None:
-        return default
-    try:
-        return int(raw)
-    except ValueError:
-        return default
-
-
 def detect_duplicate_clusters(units: list[CodeUnit]) -> list[dict]:
-    ast_min = _float_env("AI_AUDIT_DUP_AST_MIN", 0.72)
-    embed_min = _float_env("AI_AUDIT_DUP_EMBED_MIN", 0.78)
-    sig_min = _float_env("AI_AUDIT_DUP_SIG_MIN", 0.60)
-    lsh_bands = _int_env("AI_AUDIT_DUP_LSH_BANDS", 8)
-    lsh_rows = _int_env("AI_AUDIT_DUP_LSH_ROWS", 8)
+    ast_min = limits.number("dedupe.ast_min")
+    embed_min = limits.number("dedupe.embed_min")
+    sig_min = limits.number("dedupe.sig_min")
+    lsh_bands = limits.count("dedupe.lsh_bands")
+    lsh_rows = limits.count("dedupe.lsh_rows")
 
-    candidates = [u for u in units if u.kind in {"function", "class"} and u.raw_text.strip()]
+    min_statements = limits.count("dedupe.min_statements")
+    candidates = [u for u in units if u.kind in {"function", "class"} and u.raw_text.strip()
+                  and not _is_trivial_wrapper(u, min_statements)]
     if len(candidates) < 2:
         return []
 
     # Stage 1: LSH prefilter over token shingles.
     signatures = {u.id: _minhash_signature(_shingles(_tokenize(u.raw_text), 3)) for u in candidates}
     buckets = _lsh_buckets(signatures, bands=max(1, lsh_bands), rows=max(1, lsh_rows))
-    pair_ids = _candidate_pairs_from_buckets(buckets)
+    by_id = {u.id: u for u in candidates}
+    # Same-repo pairs are discarded in stage 2. If they are the only LSH hits, the
+    # cross-repo fallback must still run, or a duplicate LSH never bucketed is missed.
+    pair_ids = [(a, b) for a, b in _candidate_pairs_from_buckets(buckets)
+                if (left := by_id.get(a)) and (right := by_id.get(b)) and left.repo != right.repo]
     if not pair_ids:
-        # An empty LSH result means no near-duplicates; only a small corpus is worth an
-        # exhaustive check, since Stage 2 on all pairs is quadratic in the expensive part.
-        if len(candidates) > _int_env("AI_AUDIT_DUP_FALLBACK_MAX", 200):
+        # No cross-repo LSH hit. Only a small corpus is worth an exhaustive check,
+        # since Stage 2 on all pairs is quadratic in the expensive part.
+        if len(candidates) > limits.count("dedupe.fallback_max"):
             return []
         pair_ids = _all_cross_repo_pairs(candidates)
 
     # Stage 2: AST + embedding + signature compatibility filtering.
     adjacency: dict[str, set[str]] = defaultdict(set)
-    by_id = {u.id: u for u in candidates}
     for left_id, right_id in pair_ids:
         left = by_id.get(left_id)
         right = by_id.get(right_id)
@@ -95,6 +80,33 @@ def detect_duplicate_clusters(units: list[CodeUnit]) -> list[dict]:
             }
         )
     return clusters
+
+
+def _is_trivial_wrapper(unit: CodeUnit, min_statements: int) -> bool:
+    """A Python function whose body (after its docstring) is fewer than *min_statements* statements on at most two
+    lines:
+    a one-line CLI command or accessor such as ``def version(): print(__version__)``. Every repo has its
+    own, each bound to its own package, so there is no logic to share, and extracting one would make the
+    shared library take on the wrappers' framework (#346: ext-shar-033). Classes and unparseable text are
+    never trivial."""
+    if unit.language != "python" or unit.kind != "function":
+        return False
+    try:
+        tree = ast.parse(textwrap.dedent(unit.raw_text))
+    except (SyntaxError, ValueError):
+        return False
+    fn = next((n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))), None)
+    if fn is None:
+        return False
+    body = fn.body
+    if body and isinstance(body[0], ast.Expr) and isinstance(getattr(body[0], "value", None), ast.Constant) \
+            and isinstance(body[0].value.value, str):
+        body = body[1:]
+    if len(body) >= min_statements:
+        return False
+    # one long statement (a big comprehension, a multi-line call) can still be real logic
+    span = max((getattr(n, "end_lineno", n.lineno) or n.lineno) for n in body) - body[0].lineno + 1 if body else 0
+    return span <= 2
 
 
 def _dominant_symbol(grouped: list[CodeUnit]) -> str:
@@ -158,19 +170,22 @@ def _minhash_signature(shingles: set[str], num_hashes: int = 64) -> list[int]:
     return sig
 
 
-def _lsh_buckets(signatures: dict[str, list[int]], bands: int = 8, rows: int = 8) -> dict[str, list[str]]:
-    buckets: dict[str, list[str]] = defaultdict(list)
+def _lsh_buckets(
+    signatures: dict[str, list[int]], bands: int = 8, rows: int = 8
+) -> dict[tuple[int, tuple[int, ...]], list[str]]:
+    buckets: dict[tuple[int, tuple[int, ...]], list[str]] = defaultdict(list)
     for unit_id, sig in signatures.items():
         for band in range(bands):
             start = band * rows
             end = start + rows
             chunk = tuple(sig[start:end])
-            key = f"{band}:{hash(chunk)}"
-            buckets[key].append(unit_id)
+            buckets[(band, chunk)].append(unit_id)
     return buckets
 
 
-def _candidate_pairs_from_buckets(buckets: dict[str, list[str]]) -> set[tuple[str, str]]:
+def _candidate_pairs_from_buckets(
+    buckets: dict[tuple[int, tuple[int, ...]], list[str]],
+) -> set[tuple[str, str]]:
     pairs: set[tuple[str, str]] = set()
     for unit_ids in buckets.values():
         if len(unit_ids) < 2:
@@ -231,13 +246,13 @@ def _normalized_ast_repr(unit: CodeUnit) -> str:
         return ""
 
     class Canonicalizer(ast.NodeTransformer):
-        def visit_Name(self, node: ast.Name):  # noqa: N802
+        def visit_Name(self, node: ast.Name):
             return ast.copy_location(ast.Name(id="VAR", ctx=node.ctx), node)
 
-        def visit_Constant(self, node: ast.Constant):  # noqa: N802
+        def visit_Constant(self, node: ast.Constant):
             return ast.copy_location(ast.Constant(value="CONST"), node)
 
-        def visit_arg(self, node: ast.arg):  # noqa: N802
+        def visit_arg(self, node: ast.arg):
             return ast.copy_location(ast.arg(arg="ARG", annotation=None), node)
 
     try:

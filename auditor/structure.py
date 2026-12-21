@@ -17,8 +17,9 @@
 
 Each cycle lists the edges inside it (``file:line``, names, whether every site is lazy) and
 ``cuts``: the fewest edges whose removal leaves no circle, then the fewest names to move. It is a hint,
-not a fix: it counts edges and can't see which dependency is the real one. The names on a cut usually
-belong in a module both ends may use, and a lazy import or a relay removes nothing.
+not a fix: it counts edges and can't see which dependency is the real one, and was wrong about half the
+time when hand-checked. The names on a cut usually belong in a module both ends may use, and a lazy
+import or a relay removes nothing.
 
 Not read: tests, code in other languages, dynamic imports of a computed name, ``from m import *``
 names (the edge counts, the names don't). An import is resolved only to a module of the same repo;
@@ -39,6 +40,7 @@ import ast
 import json
 import logging
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -66,7 +68,7 @@ class Unreadable(Exception):
 
 
 def in_scope(path: str) -> bool:
-    from auditor.evidence import is_test_file
+    from auditor.change_kinds import is_test_file  # stdlib only: the scan child runs with no packages (-S)
 
     p = PurePosixPath(path)
     return (p.suffix == ".py" and p.name != "conftest.py" and not is_test_file(path)
@@ -541,22 +543,42 @@ def judge(pack: dict[str, Any], base: dict[str, Any], patched: dict[str, Any]) -
     return no(f"not a structural pack: {pack.get('kind')}")
 
 
+def _read_regular(p: Path) -> bytes | None:
+    """*p*'s bytes, checked on the open file itself: a path swapped for a symlink, FIFO or a larger file after
+    the ``lstat`` is refused (``O_NOFOLLOW`` raises, ``O_NONBLOCK`` keeps a FIFO from blocking). None if it isn't
+    a regular file within ``MAX_FILE_BYTES``."""
+    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES:
+            return None
+        data = fh.read(MAX_FILE_BYTES + 1)  # one byte over: a file that grew past the limit since the fstat
+        return None if len(data) > MAX_FILE_BYTES else data
+
+
 def scan_tree(root: Path) -> dict[str, Any]:
-    """Scan a directory's files. Symlinks are never followed."""
+    """Scan a directory's files. Symlinks are never followed, and only regular files are read."""
     sources: dict[str, str] = {}
     skipped: list[str] = []
-    for d, dirs, files in os.walk(root):
+    def unlistable(exc: OSError) -> None:  # a directory that can't be listed is unread code, not an empty one
+        skipped.append(Path(os.path.relpath(exc.filename, root)).as_posix() + "/" if exc.filename else str(exc))
+
+    for d, dirs, files in os.walk(root, onerror=unlistable):
         dirs[:] = [x for x in dirs if x not in _SKIP_DIRS]
         for f in files:
             p = Path(d) / f
             rel = p.relative_to(root).as_posix()
-            if p.is_symlink() or not in_scope(rel):
+            if not in_scope(rel):
                 continue
             try:
-                if p.stat().st_size > MAX_FILE_BYTES:
+                st = p.lstat()
+                if stat.S_ISLNK(st.st_mode):
+                    continue
+                # a FIFO, socket or device: opening one with no writer blocks the scan
+                if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES or (data := _read_regular(p)) is None:
                     skipped.append(rel)
                 else:
-                    sources[rel] = p.read_bytes().decode("utf-8-sig", errors="replace")
+                    sources[rel] = data.decode("utf-8-sig", errors="replace")
             except OSError:
                 skipped.append(rel)
     return _with_skipped(scan_sources(sources), skipped)
@@ -658,7 +680,7 @@ def scan_mirror(path: Path | None) -> dict[str, Any]:
     return scan if scan.get("error") else {"dev_sha": sha, **_with_skipped(scan, skipped)}
 
 
-def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path = "config/repo_mirrors.yaml",
+def run(output_dir: str | Path | None = None, *, mirrors_path: str | Path | None = None,
         repos: list[str] | None = None) -> dict[str, Any]:
     """Scan every mirror's dev into ``structure.json``. With *repos*, the others keep their last result."""
     from auditor.pack_gc import mirror_paths
@@ -699,8 +721,8 @@ def run_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[str, An
     """Pipeline tail: never fail the caller."""
     try:
         return run(output_dir, **kw)["summary"]
-    except Exception as exc:  # noqa: BLE001 — reported, not fatal
-        logger.warning("structure scan failed: %s", exc)
+    except Exception as exc:  # reported, not fatal
+        logger.warning("structure scan failed: %s", exc, exc_info=True)
         return {"error": str(exc)[:300]}
 
 

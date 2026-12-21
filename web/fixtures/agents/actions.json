@@ -1,0 +1,29 @@
+{
+ "days": 14,
+ "requests": 318,
+ "by_route": {
+  "POST /audit/packs/{id}/status": 200,
+  "POST /audit/validate-patch": 118
+ },
+ "by_caller": {
+  "agent token": 250,
+  "shared token": 60,
+  "none": 8
+ },
+ "by_origin": {
+  "loopback": 310,
+  "lan": 8
+ },
+ "refused": [
+  {
+   "day": "2026-01-09",
+   "route": "POST /audit/autonomy/merge",
+   "count": 5
+  },
+  {
+   "day": "2026-01-08",
+   "route": "POST /audit/packs/{id}/status",
+   "count": 3
+  }
+ ]
+}

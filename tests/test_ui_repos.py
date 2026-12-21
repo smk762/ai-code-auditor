@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -74,6 +73,16 @@ def test_board_filters_and_column_cap(packs: Path) -> None:
     assert capped["total"] == 6
 
 
+def test_board_negative_per_column_is_empty_not_a_tail_drop(packs: Path) -> None:
+    """A negative cap must not use Python's ``[:-n]`` and drop the last n cards."""
+    board = ui_repos.packs_board(packs, per_column=-1)
+    cols = {c["status"]: c for c in board["columns"]}
+    assert cols["open"]["total"] == 5 and cols["open"]["packs"] == []
+    assert cols["claimed"]["total"] == 1 and cols["claimed"]["packs"] == []
+    assert board["total"] == 6
+    assert board["filters"]["per_column"] == 0
+
+
 def test_board_without_index_is_empty(tmp_path: Path) -> None:
     b = ui_repos.packs_board(tmp_path)
     assert b["total"] == 0 and all(c["total"] == 0 for c in b["columns"])
@@ -90,28 +99,6 @@ def test_index_entries_carry_status_time_and_draft_pr(tmp_path: Path) -> None:
 
 
 # ── pack page ────────────────────────────────────────────────────────────────
-
-def test_pack_page_renders_brief_and_embeds_safe_json(packs: Path) -> None:
-    update_pack_status(packs, "pack-low", "wontfix", "</script><script>alert(1)</script> <!-- x")
-    page = ui_repos.render_pack_page(packs, "pack-low")
-    assert "<h1>title pack-low</h1>" in page and page.count("<h1") == 1
-    assert 'aria-current="page">Packs</a>' in page
-    data = page.split('<script id="pack-data" type="application/json">', 1)[1].split("</script>", 1)[0]
-    assert "<" not in data  # nothing in the JSON can end the script block
-    meta = json.loads(data)
-    assert meta["status"] == "wontfix" and meta["history"][-1]["note"].startswith("</script>")
-    assert ui_repos.render_pack_page(packs, "pack-nope") is None
-
-
-def test_pack_page_ids_are_unique_when_a_brief_heading_matches_a_page_id(tmp_path: Path) -> None:
-    p = _pack("pack-ids")
-    p.location["evidence"] = "x = 1"  # gives the brief an "Evidence" heading
-    p.narrative["description"] = "text\n\n## Status\n\n## History\n\n## Note"
-    write_pack(p, tmp_path)
-    page = ui_repos.render_pack_page(tmp_path, "pack-ids")
-    ids = re.findall(r'\sid="([^"]+)"', page)
-    assert "brief-evidence" in ids and "evidence" in ids
-    assert len(ids) == len(set(ids))
 
 
 # ── violations ───────────────────────────────────────────────────────────────
@@ -193,14 +180,49 @@ def test_repos_data_builds_one_card_per_enabled_repo(packs: Path, memdb, monkeyp
     assert cortex["tip"]["mirror_sha"] == sha and cortex["tip"]["mirror_behind"] is False
     assert studio["tip"]["mirror_sha"] is None and studio["tip"]["mirror_behind"] is False
     assert cortex["last_audit"]["run_id"] == "r-new" and cortex["last_audit"]["pipeline"] == "repo-audit"
-    assert cortex["findings"] == {"by_severity": {"LOW": 2, "HIGH": 1}, "total": 3, "new": 2}
-    assert studio["findings"] == {"by_severity": {}, "total": 0, "new": 0}
+    run = cortex["findings"].pop("run")
+    assert run["run_id"] == "r-new" and run["pipeline"] == "repo-audit" and run["started_at"]
+    assert cortex["findings"] == {"by_severity": {"LOW": 2, "HIGH": 1}, "total": 3, "new": 2, "latest": True,
+                                  "has_baseline": True}
+    assert studio["findings"] is None  # no run has scanned it: unknown, not zero
     # world-model packs aren't work; claimed counts separately
     assert cortex["packs"] == {"open": 3, "claimed": 1, "in_progress": 0, "unverified": 0, "resolved": 0, "wontfix": 0,
                               "obsolete": 0, "open_high": 2}
     assert studio["packs"]["open_high"] == 1
     assert cortex["violations"] == 0 and studio["violations"] == 2
     assert d["findings_run"]["run_id"] == "r-new" and d["findings_has_baseline"] is True
+
+
+def test_a_repo_the_newest_run_left_out_keeps_its_last_numbers_and_their_run(client: TestClient, packs: Path, memdb,
+                                                                             monkeypatch) -> None:
+    names = ["forge", "harbour", "lantern", "quill"]
+
+    class _Cfg:
+        repos = [RepoConfig(n, "/nowhere") for n in names]
+
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
+    runs = [("r-1", "repo-audit", "success", 72, ["forge", "harbour", "lantern"], [("harbour", "old"), ("lantern", "gone")]),
+            ("r-2", "repo-audit", "partial_success", 48, ["forge", "harbour", "lantern"], [("harbour", "old"), ("harbour", "added")]),
+            # neither says anything about harbour's findings: one failed, the other's pipeline stores none
+            ("r-bad", "repo-audit", "failed", 24, ["harbour"], []),
+            ("r-eco", "ecosystem-audit", "success", 12, names, []),
+            ("r-3", "repo-audit", "success", 2, ["forge"], [("forge", "fresh")])]
+    with memdb() as s:
+        for run_id, pipeline, status, hours, scanned, found in runs:
+            s.add(AuditRun(run_id=run_id, pipeline=pipeline, status=status, started_at=NOW - timedelta(hours=hours),
+                           metadata_json={"scanned_repos": scanned}))
+            for repo, title in found:
+                s.add(FindingRecord(run_id=run_id, repo=repo, file_path=f"{title}.py", line=1, finding_type="bug",
+                                    severity="HIGH", title=title, source="llm", created_at=NOW))
+
+    cards = {c["name"]: c["findings"] for c in ui_repos.repos_data(packs)["repos"]}
+    got = {n: f and (f["total"], f["new"], f["run"]["run_id"], f["latest"]) for n, f in cards.items()}
+    assert got == {"forge": (1, 1, "r-3", True), "harbour": (2, 1, "r-2", False),
+                   "lantern": (0, 0, "r-2", False),  # scanned and clean, as of that run
+                   "quill": None}
+    d = client.get("/audit/repos/harbour/page.json").json()
+    assert d["repo"]["findings"] == cards["harbour"]
+    assert sorted(f["title"] for f in d["top_findings"]) == ["added", "old"]
 
 
 def test_repos_data_degrades_per_source(tmp_path: Path, monkeypatch) -> None:
@@ -219,14 +241,38 @@ def test_repos_data_degrades_per_source(tmp_path: Path, monkeypatch) -> None:
     assert [e.split(":")[0] for e in d["errors"]] == ["audits", "findings"]
 
 
+def test_a_repos_page_holds_its_own_work_worst_first(client: TestClient, packs: Path, memdb, monkeypatch) -> None:
+    class _Cfg:
+        repos = [RepoConfig("argus-cortex", "/nowhere"), RepoConfig("argus-studio", "/nowhere"),
+                 RepoConfig("off", "/x", enabled=False)]
+
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
+    with memdb() as s:
+        s.add(AuditRun(run_id="r-1", pipeline="repo-audit", status="success", started_at=NOW,
+                       metadata_json={"scanned_repos": ["argus-cortex", "argus-studio"]}))
+        s.add(RepoRun(run_id="r-1", repo_name="argus-cortex", status="completed", attempts=1, error_message="",
+                      updated_at=NOW))
+        for repo, sev, title in (("argus-cortex", "LOW", "small"), ("argus-cortex", "HIGH", "big"),
+                                 ("argus-studio", "CRITICAL", "elsewhere")):
+            s.add(FindingRecord(run_id="r-1", repo=repo, file_path="f.py", line=1, finding_type="bug", severity=sev,
+                                title=title, source="llm", created_at=NOW))
+    r = client.get("/audit/repos/argus-cortex/page.json")
+    assert r.status_code == 200
+    d = r.json()
+    assert d["repo"]["name"] == "argus-cortex" and d["repo"]["findings"]["total"] == 2
+    assert [f["title"] for f in d["top_findings"]] == ["big", "small"]
+    assert [a["run_id"] for a in d["audits"]] == ["r-1"]
+    ranks = [ui_repos.SEVERITIES.index(p["severity"]) for p in d["top_packs"]]
+    assert d["top_packs"] and ranks == sorted(ranks)
+    assert all(p["status"] in ("open", "claimed", "in_progress", "unverified") for p in d["top_packs"])
+    assert len(d["top_packs"]) == sum(d["repo"]["packs"][s] for s in ("open", "claimed", "in_progress", "unverified"))
+    for name in ("off", "nope"):
+        assert client.get(f"/audit/repos/{name}/page.json").status_code == 404
+
+
 # ── routes ───────────────────────────────────────────────────────────────────
 
-def test_pages_and_json_routes(client: TestClient, packs: Path) -> None:
-    for path, active in (("/ui/repos", "Repos"), ("/ui/packs", "Packs"), ("/ui/packs/pack-low", "Packs")):
-        r = client.get(path)
-        assert r.status_code == 200, path
-        assert f'aria-current="page">{active}</a>' in r.text
-    assert client.get("/ui/packs/pack-nope").status_code == 404
+def test_json_routes(client: TestClient, packs: Path) -> None:
     b = client.get("/audit/packs/board.json?severity=HIGH")  # not swallowed by /audit/packs/{pack_id}
     assert b.status_code == 200 and b.json()["total"] == 2
 
@@ -238,8 +284,8 @@ def test_status_change_accepts_the_headers_the_ui_sends(client: TestClient, pack
     url = "/audit/packs/pack-low/status"
     assert client.post(url, json={"status": "claimed"}).status_code == 401
     assert client.post(url, json={"status": "claimed"}, headers={"X-API-Token": "nope", "X-Auth-Code": "nope"}).status_code == 401
-    r = client.post(url, json={"status": "claimed", "note": "board"}, headers={"X-API-Token": "s3cret", "X-Auth-Code": "s3cret"})
-    assert r.status_code == 200 and r.json()["status"] == "claimed"
+    r = client.post(url, json={"status": "wontfix", "note": "board"}, headers={"X-API-Token": "s3cret", "X-Auth-Code": "s3cret"})
+    assert r.status_code == 200 and r.json()["status"] == "wontfix"
 
 
 def test_github_work_counts_open_and_blocked_prs_and_issues(tmp_path: Path) -> None:
@@ -260,11 +306,13 @@ def test_github_work_counts_open_and_blocked_prs_and_issues(tmp_path: Path) -> N
             {"repo": "b", "ref": "b#1", "waits_on": []},
         ],
         "errors": [{"repo": "c", "error": "timeout"}],
+        "issues_unread": ["d"],
     }))
     w = _github_work(tmp_path)
     assert w["by_repo"]["a"] == {"prs": {"open": 2, "blocked": 1}, "issues": {"open": 2, "blocked": 1}}
     assert w["by_repo"]["b"]["issues"] == {"open": 1, "blocked": 0}
     assert w["failed"] == {"c"}
+    assert w["by_repo"]["d"] == {"prs": {"open": 0, "blocked": 0}, "issues": None}  # unknown, not zero
 
 
 def test_commit_time_never_passes_an_option_to_git(tmp_path) -> None:
@@ -281,3 +329,21 @@ def test_commit_time_never_passes_an_option_to_git(tmp_path) -> None:
     head = subprocess.run(["git", "-C", str(tmp_path), "rev-parse", "HEAD"],
                           capture_output=True, text=True, check=True).stdout.strip()
     assert _commit_time(tmp_path, head)
+
+
+def test_github_slugs_need_a_github_host_and_skip_bad_entries(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-bbcc0d8b06 (github.com only as the host) and pack-ai-code-auditor-890023e220 (a
+    non-mapping entry or file is skipped, not an AttributeError)."""
+    from auditor import profile, ui_repos
+
+    cfg = tmp_path / "repo_mirrors.yaml"
+    monkeypatch.setattr(profile, "config_path", lambda name, default=None: cfg)
+    cfg.write_text("mirrors:\n"
+                   "  - {name: a, url: 'https://github.com/o/a.git'}\n"
+                   "  - {name: b, url: 'git@github.com:o/b.git'}\n"
+                   "  - {name: c, url: 'https://gitlab.example/github.com/o/c'}\n"
+                   "  - {name: d, url: 'https://notgithub.com/o/d'}\n"
+                   "  - just-a-string\n")
+    assert ui_repos._github_slugs() == {"a": "o/a", "b": "o/b"}
+    cfg.write_text("- a list, not a mapping\n")
+    assert ui_repos._github_slugs() == {}

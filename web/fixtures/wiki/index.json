@@ -1,0 +1,6 @@
+{
+  "home.json": "/audit/wiki",
+  "forge-overview.json": "/audit/wiki/forge/overview/view.json",
+  "forge-refresh.json": "/audit/wiki/forge/refresh.json",
+  "search.json": "/audit/wiki/search.json"
+}

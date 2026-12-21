@@ -7,26 +7,46 @@ this module (``tests/test_pack_feedback.py`` holds that line).
 
 Each pack's feedback is one append-only JSONL file under ``<output>/pack_feedback/``, named like the
 pack's own file, so reading one pack's feedback costs the same however many packs there are.
+
+``copied_from`` traces a mistake to the example it copied: an agent that finds the flagged code imitates a pattern
+elsewhere in the repo names that place (``path`` or ``path:line``, category ``root_example``). :func:`patterns` ranks
+the places several packs name, so a person fixes or bans the root instead of each copy, and counts how many of those
+packs were introduced by an agent's own PR (the diff audit's ``introduced`` packs): those are the examples agents copy.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal, get_args
 
+from auditor import untrusted
 from auditor.agent_pack import pack_file_path
+from auditor.textio import read_text_lenient
 
-Category = Literal["false_positive", "cant_reproduce", "blocked_by_env", "too_big", "unclear", "other"]
+Category = Literal["false_positive", "cant_reproduce", "blocked_by_env", "blocked_on_repo", "too_big", "unclear",
+                   "already_fixed", "harness_problem", "root_example", "other"]
 CATEGORIES: tuple[str, ...] = get_args(Category)
+# A report, not a verdict on the pack: the brief asks for it fixed or not, so it may follow a real verdict and must
+# never hide one from a reader of "the pack's latest feedback" (:func:`verdicts`).
+REPORT_ONLY = frozenset({"root_example"})
+# What an agent may stop on: every category but a report.
+STOP_CATEGORIES: tuple[str, ...] = tuple(c for c in CATEGORIES if c not in REPORT_ONLY)
 CATEGORY_HINTS = {
     "false_positive": "the finding is wrong: the code is fine as it is",
     "cant_reproduce": "no test could make the described failure happen on dev",
     "blocked_by_env": "validate_patch or the repo's tests can't run (missing deps, services, credentials)",
+    "blocked_on_repo": "the fix lives in another repo (name it): later hand-offs leave the pack out",
     "too_big": "the fix needs more than one PR or a design decision",
     "unclear": "the brief doesn't say enough to act on",
+    "already_fixed": "dev already has the fix, and validate_patch can't prove it from the fixing commit",
+    "harness_problem": "our tools or instructions got in the way: a tool that failed without an error, a missing file or "
+                       "credential, instructions that contradict each other (say which)",
+    "root_example": "the flagged code copies a pattern from elsewhere in the repo: name it in copied_from (path:line), "
+                    "whether or not you fixed this copy",
     "other": "anything else",
 }
 DIR_NAME = "pack_feedback"
@@ -34,16 +54,38 @@ MIN_MESSAGE = 10
 MAX_MESSAGE = 2000
 MAX_AGENT = 100
 BRIEF_LIMIT = 5
+MAX_COPIED_FROM = 300
+ROOT_MIN = 2             # packs naming one place before it is a root worth fixing: each report is a person-sized lead
+# A repo-relative path, optionally :line or :start-end. No scheme, no leading "/", no "..": it names a file in the
+# scanned repo and is shown outside an untrusted block, so it can't carry a sentence.
+_COPIED_FROM = re.compile(r"(?!/)(?!(?:.*/)?\.\.(?:/|:|$))[\w.@+-]+(?:/[\w.@+-]+)*(?::\d{1,7}(?:-\d{1,7})?)?")
 
 _LOCK = threading.Lock()
+# What an agent id may show outside a block: `<tool>:<model>` characters, never a sentence to read as advice.
+_AGENT_UNSAFE = re.compile(r"[^\w.:@/+-]")
 
 
 def _path(output_dir: str | Path, pack_id: str) -> Path:
     return Path(output_dir) / DIR_NAME / f"{pack_file_path(output_dir, pack_id).stem}.jsonl"
 
 
-def record(output_dir: str | Path, pack_id: str, *, category: str, message: str, agent: str = "") -> dict[str, Any]:
-    """Append one entry for *pack_id* and return it. Raises ``ValueError`` on a bad category or message.
+def clean_copied_from(value: str) -> str:
+    """*value* as a repo-relative ``path[:line[-line]]``, or ``ValueError``; "" stays ""."""
+    value = value.strip().removeprefix("./")
+    if value and (len(value) > MAX_COPIED_FROM or not _COPIED_FROM.fullmatch(value)):
+        raise ValueError("copied_from must be a repo-relative path, optionally :line or :start-end "
+                         "(no leading /, no ..)")
+    return value
+
+
+def _file_of(copied_from: str) -> str:
+    return copied_from.split(":", 1)[0]
+
+
+def record(output_dir: str | Path, pack_id: str, *, category: str, message: str, agent: str = "",
+           copied_from: str = "") -> dict[str, Any]:
+    """Append one entry for *pack_id* and return it. Raises ``ValueError`` on a bad category, message or
+    *copied_from*, and on ``root_example`` without a *copied_from*.
 
     The caller checks the pack exists; this never reads or writes the pack itself."""
     if category not in CATEGORIES:
@@ -51,6 +93,9 @@ def record(output_dir: str | Path, pack_id: str, *, category: str, message: str,
     message = message.strip()
     if not MIN_MESSAGE <= len(message) <= MAX_MESSAGE:
         raise ValueError(f"message must be {MIN_MESSAGE}-{MAX_MESSAGE} characters: say what you saw and tried")
+    copied_from = clean_copied_from(copied_from)
+    if category == "root_example" and not copied_from:
+        raise ValueError("root_example needs copied_from: the path (and line) of the pattern this code copies")
     entry = {
         "pack_id": pack_id,
         "category": category,
@@ -58,6 +103,8 @@ def record(output_dir: str | Path, pack_id: str, *, category: str, message: str,
         "agent": agent.strip()[:MAX_AGENT],
         "at": datetime.now(timezone.utc).isoformat(),
     }
+    if copied_from:
+        entry["copied_from"] = copied_from
     path = _path(output_dir, pack_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     with _LOCK, path.open("a", encoding="utf-8") as fh:
@@ -67,7 +114,7 @@ def record(output_dir: str | Path, pack_id: str, *, category: str, message: str,
 
 def _read(path: Path) -> list[dict[str, Any]]:
     rows = []
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in read_text_lenient(path).split("\n"):  # not splitlines(): a message can hold a raw U+2028
         try:
             row = json.loads(line)
         except json.JSONDecodeError:
@@ -83,17 +130,34 @@ def for_pack(output_dir: str | Path, pack_id: str) -> list[dict[str, Any]]:
     return _read(path) if path.exists() else []
 
 
+def verdicts(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*entries* without the :data:`REPORT_ONLY` ones: what to read when "the latest feedback" means a verdict."""
+    return [e for e in entries if e.get("category") not in REPORT_ONLY]
+
+
 def brief_section(entries: list[dict[str, Any]], limit: int = BRIEF_LIMIT) -> str:
-    """Markdown appended to a pack's brief: the latest *limit* entries, newest first."""
+    """Markdown appended to a pack's brief: the latest *limit* entries, newest first.
+
+    A message is free text an agent wrote, often quoting the scanned repo, so each goes in an untrusted-data block
+    like the brief's other quoted fields (#272). Only the category, a sanitised agent id and the date sit outside.
+    """
     if not entries:
         return ""
     lines = ["", "## Agent feedback", "",
              f"{len(entries)} report(s) from agents that worked on this pack (newest first). "
              "Feedback doesn't change the pack's status; read it before you start.", ""]
     for e in reversed(entries[-limit:]):
-        who = f" ({e['agent']})" if e.get("agent") else ""
+        agent = _AGENT_UNSAFE.sub("", str(e.get("agent") or ""))[:MAX_AGENT]
+        who = f" ({agent})" if agent else ""
+        category = e.get("category") if e.get("category") in CATEGORIES else "other"
+        at = re.sub(r"[^0-9-]", "", str(e.get("at", ""))[:10])
         text = " ".join(str(e.get("message", "")).split())
-        lines.append(f"- **{e.get('category', 'other')}**{who}, {str(e.get('at', ''))[:10]}: {text}")
+        try:
+            src = clean_copied_from(str(e.get("copied_from") or ""))
+        except ValueError:
+            src = ""  # a hand-edited line: drop it rather than show it outside the block
+        copied = f", copies `{src}`" if src else ""
+        lines += [f"- **{category}**{who}, {at}{copied}:", "", untrusted.block(text), ""]
     return "\n".join(lines) + "\n"
 
 
@@ -112,3 +176,134 @@ def summary(output_dir: str | Path, *, limit: int = 100) -> dict[str, Any]:
     rows.sort(key=lambda r: str(r.get("at", "")), reverse=True)
     return {"count": len(rows), "by_category": by_category, "by_pack": by_pack,
             "categories": CATEGORY_HINTS, "latest": rows[:limit]}
+
+
+PATTERN_MIN = 5          # feedback entries, on as many packs, before a pattern is worth a look
+NOISY_SHARE = 0.7        # false positives among a rule's judged packs (false positive or resolved)
+RECENT_DAYS = 14
+RULE_ACTIVE_DAYS = 3     # scans run nightly: a rule with no new pack this long is quiet
+STOPPED = ("blocked_by_env", "blocked_on_repo", "too_big", "unclear", "harness_problem")
+# A scanner pack's title is its rule id, alone (semgrep, bandit) or before a colon (suite rules).
+# One run of rule-id characters, then a linear check (:func:`_rule_of`): the single pattern
+# ``[A-Za-z][\w-]*(?:[._-][\w-]+)+`` could split each "_" or "-" two ways, and backtracked exponentially on a title
+# like "a_long_snake_case_name and prose".
+_RULE_TOKEN = re.compile(r"([A-Za-z][\w.-]*)(?=$|:\s)")
+
+
+def _rule_of(title: str) -> str | None:
+    """The rule id a scanner pack's title is, or None: a letter, then word characters and ``-``, with at least one
+    ``.``, ``_`` or ``-`` separator that has a character on each side; no empty dot segment."""
+    m = _RULE_TOKEN.match(title)
+    if not m:
+        return None
+    tok = m[1]
+    if ".." in tok or tok.endswith("."):
+        return None
+    return tok if "." in tok or re.search(r"[_-]", tok[1:-1]) else None
+
+
+def patterns(output_dir: str | Path, *, now: datetime | None = None) -> dict[str, Any]:
+    """What the feedback says again and again, for a person to act on (#242: it still moves nothing by itself).
+
+    ``noisy_rules``: scanner rules agents keep calling wrong, with how their packs ended and whether it is
+    ``active``: not on the scans' exclusion lists, with a pack new in the last :data:`RULE_ACTIVE_DAYS` days. ``blocked``: per
+    category and repo, recent reports from agents that were stopped, with the latest message of each.
+    ``root_examples``: per repo and file, the places at least :data:`ROOT_MIN` packs say their code copies, with how
+    many of those packs an agent's own PR introduced; most-copied first, agent-introduced breaking ties."""
+    from auditor.agent_pack import index_path
+    from auditor.static_tools import dropped_rules
+
+    now = now or datetime.now(timezone.utc)
+    dropped = dropped_rules()
+    fresh = (now - timedelta(days=RULE_ACTIVE_DAYS)).isoformat()
+    since = (now - timedelta(days=RECENT_DAYS)).isoformat()
+    try:
+        packs = json.loads(index_path(output_dir).read_text(encoding="utf-8")).get("packs") or []
+    except (OSError, ValueError, AttributeError):
+        packs = []
+    root = Path(output_dir) / DIR_NAME
+    rows = [r for p in (sorted(root.glob("*.jsonl")) if root.is_dir() else []) for r in _read(p)]
+    wrong = {r.get("pack_id") for r in rows if r.get("category") == "false_positive"}
+    rules: dict[str, dict[str, Any]] = {}
+    repo_of: dict[str, str] = {}
+    for p in packs:
+        repo_of[str(p.get("id") or "")] = str(p.get("repo") or "")
+        rule = _rule_of(str(p.get("title") or ""))
+        if not rule:
+            continue
+        r = rules.setdefault(rule, {"rule": rule, "false_positive": 0, "resolved": 0, "open": 0, "last_detected": ""})
+        if p.get("id") in wrong:
+            r["false_positive"] += 1
+        elif p.get("status") in ("resolved", "open"):
+            r[p["status"]] += 1
+        r["last_detected"] = max(r["last_detected"], str(p.get("detected_at") or ""))
+    noisy = []
+    for r in rules.values():
+        judged = r["false_positive"] + r["resolved"]
+        r["share"] = round(r["false_positive"] / judged, 2) if judged else 0.0
+        r["active"] = r["rule"] not in dropped and r["last_detected"] >= fresh
+        if r["false_positive"] >= PATTERN_MIN and r["share"] >= NOISY_SHARE:
+            noisy.append(r)
+    blocked: dict[tuple[str, str], dict[str, Any]] = {}
+    for e in sorted(rows, key=lambda e: str(e.get("at", ""))):
+        if str(e.get("at", "")) < since or e.get("category") not in STOPPED:
+            continue
+        repo = repo_of.get(str(e.get("pack_id") or ""), "")
+        b = blocked.setdefault((e["category"], repo), {"category": e["category"], "repo": repo, "packs": set()})
+        b["packs"].add(e.get("pack_id"))
+        b["latest"], b["at"] = str(e.get("message") or "")[:300], e.get("at")
+    stuck = [{**b, "packs": len(b["packs"])} for b in blocked.values()
+             if len(b["packs"]) >= PATTERN_MIN or b["category"] == "harness_problem"]
+    return {"noisy_rules": sorted(noisy, key=lambda r: (-r["active"], -r["false_positive"])),
+            "blocked": sorted(stuck, key=lambda b: -b["packs"]),
+            "root_examples": _root_examples(rows, packs)}
+
+
+def _root_examples(rows: list[dict[str, Any]], packs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The files packs say they copy (see :func:`patterns`). A pack counts once per file, at its latest report."""
+    by_id = {str(p.get("id") or ""): p for p in packs}
+    latest: dict[tuple[str, str], dict[str, Any]] = {}
+    for e in sorted(rows, key=lambda e: str(e.get("at", ""))):
+        try:
+            src = clean_copied_from(str(e.get("copied_from") or ""))
+        except ValueError:
+            continue
+        if src:
+            latest[(str(e.get("pack_id") or ""), _file_of(src))] = {**e, "copied_from": src}
+    roots: dict[tuple[str, str], dict[str, Any]] = {}
+    for (pid, path), e in latest.items():
+        p = by_id.get(pid)
+        if p is None:  # gone from the index (GC, a stale index): its repo is unknown, and "" would merge repos
+            continue
+        repo = str(p.get("repo") or "")
+        r = roots.setdefault((repo, path), {"repo": repo, "path": path, "packs": [], "introduced": 0, "lines": set()})
+        r["packs"].append(pid)
+        r["introduced"] += p.get("kind") == "diff_audit" and p.get("diff_origin") == "introduced"
+        if ":" in e["copied_from"]:
+            r["lines"].add(e["copied_from"].split(":", 1)[1])
+        r["latest"], r["at"] = str(e.get("message") or "")[:300], e.get("at")
+    out = [{**r, "packs": sorted(r["packs"]), "lines": sorted(r["lines"], key=lambda n: int(n.split("-", 1)[0]))}
+           for r in roots.values() if len(r["packs"]) >= ROOT_MIN]
+    return sorted(out, key=lambda r: (-len(r["packs"]), -r["introduced"], r["repo"], r["path"]))
+
+
+def render_patterns(p: dict[str, Any]) -> str:
+    lines = ["Scanner rules agents keep calling wrong (* = still on and reporting):"]
+    lines += [f"{'*' if r['active'] else ' '} {r['false_positive']:>4} wrong, {r['resolved']} fixed, {r['open']} open  "
+              f"{r['rule']}" for r in p["noisy_rules"]] or ["  none"]
+    lines += ["", f"Agents stopped, last {RECENT_DAYS} days:"]
+    lines += [f"  {b['packs']:>4} packs  {b['category']}  {b['repo'] or '?'}: {' '.join(b['latest'].split())[:140]}"
+              for b in p["blocked"]] or ["  none"]
+    lines += ["", f"Root examples: places {ROOT_MIN}+ packs say their code copies (fix or ban the root, not each copy):"]
+    lines += [f"  {len(r['packs']):>4} packs ({r['introduced']} agent-introduced)  {r['repo'] or '?'}  {r['path']}"
+              + (f"  lines {', '.join(r['lines'][:5])}" if r["lines"] else "")
+              for r in p.get("root_examples") or []] or ["  none"]
+    return "\n".join(lines)
+
+
+def blocked_on_repo(output_dir: str | Path, pack_id: str) -> dict[str, Any] | None:
+    """The pack's latest feedback when it says the fix lives in another repo, else None. The hand-off reads it
+    to stop handing the pack out again (#346); it is still never evidence, and never changes the pack."""
+    entries = verdicts(for_pack(output_dir, pack_id))
+    last = entries[-1] if entries else None
+    return last if last and last.get("category") == "blocked_on_repo" else None

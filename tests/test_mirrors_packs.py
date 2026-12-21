@@ -39,6 +39,14 @@ def git_calls(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     "ext::sh -c touch% /tmp/pwned",
     "file:///etc",
     "/home/someone/private-repo",
+    # pack-ai-code-auditor-4f5e43c68c: a host or user git hands to ssh as an option
+    "ssh://-oProxyCommand=touch%20/tmp/pwned/repo",
+    "ssh://-oProxyCommand=x@github.com/o/repo",
+    "git@-oProxyCommand=x:o/repo",
+    "-oProxyCommand=x@github.com:o/repo",
+    # pack-ai-code-auditor-dc64e52dda: the host after a user
+    "ssh://git@-oProxyCommand=touch%20/tmp/pwned/repo",
+    "https://user@-oProxyCommand=x/o/repo",
 ])
 def test_unsafe_clone_urls_are_refused(url: str, tmp_path: Path, git_calls: list[list[str]]) -> None:
     res = cm._sync_mirror_item({"name": "m", "path": str(tmp_path / "m"), "url": url}, preferred="dev")
@@ -164,3 +172,76 @@ def test_failed_retry_after_stash_restores_local_changes(tmp_path: Path, monkeyp
     assert res.action == "fetch+diverged"
     assert (mirror / "base.txt").read_text() == "local edit\n"  # the local change is back
     assert _g(mirror, "stash", "list") == ""
+
+
+def _setup_rewritten_upstream(tmp_path: Path) -> tuple[Path, Path]:
+    remote, mirror, other = tmp_path / "remote.git", tmp_path / "mirror", tmp_path / "other"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "dev", str(remote)], check=True)
+    subprocess.run(["git", "clone", "-q", str(remote), str(other)], check=True, capture_output=True)
+    _g(other, "checkout", "-q", "-b", "dev")
+    for name, text in (("base.txt", "base\n"), ("a.txt", "a\n"), ("b.txt", "b\n")):
+        (other / name).write_text(text)
+        _g(other, "add", name)
+        _g(other, "commit", "-qm", name)
+    _g(other, "push", "-q", "origin", "dev")
+    subprocess.run(["git", "clone", "-q", "-b", "dev", str(remote), str(mirror)], check=True, capture_output=True)
+    _g(other, "reset", "-q", "--soft", "HEAD~2")
+    _g(other, "commit", "-qm", "a+b squashed")
+    (other / "c.txt").write_text("c\n")
+    _g(other, "add", "c.txt")
+    _g(other, "commit", "-qm", "c")
+    _g(other, "push", "-q", "-f", "origin", "dev")
+    return mirror, other
+
+
+def test_failed_reset_after_stash_returns_diverged_and_restores_local_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    mirror, _ = _setup_rewritten_upstream(tmp_path)
+    old = _g(mirror, "rev-parse", "--short=12", "HEAD")
+    (mirror / "base.txt").write_text("local edit\n")
+    cfg = tmp_path / "mirrors.yaml"
+    cfg.write_text(f"mirror_root: {tmp_path}\nmirrors:\n  - name: m\n    path: {mirror}\n", encoding="utf-8")
+
+    real_git = cm._git
+
+    def disappearing_remote_git(args: list[str], cwd: Path, *a: Any, **kw: Any) -> Any:
+        if args[:2] == ["reset", "--hard"]:
+            real_git(["update-ref", "-d", f"refs/remotes/{args[2]}"], cwd)
+        return real_git(args, cwd, *a, **kw)
+
+    monkeypatch.setattr(cm, "_git", disappearing_remote_git)
+    with caplog.at_level("WARNING", logger="conductor.mirrors"):
+        results = cm.sync_mirrors(cfg)
+
+    assert len(results) == 1
+    res = results[0]
+    assert res.ok and res.action == "fetch+diverged"
+    assert _g(mirror, "rev-parse", "--short=12", "HEAD") == old
+    assert (mirror / "base.txt").read_text() == "local edit\n"
+    assert _g(mirror, "stash", "list") == ""
+    assert "could not reset dev to origin/dev" in caplog.text
+
+
+def test_failed_reset_without_local_changes_leaves_preexisting_stash_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mirror, _ = _setup_rewritten_upstream(tmp_path)
+    old = _g(mirror, "rev-parse", "--short=12", "HEAD")
+    (mirror / "unrelated.txt").write_text("keep in stash\n")
+    _g(mirror, "stash", "push", "--include-untracked", "-m", "preexisting")
+
+    real_git = cm._git
+
+    def disappearing_remote_git(args: list[str], cwd: Path, *a: Any, **kw: Any) -> Any:
+        if args[:2] == ["reset", "--hard"]:
+            real_git(["update-ref", "-d", f"refs/remotes/{args[2]}"], cwd)
+        return real_git(args, cwd, *a, **kw)
+
+    monkeypatch.setattr(cm, "_git", disappearing_remote_git)
+    rep: dict[str, str] = {}
+    assert cm.checkout_scan_branch(mirror, "dev", report=rep) == "dev"
+    assert rep == {"update": "diverged"}
+    assert _g(mirror, "rev-parse", "--short=12", "HEAD") == old
+    assert "preexisting" in _g(mirror, "stash", "list")
+    assert not (mirror / "unrelated.txt").exists()

@@ -1,0 +1,281 @@
+# Changelog
+
+All notable changes to `ai-code-auditor` are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- **The server labels agent PRs (#1456):** `needs-human` and `needs-evidence`, each with a second label that says
+  why (`touches-auth`, `touches-workflows`, `test-missing`, `test-timeout` and others: house rules §8). The labels
+  come from the PR's diff, title and packs, and from the validate_patch runs on its exact diff. They go on when an
+  agent registers the PR, and every night through `ai-audit pr-labels`. `awaiting-evidence` is now `needs-evidence`.
+  A PR that the nightly re-validation hands to a person keeps it, so the PR shows both labels. The pack loop's
+  `needs-human` label now goes on through the REST API: `gh pr edit --add-label` had failed on every repo, leaving the
+  comment without the label. A draft's body now starts with a `Draft:` line saying why it is one (`evidence`,
+  `sensitive`, `blocked`). Once its packs are proven on its diff, code marks it ready only when that line says
+  `evidence` alone and no `needs-human` is on it.
+- **Fixer eval, hard tasks:** the report also compares fixers over the tasks whose pack a pack-loop session failed on
+  before it was fixed, apart from the rest. Report only; it changes no pack.
+- The README compares what the auditor catches with Bandit, Ruff and Skylos.
+- The hosted demo's content security policy allows the Cloudflare Web Analytics script.
+- **Time limits and spread-out retries:** a Grok or Gemini fix session ends after 90 minutes. Retried model calls wait up
+  to half as long again at random, so sessions refused together don't all return at once. Every `git` and `gh` call the
+  auditor and the conductor wait on has a timeout, kept by a check.
+- **Fix loop, extra turns:** a Grok or Gemini session that has edited a file by its 30-turn cap gets 10 more turns, once,
+  to finish and validate the edit. Its dollar cap still applies.
+- **Next steps you can paste:** on `/ui/timers`, each command a failed job needs is in its own copy box, apart from the
+  words (`commands` on `GET /audit/alerts.json`). The nightly pack loop is no longer to be started again once tonight's
+  one run is used. Interrupting that loop now ends it as a normal stop once its running sessions finish, not a failure.
+- The hosted demo serves `robots.txt` and `sitemap.xml`; the sitemap lists each page's canonical link.
+- **Replayable agent sessions:** each pack-loop, CI-fix and review session's conversation is kept, screened for
+  credentials, in `reports/pack_loop/transcripts/` (local only). A boxed session's used to be deleted with its box once
+  its PR was open. The run logs also name the prompt version, the auditor's commit and the models that answered.
+- **Self-judging warning in model evals:** a run where the judge is the same model family as an arm says so before it
+  spends, in its summary and in `prompt_gate.json`.
+- **issues_audit_bot:** a daily look at this repo's open issues, once 10 PRs have merged since the last. It comments on
+  the ones already fixed or stale with the evidence, and labels them `closable`. It closes nothing.
+- **Triage page:** `/ui/work/triage` (`GET /audit/work/triage`, MCP `triage_list`) lists, per repo, the tasks most worth
+  a daytime session: urgent packs, files with many open packs, and what the nightly loop leaves to a person.
+  Urgent ones come in the order the loop works packs, a task says what agents already reported on its packs, and the
+  hand-off names the packs that need a person's agreement first.
+- **Claude running out before morning:** the watchdog sends one notice when Anthropic's recorded credit or monthly
+  total won't cover what is due by 08:00, with about when it runs out, and a weekly one when no recent credit balance
+  is recorded. Retried provider errors (a 429, a 5xx) are now logged.
+- **Pack loop, three at a time:** the nightly loop runs `pack_loop.night_sessions` sessions at once (3), at most
+  `pack_loop.night_sessions_per_provider` (2) on one provider, so Grok and Gemini work side by side. The batch review
+  now starts at 00:45 (was 01:30), which gives the loop 45 more minutes.
+- **merge_bot:** asks the server every 5 minutes to merge the green pack-loop PRs whose agent may merge them, by rank
+  or a person's grant. Every other green PR shows the server's reason on `/ui/prs/fixes`.
+- **Cleanup crew:** the PR scanner is now three bots, each on its own 5-minute timer and switch
+  (`config/cleanup_crew.yaml`): `conflict_resolution_bot`, `red_ci_bot` and `review_bot`. They share one day cap, and
+  MCP `cleanup_status` and `cleanup_run` show and prompt them. The fix loop can now review its own models' PRs.
+- **PR fixes page and tracking:** `/ui/prs/fixes` (`GET /audit/prs/fixes.json`) shows each session sent to a blocked
+  agent PR and whether it unblocked it. The result feeds the cost report and the trust report's history.
+- **PR scanner covers Grok and Gemini:** fix-loop PRs, and registered Cursor Grok PRs blocked for 30 minutes, under the
+  same day cap. The fix loop now resolves text merge conflicts with `dev`.
+- **Autonomy, trust ranks, and server-side merge & tagging:** Trust ranks (`pr` → `merge` → `tag`),
+  server-side PR merge (`POST /audit/autonomy/merge`, MCP `merge_pr`) backed by a GitHub App token
+  with per-agent token attribution, and server-side tagging (`POST /audit/autonomy/tag`, MCP
+  `tag_repo`) plus nightly auto-tagging under human grants (#558, #562, #586, #609, #610, #1022).
+- **Pre-merge review gate:** Automated pre-merge review workflow and marker check for high-risk or
+  large non-pack PRs (#654).
+- **Standing agents and sandboxed agent-box:** Containerised agent-box runtime, standing agent loop,
+  and automatic CI-fix loop (#925, #957, #969, #978).
+- **Bombadil nightly UI property ingest:** Ingest scheduled GitHub Actions Bombadil runs into
+  findings and agent coding packs with replay commands and leak-check detection (#50, #1031).
+- **PR scanner and diff-audit origin tracking:** Diff-audit origin tracking, PR review pilot, and PR
+  scanner (#620, #622, #1070).
+- **Spend and usage tracking:** Google Cloud BigQuery / Cloud Monitoring usage collectors, day-before
+  spend warnings, per-severity pack-loop caps, and consolidated Spend UI (#561, #569, #581, #1019,
+  #1066).
+- **Secret screening:** In-process `detect-secrets` screening before outbound model requests, stored
+  text screening, and secret-exposure findings (#759, #768, #1057, #1059).
+- **Class guard coverage & suite rules:** Full repo-coverage tracking for class packs (`#771`),
+  suite-rules CI checks, guard seeds, `data_path_join` and `admin_fail_open` classes, and
+  root-example `copied_from` feedback tracking (#773, #776, #784, #790, #918, #1009, #1042).
+- **Evaluation and calibration tooling:** Judge evaluation and replay, fixer quality evaluation,
+  blind classifier settle/recheck pages, introduced-by-agent and recurrence labelling UIs, and
+  harness-change gulf tracking (#644, #662, #677, #683, #730, #743, #820).
+- **Next.js web UI cutover and live view:** Full web UI cutover replacing legacy HTML templates,
+  consolidated Work (merging Packs) and Trust pages, live status view, and one-click agent handoff
+  (#984, #1061, #1065, #1067, #1073).
+- **Were fixes corrected before they merged?** `ai-audit trust fixes` shows, per agent, how many pack fixes merged as
+  first committed and validated, how many were changed before that, and who those count against today. Information only.
+
+### Changed
+
+- argus-cortex 0.23 (from 0.21) and argus-ci v1.4.0 (from v1.2.0). The suite rules new since v1.2.0
+  (`inter-path-join`, `subprocess-timeout`, `unbounded-read`) start with today's hits in the baseline. A directory
+  fsync that really fails now raises instead of being ignored.
+- **validate_patch runs a suite in parallel** where the repo's own CI does (`pytest -n`), on `validate.test_workers`
+  (6) workers. This repo's suite took under 5 minutes in the API container, against a median of 11.
+- **Listed models and per-agent work tokens:** Restricted pack claims and validations to listed
+  models with per-agent work-scoped tokens (`AI_AUDIT_AGENT_TOKEN`), plus launcher token checks and
+  validation result reuse (#933, #1012, #1021, #1069).
+- **Host job token authentication:** Added host-job token auth for automated maintenance endpoints
+  (#310, #1058).
+- **Gateway spend caps:** Enforced gateway allowlist and cap guards across uncapped provider call
+  sites (#760, #1054, #1055).
+
+### Fixed
+
+- **Cost report and refused sessions:** a CI-fix session its provider turned away before it cost anything is no longer
+  a failed fix there, so a provider out of credit doesn't lower a model's success rate.
+- **CI-fix sessions see the failure:** the pack loop reads each failed job's own log, up to its last error. It used to
+  ask for the run's log, which is empty for many runs, and paid for sessions that had nothing to go on. If no log can be
+  read, no session starts.
+- **A refused session costs a PR no attempt:** when the model's provider turns a session away before it costs anything
+  (no credit, a dead key, a rate limit), the PR keeps its attempt instead of going to a person after three.
+  The alerts bar and the status webhooks say when a provider keeps refusing.
+- **Failed installs in `validate_patch`:** the cause is read from the installer's own wording, so a package named
+  `pytest-timeout` no longer reads as a timeout, nor version `2.403.0` as refused access. An index that can't be
+  reached is said to be that. The error of a sandbox that fails to start loses this host's folders.
+- **`validate_patch` reasons:** what `pip` or `npm` printed when a test environment failed to build no longer goes into a
+  pack's reason or a skip reason, which are posted on PRs. A missing package that shares its name with a folder in the
+  repo (`alembic/`) is no longer called repo code, and one named like `circuitbreaker` no longer ends a fix session.
+- **Lint-only results say why:** when `validate_patch` can only lint a patch, the pack's reason (and the `needs-human`
+  comment on its PR) now names the cause, such as the modules the test env lacks. It used to say only "lint only".
+- The API image has `make`, so a repo's tests of its own Makefile run in `validate_patch`.
+- **`validate_patch` on another Python:** a project that needs a Python the image lacks gets its own test environment on
+  the host and in the API container. They shared one whose links only worked where it was built, so such a project was
+  only linted. A cached environment whose interpreter doesn't start is now rebuilt (#1294).
+- **Agent box:** a session rebuilds an out-of-date box image itself instead of refusing its pack, unless another box
+  session is running. The egress proxy takes 512 connections at once (was 64).
+- **Agent box brief:** a session leaves tests that need torch or another Python version to `validate_patch` (#1296).
+- **Credential screen:** a private key is replaced in `grep` output with a path, a line number or both before each line,
+  on matches and context lines.
+- **Pull requests page:** a private repo whose issues the GitHub token may not read no longer loses its pull requests
+  too. The page names such repos in one sentence, and their issue count on the repos page shows as unknown.
+- **Class-pack concurrency and guard proof integrity:** Locked fresh load/write for guard proofs
+  and child status updates, stricter proof-test repro attribution, and collection-error resilience
+  in validation runs (#972, #990, #1011, #1028, #1035).
+- **Honest scan and findings readings:** Preserved last-scanned findings per repo, separated
+  unreviewed files from fixed findings, and prevented Bombadil attachments from masquerading as
+  code scans (#985, #986, #987, #988, #998, #1005).
+- **Node/TS repro and CI-declared dependencies:** Aligned Node repro runs and declared CI test
+  dependencies in `validate_patch` (#839, #1045, #1046).
+- **What merge trust records:** a validated run is kept by the change git made when it applied the patch, not by the
+  patch's text. A patch is applied as sent; whitespace is repaired only when it wouldn't apply otherwise.
+  A run that needed the repair is not recorded, and the response says so (`merge_trust_note`). The revert guard reads
+  both the patch as sent and the change git made, and a binary file's bytes no longer count towards the patch's size.
+- **Reading diffs:** merge trust and patch staging end a diff's lines only where git does.
+- **What merge trust matches:** a PR matches a validated run only when the lines around its changes are the same too. If
+  the branch has since merged a `dev` that changed those lines, the PR is validated again.
+
+## [0.3.0] - 2026-12-01
+
+### Added
+
+- **Merging onto a moved `dev`:** the merge route refuses a PR when `dev` has since changed the lines next to its changes.
+  The merge bot now hands such a PR to the conflict bot to merge `dev` in. Where the new diff changes exactly the lines
+  its author's run validated, the bot validates it once as that author and asks for the merge again; otherwise the
+  author validates it.
+- **MCP server (`/mcp`):** Exposed the agent coding pack workflow (`packs_bundle`, `pack_set_status`,
+  `validate_patch`, `pr_summary`, `search`, `pack_feedback`) as MCP tools with the same token auth
+  and validation rules (#244).
+- **Work page and findings handoff API:** Added the `/ui/work` page and findings handoff endpoint
+  for picking and handing off open packs (#264, #266).
+- **Public demo and GitHub Pages deploy:** Added a scrubbed public demo mode (`auditor.dragonhound.dev`),
+  public topology view, Open Graph tags, IndexNow pings, and Pages deploy workflow (#188, #209,
+  #211, #228, #238).
+- **Write-time guard hook:** Added Claude Code post-edit guard hook (`ai-audit guard-check`) with
+  `--hook-only` install mode (#205, #208).
+- **Harness telemetry and outcome labelling:** Added pack attempt logging (`Agent:` trailer and
+  per-attempt history), harness change log with activity window, outcome cause classification and
+  labelling UI, repro-fidelity labelling, and Gemini outside judge (#214, #215, #217, #218, #229,
+  #233, #235, #236, #257).
+- **Pinned refs and static guards:** Added CI enforcement pinning every workflow action to a
+  commit SHA and every container image to a digest (`scripts/check_pinned_refs.py`), blind-except
+  guard (`BLE001`), Semgrep and loose-import rules, and `.mjs` scanning (#197, #213, #245, #246).
+- **Validator enhancements:** Added GDAL/PDAL/PROJ geo tools in the validator image, skipped-test
+  evidence checks, Vitest/Node TAP test ID parsing, prompt gate, and provider-cap overflow eval
+  (#183, #184, #221, #237, #255, #256).
+
+### Changed
+
+- **Package version from metadata:** Read the package version from `importlib.metadata` instead of
+  hardcoding it (#276).
+- **Validator environment parity:** Aligned `validate_patch` environment with CI, giving tests their
+  own isolated `HOME` and reading full base failure lists (#187, #193, #195).
+- **Structure scanning:** Included `__init__.py` re-exports in structure analysis and expanded
+  cycle-proposal reads (#182, #194).
+
+### Fixed
+
+- **Validation cache and merge-refresh safety:** Fixed validation cache eviction races, per-run
+  cache touches, read-only mirror handling in merge-refresh, and merge-hook ancestry checks (#191,
+  #279, #284, #286, #287).
+- **Evidence and status-route integrity:** Prevented rescans from wiping recorded evidence, blocked
+  direct `resolved` overrides on the status route without evidence, and fixed lone-pack own-test
+  matching and repro new-API dodges (#202, #232, #234, #253, #275).
+- **Test runners and parser edge cases:** Fixed test IDs containing spaces, Node TAP IDs, Semgrep
+  `HOME` inside the container, and unread files during architecture scans (#181, #196, #198, #201,
+  #206).
+
+## [0.2.1] - 2026-11-24
+
+### Added
+
+- **More specific pack briefs:** Enriched specialist coding pack briefs with sharper context and
+  acceptance criteria (#178).
+
+### Changed
+
+- **Home-relative paths:** Normalized host path handling around home-relative paths (#179).
+
+### Fixed
+
+- **Structure parser Python version:** Fixed Python version selection in the structure parser so
+  newer syntax parses cleanly (#174).
+- **Relative repo paths and pack evidence IDs:** Fixed repo-relative path normalization and pack
+  evidence ID handling (#175, #176).
+- **Conductor budget accounting:** Fixed repair conductor budget enforcement (#177).
+
+## [0.2.0] - 2026-11-24
+
+### Added
+
+- **Trust metrics, evidence bar, and trust-gated autonomy:** Added `auditor/trust_metrics.py`,
+  repro-based evidence validation (`auditor/evidence.py`), commit trailers (`Pack:`, `Evidence:`,
+  `Class:`, `Agent:`), `pr-summary`, trust evals, and trust-gated autonomy checks (#65, #66, #70,
+  #75, #150).
+- **Finding classes and class-guard packs:** Added finding classification, `pack-class-*` guard
+  packs, suite rules, rule-attributed guard closure, seeded guard recall, and `silent_failure`
+  class guards (#72, #74, #76, #122, #126, #132, #133).
+- **Structure scanning and cycle breaking:** Added static module-cycle / private-import structure
+  scanner, structural evidence validation, cycle cut-sets, cycle proposals, and cycle approvals
+  (#156, #157, #160, #161, #169).
+- **Multi-language and multi-pack validation:** Added per-project Python/TypeScript validation,
+  per-project Python interpreter selection via `uv`, multi-pack `pack_ids` validation, `base_ref`
+  validation for already-merged fixes, `ai-audit revalidate`, and test-env readiness checks (#45,
+  #49, #94, #98, #99, #119, #142).
+- **Pack garbage collection and deduplication:** Added pack deduplication, pack GC (including stale
+  `wontfix` cleanup), actionable extraction packs, linchpin scan, workaround detector, and
+  architecture contracts gate (#41, #68, #71, #111, #124, #149, #151).
+- **Web UI and visibility:** Added findings trend chart, pack board columns, repos PRs/issues view,
+  wiki Ask modal, usage summary, status webhook targets, and `argus-iris` GPU lease integration
+  (#34, #46, #69, #90, #118, #125, #129).
+
+### Changed
+
+- **Expanded repo coverage and hygiene:** Added `argus-echo`, `argus-scout`, and `argus-puppet`
+  coverage, rewrote README docs, removed LAN addresses from tracked files, and shared
+  `argus-cortex` hashing/name helpers (#105, #135, #137, #140, #145, #152, #153, #163, #168).
+
+### Fixed
+
+- **Validator sandbox and evidence accuracy:** Fixed fresh base exports, per-pack evidence matching,
+  validator sandbox environment, CI test extras, npm cache isolation, git `HEAD` resolution, and
+  silent-failure guard dodges (#48, #82, #86, #87, #95, #100, #120, #130, #148, #158).
+- **API auth, pack integrity, and reliability:** Completed API auth sweep, fixed atomic pack writes,
+  fast status index updates, LLM circuit breaker, topology timeout reaping, mirror sync on rewritten
+  `dev`, and honest run deltas (#38, #81, #84, #88, #96, #107, #138).
+
+## [0.1.0] - 2026-11-14
+
+### Added
+
+- **Core multi-repo audit engine and pipelines:** Nightly repository audit, ecosystem audit,
+  architecture and semantic analysis, pattern proposals, extraction candidates, agent coding packs,
+  and conductor repair loop (#2, #3, #4).
+- **Web UI and reporting:** FastAPI audit API and initial web UI shell covering runs, findings,
+  repos, packs, pack savings, nightly/architecture summaries, and interactive ecosystem map (#11,
+  #12, #13, #16, #17, #18, #19, #22).
+- **Living wiki and RAG search:** Automated repo wiki generator and viewer, incremental and
+  budget-aware refresh, scrubbed public export and publishing bundle, RAG ingestion and retirement,
+  "Ask this repo", and `ai-audit search` (#20, #21, #23, #24, #25, #26, #27, #29, #30, #31).
+
+### Fixed
+
+- **Initial release stability:** Fixed test database isolation, `argus-core` alias handling, and
+  module-level `Path` import in the RAG client (#14, #15, #32).
+
+[Unreleased]: https://github.com/smk762/ai-code-auditor/compare/v0.3.0...dev
+[0.3.0]: https://github.com/smk762/ai-code-auditor/compare/v0.2.1...v0.3.0
+[0.2.1]: https://github.com/smk762/ai-code-auditor/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/smk762/ai-code-auditor/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/smk762/ai-code-auditor/releases/tag/v0.1.0

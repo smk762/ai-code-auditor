@@ -1,6 +1,9 @@
 # The interpreter validate_patch runs patches under. The test-env check reads this line to make sure
-# its report describes the same interpreter (auditor/test_env_readiness.py, #136).
-ARG PYTHON_VERSION=3.11
+# its report describes the same interpreter (auditor/test_env_readiness.py, #136). The API reviews code with
+# it too, sharing index/llm_review_cache.db with the host's nightly scan: the review key tokenises Python, and
+# 3.11 tokenises f-strings differently from 3.12+ (#557), so CI's pinned version, never below 3.12
+# (tests/test_review_key_python.py).
+ARG PYTHON_VERSION=3.13
 
 # GDAL, PDAL and PROJ: without them validate_patch skips every argus-atlas and argus-survey test that
 # runs a geo tool (docker/geo/geo.yml). Pinned by exact URL and md5; the datum grids by sha256.
@@ -25,15 +28,18 @@ RUN MAMBA_ROOT_PREFIX=/opt/mamba micromamba create -y -q -p /opt/geo -f /tmp/geo
     && cp /tmp/proj-grids.sha256 /opt/geo/share/proj/argus-survey-grids.sha256 \
     && bash /tmp/wrap.sh /opt/geo /opt/geo-bin
 
-# Pinned to python:3.11-slim's digest (scripts/check_pinned_refs.py): change the digest with ARG PYTHON_VERSION.
-FROM python:${PYTHON_VERSION}-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
+# The digest decides the image and Docker ignores the tag beside it, so the tag is written out, not
+# ${PYTHON_VERSION}, and tests/test_test_env_interpreter.py holds it to ARG PYTHON_VERSION: change the ARG, this
+# tag and the digest together (scripts/check_pinned_refs.py wants the digest).
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 ARG PYTHON_VERSION
 ENV AI_AUDIT_VALIDATOR_PYTHON=${PYTHON_VERSION}
 
 # git: ecosystem_audit / extraction metrics (subprocess git). wget: compose healthcheck for audit-api.
-# graphviz: `dot` binary, used by service_topology renderer.
+# graphviz: `dot` binary, used by service_topology renderer. make: suite repos test their Makefile recipes, and
+# validate_patch runs those tests here.
 RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git wget ca-certificates graphviz \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git wget ca-certificates graphviz make \
     && rm -rf /var/lib/apt/lists/*
 
 # node + npm: validate_patch runs TS/JS projects' typecheck, lint, *:check and tests (vitest 4 needs node 20+,
@@ -70,6 +76,8 @@ COPY alembic.ini /app/alembic.ini
 COPY config /app/config
 COPY memory /app/memory
 COPY scripts /app/scripts
+# the /ui/mcp page renders this doc (auditor/ui_mcp.py)
+COPY docs/mcp.md /app/docs/mcp.md
 COPY cli.py /app/cli.py
 # argus-iris tenant manifest, the default ARGUS_GPU_TENANT_MANIFEST (auditor/gpu_lease.py)
 COPY gpu-tenant.yaml /app/gpu-tenant.yaml
@@ -77,12 +85,19 @@ COPY gpu-tenant.yaml /app/gpu-tenant.yaml
 # ruff: fatal-only lint of patched files in validate_patch (per-project test venvs are built at runtime)
 # uv: builds a test env on the interpreter a project's requires-python asks for when the image's
 # doesn't satisfy it (validator.test_python, #141); its interpreters live in the venv cache.
-RUN pip install --no-cache-dir . ruff uv==0.11.9
+# Editable: the installed `auditor` and `cli` are /app's. A copy in site-packages had no config/ beside it, so the
+# `ai-audit` console script (sys.path[0] is /usr/local/bin: `docker exec audit-api ai-audit ...`, the watchdog's
+# in-container checks, `ai-audit test-env` in the image) read limits from site-packages/config/limits.yaml, found
+# none, and ran on the code defaults. The check after it imports from / and fails the build if that comes back.
+COPY uv.lock /app/uv.lock
+RUN scripts/install_locked.sh --editable image \
+    && cd / && python -c "import importlib.util as u, auditor.limits as m; c = u.find_spec('cli').origin; \
+        assert m.SHARED.is_file() and c == '/app/cli.py', (m.SHARED, c)"
 
 # semgrep: argus-ci's suite rules run it (suite_rules.scan, and argus-ci's own tests under validate_patch, which
-# skip without it). Its own venv, so its pins can't move ours; the version is the `rules` extra's, which
-# matches argus-ci's catalogue (test_image_tools keeps the two in step).
-ARG SEMGREP_VERSION=1.180.0
+# skip without it). Its own venv, so its pins stay out of the project lock; the version matches argus-ci's
+# catalogue (test_image_tools keeps it in step with scripts/security/run-scanners.sh).
+ARG SEMGREP_VERSION=1.188.0
 RUN uv venv --no-cache /opt/semgrep \
     && uv pip install --no-cache --python /opt/semgrep/bin/python semgrep==${SEMGREP_VERSION} \
     && chmod -R a+rX /opt/semgrep
@@ -99,5 +114,9 @@ RUN uv python install --no-cache --no-bin --install-dir /opt/scan-python ${SCAN_
     && ln -s /opt/scan-python/cpython-${SCAN_PYTHON_VERSION}-*/bin/python${SCAN_PYTHON_VERSION} /usr/local/bin/scan-python \
     && chmod -R a+rX /opt/scan-python && scan-python --version
 ENV AI_AUDIT_SCAN_PYTHON=/usr/local/bin/scan-python
+
+# Not root by default. Compose runs it as the host's uid (HOST_UID, default 1000) so its bind mounts stay the
+# host user's; a bare `docker run` gets the same uid rather than root.
+USER 1000:1000
 
 CMD ["python", "pipelines/nightly_repo_audit.py"]

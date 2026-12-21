@@ -17,19 +17,26 @@ ruff and semgrep come from ``$RUFF`` / ``$SEMGREP``, else from this environment.
 """
 from __future__ import annotations
 
+import ast
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from argus_cortex import fs
+
+from auditor import dropped_findings
 from auditor.contracts import Finding
 from auditor.repo_paths import mirror_paths
+from auditor.safe_paths import extract_tar
 
 logger = logging.getLogger(__name__)
 
@@ -42,11 +49,16 @@ _SEVERITIES = {"CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"}
 PRUNE_GRACE_S = 3600
 
 
-def catalogue_dir(mirrors_path: str | Path = "config/repo_mirrors.yaml", *,
+def catalogue_dir(mirrors_path: str | Path | None = None, *,
                   cache_root: str | Path | None = None) -> Path | None:
     """The catalogue as merged on argus-ci's ``dev``: exported from the mirror's ``origin/dev`` into
     ``<output_dir>/_suite_rules/<sha>/``, so whatever branch the mirror has checked out doesn't
-    matter. ``AI_AUDIT_SUITE_RULES_DIR`` points at a directory instead."""
+    matter. ``AI_AUDIT_SUITE_RULES_DIR`` points at a directory instead. None in an audit profile: the catalogue is
+    the suite's CI, and a profile's repos don't run it (``auditor/profile.py``)."""
+    from auditor.profile import active
+
+    if active() is not None:
+        return None
     env = os.getenv("AI_AUDIT_SUITE_RULES_DIR")
     if env:
         d = Path(env)
@@ -85,7 +97,7 @@ def export_catalogue(mirror: Path, cache: Path) -> Path | None:
     tmp.mkdir(parents=True)
     try:
         with tarfile.open(fileobj=io.BytesIO(arch.stdout)) as tf:
-            tf.extractall(tmp, filter="data")
+            extract_tar(tf, tmp)
     except (tarfile.TarError, OSError) as exc:
         # Pruning below skips .tmp-* and the next run has another pid: never leave it behind.
         shutil.rmtree(tmp, ignore_errors=True)
@@ -138,10 +150,94 @@ def _run(cdir: Path, args: list[str], *, timeout: int = 900) -> subprocess.Compl
                           timeout=timeout, env=_env(), check=False)
 
 
+def _in_repo(root: Path, path: str) -> bool:
+    """Whether a hit's *path* names a file under *root*, links followed (a hit is data, like a model's reply)."""
+    try:
+        fs.safe_join(root, path, allow_absolute=True, label="hit path")
+    except fs.PathRefused:
+        return False
+    return True
+
+
 def scan(repo_name: str, repo_root: str | Path, paths: list[str] | None = None, *,
          cdir: Path | None = None) -> list[Finding]:
     """Guard-rule hits in *repo_root* (optionally only *paths*) as findings. Never raises."""
     return scan_or_none(repo_name, repo_root, paths, cdir=cdir) or []
+
+
+def raw_hits(repo_name: str, repo_root: str | Path, *, cdir: Path | None = None) -> list[dict[str, Any]] | None:
+    """Every rule's hits in *repo_root*, convention rules included, as ``check.py scan --json`` gives them (dicts with
+    a str ``rule`` and an in-repo ``path``); None when the scan couldn't run. For reports that count convention
+    hits (``auditor.shared_helpers``); findings come from ``scan``."""
+    cdir = cdir or catalogue_dir()
+    if cdir is None:
+        return None
+    root = Path(repo_root)
+    try:
+        r = _run(cdir, ["scan", "--root", str(root), "--json"])
+        data = json.loads(r.stdout or "{}") if r.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        logger.warning("suite rules scan of %s failed: %s", repo_name, exc)
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("hits"), list):
+        logger.warning("suite rules scan of %s gave no hit list", repo_name)
+        return None
+    return [h for h in data["hits"] if isinstance(h, dict) and isinstance(h.get("rule"), str)
+            and isinstance(h.get("path"), str) and _in_repo(root, h["path"])]
+
+
+# Every way a line or file is waived: semgrep's word (short or long form) anywhere in a comment, ruff's and flake8's
+# on a line or for the whole file, and ruff's own directives (disable, ignore, file-ignore).
+_WAIVER = re.compile(r"(?<=#)[ \t]*ruff[ \t]*:|\bnosem(?:grep)?\b|\bnoqa\b", re.IGNORECASE)
+SOURCE_TIMEOUT_S = 120
+# semgrep's default --max-target-bytes: it skips a larger file without a word, so that file was never checked.
+SOURCE_MAX_BYTES = 1_000_000
+
+
+def source_hits(source: str, path: str, rules: list[str], *, cdir: Path | None = None) -> list[tuple[str, int]] | None:
+    """``(rule id, line)`` for each hit of *rules* in *source*, read as the repo file *path*, waived lines included: a
+    waived line is still the pattern. The code is scanned alone, so a rule that reads other files sees none.
+
+    None when the scan couldn't run or didn't read all of *source*, *source* is Python that doesn't parse, or the
+    catalogue lacks one of *rules*: that is never "no hits" (#771)."""
+    source = source.removeprefix("\ufeff")  # ast.parse refuses a BOM in a str; a file may start with one
+    if len(source.encode("utf-8", "replace")) > SOURCE_MAX_BYTES:
+        return None
+    if path.endswith(".py"):
+        try:
+            ast.parse(source)
+        except (SyntaxError, ValueError):
+            return None  # the rules skip what they can't parse, so the file would read as clean
+    try:
+        cdir = cdir or catalogue_dir()
+        if cdir is None:
+            return None
+        with tempfile.TemporaryDirectory(prefix="suite-source-") as tmp:
+            root = Path(tmp).resolve()
+            target = fs.safe_join(root, path, label="path")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(_WAIVER.sub("waived", source), encoding="utf-8")
+            r = _run(cdir, ["scan", "--root", str(root), "--json"], timeout=SOURCE_TIMEOUT_S)
+            data = json.loads(r.stdout or "null") if r.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        logger.warning("suite rules: could not scan %s: %s", path, exc)
+        return None
+    # check.py exits 0 when semgrep timed out on the file or read only part of it, and says so on stderr. A full
+    # scan prints nothing there, so anything at all counts: argus-ci may reword the message.
+    if r.stderr.strip():
+        logger.warning("suite rules: %s was not fully checked: %s", path, r.stderr.strip()[-300:])
+        return None
+    known, hits = (data.get("rules"), data.get("hits")) if isinstance(data, dict) else (None, None)
+    if not isinstance(known, dict) or not isinstance(hits, list) or not set(rules) <= set(known):
+        logger.warning("suite rules: no usable answer for %s on %s", ", ".join(rules), path)
+        return None
+    out = []
+    for h in hits:
+        if not isinstance(h, dict) or not isinstance(h.get("line"), int) or h["line"] < 1:
+            return None  # a hit that can't be placed may be one of ours
+        if h.get("rule") in rules:
+            out.append((h["rule"], h["line"]))
+    return sorted(out)
 
 
 def scan_or_none(repo_name: str, repo_root: str | Path, paths: list[str] | None = None, *,
@@ -170,10 +266,13 @@ def scan_or_none(repo_name: str, repo_root: str | Path, paths: list[str] | None 
     for h in hits:
         # Untrusted tool output: a list/dict rule is unhashable and an int path can't join a Path.
         if not isinstance(h, dict) or not isinstance(h.get("rule"), str) or not h["rule"] \
-                or not isinstance(h.get("path"), str) or not h["path"]:
+                or not isinstance(h.get("path"), str) or not _in_repo(root, h["path"]):
+            dropped_findings.suite_drop(repo_name, "malformed_hit", h)
             continue
         m = meta.get(h.get("rule")) or {}
         if not isinstance(m, dict) or not m or m.get("kind", "guard") != "guard":
+            dropped_findings.suite_drop(repo_name, "convention_rule" if isinstance(m, dict) and m else
+                                        "unknown_rule", h)
             continue
         try:
             line = int(h.get("line") or 0)
@@ -195,6 +294,7 @@ def scan_or_none(repo_name: str, repo_root: str | Path, paths: list[str] | None 
                             f"a reasoned `# noqa` / `# nosemgrep: {h['rule']}` silences one line."),
             source="suite",
         ))
+    dropped_findings.suite_hits(repo_name, len(hits), len(out))
     return out
 
 

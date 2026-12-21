@@ -21,4 +21,7 @@ def test_percent_encoded_database_url_survives_the_ini_config(monkeypatch, capsy
     command.upgrade(cfg, "head", sql=True)  # offline: renders SQL, never connects
 
     assert cfg.get_main_option("sqlalchemy.url") == "postgresql+psycopg://user:p%40ss%2Fword@localhost/ai_audit"
-    assert "CREATE TABLE repo_runs" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "CREATE TABLE repo_runs" in out
+    # pack-ai-code-auditor-138a6f7d1f: offline SQL used to stamp 0003 without creating finding_embeddings
+    assert "CREATE TABLE IF NOT EXISTS finding_embeddings" in out

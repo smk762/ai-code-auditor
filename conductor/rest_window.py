@@ -26,12 +26,14 @@ class RestWindowConfig:
 REST_TZ_ENV = "AI_AUDIT_REST_TZ"
 
 
-def load_rest_windows(path: str | Path = "config/rest_windows.yaml") -> RestWindowConfig:
+def load_rest_windows(path: str | Path | None = None) -> RestWindowConfig:
     """Load the rest window. ``AI_AUDIT_REST_TZ`` (an IANA name) overrides the file's
     ``timezone`` so a host can run the window in local time while the checked-in default
     stays UTC."""
+    from auditor.profile import config_path
+
     raw: dict[str, Any] = {}
-    p = Path(path)
+    p = Path(path or config_path("rest_windows.yaml"))
     if p.exists():
         with p.open("r", encoding="utf-8") as f:
             raw = yaml.safe_load(f) or {}

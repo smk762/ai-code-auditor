@@ -1,4 +1,5 @@
 """Tools baked into the image stay at the versions the rest of the repo expects."""
+import json
 import re
 import tomllib
 from pathlib import Path
@@ -6,13 +7,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_the_images_semgrep_is_the_rules_extras_pin() -> None:
-    # The rules extra's pin matches argus-ci's catalogue; the image's must match it, or suite-rule hits
-    # in the container would differ from the host's and from CI's.
-    extra = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["optional-dependencies"]["rules"]
-    pin = next(s.split("==", 1)[1] for s in extra if s.startswith("semgrep=="))
+def test_the_scanners_semgrep_is_the_images_pin() -> None:
+    # The image's pin matches argus-ci's suite-rules/catalogue.toml; the night scanners must run the same one, or
+    # suite-rule hits in the container would differ from the host's and from CI's. semgrep stays out of the
+    # project's dependencies: it pins old mcp/wcmatch/opentelemetry releases that would drag the lock down with it.
     image = re.search(r"^ARG SEMGREP_VERSION=(\S+)$", (ROOT / "Dockerfile").read_text(), re.M)
-    assert image and image.group(1) == pin
+    scanners = re.search(r"semgrep (\d[\w.]*)", (ROOT / "scripts/security/run-scanners.sh").read_text())
+    assert image and scanners and image.group(1) == scanners.group(1)
+    deps = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    every = [*deps["dependencies"], *(r for rs in deps.get("optional-dependencies", {}).values() for r in rs)]
+    assert not [r for r in every if re.match(r"semgrep\b", r)]
 
 
 def test_semgrep_runs_with_an_unwritable_home(tmp_path: Path) -> None:
@@ -36,3 +40,78 @@ def test_semgrep_runs_with_an_unwritable_home(tmp_path: Path) -> None:
     out = subprocess.run([str(wrapper)], env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)},
                          capture_output=True, text=True, check=True).stdout
     assert f"HOME={tmp_path} " in out  # a writable HOME is left alone
+
+
+def test_semgrep_never_runs_auto_config_with_metrics_off(monkeypatch) -> None:
+    # The image's semgrep runs with metrics off (docker/semgrep.sh), and semgrep refuses --config=auto
+    # without metrics, so auto failed every scan for a week (2026-11-28 to 2026-12-05) unnoticed.
+    from auditor import static_tools
+
+    seen: list[list[str]] = []
+    monkeypatch.setattr(static_tools.shutil, "which", lambda _: "/usr/bin/semgrep")
+    monkeypatch.setattr(static_tools, "_run_tool", lambda cmd: seen.append(cmd))
+    for value in ("", "auto", " auto "):
+        monkeypatch.setenv("AI_AUDIT_SEMGREP_CONFIG", value)
+        static_tools._run_semgrep("r", ["."])
+    monkeypatch.setenv("AI_AUDIT_SEMGREP_CONFIG", "p/python")
+    static_tools._run_semgrep("r", ["."])
+    assert [c[1] for c in seen] == ["--config=p/default"] * 3 + ["--config=p/python"]
+    assert "SEMGREP_SEND_METRICS=off" in (ROOT / "docker" / "semgrep.sh").read_text()
+
+
+def test_scanners_are_found_beside_the_interpreter_when_the_unit_path_lacks_the_venv(tmp_path: Path, monkeypatch) -> None:
+    # systemd user units get a PATH without .venv/bin: the nightly repo-run --batch found no semgrep and returned no
+    # semgrep findings silently, until the watchdog's canary (#364) said "not installed" on its first timer run.
+    from auditor import static_tools
+
+    fake = tmp_path / "semgrep"
+    fake.write_text("#!/bin/sh\necho '{\"results\": [], \"errors\": []}'\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setattr(static_tools.sys, "executable", str(tmp_path / "python"))
+    assert static_tools.tool_path("semgrep") == str(fake)
+    assert static_tools.tool_path("bandit") is None  # not beside it either: still reported missing
+    seen: list[list[str]] = []
+    monkeypatch.setattr(static_tools, "_run_tool", lambda cmd: seen.append(cmd))
+    static_tools._run_semgrep("r", ["."])
+    assert seen[0][0] == str(fake)
+
+
+def test_bandit_is_installed_with_the_package_and_runs_the_curated_rules(monkeypatch) -> None:
+    # bandit was called on every scan but never installed (host or image), so it found nothing for months until the
+    # watchdog's canary (#364) said so. Bandit's defaults would flood the packs (about 6,400 hits in this repo alone).
+    from importlib.metadata import version
+
+    from auditor import static_tools
+
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    assert any(d.startswith("bandit") for d in pyproject["project"]["dependencies"])  # the image's pip install .
+    assert version("bandit")
+    assert static_tools.tool_path("bandit")
+
+    seen: list[list[str]] = []
+    payload = {"results": [
+        {"test_id": "B608", "filename": "/r/app/db.py", "line_number": 3, "issue_severity": "MEDIUM"},
+        {"test_id": "B105", "filename": "/r/tests/test_db.py", "line_number": 1, "issue_severity": "LOW"},
+        {"test_id": "B105", "filename": "/r/app/conftest.py", "line_number": 1, "issue_severity": "LOW"},
+    ]}
+
+    class Done:
+        returncode, stdout, stderr = 1, json.dumps(payload), ""
+
+    monkeypatch.setattr(static_tools, "_run_tool", lambda cmd: seen.append(cmd) or Done())
+    monkeypatch.delenv("AI_AUDIT_BANDIT_TESTS", raising=False)
+    found = static_tools._run_bandit("r", ["-r", "/r"])
+    assert seen[0][seen[0].index("-t") + 1] == static_tools.DEFAULT_BANDIT_TESTS
+    assert not {"B603", "B110", "B112", "B608", "B107"} & set(static_tools.DEFAULT_BANDIT_TESTS.split(","))
+    assert [f.file_path for f in found] == ["/r/app/db.py"]  # test files are the test's data
+    monkeypatch.setenv("AI_AUDIT_BANDIT_TESTS", " B602, B608 ")
+    static_tools._run_bandit("r", ["-r", "/r"])
+    assert seen[1][seen[1].index("-t") + 1] == "B602,B608"
+
+
+def test_the_real_bandit_flags_the_watchdog_canary(local_semgrep_rules) -> None:
+    from auditor import watchdog
+
+    [c] = [c for c in watchdog.check_canary() if c.name == "canary:bandit"]
+    assert c.status == "ok", c.detail

@@ -242,3 +242,125 @@ def test_a_package_that_re_exports_is_run_too() -> None:
            "app/user.py": "def u():\n    from app.one import x\n    return x\n"}
     [c] = structure.scan_sources(src)["cycles"]
     assert "app/one/__init__.py" in c["members"] and "app/core.py" not in c["members"]
+
+
+def _unblock_fifo_writer(path: Path) -> None:
+    """Open the writer end non-blockingly so a stuck reader is released.
+
+    A plain ``open(..., "w")`` returns only once a reader holds the FIFO. If the scan is stuck
+    elsewhere, or has already moved past it, that open hangs the test process itself.
+    """
+    import os
+
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def test_scan_tree_never_opens_a_fifo(tmp_path: Path) -> None:
+    """Opening a FIFO with no writer blocks: the scan must skip it, not hang on it."""
+    import os
+    import threading
+
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg/ok.py").write_text("x = 1\n")
+    os.mkfifo(tmp_path / "pkg/pipe.py")
+    out: dict = {}
+    t = threading.Thread(target=lambda: out.update(structure.scan_tree(tmp_path)), daemon=True)
+    t.start()
+    t.join(10)
+    if t.is_alive():  # unblock a stuck reader without blocking when none exists, then fail
+        _unblock_fifo_writer(tmp_path / "pkg/pipe.py")
+        t.join(5)
+        pytest.fail("scan_tree blocked opening a FIFO")
+    assert "pkg/pipe.py" in out["unparsed"] and not out["complete"]
+
+
+def test_fifo_unblock_returns_without_a_reader_and_releases_one(tmp_path: Path) -> None:
+    """The failure-path unblock must fail fast with no reader, and still release a blocked one."""
+    import os
+    import threading
+    import time
+
+    pipe = tmp_path / "pipe.py"
+    os.mkfifo(pipe)
+    started = time.monotonic()
+    _unblock_fifo_writer(pipe)  # no reader: a blocking open would never return
+    assert time.monotonic() - started < 2
+
+    opened = threading.Event()
+
+    def reader() -> None:
+        fd = os.open(pipe, os.O_RDONLY)  # blocks until a writer opens
+        os.close(fd)
+        opened.set()
+
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+    deadline = time.monotonic() + 2
+    while not opened.is_set() and time.monotonic() < deadline:
+        _unblock_fifo_writer(pipe)
+        opened.wait(0.05)
+    assert opened.wait(1), "writer-side open did not release a thread blocked reading the FIFO"
+    t.join(1)
+    assert not t.is_alive()
+
+
+def test_scan_tree_never_reads_through_a_path_swapped_for_a_symlink_after_its_lstat(tmp_path: Path,
+                                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """The checks run on the open file, not only on an earlier lstat: a swap between the two can't escape the root."""
+    root = tmp_path / "root"
+    (root / "pkg").mkdir(parents=True)
+    (root / "pkg/ok.py").write_text("x = 1\n")
+    secret = tmp_path / "secret.py"
+    secret.write_text("TOKEN = 'outside the root'\n")
+    (root / "pkg/swapped.py").symlink_to(secret)
+    real_lstat = Path.lstat
+    regular = real_lstat(root / "pkg/ok.py")
+
+    def lstat_before_the_swap(self: Path) -> object:  # what lstat saw while the path was still a regular file
+        return regular if self.name == "swapped.py" else real_lstat(self)
+
+    monkeypatch.setattr(Path, "lstat", lstat_before_the_swap)
+    out = structure.scan_tree(root)
+    assert "pkg/swapped.py" in out["unparsed"] and not out["complete"]
+
+
+def test_a_directory_that_cannot_be_listed_makes_the_scan_incomplete(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-19db2fe337: os.walk dropped an unlistable directory without a word."""
+    import os
+
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg/a.py").write_text("x = 1\n")
+    (tmp_path / "locked").mkdir()
+    (tmp_path / "locked/b.py").write_text("y = 1\n")
+    real = os.scandir
+
+    def scandir(path="."):
+        if Path(path).name == "locked":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    out = structure.scan_tree(tmp_path)
+    assert "locked/" in out["unparsed"] and not out["complete"]
+
+
+def test_a_file_that_grows_past_the_limit_after_the_size_check_is_refused(tmp_path, monkeypatch):
+    # pack-ai-code-auditor-f3589a948f: the read took one byte over the limit to notice, then cut it off and
+    # returned the first MAX_FILE_BYTES as if they were the file
+    import os
+    from types import SimpleNamespace
+
+    from auditor import structure
+
+    monkeypatch.setattr(structure, "MAX_FILE_BYTES", 8)
+    p = tmp_path / "grows.py"
+    p.write_bytes(b"x" * 9)
+    real = os.fstat
+    monkeypatch.setattr(structure.os, "fstat", lambda fd: SimpleNamespace(st_mode=real(fd).st_mode, st_size=4))
+    assert structure._read_regular(p) is None
+    p.write_bytes(b"x" * 8)
+    assert structure._read_regular(p) == b"x" * 8

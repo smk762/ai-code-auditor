@@ -1,3 +1,4 @@
+# The code-unit index (semantic/embedding_index.py).
 provider: local-hash
 
 providers:
@@ -12,3 +13,17 @@ providers:
     dim: 64
     endpoint: https://api.openai.com/v1/embeddings
     api_key_env: OPENAI_API_KEY
+
+  # Local Ollama, under an argus-iris GPU lease (kind embed). The real endpoint lives in .env
+  # (AI_AUDIT_FINDING_EMBEDDER_ENDPOINT=http://<host>:11434/api/embed).
+  ollama:
+    model: nomic-embed-text
+    dim: 768
+    endpoint: http://localhost:11434/api/embed
+    # nomic-embed-text's task prefix: "clustering: " suits symmetric finding-to-finding similarity.
+    prefix: "clustering: "
+
+# Finding-pack embeddings in the audit DB (auditor/finding_embeddings.py, #335). local-hash for tests
+# and CI (its rows are never matched); AI_AUDIT_FINDING_EMBEDDER=ollama in .env for real vectors.
+findings:
+  provider: local-hash

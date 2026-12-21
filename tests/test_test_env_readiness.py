@@ -78,10 +78,12 @@ def test_env_build_failure_is_reported_not_raised(tmp_path: Path, monkeypatch) -
 
 def test_node_project_without_checks_or_lockfile(tmp_path: Path) -> None:
     _write(tmp_path, {"a/package.json": '{"scripts": {"build": "tsc"}}',
-                      "b/package.json": '{"scripts": {"lint": "eslint ."}}'})
+                      "b/package.json": '{"scripts": {"lint": "eslint ."}, "devDependencies": {"eslint": "^9"}}',
+                      "c/package.json": '{"scripts": {"test": "node --test"}}'})
     res = {p["project"]: p for p in ter.check_tree(tmp_path, venv_cache=tmp_path / "v", node_cache=tmp_path / "n")}
     assert res["a"]["status"] == "no_checks"
     assert res["b"]["status"] == "env_failed" and "package-lock.json" in res["b"]["error"]
+    assert res["c"]["status"] == "ready"  # no dependencies: nothing to lock or install (#839)
 
 
 def test_parse_collect_names_missing_modules_and_cant_import() -> None:
@@ -126,3 +128,16 @@ def test_run_quietly_never_raises(monkeypatch) -> None:
     assert ter.run_quietly("x") == {"error": "boom"}
     monkeypatch.setenv("AI_AUDIT_TEST_ENV_CHECK", "0")
     assert "skipped" in ter.run_quietly("x")
+
+
+def test_a_tests_only_root_is_collected_one_directory_at_a_time(tmp_path: Path, host_python) -> None:
+    # argus-ci (#839): two directories' test_check.py clash in one collection, and so did a fixture's test.
+    _write(tmp_path, {".git/HEAD": "", "a/test_check.py": "def test_a():\n    pass\n",
+                      "b/test_check.py": "def test_b():\n    pass\n", "tests/test_t.py": "def test_t():\n    pass\n",
+                      "a/fixtures/s/test_cli.py": "import widget  # noqa: F401\n"})
+    res = ter.check_python(tmp_path, tmp_path / "v")
+    assert res["status"] == "ready" and res["tests"] == 3, res
+    _write(tmp_path, {"b/test_needs.py": "import not_a_declared_dependency_xyz  # noqa: F401\n"})
+    res = ter.check_python(tmp_path, tmp_path / "v")
+    assert res["status"] == "import_errors" and res["missing"] == ["not_a_declared_dependency_xyz"], res
+    assert res["error_files"] == ["b/test_needs.py"]

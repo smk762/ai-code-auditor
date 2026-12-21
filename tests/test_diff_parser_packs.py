@@ -103,3 +103,16 @@ new file mode 100644
     assert [f.new_path for f in files] == ["a.py", "b.py"]
     assert files[1].is_new_file and files[1].old_path == ""
     assert files[1].hunks[0].added_lines == [1, 2]
+
+
+def test_content_line_breaks_other_than_newline_stay_inside_one_hunk_line():
+    # pack-ai-code-auditor-9a45f90bbc: splitlines() broke a body line at a form feed or U+0085, so the
+    # fragment fell out of the hunk and the counts desynced.
+    diff = (
+        "--- a/x.py\n+++ b/x.py\n@@ -1,3 +1,3 @@\n"
+        " a\x0cb\n-old tail\n+new\x85tail\n c\r\n"
+    )
+    (fd,) = parse_diff(diff)
+    (h,) = fd.hunks
+    assert h.removed_lines == [2] and h.added_lines == [2]
+    assert "old tail" in h.raw_hunk and "new\x85tail" in h.raw_hunk

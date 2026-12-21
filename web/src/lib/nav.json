@@ -1,0 +1,98 @@
+{
+  "groups": [
+    { "label": "Review", "items": [
+      { "href": "/", "label": "Overview", "icon": "layout-dashboard" },
+      { "href": "/ui/repos", "label": "Repos", "icon": "folder-git-2" },
+      { "href": "/ui/findings", "label": "Findings", "icon": "bug", "children": [
+        { "href": "/ui/findings", "label": "List" },
+        { "href": "/ui/findings/trends", "label": "Trends" },
+        { "href": "/ui/findings/dropped", "label": "Dropped" }
+      ] },
+      { "href": "/ui/prs", "label": "Pull requests", "icon": "git-pull-request", "children": [
+        { "href": "/ui/prs", "label": "Open" },
+        { "href": "/ui/prs/agents", "label": "Agent PRs" },
+        { "href": "/ui/prs/fixes", "label": "Fixes" }
+      ] },
+      { "href": "/ui/wiki", "label": "Wiki", "icon": "book-open" }
+    ] },
+    { "label": "Agents", "items": [
+      { "href": "/ui/work", "label": "Work", "icon": "list-checks", "children": [
+        { "href": "/ui/work", "label": "Packs", "also": ["/ui/packs"] },
+        { "href": "/ui/work/triage", "label": "Triage" },
+        { "href": "/ui/work/pack-loop", "label": "Pack loop" },
+        { "href": "/ui/work/history", "label": "History" }
+      ] },
+      { "href": "/ui/trust", "label": "Trust", "icon": "shield-check", "children": [
+        { "href": "/ui/trust", "label": "Ranks" },
+        { "href": "/ui/trust/flow", "label": "Flow" },
+        { "href": "/ui/trust/flow/earned", "label": "Earned" },
+        { "href": "/ui/trust/gates", "label": "Gates" },
+        { "href": "/ui/trust/harness-changes", "label": "Harness changes" },
+        { "href": "/ui/trust/comparisons", "label": "Comparisons" }
+      ] },
+      { "href": "/ui/trust/policy", "label": "Trust policy", "icon": "scroll-text", "children": [
+        { "href": "/ui/trust/policy", "label": "Policy" },
+        { "href": "/ui/trust/policy/merge-grants", "label": "Merge grants" },
+        { "href": "/ui/trust/policy/tag-grants", "label": "Tagging" }
+      ] },
+      { "href": "/ui/agents", "label": "Agent activity", "icon": "bot" },
+      { "href": "/ui/agents/tokens", "label": "Agent tokens", "icon": "key-round" }
+    ] },
+    { "label": "Spend", "items": [
+      { "href": "/ui/usage", "label": "Usage", "icon": "circle-dollar-sign", "children": [
+        { "href": "/ui/usage", "label": "Budget" },
+        { "href": "/ui/usage/lanes", "label": "By lane" },
+        { "href": "/ui/usage/models", "label": "By model" },
+        { "href": "/ui/usage/agents", "label": "By agent" },
+        { "href": "/ui/usage/google", "label": "Google" }
+      ] },
+      { "href": "/ui/cost", "label": "Cost efficiency", "icon": "gauge", "children": [
+        { "href": "/ui/cost", "label": "Efficiency" },
+        { "href": "/ui/pack-savings", "label": "Pack savings" }
+      ] }
+    ] },
+    { "label": "Operations", "items": [
+      { "href": "/ui/live", "label": "Live", "icon": "activity" },
+      { "href": "/ui/runs", "label": "Runs", "icon": "play" },
+      { "href": "/ui/night", "label": "Night", "icon": "moon" },
+      { "href": "/ui/timers", "label": "Timers", "icon": "timer" },
+      { "href": "/ui/architecture", "label": "Architecture", "icon": "blocks", "children": [
+        { "href": "/ui/architecture", "label": "Violations" },
+        { "href": "/ui/architecture/extraction", "label": "Extraction" },
+        { "href": "/ui/architecture/cycles", "label": "Cycles" },
+        { "href": "/ui/architecture/patterns", "label": "Patterns" },
+        { "href": "/ui/topology", "label": "Topology" }
+      ] },
+      { "href": "/ui/mcp", "label": "MCP", "icon": "plug" },
+      { "href": "/docs", "label": "API", "icon": "code" }
+    ] },
+    { "label": "Labelling", "items": [
+      { "href": "/ui/labelling", "label": "Label queues", "icon": "inbox", "children": [
+        { "href": "/ui/labelling", "label": "All queues" },
+        { "href": "/ui/outcome-labels", "label": "Outcomes" },
+        { "href": "/ui/harm-labels", "label": "Harm" },
+        { "href": "/ui/introduced-labels", "label": "Introduced" },
+        { "href": "/ui/recurrence-labels", "label": "Recurrence" },
+        { "href": "/ui/repro-labels", "label": "Repro" }
+      ] },
+      { "href": "/ui/class-review", "label": "Classes", "icon": "shapes", "children": [
+        { "href": "/ui/class-review", "label": "Review" },
+        { "href": "/ui/class-relabel", "label": "Relabel" },
+        { "href": "/ui/class-gold", "label": "Gold set" }
+      ] }
+    ] }
+  ],
+  "leftOut": [
+    { "path": "/ui", "why": "the Overview's other address" },
+    { "path": "/ui/repos/{repo}", "why": "opened from Repos" },
+    { "path": "/ui/runs/{run_id}", "why": "opened from Runs" },
+    { "path": "/ui/findings/{finding_id}", "why": "opened from Findings" },
+    { "path": "/ui/packs/{pack_id}", "why": "opened from Work" },
+    { "path": "/ui/wiki/{repo}", "why": "opened from Wiki" },
+    { "path": "/ui/wiki/{repo}/{page}", "why": "opened from Wiki" },
+    { "path": "/ui/reports/{name}", "why": "opened from a run's page" },
+    { "path": "/ui/architecture/extraction/{candidate_id}", "why": "opened from Extraction" },
+    { "path": "/ui/architecture/cycles/{cycle_id}", "why": "opened from Cycles" },
+    { "path": "/audit/topology/legacy", "why": "the old generated map, linked from Topology" }
+  ]
+}

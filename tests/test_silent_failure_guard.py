@@ -1,7 +1,8 @@
 """Silent-failure class guard (``pack-class-silent-failure``), the same rule agent-composer enforces.
 
-CI runs ruff ``B905,S110,S112`` over the repo (``.github/workflows/lint.yml``). This test is the same
-rule in stdlib, plus one thing ruff doesn't check: a ``noqa`` for it must give a reason.
+CI runs ruff ``B905`` (``.github/workflows/lint.yml``) and ``S110,S112`` (the suite rules' ``silent-except``,
+which skip ``tests/``) over the repo. This test is the same rule in stdlib, ``tests/`` included, plus one thing
+ruff doesn't check: a ``noqa`` for it must give a reason.
 
 * ``zip()`` with arguments says ``strict=``: ``True`` when the lengths must match (a mismatch
   raises), ``False`` when shorter is intended.
@@ -30,6 +31,8 @@ import re
 from pathlib import Path
 
 import pytest
+
+from tests import repo_files as tree
 
 REPO = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "silent_failure_guard"
@@ -133,7 +136,7 @@ def findings(path: Path) -> list[str]:
 
 
 def repo_files() -> list[Path]:
-    return sorted(p for p in REPO.rglob("*.py")
+    return sorted(p for p in tree.repo_files("*.py", root=REPO)
                   if not SKIP_DIRS.intersection(p.relative_to(REPO).parts[:-1]))
 
 

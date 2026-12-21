@@ -10,6 +10,9 @@ from auditor.contracts import CodeUnit
 from semantic import embedding_index as ei
 from semantic.embedding_index import EmbeddingIndex
 
+# What a remote embedder sends, not whether it may (tests/test_model_scope.py).
+pytestmark = pytest.mark.usefixtures("outside_models_allowed")
+
 
 def _unit(i: int, body: str) -> CodeUnit:
     return CodeUnit(f"u{i}", "svc", f"svc/m{i}.py", f"f{i}", "function", "python", 1, 3,
@@ -122,3 +125,17 @@ def test_json_vectors_left_in_the_index_path_by_an_older_build_still_search(tmp_
     monkeypatch.setattr(ei, "faiss", _FaissThatCannotReadJson)
     monkeypatch.setattr(ei, "np", object())
     assert sorted(h["id"] for h in idx.search("q", top_k=2)) == ["u1", "u2"]
+
+
+def test_two_writes_to_one_path_in_one_process_never_share_a_temp_file(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-0b9bc15c08: the temp name was keyed on the PID alone, so a second writer in the
+    same process wrote the first one's temp file and moved it away before the first could."""
+    target = tmp_path / "records.json"
+
+    def outer(tmp: str) -> None:
+        Path(tmp).write_text("outer", encoding="utf-8")
+        ei._replace_atomically(target, lambda t: Path(t).write_text("inner", encoding="utf-8"))
+
+    ei._replace_atomically(target, outer)
+    assert target.read_text(encoding="utf-8") == "outer"
+    assert [p.name for p in tmp_path.iterdir()] == ["records.json"]

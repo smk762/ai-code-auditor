@@ -20,6 +20,12 @@ env_failed      the venv or ``npm ci`` failed (``error``)
 no_checks       npm project with no typecheck, lint, ``*:check`` or test script
 ==============  =============================================================================
 
+Collection runs as validate_patch runs tests, with no network route out (#274, :mod:`auditor.netns`):
+``network`` is ``isolated``, ``allowed`` (listed in ``config/validate_network.yaml``) or ``not isolated``
+with the reason isolation is unavailable here. A Python project that collects only with the network is
+marked ``needs_network_to_collect``. That is the cheap half of measuring which suites need the network;
+a full offline run of each suite is not part of this check.
+
 It runs in the nightly repo-audit tail and with ``ai-audit test-env``, never in the API process:
 building envs takes minutes. ``reports/test_env_readiness.json`` is what the API serves.
 
@@ -52,9 +58,6 @@ logger = logging.getLogger(__name__)
 
 REPORT_NAME = "test_env_readiness.json"
 COLLECT_TIMEOUT_S = 300
-# Directories whose files the validator would never be asked about, or that only hold fixtures.
-_SKIP_PARTS = frozenset({"node_modules", ".git", ".venv", "venv", "__pycache__", "fixtures", "testdata",
-                         "site-packages", ".tox"})
 _MISSING_RE = re.compile(r"ModuleNotFoundError: No module named '([^']+)'")
 _CANT_IMPORT_RE = re.compile(r"ImportError: cannot import name '([^']+)' from '([^']+)'")
 _COLLECTED_RE = re.compile(r"(\d+) tests? collected")
@@ -64,7 +67,9 @@ BAD = ("import_errors", "collect_errors", "env_failed")
 
 
 def _skipped(rel: Path) -> bool:
-    return any(p in _SKIP_PARTS for p in rel.parts)
+    from auditor.validator import TEST_DATA_DIRS
+
+    return any(p in TEST_DATA_DIRS for p in rel.parts)
 
 
 def python_projects(tree: Path) -> list[Path]:
@@ -107,18 +112,51 @@ def parse_collect(output: str, returncode: int) -> dict[str, Any]:
 
 
 def check_python(root: Path, cache: Path, timeout_s: int = COLLECT_TIMEOUT_S) -> dict[str, Any]:
-    """Build *root*'s test venv as validate_patch does, then collect its tests."""
-    from auditor.validator import ensure_test_venv, requires_python, venv_python_version
+    """Build *root*'s test venv as validate_patch does, then collect its tests. A project only by its
+    ``tests/`` dir is collected one directory at a time, as validate_patch runs it."""
+    from auditor.validator import (
+        ensure_test_venv,
+        loose_test_deps,
+        project_test_groups,
+        requires_python,
+        tests_only_project,
+        venv_python_version,
+    )
 
-    python, err = ensure_test_venv(root, cache)
+    groups = project_test_groups(root) if tests_only_project(root) else None
+    extra = loose_test_deps(root, [t for ts in groups.values() for t in ts]) if groups else None
+    python, err = ensure_test_venv(root, cache, extra)
     if python is None:
         return {"status": "env_failed", "error": err[-1200:], "requires_python": requires_python(root)}
-    res = _collect(root, python, timeout_s)
+    if groups is None:
+        res = _collect(root, python, timeout_s)
+    elif not groups:
+        res = {"status": "no_tests", "tests": 0}
+    else:
+        res = _merge([_collect(root, python, timeout_s, only=ts) for ts in groups.values()])
     res["python"] = venv_python_version(python)  # per project: requires-python may pick another (#141)
     return res
 
 
-def _collect(root: Path, python: Path, timeout_s: int) -> dict[str, Any]:
+def _merge(parts: list[dict[str, Any]]) -> dict[str, Any]:
+    """One project's status from its directories' collections: the worst of them, with every missing module,
+    error file and test counted."""
+    order = ["env_failed", "import_errors", "collect_errors", "ready", "no_tests"]
+    worst = min(parts, key=lambda r: order.index(r["status"]) if r["status"] in order else 0)
+    out: dict[str, Any] = {"status": worst["status"], "tests": sum(int(r.get("tests") or 0) for r in parts)}
+    if missing := sorted({m for r in parts for m in r.get("missing", [])}):
+        out["missing"] = missing
+    if files := sorted({f for r in parts for f in r.get("error_files", [])}):
+        out["error_files"] = files[:30]
+    if "error" in worst:
+        out["error"] = worst["error"]
+    if any(r.get("needs_network_to_collect") for r in parts):
+        out["needs_network_to_collect"] = True
+    out["network"] = worst.get("network", "")
+    return out
+
+
+def _collect(root: Path, python: Path, timeout_s: int, only: list[str] | None = None) -> dict[str, Any]:
     from auditor.validator import stub_version_files
 
     stub_version_files(root)
@@ -127,14 +165,35 @@ def _collect(root: Path, python: Path, timeout_s: int) -> dict[str, Any]:
     from auditor.proc import child_env
 
     env = child_env(PYTHONPATH=os.pathsep.join([*paths, str(root)]), PYTHONDONTWRITEBYTECODE="1")
-    try:
-        proc = subprocess.run([str(python), "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"],
-                              cwd=root, env=env, capture_output=True, text=True, timeout=timeout_s, check=False)
-    except subprocess.TimeoutExpired:
-        return {"status": "collect_errors", "error": f"collection timed out after {timeout_s}s"}
-    except OSError as exc:
-        return {"status": "env_failed", "error": str(exc)}
-    return parse_collect(proc.stdout + proc.stderr, proc.returncode)
+    from auditor import netns
+
+    # Collected as validate_patch runs tests: with no network route out (#274). ``network`` says how it ran.
+    net = netns.plan_for(root)
+    cmd = [str(python), "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
+           *(["--", *only] if only else [])]
+
+    def collect(plan: netns.Plan) -> dict[str, Any]:
+        try:
+            proc = subprocess.run(plan.wrap(cmd), cwd=root, env=env, capture_output=True, text=True, timeout=timeout_s,
+                                  check=False)
+        except subprocess.TimeoutExpired:
+            return {"status": "collect_errors", "error": f"collection timed out after {timeout_s}s"}
+        except OSError as exc:
+            return {"status": "env_failed", "error": str(exc)}
+        if why := netns.setup_failed(proc.returncode, proc.stderr):
+            return {"status": "env_failed", "error": f"network isolation failed: {why}"}
+        return parse_collect(proc.stdout + proc.stderr, proc.returncode)
+
+    open_net = netns.Plan(isolate=False)
+    if net.skip:  # the dev tip's own code, not a patch's: measured without isolation, and marked so
+        return {**collect(open_net), "network": f"not isolated: {net.skip}"}
+    if not net.isolate:
+        return {**collect(open_net), "network": "allowed"}
+    res = collect(net)
+    if res["status"] not in ("ready", "no_tests") and collect(open_net)["status"] == "ready":
+        # collects only with the network: every patch to it would fail or skip until that's fixed or allowed
+        res["needs_network_to_collect"] = True
+    return {**res, "network": "isolated"}
 
 
 def check_node(root: Path, cache: Path) -> dict[str, Any]:
@@ -160,7 +219,8 @@ def check_tree(tree: Path, *, venv_cache: Path, node_cache: Path,
             t0 = time.monotonic()
             try:
                 res = fn(root)
-            except Exception as exc:  # noqa: BLE001 — one project never sinks the repo's report
+            except Exception as exc:  # one project never sinks the repo's report
+                logger.warning("test env check crashed on %s: %s", root, exc, exc_info=True)
                 res = {"status": "env_failed", "error": f"check crashed: {exc}"[:600]}
             rel = str(root.relative_to(tree)) if root != tree else "."
             out.append({"project": rel, "kind": kind, **res, "ms": int((time.monotonic() - t0) * 1000)})
@@ -176,7 +236,10 @@ def check_repo(name: str, repo_path: Path, *, output_dir: Path, venv_cache: Path
     with tempfile.TemporaryDirectory(prefix=f"test-env-{name}-") as tmp:
         tree = Path(tmp) / "tree"
         validate_base.export_tree(base, repo_path, tree)
-        projects = check_tree(tree, venv_cache=venv_cache, node_cache=node_cache, timeout_s=timeout_s)
+        from auditor import netns
+
+        with netns.repo_scope(name, Path(tmp)):  # a project's network allowance applies as in validate_patch
+            projects = check_tree(tree, venv_cache=venv_cache, node_cache=node_cache, timeout_s=timeout_s)
     return {"base_sha": base.sha, "base_source": base.source, "fetch_error": base.fetch_error or "",
             "projects": projects}
 
@@ -248,6 +311,7 @@ def _in_api_image(out: Path, repos: list[str] | None, workers: int,
         cmd += ["--timeout", str(timeout_s)]
     logger.info("test env: Python %s here, %s in the API image: running the check there", this_python(),
                 validator_python())
+    before = _report_stamp(out / REPORT_NAME)  # a report this run didn't write is an earlier run's, not this one's
     try:
         proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, timeout=CONTAINER_TIMEOUT_S,
                               check=False)
@@ -262,7 +326,20 @@ def _in_api_image(out: Path, repos: list[str] | None, workers: int,
     if proc.returncode != 0 or report is None or stale_interpreter(report):
         tail = (proc.stderr or proc.stdout or "").strip().splitlines()[-3:]
         raise InterpreterMismatch(f"the check in the API image failed (exit {proc.returncode}): {' | '.join(tail)}"[:600])
+    if _report_stamp(out / REPORT_NAME) == before:
+        raise InterpreterMismatch(f"the check in the API image exited 0 but wrote no new {REPORT_NAME}: the one there "
+                                  "is an earlier run's")
     return report
+
+
+def _report_stamp(path: Path) -> tuple[int, int, int] | None:
+    """The report file's identity: the check writes it with atomic_write_text (a new file renamed into place), so a
+    new write always changes the inode, even within one mtime tick."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_ino, st.st_mtime_ns, st.st_size
 
 
 def _output_dir(output_dir: str | Path | None, cfg: Any = None) -> Path:
@@ -302,8 +379,8 @@ def run(output_dir: str | Path | None = None, *, repos: list[str] | None = None,
         try:
             return r.name, check_repo(r.name, resolve_repo_path(r), output_dir=out, venv_cache=venv_cache,
                                       node_cache=node_cache, timeout_s=timeout_s)
-        except Exception as exc:  # noqa: BLE001 — one repo's failure is its row's error, not the run's
-            logger.warning("test env check failed for %s: %s", r.name, exc)
+        except Exception as exc:  # one repo's failure is its row's error, not the run's
+            logger.warning("test env check failed for %s: %s", r.name, exc, exc_info=True)
             return r.name, {"error": str(exc)[:600], "projects": []}
 
     t0 = time.monotonic()
@@ -355,6 +432,6 @@ def run_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[str, An
     except InterpreterMismatch as exc:
         logger.warning("test env check skipped: %s", exc)
         return {"skipped": str(exc)[:300]}
-    except Exception as exc:  # noqa: BLE001 — pipeline tail: never fail the caller
-        logger.warning("test env check failed: %s", exc)
+    except Exception as exc:  # pipeline tail: never fail the caller
+        logger.warning("test env check failed: %s", exc, exc_info=True)
         return {"error": str(exc)[:300]}

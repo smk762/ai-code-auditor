@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import random
+import re
 from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -45,13 +46,15 @@ def load_reviews(directory: Path | None = None) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     if not p.exists():
         return out
-    for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
-        if not line.strip():
-            continue
+    # Bytes, not read_text: one torn multibyte sequence must not raise before the per-line guard.
+    for n, raw in enumerate(p.read_bytes().splitlines(), 1):
         # One torn or hand-mangled line must not make every other review unreadable.
         try:
+            line = raw.decode("utf-8")
+            if not line.strip():
+                continue
             e = json.loads(line)
-        except ValueError:
+        except ValueError:  # UnicodeDecodeError is a ValueError; so is json.JSONDecodeError
             logger.warning("%s:%d: skipping unparseable review line", p, n)
             continue
         if not isinstance(e, dict) or not isinstance(e.get("id"), str):
@@ -64,17 +67,25 @@ def load_reviews(directory: Path | None = None) -> dict[str, dict[str, Any]]:
             cell["final"] = e["final"]
         if "council" in e:
             cell["council"] = e["council"]
+        if "relabel" in e:
+            if e["relabel"]:
+                cell["relabel"] = e["relabel"]
+            else:  # cleared
+                cell.pop("relabel", None)
     return out
 
 
 def apply_reviews(rows: list[dict[str, Any]], reviews: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    """Rows with the adjudicated label in ``label`` (the original kept as ``label_first``).
-    A finding both labellers called unclear has no usable label and is dropped."""
+    """Rows with the settled label in ``label`` (the original kept as ``label_first``): a taxonomy relabel, else the
+    adjudicated label. A finding whose label is unclear, settled or not, has no usable label and is dropped: no class
+    could be right for it, so scoring it would count every answer as wrong."""
     out = []
     for r in rows:
-        final = (reviews.get(r["id"]) or {}).get("final")
+        rv = reviews.get(r["id"]) or {}
+        final = rv.get("relabel") or rv.get("final")
         if final is None:
-            out.append(r)
+            if r["label"] != UNCLEAR:
+                out.append(r)
         elif final != UNCLEAR:
             out.append({**r, "label": final, "label_first": r["label"]})
     return out
@@ -122,6 +133,49 @@ def disputes(rows: list[dict[str, Any]], reviews: dict[str, dict[str, Any]]) -> 
         if "second" in rv and "final" not in rv and rv["second"] != r["label"]:
             out.append(r)
     return out
+
+
+# ── relabelling after a taxonomy change ──────────────────────────────────────
+# A new class can take gold rows that were labelled before it existed. Per prompt version: the classes it added, and
+# words that point at them. A gold row is queued when a new class's title rule takes it, or the words appear in its
+# title or description; a person keeps or changes its label (web page /ui/class-relabel) before any answer from the
+# new prompt is seen. The relabel is its own entry, so the two-labeller agreement above is untouched.
+RELABEL: dict[str, dict[str, Any]] = {
+    "v2": {"classes": ("undecodable_input", "debug_print"),
+           "hint": re.compile(r"utf-?8|unicode ?(de|en)code|undecodable|\bencoding\b|\bdecod(e|ing)\b|\bBOM\b"
+                              r"|\bdebug print|stray print|\bprint\(", re.I)},
+}
+RELABEL["v3"] = RELABEL["v2"]  # v3 only narrows undecodable_input: the same rows, the relabels already saved
+
+
+def relabel_queue(rows: list[dict[str, Any]], reviews: dict[str, dict[str, Any]], version: str,
+                  tax: Taxonomy | None = None) -> list[dict[str, Any]]:
+    """Gold rows the taxonomy change in *version* may have moved, each with its saved relabel. ``label`` is the row's
+    current label: the adjudicated one where a second labeller settled it (the first kept as ``label_first``), so the
+    page's Keep saves that, never the first label over an adjudication (#649)."""
+    from auditor.finding_class import classify
+
+    spec = RELABEL[version]
+    tax = tax or taxonomy()
+    out = []
+    for r in sorted(rows, key=lambda r: _order_key(r["id"])):
+        text = f"{r.get('title') or ''} {r.get('desc') or ''}"
+        if classify(str(r.get("title") or ""), tax=tax).cls in spec["classes"] or spec["hint"].search(text):
+            rv = reviews.get(r["id"]) or {}
+            current = rv["final"] if rv.get("final") not in (None, UNCLEAR) else r["label"]
+            out.append({**r, "label": current, "label_first": r["label"], "relabel": rv.get("relabel", "")})
+    return out
+
+
+def save_relabel(rid: str, label: str, version: str, *, directory: Path | None = None) -> dict[str, Any]:
+    """Record one relabel (``""`` clears it). Only a queued row, and only a valid label."""
+    rows = load_gold(directory, reviewed=False)
+    if not any(r["id"] == rid for r in relabel_queue(rows, load_reviews(directory), version)):
+        raise KeyError(rid)
+    if label and label not in _choices(taxonomy()):
+        raise ValueError(f"not a class: {label!r}")
+    _append(directory, {"id": rid, "relabel": label, "round": f"taxonomy-{version}"})
+    return {"id": rid, "relabel": label}
 
 
 def guardable(tax: Taxonomy) -> set[str]:

@@ -61,8 +61,48 @@ def test_children_without_a_repo_are_not_a_phantom_repo(tmp_path: Path) -> None:
     assert cp.emit(tmp_path)["class_packs"] == []
 
 
-def test_explicit_zero_thresholds_are_honoured(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("AI_AUDIT_CLASS_PACK_MIN", "50")
+def _instances_by_repo(data: dict) -> str:
+    return next(ln for ln in data["narrative"]["description"].splitlines()
+                if ln.startswith("**Open instances by repo:**"))
+
+
+def test_repo_less_children_are_not_counted_as_a_repo_named_empty(tmp_path: Path) -> None:
+    """Nightly emit reads child packs; a missing repo.name must not be a repo in the class pack."""
+    child(tmp_path, "named", repo="alpha")
+    for i in range(3):
+        child(tmp_path, f"bare{i}", repo="")
+    # scanner output that never set repo at all, not only an empty name
+    (packs_dir(tmp_path) / "norepo.yaml").write_text(json.dumps({
+        "work_item_id": "norepo", "kind": "nightly", "status": "open",
+        "priority": {"severity": "HIGH", "score": 0.7},
+        "location": {"file_path": "app/a.py", "line": 10},
+        "narrative": {"title": "norepo lets the caller pick the URL"},
+        "governance": {"finding_class": {"id": "ssrf", "guard": "helper"}},
+    }))
+    assert cp.emit(tmp_path)["class_packs"] == ["pack-class-ssrf"]
+    data = load_pack(tmp_path, "pack-class-ssrf")
+    assert data["repo"]["name"] == "alpha"  # the empty group is larger, but it is not a repo
+    assert data["impact"]["impacted_repos"] == ["alpha"]
+    assert data["governance"]["children_by_repo"] == {"alpha": 1}
+    assert "in 1 repos" in data["narrative"]["title"]
+    assert _instances_by_repo(data) == "**Open instances by repo:** alpha 1"
+    assert "" not in data["governance"]["children_by_repo"]
+
+
+def test_a_class_pack_with_no_named_repo_falls_back_to_ecosystem(tmp_path: Path) -> None:
+    for i in range(5):
+        child(tmp_path, f"none{i}", repo="")
+    assert cp.emit(tmp_path)["class_packs"] == ["pack-class-ssrf"]
+    data = load_pack(tmp_path, "pack-class-ssrf")
+    assert data["repo"]["name"] == "ecosystem"
+    assert data["impact"]["impacted_repos"] == []
+    assert data["governance"]["children_by_repo"] == {}
+    assert "in 0 repos" in data["narrative"]["title"]
+    assert _instances_by_repo(data) == "**Open instances by repo:** "
+
+
+def test_explicit_zero_thresholds_are_honoured(tmp_path: Path, monkeypatch, set_limits) -> None:
+    set_limits({"class_packs.min_instances": 50})
     child(tmp_path, "a", repo="r1")
     assert cp.emit(tmp_path)["class_packs"] == []
     assert cp.emit(tmp_path, min_instances=0)["class_packs"] == ["pack-class-ssrf"]
@@ -178,6 +218,17 @@ def test_proven_only_when_the_test_fails_without_the_guard(mirror) -> None:
     assert broken["status"] == "failed" and "failing on dev" in broken["note"]
 
 
+def test_skipped_proof_test_is_not_proven(mirror) -> None:
+    def skipped(repro):
+        def run(tree, base, tests):
+            return SimpleNamespace(patched={"tests/test_guard.py::test_fires": "skipped"}, repro=repro, notes=[])
+        return run
+    stale = cp.prove(rec(mirror.guard), mirror.path, skipped(["tests/test_guard.py::test_fires"]))
+    assert stale["status"] == "failed" and "passed on dev" in stale["note"]
+    none = cp.prove(rec(mirror.guard), mirror.path, skipped([]))
+    assert none["status"] == "failed" and "passed on dev" in none["note"]
+
+
 def test_not_proven_before_merge_or_without_the_files(mirror) -> None:
     git(mirror.path, "checkout", "-q", "-b", "feature")
     (mirror.path / "f.txt").write_text("x")
@@ -189,10 +240,42 @@ def test_not_proven_before_merge_or_without_the_files(mirror) -> None:
         pytest.fail("ran")
 
     assert cp.prove(rec(side), mirror.path, never)["status"] == "pending"
-    assert cp.prove(rec("1234567deadbeef"), mirror.path, never)["status"] == "pending"
+    # a prefix is not an object id: pending would look like a mirror that hasn't synced
+    short = cp.prove(rec("1234567deadbeef"), mirror.path, never)
+    assert short["status"] == "failed" and "object id" in short["note"]
     missing = cp.prove(rec(mirror.guard, fixtures=["tests/gone.py"]), mirror.path, never)
     assert missing["status"] == "failed" and "tests/gone.py" in missing["note"]
     assert cp.prove(rec(mirror.guard), None, never)["status"] == "pending"
+
+
+def test_a_ref_name_commit_read_from_a_pack_is_not_proven(mirror, tmp_path: Path, monkeypatch) -> None:
+    """The nightly run re-reads the guard from the pack file. A symbolic commit must not resolve and be
+    marked proven against whatever that name points at now (HEAD, the branch, HEAD~N)."""
+    out = tmp_path / "reports"
+    child(out, "a", repo="r1")
+    child(out, "b", repo="r2")
+    cp.emit(out)
+    pid = "pack-class-ssrf"
+    monkeypatch.setattr("auditor.pack_gc.mirror_paths", lambda *_: {"r1": mirror.path})
+    called: list[str] = []
+
+    def would_prove(tree, base, tests):
+        called.append(tests[0])
+        t = "tests/test_guard.py::test_fires"
+        return SimpleNamespace(patched={t: "passed"}, repro=[t], notes=[])
+
+    for name in ("HEAD", "dev", "HEAD~3"):
+        called.clear()
+        data = load_pack(out, pid)
+        data["governance"]["class_guard"] = {
+            "r1": {"commit": name, "proof_test": "tests/test_guard.py", "fixtures": ["tests/bad.py"],
+                   "proof": {"status": "pending", "note": "recorded"}}}
+        (packs_dir(out) / f"{pid}.yaml").write_text(json.dumps(data))
+        rep = cp.run(out, runner=would_prove)
+        proof = load_pack(out, pid)["governance"]["class_guard"]["r1"]["proof"]
+        assert proof["status"] == "failed" and "object id" in proof["note"], (name, proof)
+        assert called == [], name
+        assert [(p["repo"], p["status"]) for p in rep["proofs"]] == [("r1", "failed")]
 
 
 @pytest.mark.parametrize("bad", ["../outside_test.py", "/abs/test_x.py", "tests/../../outside_test.py"])
@@ -208,6 +291,88 @@ def test_guard_paths_outside_the_export_fail_and_never_run(mirror, bad: str) -> 
     for r in (rec(mirror.guard, proof_test=path), rec(mirror.guard, fixtures=[path])):
         res = cp.prove(r, mirror.path, never)
         assert res["status"] == "failed" and "outside the repo" in res["note"]
+
+
+def _files_under(path: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(path)): p.read_bytes() for p in sorted(path.rglob("*")) if p.is_file()}
+
+
+def test_a_guard_test_that_lists_files_with_git_passes_in_the_proof_export(mirror) -> None:
+    # #771: the export was a bare ``git archive``, so a guard test listing the repo with ``git ls-files``
+    # (``tests/repo_files.repo_files()``, check=True) exited 128 and a working guard was recorded as failed.
+    # Both sides are now git checkouts at their commit, with no remote, and the mirror is only read.
+    from tests.repo_files import repo_files
+
+    git(mirror.path, "remote", "add", "origin", "https://example.invalid/r.git")
+    untouched = _files_under(mirror.path)
+    seen: dict[str, object] = {}
+
+    def run(tree: Path, base, tests):
+        seen["dev"] = sorted(str(p.relative_to(tree)) for p in repo_files("*.py", root=tree))
+        seen["dev_head"] = git(tree, "rev-parse", "HEAD")
+        seen["remotes"] = git(tree, "remote")
+        before = base()
+        assert before is not None
+        (before / "tests").mkdir()  # the proof test copied onto the tree before the guard, as run_repro does
+        (before / "tests" / "test_guard.py").write_text((tree / "tests" / "test_guard.py").read_text())
+        seen["before"] = sorted(str(p.relative_to(before)) for p in repo_files("*.py", root=before))
+        seen["before_head"] = git(before, "rev-parse", "HEAD")
+        t = "tests/test_guard.py::test_fires"
+        return SimpleNamespace(patched={t: "passed"}, repro=[t], notes=[])
+
+    res = cp.prove(rec(mirror.guard), mirror.path, run)
+    assert res["status"] == "proven", res
+    assert seen["dev"] == ["app.py", "tests/bad.py", "tests/test_guard.py"]
+    assert seen["before"] == ["app.py", "tests/test_guard.py"]
+    assert seen["dev_head"] == mirror.guard and seen["before_head"] == git(mirror.path, "rev-parse", "HEAD^")
+    assert seen["remotes"] == ""  # local only: nothing in the export can fetch or push
+    assert _files_under(mirror.path) == untouched
+
+
+def test_a_proof_runs_under_a_tripwire_and_a_scope_that_allows_no_network(tmp_path: Path, monkeypatch) -> None:
+    """The policy of the end-to-end proof in test_validate_fs, for hosts without Landlock (#771)."""
+    from auditor import evidence, netns, tripwire
+    from auditor.proc import child_env
+
+    tree, seen = tmp_path / "run" / "dev", {}
+    (tree / "scripts").mkdir(parents=True)
+
+    def fake(t, base, tests, **kw):
+        wire = tripwire.active()
+        assert wire is not None
+        seen.update(home=child_env()["HOME"], wire=str(wire.home), writable=netns.fs_paths(t / "scripts", ["python"])[1])
+        return evidence.ReproResult(patched={"t": "passed"})
+
+    monkeypatch.setattr(evidence, "run_repro", fake)
+    res = cp.default_runner(tmp_path / "out")(tree, lambda: None, ["t.py"])
+    assert res.patched == {"t": "passed"}
+    assert seen["home"] == seen["wire"] and not Path(seen["home"]).exists()  # a decoy, gone with the run
+    whole = str(tree.resolve())
+    assert whole in seen["writable"]  # the whole export, not just the guard's own project
+    assert tripwire.active() is None and whole not in netns.fs_paths(tree / "scripts", ["python"])[1]
+
+
+def test_a_scoped_class_says_what_its_guard_covers(tmp_path: Path) -> None:
+    """#771, the owner's scope: fail_open and unbounded_resource guard what a helper can fix, undecodable_input is
+    check-only, and the brief says what to do with a repo whose findings are all outside the scope."""
+    def desc(cls: str) -> str:
+        kids = [{"work_item_id": f"{cls}{i}", "repo": {"name": f"r{i}"}, "priority": {"severity": "LOW"}}
+                for i in range(2)]
+        return cp.build(cls, kids).narrative["description"]
+
+    for cls, helper in (("fail_open", "argus_cortex.auth"), ("unbounded_resource", "argus_cortex.limits")):
+        assert "**Scope of the guard.**" in desc(cls) and helper in desc(cls) and "--exempt" in desc(cls)
+    assert "**Scope of the guard.**" not in desc("ssrf")
+    assert "**Guard type:** check" in desc("undecodable_input") and "No shared helper" in desc("undecodable_input")
+
+
+def test_a_check_only_class_never_needs_a_helper_import() -> None:
+    from auditor.class_coverage import coverage
+
+    guard = {"r1": {"commit": "a" * 40, "proof_test": "t.py", "proof": {"status": "proven"}}}
+    for kind, done in (("check", True), ("helper", False)):
+        cov = coverage({"guard_type": kind, "class_guard": guard, "reference_helper": "argus_cortex.x"}, {"r1": 1})
+        assert cov["done"] is done, kind
 
 
 # ── closing children: only what the guard's own rule covers ─────────────────
@@ -267,8 +432,11 @@ AFTER = [scan(NOW + timedelta(days=1), [])]
 
 def test_parse_rule() -> None:
     assert cp.parse_rule("ruff: s110, B905,B905") == {"tool": "ruff", "select": ["B905", "S110"]}
+    assert cp.parse_rule("suite:data-path-join, cortex-fs-copy") == {
+        "tool": "suite", "select": ["cortex-fs-copy", "data-path-join"]}
     assert cp.parse_rule("") is None
-    for bad in ("B905", "semgrep:x", "ruff:", "ruff:B905;rm -rf"):
+    for bad in ("B905", "semgrep:x", "ruff:", "ruff:B905;rm -rf", "suite:", "suite:B905 x", "suite:--root",
+                "ruff:data-path-join"):
         with pytest.raises(ValueError, match="rule must be"):
             cp.parse_rule(bad)
 
@@ -309,6 +477,84 @@ def test_rule_hits_ignores_noqa_and_never_reads_a_failure_as_clean(monkeypatch) 
     assert cp.rule_hits(src, "m.py", RULE) is None
 
 
+def test_rule_hits_follows_ruff_rows_not_splitlines() -> None:
+    """A U+2028 in a string, or a form feed, is a line to str.splitlines() but not to ruff.
+
+    The hit's text must be the row ruff numbered. A file ending on \\r, or with no trailing break,
+    must still count that last row: a trailing break ends the line, it is not another one."""
+    zip_line = "    return zip(a, b)"
+    for src in (
+        'x = "a\u2028b"\ndef pairs(a, b):\n' + zip_line + "\n",
+        'x = "a\u2028b"\rdef pairs(a, b):\r' + zip_line + "\r",
+        "x = 1\f\ndef pairs(a, b):\n" + zip_line,  # no trailing break; the last row must still count
+    ):
+        assert cp.rule_hits(src, "m.py", RULE) == [cp.RuleHit(3, "B905", zip_line)]
+
+
+def _no_space(*_a, **_k):
+    raise OSError(28, "No space left on device")
+
+
+def test_a_suite_rule_runs_from_the_catalogue_and_never_reads_a_failure_as_clean(tmp_path: Path, monkeypatch) -> None:
+    """#771: a guard can name argus-ci's rules. A stand-in catalogue flags each line holding BAD.
+
+    Waiver handling is the real scan's, not the stand-in's: a waived line is still a hit, and the
+    hit's text is the source line as written."""
+    cdir = tmp_path / "suite-rules"
+    cdir.mkdir()
+    (cdir / "catalogue.toml").write_text("version = 1\n")
+    (cdir / "check.py").write_text(
+        "import json, pathlib, sys\n"
+        "root = pathlib.Path(sys.argv[sys.argv.index('--root') + 1])\n"
+        "hits = [{'rule': r, 'path': str(p.relative_to(root)), 'line': i}\n"
+        "        for p in root.rglob('*.py') for i, x in enumerate(p.read_text().splitlines(), 1)\n"
+        "        if 'BAD' in x for r in ('a-join', 'other')]\n"
+        "print(json.dumps({'rules': {'a-join': {}, 'other': {}}, 'hits': hits}))\n")
+    monkeypatch.setenv("AI_AUDIT_SUITE_RULES_DIR", str(cdir))
+    rule = cp.parse_rule("suite:a-join")
+    src = "x = 1\ny = BAD  # nosemgrep: a-join checked by the caller\nz = BAD  # noqa: X1 why\n"
+    assert [(h.line, h.code) for h in cp.rule_hits(src, "pkg/m.py", rule)] == [(2, "a-join"), (3, "a-join")]
+    assert cp.rule_hits(src, "pkg/m.py", rule)[0].text == src.splitlines()[1]  # as written, waiver included
+    assert cp.rule_hits("x = 1\n", "m.py", rule) == []
+    assert cp.rule_hits(src, "m.py", cp.parse_rule("suite:not-in-the-catalogue")) is None
+    assert cp.rule_hits("def f(:\n", "m.py", rule) is None
+    assert cp.rule_hits(src, "../m.py", rule) is None and not (tmp_path / "m.py").exists()
+    assert [h.line for h in cp.rule_hits("\ufeff" + src, "m.py", rule)] == [2, 3]  # a BOM is not a syntax error
+    full = (cdir / "check.py").read_text()
+    for said in ("::warning file=m.py::semgrep Timeout running a-join on m.py: that rule did not check this file",
+                 "semgrep could not fully read some files (1 PartialParsing); the parts it read were checked."):
+        (cdir / "check.py").write_text(full + f"print({said!r}, file=sys.stderr)\n")
+        assert cp.rule_hits(src, "m.py", rule) is None  # exit 0 and a hit list, but not all of it was checked
+    (cdir / "check.py").write_text(full)
+    assert cp.rule_hits(src + "#" * 1_000_000, "m.py", rule) is None  # semgrep skips a file this big and says nothing
+    (cdir / "check.py").write_text(full.replace("'line': i}", "'line': 0}"))
+    assert cp.rule_hits(src, "m.py", rule) is None  # a hit that can't be placed
+    (cdir / "check.py").write_text("raise SystemExit(2)\n")
+    assert cp.rule_hits(src, "m.py", rule) is None
+    with monkeypatch.context() as mp:
+        mp.setattr("auditor.suite_rules.tempfile.TemporaryDirectory", _no_space)
+        assert cp.rule_hits(src, "m.py", rule) is None  # a full /tmp is a wait, not a crash of the nightly step
+    monkeypatch.setenv("AI_AUDIT_SUITE_RULES_DIR", str(tmp_path / "none"))
+    assert cp.rule_hits(src, "m.py", rule) is None
+
+
+@pytest.mark.parametrize("waiver", [
+    "# nosemgrep", "# nosem", "# checked above, nosemgrep: a-join", "# noqa: S108", "# NOQA", "# ruff: noqa: S108",
+    "# ruff: disable[S108]", "#ruff:ignore[S108]", "# flake8: noqa"])
+def test_every_waiver_form_is_taken_out_before_a_suite_rule_runs(waiver: str, tmp_path: Path, monkeypatch) -> None:
+    """The stand-in catalogue flags each line still holding code, unless the file holds any waiver."""
+    (tmp_path / "catalogue.toml").write_text("version = 1\n")
+    (tmp_path / "check.py").write_text(
+        "import json, pathlib, re, sys\n"
+        "src = (pathlib.Path(sys.argv[sys.argv.index('--root') + 1]) / 'm.py').read_text()\n"
+        "waived = re.search(r'nosem|noqa|# *ruff', src, re.I)\n"
+        "hits = [] if waived else [{'rule': 'a-join', 'path': 'm.py', 'line': 2}]\n"
+        "print(json.dumps({'rules': {'a-join': {}}, 'hits': hits}))\n")
+    monkeypatch.setenv("AI_AUDIT_SUITE_RULES_DIR", str(tmp_path))
+    hits = cp.rule_hits(f"{waiver}\ny = BAD  {waiver}\n", "m.py", cp.parse_rule("suite:a-join"))
+    assert [(h.line, h.text) for h in hits] == [(2, f"y = BAD  {waiver}")]
+
+
 def test_child_closes_only_when_its_rule_hit_is_gone(tmp_path: Path) -> None:
     z = zip_mirror(tmp_path, FIXED)
     verdict, why = cp.judge_child(view(), PROOF, AFTER, z.mirror, z.rec, ZIP_TEXT)
@@ -322,6 +568,16 @@ def test_child_closes_only_when_its_rule_hit_is_gone(tmp_path: Path) -> None:
     assert cp.judge_child(view(), PROOF, AFTER, z.mirror, {"commit": z.guard}, ZIP_TEXT)[0] == "unattributed"
     assert cp.judge_child(view(), PROOF, AFTER, z.mirror, z.rec, ZIP_TEXT,
                           runner=lambda *a: None)[0] == "wait"                       # rule couldn't run
+
+
+def test_a_guard_commit_the_mirror_lacks_waits_instead_of_unattributed(tmp_path: Path) -> None:
+    """An unfetched guard commit is transient, not 'the file wasn't there' (#2e80fda278)."""
+    z = zip_mirror(tmp_path, FIXED)
+    rec = {**z.rec, "commit": "f" * 40}
+    verdict, why = cp.judge_child(view(), PROOF, AFTER, z.mirror, rec, ZIP_TEXT)
+    assert verdict == "wait" and "before the guard" in why
+    # a file genuinely absent before the guard is still unattributed
+    assert cp.judge_child(view(path="tests/bad.py"), PROOF, AFTER, z.mirror, z.rec, ZIP_TEXT)[0] == "unattributed"
 
 
 def test_a_waived_hit_is_not_a_closure(tmp_path: Path) -> None:
@@ -340,6 +596,12 @@ def test_a_deleted_file_closes_an_attributed_child(tmp_path: Path) -> None:
     assert cp.judge_child(view(), PROOF, AFTER, Mirror(z.path), z.rec, ZIP_TEXT)[0] == "close"
 
 
+def _rescanned_after_the_guard(monkeypatch) -> None:
+    """r1's nightly scan an hour after the guard landed, with no finding left: the scans run() reads from the DB."""
+    later = datetime.now(UTC) + timedelta(hours=1)
+    monkeypatch.setattr(cp, "_scans_by_repo", lambda *_: {"r1": [scan(later, [])]})
+
+
 def test_run_closes_attributed_children_only(tmp_path: Path, monkeypatch) -> None:
     out = tmp_path / "reports"
     z = zip_mirror(tmp_path, FIXED)
@@ -353,8 +615,7 @@ def test_run_closes_attributed_children_only(tmp_path: Path, monkeypatch) -> Non
     cp.record_guard(out, "pack-class-silent-failure", repo="r1", commit=z.guard, proof_test="tests/test_guard.py",
                     fixtures=["tests/bad.py"], rule="ruff:B905")
     monkeypatch.setattr("auditor.pack_gc.mirror_paths", lambda *_: {"r1": z.path})
-    later = datetime.now(UTC) + timedelta(hours=1)
-    monkeypatch.setattr(cp, "_scans_by_repo", lambda *_: {"r1": [scan(later, [])]})
+    _rescanned_after_the_guard(monkeypatch)
     runner = fake_runner({"tests/test_guard.py::test_fires": "passed"}, "failed")
 
     dry = cp.run(out, runner=runner, dry_run=True)
@@ -415,7 +676,11 @@ def test_board_filters_by_class_and_page_lists_children(tmp_path: Path) -> None:
     assert card["class_parent"] == "pack-class-ssrf" and card["finding_class"] == "ssrf"
     meta = _class_meta(tmp_path, AgentCodingPack.from_dict(load_pack(tmp_path, "pack-class-ssrf")))
     assert [k["id"] for k in meta["children"]] == ["a", "b"] and meta["guard_type"] == "helper"
-    assert _class_meta(tmp_path, AgentCodingPack.from_dict(load_pack(tmp_path, "a")))["class_parent"] == "pack-class-ssrf"
+    a = _class_meta(tmp_path, AgentCodingPack.from_dict(load_pack(tmp_path, "a")))
+    assert a["class_parent"] == "pack-class-ssrf" and a["class_unverified"] is False  # no consensus: by
+    pa = AgentCodingPack.from_dict(load_pack(tmp_path, "a"))
+    pa.governance["finding_class"] = {**pa.governance["finding_class"], "by": "consensus:cls-v2"}
+    assert _class_meta(tmp_path, pa)["class_unverified"] is True  # a model-given class is shown as unverified
 
 
 def test_an_except_hit_is_attributed_through_its_try_body() -> None:
@@ -425,3 +690,134 @@ def test_an_except_hit_is_attributed_through_its_try_body() -> None:
     text = "Unreadable state file is silently reset: read_state(state_path) errors are swallowed"
     assert cp.rule_attributed(cp.RuleHit(4, "S110", lines[3]), lines, text) == {"read_state", "state_path"}
     assert cp.rule_attributed(cp.RuleHit(9, "S110", lines[8]), lines, text) == set()   # another try entirely
+
+
+def test_a_fixture_that_flips_does_not_prove_a_proof_test_that_passes_either_way(mirror) -> None:
+    """pack-ai-code-auditor-8bb559b061: the runner is given the fixtures too, and any repro it reported counted,
+    so a fixture's test flipping proved a guard whose own proof test passes with or without it."""
+    def run(tree: Path, base, tests):
+        return SimpleNamespace(patched={"tests/test_guard.py::test_fires": "passed", "tests/bad.py::test_x": "passed"},
+                               repro=["tests/bad.py::test_x"], notes=[])
+
+    got = cp.prove(rec(mirror.guard), mirror.path, run)
+    assert got["status"] == "failed" and "without the guard" in got["note"] and got["repro"] == [], got
+
+
+def test_run_never_overwrites_a_decision_recorded_while_it_proves(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-4d5e9d87f1: the guard proof and the child closure were written from copies read before
+    the proof ran, so a status or decision recorded meanwhile was lost."""
+    out = tmp_path / "reports"
+    z = zip_mirror(tmp_path, FIXED)
+    child(out, "a", cls="silent_failure", repo="r1", kind="diff_audit", path="app/clips.py", line=1, title=ZIP_TEXT)
+    child(out, "d", cls="silent_failure", repo="r2")
+    cp.emit(out)
+    cp.record_guard(out, "pack-class-silent-failure", repo="r1", commit=z.guard, proof_test="tests/test_guard.py",
+                    fixtures=["tests/bad.py"], rule="ruff:B905")
+    monkeypatch.setattr("auditor.pack_gc.mirror_paths", lambda *_: {"r1": z.path})
+    _rescanned_after_the_guard(monkeypatch)
+    inner = fake_runner({"tests/test_guard.py::test_fires": "passed"}, "failed")
+
+    def runner(*a):  # a person acts on both packs while the proof runs
+        for pid, edit in (("pack-class-silent-failure", {"status": "claimed"}), ("a", {"status": "wontfix"})):
+            f = packs_dir(out) / f"{pid}.yaml"
+            data = load_pack(out, pid)
+            data.update(edit)
+            data.setdefault("governance", {})["decided_by"] = "person"
+            f.write_text(json.dumps(data))
+        return inner(*a)
+
+    got = cp.run(out, runner=runner)
+    parent = load_pack(out, "pack-class-silent-failure")
+    assert parent["status"] == "claimed" and parent["governance"]["decided_by"] == "person"
+    assert parent["governance"]["class_guard"]["r1"]["proof"]["status"] == "proven"
+    a = load_pack(out, "a")
+    assert a["status"] == "wontfix" and a["governance"]["decided_by"] == "person"
+    assert got["closed"] == [] and got["exceptions"] == [], got  # the run closed nothing, so reports nothing
+
+
+def test_run_keeps_a_proof_off_a_guard_re_recorded_while_it_proves(tmp_path: Path, monkeypatch) -> None:
+    """A guard re-recorded at the same commit (another proof test) during the proof waits for its own proof."""
+    out = tmp_path / "reports"
+    z = zip_mirror(tmp_path, FIXED)
+    child(out, "a", cls="silent_failure", repo="r1", kind="diff_audit", path="app/clips.py", line=1, title=ZIP_TEXT)
+    child(out, "d", cls="silent_failure", repo="r2")
+    cp.emit(out)
+    kw = {"repo": "r1", "commit": z.guard, "fixtures": ["tests/bad.py"], "rule": "ruff:B905"}
+    cp.record_guard(out, "pack-class-silent-failure", proof_test="tests/test_guard.py", **kw)
+    monkeypatch.setattr("auditor.pack_gc.mirror_paths", lambda *_: {"r1": z.path})
+    _rescanned_after_the_guard(monkeypatch)
+    inner = fake_runner({"tests/test_guard.py::test_fires": "passed"}, "failed")
+
+    def runner(*a):
+        cp.record_guard(out, "pack-class-silent-failure", proof_test="tests/test_other_guard.py", **kw)
+        return inner(*a)
+
+    got = cp.run(out, runner=runner)
+    g = gov(out, "pack-class-silent-failure")["class_guard"]["r1"]
+    assert g["proof_test"] == "tests/test_other_guard.py" and g["proof"]["status"] == "pending", g
+    assert (load_pack(out, "a") or {})["status"] == "open" and got["closed"] == [], got
+
+
+def test_run_does_not_close_children_if_guard_changes_or_is_removed_before_closure(tmp_path: Path, monkeypatch) -> None:
+    """#1047: under pack_lock, re-check the parent's guard before closing children; a guard replaced or removed
+    between proof and child closure must leave children open."""
+    for action in ("re-record", "remove"):
+        out = tmp_path / action / "reports"
+        z = zip_mirror(tmp_path / action, FIXED)
+        child(out, "a", cls="silent_failure", repo="r1", kind="diff_audit", path="app/clips.py", line=1, title=ZIP_TEXT)
+        child(out, "d", cls="silent_failure", repo="r2")
+        cp.emit(out)
+        kw = {"repo": "r1", "commit": z.guard, "fixtures": ["tests/bad.py"], "rule": "ruff:B905"}
+        cp.record_guard(out, "pack-class-silent-failure", proof_test="tests/test_guard.py", **kw)
+        monkeypatch.setattr("auditor.pack_gc.mirror_paths", lambda *_: {"r1": z.path})
+        _rescanned_after_the_guard(monkeypatch)
+        real_judge = cp.judge_child
+
+        def mutate_then_judge(*args, _act=action, _out=out, _kw=kw, _real=real_judge, **kwargs):
+            res = _real(*args, **kwargs)
+            if _act == "re-record":
+                cp.record_guard(_out, "pack-class-silent-failure", proof_test="tests/test_other_guard.py", **_kw)
+            else:
+                f = packs_dir(_out) / "pack-class-silent-failure.yaml"
+                pdata = load_pack(_out, "pack-class-silent-failure")
+                assert pdata is not None
+                pdata["governance"]["class_guard"].pop("r1", None)
+                f.write_text(json.dumps(pdata))
+            return res
+
+        monkeypatch.setattr(cp, "judge_child", mutate_then_judge)
+        got = cp.run(out, runner=fake_runner({"tests/test_guard.py::test_fires": "passed"}, "failed"))
+        monkeypatch.setattr(cp, "judge_child", real_judge)
+        assert got["closed"] == [] and got["exceptions"] == [], (action, got)
+        a = load_pack(out, "a") or {}
+        assert a.get("status") == "open" and not (a.get("verification") or {}).get("evidence"), (action, a)
+        guards = gov(out, "pack-class-silent-failure").get("class_guard") or {}
+        if action == "re-record":
+            assert guards["r1"]["proof_test"] == "tests/test_other_guard.py"
+            assert guards["r1"]["proof"]["status"] == "pending"
+        else:
+            assert "r1" not in guards
+
+
+def test_emit_ranks_code_under_ignored_ancestor_dir_ahead_of_docs(tmp_path: Path) -> None:
+    d = packs_dir(tmp_path)
+    d.mkdir(parents=True, exist_ok=True)
+    for pid, repo_cfg, fp, sev in (
+        ("code-with-root", {"name": "r1", "path": "/srv/build/checkout"}, "/srv/build/checkout/app/a.py", "LOW"),
+        ("code-by-name", {"name": "r2"}, "/srv/dist/r2/app/b.py", "LOW"),
+        ("doc-high", {"name": "r3"}, "docs/guide.md", "HIGH"),
+    ):
+        (d / f"{pid}.yaml").write_text(json.dumps({
+            "work_item_id": pid, "kind": "nightly", "status": "open",
+            "priority": {"severity": sev, "score": 0.9 if sev == "HIGH" else 0.2},
+            "repo": repo_cfg,
+            "location": {"file_path": fp, "line": 10, "code_snippet": ""},
+            "narrative": {"title": f"{pid} lets the caller pick the URL"},
+            "governance": {"finding_class": {"id": "ssrf", "guard": "helper"}},
+        }))
+    cp.emit(tmp_path)
+    parent = load_pack(tmp_path, "pack-class-ssrf")
+    assert parent is not None
+    ranked = json.loads(parent["location"]["evidence"])
+    assert ranked.index("code-with-root") < ranked.index("doc-high")
+    assert ranked.index("code-by-name") < ranked.index("doc-high")

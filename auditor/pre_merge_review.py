@@ -1,0 +1,244 @@
+"""The pre-merge review check: a feature PR into dev that is sensitive or big carries a review of its head.
+
+A PR into ``dev`` that isn't a bot's *needs* a review when it touches a sensitive path
+(``autonomy.sensitive_reason``), the merge policy (``autonomy.policy_reason``) or ``.github/workflows/``, or, for a
+feature PR (no ``Pack:`` trailer naming a pack id, and no pr-summary table quoting one), adds
+``pre_merge_review.min_added_lines`` lines or more
+(``config/limits.yaml``). The body is the author's free text, so a pack id in it waives only the size floor. It *has*
+one when a comment by an owner, member, collaborator or one of the auditor's Apps (the merge identity, or a login
+in the ``PRE_MERGE_REVIEW_BOTS`` repo variable, #1049) carries :data:`MARKER` as its own first
+line, naming the PR's current head commit:
+the reviewer posts it for a head it examined and did not write: a subagent the authoring session hands the PR to, or
+the pack loop's review pass for its own PRs. One that pushed fixes leaves the new head to a second reviewer (house
+rules §2).
+
+Why these PRs: in the 2026-12-10 pilot (#622), PRs of 400+ added lines carried 82% of the MEDIUM+ findings their
+lines later drew, and the review caught bugs the post-merge diff audit didn't (2 of 7 overlap; 22 of 28 HIGH/MEDIUM
+review findings real, but only 6 really MEDIUM+), so its fix step re-checks severity first.
+
+CI (``.github/workflows/pre-merge-review.yml``) sets the ``pre-merge review`` commit status on the head from
+:func:`check`. It reminds and records; it can't prove a review ran: anyone who may comment as a collaborator can
+post the marker (INVARIANTS.md). A marker quoted, fenced or buried in the comment is not that author's review
+and does not count.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+STATUS_CONTEXT = "pre-merge review"
+BASE = "dev"
+LEVELS = ("high", "xhigh", "max")
+MARKER = "<!-- pre-merge-review head={sha} level={level} -->"
+# The comment's own first line, not a match anywhere in it. An unanchored search treated a quoted or buried
+# copy — text an outsider wrote, pasted into a trusted reply — as that comment's review.
+MARKER_RE = re.compile(
+    r"\A[ \t]*<!-- pre-merge-review head=([0-9a-f]{40}) level=(high|xhigh|max) -->[ \t]*(?:\r?\n|\Z)"
+)
+TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+# The App logins (``<app-slug>[bot]``, comma-separated) whose markers count, beside the merge identity (#1049). CI
+# sets it from the repo variable of the same name, since it has no merge credential to read the identity from.
+MARKER_BOTS_ENV = "PRE_MERGE_REVIEW_BOTS"
+WORKFLOW_GLOB = ".github/workflows/*"
+# A pack id (the same shape as ``trailers._PACK_RE``) as a ``Pack:`` trailer line, or as the pr-summary table
+# quotes one (``| `pack-…` ``, ``trailers.summary_markdown``). A bare "Audit packs" heading is the PR template
+# and names no pack: CI has no pack store, so the id's shape is what can be checked, and a heading is not an id.
+_PACK_ID = r"pack-[a-z0-9][a-z0-9-]*"
+_TICK = "`"
+# ``Pack: <id>`` on its own line, or a pr-summary table cell that opens with a code-span pack id.
+_PACK_PR_RE = re.compile(
+    r"^(?:Pack:[ \t]+" + _PACK_ID + r"[ \t]*\r?$|\| " + _TICK + _PACK_ID + _TICK + ")",
+    re.MULTILINE,
+)
+
+
+@dataclass(frozen=True)
+class Result:
+    state: str  # "success" or "failure", as a commit status
+    description: str  # <= 140 chars, shown on the PR
+
+    @property
+    def ok(self) -> bool:
+        return self.state == "success"
+
+
+def is_pack_pr(body: str | None) -> bool:
+    """A PR an audit pack produced: its body names a pack id, so the size floor is waived.
+
+    The body is the author's free text. Only a ``Pack: <pack-id>`` trailer line, or the pr-summary table's
+    code-span pack id, counts. A heading such as ``## Audit packs`` names no pack and waives nothing. It never
+    waives the sensitive, merge-policy or workflow gates."""
+    # Both forms are a line of their own: a PR that merely mentions audit packs isn't one (#442e4c6b45), and
+    # neither is one whose body has only the template's "Audit packs" heading.
+    return bool(_PACK_PR_RE.search(body or ""))
+
+
+_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+
+
+def code_spans(body: str | None) -> list[str]:
+    """The text of every one-line code span in *body* (``trailers.code_span`` quotes a finding's title as one)."""
+    return [m.group(2).strip() for m in _CODE_SPAN_RE.finditer(body or "")]
+
+
+def min_added_lines() -> int:
+    from auditor import limits
+
+    return limits.count("pre_merge_review.min_added_lines")
+
+
+def why_needed(*, base: str, body: str | None, author_is_bot: bool, additions: int, paths: Sequence[str],
+               title: str, min_lines: int | None = None) -> str:
+    """Why this PR needs a pre-merge review, or "" when it doesn't."""
+    import fnmatch
+
+    from auditor import autonomy
+
+    if base != BASE or author_is_bot:
+        return ""
+    if sens := autonomy.sensitive_reason(autonomy.load_config(), [], paths, title):
+        return f"sensitive: {sens}"
+    # A pack PR's title is facts (class, file, pack id: trailers.pr_title, #311), so its finding's title is in its body,
+    # quoted as code: a deletion word there still needs the review. CI has no pack store to read the title from.
+    if is_pack_pr(body) and (sens := autonomy.sensitive_reason(autonomy.load_config(), [], [],
+                                                                "\n".join(code_spans(body)))):
+        return f"sensitive: finding {sens}"
+    if pol := autonomy.policy_reason(paths):
+        return f"merge policy: {pol}"
+    if wf := next((p for p in paths if fnmatch.fnmatch(p, WORKFLOW_GLOB)), None):
+        return f"CI workflow: {wf}"
+    floor = min_added_lines() if min_lines is None else min_lines
+    if additions >= floor and not is_pack_pr(body):
+        return f"{additions} added lines (>= {floor})"
+    return ""
+
+
+# The bots whose PRs need no review: dependency bumps, which CI tests and a person merges. Never every bot: the agent
+# box's App (auditor/agent_box.py) authors its sessions' PRs, and those need the review like any agent's.
+EXEMPT_BOTS = frozenset({"dependabot[bot]"})
+
+
+def exempt_author(user: Any) -> bool:
+    """Whether the PR's author (GitHub's ``user`` object) is a bot in :data:`EXEMPT_BOTS`."""
+    if not isinstance(user, Mapping) or str(user.get("type") or "") != "Bot":
+        return False
+    return str(user.get("login") or "").lower() in EXEMPT_BOTS
+
+
+def _author_may_mark(comment: Mapping[str, Any]) -> bool:
+    """This comment's own author may record a review: a trusted association, or one of the auditor's own apps.
+
+    GitHub sets ``user.type`` to ``Bot`` (and the login ends with ``[bot]``) on every app account, so the type
+    is not enough: only the merge credential's login (``github_auth.merge_identity``, ``<app-slug>[bot]``) and a
+    ``Bot`` whose login is in :data:`MARKER_BOTS_ENV` count (#1049: CI has no merge credential, so there the list
+    is what names the merge and agent-box Apps). A contributor cannot, so their comment never counts, including
+    when a trusted reply merely quotes it."""
+    if str(comment.get("author_association") or "").upper() in TRUSTED_ASSOCIATIONS:
+        return True
+    user = comment.get("user")
+    if not isinstance(user, Mapping):
+        return False
+    login = str(user.get("login") or "").strip().lower()
+    if not login:
+        return False
+    if str(user.get("type") or "") == "Bot" and login in marker_bots():
+        return True
+    from auditor.github_auth import merge_identity
+
+    return login == merge_identity().strip().lower()
+
+
+def marker_bots() -> frozenset[str]:
+    """The App logins in :data:`MARKER_BOTS_ENV`, lower-cased; empty when unset. Commas or whitespace separate them:
+    a repo variable may hold one per line."""
+    return frozenset(x.lower() for x in re.split(r"[,\s]+", os.getenv(MARKER_BOTS_ENV, "")) if x)
+
+
+def ignored_markers(head: str, comments: Iterable[Mapping[str, Any]]) -> list[str]:
+    """The logins whose marker names *head* as its first line but who may not mark: so a red status can say why
+    an App's review didn't count (an unset or incomplete :data:`MARKER_BOTS_ENV`)."""
+    out = []
+    for c in comments:
+        m = MARKER_RE.search(str(c.get("body") or ""))
+        if m and m.group(1) == head and not _author_may_mark(c):
+            user = c.get("user")
+            out.append(str(user.get("login") or "?") if isinstance(user, Mapping) else "?")
+    return out
+
+
+def review_marker(head: str, comments: Iterable[Mapping[str, Any]]) -> str:
+    """The level of the newest trusted review marker naming *head*, or "".
+
+    The marker is checked against the comment that carries it, before that head counts as reviewed: the
+    comment's own author must be trusted (or one of the auditor's Apps), and the marker must be that comment's own
+    first line, not text quoted or buried in it."""
+    level = ""
+    for c in comments:
+        if not _author_may_mark(c):
+            continue
+        m = MARKER_RE.search(str(c.get("body") or ""))
+        if m and m.group(1) == head:
+            level = m.group(2)
+    return level
+
+
+def check(pr: Mapping[str, Any], paths: Sequence[str], comments: Iterable[Mapping[str, Any]], *,
+          min_lines: int | None = None) -> Result:
+    """The commit status for *pr* (GitHub's REST pull object), its changed *paths* and its issue *comments*."""
+    head = str((pr.get("head") or {}).get("sha") or "")
+    why = why_needed(base=str((pr.get("base") or {}).get("ref") or ""), body=pr.get("body"),
+                     author_is_bot=exempt_author(pr.get("user")),
+                     additions=int(pr.get("additions") or 0), paths=paths, title=str(pr.get("title") or ""),
+                     min_lines=min_lines)
+    if not why:
+        return Result("success", "not needed: not a sensitive or big feature PR into dev")
+    if level := review_marker(head, comments):
+        return Result("success", f"reviewed at {level} on {head[:12]} ({why})"[:140])
+    return Result("failure", f"needs /code-review high --fix on {head[:12]}, then the marker comment ({why})"[:140])
+
+
+def _gh(*args: str) -> Any:
+    out = subprocess.run(["gh", "api", *args], check=True, capture_output=True, text=True,
+                         timeout=120).stdout
+    return json.loads(out) if out.strip() else None
+
+
+def _pages(path: str) -> list[dict[str, Any]]:
+    got: list[dict[str, Any]] = []
+    for page in _gh("--paginate", "--slurp", path) or []:
+        got.extend(page)
+    return got
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Set the 'pre-merge review' commit status on a PR's head.")
+    ap.add_argument("--repo", required=True, help="owner/name")
+    ap.add_argument("--pr", required=True, type=int)
+    ap.add_argument("--dry-run", action="store_true", help="print the status, don't set it")
+    a = ap.parse_args(argv)
+    pr = _gh(f"repos/{a.repo}/pulls/{a.pr}")
+    if pr.get("state") != "open":
+        print(f"#{a.pr} is {pr.get('state')}: nothing to check")
+        return 0
+    paths = [f["filename"] for f in _pages(f"repos/{a.repo}/pulls/{a.pr}/files?per_page=100")]
+    comments = _pages(f"repos/{a.repo}/issues/{a.pr}/comments?per_page=100")
+    res = check(pr, paths, comments)
+    print(f"{res.state}: {res.description}")
+    if not res.ok and (ignored := ignored_markers(str(pr["head"]["sha"]), comments)):
+        print(f"ignored a marker on this head from {', '.join(sorted(set(ignored)))}: not a trusted author "
+              f"(an App must be listed in the {MARKER_BOTS_ENV} repo variable)")
+    if not a.dry_run:
+        _gh(f"repos/{a.repo}/statuses/{pr['head']['sha']}", "-f", f"state={res.state}",
+            "-f", f"context={STATUS_CONTEXT}", "-f", f"description={res.description}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

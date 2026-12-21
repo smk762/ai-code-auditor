@@ -47,6 +47,33 @@ def sign(secret: str, ts: str, nonce: str, body: bytes) -> str:
     return hmac.new(key, msg, hashlib.sha256).hexdigest()
 
 
+def profile_block(url: str | None = None) -> str:
+    """Why a send or delete must not happen in the active audit profile, or "" (also "" without a profile).
+
+    A profile sends only to its own collection at its own ingest URL (``profile.yaml`` ``rag``), never the suite's
+    (``auditor/profile.py``); activation set both variables, and each is checked against the profile's own value
+    (``AI_AUDIT_RAG_INGEST_URL`` against the profile's ``ingest_url_env``), so a suite value set since is refused.
+    An explicit *url* must be that one."""
+    from auditor.profile import active
+
+    p = active()
+    if p is None:
+        return ""
+    if not p.rag_enabled:
+        return f"audit profile {p.name!r} has no RAG target of its own (profile.yaml rag): nothing is sent"
+    want = (os.getenv(p.rag_ingest_url_env) or "").strip() if p.rag_ingest_url_env else ""
+    if not want:
+        return f"audit profile {p.name!r}: {p.rag_ingest_url_env} (its RAG ingest URL) is unset"
+    own = (os.getenv("AI_AUDIT_RAG_INGEST_URL") or "").strip()
+    if own.rstrip("/") != want.rstrip("/"):
+        return f"audit profile {p.name!r}: the RAG ingest URL is not the profile's own ({p.rag_ingest_url_env})"
+    if os.getenv("AI_AUDIT_RAG_COLLECTION") != p.rag_collection:
+        return f"audit profile {p.name!r}: the RAG collection is not the profile's own"
+    if url and url.rstrip("/") not in {own.rstrip("/"), delete_url().rstrip("/")}:
+        return f"audit profile {p.name!r}: {url} is not the profile's RAG ingest URL"
+    return ""
+
+
 def post_documents(docs: list[dict[str, Any]], *, tags: list[str] | None = None, source: str = SOURCE,
                    batch_size: int = BATCH_SIZE, session: Any = None, url: str | None = None,
                    on_sent: Callable[[list[dict[str, Any]]], None] | None = None) -> dict[str, Any]:
@@ -56,12 +83,15 @@ def post_documents(docs: list[dict[str, Any]], *, tags: list[str] | None = None,
     docs even when a later batch fails (they are in the collection either way)."""
     if not docs:
         return {"ingested": False, "skipped": True, "count": 0}
+    blocked = profile_block(url)
+    if blocked:
+        return {"ingested": False, "skipped": True, "count": 0, "error": blocked}
     secret = os.getenv("INGEST_SHARED_SECRET", "")
     if not secret:
         return {"ingested": False, "skipped": True, "count": 0,
                 "error": "INGEST_SHARED_SECRET is not set; rag-ingest rejects unsigned requests"}
     if session is None:
-        import requests as session  # noqa: N811 — module with the same .post as a Session
+        import requests as session  # module with the same .post as a Session
 
     collection = os.getenv("AI_AUDIT_RAG_COLLECTION", "audit_docs")
     result: dict[str, Any] = {"ingested": True, "skipped": False, "count": 0}
@@ -74,8 +104,8 @@ def post_documents(docs: list[dict[str, Any]], *, tags: list[str] | None = None,
                    "X-Signature": sign(secret, ts, nonce, body)}
         try:
             resp = session.post(url or ingest_url(), data=body, headers=headers, timeout=120)
-        except Exception as exc:  # noqa: BLE001 — network trouble is reported, not raised
-            logger.warning("RAG ingest failed: %s", exc)
+        except Exception as exc:  # network trouble is reported, not raised
+            logger.warning("RAG ingest failed: %s", exc, exc_info=True)
             return {**result, "ingested": False, "error": str(exc)[:300]}
         if not 200 <= resp.status_code < 300:
             logger.warning("RAG ingest HTTP %s: %s", resp.status_code, (resp.text or "")[:300])
@@ -113,8 +143,11 @@ def search(query: str, *, repo: str | None = None, kind: str | None = None, tags
     query = (query or "").strip()
     if not query:
         raise ValueError("empty query")
+    from auditor.profile import refuse
+
+    refuse("RAG search (rag-chat searches the suite's collection)")
     if session is None:
-        import requests as session  # noqa: N811
+        import requests as session  # module with the same .post as a Session
 
     headers = {"Content-Type": "application/json"}
     key = os.getenv("RAG_CHAT_API_KEY", "").strip()
@@ -148,6 +181,37 @@ def search(query: str, *, repo: str | None = None, kind: str | None = None, tags
         ) from exc
 
 
+# A hit's fields that quote the scanned repo: wiki prose and pack text cite its code and its findings (#311).
+UNTRUSTED_HIT_FIELDS = ("title", "text", "path")
+
+
+def _hit_field_text(value: Any) -> str:
+    """A hit field's value as text to wrap: a str as is, anything else as JSON."""
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def untrusted_hits(res: dict[str, Any]) -> dict[str, Any]:
+    """*res* (a :func:`search` answer) as an agent may read it: each hit's repo-quoting fields in an untrusted-data
+    block it can't close, and the answer saying once what the blocks are. Every surface that shows hits to an agent
+    (``GET /audit/search``, so MCP ``search``; ``ai-audit search --json``) goes through this."""
+    from auditor import untrusted
+
+    hits = []
+    for h in res.get("hits") or []:
+        if isinstance(h, dict):
+            # every repo-quoting field is wrapped whatever its type: a list, dict or number is
+            # serialized to text first, never passed through raw (pack-ai-code-auditor-a9ffaea3b0)
+            hits.append({**h, **{k: untrusted.block(_hit_field_text(h[k])) for k in UNTRUSTED_HIT_FIELDS
+                                 if h.get(k) is not None and h[k] != ""}})
+        elif isinstance(h, str) and h:
+            hits.append({"text": untrusted.block(h)})
+        # other non-dicts are dropped: they cannot be wrapped field-by-field, and passing them
+        # through would show repo-quoted text to an agent outside an untrusted-data block
+    return {**res, "note": untrusted.NOTE, "hits": hits}
+
+
 # ── Retiring docs ────────────────────────────────────────────────────────────
 #
 # rag-ingest replaces a doc's chunks when the same id is re-sent, and ``POST /delete``
@@ -170,11 +234,14 @@ def delete_documents(doc_ids: list[str], *, source: str = SOURCE, session: Any =
     ids = list(dict.fromkeys(i for i in doc_ids if i))
     if not ids:
         return {"deleted": True, "count": 0, "points": 0}
+    blocked = profile_block(url)
+    if blocked:
+        return {"deleted": False, "count": 0, "error": blocked}
     secret = os.getenv("INGEST_SHARED_SECRET", "")
     if not secret:
         return {"deleted": False, "count": 0, "error": "INGEST_SHARED_SECRET is not set"}
     if session is None:
-        import requests as session  # noqa: N811
+        import requests as session  # module with the same .post as a Session
 
     result: dict[str, Any] = {"deleted": True, "count": 0, "points": 0}
     for start in range(0, len(ids), DELETE_BATCH):
@@ -186,8 +253,8 @@ def delete_documents(doc_ids: list[str], *, source: str = SOURCE, session: Any =
                    "X-Signature": sign(secret, ts, nonce, body)}
         try:
             resp = session.post(url or delete_url(), data=body, headers=headers, timeout=120)
-        except Exception as exc:  # noqa: BLE001 — a transport failure is the result's error, not raised
-            logger.warning("RAG delete failed: %s", exc)
+        except Exception as exc:  # a transport failure is the result's error, not raised
+            logger.warning("RAG delete failed: %s", exc, exc_info=True)
             return {**result, "deleted": False, "error": str(exc)[:300]}
         if not 200 <= resp.status_code < 300:
             hint = " (rag-ingest predates POST /delete, agent-composer#26)" if resp.status_code == 404 else ""

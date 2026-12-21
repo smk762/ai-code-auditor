@@ -1,0 +1,11 @@
+{
+  "list.json": "/audit/findings/list.json",
+  "list-high.json": "/audit/findings/list.json?severity=HIGH",
+  "list-fixed.json": "/audit/findings/list.json?change=fixed",
+  "trends.json": "/audit/findings/trends.json",
+  "detail-101.json": "/audit/findings/101/detail.json",
+  "detail-102.json": "/audit/findings/102/detail.json",
+  "detail-103.json": "/audit/findings/103/detail.json",
+  "detail-2.json": "/audit/findings/2/detail.json",
+  "dropped.json": "/audit/dropped-findings.json"
+}

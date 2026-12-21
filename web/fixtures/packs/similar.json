@@ -1,0 +1,58 @@
+{
+ "available": true,
+ "embedded": true,
+ "matchable": true,
+ "embedder": "example/embed-1",
+ "evidence_only": true,
+ "query": {
+  "pack_id": "pack-forge-0001",
+  "repo": "forge",
+  "statuses": [
+   "resolved"
+  ],
+  "before": "2026-01-10T03:00:00+00:00",
+  "after": null,
+  "max_distance": 0.35,
+  "k": 10
+ },
+ "matches": [
+  {
+   "pack_id": "pack-forge-0900",
+   "repo": "forge",
+   "file_path": "src/store/queue.py",
+   "kind": "nightly",
+   "finding_class": "",
+   "title": "Socket left open after a timeout",
+   "status": "resolved",
+   "severity": "MEDIUM",
+   "detected_at": "2025-12-01T03:00:00+00:00",
+   "resolved_at": "2025-12-11T03:00:00+00:00",
+   "same_file": true,
+   "distance": 0.12,
+   "area_recurrence": true
+  },
+  {
+   "pack_id": "pack-forge-0901",
+   "repo": "forge",
+   "file_path": "src/api/upload.py",
+   "kind": "nightly",
+   "finding_class": "",
+   "title": "Lock file kept after a crash",
+   "status": "resolved",
+   "severity": "MEDIUM",
+   "detected_at": "2025-12-01T03:00:00+00:00",
+   "resolved_at": "2025-12-10T03:00:00+00:00",
+   "same_file": false,
+   "distance": 0.22,
+   "area_recurrence": false
+  }
+ ],
+ "area_recurrence": {
+  "threshold": 0.2,
+  "gate_passes": true,
+  "precision": 0.8,
+  "n": 40,
+  "evidence_only": true,
+  "any": true
+ }
+}

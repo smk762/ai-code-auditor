@@ -45,6 +45,29 @@ def test_item_outcomes_take_the_worst_severity_and_count_false_positives() -> No
     assert {r["arm"]: r["false_positives"] for r in fps} == {"v2": 0, "v3": 1}
 
 
+def test_item_outcomes_normalise_a_missed_issues_severity_as_a_findings() -> None:
+    """A missed issue graded ``NONE`` or outside the scale used to keep that grade, so it weighed nothing (or
+    an unknown amount) while a found issue graded the same counted as LOW."""
+    judgements = {"u1": {"judgement": {
+        "findings": [{"id": "F1", "verdict": "real", "issue_key": "a", "true_severity": "NONE"}],
+        "missed_issues": [{"issue_key": "b", "title": "t", "severity": "NONE"},
+                          {"issue_key": "c", "title": "t", "severity": "SEVERE"}]}}}
+    issues, _ = pg.item_outcomes(judgements, {"u1": {"F1": "v2"}}, ["v2", "v3"])
+    assert issues == [_issue("u1", "a", "LOW", "v2"), _issue("u1", "b", "LOW"), _issue("u1", "c", "LOW")]
+
+
+def test_item_outcomes_skip_an_entry_without_an_issue_key() -> None:
+    """One finding or missed issue with no ``issue_key`` used to raise KeyError and lose every unit's outcomes."""
+    judgements = {"u1": {"judgement": {
+        "findings": [{"id": "F1", "verdict": "real", "true_severity": "HIGH"},
+                     {"id": "F2", "verdict": "real", "issue_key": "sqli", "true_severity": "MEDIUM"}],
+        "missed_issues": [{"title": "no key", "severity": "HIGH"}]}},
+        "u2": {"judgement": {"findings": [], "missed_issues": [{"issue_key": "race", "severity": "HIGH"}]}}}
+    issues, fps = pg.item_outcomes(judgements, {"u1": {"F1": "v2", "F2": "v3"}}, ["v2", "v3"])
+    assert issues == [_issue("u1", "sqli", "MEDIUM", "v3"), _issue("u2", "race", "HIGH")]
+    assert len(fps) == 4
+
+
 def test_a_lost_medium_issue_fails_however_much_is_gained() -> None:
     issues = [*_medium(20, "v2", "v3"), _issue("a", "lost", "MEDIUM", "v2"),
               *(_issue(f"g{i}", "won", "CRITICAL", "v3") for i in range(5))]
@@ -112,6 +135,16 @@ def test_the_trust_gate_is_informational_and_insufficient_without_a_run(tmp_path
     assert pg.latest(tmp_path)["at"] == "2026-12-02"
 
 
+def test_a_gate_report_without_a_time_never_outranks_a_dated_one(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-7c4a88c968: str(None) == "None" sorted after every ISO date, so an undated
+    # report hid every dated one.
+    for name, body in (("a", {"status": "fail"}), ("b", {"at": "2026-12-02", "status": "pass"})):
+        d = tmp_path / "model_eval" / name
+        d.mkdir(parents=True)
+        (d / pg.GATE_NAME).write_text(json.dumps(body))
+    assert pg.latest(tmp_path)["at"] == "2026-12-02"
+
+
 # ── model_eval.py --compare, end to end with a fake model ─────────────────────────────────────────
 
 def _load_eval(monkeypatch):
@@ -132,10 +165,14 @@ REPORTS = {
 SEVERITY = {"a": "HIGH", "b": "MEDIUM", "c": "HIGH", "d": "MEDIUM"}
 
 
-def test_compare_reruns_disagreements_and_judges_blind_to_the_prompts(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("mode", ["sync", "batch"])
+def test_compare_reruns_disagreements_and_judges_blind_to_the_prompts(tmp_path: Path, monkeypatch, mode) -> None:
+    """The same run sent one call at a time (``--sync``) and as Message Batches (the default) reaches the same
+    verdict; batched, each phase is one batch and every reply is in the eval lane at the batch rate."""
     mod = _load_eval(monkeypatch)
     monkeypatch.setattr(mod, "ROOT", tmp_path)
     monkeypatch.setattr(pg, "MIN_MEDIUM", 2)
+    monkeypatch.delenv(mod.EVAL_SYNC_ENV, raising=False)
     units = [CodeUnit(id=u, repo="r", file_path=f"{u}.py", symbol="f", kind="function", language="python",
                       start_line=1, end_line=3, raw_text="def f(x):\n    return run(x)\n") for u in ("u1", "u2", "u3", "u4")]
     monkeypatch.setattr(mod, "sample_units", lambda *a, **k: [(u, str(tmp_path), "briefing") for u in units])
@@ -158,12 +195,30 @@ def test_compare_reruns_disagreements_and_judges_blind_to_the_prompts(tmp_path: 
         return {"cost": 0.001, "text": json.dumps([{"title": k, "severity": SEVERITY.get(k, "LOW"), "line": 2}
                                                    for k in keys])}
 
-    monkeypatch.setattr(mod, "call", fake_call)
+    client = None
+    if mode == "sync":
+        monkeypatch.setattr(mod, "call", fake_call)
+    else:
+        from tests.test_wiki import FakeClient
+
+        arms = {a.name: a for a in mod.ARMS}
+
+        def reply(params):
+            content = params["messages"][0]["content"]
+            schema = (params["output_config"].get("format") or {}).get("schema")
+            arm = mod.JUDGE if schema == mod.JUDGE_SCHEMA else next(
+                arms[n] for n in ("haiku-v2", "haiku-v3") if PROMPTS[arms[n].prompt] in content)
+            return fake_call(None, arm, content, params["max_tokens"], schema)["text"]
+
+        client = FakeClient(reply=reply)
+        monkeypatch.setattr(mod.anthropic, "Anthropic", lambda **k: client)
+        monkeypatch.setattr(mod, "call", lambda *a, **k: pytest.fail("a batched run sends nothing one by one"))
     from auditor import harness_changes as hc
     change = hc.add(tmp_path / "reports", component="scan_prompt", change="v3", rationale=WHY,
                     metric="manual:model_eval.medium_recall", better="up",
                     before={"value": 0.5, "n": 4, "min_n": 2})
-    monkeypatch.setattr(sys, "argv", ["model_eval.py", "--n", "4", "--arms", "haiku-v2,haiku-v3",
+    monkeypatch.setattr(sys, "argv", ["model_eval.py", *(["--sync"] if mode == "sync" else []), "--n", "4",
+                                      "--arms", "haiku-v2,haiku-v3",
                                       "--compare", "haiku-v2:haiku-v3", "--harness-change", change["id"]])
     assert mod.main() == 0
 
@@ -188,3 +243,113 @@ def test_compare_reruns_disagreements_and_judges_blind_to_the_prompts(tmp_path: 
     assert "Prompt gate: haiku-v3 against haiku-v2: **fail**" in (run_dir / "summary.md").read_text()
     [obs] = hc.load(tmp_path / "reports")[0]["observations"]
     assert obs["after"] == {"value": 0.5, "n": 4, "min_n": 2} and obs["source"] == f"model_eval:{run_dir.name}"
+    if mode == "batch":
+        from auditor import spend_ledger
+
+        # review, judge, the disagreements' rerun and their judge: one batch each
+        assert len(client.batches_created) == 4
+        rows = spend_ledger.get_ledger().rows_since(0)
+        assert len(rows) == 8 + 4 + 6 + 3 and all(r[1] == "eval" and r[6] == 1 for r in rows)
+        assert {r[7] for r in rows if r[2] == "claude-haiku-5-5"} == {
+            spend_ledger.cost_usd("claude-haiku-5-5", 2000, 500, batch=True)}
+        assert not list((tmp_path / "reports" / mod.BATCH_SUBDIR).glob("*/_results/*.json"))  # forgotten once written
+
+
+def test_a_missing_outcomes_file_is_refused_not_read_as_nothing_lost(tmp_path: Path, capsys) -> None:
+    """Deciding again without outcomes.jsonl used to weigh no issues at all: a recorded ``fail`` became
+    ``insufficient`` and an empty outcomes file was written over the evidence. Now the gate refuses (exit 2) and
+    rewrites nothing."""
+    issues = [*_medium(20, "v2", "v3"), _issue("a", "lost", "HIGH", "v2")]
+    pg.write(tmp_path, issues, _fps(0, 0), pg.decide(issues, _fps(0, 0), "v2", "v3"))
+    (tmp_path / pg.OUTCOMES_NAME).unlink()
+    before = (tmp_path / pg.GATE_NAME).read_text()
+    assert json.loads(before)["status"] == "fail"
+    assert pg.main([str(tmp_path)]) == 2
+    assert "outcomes" in capsys.readouterr().err
+    assert (tmp_path / pg.GATE_NAME).read_text() == before and not (tmp_path / pg.OUTCOMES_NAME).exists()
+
+
+def test_a_failed_rerun_keeps_the_verdict_insufficient_when_decided_again(tmp_path: Path) -> None:
+    issues = [*_medium(20, "v2", "v3"), _issue("b", "won", "CRITICAL", "v3")]
+    result = pg.decide(issues, _fps(0, 0), "v2", "v3", rerun_failures=["b::v2"])
+    assert result["status"] == "insufficient" and result["rerun_failures"] == ["b::v2"]
+    assert pg.decide(issues, _fps(0, 0), "v2", "v3")["status"] == "pass"
+    pg.write(tmp_path, issues, _fps(0, 0), result)
+    assert pg.main([str(tmp_path)]) == 1
+    assert json.loads((tmp_path / pg.GATE_NAME).read_text())["rerun_failures"] == ["b::v2"]
+
+
+def test_an_issue_lost_in_both_the_sample_and_the_retention_set_blocks_once() -> None:
+    # pack-ai-code-auditor-122227c1d0: blocking took the sample's MEDIUM+ losses, then every retention loss, so an
+    # issue in both was listed twice and the reason said "loses 2" for one issue.
+    issues = [_issue("u", "k", "HIGH", "v2")]
+    retention = [{"unit": f"r{i}", "issue_key": "p", "severity": "MEDIUM", "found_by": ["v2", "v3"], "judged": True}
+                 for i in range(20)] + [{"unit": "u", "issue_key": "k", "severity": "HIGH", "found_by": ["v2"],
+                                        "judged": True}]
+    r = pg.decide(issues, _fps(0, 0), "v2", "v3", retention=retention)
+    assert r["status"] == "fail" and r["blocking"] == ["u::k"] and r["reason"].startswith("loses 1 ")
+
+
+def test_outcomes_skip_a_blank_line_and_refuse_a_row_that_is_not_an_object(tmp_path: Path, capsys) -> None:
+    # pack-ai-code-auditor-f64e602b22: a blank line raised JSONDecodeError and nothing was read.
+    # pack-ai-code-auditor-9a9da8ca78: a JSON list row raised AttributeError on row.pop, a traceback past exit 2.
+    issues = [*_medium(20, "v2", "v3"), _issue("a", "lost", "HIGH", "v2")]
+    pg.write(tmp_path, issues, _fps(0, 0), pg.decide(issues, _fps(0, 0), "v2", "v3"))
+    out = tmp_path / pg.OUTCOMES_NAME
+    out.write_text("\n" + out.read_text() + "\n\n")
+    assert pg.read_outcomes(tmp_path) == (issues, _fps(0, 0))
+    out.write_text(out.read_text() + "[1, 2]\n")
+    assert pg.main([str(tmp_path)]) == 2
+    assert "not a JSON object" in capsys.readouterr().err
+
+
+def test_a_rows_own_type_does_not_replace_the_outcome_kind(tmp_path: Path) -> None:
+    pg.write(tmp_path, [{"id": "i", "type": "noise", "title": "t"}], [{"id": "f", "type": "issue"}],
+             {"status": "pass"})
+    issues, fps = pg.read_outcomes(tmp_path)
+    assert issues == [{"id": "i", "title": "t"}]
+    assert fps == [{"id": "f"}]
+
+
+# ── an arm judged by its own model (#1145) ────────────────────────────────────────────────────────
+
+def _run_eval(mod, tmp_path: Path, monkeypatch, arms: str, compare: str, *flags: str) -> None:
+    unit = CodeUnit(id="u1", repo="r", file_path="u1.py", symbol="f", kind="function", language="python",
+                    start_line=1, end_line=3, raw_text="def f(x):\n    return run(x)\n")
+    monkeypatch.setattr(mod, "ROOT", tmp_path)
+    monkeypatch.setattr(mod, "sample_units", lambda *a, **k: [(unit, str(tmp_path), "briefing")])
+    monkeypatch.setattr(mod.anthropic, "Anthropic", lambda **k: object())
+    nothing = {"judge": {"missed_issues": [], "findings": []}}
+    monkeypatch.setattr(mod, "call", lambda client, arm, *a, **k: {
+        "cost": 0.0, "text": json.dumps(nothing.get(arm.name, []))})
+    monkeypatch.setattr(sys, "argv", ["model_eval.py", "--sync", "--n", "1", "--arms", arms, "--compare", compare, *flags])
+    assert mod.main() == 0
+
+
+def test_a_run_that_judges_its_own_model_says_so_before_spending_and_in_its_results(tmp_path: Path, monkeypatch,
+                                                                                    capsys) -> None:
+    """pack-ai-code-auditor-0d77fa5798: Opus judges and matches, and ``opus-medium`` is an arm. Only runs where that
+    happens are marked, so the mark means something."""
+    mod = _load_eval(monkeypatch)
+    _run_eval(mod, tmp_path, monkeypatch, "haiku-v2,opus-medium", "opus-medium:haiku-v2", "--dry-run")
+    err = capsys.readouterr().err
+    assert "SELF-JUDGED: opus-medium" in err and "the verdict may favour it" in err and "matcher" not in err
+
+    _run_eval(mod, tmp_path / "compared", monkeypatch, "haiku-v2,opus-medium", "opus-medium:haiku-v2")
+    [run_dir] = (tmp_path / "compared" / "reports" / "model_eval").iterdir()
+    assert "**SELF-JUDGED: opus-medium" in (run_dir / "summary.md").read_text()
+    [line] = json.loads((run_dir / pg.GATE_NAME).read_text())["self_judged"]
+    assert "the verdict may favour it" in line
+    assert pg.main([str(run_dir)]) in (0, 1)  # deciding again keeps the mark
+    assert json.loads((run_dir / pg.GATE_NAME).read_text())["self_judged"] == [line]
+
+    _run_eval(mod, tmp_path / "pooled", monkeypatch, "haiku-v2,haiku-v3,opus-medium", "haiku-v2:haiku-v3")
+    [run_dir] = (tmp_path / "pooled" / "reports" / "model_eval").iterdir()
+    [line] = json.loads((run_dir / pg.GATE_NAME).read_text())["self_judged"]
+    assert "pool" in line and "verdict" not in line
+
+    capsys.readouterr()
+    _run_eval(mod, tmp_path / "clean", monkeypatch, "haiku-v2,haiku-v3", "haiku-v2:haiku-v3")
+    [run_dir] = (tmp_path / "clean" / "reports" / "model_eval").iterdir()
+    assert "SELF-JUDGED" not in capsys.readouterr().err + (run_dir / "summary.md").read_text()
+    assert json.loads((run_dir / pg.GATE_NAME).read_text())["self_judged"] == []

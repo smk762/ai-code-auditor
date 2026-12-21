@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from typing import Any
+
+from argus_cortex import timestamps
 
 
 SEVERITY_LEVELS = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
 
 
-def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+def utc_now_iso(timespec: timestamps.TimeSpec = "auto") -> str:
+    """cortex's ``utc_now_iso`` with microseconds kept (``"auto"``), the spelling stored records already use."""
+    return timestamps.utc_now_iso(timespec)
 
 
 @dataclass(slots=True)
@@ -140,7 +142,7 @@ class ImpactResult:
 class ValidationResult:
     """Outcome of running the validation suite (tests/lint) for a repository."""
     passed: bool
-    tool: str            # "pytest" | "npm_checks" | "node_check" | "npm_test" | "go_test" | "cargo_test" | "lint_only" | "skipped"; "+"-joined for a mixed patch ("pytest+npm_checks")
+    tool: str            # "pytest" | "npm_checks" | "node_check" | "npm_test" | "go_test" | "cargo_test" | "lint_only" | "none" (docs/config-only, no root project) | "skipped"; "+"-joined for a mixed patch ("pytest+npm_checks")
     duration_ms: int
     errors: list[str]
     raw_output: str      # truncated stdout + stderr
@@ -150,6 +152,9 @@ class ValidationResult:
     # "errored": [...], "flaky": [...]}), and for npm {"checks": {script: [error ids]}}; not counted against the
     # patch, and listed whole (the notes abbreviate)
     base_failures: dict = field(default_factory=dict)
+    # why each Python project (or test directory) that got lint alone ran no tests ("<label>: <cause>"). Goes into pack
+    # reasons, so into public PR comments: module names only, never a path or installer output
+    lint_only_why: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -162,3 +167,11 @@ class DiffAuditResult:
     generated_at: str = field(default_factory=utc_now_iso)
     # files the model couldn't review (budget, backend, cache-only miss): unknown, never clean
     unreviewed_files: list[str] = field(default_factory=list)
+    # static scanners that failed on the changed files ("<tool>: <why>"): their silence is not a clean result
+    static_failures: list[str] = field(default_factory=list)
+    # files a scanner couldn't analyse ({"tool", "file", "message"}): reported, but the scan still counts
+    static_warnings: list[dict[str, str]] = field(default_factory=list)
+    # a background audit (Message Batches): the batches holding reviews it is waiting for, and the files whose
+    # units are in them (also in unreviewed_files: waiting, not reviewed)
+    pending_batches: list[str] = field(default_factory=list)
+    pending_files: list[str] = field(default_factory=list)

@@ -1,0 +1,34 @@
+import type { Json } from "@/lib/api";
+import { ago } from "@/lib/format";
+
+export type Snapshot = Json<"/audit/timers.json">;
+export type Unit = Snapshot["units"][number];
+
+export const HEALTH: Record<Unit["health"], [label: string, tone: string]> = {
+  ok: ["ok", "ok"], running: ["running", "warn"], warn: ["check", "warn"], fail: ["failed", "critical"], paused: ["paused", ""],
+};
+const TONE: Record<string, string> = { success: "ok", failed: "critical", running: "warn" };
+export const resultTone = (r: string) => TONE[r] ?? "";
+export const shortName = (unit: string) => unit.replace("ai-audit-", "");
+
+/** "in 3 h 20 min": how long until a run, finer than the shared until(), or how long ago one that has passed was. */
+export function untilRun(iso: string, now = Date.now()): string {
+  if (!iso) return "—";
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t)) return "—";
+  const s = Math.round((t - now) / 1000);
+  if (s < 0) return ago(iso, now);
+  if (s < 3600) return `in ${Math.max(1, Math.floor(s / 60))} min`;
+  if (s < 86400) return `in ${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
+  return `in ${Math.floor(s / 86400)} d`;
+}
+
+/** The next job to run. ISO times in one offset sort as text. */
+export const nextUnit = (units: Unit[], now = Date.now()): Unit | undefined =>
+  units.filter((u) => u.next_run && new Date(u.next_run).getTime() > now).sort((a, b) => a.next_run.localeCompare(b.next_run))[0];
+
+/** A job's own "more" link: a path on this site, never an address from outside it. */
+export const sitePath = (link: string | null | undefined): string | null => (/^\/[a-z]/.test(link ?? "") ? link ?? null : null);
+
+/** A job has no page of its own: its address is the list with it open. */
+export const jobUrl = (unit: string) => `/ui/timers?open=${encodeURIComponent(unit)}`;

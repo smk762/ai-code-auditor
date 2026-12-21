@@ -75,12 +75,16 @@ class FakeClient:
                 return SimpleNamespace(processing_status="ended", request_counts=SimpleNamespace(processing=0))
 
             def results(self, bid):
-                for r in outer.pending.pop(bid, []):
-                    if r["custom_id"] in outer.fail_ids:
-                        res = SimpleNamespace(type="errored", error=SimpleNamespace(type="api_error"))
-                    else:
-                        res = SimpleNamespace(type="succeeded", message=_msg(outer.reply(r["params"]), r["params"]["model"]))
-                    yield SimpleNamespace(custom_id=r["custom_id"], result=res)
+                # Like the real API: an ended batch's results can be re-read, and an unknown id fails loudly.
+                requests = outer.pending.get(bid)
+                if requests is None:
+                    raise KeyError(bid)
+                return (SimpleNamespace(custom_id=r["custom_id"], result=_result(r)) for r in requests)
+
+        def _result(r):
+            if r["custom_id"] in outer.fail_ids:
+                return SimpleNamespace(type="errored", error=SimpleNamespace(type="api_error"))
+            return SimpleNamespace(type="succeeded", message=_msg(outer.reply(r["params"]), r["params"]["model"]))
 
         class _Stream:
             def __init__(self, params):
@@ -97,6 +101,15 @@ class FakeClient:
                 return _msg(outer.reply(self.params), self.params["model"])
 
         self.messages = SimpleNamespace(batches=_Batches(), stream=lambda **p: _Stream(p))
+
+
+def test_fake_batch_results_rereadable_and_unknown_id_raises() -> None:
+    batches = FakeClient(reply=lambda p: "a").messages.batches
+    bid = batches.create([{"custom_id": "c0", "params": _req(0).params}]).id
+    assert [r.custom_id for r in batches.results(bid)] == ["c0"]
+    assert [r.custom_id for r in batches.results(bid)] == ["c0"]
+    with pytest.raises(KeyError):
+        batches.results("msgbatch_missing")
 
 
 def _req(i: int, model="claude-haiku-5-5", est=0.01) -> Request:
@@ -135,6 +148,27 @@ def test_note_key_matches_eval_cache_and_legacy_notes_are_reused(tmp_path: Path)
     jobs, cached, _ = notes_mod.scan_notes(repo, out)
     assert jobs == [] and cached == 1
     assert notes_mod.load_notes(repo, out)[0]["summary"] == "s"
+
+
+def test_notes_never_read_or_write_outside_the_notes_dir(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-b4e6848926
+    repo_dir = tmp_path / "svc"
+    repo_dir.mkdir()
+    (repo_dir / "app.py").write_text(APP)
+    repo = RepoConfig("../outside", str(repo_dir))
+    out = tmp_path / "reports"
+    notes_mod.notes_dir(out).mkdir(parents=True)
+    outside = out / "wiki" / "outside"
+    outside.mkdir(parents=True)
+    key = notes_mod.note_key("app.py", APP)
+    (outside / f"{key}.json").write_text(json.dumps({"path": "app.py", "summary": "leaked", "role": "r",
+                                                     "key_symbols": [], "interfaces": [], "dependencies": []}))
+    jobs, cached, _ = notes_mod.scan_notes(repo, out)
+    assert cached == 0 and jobs
+    job = notes_mod.NoteJob("../outside", "app.py", APP, key)
+    assert notes_mod.save_note(job, json.dumps({"summary": "s", "role": "r", "key_symbols": [],
+                                                "interfaces": [], "dependencies": []}), out) is False
+    assert not (outside / f"{key}.json").read_text().startswith('{"summary": "s"')
 
 
 def test_save_note_rejects_bad_replies(tmp_path: Path) -> None:
@@ -222,7 +256,7 @@ def test_runner_harvests_batches_from_an_interrupted_run(tmp_path: Path) -> None
     assert len(fake.batches_created) == 1  # harvested, never resubmitted
 
 
-def test_runner_retries_errored_results_and_checks_budget(tmp_path: Path, monkeypatch) -> None:
+def test_runner_retries_errored_results_and_checks_budget(tmp_path: Path, monkeypatch, set_limits) -> None:
     reqs = [_req(1), _req(2)]
     fake = FakeClient(reply=lambda p: "ok", fail_ids={reqs[1].custom_id})
     results, st = Runner(tmp_path, client=fake, poll_s=0).run("t", reqs)
@@ -231,7 +265,7 @@ def test_runner_retries_errored_results_and_checks_budget(tmp_path: Path, monkey
     _, st2 = Runner(tmp_path, client=fake, poll_s=0).run("t", reqs)
     assert st2.reused == 1 and st2.submitted == 1
 
-    monkeypatch.setenv("AI_AUDIT_BUDGET_WIKI_USD", "0.5")
+    set_limits({"spend.lanes.wiki_usd": 0.5})
     with pytest.raises(BudgetExceeded):
         Runner(tmp_path, client=fake, poll_s=0).run("t", [_req(9, est=1.0)])
     assert len(fake.batches_created) == 2  # nothing submitted over budget
@@ -334,10 +368,36 @@ def test_dry_run_prices_without_calls(ecosystem: Path) -> None:
         build(["off"], ecosystem, dry_run=True)
 
 
-def test_build_stops_cleanly_when_over_budget(ecosystem: Path, monkeypatch) -> None:
+def test_build_stops_cleanly_when_over_budget(ecosystem: Path, monkeypatch, set_limits) -> None:
     from wiki.build import build
 
-    monkeypatch.setenv("AI_AUDIT_BUDGET_WIKI_USD", "0.0001")
+    set_limits({"spend.lanes.wiki_usd": 0.0001})
     fake = FakeClient()
     rep = build(["svc"], ecosystem, runner=Runner(ecosystem, client=fake, poll_s=0))
     assert "wiki notes" in rep.stopped and not fake.batches_created
+
+
+def test_an_unharvested_batch_keeps_its_money_reserved_for_other_runs(tmp_path: Path, monkeypatch, set_limits) -> None:
+    """#411: the wiki lane was checked against recorded spend only, so a second process saw a submitted
+    batch's money as free until the harvest charged it."""
+    set_limits({"spend.lanes.wiki_usd": 1.5})
+    fake = FakeClient(reply=lambda p: "late answer")
+    first = Runner(tmp_path, client=fake, poll_s=0)
+    first._harvest = lambda *a, **k: False  # submitted, not ended yet
+    first.run("t", [_req(1, est=1.0)])
+    assert get_ledger().reserved("wiki") == pytest.approx(1.0)
+
+    other = Runner(tmp_path / "other", client=fake, poll_s=0)
+    with pytest.raises(BudgetExceeded):
+        other.run("t", [_req(2, est=1.0)])  # $1.00 recorded + reserved would pass the old check (0 spent)
+    assert len(fake.batches_created) == 1
+
+    Runner(tmp_path, client=fake, poll_s=0).run("t", [_req(1, est=1.0)])  # harvests and charges it
+    assert get_ledger().reserved("wiki") == 0
+
+
+def test_errored_and_unsent_requests_free_their_reservation(tmp_path: Path) -> None:
+    reqs = [_req(1), _req(2)]
+    fake = FakeClient(reply=lambda p: "ok", fail_ids={reqs[1].custom_id})
+    Runner(tmp_path, client=fake, poll_s=0).run("t", reqs)
+    assert get_ledger().reserved("wiki") == 0

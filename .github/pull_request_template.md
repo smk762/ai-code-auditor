@@ -1,3 +1,25 @@
+<!-- pr-schema:v1 -->
+<!-- Draft PR? Add a "**Draft:** evidence|sensitive|blocked" line and a "> [!IMPORTANT]" waiting-on callout above the table. -->
+
+| Field | Value |
+|---|---|
+| **Status** | `ready` |
+| **Kind** | `feature` |
+| **Waiting on** | `none` |
+| **Sensitive** | `no` |
+| **Evidence** | `tests` |
+| **Dependencies** | `none` |
+| **ADR** | `n/a` |
+| **Origin** | `human` |
+
+## Summary
+
+- 
+
+## Verification
+
+- 
+
 <!-- ai-audit:pr-template:start -->
 ### Audit packs
 

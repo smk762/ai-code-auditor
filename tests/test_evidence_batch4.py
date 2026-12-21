@@ -25,7 +25,7 @@ def test_patch_file_names_are_never_pytest_options(tmp_path: Path, monkeypatch) 
                         subprocess.CompletedProcess(cmd, 0, "", ""))
     files = ["-pevil/test_a.py", "--rootdir=/x_test.py", "tests/test_b.py"]
     evidence._pytest(tmp_path, Path(sys.executable), files, 30)
-    cmd = seen[0]
+    cmd = seen[0][seen[0].index("pytest"):]  # past the network-isolation wrapper's own "--" (#274)
     assert "--" in cmd and cmd[cmd.index("--") + 1:] == files
 
 

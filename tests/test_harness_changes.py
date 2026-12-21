@@ -105,6 +105,18 @@ def test_a_manual_metric_is_observed_by_hand_only(tmp_path: Path) -> None:
     assert row["verdict"] == "as_expected"
 
 
+def test_a_gate_metric_never_takes_a_typed_in_value(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-0afe4d4650: a gate metric's verdict rests on the gate's reading, so a value given by
+    hand (the CLI's --value) is refused; only the nightly passes a reading on."""
+    _gates(tmp_path, scan__persistence=(0.73, 15, 10, ">="))
+    c = _add(tmp_path)
+    with pytest.raises(hc.HarnessChangeError, match="gate metric"):
+        hc.observe(tmp_path, c["id"], after={"value": 0.99, "n": 500, "min_n": 10})
+    assert hc.load(tmp_path)[0]["observations"] == []
+    hc.observe(tmp_path, c["id"], after={"value": 0.8, "n": 20, "min_n": 10}, source="nightly")
+    assert len(hc.load(tmp_path)[0]["observations"]) == 1
+
+
 def test_nightly_observes_when_due_retries_thin_samples_weekly_and_stops_once_decided(tmp_path: Path) -> None:
     _gates(tmp_path, scan__persistence=(0.73, 15, 10, ">="))
     c = _add(tmp_path)
@@ -139,7 +151,7 @@ def test_report_and_endpoint(tmp_path: Path, monkeypatch) -> None:
 
     from auditor import audit_api
 
-    monkeypatch.setattr(audit_api, "_output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     body = TestClient(audit_api.app).get("/audit/trust/harness-changes.json").json()
     assert len(body["changes"]) == 2
 
@@ -188,6 +200,17 @@ def test_a_counted_gate_is_judged_on_resolutions_since_the_change_once_there_are
     assert hc.observe_due(tmp_path, now=T0 + timedelta(days=6))["decided"] == 1
 
 
+def test_a_counted_gate_without_a_min_n_still_needs_a_resolution(tmp_path: Path, monkeypatch) -> None:
+    _gates(tmp_path, evidence__lint_only=(0.02, 40, 0, "<="))
+    c = _add(tmp_path, metric="evidence.lint_only", expect="hold", component="evidence_bar")
+    _events(monkeypatch, [(T0 - timedelta(days=1), "lint")])  # before the change: it doesn't count
+    reading, ready = hc.after_reading(tmp_path, c, now=T0 + timedelta(days=4))
+    assert not ready and reading["n"] == 0 and reading["value"] is None and reading["status"] == "insufficient"
+    _events(monkeypatch, [(T0 + timedelta(days=1), "repro")])
+    reading, ready = hc.after_reading(tmp_path, c, now=T0 + timedelta(days=4))
+    assert ready and reading["n"] == 1 and reading["status"] == "measured"
+
+
 def test_a_counted_gate_short_of_its_sample_at_the_ceiling_is_insufficient_for_good(
         tmp_path: Path, monkeypatch) -> None:
     _gates(tmp_path, evidence__waiver_rate=(0.1, 40, 20, "<="))
@@ -219,6 +242,93 @@ def test_the_report_says_each_changes_window_and_when_it_gives_up(tmp_path: Path
     _gates(tmp_path, evidence__lint_only=(0.02, 40, 20, "<="), scan__persistence=(0.9, 600, 500, ">="))
     _add(tmp_path, metric="evidence.lint_only", expect="hold")
     _add(tmp_path, metric="scan.persistence", change="rolling")
-    rolling, counted = hc.report(tmp_path, now=T0)["changes"]
+    by_metric = {c["metric"]: c for c in hc.report(tmp_path, now=T0)["changes"]}  # by name, never by list order
+    counted, rolling = by_metric["evidence.lint_only"], by_metric["scan.persistence"]
     assert (counted["window"], rolling["window"]) == ("since_change", "rolling")
     assert datetime.fromisoformat(counted["give_up_after"]) - T0 == hc.CEILING and rolling["give_up_after"] is None
+
+
+# ── #636: which gap a change targets ─────────────────────────────────────────────────────────────────
+def test_a_change_may_name_its_gulf_and_the_report_counts_verdicts_by_gulf(tmp_path: Path) -> None:
+    _gates(tmp_path, scan__persistence=(0.73, 15, 10, ">="))
+    spec = _add(tmp_path, gulf="specification")
+    _add(tmp_path, change="add worked examples", gulf="generalization", now=T0 + timedelta(hours=1))
+    _add(tmp_path, change="older entry, no gulf", now=T0 + timedelta(hours=2))
+    assert spec["gulf"] == "specification" and "gulf" not in hc.load(tmp_path)[2]
+    hc.observe(tmp_path, spec["id"], now=T0 + timedelta(days=20))
+    rep = hc.report(tmp_path, now=T0 + timedelta(days=20))
+    assert rep["by_gulf"]["specification"]["no_change"] == 1
+    assert rep["by_gulf"]["generalization"]["waiting"] == 1 and rep["by_gulf"]["unset"]["waiting"] == 1
+    assert sum(sum(s.values()) for s in rep["by_gulf"].values()) == sum(rep["counts"].values())
+
+
+def test_an_unknown_gulf_is_refused_and_the_cli_passes_it_through(tmp_path: Path, monkeypatch, capsys) -> None:
+    _gates(tmp_path, scan__persistence=(0.73, 15, 10, ">="))
+    with pytest.raises(hc.HarnessChangeError, match="gulf must be one of"):
+        _add(tmp_path, gulf="vibes")
+    assert hc.load(tmp_path) == []
+
+    import sys
+
+    import cli
+
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["ai-audit", "harness-change", "add", "--component", "scan_prompt", "--change",
+                                      "say what a finding must cite", "--why", WHY, "--metric", "scan.persistence",
+                                      "--gulf", "specification"])
+    cli.main()
+    assert hc.load(tmp_path)[0]["gulf"] == "specification"
+    monkeypatch.setattr(sys, "argv", ["ai-audit", "harness-change", "list"])
+    cli.main()
+    assert "specification: 1 waiting" in capsys.readouterr().out
+
+
+SHARE = {"rate": True, "threshold": 0.2}
+
+
+@pytest.mark.parametrize("gate, before, after, want", [
+    (SHARE, (0.0586, 3552), (0.0608, 970), "as_expected"),   # hc-20261216-b286a0, recorded as contrary
+    (SHARE, (0.0875, 2799), (0.1579, 114), "contrary"),      # hc-20261130-271086
+    (SHARE, (0.1438, 1655), (0.1800, 1328), "contrary"),     # hc-20261207-2aa157
+    ({"rate": True, "threshold": 0.0}, (0.0, 18), (0.0556, 18), "contrary"),  # no failure is tolerated: one counts
+    ({"rate": False, "threshold": 0.2}, (0.0586, 3552), (0.0608, 970), "contrary"),
+    (None, (0.0586, 3552), (0.0608, 970), "contrary"),
+])
+def test_a_share_gates_small_move_is_chance_unless_no_failure_is_tolerated(gate, before, after, want) -> None:
+    b, a = ({"value": v, "n": n, "min_n": 5} for v, n in (before, after))
+    change = {"better": "down", "expect": "hold", "before": b}
+    assert hc.verdict(change, a, hc.share_margin(gate, b, a)) == want
+
+
+@pytest.mark.parametrize("after, want", [((0.0623, 2498), "as_expected"), ((0.0832, 2498), "contrary")])
+def test_a_running_totals_margin_is_only_what_its_added_rows_explain(tmp_path: Path, after, want) -> None:
+    """gc.reopen_rate at 7.24% of 1,519: 979 more rows at 10% take it to 8.3%, which two separate samples would excuse."""
+    _gates(tmp_path, gc__reopen_rate=(0.0724, 1519, 20, "<="))
+    t0 = hc.REDEFINED["gc.reopen_rate"]
+    c = _add(tmp_path, metric="gc.reopen_rate", expect="hold", now=t0)
+    path = tmp_path / REPORT_NAME
+    path.write_text(json.dumps({"gates": [{"id": "gc.reopen_rate", "value": after[0], "n": after[1], "min_n": 20,
+                                           "op": "<=", "threshold": 0.1, "rate": True, "status": "pass"}]}))
+    row = hc.observe(tmp_path, c["id"], now=t0 + timedelta(days=15))
+    assert row["verdict"] == want and 0.005 < row["margin"] < 0.0108
+    b, a = ({"value": v, "n": n} for v, n in ((0.0724, 1519), after))
+    assert hc.share_margin({"rate": True, "threshold": 0.1}, b, a) > 0.0108
+
+
+@pytest.mark.parametrize("metric", sorted(hc.REDEFINED))
+def test_a_gate_redefined_since_a_changes_baseline_gives_it_no_verdict(tmp_path: Path, metric) -> None:
+    """trust.regressed fell from 6.0% to 3.7% because it began to count less, and would have read as a gain."""
+    when = hc.REDEFINED[metric]
+    _gates(tmp_path, **{metric.replace(".", "__"): (0.06, 5000, 20, "<=")})
+    old = _add(tmp_path, metric=metric, now=when - timedelta(hours=1))
+    new = _add(tmp_path, metric=metric, now=when)
+    _gates(tmp_path, **{metric.replace(".", "__"): (0.03, 7000, 20, "<=")})
+    report = tmp_path / REPORT_NAME  # when it was measured: a point gate waits for a measurement after the change
+    report.write_text(json.dumps({**json.loads(report.read_text()), "at": (when + timedelta(days=1)).isoformat()}))
+    counts = hc.observe_due(tmp_path, now=when + timedelta(days=40))
+    assert counts["redefined"] == 1 and counts["observed"] == 1
+    with pytest.raises(hc.HarnessChangeError, match="redefined"):
+        hc.observe(tmp_path, old["id"], now=when + timedelta(days=40))
+    rows = {c["id"]: c for c in hc.report(tmp_path)["changes"]}
+    assert "redefined" in rows[old["id"]]["unjudgeable"] and rows[old["id"]]["latest"] is None
+    assert rows[new["id"]]["state"] == "as_expected" and not rows[new["id"]]["unjudgeable"]

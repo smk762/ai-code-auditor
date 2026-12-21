@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import safe_join
+
 from auditor.contracts import Finding
 
 logger = logging.getLogger(__name__)
@@ -90,7 +92,7 @@ def run_scanners(repo_path: str | Path, output_dir: str | Path) -> ScannerResult
         # A scan that never ran must not read as a clean one.
         errors.append("run-scanners.sh missing")
         for name in SCANNER_TOOLS:
-            (output_dir / f"{name}.sarif").write_text(
+            safe_join(output_dir, f"{name}.sarif", label="sarif").write_text(
                 '{"version":"2.1.0","runs":[]}\n', encoding="utf-8"
             )
 
@@ -117,6 +119,11 @@ def run_scanners(repo_path: str | Path, output_dir: str | Path) -> ScannerResult
                     exit_codes[k.strip()] = int(v.strip())
                 except ValueError:
                     pass
+    # 127 is the script's mark for a scanner that isn't on PATH (and osv-scanner's own
+    # "general error"): either way that tool didn't scan, so the run is incomplete.
+    for tool in SCANNER_TOOLS:
+        if exit_codes.get(tool) == 127:
+            errors.append(f"{tool} not installed or failed (exit 127)")
     if run_rc is not None and (run_rc != 0 or errors):
         exit_codes["run-scanners"] = run_rc if run_rc != 0 else 1
     if errors:
@@ -261,8 +268,13 @@ def _int_or_zero(value: Any) -> int:
         return 0
 
 
-def load_dispositions(path: str | Path = "security/dispositions.yaml") -> dict[str, dict[str, Any]]:
-    p = Path(path)
+def load_dispositions(path: str | Path | None = None) -> dict[str, dict[str, Any]]:
+    """Scanner dispositions by fingerprint: ``security/dispositions.yaml``, or an audit profile's own
+    ``dispositions.yaml`` (the suite's decisions never mute a profile's findings)."""
+    from auditor.profile import active
+
+    prof = active()
+    p = Path(path or (prof.dir / "dispositions.yaml" if prof else "security/dispositions.yaml"))
     if not p.exists():
         return {}
     import yaml

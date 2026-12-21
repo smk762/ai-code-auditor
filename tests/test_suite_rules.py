@@ -106,21 +106,29 @@ def test_fixtures_survive_output_of_the_wrong_shape(tmp_path: Path, printed: str
 def test_taxonomy_maps_every_suite_guard_rule() -> None:
     tax = fc.taxonomy()
     assert set(tax.static_rules["suite"]) == {"missing-timeout", "predictable-tmp", "request-path-to-fs",
-                                              "request-url-outbound", "token-compare", "agpl-import"}
+                                              "request-url-outbound", "token-compare", "agpl-import",
+                                              "admin-fail-open", "data-path-join",
+                                              "inter-path-join",  # #791 (argus-ci#135)
+                                              "urllib-scheme-allowlist",  # #771; these three ship in argus-ci v1.2.0
+                                              "blocking-in-async", "handler-scans-all"}
     assert all(tax.get(c).guard != "none" for c in tax.static_rules["suite"].values())
 
 
-def test_suite_packs_get_their_class_without_a_model(tmp_path: Path) -> None:
+@pytest.mark.parametrize("rule,path,cls", [
+    ("token-compare", "app/auth.py", "secret_exposure"),
+    ("inter-path-join", "app/store.py", "path_traversal"),  # #791: argus-ci#135's rule, live on its dev
+])
+def test_suite_packs_get_their_class_without_a_model(tmp_path: Path, rule: str, path: str, cls: str) -> None:
     d = packs_dir(tmp_path)
     d.mkdir(parents=True)
     (d / "p1.yaml").write_text(json.dumps({
         "work_item_id": "p1", "kind": "nightly", "status": "open", "repo": {"name": "r"},
-        "narrative": {"title": "token-compare: A secret is compared with ==", "description": "d"},
-        "provenance": {"source": "suite", "finding_id": "suite:token-compare:app/auth.py:12"}}))
+        "narrative": {"title": f"{rule}: a suite rule hit", "description": "d"},
+        "provenance": {"source": "suite", "finding_id": f"suite:{rule}:{path}:12"}}))
     rep = pack_classes.run(tmp_path, runner_factory=lambda: pytest.fail("no model call for a static rule"))
     assert rep["written"] == 1 and rep["classified_now"] == 0
     got = load_pack(tmp_path, "p1")["governance"]["finding_class"]
-    assert got["id"] == "secret_exposure" and got["by"] == "static:suite"
+    assert got["id"] == cls and got["by"] == "static:suite"
 
 
 def test_catalogue_is_read_from_dev_not_the_checkout(tmp_path: Path, monkeypatch) -> None:
@@ -182,3 +190,19 @@ def test_export_content_matches_the_tree_it_is_cached_under(tmp_path: Path, monk
     d = suite_rules.export_catalogue(m, tmp_path / "cache")
     assert d is not None and d.parent.name == v1_tree[:16]
     assert (d / "check.py").read_text() == "print('v1')\n"
+
+
+def test_this_repo_runs_the_suite_rules_in_ci_pinned_with_a_baseline() -> None:
+    """#771: this repo runs argus-ci's suite-rules workflow like the argus-* repos. It is called at a commit sha on
+    every push and PR (the workflow reads its catalogue at that same commit), and the committed baseline records
+    the rules it was written with, so a hit outside it fails and the PR ratchet can only shrink it."""
+    import re
+
+    root = Path(__file__).resolve().parents[1]
+    wf = (root / ".github" / "workflows" / "suite-rules.yml").read_text()
+    calls = re.findall(r"uses:\s*smk762/argus-ci/\.github/workflows/suite-rules\.yml@(\S+)", wf)
+    assert calls and all(re.fullmatch(r"[0-9a-f]{40}", c) for c in calls), calls
+    assert re.search(r"^\s+pull_request:", wf, re.M) and re.search(r"^\s+push:", wf, re.M)
+    assert "rules-ref" not in wf and "paths:" not in wf  # the whole repo, against the catalogue at the pin
+    base = json.loads((root / ".suite-rules-baseline.json").read_text())
+    assert base["rules"] and {"rule", "path", "text", "count"} >= set().union(*map(set, base["entries"]))

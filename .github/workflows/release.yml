@@ -1,0 +1,133 @@
+name: Release
+
+# Builds and pushes the container image to GHCR and publishes a GitHub Release
+# with notes from CHANGELOG.md on every v* tag.
+#
+# ai-code-auditor runs as a Docker Compose service / local checkout rather than
+# a PyPI library, so this workflow publishes the container image and GitHub
+# Release only (no PyPI jobs).
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  publish-image:
+    runs-on: ubuntu-latest
+    outputs:
+      final: ${{ steps.tag.outputs.final }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Classify tag
+        id: tag
+        run: |
+          # Only a final vX.Y.Z tag moves `latest` and `X.Y`; pre-releases (v0.4.0-rc.1, v0.4.0rc1) do not.
+          if echo "$GITHUB_REF_NAME" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "final=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "final=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Container metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/ai-code-auditor
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          # Disable automatic `latest=auto`: PEP 440 pre-releases (e.g. v0.4.0rc1) parse as loose semver
+          # without triggering strict semver.prerelease(), so gate both `X.Y` and `latest` on `final`.
+          flavor: |
+            latest=false
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ steps.tag.outputs.final == 'true' }}
+            type=raw,value=latest,enable=${{ steps.tag.outputs.final == 'true' }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile
+          # Dockerfile installs micromamba/linux-64 and docker/geo/geo-linux-64.lock (amd64 only).
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  github-release:
+    # Runs last so the Release appears only once the image is on GHCR.
+    runs-on: ubuntu-latest
+    needs: publish-image
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Extract release notes from CHANGELOG.md
+        env:
+          IS_FINAL: ${{ needs.publish-image.outputs.final }}
+        run: |
+          if [ ! -f CHANGELOG.md ]; then
+            echo "::error::CHANGELOG.md is missing"
+            exit 1
+          fi
+          extract_section() {
+            HEAD="## [$1]" awk '
+              index($0, ENVIRON["HEAD"]) == 1 {found = 1; next}
+              found && (/^## \[/ || /^\[[^]]+\]:[[:space:]]/) {exit}
+              found
+            ' CHANGELOG.md
+          }
+          version="${GITHUB_REF_NAME#v}"
+          extract_section "$version" > notes.md
+          # Final vX.Y.Z releases must have their own section; pre-releases (e.g. server_tag.py's
+          # automated vX.Y.Z-rc.N tags on dev) fall back to [Unreleased] when no RC section exists.
+          if ! grep -q '[^[:space:]]' notes.md && [ "$IS_FINAL" != "true" ]; then
+            extract_section "Unreleased" > notes.md
+          fi
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::CHANGELOG.md has no section for ${version}"
+            exit 1
+          fi
+
+      - name: Create or update the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IS_FINAL: ${{ needs.publish-image.outputs.final }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          args=(--verify-tag --title "$tag" --notes-file notes.md)
+          if [ "$IS_FINAL" != "true" ]; then
+            args+=(--prerelease)
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # Re-run of the workflow: refresh notes rather than failing.
+            gh release edit "$tag" --notes-file notes.md
+          else
+            gh release create "$tag" "${args[@]}"
+          fi

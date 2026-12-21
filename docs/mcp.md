@@ -1,7 +1,7 @@
 # MCP server
 
 The audit API serves the agent pack loop as MCP tools at `/mcp`: fetch a bundle, claim a pack, validate a patch, get
-the commit trailers, search the wiki and say why a pack couldn't be fixed. It is the same flow as
+the commit trailers, search the wiki, say why a pack couldn't be fixed, and register the PR you opened. It is the same flow as
 [AGENTS.md](../AGENTS.md) describes over HTTP, with typed arguments and errors that say what to do next.
 
 ## Connect a client
@@ -11,10 +11,18 @@ your local `.env`.
 
 ```bash
 claude mcp add --transport http --scope user ai-audit "$AI_AUDIT_PUBLIC_BASE_URL/mcp" \
-  --header "X-API-Token: $AI_AUDIT_API_TOKEN"
+  --header "X-API-Token: $AI_AUDIT_AGENT_TOKEN"
 ```
 
 Any MCP client that speaks streamable HTTP works the same way: point it at `/mcp` and send the token header.
+
+- **Whose token.** Only the models in `agent_tokens.LISTED_MODELS` work packs; every surface that hands agents the
+  loop lists them (or points at the served flow that does), and tells an agent on any other model to stop and ask the
+  user to switch, not to ask for a token.
+  An agent's own work-scoped token (`ai-audit agent-token add --agent <listed agent id> --scope work --suite-line`,
+  kept as `AI_AUDIT_AGENT_TOKEN`), never the shared `AI_AUDIT_API_TOKEN`: that one is for people and the CLI (#270).
+  The API then knows which agent made each change and can revoke one agent alone. The pack loop's sessions get
+  their own agent's token in their environment (`auditor/pack_loop.py`), for the curl hand-off.
 
 - **Auth.** Read-only tools need no token, like the GET routes they wrap. Tools that change state forward the
   connection's `X-API-Token` (or `X-Auth-Code`, or `Authorization: Bearer`) to the route's own check, so without it
@@ -28,9 +36,27 @@ Any MCP client that speaks streamable HTTP works the same way: point it at `/mcp
   tool timeout to match (Claude Code: `MCP_TOOL_TIMEOUT`, in milliseconds), and don't call it again while one may
   still be running.
 
+## Clear packs from an IDE
+
+`/mcp__ai-audit__clear_packs high 44` in Claude Code (arguments in order: severity, count, repo) loads the
+`clear_packs` prompt: the agent works the repo of its checkout one pack at a time, asking `packs_next` for each, until
+44 are taken, none is left, or a stop condition holds, and ends with a tally. `/mcp__ai-audit__clear_packs` alone
+works every severity until none is left. The same text is `GET /audit/work/clear-packs?severity=&count=&repo=&format=text`
+for an agent without MCP, and the work page's "Clear packs from an IDE" form shows both lines. Cursor lists MCP
+prompts as a supported capability; where it offers no way to pick one, paste the curl line instead.
+
 ## Tools
 
-Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when this list drifts from it.
+Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when this list drifts from it. The API's
+`/ui/mcp` page shows the same tools with each argument's type and default.
+
+### `cleanup_status()`
+
+**Read-only.** The cleanup crew's bots on the host. Every 5 minutes: conflict_resolution_bot, red_ci_bot, review_bot and merge_bot (which asks the server to merge green PRs). Daily: issues_audit_bot (which open issues look fixed or stale). Each with whether it is on, its standing, its last pass, and why it left each PR it left.
+
+### `merge_decide(repo, pr)`
+
+**Read-only.** Whether the agent behind PR pr may merge it: its rank (report, pr, merge), may_merge, sensitive and the reason, derived on the server from the PR on GitHub and the validate_patch run that resolved packs on its exact diff (derived says what was found). Nothing you send but the repo and the PR number counts. route says whether the server's merge route would merge it now, a person's merge grant included: route.would_merge true (and you are route.agent) means call merge_pr; the route still checks route.not_checked (PR state, CI on the head) itself. Otherwise the PR waits for a person: say why in one line, from route.reasons. Never merge any other way.
 
 ### `pack_brief(pack_id)`
 
@@ -44,26 +70,82 @@ Generated from the server by `python scripts/gen_mcp_docs.py`; a test fails when
 
 **Read-only.** List packs by repo, status (comma-separated: open, claimed, in_progress, unverified, resolved, wontfix, obsolete), kind or a substring of id/title/path. packs_bundle is the better start.
 
+### `packs_next(repo, severity, skip)`
+
+**Read-only.** The next pack to take in repo, one at a time (the clear_packs loop): the most severe open pack the nightly loop would pick, with its brief, how many eligible packs are left per severity (remaining), and what it held back (a fixed comparison sample's packs, stale claims, your skip list). none says why there is nothing to take. It claims nothing: claim it with pack_set_status, and on a 409 ask again with the pack in skip.
+
 ### `pr_summary(packs, evidence, waiver, agent)`
 
-**Read-only.** The commit trailer block (Pack:, Evidence:, Class:, Agent:) for a fix and the table for the PR's "Audit packs" section. evidence is the kind validate_patch reported (e.g. repro).
+**Read-only.** The commit trailer block (Pack:, Evidence:, Class:, Agent:) for a fix, the title for its commit subject and PR (built from server-side facts, never the finding's title), and the table for the PR's "Audit packs" section. evidence is the kind validate_patch reported (e.g. repro).
+
+### `render_issue_body(problem, type, priority, areas, status, blocked_by, linked, acceptance_criteria, references)`
+
+**Read-only.** Render a v1 structured GitHub issue body with top-of-body metadata table and acceptance criteria (#1458).
+
+### `render_pr_body(summary, kind, draft, draft_reasons, waiting_on, waiting_detail, sensitive, evidence, dependencies, adr, origin, verification, packs, risks)`
+
+**Read-only.** Render a v1 structured PR body with top-of-body status card, draft callout, and derived labels (#1458).
 
 ### `search(q, repo, kind, top_k)`
 
-**Read-only.** Semantic search over the repos' wiki sections (kind "wiki") and agent packs (kind "agent_coding_pack"). Wiki text cites [path:Lx-Ly]: open the cited lines to confirm.
+**Read-only.** Semantic search over the repos' wiki sections (kind "wiki") and agent packs (kind "agent_coding_pack"). Wiki text cites [path:Lx-Ly]: open the cited lines to confirm. For the whole page of a wiki hit fetch its markdown_url; its url is a web page that needs a browser.
+
+### `tag_decide(repo, level)`
+
+**Read-only.** Whether the server's tag route would tag repo at level (nightly, rc or release) now, and why or why not: would_tag, the tag and commit it would use, the person's tag grant that covers it, and every refusal code with its reason, read from GitHub and the server's own records. Only confirmed harm (a revert, or a fix-forward a person labelled harmful) refuses; facts.harm counts the packs that came back and the fix-forwards waiting for a label, which don't. not_checked lists what only the act checks. Never make a nightly-* or v* tag any other way: tags come only from the tag route.
+
+### `triage_list(repo, kind, limit)`
+
+**Read-only.** The tasks most worth an interactive session in repo (omit: every repo), best first. kind: urgent (one CRITICAL or HIGH pack), file (a file with many open packs, worth one PR), person (a change the nightly loop may not make). Any task with a why, urgent ones included, needs a person and a harness-change record: agree it with the user first. reported counts a task's packs an agent already called false_positive, too_big or blocked_by_env: read the brief's feedback before taking one. Each task has its pack ids; about describes the tasks by number. To pick one up, call work_handoff with its ids and repo and follow the prompt. This claims nothing.
+
+### `unblock_list()`
+
+**Read-only.** The PRs you opened that are blocked: red CI, a conflict with dev, or waiting only on the pre-merge review. Like works on like: an agent sees and takes only its own PRs, fixes and reviews alike. Each item has its state, its lease, and its steps; prompt is the whole procedure. Claim one with unblock_claim before working on it.
 
 ### `work_handoff(ids, repo)`
 
 **Read-only.** Instructions for working the given packs (comma-separated ids, any kind; the 25 most severe per repo are handed over): the same text the work and findings pages copy for a person to paste. With repo, ids from other repos are skipped; without it, each repo gets its own part. prompt is the instructions, ids the packs handed over, skipped the ones left out and why (not open or unverified, another repo, unknown, over the cap).
 
-### `pack_feedback(pack_id, category, message, agent)`
+### `cleanup_run(bot)`
 
-**Changes state (needs the token).** Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test could reproduce it, the tests can't run (blocked_by_env), it needs more than one PR (too_big), or the brief is unclear. message (10-2000 chars) says what you saw and tried. The next agent sees it in the brief. It never changes the pack's status, so release your claim separately.
+**Changes state (needs the token).** Ask for one bot's next pass (within 5 minutes; issues_audit_bot's is daily) to skip its wait: between two sessions on a PR, two asks for its merge, or for enough merged PRs. It starts nothing itself: the bot's switch, the day cap, the leases and each PR's number of attempts still hold.
+
+### `merge_pr(repo, pr)`
+
+**Changes state (needs the token).** Ask the server to merge your own PR into dev. It merges with its own GitHub identity only when decide (or a person's merge grant) allows it for the agent whose token validated the diff, and that is you; the PR is open, not a draft, based on dev, mergeable, CI is green on the head decide judged, and the repo's CI counts as a merge signal. The merge is pinned to that head, so a push in between fails it. Answers merged and the merge sha, or every reason it refused; attribution says which agent your connection's token is. A refusal is the answer: don't work around it.
+
+### `pack_feedback(pack_id, category, message, agent, copied_from)`
+
+**Changes state (needs the token).** Say why you couldn't fix a pack, before you move on: the finding is wrong (false_positive), no test could reproduce it, the tests can't run (blocked_by_env), the fix lives in another repo (blocked_on_repo: name it; later hand-offs leave the pack out), it needs more than one PR (too_big), dev already has the fix (already_fixed), our own tools or instructions failed you (harness_problem), or the brief is unclear. message (10-2000 chars) says what you saw and tried. The next agent sees it in the brief. It never changes the pack's status, so release your claim separately. Also call it, fixed or not, when the flagged code copies a pattern from elsewhere in the repo: category root_example, copied_from the repo-relative path:line of the original, so the root gets fixed, not each copy.
 
 ### `pack_set_status(pack_id, status, note, force)`
 
 **Changes state (needs the token).** Claim a pack before working on it ("claimed"), mark it "in_progress", release it ("open"), or close it as "wontfix" with a note saying why. A claim fails when another agent holds the pack: pick another. force takes a claim over; use it only for your own earlier claim. A pack resolves only through validate_patch, never here.
 
-### `validate_patch(repo, patch, pack_id, pack_ids, pack_tests, evidence_waiver, base_ref, agent)`
+### `pr_opened(repo, pr)`
 
-**Changes state (needs the token).** Apply a unified diff to a clean copy of the repo's dev tip and run its tests, before and after. With pack_id (or pack_ids, up to 25), a pass resolves each pack only with evidence; otherwise it becomes unverified and pack.reason says what's missing. For a bug or security pack, include a test that fails on dev and passes with the fix. pack_tests names each pack's tests when they live outside a file named for its module. evidence_waiver (20+ chars) says why no test can exercise it. base_ref is the dev commit a fix that already merged was built on. agent is who made the fix, as `<tool>:<model>`. Takes up to several minutes; don't call it again while one may still be running.
+**Changes state (needs the token).** Register the PR you just opened, with your own agent token. The server takes the agent from the token, never from this call or the PR text, checks on the forge that the PR exists and is open against dev, and appends a record: agent, repo, PR, head sha, time, and whether a pack backs it. A second call keeps the first record and logs the attempt. Information only: it does not merge the PR and does not change merge trust.
+
+### `tag_repo(repo, level)`
+
+**Changes state (needs the token).** Ask the server to tag repo at level: nightly (dev's tip, nightly-YYYY-MM-DD), rc (an aged nightly, vX.Y.Z-rc.N) or release (main's merge commit of a person-merged dev to main PR, vX.Y.Z). It tags with its own GitHub identity only when a person's live tag grant covers the repo at that level and every condition of the level holds now; it never merges anything. Answers tagged, the tag and the commit, or every reason it refused. Your work token may call it, but who asks decides nothing: call it only when a person or your task asks for a tag and tag_decide answers would_tag (the nightly step asks every night on its own). Never make a nightly-* or v* tag any other way. A refusal is the answer: don't work around it.
+
+### `unblock_claim(repo, pr, release, lease_token)`
+
+**Changes state (needs the token).** Take the lease on one of your blocked PRs before working on it; its answer's `token` releases it when you are done (release=true, lease_token=that token). A 409 means another session holds it: take the next. Only the PR's author may claim it. Push fixes to the PR's own head branch, never a new PR.
+
+### `validate_patch(repo, patch, pack_id, pack_ids, pack_tests, evidence_waiver, base_ref, agent, way_in)`
+
+**Changes state (needs the token).** Apply a unified diff to a clean copy of the repo's dev tip and run its tests, before and after. With pack_id (or pack_ids, up to 25), a pass resolves each pack only with evidence; otherwise it becomes unverified and pack.reason says what's missing. For a bug or security pack, include a test that fails on dev and passes with the fix. pack_tests names each pack's tests when they live outside a file named for its module. way_in says, per pack, where the failing input comes from and which code lets it through (recorded with the evidence). evidence_waiver (20+ chars) says why no test can exercise it. base_ref is the dev commit a fix that already merged was built on. agent is who made the fix, as `<tool>:<model>`. A patch that re-lands what a recent revert removed stays unverified, waiver or not, until a person reviews it against the revert's reason; that review can't be sent through this tool. Takes up to several minutes; don't call it again while one may still be running.
+
+## Prompts
+
+A prompt is a ready-made instruction the client fills in and sends as your message. Claude Code lists each as a slash command, `/mcp__ai-audit__<name>`, its arguments given in order after it.
+
+### `/mcp__ai-audit__clear_packs [severity] [count] [repo]`
+
+Work a repo's audit packs one at a time until a count, nothing left, or a stop condition: next pack, claim, fix, validate_patch, PR, CI, merge only through merge_pr. Arguments: severity (critical, high, medium, low, all), count (a number, or all), repo (default: your checkout's). Pass help, or a bad argument, for the usage.
+
+- `severity`: critical, high, medium, low or all (default)
+- `count`: packs to take; all or empty: until none is left
+- `repo`: the repo; empty: the one your checkout is of

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from auditor import audit_api, mcp_server
+from auditor import agent_tokens, audit_api, mcp_server
 from auditor.agent_pack import load_pack, rebuild_index, write_pack
 from tests.test_agent_pack import _client, _mk_pack
 
@@ -58,8 +58,13 @@ def test_a_write_tool_is_refused_without_the_token_and_works_with_it(mcp, monkey
     monkeypatch.setenv("AI_AUDIT_API_TOKEN", "tok")
     err, text = _call(mcp, "pack_set_status", pack_id="pack-one", status="claimed")
     assert err and "X-API-Token" in text
+    assert "AI_AUDIT_AGENT_TOKEN" in text and "AI_AUDIT_API_TOKEN" not in text  # an agent's own token (#270)
     assert load_pack(tmp_path, "pack-one")["status"] == "open"
     err, text = _call(mcp, "pack_set_status", token="tok", pack_id="pack-one", status="claimed", note="agent X")
+    assert err and "AI_AUDIT_AGENT_TOKEN" in text  # the shared token never claims
+    assert load_pack(tmp_path, "pack-one")["status"] == "open"
+    own = agent_tokens.add("claude-code:claude-opus-5.5", "work")
+    err, text = _call(mcp, "pack_set_status", token=own, pack_id="pack-one", status="claimed", note="agent X")
     assert not err, text
     assert load_pack(tmp_path, "pack-one")["status"] == "claimed"
 
@@ -67,7 +72,7 @@ def test_a_write_tool_is_refused_without_the_token_and_works_with_it(mcp, monkey
 def test_a_held_claim_says_to_pick_another_pack(mcp) -> None:
     assert not _call(mcp, "pack_set_status", pack_id="pack-one", status="claimed")[0]
     err, text = _call(mcp, "pack_set_status", pack_id="pack-one", status="claimed")
-    assert err and "already claimed" in text and "Pick another pack" in text
+    assert err and "already claimed" in text and "pick another pack" in text.lower()
 
 
 def test_a_pack_cannot_be_resolved_except_through_validate_patch(mcp, tmp_path: Path) -> None:
@@ -124,6 +129,11 @@ def test_this_module_never_imports_the_api() -> None:
     ("pack_set_status", {"pack_id": "pack-one", "status": "claimed"}),
     ("validate_patch", {"repo": "argus-cortex", "patch": "diff --git a/x b/x\n", "pack_id": "pack-one"}),
     ("pack_feedback", {"pack_id": "pack-one", "category": "other", "message": "a reason long enough"}),
+    ("merge_pr", {"repo": "argus-cortex", "pr": 7}),
+    ("tag_repo", {"repo": "argus-cortex", "level": "nightly"}),
+    ("pr_opened", {"repo": "argus-cortex", "pr": 7}),
+    ("unblock_claim", {"repo": "argus-cortex", "pr": 7}),
+    ("cleanup_run", {"bot": "red_ci_bot"}),
 ])
 def test_every_write_tool_needs_the_token(mcp, monkeypatch, name: str, args: dict) -> None:
     assert mcp_server.TOOLS[name] == "write"
@@ -137,3 +147,63 @@ def test_every_write_tool_is_covered_by_the_token_test() -> None:
 
     src = inspect.getsource(test_every_write_tool_needs_the_token)
     assert {n for n, r in mcp_server.TOOLS.items() if r == "write"} <= set(re.findall(r'\("(\w+)", \{', src))
+
+
+def test_validate_patch_does_not_offer_the_reland_review(mcp) -> None:
+    # pack-ai-code-auditor-341edcc4c2: the tool forwarded reland_reviewed, a person's note, for any agent to send.
+    tools = {t["name"]: t for t in _rpc(mcp, "tools/list")["tools"]}
+    assert "reland_reviewed" not in tools["validate_patch"]["inputSchema"].get("properties", {})
+
+
+def test_a_call_past_its_deadline_fails_instead_of_hanging(monkeypatch) -> None:
+    """pack-ai-code-auditor-0e804731da: httpx's ASGITransport enforces none of the client's timeouts, so a
+    slow route held the tool call for as long as it ran, whatever timeout_s said."""
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    async def slow_app(scope, receive, send):
+        await asyncio.sleep(3)
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/plain")]})
+        await send({"type": "http.response.body", "body": b"late"})
+
+    monkeypatch.setattr(mcp_server._State, "app", slow_app)
+    ctx = SimpleNamespace(request_context=SimpleNamespace(request=None))
+    began = time.monotonic()
+    with pytest.raises(mcp_server.ModelFacingError, match="no answer within"):
+        asyncio.run(mcp_server._call(ctx, "GET", "/audit/slow", timeout_s=0.2))
+    assert time.monotonic() - began < 2
+
+
+def test_the_web_apps_mcp_page_has_every_tool_its_arguments_and_this_servers_url(mcp, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_PUBLIC_BASE_URL", "https://audit.test")
+    d = mcp.get("/audit/mcp.json").json()
+    listed = {t["name"]: t for t in _rpc(mcp, "tools/list")["tools"]}
+    assert {t["name"]: {a["name"] for a in t["arguments"]} for t in d["tools"]} == {
+        name: set(t["inputSchema"]["properties"]) for name, t in listed.items()}
+    assert {t["name"] for t in d["tools"] if not t["read_only"]} == {n for n, kind in mcp_server.TOOLS.items() if kind == "write"}
+    assert d["endpoint"] == "https://audit.test/mcp" and d["endpoint"] in d["connect_html"]
+    assert "$AI_AUDIT_PUBLIC_BASE_URL/mcp" not in d["connect_html"] and 'href="../' not in d["connect_html"]
+
+
+def test_the_ui_page_uses_the_requests_own_base_without_a_public_one(mcp, monkeypatch) -> None:
+    monkeypatch.delenv("AI_AUDIT_PUBLIC_BASE_URL", raising=False)
+    assert mcp.get("/audit/mcp.json").json()["endpoint"] == "http://testserver/mcp"
+
+
+def test_the_image_carries_the_doc_the_ui_page_renders() -> None:
+    from auditor import ui_mcp
+
+    assert ui_mcp.DOC.is_file() and "\n## Tools\n" in ui_mcp.DOC.read_text(encoding="utf-8")
+    dockerfile = (ui_mcp.DOC.parents[1] / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY docs/mcp.md /app/docs/mcp.md" in dockerfile
+
+
+@pytest.mark.parametrize("pack_id", ["pack-one/../pack-two", "../packs/pack-two", ".."])
+def test_a_pack_id_never_moves_the_call_to_another_route(mcp, pack_id) -> None:
+    """pack-ai-code-auditor-67d69796b8: the id is one path segment, so `/`, `..` and `#` can't retarget the POST."""
+    err, _ = _call(mcp, "pack_feedback", pack_id=pack_id, category="cant_reproduce",
+                   message="No input reaches the cited branch; the caller validates it.", agent="claude-code")
+    assert err
+    _, text = _call(mcp, "pack_brief", pack_id="pack-two")
+    assert "cant_reproduce" not in text

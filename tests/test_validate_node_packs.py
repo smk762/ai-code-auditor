@@ -78,8 +78,12 @@ def test_env_gap_only_when_the_scripts_own_command_is_missing(tmp_path: Path) ->
     assert cause(tmp_path, "typecheck", "sh: 1: tsc: not found\n")
     assert cause(tmp_path, "test", "bash: line 1: vitest: command not found\n")
     assert cause(tmp_path, "test", "env: node: No such file or directory\n")
+    # GNU env on a UTF-8 locale quotes the missing command with U+2018/U+2019, not ASCII quotes.
+    assert cause(tmp_path, "test", "/usr/bin/env: ‘node’: No such file or directory\n")
+    assert cause(tmp_path, "test", "env: ‘node’: No such file or directory\n")
     assert not cause(tmp_path, "test", " FAIL src/a.test.ts\nsh: 1: helper-tool: not found\n")
     assert not cause(tmp_path, "test", "Error: Cannot find module 'x'\nsh: 1: tsc: not found\n")
+    assert not cause(tmp_path, "test", " FAIL src/a.test.ts\n  spawn failed: env: node: No such file or directory\n")
 
 
 def test_symlinked_manifest_is_never_followed(tmp_path: Path, monkeypatch) -> None:  # e2c5a85d21
@@ -165,3 +169,83 @@ def test_odd_package_json_shapes_mean_no_checks(tmp_path: Path, pkg: str) -> Non
     _write(tmp_path, {"package.json": pkg})
     assert validate_node.project_checks(tmp_path) == []
     assert validate_node._env_gap_is_the_cause(tmp_path, "test", "sh: 1: vitest: not found") is False
+
+
+def _gap_project(root: Path, test_cmd: str) -> None:
+    pkg = {"name": "web", "version": "1.0.0", "private": True, "scripts": {"lint": "node -e 0", "test": test_cmd}}
+    lock = {"name": "web", "version": "1.0.0", "lockfileVersion": 3, "requires": True,
+            "packages": {"": {"name": "web", "version": "1.0.0"}}}
+    _write(root, {"package.json": json.dumps(pkg), "package-lock.json": json.dumps(lock),
+                  "src/a.ts": "export const a = 1;\n"})
+
+
+@needs_npm
+def test_a_check_the_patch_makes_unrunnable_is_a_failure(tmp_path: Path) -> None:  # b654cfe5e2
+    base, patched = tmp_path / "base", tmp_path / "patched"
+    _gap_project(base / "web", "node -e 0")
+    _gap_project(patched / "web", "ai-audit-no-such-tool run")  # "sh: 1: ...: not found" only with the patch
+    out = validate_node.validate_node_projects(patched, ["web/src/a.ts"], cache_dir=tmp_path / "node",
+                                               base_tree=lambda: base, timeout_s=60)
+    (_, res), = out.ran
+    assert not res.passed, out.notes
+    assert "can't start with this patch" in res.raw_output
+
+    # The base can't start it either: an environment gap, skipped as before.
+    _gap_project(base / "web", "ai-audit-no-such-tool run")
+    out = validate_node.validate_node_projects(patched, ["web/src/a.ts"], cache_dir=tmp_path / "node",
+                                               base_tree=lambda: base, timeout_s=60)
+    (_, res), = out.ran
+    assert res.passed and any("can't run here, skipped" in n for n in out.notes), out.notes
+
+
+@needs_npm
+@pytest.mark.parametrize("base", ["none", "no_project"])
+def test_a_check_that_cannot_start_with_no_base_to_compare_is_unvalidated(tmp_path: Path, base: str) -> None:
+    # a62b342984: with nothing to compare, the gap may be the patch's own (a renamed command), so it isn't skipped
+    patched = tmp_path / "patched"
+    _gap_project(patched / "web", "ai-audit-no-such-tool run")
+    (tmp_path / "base").mkdir()
+    base_tree = None if base == "none" else (lambda: tmp_path / "base")
+    out = validate_node.validate_node_projects(patched, ["web/src/a.ts"], cache_dir=tmp_path / "node",
+                                               base_tree=base_tree, timeout_s=60)
+    assert any("test can't start here" in u for u in out.unvalidated), (out.unvalidated, out.notes)
+    assert not any("can't run here, skipped" in n for n in out.notes), out.notes
+
+
+def test_the_new_errors_header_survives_a_full_length_output(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-0619bca650: the output is already at the limit when the patch's new errors are named
+    above it; the header (what the patch broke) is kept and the old output's head gives way."""
+    from collections import Counter
+
+    from auditor.contracts import ValidationResult
+
+    full = "x" * validate_node._OUTPUT_LIMIT
+    res = ValidationResult(passed=False, tool=validate_node.TOOL, duration_ms=1, errors=["lint"], raw_output=full)
+    base = ValidationResult(passed=False, tool=validate_node.TOOL, duration_ms=1, errors=["lint"], raw_output="b")
+    monkeypatch.setattr(validate_node, "_run_on_base", lambda *a: (tmp_path, base))
+    monkeypatch.setattr(validate_node, "error_ids",
+                        lambda _s, out, _r: Counter({"a.ts TS2322": 1} if out == full else {}))
+    got = validate_node._against_base("lint", ["npm", "run", "lint"], tmp_path, tmp_path, lambda: tmp_path,
+                                      tmp_path, 30, res, ".", [])
+    assert got.raw_output.startswith("new lint errors from this patch: a.ts TS2322\n")
+    assert len(got.raw_output) == validate_node._OUTPUT_LIMIT and got.raw_output.endswith("x")
+
+
+@needs_npm
+def test_node_missing_inside_a_running_check_is_not_an_env_gap(tmp_path: Path) -> None:
+    # pack-ai-code-auditor-14a63e05a0: the unanchored pattern matched nested env output
+    script = (
+        'console.log(" FAIL src/a.test.ts\\n  spawn failed: env: node: No such file or directory");\n'
+        "process.exit(1);\n"
+    )
+    pkg = {"name": "web", "version": "1.0.0", "private": True, "scripts": {"test": "node nest.mjs"}}
+    lock = {"name": "web", "version": "1.0.0", "lockfileVersion": 3, "requires": True,
+            "packages": {"": {"name": "web", "version": "1.0.0"}}}
+    _write(tmp_path / "web", {"package.json": json.dumps(pkg), "package-lock.json": json.dumps(lock),
+                              "nest.mjs": script, "src/a.ts": "export const a = 1;\n"})
+    out = validate_node.validate_node_projects(tmp_path, ["web/src/a.ts"], cache_dir=tmp_path / "node",
+                                               timeout_s=60)
+    assert out.ran, (out.notes, out.unvalidated)
+    (_, res), = out.ran
+    assert not res.passed, out.notes
+    assert not any("can't start here" in u for u in out.unvalidated)

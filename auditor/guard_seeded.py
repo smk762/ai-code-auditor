@@ -20,13 +20,21 @@ guards) close no children, so nothing else measures them. This eval does, for ev
    the planted tree as the "before" side). Either is ``caught``; neither is ``missed``. A check that
    can't run (no ruff, no test results, a clean test that fails) makes the seed ``invalid``, which
    is never counted as caught or missed.
+6. **Redraw a site the rule skips.** A shared rule may leave a folder out on purpose (argus-ci's
+   ``data-path-join`` skips ``scripts/``). When a seed is missed but the rule hits the very same text
+   under a neutral path, only the location hid it, so the seed moves to another file and the site left
+   is kept in ``skipped_sites``: the eval says nothing about that place. After ``SITE_DRAWS`` such
+   sites the miss stands. That bounds the tries, not how much a rule may skip: one that skips half the
+   repo still passes a seed about 7 times in 8. If the rule can't run under the neutral path, nothing
+   shows the location hid the seed, so the miss stands where it was planted and its note says so.
 
 A seed may also carry **variants** (#155), planted at its site and kept apart from the seeds, so
 ``guards.seeded_recall`` means what it always did:
 
 * ``dodges``: the same defect rewritten so a shallow check may lose it. The guard must still fire. A
   dodge counts only when its seed was caught; a guard blind to the seed wasn't dodged.
-* ``fixes``: the defect is gone. The guard must stay silent; firing is a false alarm.
+* ``fixes``: the defect is gone. The guard must stay silent; firing is a false alarm. When every
+  file drawn for the seed was skipped, silence there is ``invalid``: the rule never looked.
 
 They feed the informational gates ``guards.dodge_recall`` and ``guards.fix_silence``.
 
@@ -51,11 +59,16 @@ from typing import Any
 
 import yaml
 
+from argus_cortex.fs import PathRefused, safe_join
+
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
 RESULT_NAME = "guard_seeded.json"
+SITE_DRAWS = 3  # files a seed is tried in while the guard's rule skips each by its path
+_NEUTRAL_PATH = "seeded_probe.py"  # at the root, in no folder a rule could leave out
+_NO_PROBE = "the rule couldn't run under a neutral path to tell whether it skips this file, so the miss stands"
 SEEDS_PATH = Path(__file__).resolve().parents[1] / "config" / "guard_seeds.yaml"
 _SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", "fixtures", "build", "dist"}
 
@@ -133,8 +146,13 @@ def _plantable(tree: Path, rel: str, exclude: set[str]) -> bool:
         return False
     if _SKIP_DIRS.intersection(p.parts[:-1]) or any(part.startswith(".") for part in p.parts[:-1]):
         return False
-    f = tree / rel
-    if f.is_symlink() or not f.is_file():
+    if (tree / rel).is_symlink():
+        return False
+    try:  # links followed, a linked directory on the way included: the seed is planted inside the tree only
+        f = safe_join(tree, rel, label="seed file")
+    except PathRefused:
+        return False
+    if not f.is_file():
         return False
     try:
         ast.parse(f.read_text(encoding="utf-8"))
@@ -219,6 +237,7 @@ def trace_proof(tree: Path, proof_test: str, *, venv_cache: Path, timeout_s: int
         loose_test_deps,
         project_root,
         stub_version_files,
+        tests_only_project,
     )
 
     if not proof_test.endswith(".py"):
@@ -226,7 +245,7 @@ def trace_proof(tree: Path, proof_test: str, *, venv_cache: Path, timeout_s: int
     tree_r = tree.resolve()
     root = project_root(tree, proof_test).resolve()
     rel = str((tree / proof_test).resolve().relative_to(root))
-    python, err = ensure_test_venv(root, venv_cache, None if _has_project(root) else loose_test_deps(root, [rel]))
+    python, err = ensure_test_venv(root, venv_cache, None if _has_project(root) and not tests_only_project(root) else loose_test_deps(root, [rel]))
     if python is None:
         return Trace(note=f"test env did not build: {err[:200]}")
     stub_version_files(root)
@@ -266,6 +285,7 @@ class SeedResult:
     note: str = ""
     code: str = ""
     of: str = ""         # for a variant: the seed it rewrites
+    skipped_sites: list[str] = field(default_factory=list)  # drawn first, but the rule leaves them out by path
 
 
 @dataclass
@@ -358,22 +378,39 @@ def eval_guard(pack: str, cls: str, repo: str, rec: dict[str, Any], mirror: Path
             return g
         g.status = "ok"
         for seed in seeds:
-            site = rng.choice(sites)
-
-            def check(s: Seed, at: str = site) -> SeedResult:
+            def check(s: Seed, at: str) -> SeedResult:
                 return _check_seed(s, clean, Path(tmp), at, tests, rule, runner, rule_runner)
-            base_result = check(seed)
+
+            site = rng.choice(sites)
+            base_result = check(seed, site)
+            skipped: list[str] = []
+            while base_result.status == "missed" and rule:
+                skips = _rule_skips_site(seed, clean, site, rule, rule_runner)
+                if skips is None:
+                    base_result.note = _NO_PROBE
+                if not skips:
+                    break
+                skipped.append(site)
+                left = [s for s in sites if s not in skipped]
+                if len(skipped) == SITE_DRAWS or not left:
+                    base_result.note = f"the rule skips every file tried: {', '.join(skipped)}"
+                    break
+                site = rng.choice(left)
+                base_result = check(seed, site)
+            base_result.skipped_sites = skipped
             g.seeds.append(base_result)
             for variant in seed.dodges:
                 if base_result.status == "caught":
-                    r = check(variant)
+                    r = check(variant, site)
                 else:
                     r = SeedResult(seed=variant.id, file=site, status="invalid",
                                    note=f"its seed {seed.id} was {base_result.status}, so nothing was dodged")
                 r.of = seed.id
                 g.dodges.append(r)
             for variant in seed.fixes:
-                r = check(variant)
+                r = check(variant, site)
+                if r.status == "missed" and site in skipped:
+                    r.status, r.note = "invalid", f"the rule skips {site}, so its silence says nothing"
                 r.of = seed.id
                 g.fixes.append(r)
     return g
@@ -388,6 +425,17 @@ def _through_symlink(root: Path, rel: str) -> bool:
         if p.is_symlink():
             return True
     return not (root / rel).resolve().is_relative_to(root.resolve())
+
+
+def _rule_skips_site(seed: Seed, clean: Path, site: str, rule: dict[str, Any], rule_runner: Any) -> bool | None:
+    """Whether the rule leaves *site* out by its path: no hit under *site*, and a hit under a neutral path.
+    None when the rule can't run on either path, which is never "no hits"."""
+    planted_src, first, last = plant((clean / site).read_text(encoding="utf-8"), seed)
+    real_hits = rule_runner(planted_src, site, rule)
+    neutral_hits = rule_runner(planted_src, _NEUTRAL_PATH, rule)
+    if real_hits is None or neutral_hits is None:
+        return None
+    return not any(first <= h.line <= last for h in real_hits) and any(first <= h.line <= last for h in neutral_hits)
 
 
 def _check_seed(seed: Seed, clean: Path, work: Path, site: str, tests: list[str], rule: dict[str, Any] | None,
@@ -451,11 +499,11 @@ def _check_seed(seed: Seed, clean: Path, work: Path, site: str, tests: list[str]
 
 
 def run(output_dir: str | Path | None = None, *, packs_from: str | Path | None = None,
-        mirrors_path: str | Path = "config/repo_mirrors.yaml", seeds_path: str | Path = SEEDS_PATH,
+        mirrors_path: str | Path | None = None, seeds_path: str | Path = SEEDS_PATH,
         statuses: tuple[str, ...] = ("proven",), runner: Any = None, tracer: Tracer | None = None,
         rule_runner: Any = None, seed: str | None = None) -> dict[str, Any]:
     """Plant every seed for each guard's class and record what its check caught."""
-    from auditor.class_packs import _default_runner
+    from auditor.class_packs import default_runner
     from auditor.pack_gc import mirror_paths
 
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
@@ -464,7 +512,7 @@ def run(output_dir: str | Path | None = None, *, packs_from: str | Path | None =
     y, w, _ = now.isocalendar()
     seed = seed or f"{y}-W{w:02d}"
     venv = Path(os.getenv("AI_AUDIT_VALIDATE_VENV_DIR") or out / "_validate_venvs")
-    runner = runner or _default_runner(out)
+    runner = runner or default_runner(out)
     tracer = tracer or (lambda tree, test: trace_proof(tree, test, venv_cache=venv))
     seeds = load_seeds(seeds_path)
     mpaths = mirror_paths(mirrors_path)
@@ -475,8 +523,8 @@ def run(output_dir: str | Path | None = None, *, packs_from: str | Path | None =
         try:
             guards.append(eval_guard(pack, cls, repo, rec, mpaths.get(repo), seeds.get(cls, []), runner=runner,
                                      tracer=tracer, rng=rng, rule_runner=rule_runner))
-        except Exception as exc:  # noqa: BLE001 — one guard's breakage is recorded, not fatal to the eval
-            logger.warning("guard seeded eval: %s %s failed: %s", pack, repo, exc)
+        except Exception as exc:  # one guard's breakage is recorded, not fatal to the eval
+            logger.warning("guard seeded eval: %s %s failed: %s", pack, repo, exc, exc_info=True)
             guards.append(GuardResult(pack=pack, repo=repo, cls=cls, proof_status=str((rec.get("proof") or {})
                                       .get("status") or ""), commit=str(rec.get("commit") or ""), status="invalid",
                                       note=f"eval crashed: {str(exc)[:300]}"))

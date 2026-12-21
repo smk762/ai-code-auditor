@@ -145,6 +145,18 @@ def test_plan_puts_prerequisites_first_even_across_repos():
     assert plan[order.index("argus-mint#30")]["unblocks"] == ["argus-assay#10"]
 
 
+def test_cycle_break_picks_a_pr_on_the_cycle_not_one_waiting_on_it():
+    # A (90) waits on B; B (50) and C (40) wait on each other. Breaking at A would put it before B.
+    def waiting(n: int, score: float, on: int) -> PrIntel:
+        return _pr("r", n, score=score, next_action=f"Wait for r#{on}; then merge",
+                   blockers=[pr_intel.Blocker(kind="depends_on", detail="", ref=f"r#{on}")])
+
+    a, b, c = waiting(1, 90, 2), waiting(2, 50, 3), waiting(3, 40, 2)
+    plan = resolution_plan([a, b, c])
+    assert [s["ref"] for s in plan] == ["r#2", "r#1", "r#3"]  # once B is in, A and C are both ready
+    assert [s["action"].startswith("Break cycle") for s in plan] == [True, False, False]
+
+
 # ── fetching ──────────────────────────────────────────────────────────────────
 
 
@@ -175,6 +187,80 @@ def test_fetch_retries_while_mergeable_unknown():
     assert len(calls) == 2
     assert prs[0].mergeable == "CONFLICTING"
     assert prs[0].failed_checks == [{"name": "lint", "url": "u"}] and prs[0].pending_checks == 1
+
+
+def test_fetch_pages_every_open_pr_and_issue() -> None:
+    # pack-ai-code-auditor-13a871544a: first: 50 / first: 100 silently dropped the rest.
+    # Issue pages are keyed on issueAfter, not prAfter: the second issue appears only for cursor i1.
+    calls = []
+
+    def _issue(number: int, title: str) -> dict:
+        return {"number": number, "title": title, "url": "u", "body": "",
+                "createdAt": NOW.isoformat(), "updatedAt": NOW.isoformat(),
+                "labels": {"nodes": []}, "blockedBy": {"nodes": []}, "blocking": {"nodes": []}}
+
+    def gql(query, variables):
+        calls.append(variables)
+        second_pr = variables.get("prAfter") == "c1"
+        second_issue = variables.get("issueAfter") == "i1"
+        return {"repository": {"defaultBranchRef": {"name": "dev"},
+                               "pullRequests": {"pageInfo": {"hasNextPage": not second_pr,
+                                                             "endCursor": None if second_pr else "c1"},
+                                                "nodes": [_node(2 if second_pr else 1, "MERGEABLE")]},
+                               "issues": {"pageInfo": {"hasNextPage": not second_issue,
+                                                       "endCursor": None if second_issue else "i1"},
+                                          "nodes": [_issue(10, "page-two") if second_issue else _issue(9, "i")]}}}
+
+    prs, issues = pr_intel.fetch_repo(gql, "r", "smk762/r", retry_wait_s=0)
+    assert [p.number for p in prs] == [1, 2]
+    assert [i.number for i in issues] == [9, 10]
+    assert any(c.get("prAfter") == "c1" for c in calls)
+    assert any(c.get("issueAfter") == "i1" for c in calls)
+
+
+def test_partial_graphql_errors_are_not_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    # pack-ai-code-auditor-13d47e7f97: HTTP 200 with data and errors used to keep the data
+    class _Resp:
+        def read(self):
+            return json.dumps({"data": {"repository": {}}, "errors": [{"message": "rate limited"}]}).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(pr_intel.http_open, "urlopen", lambda *a, **k: _Resp())
+    with pytest.raises(RuntimeError, match="rate limited"):
+        pr_intel.github_graphql("t")("query { x }", {})
+
+
+def _refused(*paths: list[str]) -> pr_intel.GraphQLError:
+    return pr_intel.GraphQLError([{"type": "FORBIDDEN", "path": p, "locations": [{"line": 22, "column": 5}],
+                                   "message": "Resource not accessible by personal access token"} for p in paths])
+
+
+def test_a_repo_whose_issues_the_token_may_not_read_still_lists_every_pr():
+    def gql(query, variables):
+        if variables["withIssues"]:
+            raise _refused(["repository", "issues"])
+        second = variables["prAfter"] == "c1"
+        return {"repository": {"defaultBranchRef": {"name": "dev"}, "pullRequests": {
+            "pageInfo": {"hasNextPage": not second, "endCursor": "c1"}, "nodes": [_node(2 if second else 1, "MERGEABLE")]}}}
+
+    report = build_report([("private", "smk762/private")], gql, now=NOW, retry_wait_s=0)
+    assert sorted(p["number"] for p in report["prs"]) == [1, 2]
+    assert report["issues_unread"] == ["private"] and report["errors"] == [] and report["issues"] == []
+
+
+@pytest.mark.parametrize("paths", [[["repository"]], [["repository", "issues"], ["repository", "pullRequests"]]])
+def test_any_other_refusal_is_still_an_error_in_plain_words(paths):
+    def gql(query, variables):
+        raise _refused(*paths)
+
+    report = build_report([("private", "smk762/private")], gql, now=NOW, retry_wait_s=0)
+    assert report["errors"] == [{"repo": "private", "error": "Resource not accessible by personal access token"}]
+    assert report["issues_unread"] == []
 
 
 def test_build_report_records_repo_errors_and_counts():
@@ -275,14 +361,13 @@ def test_wrapup_cache_respects_kill_switch(tmp_path: Path, monkeypatch: pytest.M
 # ── API ───────────────────────────────────────────────────────────────────────
 
 
-def test_api_dashboard_and_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_the_api_serves_the_stored_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from auditor.audit_api import app
 
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
     client = TestClient(app)
     assert client.get("/audit/prs.json").status_code == 404
-    page = client.get("/audit/prs")
-    assert page.status_code == 200 and "Suggested resolution path" in page.text and "Linchpins (P0)" in page.text
-    (tmp_path / pr_intel.REPORT_NAME).write_text(json.dumps({"counts": {"open": 0}, "prs": [], "plan": []}))
+    report = pr_intel.build_report([], lambda query, variables: {})
+    (tmp_path / pr_intel.REPORT_NAME).write_text(json.dumps(report))
     r = client.get("/audit/prs.json")
-    assert r.status_code == 200 and r.json()["counts"] == {"open": 0}
+    assert r.status_code == 200 and r.json() == report and report["counts"]["open"] == 0

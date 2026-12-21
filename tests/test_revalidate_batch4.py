@@ -41,6 +41,45 @@ def test_squash_subject_keeps_the_first_parent_base(tmp_path) -> None:
     assert got_base == c1
 
 
+def test_edited_squash_subject_is_not_read_as_a_rebase(tmp_path) -> None:
+    """A multi-commit PR squashed under a custom subject (the ``(#N)`` suffix edited away) is not a
+    rebase. The N first-parent commits behind the squash are unrelated dev history."""
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a - b\n"}, "init")
+    _commit(repo, {"app/other.py": "X = 1\n"}, "unrelated")
+    _git(repo, "checkout", "-qb", "fix")
+    c1 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix calc")
+    c2 = _commit(repo, {"tests/test_calc.py": "def test_add():\n    pass\n"}, "add test")
+    _git(repo, "checkout", "-q", "dev")
+    _git(repo, "merge", "-q", "--squash", "fix")
+    _git(repo, "commit", "-qm", "Fix calc")  # title edited: GitHub's (#7) suffix is gone
+    pr = {"merge_sha": _git(repo, "rev-parse", "HEAD"), "commit_shas": [c1, c2], "number": 7, "url": "u",
+          "pack_ids": ["pack-a"], "merged_at": "2026-11-17T10:00:00Z"}
+
+    # unknown, not a base walked back into "init" with the unrelated commit taken as the PR's
+    assert rv.fix_patch(repo / ".git", pr, "app/calc.py") == ("", "", [])
+
+
+def test_rebase_with_cached_originals_still_takes_the_replayed_base(tmp_path) -> None:
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a - b\n"}, "init")
+    _git(repo, "checkout", "-qb", "fix")
+    c1 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix calc")
+    c2 = _commit(repo, {"tests/test_calc.py": "def test_add():\n    pass\n"}, "add test")
+    _git(repo, "checkout", "-q", "dev")
+    base = _commit(repo, {"app/other.py": "X = 1\n"}, "dev moves")
+    _git(repo, "cherry-pick", c1, c2)
+    pr = {"merge_sha": _git(repo, "rev-parse", "HEAD"), "commit_shas": [c1, c2], "number": 7, "url": "u"}
+
+    got_base, patch, files = rv.fix_patch(repo / ".git", pr, "app/calc.py")
+    assert got_base == base and files == ["app/calc.py"]
+    assert "+    return a + b" in patch and "other.py" not in patch
+
+
 # --- 02f35c92bf: a PR that doesn't touch the path returns ("", "", []) ---------------------------
 
 def test_untouched_path_returns_the_documented_empty_triple(tmp_path) -> None:
@@ -90,3 +129,17 @@ def test_since_with_an_offset_is_compared_in_utc() -> None:
 def test_since_with_a_space_separator() -> None:
     c = rv.Candidate("p", "r", "app/calc.py", "unverified", "", since="2026-11-17 10:00:00+00:00")
     assert [pr["url"] for _, pr in rv.prs_for(c, {}, _prs())] == ["late"]
+
+
+# --- eb8f1ff150: a file name is a literal path, never a glob over others -------------------------
+
+def test_a_glob_character_in_a_file_name_matches_only_that_file(tmp_path) -> None:
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    _commit(repo, {"app/x1.py": "A = 1\n"}, "init")
+    merge = _commit(repo, {"app/x1.py": "A = 2\n", "app/x[12].py": "B = 1\n"}, "fix")
+    pr = {"merge_sha": merge, "commit_shas": [], "number": 3, "url": "u", "pack_ids": ["pack-a"]}
+    _, patch, files = rv.fix_patch(repo / ".git", pr, "app/x[12].py")
+    assert files == ["app/x[12].py"]
+    assert "B = 1" in patch and "A = 2" not in patch  # x1.py isn't in the fix: the glob didn't reach it

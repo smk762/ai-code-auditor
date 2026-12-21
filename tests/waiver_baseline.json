@@ -1,0 +1,212 @@
+{
+ "auditor/action_record.py": {
+  "type: ignore": 1
+ },
+ "auditor/agent_pack.py": {
+  "nosemgrep": 3,
+  "pragma: no cover": 1
+ },
+ "auditor/agent_usage.py": {
+  "noqa: BLE001": 3
+ },
+ "auditor/audit_api.py": {
+  "noqa: BLE001": 4
+ },
+ "auditor/awaiting_evidence.py": {
+  "noqa: BLE001": 2
+ },
+ "auditor/bootstrap_db.py": {
+  "noqa: BLE001": 1
+ },
+ "auditor/class_packs.py": {
+  "noqa: F401": 1
+ },
+ "auditor/clear_packs.py": {
+  "type: ignore": 1
+ },
+ "auditor/comparison_report.py": {
+  "noqa: BLE001": 1
+ },
+ "auditor/comparison_sample.py": {
+  "noqa: BLE001": 1
+ },
+ "auditor/diff_auditor.py": {
+  "noqa: BLE001": 1
+ },
+ "auditor/equivalence.py": {
+  "noqa: BLE001": 1
+ },
+ "auditor/evidence.py": {
+  "noqa: F401": 1
+ },
+ "auditor/fix_loop.py": {
+  "noqa: BLE001": 1
+ },
+ "auditor/fixer_eval.py": {
+  "type: ignore": 1
+ },
+ "auditor/gpu_lease.py": {
+  "noqa: BLE001": 1
+ },
+ "auditor/guard_hook.py": {
+  "noqa: BLE001": 1
+ },
+ "auditor/guard_seeded.py": {
+  "noqa: BLE001": 1
+ },
+ "auditor/http_open.py": {
+  "nosemgrep": 1
+ },
+ "auditor/llm_client.py": {
+  "noqa: BLE001": 3
+ },
+ "auditor/merge_app.py": {
+  "noqa: BLE001": 1,
+  "pragma: no cover": 1
+ },
+ "auditor/merge_enforcement.py": {
+  "noqa: BLE001": 4
+ },
+ "auditor/merge_hook.py": {
+  "noqa: BLE001": 1
+ },
+ "auditor/pack_classes.py": {
+  "type: ignore": 1
+ },
+ "auditor/pack_loop.py": {
+  "noqa: BLE001": 1
+ },
+ "auditor/pack_savings.py": {
+  "noqa: BLE001": 1
+ },
+ "auditor/rag_client.py": {
+  "noqa: BLE001": 1,
+  "noqa: S110": 1
+ },
+ "auditor/repo_readiness.py": {
+  "noqa: BLE001": 4
+ },
+ "auditor/repo_tree.py": {
+  "pragma: no cover": 1
+ },
+ "auditor/retry.py": {
+  "noqa: BLE001": 1
+ },
+ "auditor/safe_paths.py": {
+  "noqa: S202": 1
+ },
+ "auditor/secret_screen.py": {
+  "type: ignore": 1
+ },
+ "auditor/server_merge.py": {
+  "noqa: BLE001": 4
+ },
+ "auditor/server_tag.py": {
+  "noqa: BLE001": 6
+ },
+ "auditor/service_topology.py": {
+  "pragma: no cover": 1
+ },
+ "auditor/static_tools.py": {
+  "type: ignore": 1
+ },
+ "auditor/textio.py": {
+  "type: ignore": 1
+ },
+ "auditor/timers.py": {
+  "noqa: BLE001": 1
+ },
+ "auditor/trust_eval.py": {
+  "noqa: BLE001": 3
+ },
+ "auditor/trust_metrics.py": {
+  "noqa: BLE001": 1
+ },
+ "auditor/trust_recompute.py": {
+  "noqa: BLE001": 2
+ },
+ "auditor/trust_status.py": {
+  "type: ignore": 2
+ },
+ "auditor/watchdog.py": {
+  "noqa: BLE001": 3
+ },
+ "cli.py": {
+  "noqa: BLE001": 2,
+  "noqa: E402": 10
+ },
+ "conductor/draft_pr.py": {
+  "type: ignore": 2
+ },
+ "conductor/llm.py": {
+  "noqa: BLE001": 1
+ },
+ "conductor/missions.py": {
+  "type: ignore": 1
+ },
+ "conductor/workers.py": {
+  "noqa: BLE001": 1
+ },
+ "conductor/wrapup.py": {
+  "type: ignore": 1
+ },
+ "ecosystem/call_graph_analyzer.py": {
+  "noqa: BLE001": 2,
+  "noqa: S110": 1,
+  "noqa: S112": 1
+ },
+ "pipelines/nightly_repo_audit.py": {
+  "noqa: BLE001": 2
+ },
+ "scripts/emit_agent_packs.py": {
+  "noqa: BLE001": 2
+ },
+ "scripts/fixer_eval_admit.py": {
+  "noqa: BLE001": 1
+ },
+ "scripts/hunter_eval.py": {
+  "noqa: BLE001": 2
+ },
+ "scripts/judge_eval.py": {
+  "noqa: BLE001": 2
+ },
+ "scripts/model_eval.py": {
+  "noqa: BLE001": 1
+ },
+ "scripts/model_eval_round2.py": {
+  "noqa: BLE001": 2
+ },
+ "scripts/overflow_eval.py": {
+  "noqa: BLE001": 4
+ },
+ "scripts/repo_readiness.py": {
+  "noqa: BLE001": 2
+ },
+ "scripts/trust_ranks_backtest.py": {
+  "noqa: BLE001": 1
+ },
+ "scripts/wiki_eval.py": {
+  "noqa: BLE001": 3
+ },
+ "tests/test_agent_pack.py": {
+  "noqa: F401": 1
+ },
+ "tests/test_comparison_lanes.py": {
+  "noqa: BLE001": 1
+ },
+ "tests/test_finding_embeddings.py": {
+  "pragma: no cover": 1
+ },
+ "tests/test_merge_app.py": {
+  "pragma: no cover": 1
+ },
+ "tests/test_merge_retry.py": {
+  "noqa: BLE001": 1
+ },
+ "tests/test_pack_write_integrity.py": {
+  "noqa: BLE001": 1
+ },
+ "tests/test_spend_ledger_request_key.py": {
+  "noqa: BLE001": 1
+ }
+}

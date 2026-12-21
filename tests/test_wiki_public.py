@@ -41,6 +41,25 @@ def test_gate_allows(text: str) -> None:
     assert public.gate(text, DENY, ["voluptas"]) is None
 
 
+def test_blank_denylist_or_private_name_does_not_block_text() -> None:
+    # an empty pattern matches between non-alphanumerics, so a blank config entry must not
+    # refuse ordinary pages (and a whitespace-only entry must not either)
+    text = "Built by `make`. See the docs.\n\nFine."
+    assert public.gate(text, [""], []) is None
+    assert public.gate(text, [], [""]) is None
+    assert public.gate(text, [" ", "\t", "\n"], []) is None
+    assert public.gate(text, [], [" ", "\t", "\n"]) is None
+    assert public.gate("runs on JARRAH overnight", ["", " ", "Jarrah"], ["", "\n"]) == (
+        "deny-listed term", "Jarrah")
+    assert public.gate("the argus-voluptas bridge", ["", " "], ["", "voluptas"]) == (
+        "private repo named", "voluptas")
+
+
+def test_a_term_with_spaces_around_it_still_matches_at_a_sentence_edge() -> None:
+    assert public.gate("deployed on Jarrah.", ["Jarrah "], []) == ("deny-listed term", "Jarrah")
+    assert public.gate("voluptas calls it", [], [" voluptas"]) == ("private repo named", "voluptas")
+
+
 def test_denylist_is_required(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("AI_AUDIT_OPSEC_DENYLIST", raising=False)
     with pytest.raises(FileNotFoundError):
@@ -95,7 +114,7 @@ def test_export_bundle(wiki: Path) -> None:
     assert rep.exported == {"argus-good": ["overview", "interfaces"]}  # never "findings"
     assert rep.skipped["argus-leaky"].startswith("a page was refused")  # left out whole, incl. its clean page
     assert rep.skipped["argus-private"] == "GitHub visibility: private"
-    assert rep.skipped["argus-unbuilt"] == "no wiki built" and rep.skipped["agent-composer"].startswith("not an argus")
+    assert rep.skipped["argus-unbuilt"].startswith("no wiki built") and rep.skipped["agent-composer"].startswith("not an argus")
     assert [(r.repo, r.page, r.reason) for r in rep.refused] == [("argus-leaky", "integration", "private or link-local IP")]
     assert sorted(p.name for p in b.iterdir()) == ["README.md", "argus-good", "manifest.json"]
     assert sorted(f.name for f in (b / "argus-good").iterdir()) == ["interfaces.html", "overview.html"]  # built output only
@@ -114,7 +133,7 @@ def test_export_bundle(wiki: Path) -> None:
 def test_export_rewrites_bundle_and_treats_failed_lookups_as_private(wiki: Path) -> None:
     public.export(wiki, denylist_path=wiki.parent / "deny.txt", visibility=VIS.get)
     rep = public.export(wiki, denylist_path=wiki.parent / "deny.txt", visibility=lambda r: None)
-    assert rep.exported == {} and rep.skipped["argus-good"] == "GitHub visibility: lookup failed"
+    assert rep.exported == {} and rep.skipped["argus-good"].startswith("GitHub visibility lookup failed: check the GitHub token")
     assert not (wiki / "wiki_public" / "argus-good").exists()  # a repo that's no longer public disappears
 
 
@@ -188,7 +207,8 @@ def test_public_build_scrubs_every_model_input(tmp_path: Path, monkeypatch, memd
     assert rep.repos["argus-private"].skipped == "not a public argus repo"
     assert rep.repos["voluptas"].skipped == "not a public argus repo"
     page_reqs = [r for batch in fake.batches_created for r in batch if r["params"]["model"].startswith("claude-opus")]
-    assert page_reqs and all(pages_mod.PUBLIC_RULES in r["params"]["system"][0]["text"] for r in page_reqs)
+    # the publication rules come last, after the cached context both variants share (wiki/pages.py CACHE_1H)
+    assert page_reqs and all(pages_mod.PUBLIC_RULES in r["params"]["system"][-1]["text"] for r in page_reqs)
     # every request of the public build, whatever its model; only the file notes are exempt, being the same
     # internal notes the internal wiki uses (their text is scrubbed where it enters a page's context)
     public_reqs = [r for batch in fake.batches_created for r in batch if not r["custom_id"].startswith("n-")]
@@ -262,6 +282,68 @@ def test_publish_commits_as_bot_only_on_change(wiki: Path, tmp_path: Path) -> No
     assert remote_head == first["commit"]  # not pushed without --push
 
 
+def test_publish_refuses_a_symlink_before_touching_the_checkout(wiki: Path, tmp_path: Path) -> None:
+    from wiki import publish as pub
+
+    deny = wiki.parent / "deny.txt"
+    public.export(wiki, denylist_path=deny, visibility=VIS.get)
+    secret = tmp_path / "secret.txt"
+    secret.write_text("super-secret-key-material\n")
+    (wiki / "wiki_public" / "stolen.txt").symlink_to(secret)
+    co = tmp_path / "co"
+    with pytest.raises(RuntimeError, match="symlink"):
+        pub.publish(wiki / "wiki_public", repo=_bare(tmp_path), checkout=co, denylist_path=deny, visibility=VIS.get)
+    assert not co.exists()
+    assert not (tmp_path / "co").joinpath("stolen.txt").exists()
+
+
+def test_publish_publishes_validated_bytes_when_a_file_is_swapped_for_a_symlink(
+        wiki: Path, tmp_path: Path, monkeypatch) -> None:
+    """Replacing a checked file with a symlink before the copy must not publish the link target.
+
+    The pre-copy scan and the copy are separate passes. The swap is injected inside the copy of
+    that file, after the scan has already accepted it — the window a later check cannot close.
+    """
+    import shutil
+
+    from wiki import publish as pub
+
+    deny = wiki.parent / "deny.txt"
+    public.export(wiki, denylist_path=deny, visibility=VIS.get)
+    bundle = wiki / "wiki_public"
+    victim = bundle / "argus-good" / "overview.html"
+    original = victim.read_bytes()
+    secret = tmp_path / "host-secret.txt"
+    secret.write_bytes(b"super-secret-key-material\n")
+
+    armed = False
+    real_git = pub._git
+
+    def arm_after_validation(cwd, *args, **kwargs):
+        nonlocal armed
+        armed = True  # verify has returned; the checkout copy has not run
+        return real_git(cwd, *args, **kwargs)
+
+    real_copy = shutil.copyfile
+
+    def copy_after_swap(src, dst, *, follow_symlinks=True):
+        # src is the path the copy already decided was a regular file
+        if armed and Path(src) == victim and not victim.is_symlink():
+            victim.unlink()
+            victim.symlink_to(secret)
+        return real_copy(src, dst, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(pub, "_git", arm_after_validation)
+    monkeypatch.setattr(shutil, "copyfile", copy_after_swap)
+
+    co = tmp_path / "co"
+    pub.publish(bundle, repo=_bare(tmp_path), checkout=co, push=False, denylist_path=deny, visibility=VIS.get)
+    published = co / "argus-good" / "overview.html"
+    assert published.is_file() and not published.is_symlink()
+    assert published.read_bytes() == original
+    assert b"super-secret-key-material" not in published.read_bytes()
+
+
 def test_publish_refuses_tampered_or_leaky_bundles(wiki: Path, tmp_path: Path) -> None:
     from wiki import publish as pub
 
@@ -295,6 +377,14 @@ def test_scrubber_replaces_only_the_matched_ip_spans() -> None:
 def test_scrubber_keeps_backslashes_in_neutral_descriptions() -> None:
     scrub = public.Scrubber([], {"secretsvc": r"an external C:\\svc \\d service"})
     assert scrub("calls secretsvc") == r"calls an external C:\\svc \\d service"
+
+
+def test_scrubber_unicode_casefold_does_not_raise() -> None:
+    # (?i) folds U+017F (ſ) onto "s" and U+0130 (İ) onto "i", but the span's .lower()
+    # is not the ASCII lookup key, so indexing it raised KeyError and aborted a scrub.
+    scrub = public.Scrubber(["argus-quarry"], {"filehost": "an external service"})
+    out = scrub("see argu\u017f-quarry, f\u0130lehost, Argus-Quarry and FILEHOST")
+    assert out == "see argu\u017f-quarry, f\u0130lehost, an internal host and an external service"
 
 
 def test_pypi_name_without_repo_path_is_none(tmp_path: Path, monkeypatch) -> None:
@@ -339,6 +429,27 @@ def test_publish_pushes_a_bundle_committed_locally_before_the_remote_branch_exis
     assert again["pushed"]
     remote_head = subprocess.run(["git", "-C", remote, "rev-parse", "main"], capture_output=True, text=True).stdout.strip()
     assert remote_head == first["commit"]
+
+
+def test_publish_ignores_a_branch_that_only_ends_in_the_branch_name(wiki: Path, tmp_path: Path) -> None:
+    # pack-ai-code-auditor-c266015110: `ls-remote --heads origin main` also matched refs/heads/docs/main, so
+    # publish took origin/main to exist and its checkout failed
+    import subprocess
+
+    from wiki import publish as pub
+
+    remote = _bare(tmp_path)
+    seed = tmp_path / "seed"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(seed)]
+    subprocess.run(["git", "init", "-q", "-b", "docs/main", str(seed)], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "lookalike"], check=True)
+    subprocess.run([*git, "push", "-q", remote, "docs/main"], check=True)
+
+    deny = wiki.parent / "deny.txt"
+    public.export(wiki, denylist_path=deny, visibility=VIS.get)
+    res = pub.publish(wiki / "wiki_public", repo=remote, checkout=tmp_path / "co", push=False, denylist_path=deny,
+                      visibility=VIS.get)
+    assert res["changed"] and not res["pushed"]
 
 
 def _rehash(b: Path) -> None:
@@ -415,3 +526,139 @@ def test_a_nested_manifest_json_is_covered_by_the_bundle_hash(wiki: Path, tmp_pa
     assert public.bundle_hash_of(b) != rep.bundle_sha256
     with pytest.raises(RuntimeError, match="bundle hash mismatch"):
         pub.publish(b, repo=_bare(tmp_path), checkout=tmp_path / "co", denylist_path=deny, visibility=VIS.get)
+
+
+def test_github_visibility_opens_through_the_http_only_helper(monkeypatch):
+    """The lookup goes through auditor.http_open (http(s) only), never urllib's bare urlopen."""
+    import io
+    import urllib.request
+
+    from auditor import http_open
+
+    def bare_urlopen(*_a, **_k):
+        raise AssertionError("github_visibility called urllib.request.urlopen directly")
+
+    seen = []
+
+    def checked_urlopen(req, *, timeout):
+        seen.append(req.full_url)
+        return io.BytesIO(b'{"visibility": "public"}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", bare_urlopen)
+    monkeypatch.setattr(http_open, "urlopen", checked_urlopen)
+    assert public.github_visibility("some-repo") == "public"
+    assert seen == [f"https://api.github.com/repos/{public.OWNER}/some-repo"]
+
+
+def test_both_variants_share_the_cached_repo_context(tmp_path: Path, monkeypatch, memdb) -> None:
+    """The public variant's prefix, up to the last block scrubbing leaves alone, is byte-identical to the internal
+    variant's, cache breakpoints included, so a public page reads the internal build's cached repo context; the
+    publication rules come after it (and the cut-down ecosystem doc, which always differs, after that)."""
+    from tests.test_wiki import APP, FakeClient
+    from wiki import pages as pages_mod
+    from wiki.batch import Runner
+    from wiki.build import build
+
+    good = tmp_path / "m" / "argus-good"
+    good.mkdir(parents=True)
+    (good / "app.py").write_text(APP)
+    (good / "README.md").write_text("# good\nA public package.\n")
+
+    class _Cfg:
+        repos = [RepoConfig("argus-good", str(good)), RepoConfig("voluptas", str(good))]
+        output_dir = str(tmp_path / "reports")
+
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
+    eco = tmp_path / "ecosystem.md"
+    eco.write_text(ECO)
+    monkeypatch.setattr(pages_mod, "ECOSYSTEM_DOC", eco)
+    (tmp_path / "deny.txt").write_text("Jarrah\n")
+    out, fake = tmp_path / "reports", FakeClient()
+    runner = Runner(out, client=fake, poll_s=0)
+    build(["argus-good"], out, runner=runner)
+    build(["argus-good"], out, runner=runner, public=True, denylist_path=tmp_path / "deny.txt",
+          visibility={"argus-good": "public", "voluptas": "private"}.get)
+    sent = {r["custom_id"].split("-", 1)[0] + "/" + r["custom_id"].rsplit("-", 2)[-2]: r["params"]
+            for batch in fake.batches_created for r in batch}
+
+    def cached_prefix(system: list[dict]) -> list[dict]:
+        last = max(i for i, b in enumerate(system) if "cache_control" in b)
+        return system[:last + 1]
+
+    for page in pages_mod.PAGES:
+        internal, public_ = sent[f"d/{page}"]["system"], sent[f"pd/{page}"]["system"]
+        # PAGE_SYSTEM, the structure facts and the README + notes: the same bytes, the same breakpoints
+        assert json.dumps(public_[:3], sort_keys=True) == json.dumps(internal[:3], sort_keys=True)
+        assert all(b.get("cache_control") == pages_mod.CACHE_1H for b in internal[1:3])
+        assert internal[3] != public_[3]  # the ecosystem doc: cut down for the public pages
+        assert public_[-1]["text"] == pages_mod.PUBLIC_RULES and "cache_control" not in public_[-1]
+        assert not any(pages_mod.PUBLIC_RULES in b["text"] for b in cached_prefix(public_))
+        assert len(json.dumps(public_[:3])) > 0.8 * len(json.dumps(cached_prefix(public_)))  # most of what is cached
+        # check-and-fix: the instructions and the structure facts, shared; the publication rules after them
+        v_int, v_pub = sent[f"v/{page}"]["system"], sent[f"pv/{page}"]["system"]
+        assert json.dumps(v_pub[:2], sort_keys=True) == json.dumps(v_int[:2], sort_keys=True)
+        assert pages_mod.PUBLIC_RULES in v_pub[-1]["text"] and "cache_control" not in v_pub[-1]
+
+
+@pytest.mark.parametrize("planted", ["../../../outside.md", "ABS", "link.md"])
+def test_export_leaves_out_a_repo_whose_index_names_a_page_outside_its_wiki(wiki: Path, planted: str) -> None:
+    # #771 (data-path-join): INDEX.json's "file" is joined under the repo's wiki dir before it is read
+    secret = wiki.parent / "outside.md"
+    secret.write_text("# Outside the wiki\n")
+    d = wiki / "wiki" / "argus-good"
+    if planted == "link.md":
+        (d / "link.md").symlink_to(secret)
+    idx = json.loads((d / "INDEX.json").read_text())
+    idx["pages"][0]["file"] = str(secret) if planted == "ABS" else planted
+    (d / "INDEX.json").write_text(json.dumps(idx))
+    rep = public.export(wiki, denylist_path=wiki.parent / "deny.txt", visibility=VIS.get)
+    assert "argus-good" not in rep.exported
+    # its own reason: names the INDEX entry and what to do, and echoes no host path into the report
+    why = rep.skipped["argus-good"]
+    assert why.startswith("the INDEX entry for page 'overview' points outside the repo's wiki folder"), why
+    assert "rebuild the wiki index for this repo with `ai-audit wiki build --public --repos argus-good`" in why
+    assert str(wiki) not in why and str(secret) not in why and "outside.md" not in why
+    assert not any("Outside the wiki" in f.read_text() for f in (wiki / "wiki_public").rglob("*") if f.is_file())
+
+
+def test_export_never_reads_a_wiki_outside_the_wiki_dir(wiki: Path, monkeypatch) -> None:
+    # pack-ai-code-auditor-7d4bbcc52f
+    (wiki / "wiki" / "argus-").mkdir(parents=True, exist_ok=True)
+    outside = wiki / "outside"
+    outside.mkdir()
+    (outside / "overview.md").write_text("# Outside\n\nBuilt by `make`.\n")
+    (outside / "INDEX.json").write_text(json.dumps({
+        "repo": "argus-/../../outside", "pages": [
+            {"slug": "overview", "title": "Overview", "file": "overview.md", "source_sha": "abc123"}]}))
+
+    class _Cfg:
+        repos = [RepoConfig("argus-/../../outside", "/x")]
+
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
+    vis = {"argus-/../../outside": "public"}
+    rep = public.export(wiki, denylist_path=wiki.parent / "deny.txt", visibility=vis.get)
+    assert "argus-/../../outside" not in rep.exported
+    assert not (wiki / "wiki_public" / "outside").exists()
+
+
+def test_github_visibility_caps_the_response(monkeypatch) -> None:
+    # pack-ai-code-auditor-39937e082b
+    from auditor import http_open
+
+    huge = b'{"visibility": "public", "pad": "' + b"a" * (1024 * 1024 + 64) + b'"}'
+    seen: list[int | None] = []
+
+    class _Huge:
+        def read(self, n: int | None = None) -> bytes:
+            seen.append(n)
+            return huge if n is None or n < 0 else huge[:n]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(http_open, "urlopen", lambda req, timeout=15: _Huge())
+    assert public.github_visibility("some-repo") is None
+    assert seen and seen[0] is not None and seen[0] > 0

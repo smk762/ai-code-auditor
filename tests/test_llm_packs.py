@@ -12,13 +12,14 @@ import pytest
 import conductor.llm as cl
 from auditor.spend_ledger import BudgetExceeded, get_ledger
 
+# What an OpenAI/xAI call sends, not whether it may (tests/test_model_scope.py).
+pytestmark = pytest.mark.usefixtures("outside_models_allowed")
+
 
 @pytest.fixture
 def ledger_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "spend.db"
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(path))
-    for k in ("AI_AUDIT_BUDGET_TOTAL_USD", "AI_AUDIT_BUDGET_CONDUCTOR_USD", "AI_AUDIT_BUDGET_RESET_DAY"):
-        monkeypatch.delenv(k, raising=False)
     return path
 
 
@@ -35,7 +36,7 @@ def _fake_litellm(monkeypatch: pytest.MonkeyPatch, primary: str, calls: list[dic
         )
 
     mod = ModuleType("litellm")
-    mod.completion = completion  # type: ignore[attr-defined]
+    mod.completion = completion
     monkeypatch.setitem(sys.modules, "litellm", mod)
     monkeypatch.setattr(cl, "load_conductor_models", lambda: cl.ConductorModels(
         conductor=primary, workers=primary, pr_review=primary,
@@ -55,8 +56,8 @@ def test_anthropic_fallback_gets_no_temperature_and_is_recorded(
     assert get_ledger().spent("conductor") == pytest.approx((100_000 * 4 + 10_000 * 20) / 1e6)
 
 
-def test_anthropic_fallback_is_budget_checked(ledger_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AI_AUDIT_BUDGET_CONDUCTOR_USD", "0.01")
+def test_anthropic_fallback_is_budget_checked(ledger_env: Path, monkeypatch: pytest.MonkeyPatch, set_limits) -> None:
+    set_limits({"spend.lanes.conductor_usd": 0.01})
     get_ledger().record("conductor", "claude-opus-5-5", 0, 1_000_000)  # $20, lane spent
     calls: list[dict[str, Any]] = []
     _fake_litellm(monkeypatch, "ollama/qwen", calls)
@@ -97,7 +98,7 @@ def test_a_billed_primary_call_never_reaches_the_fallbacks(
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="fb"))], usage=None)
 
     mod = ModuleType("litellm")
-    mod.completion = completion  # type: ignore[attr-defined]
+    mod.completion = completion
     monkeypatch.setitem(sys.modules, "litellm", mod)
     monkeypatch.setattr(cl, "load_conductor_models", lambda: cl.ConductorModels(
         conductor="anthropic/claude-opus-5-5", workers="x", pr_review="x", fallbacks=["openai/gpt-x"],
@@ -163,7 +164,7 @@ def test_litellm_path_maps_effort_for_openai_reasoning(ledger_env: Path, monkeyp
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="ok"))], usage=None)
 
     mod = ModuleType("litellm")
-    mod.completion = completion  # type: ignore[attr-defined]
+    mod.completion = completion
     monkeypatch.setitem(sys.modules, "litellm", mod)
     cl.completion([{"role": "user", "content": "hi"}], model="openai/o3", effort="medium", temperature=0.2)
     assert calls[0]["reasoning_effort"] == "medium" and "temperature" not in calls[0]

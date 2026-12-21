@@ -1,5 +1,6 @@
 # Local git mirrors for night conductor — Argus suite + shared deps.
-# Auto-synced at the start of each `ai-audit rest-run` (checkout default_branch).
+# Auto-synced at the start of each `ai-audit rest-run` (checkout default_branch); the pack loop also fetches a repo's
+# origin/* refs and tags (never its work tree) before that repo's first session of a run (auditor/pack_loop.py MirrorSync).
 # mithrandir omitted (HTTP status handoff only); argus-docs omitted (generated output).
 
 mirror_root: ~/mirrors
@@ -90,6 +91,9 @@ mirrors:
   - name: argus-sightline
     url: https://github.com/smk762/argus-sightline.git
     path: ~/mirrors/argus-sightline
+  - name: argus-squire
+    url: https://github.com/smk762/argus-squire.git
+    path: ~/mirrors/argus-squire
   - name: argus-studio
     url: https://github.com/smk762/argus-studio.git
     path: ~/mirrors/argus-studio

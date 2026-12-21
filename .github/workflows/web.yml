@@ -1,0 +1,69 @@
+name: Web app
+
+# The web app (web/) builds and passes its tests with no API running. tests.yml holds the API's half of the contract
+# (tests/test_ui_contract.py).
+on:
+  push:
+    branches: [dev, main]  # any other branch is tested by its PR, on its merge with dev
+  pull_request:
+
+# One run per PR: a newer push cancels that PR's older run. A dev or main push is grouped by its own run id, so it
+# never queues: in a shared group a pending run is cancelled by the next one even without cancel-in-progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: The API types match web/openapi.json
+        run: npm run api:check
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Browser tests
+        run: npx playwright install --with-deps chromium-headless-shell && npm run e2e
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the image
+        run: docker build -t audit-web:ci web
+
+      - name: Serve pages and reach a stand-in API
+        run: web/scripts/smoke-image.sh audit-web:ci

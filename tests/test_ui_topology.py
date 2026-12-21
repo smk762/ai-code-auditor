@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from auditor import ui_topology
 from auditor.config import RepoConfig
+from scripts import build_service_icons
 
 DOC = """# Eco
 
@@ -77,7 +79,7 @@ def eco(tmp_path: Path, monkeypatch) -> Path:
         "nodes": [{"name": "argus-forge", "role": "worker", "violation_count": 1}],
         "edges": [{"from": "argus-forge", "to": "argus-quarry", "kind": "call_graph_violation"},
                   {"from": "*", "to": "argus-quarry", "kind": "allowed_policy_only"}]}))
-    monkeypatch.setattr("auditor.audit_api._output_dir", lambda: str(out))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
     return out
 
 
@@ -130,8 +132,6 @@ def test_topology_is_cached_until_inputs_change(eco: Path, monkeypatch) -> None:
 def test_routes(client: TestClient, eco: Path) -> None:
     r = client.get("/audit/topology", follow_redirects=False)
     assert r.status_code == 307 and r.headers["location"] == "/ui/topology"
-    page = client.get("/ui/topology")
-    assert page.status_code == 200 and 'aria-current="page">Topology</a>' in page.text
     assert client.get("/audit/topology/map.json").json()["counts"]["flow"] == 4
     assert client.get("/audit/topology/legacy").status_code == 404
     (eco / "service_topology.html").write_text("<html>old</html>")
@@ -245,12 +245,14 @@ def test_facets_from_code(tmp_path: Path) -> None:
     assert ui_topology._facets(str(tmp_path / "missing")) == []
 
 
-def test_every_drawn_service_has_a_safe_icon() -> None:
-    icons = json.loads((Path(ui_topology.__file__).parent / "static" / "service-icons.json").read_text())["icons"]
+@pytest.mark.skipif(not build_service_icons.APP.exists(), reason="no web app in this checkout")
+def test_every_drawn_service_has_an_icon_of_plain_paths() -> None:
+    icons = json.loads(build_service_icons.APP.read_text(encoding="utf-8"))["icons"]
     drawn = {sid for sid, (_l, _c, _s, _rx, provider) in ui_topology.SERVICES.items() if provider is None}
     assert drawn <= set(icons)
-    for body in (i["body"] for i in icons.values()):
-        assert "<script" not in body.lower() and " on" not in body.lower() and body.startswith("<path")
+    for i in icons.values():
+        assert i["style"] in ("fill", "line") and i["paths"]
+        assert all(re.fullmatch(r"[A-Za-z0-9 ,.\-]+", d) for d in i["paths"])
 
 
 def test_flow_connects_only_the_names_touching_each_arrow() -> None:
@@ -290,3 +292,51 @@ def test_malformed_sidecar_degrades_to_no_policy_data(eco: Path, body: str) -> N
     d = ui_topology.topology_data(eco)
     assert _edges(d, "violation") == [] and d["topology_generated_at"] is None
     assert _edges(d, "flow")  # the rest of the map still builds
+
+
+def test_brand_path_caps_the_svg_download(monkeypatch) -> None:
+    # pack-ai-code-auditor-78ec8109f3
+    huge = b'<svg><path d="M0 0"/></svg>' + b"a" * (256 * 1024)
+    seen: list[int | None] = []
+
+    class _Huge:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n: int | None = None) -> bytes:
+            seen.append(n)
+            return huge if n is None or n < 0 else huge[:n]
+
+    monkeypatch.setattr(build_service_icons.urllib.request, "urlopen", lambda *a, **k: _Huge())
+    with pytest.raises(ValueError, match="exceeded"):
+        build_service_icons.brand_path("ollama")
+    assert seen and seen[0] is not None and seen[0] > 0
+
+
+def test_facets_never_read_a_tracked_symlink_out_of_the_repo(tmp_path: Path, monkeypatch) -> None:
+    # pack-ai-code-auditor-c874b91fbb
+    import subprocess
+    outside = tmp_path / "outside.py"
+    outside.write_text("from fastapi import FastAPI\napp = FastAPI()\n")
+    repo = tmp_path / "mirrors" / "svc"
+    repo.mkdir(parents=True)
+    (repo / "link.py").symlink_to(outside)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "link.py"], check=True)
+
+    class _Cfg:
+        repos = [RepoConfig("svc", str(repo))]
+        output_dir = str(tmp_path / "reports")
+
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
+    doc = tmp_path / "ecosystem.md"
+    doc.write_text("# Eco\n")
+    monkeypatch.setattr(ui_topology, "ECOSYSTEM_DOC", doc)
+    out = tmp_path / "reports"
+    out.mkdir()
+    nodes = {n["id"]: n for n in ui_topology.topology_data(out)["nodes"]}
+    facets = {f["facet"] for f in nodes["svc"].get("facets", [])}
+    assert "API" not in facets

@@ -1,0 +1,29 @@
+# Semgrep rules and paths the scans leave out of p/default (auditor/static_tools.semgrep_excludes), passed as
+# `--exclude-rule` / `--exclude`. Every entry needs a one-line `reason` (test_semgrep_exclude checks it).
+#
+# A rule goes in only when its packs were closed as false positives or noise across rounds, and none was a real
+# fix. Measured 2026-12-07 on the 599 semgrep packs under reports/agent_packs and the 2026-12-05/06 nightlies;
+# the per-rule table and the next candidates are in the tracking issue. Changing this list is a guard change:
+# record it with `ai-audit harness-change add`. AI_AUDIT_SEMGREP_EXCLUDE_RULES overrides `rules` for one run.
+rules:
+  - id: python.sqlalchemy.security.audit.avoid-sqlalchemy-text.avoid-sqlalchemy-text
+    reason: "14 of 14 packs wontfix: text() over module-constant identifiers with bound parameters"
+  - id: python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query
+    reason: "43 of 50 packs wontfix, mostly on sqlite3/DuckDB/psycopg with bound parameters; formatted-sql-query and bandit B608 still flag the same lines"
+  - id: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1
+    reason: "19 of 22 packs wontfix: sha1 for ids, cache keys and file names; the 3 resolutions only added usedforsecurity=False"
+  - id: trailofbits.python.pickles-in-pytorch.pickles-in-pytorch
+    reason: "27 of 34 packs wontfix: torch.load already passes weights_only=True, which the rule can't see; avoid-pickle stays"
+  - id: python.lang.compatibility.python37.python37-compatibility-importlib2
+    reason: "12 of 12 packs wontfix: every suite repo requires Python >= 3.11"
+  - id: python.lang.compatibility.python36.python36-compatibility-Popen1
+    reason: "Python 3.6 compatibility; every suite repo requires Python >= 3.11 (1 of 1 pack wontfix)"
+  - id: python.lang.compatibility.python36.python36-compatibility-Popen2
+    reason: "Python 3.6 compatibility; every suite repo requires Python >= 3.11 (1 of 1 pack wontfix)"
+  - id: python.django.security.django-no-csrf-token.django-no-csrf-token
+    reason: "9 of 9 packs wontfix: a Django rule firing on Jinja2/Starlette templates that carry their own CSRF field"
+  - id: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket
+    reason: "8 of 8 packs wontfix: ws:// in docs and changelog prose, or derived from the configured http/https scheme"
+# Paths (semgrep --exclude globs) left out for every repo. A repo's own `exclude` in config/ecosystem.yaml already
+# drops its fixture trees (e.g. argus-ci's suite-rules/fixtures), so nothing needs listing here yet.
+paths: []

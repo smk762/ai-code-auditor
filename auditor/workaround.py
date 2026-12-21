@@ -14,7 +14,9 @@ remove the cause, then the workaround and its comment.
 
 Comments only: Python is read with ``tokenize`` (so a string that mentions HACK never matches);
 JS/TS and shell lines by their comment markers outside quotes. Vendored, generated and lock files
-are skipped, and a line carrying ``workaround: ok`` is an accepted, permanent one.
+are skipped (a file whose first lines say it was auto-generated: its comments are a copy of a
+description, not a workaround to copy), and a line carrying ``workaround: ok`` is an accepted,
+permanent one.
 """
 from __future__ import annotations
 
@@ -24,15 +26,20 @@ import re
 import tokenize
 from pathlib import Path
 
+from argus_cortex import fs
+
 from auditor.contracts import Finding
+from auditor.safe_paths import tree_file
 
 SOURCE = "workaround"
-FINDING_CLASS = "workaround"
 SUFFIXES = {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".sh", ".bash"}
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build", "__pycache__", ".mypy_cache",
              ".pytest_cache", "vendor", "third_party", ".next", "coverage", "site-packages"}
 MAX_FILE_BYTES = 512_000
 ACCEPTED = re.compile(r"workaround:\s*ok\b", re.IGNORECASE)
+# A generated file says so in its header. openapi-typescript writes "auto-generated" and "Do not make
+# direct changes"; those comments are the source description copied into JSDoc, not a workaround.
+_GENERATED = re.compile(r"auto-generated|do not make direct changes", re.IGNORECASE)
 
 _MARKERS = [
     # upper-case markers opening the comment ("FIXME: …", "HACK - …"): a comment that merely
@@ -43,7 +50,8 @@ _MARKERS = [
     re.compile(r"\bTODO\b.{0,30}\bremove\b", re.IGNORECASE),
     re.compile(r"\bremove (this |it |me )?(once|when|after)\b", re.IGNORECASE),
     # waiting on someone else's fix, not describing this code's own behaviour
-    re.compile(r"\buntil\b.{0,60}\b(upstream|bug|issue|#\d+|PR|new version|release of)\b", re.IGNORECASE),
+    # '#' is not a word character, so a leading \b never matches an issue number after a space
+    re.compile(r"\buntil\b.{0,60}(?:\b(?:upstream|bug|issue|PR|new version|release of)\b|#\d+\b)", re.IGNORECASE),
     re.compile(r"\b(back(wards)?[- ]?compat(ibility)?|compat(ibility)?)[- ]shim\b", re.IGNORECASE),
 ]
 # "the old workaround is gone": a comment recording that one was removed
@@ -154,7 +162,12 @@ def classify(comment: str, lines: list[str], line_no: int) -> str:
     return ""
 
 
-def _scanned(rel: str | Path) -> bool:
+def generated(text: str) -> bool:
+    """Whether *text* opens by saying the file was generated, so its comments are not scanned."""
+    return bool(_GENERATED.search("\n".join(text.splitlines()[:12])))
+
+
+def scanned(rel: str | Path) -> bool:
     """Whether a repo-relative file is one the scan reads: a source suffix, not minified or a type
     declaration, and under no skipped or dot directory. Full walks and explicit paths agree."""
     p = Path(rel)
@@ -163,12 +176,14 @@ def _scanned(rel: str | Path) -> bool:
 
 
 def _files(root: Path, rel_paths: list[str] | None) -> list[Path]:
+    """The files to scan, as spelled under *root*; only those that resolve inside it (a link the repo commits,
+    an absolute or ``..`` path from a caller, is never read)."""
     if rel_paths is not None:
-        return [root / p for p in rel_paths if _scanned(p)]
+        return [root / p for p in rel_paths if scanned(p) and tree_file(root, p)]
     out = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")]
-        out.extend(Path(dirpath) / f for f in filenames if _scanned(f))
+        out.extend(Path(dirpath) / f for f in filenames if scanned(f) and fs.is_within(root, Path(dirpath) / f))
     return sorted(out)
 
 
@@ -183,6 +198,8 @@ def scan(repo_name: str, repo_path: str | Path, rel_paths: list[str] | None = No
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue  # gone or unreadable: nothing to flag in it
+        if generated(text):
+            continue  # a copy of a description, not a workaround an agent should copy
         lines = text.splitlines()
         rel = path.relative_to(root).as_posix() if path.is_relative_to(root) else str(path)
         for line_no, comment in comments(path, text):

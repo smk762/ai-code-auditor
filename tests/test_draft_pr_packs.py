@@ -92,6 +92,22 @@ def test_skipped_push_stops_before_gh(repo: Path, monkeypatch: pytest.MonkeyPatc
     assert res.draft is None and "no remote 'origin' configured" in res.error and res.branch
 
 
+def test_a_timeout_keeps_a_pr_that_was_already_opened(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    deleted: list[str] = []
+    monkeypatch.setattr(dp, "_delete_pushed_branch", lambda *_a: deleted.append("deleted"))
+
+    def gh(args: Any, **kw: Any) -> Any:
+        if args[1:3] == ["pr", "create"]:
+            raise subprocess.TimeoutExpired(args, kw.get("timeout") or 0)
+        assert args[1:3] == ["pr", "list"] and "--head" in args
+        return subprocess.CompletedProcess(args, 0, "https://github.com/o/r/pull/4\n", "")
+
+    _gh(monkeypatch, gh)
+    res = dp.create_draft_pr(repo, repo_name="r", title="Fix it", body="notes", slug="fix it")
+    assert res.error == "" and res.draft is not None and res.draft.url.endswith("/pull/4")
+    assert deleted == []
+
+
 def test_gh_has_a_timeout_and_no_prompt(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def hang(args: Any, **kw: Any) -> Any:
         raise subprocess.TimeoutExpired(args, kw.get("timeout") or 0)
@@ -147,7 +163,7 @@ def test_draft_pr_never_writes_the_source_checkout(tmp_path: Path, monkeypatch: 
     assert _state(mirror) == before  # same branch, commit, refs and clean tree
     pushed = _git(hub, "rev-parse", f"refs/heads/{res.branch}").strip()
     from auditor.trailers import agents
-    assert agents(_git(hub, "log", "-1", "--format=%B", pushed)) == ["conductor:claude-opus-4-5"]  # its scope (#61)
+    assert agents(_git(hub, "log", "-1", "--format=%B", pushed)) == ["conductor:claude-opus-4.5"]  # its scope (#61)
     assert _git(hub, "rev-parse", f"{pushed}^").strip() == _git(hub, "rev-parse", "dev").strip()
     assert gh_cwd and not Path(gh_cwd[0]).exists()  # the scratch clone is gone
 
@@ -226,4 +242,32 @@ def test_a_failed_pr_create_deletes_the_pushed_branch(
     monkeypatch.setattr(dp.subprocess, "run", fake_run)
     res = dp.create_draft_pr(mirror, repo_name="r", title="Fix it", body="notes", slug="fix it", base_branch="dev")
     assert res.draft is None and res.error and res.branch
+    assert _git(hub, "for-each-ref") == before
+
+
+@pytest.mark.parametrize("exc", [FileNotFoundError("gh"), PermissionError("gh")])
+def test_oserror_from_gh_pr_create_deletes_the_pushed_branch(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exc: OSError) -> None:
+    """gh removed or unexecutable after the availability check must not leave the pushed branch."""
+    hub, mirror = _hub_and_mirror(tmp_path, monkeypatch)
+    before = _git(hub, "for-each-ref")
+    real_run = subprocess.run
+    deleted: list[str] = []
+    real_delete = dp._delete_pushed_branch
+
+    def fake_run(args: Any, *a: Any, **kw: Any) -> Any:
+        if args and args[0] == "gh":
+            raise exc
+        return real_run(args, *a, **kw)
+
+    def spy_delete(repo_path: Path, remote: str, branch: str) -> None:
+        deleted.append(branch)
+        real_delete(repo_path, remote, branch)
+
+    monkeypatch.setattr(dp, "_gh_available", lambda: True)
+    monkeypatch.setattr(dp.subprocess, "run", fake_run)
+    monkeypatch.setattr(dp, "_delete_pushed_branch", spy_delete)
+    res = dp.create_draft_pr(mirror, repo_name="r", title="Fix it", body="notes", slug="fix it", base_branch="dev")
+    assert res.draft is None and str(exc) in res.error and res.branch
+    assert deleted == [res.branch]
     assert _git(hub, "for-each-ref") == before

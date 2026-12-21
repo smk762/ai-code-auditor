@@ -5,7 +5,6 @@ Public API
 create_repair_branch(repo_path, slug, base_branch=None)   -> BranchResult
 commit_repair(repo_path, message, patch_text="", paths=None, ...) -> CommitResult
 push_repair_branch(repo_path, branch=None, remote=...)    -> PushResult
-rollback_repair_branch(repo_path, original, repair, ...)  -> None (best-effort)
 apply_to_tempdir(repo_path, patch_text)                   -> (Path, cleanup_fn)
 
 Helpers used by the audit API
@@ -30,6 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from auditor.diff_parser import split_lines
 from auditor.fsutil import host_path
 
 log = logging.getLogger(__name__)
@@ -51,15 +51,21 @@ _CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
 
 
 def scan_source_paths() -> set[Path]:
-    """Every checkout the scans read: ``config/repo_mirrors.yaml`` and ``config/ecosystem.yaml``,
-    resolved, so an alias symlink names the same mirror. Scans, validation and the API only read
-    these (CLAUDE.md); repair work happens in a throwaway clone (``conductor.draft_pr``)."""
+    """Every checkout the scans read: ``config/repo_mirrors.yaml`` and ``config/ecosystem.yaml``, and the active
+    profile's copies of both (``auditor/profile.py``), resolved, so an alias symlink names the same mirror. Scans,
+    validation and the API only read these (CLAUDE.md); repair work happens in a throwaway clone
+    (``conductor.draft_pr``)."""
     import yaml
 
+    from auditor.profile import config_path
+
     out: set[Path] = set()
-    for name, key in (("repo_mirrors.yaml", "mirrors"), ("ecosystem.yaml", "repos")):
+    files = {(_CONFIG_DIR / name, key) for name, key in (("repo_mirrors.yaml", "mirrors"), ("ecosystem.yaml", "repos"))}
+    files |= {(config_path(name, _CONFIG_DIR / name), key)
+              for name, key in (("repo_mirrors.yaml", "mirrors"), ("ecosystem.yaml", "repos"))}
+    for path, key in sorted(files):
         try:
-            data = yaml.safe_load((_CONFIG_DIR / name).read_text(encoding="utf-8")) or {}
+            data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
         except (OSError, yaml.YAMLError):
             continue
         for item in data.get(key) or []:
@@ -80,13 +86,6 @@ def refuse_scan_source(repo_path: Path) -> None:
 
 class GitConflictError(GitError):
     """Raised when the repo is mid-merge, mid-rebase, or mid-cherry-pick."""
-
-class GitNotCleanError(GitError):
-    """Raised when an operation requires a clean working tree but finds one dirty."""
-
-class GitNoRemoteError(GitError):
-    """Raised when push is requested but no remote is configured."""
-
 
 # ── Result types ──────────────────────────────────────────────────────────────
 
@@ -407,7 +406,7 @@ def _extract_filenames_from_patch(patch_text: str) -> list[str]:
     ``copy to`` lines or, failing those, from the ``diff --git`` header.
     """
     files: list[str] = []
-    lines = patch_text.splitlines()
+    lines = split_lines(patch_text)
     in_git_block = block_is_copy = False
     block_header = ""      # the current "diff --git" line, until the block names a path
     i = 0
@@ -707,8 +706,8 @@ def _is_local_path_remote(url: str) -> bool:
     return True
 
 
-_PUSH_BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
-_PUSH_REMOTE_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_PUSH_BRANCH_RE = re.compile(r"[A-Za-z0-9._/-]+")
+_PUSH_REMOTE_RE = re.compile(r"[A-Za-z0-9._-]+")
 
 
 def _valid_push_name(name: str, *, remote: bool = False) -> bool:
@@ -721,7 +720,7 @@ def _valid_push_name(name: str, *, remote: bool = False) -> bool:
     """
     if not name or name.startswith("-") or ".." in name:
         return False
-    return bool((_PUSH_REMOTE_RE if remote else _PUSH_BRANCH_RE).match(name))
+    return bool((_PUSH_REMOTE_RE if remote else _PUSH_BRANCH_RE).fullmatch(name))  # "$" alone lets "main\n" by
 
 
 def _configured_remotes(repo_path: Path) -> set[str]:
@@ -797,31 +796,6 @@ def push_repair_branch(
 
 # ── Rollback ──────────────────────────────────────────────────────────────────
 
-def rollback_repair_branch(
-    repo_path: Path,
-    original_branch: str,
-    repair_branch: str,
-    *,
-    delete_branch: bool = True,
-) -> None:
-    """Best-effort: restore *original_branch* and optionally delete *repair_branch*.
-
-    Errors are logged but never raised — rollback is advisory.
-    """
-    try:
-        _best_effort_checkout(repo_path, original_branch)
-    except Exception as exc:  # noqa: BLE001 — rollback is advisory and never raises
-        log.warning("rollback: could not restore %r: %s", original_branch, exc)
-        return
-
-    if delete_branch and repair_branch:
-        try:
-            _git(["branch", "-D", repair_branch], repo_path, check=False)
-            log.info("rollback: deleted repair branch %r", repair_branch)
-        except Exception as exc:  # noqa: BLE001 — rollback is advisory and never raises
-            log.warning("rollback: could not delete %r: %s", repair_branch, exc)
-
-
 # ── Temp-copy apply (used by /audit/validate_patch) ──────────────────────────
 
 def apply_to_tempdir(
@@ -875,7 +849,10 @@ def _best_effort_checkout(repo_path: Path, branch: str) -> None:
     """Attempt to check out *branch*; silently ignore failures."""
     if not branch:
         return
+    if branch.startswith("-"):  # update-ref can make such a branch; git checkout would read it as an option
+        log.warning("_best_effort_checkout: not checking out %r, a name git would read as an option", branch)
+        return
     try:
         _git(["checkout", branch], repo_path, check=False)
-    except Exception as exc:  # noqa: BLE001 — a best-effort checkout never raises
-        log.debug("_best_effort_checkout %r failed: %s", branch, exc)
+    except Exception as exc:  # a best-effort checkout never raises
+        log.debug("_best_effort_checkout %r failed: %s", branch, exc, exc_info=True)

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -150,6 +152,89 @@ def _note_reply(text: str) -> dict:
     return {"text": text, "latency_s": 1.0, "cost": 0.25, "input_tokens": 10, "output_tokens": 5}
 
 
+def test_one_malformed_note_file_does_not_abort_the_load(we, repo, tmp_path: Path, monkeypatch,
+                                                         capsys) -> None:
+    """A truncated or unreadable note is skipped; notes already collected are kept."""
+    root = Path(repo.path)
+    (root / "b.py").write_text("def g():\n    return 2\n")
+    (root / "c.py").write_text("def h():\n    return 3\n")
+    monkeypatch.setattr(we, "NOTES_DIR", tmp_path / "notes")
+    monkeypatch.setattr(we, "source_files", lambda repo: sorted(root.glob("*.py")))
+
+    def cache(name: str) -> Path:
+        text = (root / name).read_text(encoding="utf-8")
+        path = we.note_path(repo.name, name, text)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    cache("app.py").write_text("{truncated")  # ValueError: json.JSONDecodeError
+    cache("b.py").mkdir()  # OSError: IsADirectoryError on read_text
+    good = {"path": "c.py", "lines": 2, "summary": "ok", "role": "helper",
+            "key_symbols": [], "interfaces": [], "dependencies": []}
+    cache("c.py").write_text(json.dumps(good))
+
+    assert we.load_notes(repo) == [good]
+    skipped = capsys.readouterr().out
+    assert skipped.count("malformed note") == 2
+    assert "skip app.py" in skipped and "skip b.py" in skipped and "skip c.py" not in skipped
+
+
+def _full_note(path: str) -> dict:
+    return {"path": path, "lines": 2, "summary": "ok", "role": "helper",
+            "key_symbols": [{"name": "g", "kind": "function", "start_line": 1, "end_line": 2,
+                             "purpose": "returns"}],
+            "interfaces": ["cli g"], "dependencies": ["argus-cortex"]}
+
+
+@pytest.mark.parametrize("payload", [
+    pytest.param("null", id="null"),
+    pytest.param("[]", id="array"),
+    pytest.param("{}", id="empty-object"),
+    pytest.param("1", id="number"),
+    pytest.param('"plain"', id="string"),
+    pytest.param(json.dumps({"summary": "s", "role": "r", "interfaces": [], "dependencies": [],
+                             "path": "app.py", "lines": 1}), id="missing-keys"),
+    pytest.param(json.dumps({"summary": "s", "role": "r", "key_symbols": None, "interfaces": [],
+                             "dependencies": [], "path": "app.py", "lines": 1}), id="null-fields"),
+    pytest.param(json.dumps({"summary": "s", "role": "r", "key_symbols": [{"name": "f"}],
+                             "interfaces": [], "dependencies": [], "path": "app.py", "lines": 1}),
+                 id="symbol-missing-keys"),
+    pytest.param(json.dumps({"summary": "s", "role": "r", "key_symbols": [], "interfaces": [1],
+                             "dependencies": [], "path": "app.py", "lines": 1}),
+                 id="interfaces-not-strings"),
+    pytest.param(b"\xff", id="not-utf8"),
+])
+def test_json_that_is_not_a_full_note_is_skipped(we, repo, tmp_path: Path, monkeypatch, capsys,
+                                                 payload) -> None:
+    """Valid JSON that is not a note is skipped with the same warning, and the load continues."""
+    root = Path(repo.path)
+    (root / "b.py").write_text("def g():\n    return 2\n", encoding="utf-8")
+    monkeypatch.setattr(we, "NOTES_DIR", tmp_path / "notes")
+    monkeypatch.setattr(we, "source_files", lambda repo: sorted(root.glob("*.py")))
+
+    def cache(name: str) -> Path:
+        text = (root / name).read_text(encoding="utf-8")
+        path = we.note_path(repo.name, name, text)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    bad = cache("app.py")
+    if isinstance(payload, bytes):
+        bad.write_bytes(payload)
+    else:
+        bad.write_text(payload, encoding="utf-8")
+    good = _full_note("b.py")
+    cache("b.py").write_text(json.dumps(good), encoding="utf-8")
+
+    notes = we.load_notes(repo)
+    assert notes == [good]
+    rendered = we.repo_context(repo, notes)
+    assert "function `g`" in rendered and "cli g" in rendered and "argus-cortex" in rendered
+    skipped = capsys.readouterr().out
+    assert skipped.count("malformed note") == 1
+    assert "skip app.py" in skipped and "skip b.py" not in skipped
+
+
 def test_one_bad_note_is_counted_not_fatal(we, repo, tmp_path: Path, monkeypatch) -> None:
     def call(cl, model, effort, *, system=None, content, max_tokens, schema=None):
         if "app.py" in content:
@@ -168,15 +253,14 @@ def test_one_bad_note_is_counted_not_fatal(we, repo, tmp_path: Path, monkeypatch
 def test_an_interrupted_note_write_leaves_no_cached_file(we, repo, tmp_path: Path, monkeypatch) -> None:
     good = json.dumps({"summary": "s", "role": "r", "key_symbols": [], "interfaces": [], "dependencies": []})
     notes = _notes_env(we, repo, tmp_path, monkeypatch, lambda *a, **k: _note_reply(good))
-    real_write = Path.write_text
+    real_fsync = os.fsync
 
-    def half_write(self, text, *a, **k):
-        if self.suffix in (".json", ".tmp") and "notes" in self.parts:
-            real_write(self, text[: len(text) // 2])
+    def full_disk(fd):  # the temp file holds data, the rename hasn't happened
+        if stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError(28, "No space left on device")
-        return real_write(self, text, *a, **k)
+        real_fsync(fd)
 
-    monkeypatch.setattr(Path, "write_text", half_write)
+    monkeypatch.setattr(os, "fsync", full_disk)
     stats = we.stage_notes(["svc"], concurrency=1)
     assert stats["errors"] == 3
     assert not (notes / "svc").exists() or list((notes / "svc").iterdir()) == []
@@ -228,3 +312,36 @@ def test_judge_stage_refuses_to_run_without_an_existing_run(we, tmp_path: Path, 
             we.main()
         assert e.value.code == 2
     assert not (tmp_path / "out").exists() and not (tmp_path / "missing").exists()
+
+
+def test_a_rerun_keeps_the_earlier_paid_pages_and_drafts_only_what_failed(we, repo, tmp_path: Path,
+                                                                           monkeypatch) -> None:
+    monkeypatch.setattr(we, "load_notes", lambda repo: [{"path": "app.py"}])
+    monkeypatch.setattr(we, "repo_context", lambda repo, notes: "ctx")
+    monkeypatch.setattr(we, "structure_block", lambda repo: "struct")
+    monkeypatch.setattr(we, "check_citations", lambda text, repo: {"valid": 0, "total": 0, "matched": 0, "named": 0})
+    calls: list[str] = []
+
+    def call(cl, model, effort, *, system=None, content, max_tokens, schema=None):
+        calls.append(content)
+        if "**interfaces**" in content and len(calls) <= len(we.PAGES):
+            raise RuntimeError("boom")
+        return {"text": "page text", "latency_s": 1.0, "cost": 0.5 if len(calls) <= len(we.PAGES) else 0.25}
+
+    monkeypatch.setattr(we, "call", call)
+    run = tmp_path / "run"
+    we.stage_pages(["svc"], ["haiku"], run, concurrency=2)
+    assert len(calls) == len(we.PAGES)
+    with (run / "pages.jsonl").open("a") as fh:
+        fh.write('{"repo": "svc", "arm": "hai')  # a line a crash cut short is skipped, not fatal
+    results = we.stage_pages(["svc"], ["haiku"], run, concurrency=2)
+    assert len(calls) == len(we.PAGES) + 1 and "**interfaces**" in calls[-1], "only the failed page is redrafted"
+    recs = [json.loads(line) for line in (run / "pages.jsonl").read_text().splitlines() if line.strip()]
+    assert len(results) == len(recs) == len(we.PAGES) and not [r for r in recs if "error" in r]
+    assert sorted(r["cost"] for r in recs) == [0.25] + [0.5] * (len(we.PAGES) - 1), "earlier paid pages kept"
+
+
+def test_a_readme_link_out_of_the_repo_never_reaches_the_context(we, repo, tmp_path: Path) -> None:
+    # pack-ai-code-auditor-001dea4d3c: README.md -> a host file was read into the prompt
+    (Path(repo.path) / "README.md").symlink_to(tmp_path / "secret.txt")
+    assert "TOP SECRET" not in we.repo_context(repo, [])

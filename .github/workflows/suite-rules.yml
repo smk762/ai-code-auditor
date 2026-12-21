@@ -1,0 +1,25 @@
+name: Suite rules
+
+# argus-ci's suite rule catalogue (suite-rules/), run here as in every argus-* repo (#771; argus-cortex ADR-0007).
+# A hit not in .suite-rules-baseline.json fails, and on a PR the baseline may only shrink against the base
+# branch's. The reusable workflow and the catalogue it runs are both read at the pinned commit (argus-ci
+# ADR-0011); Dependabot proposes each argus-ci release. Silence one hit with a reasoned `# nosemgrep: <id>` or
+# `# noqa: <code>` on its line, never by growing the baseline (a rule new in argus-ci may enter it once, on adoption).
+
+on:
+  push:
+    branches: [dev, main]  # any other branch is tested by its PR, on its merge with dev
+  pull_request:
+
+# One run per PR: a newer push cancels that PR's older run. A dev or main push is grouped by its own run id, so it
+# never queues: in a shared group a pending run is cancelled by the next one even without cancel-in-progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  suite-rules:
+    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@02cc7ae59c58c1136a4e460f4baca9957fd49ff2 # v1.4.0

@@ -1,0 +1,27 @@
+name: PR schema
+
+# Advisory check for the v1 structured PR body schema (#1458). Validates the top at-a-glance status
+# card and cross-checks draft state, labels, and Audit packs sections via scripts/check_pr_schema.py.
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review, converted_to_draft, labeled, unlabeled]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  pr-schema:
+    name: PR schema (advisory)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Check PR body against v1 schema
+        run: python3 scripts/check_pr_schema.py --event "$GITHUB_EVENT_PATH"

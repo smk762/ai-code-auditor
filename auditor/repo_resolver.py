@@ -21,11 +21,16 @@ BRANCH_PREFERENCE: tuple[str, ...] = ("dev", "main", "master")
 GIT_LOCAL_TIMEOUT_S = 60
 GIT_NETWORK_TIMEOUT_S = 600
 
+# What resolving a repo and reading its checkout raise when the checkout is missing or unreadable (OSError), a
+# path or name is refused (ValueError) or a git step fails (RuntimeError): the errors a caller that can go without
+# the repo catches. Anything else is a bug.
+RESOLVE_ERRORS: tuple[type[Exception], ...] = (OSError, ValueError, RuntimeError)
+
 # A cache directory name: one path segment, so ``cache_root / name`` stays inside the cache, and
 # starting with a letter or digit, so it is never ``.``/``..`` or (with a cache path of ``.``) an option.
 _SAFE_REPO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
-# The userinfo of a URL (``https://user:token@host``), masked in error text.
-_URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s]+@")
+# The userinfo of a URL (``https://user:token@host``), masked in error text, including ``@`` or ``/`` in passwords.
+_URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)(?:[^\s/'\"<>`]+|[^\s:/'\"<>`]+:(?!\d+/)[^\s'\"<>`]+)@")
 
 
 def head_commit(repo_path: Path) -> dict[str, str]:
@@ -73,15 +78,37 @@ def select_branch(repo: RepoConfig, repo_path: Path | None = None) -> str:
 
 
 def detect_checked_out_branch(repo_path: Path) -> str:
-    """Return the name of the currently checked-out branch, or empty string if not a git repo / detached HEAD."""
+    """Return the name of the currently checked-out branch, or empty string if not a git repo / detached HEAD.
+
+    A git that doesn't finish within ``GIT_LOCAL_TIMEOUT_S`` is killed and reported as unknown. The
+    wait after that kill is timed too: a child stuck where SIGKILL doesn't reap it (or a grandchild
+    still holding the pipe) must not hang the scan the way an untimed ``wait`` would.
+    """
     if not (repo_path / ".git").exists():
         return ""
-    result = subprocess.run(
+    proc = subprocess.Popen(
         ["git", "-C", str(repo_path), "rev-parse", "--abbrev-ref", "HEAD"],
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
     )
-    name = result.stdout.strip()
+    try:
+        out, _err = proc.communicate(timeout=GIT_LOCAL_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=GIT_LOCAL_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            logger.warning("git rev-parse still running after kill for %s; branch unknown", repo_path)
+            return ""
+        finally:
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None:
+                    pipe.close()
+        logger.warning("git rev-parse timed out after %ss for %s; branch unknown",
+                       GIT_LOCAL_TIMEOUT_S, repo_path)
+        return ""
+    name = (out or "").strip()
     return "" if name == "HEAD" else name  # "HEAD" means detached
 
 
@@ -171,11 +198,19 @@ def _materialize_remote_repo(repo: RepoConfig) -> Path:
     cache_root.mkdir(parents=True, exist_ok=True)
     token = get_secret_from_env(repo.access_token_env)
     git_env = _git_env(token, cache_root)
-    if repo_dir.exists() and not (repo_dir / ".git").exists():
+    if repo_dir.is_symlink():
+        # git -C would follow it out of the cache: into another repository, whose checkout -f and clean -fdx
+        # below would discard its work, or into a plain directory whose enclosing repository it would find.
+        logger.warning("repo '%s': cache entry %s is a symlink; replacing it with a clone", repo.name, repo_dir)
+        repo_dir.unlink()
+    elif repo_dir.exists() and not (repo_dir / ".git").exists():
         # Not a clone (a failed clone, or made by hand): git -C would search upward and act on an
         # enclosing repository, so replace it. repo_dir is a direct child of the cache.
         logger.warning("repo '%s': cache dir %s is not a git clone; re-cloning", repo.name, repo_dir)
-        shutil.rmtree(repo_dir, ignore_errors=True)
+        shutil.rmtree(repo_dir)  # a failure raises: never fall through to git -C on what is left
+    if repo_dir.exists() and not (repo_dir / ".git").exists():
+        msg = f"repo '{repo.name}': cache dir {repo_dir} is still not a git clone; not running git in it"
+        raise RuntimeError(msg)
     if not repo_dir.exists():
         _clone_with_branch_fallback(repo, git_env)
         return repo_dir

@@ -1,0 +1,168 @@
+{
+ "generated_at": "2026-11-20T14:05:00",
+ "range": "month",
+ "range_start": "2026-11-01",
+ "month": {
+  "start": "2026-11-01",
+  "resets": "2026-12-01",
+  "days_left": 11,
+  "spent": 50.3957,
+  "other_profiles": 0.0,
+  "cap": 90.0,
+  "burn_per_day": 2.349,
+  "one_off": 4.5,
+  "projected": 73.886
+ },
+ "accounts": [
+  {
+   "id": "anthropic",
+   "label": "Anthropic (Claude)",
+   "budget": {
+    "cap": 90.0,
+    "spent": 50.3957,
+    "left": 39.6043
+   },
+   "burn_per_day": 2.349,
+   "resets": "2026-12-01",
+   "credit": {
+    "reading": 60.0,
+    "note": "console, after top-up",
+    "spent_since": 5.8025,
+    "read_at": "2026-11-17T09:30:00Z",
+    "age_days": 3.2
+   },
+   "credit_left": 54.1975,
+   "run_out": {
+    "date": "2026-12-13",
+    "days": 23,
+    "warn": false
+   }
+  },
+  {
+   "id": "gemini",
+   "label": "Google Gemini",
+   "budget": {
+    "cap": 8.0,
+    "spent": 9.069,
+    "left": -1.069
+   },
+   "burn_per_day": 0.3964,
+   "resets": "2026-12-01",
+   "credit": null,
+   "credit_left": null,
+   "run_out": null
+  },
+  {
+   "id": "xai",
+   "label": "xAI (Grok)",
+   "budget": {
+    "cap": 12.0,
+    "spent": 6.268,
+    "left": 5.732
+   },
+   "burn_per_day": 0.3777,
+   "resets": "2026-12-01",
+   "credit": {
+    "reading": 3.2,
+    "note": "",
+    "spent_since": 3.566,
+    "read_at": "2026-11-10T08:00:00Z",
+    "age_days": 10.3
+   },
+   "credit_left": -0.366,
+   "run_out": {
+    "date": "2026-11-20",
+    "days": 0,
+    "warn": true
+   }
+  },
+  {
+   "id": "openai",
+   "label": "OpenAI",
+   "budget": {
+    "cap": 10.0,
+    "spent": 0.0,
+    "left": 10.0
+   },
+   "burn_per_day": 0.0,
+   "resets": "2026-12-01",
+   "credit": null,
+   "credit_left": null,
+   "run_out": null
+  }
+ ],
+ "lanes": [
+  {
+   "lane": "audit_batch",
+   "cost": 23.09,
+   "month_spent": 23.09,
+   "cap": 40.0
+  },
+  {
+   "lane": "pack_loop",
+   "cost": 22.187,
+   "month_spent": 22.187,
+   "cap": 26.0
+  },
+  {
+   "lane": "wiki",
+   "cost": 7.2,
+   "month_spent": 7.2,
+   "cap": 20.0
+  },
+  {
+   "lane": "conductor",
+   "cost": 7.144,
+   "month_spent": 7.144,
+   "cap": 12.0
+  },
+  {
+   "lane": "eval",
+   "cost": 4.5,
+   "month_spent": 4.5,
+   "cap": null
+  },
+  {
+   "lane": "audit",
+   "cost": 1.6117,
+   "month_spent": 1.6117,
+   "cap": 6.0
+  },
+  {
+   "lane": "classes",
+   "cost": 0.0,
+   "month_spent": 0.0,
+   "cap": 3.0
+  },
+  {
+   "lane": "hunter_weekly",
+   "cost": 0.0,
+   "month_spent": 0.0,
+   "cap": 15.0
+  },
+  {
+   "lane": "hunter_loop",
+   "cost": 0.0,
+   "month_spent": 0.0,
+   "cap": 15.0
+  },
+  {
+   "lane": "recurrence",
+   "cost": 0.0,
+   "month_spent": 0.0,
+   "cap": 0.0
+  },
+  {
+   "lane": "prose_rules",
+   "cost": 0.0,
+   "month_spent": 0.0,
+   "cap": 2.0
+  },
+  {
+   "lane": "fixer_eval",
+   "cost": 0.0,
+   "month_spent": 0.0,
+   "cap": 50.0
+  }
+ ]
+}

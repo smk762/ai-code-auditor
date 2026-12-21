@@ -1,0 +1,9 @@
+# The profile's mirror set: the schema of config/repo_mirrors.yaml. `ai-audit --profile <name>
+# repo-run --sync-mirrors` clones or fast-forwards these to default_branch first. A private repo
+# clones with the timer host's git credentials.
+mirror_root: ~/mirrors
+default_branch: dev
+mirrors:
+  - name: example-app
+    url: https://github.com/example-org/example-app.git
+    path: ~/mirrors/example-app

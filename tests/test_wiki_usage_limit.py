@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from auditor.spend_ledger import BudgetExceeded
-from tests.test_wiki import FakeClient, _req, ecosystem  # noqa: F401 — fixture
+from tests.test_wiki import FakeClient, _req
 from wiki.batch import Runner
 
 LIMIT = ("Error code: 400 - {'type': 'error', 'error': {'type': 'invalid_request_error', 'message': "
@@ -31,7 +31,7 @@ def _refuse_batches_after(fake: FakeClient, n: int, exc: Exception) -> None:
     fake.messages.batches.create = limited
 
 
-def test_a_usage_limited_stage_stops_the_build_instead_of_crashing(ecosystem: Path) -> None:  # noqa: F811
+def test_a_usage_limited_stage_stops_the_build_instead_of_crashing(ecosystem: Path) -> None:
     from wiki.build import build
 
     fake = FakeClient()

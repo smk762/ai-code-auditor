@@ -18,10 +18,11 @@ Label                  Meaning
 
 The nightly trust refresh writes the queue (``reports/repro_fidelity.json``, gitignored like every
 ``reports/*.json``, because it quotes findings). Each item is a recently resolved ``repro`` pack: the finding,
-its repro test ids, and the source of up to ``SOURCE_TESTS`` of those tests read with ``git show`` from the
-fix commit its ``Pack:`` trailer names, else from the mirror's ``origin/dev`` (said so on the item). Packs
-store neither the patch nor its test source, so that is the closest record of what was proven; nothing is
-re-run. Labels go to ``AI_AUDIT_EVAL_DIR/repro_fidelity_labels.json``, outside git.
+its repro test ids, and the source of up to ``SOURCE_TESTS`` of those tests: from the
+evidence itself when the decision kept it (``repro_sources``, #261: the test files as patched, as the bar
+ran them), else read with ``git show`` from the fix commit its ``Pack:`` trailer names, else from the mirror's
+``origin/dev`` (said so on the item; ``source`` names which). Resolutions from before #261 kept no source, so for them the commit is the
+closest record of what was proven; nothing is re-run. Labels go to ``AI_AUDIT_EVAL_DIR/repro_fidelity_labels.json``, outside git.
 
 This is a report. Nothing here changes a pack's status, a gate or the headline, and nothing that resolves,
 closes or measures packs reads the labels. Below ``MIN_LABELS`` counted labels the share is ``insufficient``.
@@ -61,7 +62,9 @@ TEST_IDS_SHOWN = 10
 
 
 def is_repro(p: Any) -> bool:
-    return p.status == "resolved" and (p.evidence or {}).get("kind") == "repro"
+    from auditor.evidence import proves_a_bug
+
+    return p.status == "resolved" and proves_a_bug(p.evidence)
 
 
 # ── report (trust.json) ──────────────────────────────────────────────────────
@@ -145,11 +148,12 @@ def source_of_test(text: str, test_id: str) -> str | None:
         return None
     node: ast.AST | None = None
     for name in names:
-        node = next((n for n in body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        # the last definition: a redefined name is bound to it, and that is the one pytest runs
+        node = next((n for n in reversed(body) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
                      and n.name == name), None)
         if node is None:
             return None
-        body = node.body  # type: ignore[attr-defined]
+        body = node.body
     seg = ast.get_source_segment(text, node) if node is not None else None
     return seg[:SOURCE_LIMIT] if seg else None
 
@@ -172,6 +176,29 @@ def _sources(test_ids: list[str], mirror: Path | None, ref: str) -> tuple[list[d
             out.append({"id": tid, "source": src})
     note = "" if out else "test source not found at that commit: test ids only"
     return out, note
+
+
+def _stored_sources(test_ids: list[str], stored: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """The tests' source from what the evidence kept at validate_patch time (#261): a pytest test cut to its
+    function, a TS/JS test file shown whole (cut to ``SOURCE_LIMIT``), each file once."""
+    out: list[dict[str, str]] = []
+    shown: set[str] = set()
+    for tid in test_ids:
+        if len(out) >= SOURCE_TESTS:
+            break
+        f = tid.split("::", 1)[0]
+        entry = next((e for e in stored if isinstance(e, dict) and isinstance(e.get("source"), str)
+                      and (e.get("path") == f or str(e.get("path", "")).endswith("/" + f))), None)
+        if entry is None:
+            continue
+        if f.endswith(".py"):
+            src = source_of_test(entry["source"], tid)
+            if src:
+                out.append({"id": tid, "source": src})
+        elif entry["path"] not in shown:
+            shown.add(entry["path"])
+            out.append({"id": tid, "source": entry["source"][:SOURCE_LIMIT]})
+    return out
 
 
 def _order_key(pack_id: str) -> str:
@@ -197,15 +224,21 @@ def queue_items(packs: Iterable[Any], *, mirrors: dict[str, Path], commits: dict
         mirror = mirrors.get(p.repo)
         if mirror is not None and not (mirror / ".git").exists():
             mirror = None
-        no_trailer = "no Pack: trailer found: tests as on dev now, which may have changed since the fix"
-        ref, ref_note = (fix["sha"], "") if fix else ("origin/dev", no_trailer)
-        tests, src_note = _sources(ids, mirror, ref)
+        stored = ev.get("repro_sources")
+        tests = _stored_sources(ids, stored) if isinstance(stored, list) else []
+        if tests:
+            source, ref_note, src_note = "evidence", "", ""
+        else:
+            no_trailer = "no Pack: trailer found: tests as on dev now, which may have changed since the fix"
+            ref, ref_note = (fix["sha"], "") if fix else ("origin/dev", no_trailer)
+            tests, src_note = _sources(ids, mirror, ref)
+            source = ("fix_commit" if fix else "origin/dev") if tests else "none"
         items.append({
             "pack_id": p.id, "repo": p.repo, "title": p.title, "finding_type": str(ev.get("finding_type") or ""),
             "path": p.path, "line": p.line, "snippet": p.snippet[:TEXT_LIMIT], "description": p.description[:TEXT_LIMIT],
             "resolved_at": str(ev.get("at") or ""), "base_sha": str(ev.get("base_sha") or ""),
             "changed": ev.get("changed") or {}, "repro_tests": ids[:TEST_IDS_SHOWN], "repro_count": len(ids),
-            "fix_sha": fix["sha"] if fix else "", "tests": tests,
+            "fix_sha": fix["sha"] if fix else "", "tests": tests, "source": source,
             "note": "; ".join(n for n in (ref_note, src_note) if n),
         })
     return items

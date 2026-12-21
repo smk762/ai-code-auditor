@@ -1,0 +1,63 @@
+{
+ "generated_at": "2026-12-15T05:59:00+00:00",
+ "tokens": [
+  {
+   "sha256": "d4d4d4d4d4d4",
+   "agent": "cursor:grok-4.7",
+   "scope": "read",
+   "created": "2026-11-02T09:00:00+00:00",
+   "label": "anvil",
+   "tool": "cursor",
+   "model": "grok-4.7",
+   "last_used": null,
+   "state": "live"
+  }
+ ],
+ "total": 6,
+ "facets": {
+  "model": [
+   "claude-haiku-5.5",
+   "claude-opus-5.5",
+   "grok-4.7"
+  ],
+  "scope": [
+   "admin",
+   "read",
+   "work"
+  ],
+  "label": [
+   "anvil",
+   "bellows"
+  ],
+  "agent": [
+   "claude-code:claude-haiku-5.5",
+   "claude-code:claude-opus-5.5",
+   "cursor:grok-4.7",
+   "person"
+  ]
+ },
+ "issue": {
+  "tools": [
+   "claude-code",
+   "codex",
+   "cursor",
+   "person"
+  ],
+  "models": [
+   "claude-haiku-5.5",
+   "claude-opus-5.5",
+   "claude-sonnet-5.5",
+   "grok-4.7"
+  ],
+  "scopes": [
+   "read",
+   "work",
+   "admin"
+  ],
+  "max_scope_by_model": {
+   "claude-haiku-5.5": "work"
+  },
+  "rotate_grace_hours": 24.0
+ },
+ "store": "/data/agents/tokens.yaml"
+}

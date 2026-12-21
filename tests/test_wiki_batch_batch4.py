@@ -41,6 +41,12 @@ def test_a_ledger_failure_keeps_the_paid_sync_reply_and_the_stage_going(tmp_path
         def remaining(self, lane):
             return 100.0
 
+        def reserve(self, lane, amounts, **k):
+            pass
+
+        def release(self, keys):
+            pass
+
         def record_usage(self, *a, **k):
             raise OSError("ledger is read-only")
 

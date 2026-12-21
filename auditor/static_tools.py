@@ -1,9 +1,33 @@
+"""The static scanners (bandit, semgrep, the suite rules, workaround comments, committed credentials) a scan runs
+beside the model.
+
+A scanner that fails (not installed, timed out, a bad exit, output that isn't JSON) returns no findings, like a
+clean run, so every failure is also recorded where a caller can see it: wrap the call in
+:func:`recording_failures` and the list it yields names each failed tool and why. The nightly scan stores them
+per repo (``static_failures``) and a scan with any is incomplete, so its silence closes no pack.
+
+A scanner that ran but couldn't analyse a file (bandit's per-file ``errors``, semgrep's level "warn" errors) is not
+a failed run: one odd file would else leave every scan of its repo incomplete. Each such file is reported instead:
+wrap the call in :func:`recording_warnings` and the list it yields holds ``{"tool", "file", "message"}`` per file,
+which the nightly run (``static_warnings``) and the merge refresh carry into their records for a person to triage.
+
+Semgrep runs its ruleset less the rules and paths ``config/semgrep_exclude.yaml`` lists, each with its reason
+(:func:`semgrep_excludes`); bandit runs the curated :data:`DEFAULT_BANDIT_TESTS`, and :data:`BANDIT_LEFT_OUT` says why
+each mapped test it leaves out isn't run. :func:`dropped_rules` is both lists, which pack GC and the pack loop's
+pre-flight read.
+"""
 from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import subprocess
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
 
 from auditor import rule_fixes
 from auditor.contracts import Finding
@@ -11,6 +35,73 @@ from auditor.contracts import Finding
 logger = logging.getLogger(__name__)
 # Upper bound per tool run, so a pathological file or huge repo can't stall the audit.
 STATIC_TOOL_TIMEOUT_S = 900
+
+_FAILURES: ContextVar[list[str] | None] = ContextVar("static_tool_failures", default=None)
+_WARNINGS: ContextVar[list[dict[str, str]] | None] = ContextVar("static_tool_warnings", default=None)
+# Files reported per tool run; the rest are counted in one entry, so a tree of unparseable files can't bloat
+# the run record.
+MAX_WARNINGS_PER_RUN = 50
+
+
+@contextmanager
+def recording_failures() -> Iterator[list[str]]:
+    """Collect ``"<tool>: <why>"`` for every scanner that fails inside the block."""
+    sink: list[str] = []
+    token = _FAILURES.set(sink)
+    try:
+        yield sink
+    finally:
+        _FAILURES.reset(token)
+
+
+@contextmanager
+def recording_warnings() -> Iterator[list[dict[str, str]]]:
+    """Collect ``{"tool", "file", "message"}`` for every file a scanner inside the block couldn't analyse."""
+    sink: list[dict[str, str]] = []
+    token = _WARNINGS.set(sink)
+    try:
+        yield sink
+    finally:
+        _WARNINGS.reset(token)
+
+
+def _warn_files(tool: str, problems: list[tuple[str, str]]) -> None:
+    """Report the files *tool* couldn't analyse (``(file, message)`` pairs) to :func:`recording_warnings`."""
+    sink = _WARNINGS.get()
+    if sink is None or not problems:
+        return
+    for file, message in problems[:MAX_WARNINGS_PER_RUN]:
+        sink.append({"tool": tool, "file": str(file or "")[:300], "message": str(message or "")[:300]})
+    if len(problems) > MAX_WARNINGS_PER_RUN:
+        sink.append({"tool": tool, "file": "",
+                     "message": f"{len(problems) - MAX_WARNINGS_PER_RUN} more file(s) not listed"})
+
+
+def _failed(tool: str, repo_name: str, why: str, detail: str = "") -> list[Finding]:
+    """Log and record a failed scanner run. Returns the empty findings list its caller returns."""
+    logger.warning("%s failed (%s) for %s; its findings are missing from this scan: %s", tool, why, repo_name,
+                   detail)
+    _record(tool, why, detail)
+    return []
+
+
+def _record(tool: str, why: str, detail: str = "") -> None:
+    sink = _FAILURES.get()
+    if sink is not None:
+        sink.append(f"{tool}: {why}{': ' + detail if detail else ''}"[:500])
+
+
+def _line(value: object) -> int:
+    """A tool's reported line as an int: 0 when it is missing, null or not a number, so one odd result
+    can't throw away the rest of the run's findings."""
+    try:
+        return int(value or 0)  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        return 0
+
+
+def _dict(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
 
 
 def _run_tool(cmd: list[str]) -> subprocess.CompletedProcess[str] | None:
@@ -21,28 +112,87 @@ def _run_tool(cmd: list[str]) -> subprocess.CompletedProcess[str] | None:
         return None
 
 
+def tool_path(name: str) -> str | None:
+    """The scanner's executable: on PATH, else beside this interpreter (the venv's bin). systemd user units get a
+    PATH without the venv, so the nightly ``repo-run --batch`` found no semgrep and returned no semgrep findings
+    without a word until the watchdog's canary (#364) said so."""
+    found = shutil.which(name)
+    if found:
+        return found
+    beside = Path(sys.executable).with_name(name)
+    return str(beside) if beside.is_file() and os.access(beside, os.X_OK) else None
+
+
 def run_static_checks(repo_name: str, repo_path: str) -> list[Finding]:
     from auditor import suite_rules, workaround
 
     findings: list[Finding] = []
-    findings.extend(_run_bandit(repo_name, ["-r", repo_path]))
+    findings.extend(_run_bandit(repo_name, ["-r", repo_path], root=repo_path))
     findings.extend(_run_semgrep(repo_name, [repo_path]))
     findings.extend(suite_rules.scan(repo_name, repo_path))  # the argus-ci catalogue, as CI runs it (#55)
     findings.extend(workaround.scan(repo_name, repo_path))  # comments admitting a workaround (#60)
-    return findings
+    findings.extend(_run_secrets(repo_name, repo_path))  # committed credentials (#759)
+    return drop_vendored(findings, repo_path)
 
 
-def run_static_checks_on_files(repo_name: str, file_paths: list[str], *, root: str | None = None) -> list[Finding]:
+def _run_secrets(repo_name: str, root: str, rel: list[str] | None = None) -> list[Finding]:
+    """``secret_screen.scan``: a detector that can't load is a failed run, so a silent scan closes no pack."""
+    from auditor import secret_screen
+
+    try:
+        return secret_screen.scan(repo_name, root, rel)
+    except secret_screen.ScreenUnavailable as exc:
+        return _failed(secret_screen.SOURCE, repo_name, "detector unavailable", str(exc))
+
+
+def drop_vendored(findings: list[Finding], root: str) -> list[Finding]:
+    """*findings* less those on a vendored copy in the checkout at *root* (``auditor/vendored.py``): the scanners run
+    over the whole tree, and a pack on an unedited copy is one pack GC closes and the next scan reopens (#647). One
+    filter for every tool; paths are matched whether a tool reports them absolute or root-relative."""
+    if not findings:
+        return findings
+    from auditor import vendored
+    from auditor.repo_scanner import IGNORE_DIRS
+
+    base = os.path.abspath(root)
+    vend, read = vendored.for_checkout(Path(base), IGNORE_DIRS), vendored.disk_reader(Path(base))
+
+    def rel(path: str) -> str:
+        return os.path.relpath(path, base) if os.path.isabs(path) else path
+
+    return [f for f in findings if not vend.why(rel(str(f.file_path or "")), read)]
+
+
+def drop_excluded(findings: list[Finding], root: str, exclude: tuple[str, ...]) -> list[Finding]:
+    """*findings* less those on a file *exclude* names (globs relative to the repo root *root*). Tools report
+    absolute paths (semgrep, bandit) or root-relative ones (the suite rules), so both are matched."""
+    if not exclude:
+        return findings
+    from auditor.repo_paths import excluded
+
+    base = os.path.abspath(root)
+
+    def rel(path: str) -> str:
+        return os.path.relpath(path, base) if os.path.isabs(path) else path
+
+    return [f for f in findings if not excluded(rel(str(f.file_path or "")), exclude)]
+
+
+def run_static_checks_on_files(repo_name: str, file_paths: list[str], *, root: str | None = None,
+                               exclude: tuple[str, ...] = ()) -> list[Finding]:
     """Run static analysis on specific files (for diff-targeted auditing). With *root*, the suite
-    rules run too (they key hits by path relative to the repo root)."""
+    rules run too (they key hits by path relative to the repo root), and files the repo's *exclude*
+    globs name are not scanned."""
+    if root and exclude:
+        from auditor.repo_paths import excluded
+
+        file_paths = [p for p in file_paths if not excluded(os.path.relpath(p, root), exclude)]
     if not file_paths:
         return []
     findings: list[Finding] = []
-    findings.extend(_run_bandit(repo_name, list(file_paths)))
+    findings.extend(_run_bandit(repo_name, list(file_paths), root=root))
     findings.extend(_run_semgrep(repo_name, list(file_paths)))
     if root:
-        import os
-
         from auditor import suite_rules
 
         from auditor import workaround
@@ -50,20 +200,79 @@ def run_static_checks_on_files(repo_name: str, file_paths: list[str], *, root: s
         rel = [os.path.relpath(p, root) for p in file_paths]
         findings.extend(suite_rules.scan(repo_name, root, rel))
         findings.extend(workaround.scan(repo_name, root, rel))
+        findings.extend(_run_secrets(repo_name, root, rel))
     return findings
 
 
-def _run_bandit(repo_name: str, target_args: list[str]) -> list[Finding]:
-    if shutil.which("bandit") is None:
-        return []
-    cmd = ["bandit", *target_args, "-f", "json"]
+# The bandit rules the finding classes map (config/finding_classes.yaml), less those :data:`BANDIT_LEFT_OUT` lists.
+# Measured on the 33 mirrors (tests excluded): about 130 findings, against about 6,400 in ai-code-auditor alone with
+# bandit's defaults.
+DEFAULT_BANDIT_TESTS = "B105,B106,B108,B113,B602"
+# Each mapped bandit test the scans leave out, with why: bandit's counterpart of config/semgrep_exclude.yaml. Pack GC
+# closes open packs from a test listed here that isn't run (``rule_excluded``), and the pack loop skips them, so a test
+# goes in here only with its packs' record, never to quieten a scan. Changing it is a guard change: record it with
+# `ai-audit harness-change add`. AI_AUDIT_BANDIT_TESTS turning a test back on brings its packs back on the next report.
+BANDIT_LEFT_OUT: dict[str, str] = {
+    "B603": "subprocess without a shell: low severity and about half of every hit across the suite",
+    "B110": "ruff's S110 in the suite rules already reports it, so its packs would be twins",
+    "B112": "ruff's S112 in the suite rules already reports it, so its packs would be twins",
+    "B608": ("0 of 88 packs was a real injection path (64 wontfix, 2 hardening-only fixes, 22 open; 2026-12-08): it "
+             "flags any SQL-looking f-string, HTML included; semgrep's formatted-sql-query still flags formatted SQL"),
+    "B107": ("0 of 15 packs was real (13 wontfix, 2 open, 0 resolved; 2026-12-16, #653): every hit is an empty "
+             "`token: str = \"\"` default meaning no token; B105 and B106 still flag hard-coded passwords"),
+}
+_BANDIT_SKIP_DIRS = "*/node_modules/*,*/.venv/*,*/venv/*,*/.git/*"
+
+
+def bandit_tests() -> str:
+    """The bandit rule ids to run (``AI_AUDIT_BANDIT_TESTS``, comma-separated), default :data:`DEFAULT_BANDIT_TESTS`."""
+    return os.getenv("AI_AUDIT_BANDIT_TESTS", "").replace(" ", "").strip(",") or DEFAULT_BANDIT_TESTS
+
+
+def bandit_left_out() -> dict[str, str]:
+    """Each test :data:`BANDIT_LEFT_OUT` lists that :func:`bandit_tests` doesn't run, with its reason."""
+    running = set(bandit_tests().split(","))
+    return {t: why for t, why in BANDIT_LEFT_OUT.items() if t not in running}
+
+
+def _is_test_path(path: str, root: str | None = None) -> bool:
+    """A test file: hard-coded passwords and SQL strings in fixtures are the test's data, not a finding.
+
+    Only the path inside the repo counts: with *root*, an absolute *path* is read relative to it, so a checkout
+    that sits under a ``tests`` directory doesn't make every file in it a test."""
+    if root and os.path.isabs(path):
+        path = os.path.relpath(path, os.path.abspath(root))
+    parts = Path(path).parts
+    name = parts[-1] if parts else ""
+    return (any(p in ("tests", "test") for p in parts[:-1]) or name.startswith("test_")
+            or name.endswith("_test.py") or name == "conftest.py")
+
+
+def _run_bandit(repo_name: str, target_args: list[str], *, root: str | None = None) -> list[Finding]:
+    exe = tool_path("bandit")
+    if exe is None:
+        return _failed("bandit", repo_name, "not installed")
+    cmd = [exe, *target_args, "-t", bandit_tests(), "-x", _BANDIT_SKIP_DIRS, "-f", "json", "-q"]
     result = _run_tool(cmd)
-    if result is None or result.returncode not in (0, 1):
-        return []
+    if result is None:
+        return _failed("bandit", repo_name, f"timed out after {STATIC_TOOL_TIMEOUT_S}s")
+    if result.returncode not in (0, 1):
+        return _failed("bandit", repo_name, f"exit {result.returncode}", (result.stderr or "").strip()[-400:])
     try:
         payload = json.loads(result.stdout or "{}")
-    except json.JSONDecodeError:
-        return []
+    except json.JSONDecodeError as exc:
+        return _failed("bandit", repo_name, "output is not JSON", str(exc))
+    errors = payload.get("errors") or []
+    if errors:
+        # Files bandit couldn't parse (a syntax or decode error) went unscanned; the rest did not. Reported as
+        # warnings, not as a failed run: one unparseable file would otherwise leave every scan of the repo
+        # incomplete, and an incomplete scan closes no pack anywhere in it (as semgrep's per-file warnings).
+        first = _dict(errors[0])
+        logger.warning("bandit could not analyse %d file(s) in %s, so their findings are missing; first: %s %s",
+                       len(errors), repo_name, str(first.get("filename") or "")[:200],
+                       str(first.get("reason") or errors[0])[:200])
+        _warn_files("bandit", [(str(_dict(e).get("filename") or ""), str(_dict(e).get("reason") or e))
+                               for e in errors])
     return _unique_ids([
         Finding(
             id=f"bandit:{issue.get('test_id') or 'unknown'}:{issue.get('filename')}:{issue.get('line_number')}",
@@ -71,7 +280,7 @@ def _run_bandit(repo_name: str, target_args: list[str]) -> list[Finding]:
             severity=_bandit_to_severity(issue.get("issue_severity", "LOW")),
             repo=repo_name,
             file_path=issue.get("filename", ""),
-            line=int(issue.get("line_number", 0)),
+            line=_line(issue.get("line_number")),
             title=issue.get("test_name", "Bandit issue"),
             description=issue.get("issue_text", ""),
             evidence=issue.get("code", ""),
@@ -79,48 +288,160 @@ def _run_bandit(repo_name: str, target_args: list[str]) -> list[Finding]:
             source="bandit",
         )
         for issue in payload.get("results", [])
+        if not _is_test_path(str(issue.get("filename", "")), root)
     ])
 
 
+def _semgrep_problem(error: object) -> tuple[str, str]:
+    """``(file, message)`` for one of semgrep's per-file errors: the file is its ``path``, else its first span's."""
+    e = _dict(error)
+    if not e:
+        return "", str(error)
+    spans = e.get("spans") if isinstance(e.get("spans"), list) else []
+    file = e.get("path") or (_dict(spans[0]).get("file") if spans else "") or ""
+    kind = e.get("type")
+    kind = kind[0] if isinstance(kind, list) and kind else kind
+    message = str(e.get("message") or "").strip()
+    return str(file), f"{kind}: {message}" if kind and message else str(message or kind or e)
+
+
+SEMGREP_EXCLUDE_FILE = Path(__file__).resolve().parent.parent / "config" / "semgrep_exclude.yaml"
+
+
+def semgrep_excludes(path: Path | None = None) -> tuple[list[str], list[str]]:
+    """The semgrep rule ids and path globs the scans leave out: ``(rules, paths)`` from
+    ``config/semgrep_exclude.yaml``, where each entry carries the reason it was cut. ``AI_AUDIT_SEMGREP_EXCLUDE_RULES``
+    (comma-separated ids, or ``none`` to run every rule) replaces the file's rules, as ``AI_AUDIT_BANDIT_TESTS``
+    replaces bandit's. A missing or unreadable file excludes nothing: more findings, never fewer."""
+    import yaml
+
+    source = path or SEMGREP_EXCLUDE_FILE
+    try:
+        data = yaml.safe_load(source.read_text(encoding="utf-8")) or {}
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        logger.warning("can't read %s, so semgrep runs every rule of its config: %s", source, exc)
+        data = {}
+    data = _dict(data)
+    rules = [str(_dict(r).get("id") or "").strip() for r in data.get("rules") or []]
+    paths = [str(_dict(p).get("glob") or "").strip() for p in data.get("paths") or []]
+    override = os.getenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", "").replace(" ", "").strip(",")
+    if override:
+        rules = [] if override.lower() == "none" else override.split(",")
+    return [r for r in rules if r], [p for p in paths if p]
+
+
+def semgrep_exclude_reasons(path: Path | None = None) -> dict[str, str]:
+    """Each excluded semgrep rule id (:func:`semgrep_excludes`) with the one-line reason its entry in
+    ``config/semgrep_exclude.yaml`` gives, or a note that the env override excluded it."""
+    import yaml
+
+    rules, _ = semgrep_excludes(path)
+    try:
+        data = _dict(yaml.safe_load((path or SEMGREP_EXCLUDE_FILE).read_text(encoding="utf-8")) or {})
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        data = {}
+    why = {str(_dict(r).get("id") or "").strip(): str(_dict(r).get("reason") or "").strip()
+           for r in data.get("rules") or []}
+    return {r: why.get(r) or "excluded by AI_AUDIT_SEMGREP_EXCLUDE_RULES" for r in rules}
+
+
+def dropped_rules(path: Path | None = None) -> dict[str, str]:
+    """Every scanner rule the scans no longer run, with its reason: the semgrep rules
+    ``config/semgrep_exclude.yaml`` excludes (:func:`semgrep_exclude_reasons`) and the bandit tests
+    :data:`BANDIT_LEFT_OUT` lists that aren't run (:func:`bandit_left_out`). Keyed by rule id as
+    :func:`recorded_rule` reads it; the two id spaces don't meet (bandit's are ``B`` and three digits)."""
+    return {**semgrep_exclude_reasons(path), **bandit_left_out()}
+
+
+# Where each scanner's dropped rules are listed, for a note that says why a pack's rule no longer runs.
+DROPPED_WHERE = {"semgrep": ("semgrep rule", "is in config/semgrep_exclude.yaml"),
+                 "bandit": ("bandit test", "is left out of the bandit tests the scans run (static_tools.BANDIT_LEFT_OUT)")}
+
+
+def dropped_note(source: str, rule: str) -> str:
+    """``"<scanner> rule <id> <where it is dropped>"``, e.g. ``semgrep rule x is in config/semgrep_exclude.yaml``."""
+    noun, where = DROPPED_WHERE.get(source, (f"{source} rule", "is no longer run"))
+    return f"{noun} {rule} {where}"
+
+
+def recorded_rule(source: str, finding_id: str, title: str) -> str:
+    """The scanner rule id a pack's finding came from, from what the pack records. For ``provenance.source``
+    ``semgrep``, the id in its ``finding_id`` (``semgrep:<rule id>:<path>:<line>``, as :func:`_run_semgrep` builds
+    it), else its title (a semgrep finding's title is its rule id). For ``bandit``, the test id in its
+    ``finding_id`` (``bandit:<test>:<path>:<line>``, :func:`_run_bandit`); a bandit title is the test's name, not
+    its id, so without one it gives "". Never a rule id quoted in prose: any other source gives ""."""
+    if source not in ("semgrep", "bandit"):
+        return ""
+    if finding_id.startswith(f"{source}:"):
+        return finding_id.split(":", 2)[1] if finding_id.count(":") >= 2 else ""
+    return title.strip() if source == "semgrep" else ""
+
+
+def semgrep_command(exe: str, target_args: list[str]) -> list[str]:
+    """The semgrep command line: the ruleset, less :func:`semgrep_excludes`, on *target_args*."""
+    rules, paths = semgrep_excludes()
+    return [exe, f"--config={semgrep_config()}", "--json",
+            *(f"--exclude-rule={r}" for r in rules), *(f"--exclude={p}" for p in paths), *target_args]
+
+
+def semgrep_config() -> str:
+    """The semgrep ruleset (``AI_AUDIT_SEMGREP_CONFIG``, default ``p/default``). Never ``auto``: auto
+    picks rules by sending project metrics, and the image's semgrep runs with metrics off
+    (docker/semgrep.sh), so ``--config=auto`` exits with an error on every scan."""
+    config = os.getenv("AI_AUDIT_SEMGREP_CONFIG", "").strip() or "p/default"
+    if config == "auto":
+        logger.warning("AI_AUDIT_SEMGREP_CONFIG=auto can't run with semgrep metrics off; using p/default")
+        return "p/default"
+    return config
+
+
 def _run_semgrep(repo_name: str, target_args: list[str]) -> list[Finding]:
-    if shutil.which("semgrep") is None:
-        return []
-    cmd = ["semgrep", "--config=auto", "--json", *target_args]
+    exe = tool_path("semgrep")
+    if exe is None:
+        return _failed("semgrep", repo_name, "not installed")
+    cmd = semgrep_command(exe, target_args)
     result = _run_tool(cmd)
     if result is None:
-        return []
+        return _failed("semgrep", repo_name, f"timed out after {STATIC_TOOL_TIMEOUT_S}s")
     # 0 clean, 1 findings; anything else (registry unreachable, rate-limited, a config or parse
-    # error) is a failed run, not a clean one, so it is never passed off silently as "nothing".
+    # error) is a failed run, not a clean one: recorded (recording_failures), never passed off as "nothing".
     if result.returncode not in (0, 1):
-        logger.warning("semgrep failed (exit %d) for %s; its findings are missing from this scan: %s",
-                       result.returncode, repo_name, (result.stderr or "").strip()[-500:])
-        return []
+        return _failed("semgrep", repo_name, f"exit {result.returncode}", (result.stderr or "").strip()[-400:])
     try:
         payload = json.loads(result.stdout or "{}")
     except json.JSONDecodeError as exc:
-        logger.warning("semgrep output for %s is not JSON (%s); its findings are missing from this scan",
-                       repo_name, exc)
-        return []
+        return _failed("semgrep", repo_name, "output is not JSON", str(exc))
     errors = payload.get("errors") or []
     if errors:
         first = errors[0] if isinstance(errors[0], dict) else {"message": str(errors[0])}
         logger.warning("semgrep reported %d error(s) for %s, so its findings may be incomplete; first: %s",
                        len(errors), repo_name, str(first.get("message") or first.get("type") or first)[:300])
+        # Level "error" is a rule or config error, which stops rules running on every file: the run is recorded
+        # as incomplete. A per-file parse or timeout problem is level "warn" and reported as a warning, not a
+        # failure (one odd file would else leave every scan of the repo incomplete). The findings that came back
+        # are kept either way.
+        fatal = [e for e in errors if isinstance(e, dict) and str(e.get("level") or "").lower() == "error"]
+        if fatal:
+            _record("semgrep", f"{len(fatal)} error(s), findings incomplete",
+                    str(fatal[0].get("message") or fatal[0].get("type") or "")[:300])
+        _warn_files("semgrep", [_semgrep_problem(e) for e in errors
+                                if not (isinstance(e, dict) and str(e.get("level") or "").lower() == "error")])
     return _unique_ids([
         Finding(
-            id=f"semgrep:{issue.get('check_id') or 'unknown'}:{issue.get('path')}:{issue.get('start', {}).get('line')}",
+            id=f"semgrep:{issue.get('check_id') or 'unknown'}:{issue.get('path')}:{_dict(issue.get('start')).get('line')}",
             type="code_quality",
-            severity=_semgrep_to_severity(issue.get("extra", {}).get("severity", "WARNING")),
+            severity=_semgrep_to_severity(_dict(issue.get("extra")).get("severity") or "WARNING"),
             repo=repo_name,
-            file_path=issue.get("path", ""),
-            line=int(issue.get("start", {}).get("line", 0)),
-            title=issue.get("check_id", "Semgrep finding"),
-            description=issue.get("extra", {}).get("message", ""),
-            evidence=issue.get("extra", {}).get("lines", ""),
+            file_path=issue.get("path") or "",
+            line=_line(_dict(issue.get("start")).get("line")),
+            title=issue.get("check_id") or "Semgrep finding",
+            description=_dict(issue.get("extra")).get("message") or "",
+            evidence=_dict(issue.get("extra")).get("lines") or "",
             recommendation="Apply the Semgrep recommendation and re-run checks.",
             source="semgrep",
         )
-        for issue in payload.get("results", [])
+        for issue in payload.get("results") or []
+        if isinstance(issue, dict)
     ])
 
 

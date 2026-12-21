@@ -32,9 +32,9 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-import yaml
+from argus_cortex.fs import PathRefused, safe_name
 
-from auditor import finding_class_review as review
+from auditor import finding_class_review as review, yamlio
 from auditor.finding_class import Taxonomy, eval_dir, taxonomy
 from auditor.finding_class_llm import EXTRA_LABELS, LANE
 
@@ -74,10 +74,13 @@ def build_system(tax: Taxonomy) -> str:
 
 
 def pack_context(pack_id: str, packs_dir: Path) -> dict[str, str]:
-    p = packs_dir / f"{pack_id}.yaml"
+    try:  # the id comes from a labels or queue file: one path segment only
+        p = packs_dir / f"{safe_name(pack_id, label='pack id')}.yaml"
+    except PathRefused:
+        return {}
     if not p.exists():
         return {}
-    d = yaml.load(p.read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
+    d = yamlio.safe_load(p.read_text(encoding="utf-8")) or {}
     loc, nar = d.get("location") or {}, d.get("narrative") or {}
     snippet = "\n".join(str(loc.get("code_snippet") or "").splitlines()[:SNIPPET_LINES])
     return {"repo": str((d.get("repo") or {}).get("name") or ""),
@@ -190,7 +193,16 @@ def repo_relative_row(row: dict[str, Any], root: str) -> dict[str, Any]:
 
 def run_outside(sub: list[dict[str, Any]], decisions: list[dict[str, Any]], system: str, valid: set[str],
                 packs_dir: Path, clients: list[Any], scope: Any) -> dict[str, Any]:
-    """Each outside client's verdicts on the items *scope* lets it see, against the council's."""
+    """Each outside client's verdicts on the items *scope* lets it see, against the council's.
+
+    Results are keyed by ``client.model``. Two clients that share a name are refused before any
+    call: the second would overwrite the first after both had already been sent.
+    """
+    dupes = [m for m, n in Counter(c.model for c in clients).items() if n > 1]
+    if dupes:
+        raise ValueError(
+            "duplicate outside model " + ", ".join(repr(m) for m in dupes)
+            + ": results are keyed by model name and would overwrite")
     by_id = {d["id"]: d for d in decisions}
     items, skipped = [], Counter()
     for i, r in enumerate(sub):
@@ -210,8 +222,8 @@ def run_outside(sub: list[dict[str, Any]], decisions: list[dict[str, Any]], syst
             user = "\n\n".join(_item(k, rel, ctx) for k, (_i, rel, ctx) in enumerate(chunk))
             try:
                 text = client.complete(system, user, note=f"classes:council-outside:{PROMPT_VERSION}")
-            except Exception as exc:  # noqa: BLE001 — one failed chunk leaves the rest to measure
-                logger.warning("outside model %s failed a chunk: %s", client.model, exc)
+            except Exception as exc:  # one failed chunk leaves the rest to measure
+                logger.warning("outside model %s failed a chunk: %s", client.model, exc, exc_info=True)
                 text = ""
             parsed = parse_verdicts(text, len(chunk), valid)
             failed += not any(parsed)
@@ -249,7 +261,7 @@ def run(rows: list[dict[str, Any]], output_dir: str | Path, packs_dir: str | Pat
     votes: dict[str, list[dict[str, str] | None]] = {r["id"]: [] for r in sub}
     cost, failed = 0.0, 0
     for model, reqs in plans.items():
-        runner = (runner_factory or (lambda: Runner(output_dir, mode=mode, lane=LANE, subdir="_classes")))()
+        runner = (runner_factory or (lambda: Runner(output_dir, mode=mode, lane=LANE, subdir="_classes", exclusive=True)))()
         results, stats = runner.run(f"council-{model}", [r for r, _ in reqs])
         cost += stats.cost_usd
         for req, idx in reqs:

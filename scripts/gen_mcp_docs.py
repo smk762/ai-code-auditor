@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the "Tools" section of docs/mcp.md from the MCP server's registered tools (#239).
+"""Regenerate the "Tools" and "Prompts" sections of docs/mcp.md from the MCP server's registered tools (#239).
 
     python scripts/gen_mcp_docs.py           # rewrite the section
     python scripts/gen_mcp_docs.py --check   # exit 1 when it differs (tests/test_mcp_server.py)
