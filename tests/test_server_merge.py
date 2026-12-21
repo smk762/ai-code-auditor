@@ -1408,3 +1408,26 @@ def test_a_missing_policy_file_answers_decide_fail_closed_never_a_500(world, tmp
     assert r.status_code == 200, r.text
     assert r.json()["may_merge"] is False and r.json()["route"]["codes"] == ["policy_untracked"], r.json()
     assert server_merge.preview("demo", 7, output_dir=tmp_path)["would_merge"] is False
+
+
+def test_compare_calls_request_one_commit_page_and_keep_every_file_below_cap(monkeypatch) -> None:
+    """GitHub's compare per_page paginates commits only; files come whole on page 1 up to COMPARE_FILES_CAP."""
+    hub = server_merge.GitHubMergeHub("t")
+    seen_paths: list[str] = []
+    files = [{"filename": f"{i}.py", "status": "modified", "sha": str(i)} for i in range(150)]
+
+    def call(method: str, path: str, body: Any = None, **kw: Any) -> Any:
+        if kw.get("accept"):
+            return "diff"
+        seen_paths.append(path)
+        return {"files": files}
+
+    monkeypatch.setattr(hub, "_call", call)
+    assert hub.changed_between("o/d", "a", "b") == {f"{i}.py" for i in range(150)}
+    assert len(hub.change_at("o/d", "dev", "b")["files"] or []) == 150
+    assert seen_paths == [
+        "/repos/o/d/compare/a...b?per_page=1",
+        "/repos/o/d/compare/dev...b?per_page=1",
+    ]
+    files.extend({"filename": f"x{i}.py"} for i in range(server_merge.COMPARE_FILES_CAP))
+    assert hub.changed_between("o/d", "a", "b") is None and hub.change_at("o/d", "dev", "b")["files"] is None
