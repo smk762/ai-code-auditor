@@ -95,3 +95,54 @@ def test_a_hung_docker_rm_after_timeout_cannot_hang_admission(monkeypatch, tmp_p
     assert elapsed < 1.5, elapsed
     assert rm_names == run_names and run_names
     assert hung.killed and hung.waits and all(t is not None for t in hung.waits)
+
+
+def test_remove_container_timeout_after_sigkill_returns_false_and_logs(monkeypatch, caplog: pytest.LogCaptureFixture) -> None:
+    # pack-ai-code-auditor-db71125a4d: timeout after SIGKILL swallowed so failed removal looked successful
+    m = _mod()
+
+    class _UnkillableRm:
+        def __init__(self) -> None:
+            self.pid = 1 << 30
+            self.returncode = None
+            self.waits: list[float | None] = []
+
+        def wait(self, timeout: float | None = None) -> int:
+            self.waits.append(timeout)
+            raise subprocess.TimeoutExpired(["docker", "rm"], timeout or 1.0)
+
+        def kill(self) -> None:
+            pass
+
+        def poll(self) -> int | None:
+            return None
+
+    unkillable = _UnkillableRm()
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: unkillable)
+
+    with caplog.at_level("WARNING"):
+        res = m._remove_container("orphan-container", timeout=0.05)
+
+    assert res is False
+    assert len(unkillable.waits) == 2
+    assert all(w is not None for w in unkillable.waits)
+    assert "orphan-container" in caplog.text
+
+
+def test_remove_container_success_returns_true(monkeypatch) -> None:
+    m = _mod()
+
+    class _GoodRm:
+        def __init__(self) -> None:
+            self.pid = 1 << 30
+            self.returncode = 0
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+        def poll(self) -> int | None:
+            return 0
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: _GoodRm())
+    assert m._remove_container("clean-container", timeout=0.05) is True
+
