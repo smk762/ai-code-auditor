@@ -15,6 +15,18 @@ type Props =
 
 const LEAVE_MS = 150; // long enough to move the pointer from the icon onto the text
 
+type Open = false | "peek" | "kept";
+
+/** What `open` becomes when the icon button blurs. `next` is the element receiving focus, if any. Tapping the tip
+ *  text drops focus (the span cannot take it), so `next` is null, or the document's body. A click-kept tip stays
+ *  open so its words can be read or selected. Tabbing to another control still closes it. */
+export function openAfterBlur(open: Open, next: EventTarget | null, wrap: { contains(node: Node): boolean } | null): Open {
+  const node = next != null && typeof (next as Node).nodeType === "number" ? next as Node : null;
+  if (node && wrap?.contains(node)) return open;
+  if (!node || node === node.ownerDocument?.body || node === node.ownerDocument?.documentElement) return open === "kept" ? open : false;
+  return false;
+}
+
 /** An info icon that shows a term's definition (`term`) or its own text (`children`). Hover or focus shows it, a
  *  click or tap keeps it open, and Escape, a click elsewhere, leaving the icon or scrolling it out of sight closes it. A screen
  *  reader reads the text as the icon's description. */
@@ -25,7 +37,7 @@ export function InfoTip({ term, label, children }: Props) {
   const tip = useRef<HTMLSpanElement>(null);
   const leaving = useRef<ReturnType<typeof setTimeout>>(undefined);
   // "peek": shown while pointed at or focused. "kept": opened by a click, so it stays when the pointer leaves.
-  const [open, setOpen] = useState<false | "peek" | "kept">(false);
+  const [open, setOpen] = useState<Open>(false);
   const stay = () => clearTimeout(leaving.current);
   useEffect(() => stay, []);
 
@@ -74,7 +86,7 @@ export function InfoTip({ term, label, children }: Props) {
       onMouseLeave={() => { stay(); leaving.current = setTimeout(() => setOpen((o) => (o === "peek" ? false : o)), LEAVE_MS); }}>
       <button type="button" ref={button} aria-label={label ?? (term ? `About ${termName(term)}` : "About this")} aria-describedby={id}
         onFocus={() => setOpen((o) => o || "peek")}
-        onBlur={() => setOpen(false)}
+        onBlur={(e) => { setOpen((o) => openAfterBlur(o, e.relatedTarget, wrap.current)); }}
         onClick={(e) => { e.stopPropagation(); stay(); setOpen((o) => (o === "kept" ? false : "kept")); }}>
         <Info size={13} strokeWidth={2} aria-hidden="true" />
       </button>
