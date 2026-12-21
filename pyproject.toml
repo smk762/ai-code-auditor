@@ -34,8 +34,10 @@ dependencies = [
   # plain-http broker host unless ARGUS_PLAIN_HTTP_KEY_HOSTS names it (#771). 0.21: the floor this is tested
   # against; a GPU lock directory every user can write (/tmp/argus-gpu) is refused, which only matters with
   # ARGUS_GPU_COORDINATOR=lease or ARGUS_GPU_BROKER_FALLBACK=lease (here that lease fails open, unleased);
-  # auth.admin_bearer is the suite's admin check, not adopted yet (#771).
-  "argus-cortex[remote]>=0.21,<0.22",
+  # auth.admin_bearer is the suite's admin check, not adopted yet (#771). 0.23: the floor this is tested against;
+  # fs.fsync_dir (so fs.write_atomic and fsutil's writers) raises a real directory fsync failure instead of
+  # ignoring it, and the temp-directory GPU lock moved to <tempdir>/argus-gpu-<uid>/argus-gpu.lock.
+  "argus-cortex[remote]>=0.23.0,<0.24",
   # Its token patterns screen scanned-repo text for committed credentials before any model request
   # (auditor/secret_screen.py, #759), in-process per chunk. Pinned: a new release can change what is replaced.
   "detect-secrets==1.5.0",

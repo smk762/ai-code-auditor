@@ -88,6 +88,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- argus-cortex 0.23 (from 0.21) and argus-ci v1.4.0 (from v1.2.0). The suite rules new since v1.2.0
+  (`inter-path-join`, `subprocess-timeout`, `unbounded-read`) start with today's hits in the baseline. A directory
+  fsync that really fails now raises instead of being ignored.
 - **validate_patch runs a suite in parallel** where the repo's own CI does (`pytest -n`), on `validate.test_workers`
   (6) workers. This repo's suite took under 5 minutes in the API container, against a median of 11.
 - **Listed models and per-agent work tokens:** Restricted pack claims and validations to listed
