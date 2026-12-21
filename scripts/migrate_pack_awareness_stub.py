@@ -138,18 +138,19 @@ _CMD_TIMEOUT_S = 300.0
 _KILL_WAIT_S = 5.0
 
 
-def _reap(proc: subprocess.Popen, *, timeout: float) -> None:
+def _reap(proc: subprocess.Popen, *, timeout: float, own_group: bool = False) -> None:
     """Kill *proc* and wait, bounded. If it still has not exited, set a return code so nothing else waits."""
-    pid = getattr(proc, "pid", None)
-    if pid:
+    if getattr(proc, "returncode", None) is None:
+        pid = getattr(proc, "pid", None)
+        if own_group and isinstance(pid, int) and pid > 0:
+            try:
+                os.killpg(pid, signal.SIGKILL)  # the child and whatever it started in its session
+            except OSError:
+                pass
         try:
-            os.killpg(pid, signal.SIGKILL)  # the child and whatever it started in its session
+            proc.kill()
         except OSError:
             pass
-    try:
-        proc.kill()
-    except OSError:
-        pass
     try:
         proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -166,10 +167,10 @@ def _run_bounded(args: list[str] | tuple[str, ...], *, cwd: Path | None = None, 
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            _reap(proc, timeout=_KILL_WAIT_S)
+            _reap(proc, timeout=_KILL_WAIT_S, own_group=True)
             raise
         except BaseException:
-            _reap(proc, timeout=_KILL_WAIT_S)
+            _reap(proc, timeout=_KILL_WAIT_S, own_group=True)
             raise
     finally:
         for pipe in (proc.stdout, proc.stderr):
