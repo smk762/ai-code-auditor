@@ -485,9 +485,14 @@ def gates(output_dir: str | Path) -> dict[str, Any]:
         # Absent from the latest report, or present with no status: not a measurement. A null status is
         # falsy, so a consumer can read it as acceptable; insufficient is never a pass.
         recorded = m.get("status") if m else None
+        # Only a recorded verdict on a sample at or above the gate's minimum stands. A stale, hand-edited or
+        # lax report can say pass with n below min_n (or no n at all); the rule says that is insufficient.
+        n = m.get("n")
+        sampled = isinstance(n, int | float) and not isinstance(n, bool) and n >= g.min_n
+        status = recorded if recorded in ("pass", "fail") and sampled else "insufficient"
         rows.append({"id": g.id, "component": g.component, "issue": g.issue, "description": g.description,
                      "op": g.op, "threshold": g.threshold, "min_n": g.min_n, "informational": info,
-                     "suspends_on_fail": suspends, "status": recorded if recorded else "insufficient",
+                     "suspends_on_fail": suspends, "status": status,
                      "value": m.get("value"), "n": m.get("n"), "note": m.get("note", ""),
                      "source": "auditor/trust_eval.py: build_gates"})
     return {"evaluated_at": (latest or {}).get("at"), "gates": rows,

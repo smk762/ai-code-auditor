@@ -289,6 +289,29 @@ def test_a_gate_missing_from_the_latest_report_is_insufficient_never_a_pass(tmp_
     assert "no measurement in the latest report" in none["rule"]
 
 
+def test_a_recorded_pass_below_the_minimum_sample_is_insufficient(tmp_path: Path) -> None:
+    """The rule says a gate below its minimum sample is insufficient, never a pass. The status used to be copied
+    from the report, so a stale or hand-edited report recording pass at n < min_n showed the gate as passing."""
+    g = next(x for x in trust_eval.build_gates(None, None) if x.id == "trust.reverted")
+    others = [x.id for x in trust_eval.build_gates(None, None) if x.id != "trust.reverted"][:3]
+    (tmp_path / trust_eval.REPORT_NAME).write_text(json.dumps({
+        "at": "2026-12-08T00:00:00+00:00",
+        "gates": [{"id": "trust.reverted", "status": "pass", "value": 0.0, "n": g.min_n - 1},
+                  {"id": others[0], "status": "pass", "value": 1.0},  # no n
+                  {"id": others[1], "status": "pass", "value": 1.0, "n": "lots"},
+                  {"id": others[2], "status": "ok", "value": 1.0, "n": 10 ** 6}],  # not a verdict
+    }))
+    rows = {r["id"]: r for r in trust_policy.gates(tmp_path)["gates"]}
+    assert rows["trust.reverted"]["status"] == "insufficient"
+    assert rows["trust.reverted"]["n"] == g.min_n - 1  # the measurement is still shown
+    assert all(rows[i]["status"] == "insufficient" for i in others)
+
+    (tmp_path / trust_eval.REPORT_NAME).write_text(json.dumps({
+        "gates": [{"id": "trust.reverted", "status": "pass", "value": 0.0, "n": g.min_n}]}))
+    rows = {r["id"]: r for r in trust_policy.gates(tmp_path)["gates"]}
+    assert rows["trust.reverted"]["status"] == "pass"  # at the minimum, the recorded verdict stands
+
+
 def test_zero_tolerance_gates_are_marked_as_suspending(policy: dict) -> None:
     for g in policy["gates"]["gates"]:
         perfect = (g["op"], g["threshold"]) in (("<=", 0.0), (">=", 1.0))
