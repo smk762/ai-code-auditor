@@ -162,7 +162,7 @@ from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _pkg_version
 from pathlib import Path
 from collections.abc import Callable
-from typing import Any, Literal, get_args
+from typing import Annotated, Any, Literal, get_args
 from urllib.parse import urlsplit
 
 from dataclasses import asdict
@@ -4348,20 +4348,23 @@ def get_pr_summary(
                          "markdown": trailers.summary_markdown(_output_dir(), ids)})
 
 
+_SchemaItem = Annotated[str, Field(max_length=500)]
+
+
 class PrBodyRequest(BaseModel):
     summary: str = Field(..., min_length=1, max_length=20_000)
     kind: str = Field(default="feature", max_length=40)
     draft: bool = False
-    draft_reasons: list[str] = Field(default_factory=list, max_length=10)
-    waiting_on: list[str] = Field(default_factory=list, max_length=20)
+    draft_reasons: list[_SchemaItem] = Field(default_factory=list, max_length=10)
+    waiting_on: list[_SchemaItem] = Field(default_factory=list, max_length=20)
     waiting_detail: str = Field(default="", max_length=500)
-    sensitive: list[str] = Field(default_factory=list, max_length=20)
+    sensitive: list[_SchemaItem] = Field(default_factory=list, max_length=20)
     evidence: str = Field(default="", max_length=500)
-    dependencies: list[str] = Field(default_factory=list, max_length=20)
+    dependencies: list[_SchemaItem] = Field(default_factory=list, max_length=20)
     adr: str = Field(default="n/a", max_length=300)
     origin: str = Field(default="", max_length=160)
     verification: str = Field(default="", max_length=10_000)
-    packs: list[str] = Field(default_factory=list, max_length=100)
+    packs: list[_SchemaItem] = Field(default_factory=list, max_length=100)
     risks: str = Field(default="", max_length=5_000)
 
 
@@ -4369,17 +4372,17 @@ class IssueBodyRequest(BaseModel):
     problem: str = Field(..., min_length=1, max_length=20_000)
     type: str = Field(default="enhancement", max_length=40)
     priority: str = Field(default="", max_length=16)
-    areas: list[str] = Field(default_factory=list, max_length=20)
+    areas: list[_SchemaItem] = Field(default_factory=list, max_length=20)
     status: str = Field(default="open", max_length=200)
-    blocked_by: list[str] = Field(default_factory=list, max_length=20)
-    linked: list[str] = Field(default_factory=list, max_length=50)
-    acceptance_criteria: list[str] = Field(default_factory=list, max_length=50)
-    references: list[str] = Field(default_factory=list, max_length=50)
+    blocked_by: list[_SchemaItem] = Field(default_factory=list, max_length=20)
+    linked: list[_SchemaItem] = Field(default_factory=list, max_length=50)
+    acceptance_criteria: list[_SchemaItem] = Field(default_factory=list, max_length=50)
+    references: list[_SchemaItem] = Field(default_factory=list, max_length=50)
 
 
-@app.post("/audit/pr-body")
+@app.post("/audit/pr-body", dependencies=[Depends(_require_mutating_auth)])
 def post_pr_body(req: PrBodyRequest) -> JSONResponse:
-    """Render a v1 structured PR body with at-a-glance status card and derived labels (#1458). Read-only, no auth."""
+    """Render a v1 structured PR body with at-a-glance status card and derived labels (#1458)."""
     from auditor import github_schema, trailers
 
     try:
@@ -4413,9 +4416,9 @@ def post_pr_body(req: PrBodyRequest) -> JSONResponse:
     })
 
 
-@app.post("/audit/issue-body")
+@app.post("/audit/issue-body", dependencies=[Depends(_require_mutating_auth)])
 def post_issue_body(req: IssueBodyRequest) -> JSONResponse:
-    """Render a v1 structured GitHub issue body (#1458). Read-only, no auth."""
+    """Render a v1 structured GitHub issue body (#1458)."""
     from auditor import github_schema
 
     doc = github_schema.IssueDocument(

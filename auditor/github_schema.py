@@ -45,7 +45,7 @@ ISSUE_REQUIRED_FIELDS: tuple[str, ...] = ("Type", "Status")
 _PR_MARKER_RE = re.compile(r"<!--\s*pr-schema:v(\d+)\s*-->")
 _ISSUE_MARKER_RE = re.compile(r"<!--\s*issue-schema:v(\d+)\s*-->")
 _HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
-_FENCED_BLOCK_RE = re.compile(r"(?m)^([ \t]*)(`{3,}|~{3,})[^\n]*\n.*?\n\1\2[ \t]*(?:\r?\n|\Z)", re.DOTALL)
+_FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
 _DRAFT_LINE_RE = re.compile(r"^[ \t]*\**Draft:\**[ \t]*(.*)$", re.IGNORECASE | re.MULTILINE)
 _ALERT_RE = re.compile(r"^>[ \t]*\[!(?:IMPORTANT|WARNING|CAUTION|NOTE)\][ \t]*$", re.MULTILINE)
 _TABLE_ROW_RE = re.compile(r"^\|\s*\**([^|\n*]+?)\**\s*\|\s*(.*?)\s*\|[ \t]*$")
@@ -137,13 +137,22 @@ def _redact(text: str, *, where: str) -> str:
     return secret_screen.redact(str(text or ""), where=where)
 
 
-def _clean_cell(text: str, limit: int = 240, *, where: str = "schema cell") -> str:
-    """Single-line table cell: secret-screened first, control chars stripped, bounded and pipe-escaped."""
+def _norm_newlines(text: str | None) -> str:
+    return (text or "").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _clean_inline(text: str, limit: int = 240, *, where: str = "schema text") -> str:
+    """Single-line non-table text: secret-screened first, control chars stripped, bounded."""
     screened = _redact(text, where=where)
     one_line = " ".join(_visible(screened).split())
     if len(one_line) > limit:
         one_line = one_line[: max(0, limit - 1)].rstrip() + "…"
-    return one_line.replace("|", "\\|")
+    return one_line
+
+
+def _clean_cell(text: str, limit: int = 240, *, where: str = "schema cell") -> str:
+    """Single-line table cell: secret-screened first, control chars stripped, bounded and pipe-escaped."""
+    return _clean_inline(text, limit, where=where).replace("|", "\\|")
 
 
 def _code_cell(text: str, limit: int = 120, *, where: str = "schema cell") -> str:
@@ -158,9 +167,35 @@ def _code_list(items: Sequence[str], *, empty: str = "`none`", where: str = "sch
     return ", ".join(_code_cell(x, 120, where=where) for x in clean)
 
 
+def _strip_fenced_blocks(text: str) -> str:
+    """Strip CommonMark fenced code blocks (including empty blocks and longer closing fences)."""
+    out: list[str] = []
+    fence_char = ""
+    fence_len = 0
+    for line in text.split("\n"):
+        if fence_char:
+            stripped = line.lstrip(" \t")
+            indent = len(line) - len(stripped)
+            body = stripped.rstrip(" \t")
+            if indent <= 3 and len(body) >= fence_len and set(body) == {fence_char}:
+                fence_char = ""
+                fence_len = 0
+            continue
+        m = _FENCE_OPEN_RE.match(line)
+        if m:
+            tok = m.group(1)
+            # Backtick info strings cannot contain backticks in CommonMark
+            if tok[0] != "`" or "`" not in line[m.end():]:
+                fence_char = tok[0]
+                fence_len = len(tok)
+                continue
+        out.append(line)
+    return "\n".join(out)
+
+
 def _strip_comments_and_fences(text: str) -> str:
-    """Remove HTML comments and fenced code blocks before structural parsing."""
-    no_fences = _FENCED_BLOCK_RE.sub("\n", text)
+    """Remove fenced code blocks and HTML comments before structural parsing."""
+    no_fences = _strip_fenced_blocks(_norm_newlines(text))
     return _HTML_COMMENT_RE.sub("", no_fences)
 
 
@@ -181,13 +216,14 @@ def _norm_tokens(raw: str) -> tuple[str, ...]:
 
 def _strip_audit_packs_heading(markdown: str) -> str:
     """Remove a leading '## Audit packs' or '### Audit packs' heading so producers never emit double headings."""
-    return _AUDIT_PACKS_HEAD_RE.sub("", (markdown or "").strip()).strip()
+    return _AUDIT_PACKS_HEAD_RE.sub("", _norm_newlines(markdown).strip()).strip()
 
 
 def _infer_draft_reasons(doc: PrDocument) -> tuple[str, ...]:
     """Draft reasons in canonical order, deriving from sensitive/waiting_on when not supplied explicitly."""
-    if doc.draft_reasons:
-        return tuple(dict.fromkeys(r.strip().lower() for r in doc.draft_reasons if r and r.strip()))
+    explicit = tuple(dict.fromkeys(r.strip().lower() for r in doc.draft_reasons if r and r.strip()))
+    if explicit:
+        return explicit
     inferred: list[str] = []
     waits_lower = {w.strip().lower() for w in doc.waiting_on if w and w.strip()}
     if waits_lower & ({*EVIDENCE_WAIT_REASONS, pr_labels.LEGACY_EVIDENCE, pr_labels.DRAFT_EVIDENCE}):
@@ -332,7 +368,7 @@ def draft_detail(body: str | None) -> str:
         if waits not in parts:
             parts.append(waits)
     joined = ": ".join(parts) if len(parts) == 2 else (parts[0] if parts else "")
-    return _clean_cell(joined, 140, where="pr draft_detail") if joined else ""
+    return _clean_inline(joined, 140, where="pr draft_detail") if joined else ""
 
 
 def render_pr_body(doc: PrDocument, *, max_chars: int = 0) -> str:
@@ -432,7 +468,7 @@ def render_issue_body(doc: IssueDocument) -> str:
 
 def parse_pr_body(body: str | None) -> ParsedPr:
     """Parse structured PR metadata from *body*; returns ``version=0`` for legacy free-form PRs."""
-    text = body or ""
+    text = _norm_newlines(body)
     m_ver = _PR_MARKER_RE.search(text)
     version = int(m_ver.group(1)) if m_ver else 0
     visible = _strip_comments_and_fences(text)
@@ -473,7 +509,7 @@ def parse_pr_body(body: str | None) -> ParsedPr:
 
 def parse_issue_body(body: str | None) -> ParsedIssue:
     """Parse structured issue metadata from *body* (v1 table or GitHub Issue Form ``### <Label>``)."""
-    text = body or ""
+    text = _norm_newlines(body)
     m_ver = _ISSUE_MARKER_RE.search(text)
     version = int(m_ver.group(1)) if m_ver else 0
     visible = _strip_comments_and_fences(text)
@@ -492,7 +528,7 @@ def validate_pr_body(
     commit_messages: Iterable[str] = (),
 ) -> ValidationResult:
     """Validate a PR body against schema v1 and cross-check draft state, labels and pack trailers."""
-    text = body or ""
+    text = _norm_newlines(body)
     parsed = parse_pr_body(text)
     visible = _strip_comments_and_fences(text)
     errors: list[str] = []

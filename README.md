@@ -422,6 +422,8 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit eval trust` | Gates for the trust upgrade: what passes, fails, lacks data, or isn't built |
 | `ai-audit eval classes` | Score finding classifiers on the private gold set (#53) |
 | `ai-audit pr-summary` | Commit trailers and the PR-body table for packs a change fixes (#73) |
+| `ai-audit pr-body` | Render a v1 structured PR body with at-a-glance status card (#1458) |
+| `ai-audit issue-body` | Render a v1 structured GitHub issue body (#1458) |
 | `ai-audit trust` | Trust metrics: false-resolve, reopen, recurrence, scan persistence, agent PR reverts (#52) |
 | `ai-audit wiki` | Generated per-repo wiki (DeepWiki-style): build or show status |
 | `ai-audit wiki build` | Build wiki pages (notes → drafts → check-and-fix) via the Batch API |

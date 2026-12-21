@@ -311,23 +311,40 @@ async def render_pr_body(
     risks: str = "",
 ) -> dict[str, Any]:
     """Render a v1 structured PR body with top-of-body status card, draft callout, and derived labels (#1458)."""
-    body: dict[str, Any] = {
-        "summary": summary,
-        "kind": kind,
-        "draft": draft,
-        "draft_reasons": draft_reasons or [],
-        "waiting_on": waiting_on or [],
-        "waiting_detail": waiting_detail,
-        "sensitive": sensitive or [],
-        "evidence": evidence,
-        "dependencies": dependencies or [],
-        "adr": adr,
-        "origin": origin,
-        "verification": verification,
-        "packs": packs or [],
-        "risks": risks,
+    from auditor import github_schema
+
+    packs_md = ""
+    if packs:
+        try:
+            valid_packs = trailers.validate_pack_ids(packs)
+        except ValueError as exc:
+            raise ModelFacingError(str(exc)) from exc
+        resp = (await _call(ctx, "GET", "/audit/pr-summary", params={"packs": ",".join(valid_packs)})).json()
+        packs_md = str(resp.get("markdown") or "")
+    doc = github_schema.PrDocument(
+        summary=summary,
+        kind=kind,
+        draft=draft,
+        draft_reasons=tuple(draft_reasons or ()),
+        waiting_on=tuple(waiting_on or ()),
+        waiting_detail=waiting_detail,
+        sensitive=tuple(sensitive or ()),
+        evidence=evidence,
+        dependencies=tuple(dependencies or ()),
+        adr=adr,
+        origin=origin,
+        verification=verification,
+        audit_packs_markdown=packs_md,
+        risks=risks,
+    )
+    md = github_schema.render_pr_body(doc)
+    derived = list(github_schema.derive_labels(doc))
+    val = github_schema.validate_pr_body(md, is_draft=doc.draft, labels=derived)
+    return {
+        "markdown": md,
+        "labels": derived,
+        "validation": {"ok": val.ok, "errors": list(val.errors), "warnings": list(val.warnings)},
     }
-    return (await _call(ctx, "POST", "/audit/pr-body", body=body)).json()
 
 
 @_tool("read")
@@ -344,18 +361,26 @@ async def render_issue_body(
     references: list[str] | None = None,
 ) -> dict[str, Any]:
     """Render a v1 structured GitHub issue body with top-of-body metadata table and acceptance criteria (#1458)."""
-    body: dict[str, Any] = {
-        "problem": problem,
-        "type": type,
-        "priority": priority,
-        "areas": areas or [],
-        "status": status,
-        "blocked_by": blocked_by or [],
-        "linked": linked or [],
-        "acceptance_criteria": acceptance_criteria or [],
-        "references": references or [],
+    from auditor import github_schema
+
+    _ = ctx
+    doc = github_schema.IssueDocument(
+        problem=problem,
+        type=type,
+        priority=priority,
+        areas=tuple(areas or ()),
+        status=status,
+        blocked_by=tuple(blocked_by or ()),
+        linked=tuple(linked or ()),
+        acceptance_criteria=tuple(acceptance_criteria or ()),
+        references=tuple(references or ()),
+    )
+    md = github_schema.render_issue_body(doc)
+    val = github_schema.validate_issue_body(md)
+    return {
+        "markdown": md,
+        "validation": {"ok": val.ok, "errors": list(val.errors), "warnings": list(val.warnings)},
     }
-    return (await _call(ctx, "POST", "/audit/issue-body", body=body)).json()
 
 
 @_tool("write")

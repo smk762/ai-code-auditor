@@ -444,3 +444,67 @@ def test_derive_labels_handles_human_review_and_mixed_norm_tokens() -> None:
     body = gs.render_pr_body(gs.PrDocument(summary="x")).replace("`none`", "`test-timeout`, touches-auth", 1)
     parsed = gs.parse_pr_body(body)
     assert parsed.waiting_on == ("test-timeout", "touches-auth")
+
+
+def test_crlf_pr_and_issue_bodies_parse_and_validate() -> None:
+    doc = gs.PrDocument(
+        summary="Fixes CRLF handling.",
+        kind="pack-fix",
+        draft=True,
+        draft_reasons=("evidence",),
+        waiting_on=("test-timeout",),
+        audit_packs_markdown="### Audit packs\r\n\r\n| Pack | Class | Evidence | Status |\r\n|---|---|---|---|\r\n| `pack-ai-code-auditor-0123456789` `t` | bug | none | open |",
+    )
+    lf_body = gs.render_pr_body(doc)
+    assert lf_body.count("Audit packs") == 1
+    crlf_body = lf_body.replace("\n", "\r\n")
+    res = gs.validate_pr_body(
+        crlf_body,
+        is_draft=True,
+        labels=["needs-evidence", "test-timeout"],
+        commit_messages=["fix\n\nPack: pack-ai-code-auditor-0123456789"],
+    )
+    assert res.ok and not res.errors and not res.warnings
+
+    dup_crlf = crlf_body + "\r\n\r\n## Audit packs\r\n\r\nduplicate\r\n"
+    dup_res = gs.validate_pr_body(dup_crlf, is_draft=True, labels=["needs-evidence", "test-timeout"])
+    assert not dup_res.ok and any("duplicate" in e for e in dup_res.errors)
+
+    iss_crlf = gs.render_issue_body(gs.IssueDocument(problem="Issue with CRLF")).replace("\n", "\r\n")
+    assert gs.validate_issue_body(iss_crlf).ok
+
+
+def test_empty_fenced_code_block_does_not_swallow_following_sections() -> None:
+    body = gs.render_pr_body(
+        gs.PrDocument(
+            summary="Before empty fence:\n\n```\n```\n\nAfter empty fence.",
+            verification="```bash\npytest -q\n```",
+            audit_packs_markdown="### Audit packs\n\n| Pack | Class | Evidence | Status |\n|---|---|---|---|\n| `pack-ai-code-auditor-0123456789` `t` | bug | repro | resolved |",
+        )
+    )
+    parsed = gs.parse_pr_body(body)
+    assert "Summary" in parsed.sections
+    assert "Verification" in parsed.sections
+    assert "Audit packs" in parsed.sections
+    assert gs.validate_pr_body(
+        body, is_draft=False, commit_messages=["fix\n\nPack: pack-ai-code-auditor-0123456789"]
+    ).ok
+
+
+def test_post_pr_body_and_issue_body_require_auth_when_token_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+
+    from auditor import audit_api
+
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", "secret-test-token")
+    client = TestClient(audit_api.app)
+
+    assert client.post("/audit/pr-body", json={"summary": "x"}).status_code == 401
+    assert client.post("/audit/issue-body", json={"problem": "x"}).status_code == 401
+
+    headers = {"X-API-Token": "secret-test-token"}
+    assert client.post("/audit/pr-body", json={"summary": "x"}, headers=headers).status_code == 200
+    assert client.post("/audit/issue-body", json={"problem": "x"}, headers=headers).status_code == 200
