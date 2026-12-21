@@ -943,6 +943,13 @@ def test_python(root: Path, here: str = "") -> tuple[str, str]:
     asked = _REQUESTED_PYTHON.get()
     if asked and asked in TEST_PYTHONS and _fits(spec_text, asked):
         return asked, ""  # the request's (#1484); a sub-project its requires-python rules out keeps its own pick
+    minor, why = _own_python(root, here, spec_text)
+    _note_other_python(minor)  # said on the response and the evidence: this run is never recorded as the request's
+    return minor, why
+
+
+def _own_python(root: Path, here: str, spec_text: str) -> tuple[str, str]:
+    """:func:`test_python`'s pick when no request chose the version, or its ``requires-python`` rules that one out."""
     use_ci = _use_ci_python()
     if not spec_text:
         ci = ci_python(root) if use_ci else ""
@@ -993,35 +1000,67 @@ def ci_python(root: Path) -> str:
 
 # ``python-version:`` / ``python-versions:`` with its inline value (``"3.12"``, ``["3.12", "3.13"]``,
 # ``'["3.12", "3.13"]'``, argus-ci's input) or none, then any block-list items under it (``- "3.12"``).
-_CI_PYTHONS_RE = re.compile(r"^([ \t]*)-?[ \t]*python-versions?[ \t]*:[ \t]*([^\n#]*)((?:\n\1[ \t]+-[ \t]*[^\n]*)*)",
-                             re.M)
+# The dash takes its own spaces (``(?:-[ \t]*)?``, not ``-?[ \t]*``): two runs of spaces side by side made one long
+# blank line cost its length squared, in the API's own process.
+_CI_PYTHONS_RE = re.compile(
+    r"^([ \t]*)(?:-[ \t]*)?python-versions?[ \t]*:[ \t]*([^\n#]*)((?:\n\1[ \t]+-[ \t]*[^\n]*)*)", re.M)
+
+
+# A CPython version standing alone: not part of another name (``pypy3.9``, ``pypy-3.9``, ``3.13t``) or a longer number.
+_CI_VERSION_RE = re.compile(r"(?<![\w.\-])(\d+)\.(\d+)(?:\.\d+)?(?![\w.])")
+_CI_RANGE_RE = re.compile(r"[<>=!~^*]")  # ``>=3.9 <3.13`` names its bounds, not the versions CI runs
 
 
 def ci_pythons(root: Path) -> list[str]:
     """Every minor version (``3.12``) a ``python-version`` or ``python-versions`` in *root*'s CI workflows
     names, matrices and argus-ci's list input included, oldest first. A value that is an expression
-    (``${{ matrix.python-version }}``) names none."""
+    (``${{ matrix.python-version }}``, whatever default it holds) names none, and neither does a range, another
+    implementation's version or a comment beside a list item (``- "3.13"  # 3.9 dropped``): a request may pick
+    only what this returns, so a number CI doesn't run must not be read as one it does."""
     found: set[str] = set()
     for text in _workflow_texts(root):
         for _indent, inline, block in _CI_PYTHONS_RE.findall(text):
-            for m in re.finditer(r"(?<![\d.])(\d+)\.(\d+)(?:\.\d+)?(?![\d.])", f"{inline}\n{block}"):
-                found.add(f"{m.group(1)}.{m.group(2)}")
+            for value in (inline, *block.splitlines()):
+                # an expression left open takes the rest of the value: each character is read once
+                value = re.sub(r"\$\{\{.*?(?:\}\}|$)", " ", re.sub(r"(?:^|[ \t])#.*", "", value))
+                if _CI_RANGE_RE.search(value):
+                    continue
+                for m in _CI_VERSION_RE.finditer(value):
+                    found.add(f"{m.group(1)}.{m.group(2)}")
     return sorted(found, key=lambda v: tuple(int(p) for p in v.split(".")))
 
 
 # The Python one validate_patch request asked for (#1484): every test env that request builds uses it, the
 # suite's and the repro's, so the two never run on different interpreters. "" (the default): test_python's own pick.
 _REQUESTED_PYTHON: ContextVar[str] = ContextVar("requested_python", default="")
+# The other versions that request's envs ran on: a project whose requires-python (as patched) rules the request's
+# version out keeps its own pick. None outside a request that chose one.
+_OTHER_PYTHONS: ContextVar[set[str] | None] = ContextVar("requested_python_others", default=None)
 
 
 def set_requested_python(minor: str) -> Token[str]:
     """Run this context's test envs on *minor* (checked first by :func:`python_choice_error`) until
     :func:`reset_requested_python` with the token; "" changes nothing."""
+    _OTHER_PYTHONS.set(set())
     return _REQUESTED_PYTHON.set(minor)
 
 
 def reset_requested_python(token: Token[str]) -> None:
     _REQUESTED_PYTHON.reset(token)
+    _OTHER_PYTHONS.set(None)
+
+
+def other_pythons() -> list[str]:
+    """The versions this context's test envs ran on in place of the requested one, oldest first: what ran there
+    is not evidence about the request's version."""
+    return sorted(_OTHER_PYTHONS.get() or (), key=lambda v: tuple(int(p) for p in v.split(".")))
+
+
+def _note_other_python(minor: str) -> None:
+    """A test run of this context was on *minor*: kept for :func:`other_pythons` when a request chose another."""
+    asked = _REQUESTED_PYTHON.get()
+    if asked and minor and minor != asked and (others := _OTHER_PYTHONS.get()) is not None:
+        others.add(minor)
 
 
 def python_choice_error(root: Path, minor: str) -> str:
@@ -1029,7 +1068,9 @@ def python_choice_error(root: Path, minor: str) -> str:
     tests and its ``requires-python`` allows. Any other would prove what CI never checks."""
     if minor not in TEST_PYTHONS:
         return f"python {minor!r} is not one validate_patch can provide ({', '.join(TEST_PYTHONS)})"
-    ci = ci_pythons(root)
+    # Only *root*'s own workflows. The export has no .git to stop _workflow_home's climb, so a tree without
+    # .github/workflows would be judged by whatever the temp directory above it holds.
+    ci = ci_pythons(root) if _workflow_home(root) == root else []
     if minor not in ci:
         named = ", ".join(ci) or "none"
         return f"the repo's CI doesn't test Python {minor} (its workflows name: {named})"
@@ -1542,6 +1583,12 @@ def validate_patch_tree(
         js = ["package.json"]
     if not py_projects and not js:  # a patch that only deletes .py files still tests their projects
         whole = validate_repo(repo, path_override=tree, timeout_s=timeout_s)
+        if whole.tool == "pytest":
+            # the repo's own pytest: no test env is built, so it ran on this image's interpreter whatever Python
+            # the request chose (#1484), and the request is told
+            import sys
+
+            _note_other_python(f"{sys.version_info[0]}.{sys.version_info[1]}")
         if whole.skipped_reason == NO_PROJECT and _docs_or_config_only(changed):
             # The repo's projects live in subdirectories (argus-handbook's web/), so its root has nothing to run,
             # and the patch touches only docs or config there. A skip would stop the evidence bar before its

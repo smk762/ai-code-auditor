@@ -2767,7 +2767,13 @@ def _judge_evidence(
     if request.base_ref:
         d.evidence["base_ref"] = request.base_ref.strip()
     if request.python:
-        d.evidence["python"] = request.python  # the interpreter the repro ran on, when the request chose it
+        from auditor.validator import other_pythons
+
+        d.evidence["python"] = request.python  # the interpreter the request chose for its test envs
+        if others := other_pythons():
+            # a project whose requires-python (as patched) rules that version out ran on its own pick: said here,
+            # so what ran there is never read as evidence about the request's version
+            d.evidence["python_other"] = others
     if d.kind == "repro" and repro is not None:
         # The tests the decision rested on, as patched (#261): a labeller later judges the test the bar ran.
         d.evidence["repro_sources"] = evidence.repro_test_sources(tree, repro.repro, ch["tests"])
@@ -3072,8 +3078,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
     import tempfile
 
     from auditor import validate_base_cache, validate_circuit, validate_result_cache
-    from auditor.validator import (extract_failure_summary, python_choice_error, reset_requested_python,
-                                   set_requested_python, validate_patch_tree)
+    from auditor.validator import (extract_failure_summary, other_pythons, python_choice_error,
+                                   reset_requested_python, set_requested_python, validate_patch_tree)
     from auditor.repo_resolver import resolve_repo_path
 
     for key in ("pack_tests", "way_in"):
@@ -3230,8 +3236,11 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         if base_runs is not None:
             action_log.note(base_kept_hits=base_runs.hits, base_kept_misses=base_runs.misses,
                             base_kept_stored=base_runs.stored)
-        if reused is None and (validate_circuit.timed_out(val_result.errors) or (val_result.tool != "skipped"
-                                                                                 and not val_result.skipped_reason)):
+        # Not a run on a Python the request chose: the circuit is per commit, and a suite that is slow on that
+        # version alone must not refuse the commit to every request on the default one (nor a quick one reset it).
+        if reused is None and not request.python and (
+                validate_circuit.timed_out(val_result.errors) or (val_result.tool != "skipped"
+                                                                  and not val_result.skipped_reason)):
             # a timeout counts toward this commit's circuit; a run that finished resets the count
             hit = validate_circuit.timed_out(val_result.errors)
             if validate_circuit.record(cfg.output_dir, request.repo, base.sha, timed_out_run=hit, timeout_s=timeout_s,
@@ -3366,6 +3375,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             results.append(res)
         if pack_ids:
             action_log.note(ms_evidence=round((time.perf_counter() - evidence_started) * 1000))
+        if request.python and (others := other_pythons()):  # after the repro runs, which build envs too
+            response["python_other"] = others
         if results:
             response.update(results[0])  # ``pack`` / ``evidence`` for the first pack, as before
         if len(results) > 1:
@@ -3383,7 +3394,9 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             response["merge_trust_note"] = merge_trust.NO_DIFF_NOTE
         _record_validated_change(request, response, results, "" if repaired else applied)
         _note_validation(response, results)
-        if reused is None and not wire.tripped:
+        # Not a run where an env kept another Python than the request's: reused, it would build no env, so nothing
+        # would say again that part of it wasn't on the requested version.
+        if reused is None and not wire.tripped and not (request.python and other_pythons()):
             from datetime import datetime, timezone
 
             if kept.put(val_result, suite_envs, request_id=action_log.request_id() or "", identities=suite_ids,
