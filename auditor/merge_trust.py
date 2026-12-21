@@ -343,7 +343,7 @@ def apply_patch(tree: Path, patch_file: Path) -> tuple[str, str]:
     for mode in APPLY_MODES:
         try:
             r = subprocess.run(["git", "apply", mode, str(patch_file)], cwd=tree, capture_output=True, timeout=120)
-        except subprocess.TimeoutExpired as e:
+        except subprocess.TimeoutExpired:
             err_msg = f"git apply timed out after 120 seconds ({mode})"
             error = error or err_msg
             continue
