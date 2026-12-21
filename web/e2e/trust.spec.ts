@@ -74,11 +74,10 @@ test.describe("flow", () => {
     await expect(node(page, "agent:sonnet-demo")).toContainText("LOW ◆ grant");
     await expect(node(page, "agent:sonnet-demo")).not.toContainText("MED");
     await expect(node(page, "agent:grok-demo")).toContainText("LOW ‖ suspended (fix-loop)");
-    await expect(node(page, "agent:grok-demo")).toContainText("30 · 12%");
+    await expect(node(page, "agent:grok-demo")).toContainText("30 packs · 12%");
     await expect(node(page, "agent:grok-demo").locator("svg.logo")).toHaveCount(1);
-    await expect(node(page, "merger:grant:gr-20260108-aa01")).toContainText("33 packs · 13%");
-    await expect(node(page, "merger:grant:gr-20260108-aa01")).toContainText("expires in 4 d");
-    await expect(page.locator(".flow-graph path.ribbon")).toHaveCount(18);
+    await expect(page.locator('[data-node^="merger:"]')).toHaveCount(0);
+    await expect(page.locator(".flow-graph path.ribbon")).toHaveCount(6);
     await expect(rows(page)).toHaveCount(7);
     await expect(rows(page).nth(3)).toContainText("33: Server merges, by grant gr-20260108-aa01");
     await expect(page.getByText("Claimed nothing here in this window: fix-loop:gemini-demo.")).toBeVisible();
@@ -86,9 +85,10 @@ test.describe("flow", () => {
 
   test("pointing at an agent dims what isn't its own and says how its packs ended", async ({ page }) => {
     await page.goto("/ui/trust/flow");
-    await node(page, "agent:grok-demo").locator("rect").hover();
-    await expect(page.locator(".flow-graph path.ribbon.lit")).toHaveCount(4);
-    await expect(node(page, "merger:earned")).toHaveClass(/dim/);
+    await node(page, "agent:grok-demo").locator("rect").first().hover();
+    await expect(page.locator(".flow-graph path.ribbon.lit")).toHaveCount(1);
+    await expect(node(page, "tier:HIGH")).toHaveClass(/dim/);
+    await expect(node(page, "agent:opus-demo")).toHaveClass(/dim/);
     await expect(page.locator(".flow-tip")).toContainText("LOW: 19 resolved, 5 unverified, 4 given back, 2 no result yet");
   });
 
@@ -130,14 +130,14 @@ test.describe("flow", () => {
     await page.getByLabel("Repo").selectOption("lantern");
     await expect(page).toHaveURL(/repo=lantern/);
     await expect(rows(page)).toHaveCount(2);
-    await expect(node(page, "merger:no_pr")).toContainText("4 packs");
+    await expect(node(page, "agent:grok-demo")).toContainText("4 packs · 31%");
   });
 
   test("with no ranks the flow still shows, and says so", async ({ page, api }) => {
     api.answer("/audit/trust/units.json", { status: 500, json: { detail: "bad file" } });
     await page.goto("/ui/trust/flow");
     await expect(page.getByText("Could not load the ranks: 500 bad file")).toBeVisible();
-    await expect(node(page, "agent:opus-demo")).toContainText("128 · 51%");
+    await expect(node(page, "agent:opus-demo")).toContainText("128 packs · 51%");
     await expect(node(page, "agent:opus-demo")).not.toContainText("merge");
   });
 });
