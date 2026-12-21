@@ -68,7 +68,7 @@ def test_draft_pr_top_banner_and_1459_draft_line_compatibility() -> None:
         origin="fix-loop (xai/grok-4.7)",
     )
     body = gs.render_pr_body(doc)
-    assert "**Draft:** evidence, sensitive" in body
+    assert body.startswith("Draft: evidence, sensitive\n")
     assert "> [!IMPORTANT]\n> **Draft — waiting on:** validate_patch timed out; touches credential screen" in body
 
     # Exact compatibility with #1459 pr_labels._DRAFT_LINE regex
@@ -314,7 +314,7 @@ def test_cli_pr_body_and_issue_body_subcommands() -> None:
     payload = json.loads(proc_pr.stdout)
     assert payload["validation"]["ok"] is True
     assert payload["labels"] == ["needs-evidence", "test-timeout"]
-    assert "**Draft:** evidence" in payload["markdown"]
+    assert payload["markdown"].startswith("Draft: evidence\n")
 
     proc_iss = subprocess.run(
         [
@@ -358,3 +358,89 @@ def test_check_pr_schema_script_advisory_and_strict(tmp_path: Path) -> None:
     ev.write_text(json.dumps({"pull_request": {"body": good.read_text(encoding="utf-8"), "draft": False, "labels": []}}),
                   encoding="utf-8")
     assert check_pr_schema.main(["--event", str(ev), "--strict"]) == 0
+
+
+def test_pr_template_validates_cleanly_as_ready_and_does_not_trigger_pr_labels() -> None:
+    from auditor import pr_labels
+
+    template = (Path(__file__).resolve().parents[1] / ".github" / "pull_request_template.md").read_text(encoding="utf-8")
+    assert pr_labels.draft_reasons(template) is None
+    res = gs.validate_pr_body(template, is_draft=False)
+    assert res.ok and not res.errors
+
+    # HTML comments and fenced code blocks containing fake Draft: lines are ignored by parser
+    fenced = template + "\n\n```markdown\n**Draft:** evidence\n## Audit packs\n```\n<!--\n**Draft:** blocked\n-->\n"
+    parsed = gs.parse_pr_body(fenced)
+    assert not parsed.has_draft_line
+    assert gs.validate_pr_body(fenced, is_draft=False).ok
+
+
+def test_secrets_are_redacted_before_cell_and_body_truncation() -> None:
+    # Build a realistic decoy Anthropic token split across truncation cut points (never a real credential).
+    tok = "sk-ant-" + "api03-" + ("A" * 80)
+    detail = ("x" * 285) + " " + tok + " tail"
+    doc = gs.PrDocument(
+        summary=("y" * 200) + " " + tok + " end",
+        kind="bugfix",
+        draft=True,
+        draft_reasons=("sensitive",),
+        waiting_on=("touches-secrets",),
+        waiting_detail=detail,
+        sensitive=("touches-secrets",),
+        evidence=("z" * 225) + " " + tok,
+    )
+    header = gs.render_pr_header(doc)
+    assert "sk-ant-" not in header and "AAAAAA" not in header
+
+    body = gs.render_pr_body(doc, max_chars=len(header) + 230)
+    assert "sk-ant-" not in body and "AAAAAA" not in body
+
+
+def test_invalid_pack_ids_rejected_by_api_and_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from auditor import audit_api
+
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    client = TestClient(audit_api.app)
+    r = client.post("/audit/pr-body", json={"summary": "x", "packs": ["foo` | `bar\n## Injected"]})
+    assert r.status_code == 422
+
+    r_empty = client.post("/audit/pr-body", json={"summary": "x", "packs": ["   "]})
+    assert r_empty.status_code == 422
+
+    root = Path(__file__).resolve().parents[1]
+    proc = subprocess.run(
+        [sys.executable, "cli.py", "pr-body", "--summary", "x", "--pack", "not-a-pack-id"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert proc.returncode != 0
+
+
+def test_draft_detail_filters_legacy_prose_and_caps_length() -> None:
+    legacy = "**Draft: waiting for evidence.** Still testing the authentication middleware refactor.\n"
+    assert gs.draft_detail(legacy) == ""
+
+    canonical = "**Draft:** sensitive, evidence\n"
+    assert gs.draft_detail(canonical) == "evidence, sensitive"
+
+    long_doc = gs.PrDocument(
+        summary="x",
+        draft=True,
+        draft_reasons=("blocked",),
+        waiting_on=("a" * 80, "b" * 80, "c" * 80),
+    )
+    assert len(gs.draft_detail(gs.render_pr_body(long_doc))) <= 140
+
+
+def test_derive_labels_handles_human_review_and_mixed_norm_tokens() -> None:
+    doc = gs.PrDocument(summary="x", draft=True, draft_reasons=("blocked",), waiting_on=("human-review",))
+    assert gs.derive_labels(doc) == ("needs-human",)
+
+    body = gs.render_pr_body(gs.PrDocument(summary="x")).replace("`none`", "`test-timeout`, touches-auth", 1)
+    parsed = gs.parse_pr_body(body)
+    assert parsed.waiting_on == ("test-timeout", "touches-auth")

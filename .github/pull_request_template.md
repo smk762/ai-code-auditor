@@ -1,10 +1,5 @@
 <!-- pr-schema:v1 -->
-<!-- If opening as a draft, uncomment the Draft line and callout below (reasons: evidence, sensitive, blocked):
-**Draft:** evidence
-
-> [!IMPORTANT]
-> **Draft — waiting on:** describe the exact blocker here
--->
+<!-- Draft PR? Add a "**Draft:** evidence|sensitive|blocked" line and a "> [!IMPORTANT]" waiting-on callout above the table. -->
 
 | Field | Value |
 |---|---|

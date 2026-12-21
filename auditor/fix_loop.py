@@ -51,7 +51,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -86,7 +86,6 @@ MAX_SUMMARY_CHARS = 1500
 CHARS_PER_TOKEN = 3.0      # low on purpose: the worst case of a turn must not be under-priced
 BUSY_WAIT_S = 1800         # how long a validation waits on 429s in all
 TRACE_DIR = "fix_loop"
-AWAITING_EVIDENCE = "awaiting-evidence"
 REFUSED_DIRS = (".git", ".github")
 
 SYSTEM = """You are fixing one finding in a code repository, unattended, for the ai-code-auditor's pack loop. Nobody \
@@ -750,26 +749,30 @@ def _commit_env() -> dict[str, str]:
             "TZ": "UTC", "GIT_TERMINAL_PROMPT": "0"}
 
 
-def open_pr(worktree: Path, branch: str, title: str, body: str, *, draft: bool, label: str = "") -> str:
-    """Open the PR into dev with ``gh``; its URL. *label* goes on through the REST API (``gh pr edit`` fails on
-    repos that had classic Projects)."""
+def open_pr(worktree: Path, branch: str, title: str, body: str, *, draft: bool, labels: Sequence[str] = ()) -> str:
+    """Open the PR into dev with ``gh``; its URL. *labels* (``auditor/pr_labels.py``) go on through the REST API
+    (``gh pr edit`` fails on repos that had classic Projects)."""
+    from auditor import pr_labels
+
     title = secret_screen.redact(title, where=f"fix-loop PR {branch} title")  # leaves the host (#759 task 3)
     body = secret_screen.redact(body, where=f"fix-loop PR {branch} body")
     cmd = ["gh", "pr", "create", "--base", "dev", "--head", branch, "--title", title, "--body", body]
     out = subprocess.run(cmd + (["--draft"] if draft else []), cwd=worktree, check=True, capture_output=True,
                          text=True, encoding="utf-8", errors="replace", timeout=120).stdout
     url = next((ln.strip() for ln in reversed(out.splitlines()) if ln.strip().startswith("http")), "")
-    if label and (m := re.search(r"/pull/(\d+)", url)):
-        for args in (["label", "create", label, "--color", "FBCA04", "--force"],
-                     ["api", "--method", "POST", f"repos/{{owner}}/{{repo}}/issues/{m.group(1)}/labels",
-                      "-f", f"labels[]={label}"]):
+    if labels and (m := re.search(r"/pull/(\d+)", url)):
+        creates = [["label", "create", lb.name, "--color", lb.color, "--description", lb.description, "--force"]
+                   for lb in (pr_labels.LABELS[n] for n in labels if n in pr_labels.LABELS)]
+        add = ["api", "--method", "POST", f"repos/{{owner}}/{{repo}}/issues/{m.group(1)}/labels",
+               *[x for n in labels for x in ("-f", f"labels[]={n}")]]
+        for args in (*creates, add):
             try:
                 subprocess.run(["gh", *args], cwd=worktree, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=60, check=False)
             except subprocess.TimeoutExpired:
                 # the PR exists; losing its URL here would discard the session's only record of it
                 # adding a label to an issue creates it when missing, so a timed-out create still goes on
-                logger.warning("fix loop: gh %s for label %s on %s timed out", args[0], label, url)
+                logger.warning("fix loop: gh %s for labels %s on %s timed out", args[0], ",".join(labels), url)
     return url
 
 
@@ -934,7 +937,7 @@ def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: 
 
     The commit subject and the PR title are built from server-side facts (``trailers.pr_title``: class, file,
     pack id), never from the finding's *title*, which is scanned-repo text: the body quotes it as a code span."""
-    from auditor import autonomy
+    from auditor import autonomy, pr_labels
 
     paths = wt.changed()
     summary = api.pr_summary(pack_id, state.evidence if resolved else "", agent)
@@ -958,13 +961,29 @@ def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: 
          env=_commit_env())
     if push:
         _git(wt.root, "push", "-q", "-u", "origin", branch, env=_commit_env())
-    finding = trailers.code_span(title, 200, table=False)
+    finding = trailers.code_span(secret_screen.redact(title, where=f"fix-loop finding {branch}"), 200, table=False)
     from auditor import github_schema
 
-    draft_reasons = tuple(r for r, on in (("evidence", not resolved), ("sensitive", bool(sensitive))) if on)
-    waiting_on = tuple(
-        w for w, on in (("awaiting-evidence", not resolved), ("human-review", bool(sensitive))) if on
+    labels: list[str] = []
+    touches: list[str] = []
+    if sensitive:
+        try:
+            from auditor.pr_labeller import sensitive as touched
+
+            touches = list(touched(paths, subject, [finding_class], [title]))
+        except (OSError, ValueError):
+            touches = []
+        touches = touches or [pr_labels.TOUCHES_SECURITY]
+        labels += [pr_labels.NEEDS_HUMAN, *touches]
+    ev_reason = ""
+    if not resolved:
+        ev_reason = _evidence_reason(state.waits)
+        labels += [pr_labels.NEEDS_EVIDENCE, ev_reason]
+
+    draft_reasons = tuple(
+        r for r, on in ((pr_labels.DRAFT_EVIDENCE, not resolved), (pr_labels.DRAFT_SENSITIVE, bool(sensitive))) if on
     )
+    waiting_on = tuple(x for x in (ev_reason, *touches) if x)
     body = github_schema.render_pr_body(
         github_schema.PrDocument(
             summary=what,
@@ -973,7 +992,7 @@ def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: 
             draft_reasons=draft_reasons,
             waiting_on=waiting_on,
             waiting_detail="; ".join(waits),
-            sensitive=(sensitive,) if sensitive else (),
+            sensitive=tuple(touches),
             evidence=state.evidence if resolved and state.evidence else ("resolved" if resolved else "none yet"),
             origin=f"fix-loop ({agent} / {model})",
             finding=f"The finding's title, quoted from the scanned repo: {finding}" if finding else "",
@@ -985,8 +1004,21 @@ def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: 
             ),
         )
     )
-    return pr(wt.root, branch, subject, body, draft=bool(waits),
-              label=AWAITING_EVIDENCE if not resolved else "")
+    return pr(wt.root, branch, subject, body, draft=bool(waits), labels=labels)
+
+
+def _evidence_reason(waits: str) -> str:
+    """The ``needs-evidence`` reason for what a session's last validation left (:attr:`_PackState.waits`)."""
+    from auditor import pr_labels
+
+    w = waits.lower()
+    if "timed out" in w or "timeout" in w or "no answer" in w or "no verdict" in w:
+        return pr_labels.TEST_TIMEOUT
+    if w.startswith("validate_patch could not run"):
+        return pr_labels.TEST_ENV_ERROR
+    if "evidence bar wants more" in w:
+        return pr_labels.TEST_MISSING
+    return pr_labels.EVIDENCE_STALE
 
 
 # ── a red or conflicting PR ──────────────────────────────────────────────────

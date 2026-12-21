@@ -355,7 +355,8 @@ Generated from `cli.py`; a test fails when they differ. `ai-audit <command> --he
 | `ai-audit autonomy` | Trust ranks (#546): each (agent, risk tier) rank, its run and why; --refresh recomputes them |
 | `ai-audit harm-label` | Harm review (#546): list fix-forward candidates, or label one harmful/incomplete/false_match (a person) |
 | `ai-audit revalidate` | Re-check merged fixes resolved on a waiver or left unverified; records stronger evidence, never demotes |
-| `ai-audit awaiting-evidence` | Re-validate open PRs labelled awaiting-evidence (drafts only for want of validate_patch evidence); marks a proven one ready, hands a failing one to a person |
+| `ai-audit awaiting-evidence` | Re-validate open PRs labelled needs-evidence for a reason a re-run can clear (test-env-error, test-timeout, evidence-stale); marks a proven one ready, hands a failing one to a person |
+| `ai-audit pr-labels` | Label open agent PRs from the facts (#1456): needs-human, needs-evidence and why (house rules §8); the nightly run does every one |
 | `ai-audit validate-circuit` | The timeout circuit: repos validate_patch refuses on a base commit whose tests kept timing out; --clear closes a repo's (a person's call) |
 | `ai-audit prompt-gate` | Prompt promotion gate (#224): decide a model_eval --compare run again, waiving MEDIUM+ losses a reviewer accepts |
 | `ai-audit embeddings` | Finding-pack embeddings in the audit DB (pgvector, #335): set up, backfill, and find similar past findings |

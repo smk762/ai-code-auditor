@@ -289,8 +289,8 @@ def pack_steps(base: str, repo: str, *, loop: bool = False) -> list[str]:
         "{\"repo\": \"" + repo + "\", \"patch\": \"<unified diff>\", \"pack_id\": \"<id>\"}. Name your test with \"pack_tests\": {\"<id>\": [\"tests/test_x.py::test_y\"]} when its "
         "file isn't named for the cited module. A pass with evidence "
         "resolves the pack; on a fail, fix and re-run. A 429 means the validator is busy: sleep for "
-        "its Retry-After header's seconds, then resend, never sooner. If it times out or can't run the tests, don't retry: open the PR as a draft labelled "
-        "awaiting-evidence (house rules §2) and a nightly pass re-validates it.",
+        "its Retry-After header's seconds, then resend, never sooner. If it times out or can't run the tests, don't retry: open the PR as a draft; registering it labels it "
+        "needs-evidence (house rules §2) and a nightly pass re-validates it.",
         f"Commit with the trailers from curl -s \"{base}/audit/pr-summary?packs=<id>&evidence=<kind>\" "
         "(the evidence kind validate_patch reported), its \"title\" as the commit's subject, never the finding's "
         "title.",

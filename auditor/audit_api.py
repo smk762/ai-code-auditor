@@ -3865,7 +3865,8 @@ def post_opened_pr(body: _OpenedPrBody) -> JSONResponse:
     """Record which agent opened a PR (#1022). The agent is this request's token, never the body or the PR text.
 
     The PR must exist on the forge and be open against ``dev``. The first record stands; a later call appends an
-    attempt and changes nothing. Information only: decide, the merge route and grants do not read it."""
+    attempt and changes nothing. Information only: decide, the merge route and grants do not read it. The server
+    then labels the PR from the facts (``auditor/pr_labeller.py``, #1456), each call: ``labels`` says what it did."""
     from auditor import opened_prs
 
     agent = action_log.agent()
@@ -3898,8 +3899,25 @@ def post_opened_pr(body: _OpenedPrBody) -> JSONResponse:
     except ValueError as exc:
         action_log.refuse("bad_record")
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    action_log.note(repo=repo, pr=body.pr, recorded=saved["recorded"], pack_backed=saved["pack_backed"])
-    return JSONResponse({**saved, "attribution": _attribution()})
+    labels = _label_registered(repo, body.pr)
+    action_log.note(repo=repo, pr=body.pr, recorded=saved["recorded"], pack_backed=saved["pack_backed"],
+                    labels_added=labels.get("added") or [])
+    return JSONResponse({**saved, "labels": labels, "attribution": _attribution()})
+
+
+def _label_registered(repo: str, pr: int) -> dict[str, Any]:
+    """Put the PR's labels on (#1456). Best effort: the registration stands whatever the forge says, the answer says
+    what went wrong, and the nightly sweep (``pr_labeller.sweep``) labels the PR then."""
+    from auditor import pr_labeller
+
+    if not pr_labeller.enabled():
+        return {"skipped": "AI_AUDIT_PR_LABELS=0"}
+    try:
+        r = pr_labeller.label_pr(repo, pr, _output_dir())
+    except Exception as exc:  # reported in the answer; the nightly sweep labels it
+        logger.warning("labels for %s#%s not put on", repo, pr, exc_info=True)
+        return {"error": f"{type(exc).__name__}: {exc}"[:300]}
+    return {"added": r["added"], "removed": r["removed"], **({"problem": r["problem"]} if r.get("problem") else {})}
 
 
 def _unblock_target(route: str, repo: str, pr: int) -> tuple[str, str]:
@@ -4364,7 +4382,11 @@ def post_pr_body(req: PrBodyRequest) -> JSONResponse:
     """Render a v1 structured PR body with at-a-glance status card and derived labels (#1458). Read-only, no auth."""
     from auditor import github_schema, trailers
 
-    packs_md = trailers.summary_markdown(_output_dir(), req.packs) if req.packs else ""
+    try:
+        valid_packs = trailers.validate_pack_ids(req.packs) if req.packs else []
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    packs_md = trailers.summary_markdown(_output_dir(), valid_packs) if valid_packs else ""
     doc = github_schema.PrDocument(
         summary=req.summary,
         kind=req.kind,

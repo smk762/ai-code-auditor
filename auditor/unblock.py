@@ -6,8 +6,8 @@ An agent PR is blocked when its CI is red, it conflicts with ``dev``, or its onl
 * :func:`selection` lists them. Its PRs are the ones an agent opened: the pack loop's own (``pack_loop/prs.json``,
   read through :func:`auditor.pack_loop._load_prs`) and those an agent registered with its own token
   (``POST /audit/prs/opened``, :mod:`auditor.opened_prs`). A person's PR is in neither, so it is never listed. Nor is
-  one labelled ``needs-human`` (a person has it), a draft (it waits on something its body names), or one merged or
-  closed. The forge is read once per PR (:func:`gh_view`: the GitHub API, else ``gh``); the answer is kept for
+  one labelled ``needs-human`` for a handoff (a person has it; a ``touches-*`` hold alone holds only the merge), a
+  draft (it waits on something its body names), or one merged or closed. The forge is read once per PR (:func:`gh_view`: the GitHub API, else ``gh``); the answer is kept for
   :data:`CACHE_S` so a page or an agent asking again doesn't ask GitHub again.
 * A PR's CI fixes and conflicts are its author's: only the agent that opened it takes those, compared as canonical
   agent ids the way suspensions compare them (:func:`may_take`). Its review is anyone's (owner, 2026-12-20: review is
@@ -40,7 +40,7 @@ from typing import Any
 from urllib.parse import quote
 
 
-from auditor import pr_fixes, untrusted, work
+from auditor import pr_fixes, pr_labels, untrusted, work
 from auditor.pr_lease import leases, locked, read_map
 from auditor.fsutil import atomic_write_text
 
@@ -178,8 +178,8 @@ def state_of(view: Mapping[str, Any]) -> str:
     st = pack_loop.ci_state(dict(view))
     if st in ("merged", "closed"):
         return st
-    if any(str((lb or {}).get("name") or "") == NEEDS_HUMAN for lb in view.get("labels") or []):
-        return "needs_human"
+    if pr_labels.handed_off(str((lb or {}).get("name") or "") for lb in view.get("labels") or []):
+        return "needs_human"  # a touches-* hold alone holds the merge, not the crew (#1456)
     if view.get("isDraft"):
         return "draft"
     if st == "red" and pack_loop.review_only(dict(view)):

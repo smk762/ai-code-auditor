@@ -125,8 +125,8 @@ VALIDATE = [_call("validate", summary="Round the page count up.", pack_tests=["t
 def _run(tree: Path, provider: Provider, api: Api, tmp_path: Path, *, budget_usd: float = 1.0, **kw):
     prs: list[dict] = []
 
-    def pr(worktree, branch, title, body, *, draft, label=""):
-        prs.append({"branch": branch, "title": title, "body": body, "draft": draft, "label": label})
+    def pr(worktree, branch, title, body, *, draft, labels=()):
+        prs.append({"branch": branch, "title": title, "body": body, "draft": draft, "labels": list(labels)})
         return "https://github.com/o/r/pull/7"
 
     kw = {"title": "Off-by-one in the page count", "file_path": "pkg/m.py", "kind": "finding", "finding_class": "",
@@ -238,7 +238,7 @@ def test_a_resolved_pack_is_committed_pushed_and_opened_as_its_models_own_agent(
     assert "Pack: p1\nEvidence: repro\nAgent: fix-loop:grok-4.7" in msg
     assert _git(tree, "rev-parse", "HEAD") == _git(tree, "rev-parse", "origin/fix/pack-loop-p1")
     assert prs == [{"branch": "fix/pack-loop-p1", "title": "fix(finding): pkg/m.py [p1]", "draft": False,
-                    "label": "", "body": prs[0]["body"]}]
+                    "labels": [], "body": prs[0]["body"]}]
     assert "## Audit packs" in prs[0]["body"] and "`fix-loop:grok-4.7`" in prs[0]["body"]
     # spend: every turn priced and counted (1000 in, 200 out at 2.00 / 6.00 per 1M, three turns)
     assert res["num_turns"] == 3 and res["total_cost_usd"] == pytest.approx(3 * (1000 * 2 + 200 * 6) / 1e6)
@@ -306,8 +306,9 @@ def test_a_pass_without_evidence_opens_a_draft_that_says_what_it_waits_for(tree:
     api = Api(UNVERIFIED, UNVERIFIED, UNVERIFIED)
     res, prs = _run(tree, Provider(FIX, VALIDATE, VALIDATE, VALIDATE), api, tmp_path)
     assert res["result"] == "RESULT: unverified https://github.com/o/r/pull/7"
-    assert prs[0]["draft"] and prs[0]["label"] == "awaiting-evidence"
+    assert prs[0]["draft"] and prs[0]["labels"] == ["needs-evidence", "test-missing"]
     assert "## Waits for" in prs[0]["body"] and "no test fails without the fix" in prs[0]["body"]
+    assert prs[0]["body"].startswith("Draft: evidence\n")  # the line code readies it by, once proven (#1456)
     assert api.summaries == [("", "fix-loop:grok-4.7")]  # no evidence kind claimed for a pack that isn't resolved
 
 
@@ -364,7 +365,7 @@ def test_a_test_run_that_timed_out_is_never_run_again(tree: Path, tmp_path: Path
     api = Api(TIMED_OUT, RESOLVED)
     res, prs = _run(tree, Provider(FIX, VALIDATE, VALIDATE), api, tmp_path)
     assert len(api.validated) == 1 and res["result"].startswith("RESULT: unverified")
-    assert prs[0]["draft"] and prs[0]["label"] == "awaiting-evidence" and "timed out after 1200s" in prs[0]["body"]
+    assert prs[0]["draft"] and prs[0]["labels"] == ["needs-evidence", "test-timeout"] and "timed out after 1200s" in prs[0]["body"]
 
 
 def test_a_server_error_on_validate_is_no_answer_and_a_refusal_is_the_models_to_fix(
@@ -385,7 +386,8 @@ def test_a_pack_validate_patch_keeps_in_progress_is_done_once_it_has_evidence(tr
     api = Api(IN_PROGRESS, IN_PROGRESS)
     res, prs = _run(tree, Provider(FIX, VALIDATE, VALIDATE), api, tmp_path)
     assert len(api.validated) == 1 and res["result"].startswith("RESULT: resolved")
-    assert not prs[0]["draft"] and prs[0]["label"] == "" and api.summaries == [("repro", AGENT)]
+    assert not prs[0]["draft"] and prs[0]["labels"] == [] and api.summaries == [("repro", AGENT)]
+    assert "Draft:" not in prs[0]["body"]
     _again(tree)
     bare = {**IN_PROGRESS, "pack": {"status": "in_progress", "evidence": "none", "reason": "no test fails on dev"}}
     res, prs = _run(tree, Provider(FIX, VALIDATE, VALIDATE, VALIDATE), Api(bare, bare, bare), tmp_path)
@@ -519,7 +521,9 @@ def test_a_sensitive_change_opens_as_a_draft_even_when_resolved(tree: Path, tmp_
                                                                 outside_models_allowed) -> None:
     edit = [_call("write_file", path="pkg/auth_check.py", content="OK = True\n")]
     res, prs = _run(tree, Provider(edit, VALIDATE), Api(RESOLVED), tmp_path)
-    assert res["result"].startswith("RESULT: resolved") and prs[0]["draft"] and prs[0]["label"] == ""
+    assert res["result"].startswith("RESULT: resolved") and prs[0]["draft"]
+    assert prs[0]["labels"] == ["needs-human", "touches-auth"]  # the draft's reason is a label too (#1456)
+    assert prs[0]["body"].startswith("Draft: sensitive\n")  # so proof alone never readies it
     assert "sensitive change" in prs[0]["body"]
 
 
@@ -986,7 +990,7 @@ def test_a_label_timeout_still_returns_the_pr_url(monkeypatch, tmp_path: Path) -
 
     monkeypatch.setattr(fix_loop.subprocess, "run", run)
     try:
-        url = fix_loop.open_pr(tmp_path, "b", "t", "body", draft=False, label="awaiting-evidence")
+        url = fix_loop.open_pr(tmp_path, "b", "t", "body", draft=False, labels=["needs-evidence", "test-timeout"])
     except subprocess.TimeoutExpired:
         pytest.fail("the label step's timeout discarded the pull request url")
     assert url == "https://github.com/o/r/pull/9"

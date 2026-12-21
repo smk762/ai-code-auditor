@@ -5,61 +5,35 @@ its evidence state, and its dependencies at the very top of the body — never b
 
 Design principles:
 * **Visible markdown is the single source of truth.** Only a lightweight version marker (``<!-- pr-schema:v1 -->`` /
-  ``<!-- issue-schema:v1 -->``) is hidden; every field is parsed from the visible top table so machine-read values
-  never drift silently from what a person reads.
-* **Aligned with the PR label vocabulary (#1456 / #1459).** Draft reasons (``evidence``, ``sensitive``, ``blocked``)
-  are emitted on a standalone ``**Draft:** <reasons>`` line compatible with ``pr_labels.draft_reasons()``, and
-  waiting/sensitivity reason codes match ``needs-human`` / ``needs-evidence`` secondary labels directly.
-* **Safe for public repos (#128, #311, #759).** Outbound text passes through :mod:`auditor.secret_screen`, table
-  cells escape pipes and control characters, and duplicate ``Audit packs`` headings are stripped automatically.
+  ``<!-- issue-schema:v1 -->``) is hidden; every field is parsed from the visible top table (with HTML comments and
+  fenced code blocks stripped) so machine-read values never drift silently from what a person reads.
+* **Aligned with the PR label vocabulary (#1456 / #1459).** Vocabulary constants come directly from
+  :mod:`auditor.pr_labels`. Draft reasons (``evidence``, ``sensitive``, ``blocked``) are emitted on a standalone
+  ``**Draft:** <reasons>`` line compatible with ``pr_labels.draft_reasons()``.
+* **Safe for public repos (#128, #311, #759).** Every outbound field is screened by :mod:`auditor.secret_screen`
+  *before* any truncation or cell quoting so a credential spanning a cut boundary is never leaked in part.
 """
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
-from auditor import secret_screen, trailers
+from auditor import pr_labels, secret_screen, trailers
 
 PR_SCHEMA_VERSION = 1
 ISSUE_SCHEMA_VERSION = 1
 PR_SCHEMA_MARKER = "<!-- pr-schema:v1 -->"
 ISSUE_SCHEMA_MARKER = "<!-- issue-schema:v1 -->"
 
-# ── Controlled vocabularies (aligned with #1456 / #1459) ─────────────────────
+# ── Controlled vocabularies (sourced from auditor.pr_labels) ─────────────────
 
 PR_KINDS: tuple[str, ...] = ("pack-fix", "class-guard", "feature", "bugfix", "docs", "chore")
-DRAFT_REASONS: tuple[str, ...] = ("evidence", "sensitive", "blocked")
-
-SENSITIVE_LABELS: tuple[str, ...] = (
-    "touches-auth",
-    "touches-secrets",
-    "touches-security",
-    "touches-workflows",
-    "touches-harness",
-    "touches-migrations",
-    "touches-data-deletion",
-    "touches-payments",
-)
-HUMAN_WAIT_REASONS: tuple[str, ...] = (
-    *SENSITIVE_LABELS,
-    "fix-attempts-exhausted",
-    "agent-unavailable",
-)
-EVIDENCE_WAIT_REASONS: tuple[str, ...] = (
-    "test-missing",
-    "test-env-error",
-    "test-timeout",
-    "test-failing",
-    "evidence-stale",
-)
-KNOWN_WAIT_TOKENS: frozenset[str] = frozenset({
-    "awaiting-evidence",
-    "pre-merge-review",
-    "human-review",
-    *HUMAN_WAIT_REASONS,
-    *EVIDENCE_WAIT_REASONS,
-})
+DRAFT_REASONS: tuple[str, ...] = pr_labels.DRAFT_REASONS
+SENSITIVE_LABELS: tuple[str, ...] = tuple(sorted(pr_labels.TOUCHES))
+HUMAN_WAIT_REASONS: tuple[str, ...] = tuple(sorted(pr_labels.HUMAN_REASONS))
+EVIDENCE_WAIT_REASONS: tuple[str, ...] = tuple(sorted(pr_labels.EVIDENCE_REASONS))
 
 ISSUE_TYPES: tuple[str, ...] = ("bug", "enhancement", "audit-finding", "class-guard", "ops-incident", "epic")
 ISSUE_PRIORITIES: tuple[str, ...] = ("P0", "P1", "P2", "P3")
@@ -70,13 +44,15 @@ ISSUE_REQUIRED_FIELDS: tuple[str, ...] = ("Type", "Status")
 
 _PR_MARKER_RE = re.compile(r"<!--\s*pr-schema:v(\d+)\s*-->")
 _ISSUE_MARKER_RE = re.compile(r"<!--\s*issue-schema:v(\d+)\s*-->")
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_FENCED_BLOCK_RE = re.compile(r"(?m)^([ \t]*)(`{3,}|~{3,})[^\n]*\n.*?\n\1\2[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 _DRAFT_LINE_RE = re.compile(r"^[ \t]*\**Draft:\**[ \t]*(.*)$", re.IGNORECASE | re.MULTILINE)
 _ALERT_RE = re.compile(r"^>[ \t]*\[!(?:IMPORTANT|WARNING|CAUTION|NOTE)\][ \t]*$", re.MULTILINE)
 _TABLE_ROW_RE = re.compile(r"^\|\s*\**([^|\n*]+?)\**\s*\|\s*(.*?)\s*\|[ \t]*$")
 _SECTION_RE = re.compile(r"^(#{2,3})[ \t]+(.+?)[ \t]*$", re.MULTILINE)
 _AUDIT_PACKS_HEAD_RE = re.compile(r"^\s*#{2,3}[ \t]+Audit packs[ \t]*\n+", re.IGNORECASE)
-_CODE_TOKEN_RE = re.compile(r"`([^`\n]+)`")
 _NONE_VALUES = frozenset({"", "none", "no", "n/a", "-", "—"})
+_CONTROL_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
 
 
 # ── Documents & results ──────────────────────────────────────────────────────
@@ -152,34 +128,54 @@ class ValidationResult:
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
-def _clean_cell(text: str, limit: int = 240) -> str:
-    """Single-line table cell safe against pipe injection and invisible characters."""
-    one_line = " ".join(str(text or "").split())
+def _visible(text: str) -> str:
+    return "".join(" " if unicodedata.category(ch) in _CONTROL_CATEGORIES else ch for ch in text)
+
+
+def _redact(text: str, *, where: str) -> str:
+    """Screen *text* for credentials before any truncation or quoting (#759)."""
+    return secret_screen.redact(str(text or ""), where=where)
+
+
+def _clean_cell(text: str, limit: int = 240, *, where: str = "schema cell") -> str:
+    """Single-line table cell: secret-screened first, control chars stripped, bounded and pipe-escaped."""
+    screened = _redact(text, where=where)
+    one_line = " ".join(_visible(screened).split())
     if len(one_line) > limit:
         one_line = one_line[: max(0, limit - 1)].rstrip() + "…"
     return one_line.replace("|", "\\|")
 
 
-def _code_list(items: Sequence[str], *, empty: str = "`none`") -> str:
+def _code_cell(text: str, limit: int = 120, *, where: str = "schema cell") -> str:
+    """Code-span table cell: secret-screened first, then safely quoted via ``trailers.code_span``."""
+    return trailers.code_span(_redact(text, where=where), limit, table=True)
+
+
+def _code_list(items: Sequence[str], *, empty: str = "`none`", where: str = "schema list") -> str:
     clean = [x.strip() for x in items if x and x.strip()]
     if not clean:
         return empty
-    return ", ".join(trailers.code_span(x, 120, table=True) for x in clean)
+    return ", ".join(_code_cell(x, 120, where=where) for x in clean)
+
+
+def _strip_comments_and_fences(text: str) -> str:
+    """Remove HTML comments and fenced code blocks before structural parsing."""
+    no_fences = _FENCED_BLOCK_RE.sub("\n", text)
+    return _HTML_COMMENT_RE.sub("", no_fences)
 
 
 def _norm_tokens(raw: str) -> tuple[str, ...]:
-    """Extract backtick-quoted or comma-separated tokens from a table cell, dropping 'none'/'no'/'n/a'."""
+    """Extract comma/semicolon-separated tokens (backticked or bare), dropping 'none'/'no'/'n/a'."""
     text = (raw or "").strip()
     if text.strip("`").lower() in _NONE_VALUES:
         return ()
-    quoted = [m.strip() for m in _CODE_TOKEN_RE.findall(text) if m.strip()]
-    parts = quoted if quoted else [p.strip().strip("`") for p in re.split(r"[,;]+", text) if p.strip()]
     out: list[str] = []
-    for p in parts:
-        if p.lower() in _NONE_VALUES:
+    for part in re.split(r"[,;]+", text):
+        tok = part.strip().strip("`").strip()
+        if not tok or tok.lower() in _NONE_VALUES:
             continue
-        if p not in out:
-            out.append(p)
+        if tok not in out:
+            out.append(tok)
     return tuple(out)
 
 
@@ -194,14 +190,14 @@ def _infer_draft_reasons(doc: PrDocument) -> tuple[str, ...]:
         return tuple(dict.fromkeys(r.strip().lower() for r in doc.draft_reasons if r and r.strip()))
     inferred: list[str] = []
     waits_lower = {w.strip().lower() for w in doc.waiting_on if w and w.strip()}
-    if waits_lower & ({*EVIDENCE_WAIT_REASONS, "awaiting-evidence", "evidence"}):
-        inferred.append("evidence")
-    if doc.sensitive or (waits_lower & set(SENSITIVE_LABELS)):
-        inferred.append("sensitive")
+    if waits_lower & ({*EVIDENCE_WAIT_REASONS, pr_labels.LEGACY_EVIDENCE, pr_labels.DRAFT_EVIDENCE}):
+        inferred.append(pr_labels.DRAFT_EVIDENCE)
+    if doc.sensitive or (waits_lower & pr_labels.TOUCHES):
+        inferred.append(pr_labels.DRAFT_SENSITIVE)
     if any(w.startswith(("dep:", "blocked", "#")) or w in ("pre-merge-review", "human-review") for w in waits_lower):
-        inferred.append("blocked")
+        inferred.append(pr_labels.DRAFT_BLOCKED)
     if doc.draft and not inferred:
-        inferred.append("blocked")
+        inferred.append(pr_labels.DRAFT_BLOCKED)
     return tuple(inferred)
 
 
@@ -249,28 +245,31 @@ def derive_labels(doc: PrDocument) -> tuple[str, ...]:
             out.append(name)
 
     human_reasons: list[str] = []
+    needs_human_only = False
     for s in doc.sensitive:
         tok = s.strip().lower()
-        if tok in SENSITIVE_LABELS:
+        if tok in pr_labels.TOUCHES:
             human_reasons.append(tok)
-        elif f"touches-{tok}" in SENSITIVE_LABELS:
+        elif f"touches-{tok}" in pr_labels.TOUCHES:
             human_reasons.append(f"touches-{tok}")
         elif tok:
-            human_reasons.append("touches-security")
+            human_reasons.append(pr_labels.TOUCHES_SECURITY)
     for w in doc.waiting_on:
         tok = w.strip().lower()
-        if tok in HUMAN_WAIT_REASONS and tok not in human_reasons:
+        if tok in pr_labels.HUMAN_REASONS and tok not in human_reasons:
             human_reasons.append(tok)
-    if human_reasons:
-        add("needs-human")
+        elif tok == "human-review":
+            needs_human_only = True
+    if human_reasons or needs_human_only:
+        add(pr_labels.NEEDS_HUMAN)
         for r in human_reasons:
             add(r)
 
-    ev_reasons = [w.strip().lower() for w in doc.waiting_on if w.strip().lower() in EVIDENCE_WAIT_REASONS]
-    if not ev_reasons and any(w.strip().lower() == "awaiting-evidence" for w in doc.waiting_on):
-        ev_reasons = ["test-env-error"]
+    ev_reasons = [w.strip().lower() for w in doc.waiting_on if w.strip().lower() in pr_labels.EVIDENCE_REASONS]
+    if not ev_reasons and any(w.strip().lower() == pr_labels.LEGACY_EVIDENCE for w in doc.waiting_on):
+        ev_reasons = [pr_labels.TEST_ENV_ERROR]
     if ev_reasons:
-        add("needs-evidence")
+        add(pr_labels.NEEDS_EVIDENCE)
         for r in ev_reasons:
             add(r)
     return tuple(out)
@@ -279,31 +278,37 @@ def derive_labels(doc: PrDocument) -> tuple[str, ...]:
 # ── Rendering ────────────────────────────────────────────────────────────────
 
 def render_pr_header(doc: PrDocument) -> str:
-    """Render just the v1 marker, optional Draft line + alert banner, and top metadata table."""
+    """Render the v1 marker, optional Draft line + alert banner, and top metadata table (secret-screened)."""
     reasons = _infer_draft_reasons(doc) if doc.draft else ()
     kind = doc.kind.strip().lower() if doc.kind.strip() else "feature"
-    status_val = f"`draft` ({_code_list(reasons, empty='')})" if doc.draft and reasons else (
+    status_val = f"`draft` ({_code_list(reasons, empty='', where='pr status')})" if doc.draft and reasons else (
         "`draft`" if doc.draft else "`ready`"
     )
-    waits_val = _code_list(doc.waiting_on)
-    sensitive_val = f"`yes` ({_code_list(doc.sensitive, empty='')})" if doc.sensitive else "`no`"
-    evidence_val = _clean_cell(doc.evidence) if doc.evidence.strip() else "`none yet`"
-    deps_val = _code_list(doc.dependencies)
-    adr_val = _clean_cell(doc.adr) if doc.adr.strip() else "`n/a`"
-    origin_val = _clean_cell(doc.origin) if doc.origin.strip() else "`human`"
+    waits_val = _code_list(doc.waiting_on, where="pr waiting_on")
+    sensitive_val = (
+        f"`yes` ({_code_list(doc.sensitive, empty='', where='pr sensitive')})" if doc.sensitive else "`no`"
+    )
+    evidence_val = _clean_cell(doc.evidence, where="pr evidence") if doc.evidence.strip() else "`none yet`"
+    deps_val = _code_list(doc.dependencies, where="pr dependencies")
+    adr_val = _clean_cell(doc.adr, where="pr adr") if doc.adr.strip() else "`n/a`"
+    origin_val = _clean_cell(doc.origin, where="pr origin") if doc.origin.strip() else "`human`"
 
-    top_parts: list[str] = [PR_SCHEMA_MARKER]
+    top_parts: list[str] = []
     if doc.draft:
-        # Clean standalone Draft: line compatible with pr_labels.draft_reasons() (#1459).
-        top_parts.append(f"**Draft:** {', '.join(reasons)}")
-        banner_detail = doc.waiting_detail.strip() or ", ".join(doc.waiting_on) or ", ".join(reasons)
-        top_parts.append(f"> [!IMPORTANT]\n> **Draft — waiting on:** {_clean_cell(banner_detail, 300)}")
+        # Clean first-line Draft: header compatible with pr_labels.draft_reasons() and fix_loop tests (#1459).
+        clean_reasons = [_clean_cell(r, 40, where="pr draft_reasons") for r in reasons]
+        top_parts.append(f"Draft: {', '.join(clean_reasons)}")
+        top_parts.append(PR_SCHEMA_MARKER)
+        banner_raw = doc.waiting_detail.strip() or ", ".join(doc.waiting_on) or ", ".join(reasons)
+        top_parts.append(f"> [!IMPORTANT]\n> **Draft — waiting on:** {_clean_cell(banner_raw, 300, where='pr waiting_detail')}")
+    else:
+        top_parts.append(PR_SCHEMA_MARKER)
 
     table = "\n".join([
         "| Field | Value |",
         "|---|---|",
         f"| **Status** | {status_val} |",
-        f"| **Kind** | `{_clean_cell(kind, 40)}` |",
+        f"| **Kind** | {_code_cell(kind, 40, where='pr kind')} |",
         f"| **Waiting on** | {waits_val} |",
         f"| **Sensitive** | {sensitive_val} |",
         f"| **Evidence** | {evidence_val} |",
@@ -312,46 +317,52 @@ def render_pr_header(doc: PrDocument) -> str:
         f"| **Origin** | {origin_val} |",
     ])
     top_parts.append(table)
-    return "\n\n".join(top_parts)
+    return _redact("\n\n".join(top_parts), where="pr header")
 
 
 def draft_detail(body: str | None) -> str:
-    """Short human-readable reason why a PR is a draft, from its v1 schema or Draft: line (empty if none)."""
+    """Short canonical reason why a PR is a draft, from its v1 schema or canonical Draft: tokens (empty if none)."""
     parsed = parse_pr_body(body)
+    canonical = [r for r in DRAFT_REASONS if r in parsed.draft_reasons]
     parts: list[str] = []
-    if parsed.draft_reasons:
-        parts.append(", ".join(sorted(parsed.draft_reasons)))
+    if canonical:
+        parts.append(", ".join(canonical))
     if parsed.waiting_on:
         waits = ", ".join(parsed.waiting_on[:4])
         if waits not in parts:
             parts.append(waits)
-    return ": ".join(parts) if len(parts) == 2 else (parts[0] if parts else "")
+    joined = ": ".join(parts) if len(parts) == 2 else (parts[0] if parts else "")
+    return _clean_cell(joined, 140, where="pr draft_detail") if joined else ""
 
 
 def render_pr_body(doc: PrDocument, *, max_chars: int = 0) -> str:
-    """Render a v1 structured PR body, screened for secrets. When *max_chars* > 0, trims summary first."""
+    """Render a v1 structured PR body, screened for secrets before any truncation. When *max_chars* > 0, trims summary first."""
     head = render_pr_header(doc)
 
     tail_sections: list[str] = []
     if doc.finding.strip():
-        tail_sections.append(f"## Finding\n\n{doc.finding.strip()}")
+        tail_sections.append(f"## Finding\n\n{_redact(doc.finding.strip(), where='pr finding')}")
     if doc.verification.strip():
-        tail_sections.append(f"## Verification\n\n{doc.verification.strip()}")
-    packs_body = _strip_audit_packs_heading(doc.audit_packs_markdown)
+        tail_sections.append(f"## Verification\n\n{_redact(doc.verification.strip(), where='pr verification')}")
+    packs_body = _strip_audit_packs_heading(_redact(doc.audit_packs_markdown, where="pr audit_packs"))
     if packs_body:
         tail_sections.append(f"## Audit packs\n\n{packs_body}")
     if doc.risks.strip():
-        tail_sections.append(f"## Risks & Follow-ups\n\n{doc.risks.strip()}")
+        tail_sections.append(f"## Risks & Follow-ups\n\n{_redact(doc.risks.strip(), where='pr risks')}")
     for sec_title, sec_body in doc.extra_sections:
         if sec_title.strip() and sec_body.strip():
             # Preserve an explicit markdown heading level (e.g. "### Finding") when supplied.
             prefix = "" if sec_title.lstrip().startswith("#") else "## "
-            tail_sections.append(f"{prefix}{sec_title.strip()}\n\n{sec_body.strip()}")
+            tail_sections.append(
+                f"{prefix}{_redact(sec_title.strip(), where='pr section')}\n\n"
+                f"{_redact(sec_body.strip(), where='pr section')}"
+            )
     if doc.footer.strip():
-        tail_sections.append(doc.footer.strip())
+        tail_sections.append(_redact(doc.footer.strip(), where="pr footer"))
 
     tail = ("\n\n" + "\n\n".join(tail_sections)) if tail_sections else ""
-    summary = doc.summary.strip() or "(no summary provided)"
+    # Screen summary BEFORE max_chars truncation so a credential spanning the cut cannot leak its prefix (#759).
+    summary = _redact(doc.summary.strip(), where="pr summary") or "(no summary provided)"
     summary_prefix = "\n\n## Summary\n\n"
 
     if max_chars > 0:
@@ -360,27 +371,27 @@ def render_pr_body(doc: PrDocument, *, max_chars: int = 0) -> str:
             summary = (summary[: max(0, room - 1)].rstrip() + "…") if room > 0 else ""
 
     rendered = head + (summary_prefix + summary if summary else "") + tail
-    return secret_screen.redact(rendered, where="pr body")
+    return _redact(rendered, where="pr body")
 
 
 def render_issue_body(doc: IssueDocument) -> str:
-    """Render a v1 structured GitHub issue body, screened for secrets."""
+    """Render a v1 structured GitHub issue body, screened for secrets before any truncation."""
     itype = doc.type.strip().lower() if doc.type.strip() else "enhancement"
-    priority_val = f"`{_clean_cell(doc.priority.strip(), 16)}`" if doc.priority.strip() else "`unset`"
-    areas_val = _code_list(doc.areas, empty="`none`")
-    status_val = _clean_cell(doc.status.strip() or "open", 120)
-    blocked_val = _code_list(doc.blocked_by)
-    linked_val = _code_list(doc.linked)
+    priority_val = _code_cell(doc.priority.strip(), 16, where="issue priority") if doc.priority.strip() else "`unset`"
+    areas_val = _code_list(doc.areas, empty="`none`", where="issue areas")
+    status_val = _clean_cell(doc.status.strip() or "open", 120, where="issue status")
+    blocked_val = _code_list(doc.blocked_by, where="issue blocked_by")
+    linked_val = _code_list(doc.linked, where="issue linked")
 
     parts: list[str] = [ISSUE_SCHEMA_MARKER]
     if doc.blocked_by or status_val.lower().startswith("parked"):
-        reason = ", ".join(doc.blocked_by) if doc.blocked_by else status_val
-        parts.append(f"> [!WARNING]\n> **Blocked / Parked:** {_clean_cell(reason, 300)}")
+        reason = ", ".join(doc.blocked_by) if doc.blocked_by else doc.status.strip()
+        parts.append(f"> [!WARNING]\n> **Blocked / Parked:** {_clean_cell(reason, 300, where='issue blocked')}")
 
     parts.append("\n".join([
         "| Field | Value |",
         "|---|---|",
-        f"| **Type** | `{_clean_cell(itype, 40)}` |",
+        f"| **Type** | {_code_cell(itype, 40, where='issue type')} |",
         f"| **Priority** | {priority_val} |",
         f"| **Area** | {areas_val} |",
         f"| **Status** | {status_val} |",
@@ -388,27 +399,33 @@ def render_issue_body(doc: IssueDocument) -> str:
         f"| **Linked** | {linked_val} |",
     ]))
 
-    parts.append(f"## Problem\n\n{doc.problem.strip() or '(no description provided)'}")
+    problem = _redact(doc.problem.strip(), where="issue problem") or "(no description provided)"
+    parts.append(f"## Problem\n\n{problem}")
     for sec_title, sec_body in doc.extra_sections:
         if sec_title.strip() and sec_body.strip():
             prefix = "" if sec_title.lstrip().startswith("#") else "## "
-            parts.append(f"{prefix}{sec_title.strip()}\n\n{sec_body.strip()}")
+            parts.append(
+                f"{prefix}{_redact(sec_title.strip(), where='issue section')}\n\n"
+                f"{_redact(sec_body.strip(), where='issue section')}"
+            )
     if doc.acceptance_criteria:
         boxes = "\n".join(
-            item if item.lstrip().startswith("- [") else f"- [ ] {item.strip()}"
+            _redact(item, where="issue criterion")
+            if item.lstrip().startswith("- [")
+            else f"- [ ] {_redact(item.strip(), where='issue criterion')}"
             for item in doc.acceptance_criteria
             if item and item.strip()
         )
         if boxes:
             parts.append(f"## Acceptance criteria\n\n{boxes}")
     if doc.references:
-        refs = "\n".join(f"- {r.strip()}" for r in doc.references if r and r.strip())
+        refs = "\n".join(f"- {_redact(r.strip(), where='issue ref')}" for r in doc.references if r and r.strip())
         if refs:
             parts.append(f"## References\n\n{refs}")
     if doc.footer.strip():
-        parts.append(doc.footer.strip())
+        parts.append(_redact(doc.footer.strip(), where="issue footer"))
 
-    return secret_screen.redact("\n\n".join(parts), where="issue body")
+    return _redact("\n\n".join(parts), where="issue body")
 
 
 # ── Parsing ──────────────────────────────────────────────────────────────────
@@ -418,23 +435,26 @@ def parse_pr_body(body: str | None) -> ParsedPr:
     text = body or ""
     m_ver = _PR_MARKER_RE.search(text)
     version = int(m_ver.group(1)) if m_ver else 0
-    m_draft = _DRAFT_LINE_RE.search(text)
+    visible = _strip_comments_and_fences(text)
+
+    m_draft = _DRAFT_LINE_RE.search(visible)
     has_draft_line = m_draft is not None
     draft_reasons = (
         frozenset(w for w in re.split(r"[\s,;]+", m_draft.group(1).strip().strip("*`").lower()) if w)
         if m_draft
         else frozenset()
     )
-    has_alert = bool(_ALERT_RE.search(text))
-    fields = _parse_top_table(text) if version else {}
-    sections = _parse_sections(text)
+    has_alert = bool(_ALERT_RE.search(visible))
+    fields = _parse_top_table(visible) if version else {}
+    sections = _parse_sections(visible)
 
     waiting_on = _norm_tokens(fields.get("Waiting on", ""))
-    sensitive_raw = fields.get("Sensitive", "")
+    sensitive_raw = fields.get("Sensitive", "").strip()
+    m_sens = re.match(r"^`?yes`?\s*\((.*)\)$", sensitive_raw, re.IGNORECASE)
     sensitive_tokens = tuple(
-        t for t in _norm_tokens(sensitive_raw) if t.lower() not in ("yes", "no")
+        t for t in _norm_tokens(m_sens.group(1) if m_sens else sensitive_raw) if t.lower() not in ("yes", "no")
     )
-    if not sensitive_tokens and sensitive_raw.strip().strip("`").lower().startswith("yes"):
+    if not sensitive_tokens and sensitive_raw.strip("`").lower().startswith("yes"):
         sensitive_tokens = ("sensitive",)
     dependencies = _norm_tokens(fields.get("Dependencies", ""))
 
@@ -456,8 +476,9 @@ def parse_issue_body(body: str | None) -> ParsedIssue:
     text = body or ""
     m_ver = _ISSUE_MARKER_RE.search(text)
     version = int(m_ver.group(1)) if m_ver else 0
-    fields = _parse_top_table(text) if version else {}
-    sections = _parse_sections(text)
+    visible = _strip_comments_and_fences(text)
+    fields = _parse_top_table(visible) if version else {}
+    sections = _parse_sections(visible)
     return ParsedIssue(version=version, fields=fields, sections=sections)
 
 
@@ -473,6 +494,7 @@ def validate_pr_body(
     """Validate a PR body against schema v1 and cross-check draft state, labels and pack trailers."""
     text = body or ""
     parsed = parse_pr_body(text)
+    visible = _strip_comments_and_fences(text)
     errors: list[str] = []
     warnings: list[str] = []
     label_set = {str(lb).strip().lower() for lb in labels if str(lb).strip()}
@@ -515,22 +537,25 @@ def validate_pr_body(
 
     sensitive_yes = parsed.fields.get("Sensitive", "").strip().strip("`").lower().startswith("yes")
     if sensitive_yes:
-        if "awaiting-evidence" in label_set:
-            errors.append("sensitive PR must not carry the 'awaiting-evidence' label")
-        if not is_draft and "needs-human" not in label_set:
-            warnings.append("sensitive PR is ready for review without a 'needs-human' label")
+        if pr_labels.LEGACY_EVIDENCE in label_set:
+            errors.append(f"sensitive PR must not carry the '{pr_labels.LEGACY_EVIDENCE}' label")
+        if not is_draft and pr_labels.NEEDS_HUMAN not in label_set:
+            warnings.append(f"sensitive PR is ready for review without a '{pr_labels.NEEDS_HUMAN}' label")
 
     waiting_evidence = any(
-        w.lower() in ({*EVIDENCE_WAIT_REASONS, "awaiting-evidence"}) for w in parsed.waiting_on
+        w.lower() in ({*EVIDENCE_WAIT_REASONS, pr_labels.LEGACY_EVIDENCE}) for w in parsed.waiting_on
     )
-    if waiting_evidence and not sensitive_yes and not ({"needs-evidence", "awaiting-evidence"} & label_set):
-        warnings.append("Waiting on names missing evidence, but neither 'needs-evidence' nor 'awaiting-evidence' label is set")
+    if waiting_evidence and not sensitive_yes and not ({pr_labels.NEEDS_EVIDENCE, pr_labels.LEGACY_EVIDENCE} & label_set):
+        warnings.append(
+            f"Waiting on names missing evidence, but neither '{pr_labels.NEEDS_EVIDENCE}' nor "
+            f"'{pr_labels.LEGACY_EVIDENCE}' label is set"
+        )
 
     if "Summary" not in parsed.sections and "What" not in parsed.sections and "What changed" not in parsed.sections:
         warnings.append("PR body has no '## Summary' section")
 
     has_pack_trailer = any(trailers.pack_ids(msg) for msg in commit_messages)
-    audit_pack_headings = len(re.findall(r"^#{2,3}[ \t]+Audit packs[ \t]*$", text, re.IGNORECASE | re.MULTILINE))
+    audit_pack_headings = len(re.findall(r"^#{2,3}[ \t]+Audit packs[ \t]*$", visible, re.IGNORECASE | re.MULTILINE))
     if has_pack_trailer and audit_pack_headings == 0:
         errors.append("commits carry Pack: trailers, but PR body has no '## Audit packs' section")
     if audit_pack_headings > 1:

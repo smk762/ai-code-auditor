@@ -594,7 +594,7 @@ def test_ci_pass_hands_a_pr_to_a_person(tmp_path, monkeypatch):
     out = tmp_path / "out"
     _follow(out, {"u/1": {"fixes": 3}, "u/2": {}})
     labelled = []
-    monkeypatch.setattr(pack_loop, "needs_human", lambda url, _cwd, why: labelled.append((url, why)))
+    monkeypatch.setattr(pack_loop, "needs_human", lambda url, _cwd, why, **_k: labelled.append((url, why)))
 
     def fixer(r, p, v, **_kw):
         r.result_line = "RESULT: cant_fix the runner lacks a GPU"
@@ -629,7 +629,7 @@ def test_a_pr_waiting_only_on_the_pre_merge_review_gets_a_review_by_its_author(t
     assert not pack_loop.review_only({"statusCheckRollup": views["u/2"]})  # a real failure: fix that first
     assert not pack_loop.review_only({"statusCheckRollup": [_review_status("SUCCESS")]})
     labelled = []
-    monkeypatch.setattr(pack_loop, "needs_human", lambda url, _cwd, why: labelled.append((url, why)))
+    monkeypatch.setattr(pack_loop, "needs_human", lambda url, _cwd, why, **_k: labelled.append((url, why)))
     sessions = []
 
     def fixer(r, p, v, **kw):
