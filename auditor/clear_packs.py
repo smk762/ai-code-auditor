@@ -43,8 +43,9 @@ from auditor import untrusted, work
 
 # A GitHub repo name pasted into a shell command and into prose an agent follows. Letters, digits,
 # `.`, `_` and `-`, at most 100 characters; a leading `.` or `_` is a real name (`.github`).
-# `.` and `..` are path traversal, and a leading `-` is a shell flag. Nothing else gets through.
-_REPO_NAME = re.compile(r"[A-Za-z0-9._][A-Za-z0-9._-]{0,99}")
+# Anchored (\A \Z), so match() and search() cannot take a prefix of a traversal such as
+# '../../somewhere'. `.` and `..` are path traversal, and a leading `-` is a shell flag.
+_REPO_NAME = re.compile(r"\A(?!\.\.?\Z)[A-Za-z0-9._][A-Za-z0-9._-]{0,99}\Z")
 
 Severity = Literal["all", "critical", "high", "medium", "low"]
 SEVERITY_CHOICES: tuple[str, ...] = get_args(Severity)
@@ -91,6 +92,28 @@ def known_repos(output_dir: str | Path) -> set[str]:
     return {str(e.get("repo")) for e in work._index_entries(Path(output_dir)) if e.get("repo")}
 
 
+def _contained_checkout(repo: str, mirror: Path) -> Path | None:
+    """*mirror* when it is a real directory that resolves inside the directory holding it.
+
+    The name comes from a request and is joined under the mirrors root (``root / repo``). ``.`` and
+    ``..`` are not names, a ``..`` segment leaves that root, and a symlink whose target resolves
+    outside the checkout's parent is the same escape. None for all of those, and for a path that
+    is not a directory."""
+    if not isinstance(repo, str) or repo in {".", ".."} or _REPO_NAME.fullmatch(repo) is None:
+        return None
+    path = Path(mirror)
+    if any(part in {".", ".."} for part in path.parts):
+        return None
+    try:
+        root = path.parent.resolve()
+        resolved = path.resolve()
+    except OSError:
+        return None
+    if resolved == root or not resolved.is_relative_to(root) or not resolved.is_dir():
+        return None
+    return resolved
+
+
 # ── the next pack ────────────────────────────────────────────────────────────
 
 def awaiting_sample(output_dir: str | Path) -> dict[str, str]:
@@ -127,8 +150,11 @@ def next_pack(output_dir: str | Path, repo: str, *, severity: str = "all", skip:
     if repo not in known_repos(out):
         return {**res, "known": False,
                 "none": f"the ai-code-auditor has no packs for a repo named {repo!r}: stop, and check the name"}
-    mirror = (mirrors if mirrors is not None else mirror_paths()).get(repo)
-    if mirror is None or not Path(mirror).is_dir():
+    raw = (mirrors if mirrors is not None else mirror_paths()).get(repo)
+    # The name is the path segment under the mirrors root. Refuse it unless the resolved checkout
+    # stays inside the directory that holds it (a '..' name, a '..' segment, or a symlink out).
+    mirror = _contained_checkout(repo, raw) if raw is not None else None
+    if mirror is None:
         return {**res, "known": True,
                 "none": f"the server has no mirror of {repo}, so validate_patch can't test a fix there: stop"}
     try:
