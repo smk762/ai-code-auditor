@@ -285,3 +285,39 @@ def test_fix_patch_rejects_rebased_chain_whose_code_differs_despite_an_empty_com
     d2 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a * b\n"}, "fix add")
     pr = {"merge_sha": d2, "commit_shas": [c1, c2], "number": 7, "url": "u", "pack_ids": ["pack-a"]}
     assert rv.fix_patch(repo / ".git", pr, "app/calc.py") == ("", "", [])
+
+
+def test_a_hung_patch_id_is_unidentifiable_and_does_not_abort(tmp_path, monkeypatch) -> None:
+    """A git patch-id that exceeds its timeout must mark that commit unidentifiable, not abort the pass.
+
+    Nightly revalidate reaches ``_patch_id`` from ``revalidate_one`` while matching a rebase merge.
+    ``subprocess.run(..., timeout=120)`` raises ``TimeoutExpired``; that used to propagate out of the
+    pass. The empty string is the same sentinel as an empty or binary diff, so message fallback still runs.
+    """
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a - b\n"}, "init")
+    _git(repo, "checkout", "-qb", "pr")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "empty marker")
+    c1 = _git(repo, "rev-parse", "HEAD")
+    c2 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    _git(repo, "checkout", "-q", "dev")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "empty marker")
+    d2 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    pr = {"merge_sha": d2, "commit_shas": [c1, c2], "number": 7, "url": "u", "pack_ids": ["pack-a"]}
+
+    real = subprocess.run
+    hung: list[list[str]] = []
+
+    def run(cmd, *args, **kwargs):
+        if isinstance(cmd, (list, tuple)) and "patch-id" in cmd:
+            hung.append(list(cmd))
+            raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout", 120))
+        return real(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(rv.subprocess, "run", run)
+    c = rv.Candidate("pack-a", "r", "app/calc.py", "resolved", "waiver")
+    o = rv.revalidate_one(c, [("named", pr)], repo / ".git",
+                          lambda body: {"passed": True, "tool": "pytest", "pack": {}}, dry_run=True)
+    assert hung and o.result == "unchanged" and o.files == ["app/calc.py"]

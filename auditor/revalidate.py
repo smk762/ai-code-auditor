@@ -172,12 +172,15 @@ def _files(git_dir: Path, *args: str) -> list[str]:
 
 
 def _patch_id(git_dir: Path, sha: str) -> str:
-    """Stable patch-id of *sha*'s change, or ``""`` when git can't take one (empty or binary)."""
+    """Stable patch-id of *sha*'s change, or ``""`` when git can't take one (empty, binary, or timed out)."""
     shown = _git(git_dir, "diff-tree", "-r", "-p", "--root", "--no-ext-diff", sha)
     if shown.returncode != 0 or not shown.stdout.strip():
         return ""
-    r = subprocess.run(["git", "patch-id", "--stable"], input=shown.stdout, capture_output=True, text=True,
-                       timeout=120, check=False, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
+    try:
+        r = subprocess.run(["git", "patch-id", "--stable"], input=shown.stdout, capture_output=True, text=True,
+                           timeout=120, check=False, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
+    except (subprocess.TimeoutExpired, UnicodeDecodeError):
+        return ""  # a hung or undecodable patch-id is unidentifiable, not fatal to the pass
     parts = r.stdout.split()
     return parts[0] if r.returncode == 0 and parts else ""
 
