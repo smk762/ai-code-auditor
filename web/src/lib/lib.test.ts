@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { policy, withCsp } from "../../scripts/csp.mjs";
 import { apiUrl } from "./api";
-import { ago, duration, money, until } from "./format";
+import { ago, compact, duration, money, until } from "./format";
 import { isAppPage, safeUrl } from "./links";
 import { idParts, patched } from "./location";
 import { around, listUrl, parseTrail } from "./trail";
@@ -32,6 +32,11 @@ describe("format", () => {
     expect([money(0), money(0.004), money(1.234), money(250.4), money(null)]).toEqual(["$0.00", "$0.004", "$1.23", "$250", "—"]);
   });
   it("scales a duration", () => expect([duration(450), duration(61_000), duration(3_700_000)]).toEqual(["450ms", "1m 1s", "1h 1m"]));
+  it("shortens a count without rounding a million and a half up to two", () => {
+    expect([950, 1_234, 12_940, 129_400, 1_250_000, 1_500_000, 4_200_000, 34_538_000, 1_500_000_000].map(compact))
+      .toEqual(["950", "1.2K", "12.9K", "129K", "1.3M", "1.5M", "4.2M", "34.5M", "1.5B"]);
+    expect([compact(99_950), compact(999_950), compact(-1_500_000), compact(0), compact(null), compact(NaN)]).toEqual(["100K", "1M", "-1.5M", "0", "—", "—"]);
+  });
 });
 
 describe("links", () => {
