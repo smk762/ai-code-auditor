@@ -828,6 +828,10 @@ def _build_parser() -> argparse.ArgumentParser:
                         "green pack-loop PR it says its agent may merge (no LLM)")
     mb.add_argument("--dry-run", action="store_true", help="Say what it would ask for; merge nothing")
 
+    es = sub.add_parser("error-signatures", help="A night's session errors per provider, by signature "
+                        "(auditor/error_signatures.py): how many, and which are new; reads the logs, no LLM")
+    es.add_argument("--night", default="", metavar="YYYY-MM-DD", help="The run logs' date (default: today, UTC)")
+
     ia = sub.add_parser("issues-audit", help="One run of issues_audit_bot (auditor/issues_audit.py): say which open issues "
                         "of this repo merged work already fixed or made stale, under spend.issues_audit_run_usd; --dry-run "
                         "prices it, free")
@@ -4235,6 +4239,12 @@ def main() -> None:
         _run_pack_loop(args, _output_dir_default())
     elif args.command == "merge-bot":
         _run_merge_bot(args, _output_dir_default())
+    elif args.command == "error-signatures":
+        from datetime import UTC, datetime
+
+        from auditor import error_signatures
+
+        print(error_signatures.render(_output_dir_default(), args.night or datetime.now(UTC).date().isoformat()))
     elif args.command == "issues-audit":
         _run_issues_audit(args, _output_dir_default())
     elif args.command == "pr-scanner":

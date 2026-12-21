@@ -129,6 +129,7 @@ from auditor import (
     agent_tokens,
     comparisons,
     dev_moved,
+    error_signatures,
     http_open,
     limits,
     pack_feedback,
@@ -2172,9 +2173,19 @@ _LOG_LOCK = threading.Lock()
 def _append(output_dir: Path, o: Outcome) -> None:
     d = output_dir / REPORT_DIR
     d.mkdir(parents=True, exist_ok=True)
-    line = json.dumps({**asdict(o), "hit": o.hit}) + "\n"
+    row = {**asdict(o), "hit": o.hit}
     with _LOG_LOCK, (d / f"{o.started_at[:10]}.jsonl").open("a", encoding="utf-8") as fh:
-        fh.write(line)
+        fh.write(json.dumps(row) + "\n")
+    _error_signatures(output_dir, row)
+
+
+def _error_signatures(output_dir: Path, row: dict[str, Any]) -> None:
+    """Log the session's error signatures and tell the status webhooks of a new one
+    (:mod:`auditor.error_signatures`). Never stops the loop."""
+    try:
+        error_signatures.observe(output_dir, row)
+    except Exception:  # a signature not logged costs a notice, never the run
+        logger.exception("pack-loop: couldn't log a session's error signatures")
 
 
 def _append_ci(output_dir: Path, results: list[CiResult]) -> None:
@@ -2187,8 +2198,10 @@ def _append_ci(output_dir: Path, results: list[CiResult]) -> None:
     d.mkdir(parents=True, exist_ok=True)
     for r in ran:
         day = (r.started_at or datetime.now(UTC).isoformat())[:10]
+        row = asdict(r)
         with _LOG_LOCK, (d / f"ci-{day}.jsonl").open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(asdict(r)) + "\n")
+            fh.write(json.dumps(row) + "\n")
+        _error_signatures(output_dir, {**row, "started_at": row["started_at"] or day})
 
 
 SKIPS_PREFIX = "skips-"

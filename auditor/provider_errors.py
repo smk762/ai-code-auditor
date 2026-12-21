@@ -49,6 +49,16 @@ def signature(text: str) -> str:
     return line if len(line) <= MAX_TEXT else line[:MAX_TEXT - 1] + "…"
 
 
+def ended_in(row: dict[str, Any]) -> tuple[str, str]:
+    """How a run-log line's session ended: ``("limit", "")`` at one of its own limits, ``("error", text)`` in an
+    error (the text without the loop's note of where it kept the box, "" when the line gives none), else
+    ``("ok", "")``. The page here and the new-signature notice (``auditor/error_signatures.py``) both read it."""
+    if row.get("limited") or str(row.get("subtype") or "") in AT_LIMIT:
+        return "limit", ""
+    error = _BOX_NOTE.sub("", str(row.get("error") or ""))
+    return ("error", error) if error or row.get("is_error") else ("ok", "")
+
+
 def _rows(output_dir: Path, first: str, last: str) -> list[tuple[str, dict[str, Any]]]:
     """(date, line) of each pick the loop worked in [*first*, *last*]; a line it can't read is left out."""
     from auditor.pack_loop import REPORT_DIR
@@ -85,15 +95,13 @@ def provider_errors(output_dir: str | Path, *, days: int = DAYS, now: datetime |
         label = BY_ID[pid].label
         p = providers.setdefault(pid, {"id": pid, "label": label, "sessions": 0, "errors": 0, "at_limit": 0})
         p["sessions"] += 1
-        subtype = str(row.get("subtype") or "")
-        if row.get("limited") or subtype in AT_LIMIT:
+        how, error = ended_in(row)
+        if how == "limit":
             p["at_limit"] += 1
-            continue
-        error = _BOX_NOTE.sub("", str(row.get("error") or ""))
-        if not (error or row.get("is_error")):
+        if how != "error":
             continue
         p["errors"] += 1
-        text, started = signature(error), bool(subtype)
+        text, started = signature(error), bool(row.get("subtype"))
         s = found.setdefault((pid, text, started), {
             "provider": pid, "label": label, "models": set(), "text": text, "started": started, "sessions": 0,
             "nights": set(), "first_seen": day})

@@ -58,8 +58,9 @@ No check catches these. Rely on review here, and close a gap with a check rather
 - dragonhound-site (another repo): no deploy hooks and no docs committed there. Docs go live only by a
   `docs.lock.json` pin bump on its `dev`.
 - The fix loop (`auditor/fix_loop.py`) talks to xAI and Gemini only through fakes in the tests. A provider that
-  changes its tool-call format shows up as sessions ending in an error (three in a row end that provider's night),
-  not as a failing check.
+  changes its tool-call format is reported the night it starts (`auditor/error_signatures.py`: a notice naming the
+  new error signature), not caught by a check before release. A change that fails the way a known failure does
+  still shows only as sessions ending in an error (three in a row end that provider's night).
 - A direct push to `main` is caught after the fact (`scripts/check_branch_rules.py`), not refused.
 - Merge on the forge: `dev` lets only the merge route's App, and the admin role through a PR, merge
   (`ai-audit merge-enforcement check`). An agent session carrying the owner's GitHub login can still merge with that
