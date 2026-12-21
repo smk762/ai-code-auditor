@@ -173,4 +173,4 @@ def test_earned_counts_the_clean_run_apart_from_the_work_claimed(client: TestCli
     got = client.get("/audit/trust/earned.json").json()
     assert [(u["agent"], u["tier"], u["run"], u["pending"], u["earlier"]) for u in got["units"]] == [
         (CC, "LOW", 25, 5, 7), (CURSOR, "LOW", 1, 99, 0)]
-    assert got["unnamed_prs"] == 7 and "claimed" in got["note"]
+    assert got["mature_days"] == 7 and got["unnamed_prs"] == 7 and "claimed" in got["note"]

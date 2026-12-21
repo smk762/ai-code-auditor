@@ -2,7 +2,7 @@
 .earned-tier h3 { font-size: 13px; margin: 0 0 8px; display: flex; align-items: center; gap: 6px; }
 .earned-tier h3 i, .flow-key i.e-run { display: inline-block; width: 12px; height: 12px; border-radius: 3px; }
 .earned-tier h3 i.tier-HIGH { background: var(--HIGH); } .earned-tier h3 i.tier-MEDIUM { background: var(--MEDIUM); } .earned-tier h3 i.tier-LOW { background: var(--LOW); }
-.earned-row { display: grid; grid-template-columns: 28px minmax(150px, 230px) 1fr minmax(110px, 150px); gap: 12px; align-items: center; padding: 5px 0; }
+.earned-row { display: grid; grid-template-columns: 28px minmax(150px, 230px) 1fr minmax(150px, 230px); gap: 12px; align-items: center; padding: 5px 0; }
 .earned-row .logo { fill: none; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
 .earned-row .logo.anthropic { stroke: #d97757; } .earned-row .logo.google { fill: #4a8cf0; stroke: none; }
 .earned-row .logo.xai { stroke: var(--text-primary); stroke-width: 2.6; } .earned-row .logo.other { stroke: var(--text-muted); }
@@ -23,3 +23,8 @@
 .flow-key i.e-run { background: var(--text-secondary); }
 .earned-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 20px; }
 .earned-split h4 { margin: 0 0 4px; } .earned-split p { margin: 0; color: var(--text-secondary); }
+@media (max-width: 640px) {
+  .earned-row { grid-template-columns: 28px minmax(0, 1fr); gap: 4px 10px; }
+  .earned-bar, .earned-row .sum { grid-column: 1 / -1; }
+  .earned-row .sum { text-align: left; }
+}

@@ -1,6 +1,7 @@
 {
   "generated_at": "2026-01-14T09:00:00+00:00",
   "note": "Rank is earned on merged PRs that were checked, have sat for the maturing period and did no harm, not on packs claimed. A harmful PR starts the run again. PRs from agents the server could not name count for none.",
+  "mature_days": 7,
   "unnamed_prs": 12,
   "units": [
     {"agent": "claude-code:opus-demo", "tier": "HIGH", "rank": "pr", "needs": 150, "prs": 108, "run": 69, "pending": 33, "unproven": 6, "harms": 0, "uncounted": 0, "earlier": 0},

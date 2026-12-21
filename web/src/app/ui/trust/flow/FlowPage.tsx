@@ -213,7 +213,7 @@ export function FlowPage() {
         {d && <Pick label="Repo" value={state.repo} onChange={(repo) => set({ repo })} options={d.repos} names={Object.fromEntries(Object.keys(d.repos).map((r) => [r, r]))} />}
       </PageHead>
       <div className="grid">
-        <Card title="Which packs go to which models" hint="A ribbon is as thick as its packs, in its tier&apos;s colour all the way across. Point at anything to follow it; a model&apos;s name opens its busiest agent&apos;s rank. A pack two agents claimed counts for each.">
+        <Card title="Packs claimed in the last 7 days, by model" hint="A ribbon is as thick as its packs, in its tier&apos;s colour all the way across. Point at anything to follow it; a model&apos;s name opens its busiest agent&apos;s rank. A pack two agents claimed counts for each.">
           {d && <StaleNote error={error} />}
           {units.error && <p className="err" role="alert">Could not load the ranks: {units.error}</p>}
           {!d ? <NotYet error={error} /> : !d.flows.length ? <Empty>No agent claimed a pack{d.repo ? ` in ${d.repo}` : ""} in this window.</Empty> : (
@@ -227,7 +227,7 @@ export function FlowPage() {
               </p>
             </>
           )}
-          {d && <p className="hint">This is work <b>claimed</b>, not trust <b>earned</b>: a model that leads here may hold a short clean record of merged PRs. Rank follows <AppLink href="/ui/trust/flow/earned">what each model has earned</AppLink>.</p>}
+          {d && <p className="hint">This is one week of work <b>claimed</b>, not trust <b>earned</b> over a model&apos;s whole record: a model that leads here may hold a short clean run of merged PRs. Rank follows <AppLink href="/ui/trust/flow/earned">what each model has earned</AppLink>.</p>}
           {d && !!d.shared_token_packs && <p className="hint">Not drawn: {plural(d.shared_token_packs, "pack")} claimed with the shared token (people and the CLI).</p>}
           {!!idle.length && <p className="hint">Claimed nothing here in this window: {idle.map((a, i) => <span key={a}>{i > 0 && ", "}<Code>{a}</Code></span>)}.</p>}
         </Card>

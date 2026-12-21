@@ -22970,6 +22970,10 @@
             "title": "Generated At",
             "type": "string"
           },
+          "mature_days": {
+            "title": "Mature Days",
+            "type": "integer"
+          },
           "note": {
             "title": "Note",
             "type": "string"
@@ -22989,6 +22993,7 @@
         "required": [
           "generated_at",
           "note",
+          "mature_days",
           "unnamed_prs",
           "units"
         ],

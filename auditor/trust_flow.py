@@ -214,5 +214,7 @@ def earned(output_dir: str | Path) -> dict[str, Any]:
                       "prs": prs, "run": run, "pending": pending, "unproven": unproven, "harms": harms,
                       "uncounted": int(u.get("not_counted") or 0),
                       "earlier": max(0, prs - run - pending - unproven - harms)})
+    state = autonomy.load_state(output_dir)
     return {"generated_at": datetime.now(UTC).isoformat(timespec="seconds"), "note": EARNED_NOTE,
+            "mature_days": int(state.get("mature_days") or autonomy.Config().mature_days),
             "unnamed_prs": unnamed, "units": units}

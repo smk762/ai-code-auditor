@@ -1130,5 +1130,6 @@ class EarnedUnit(Shape):
 class TrustEarned(Shape):
     generated_at: str
     note: str
+    mature_days: int
     unnamed_prs: int
     units: list[EarnedUnit]

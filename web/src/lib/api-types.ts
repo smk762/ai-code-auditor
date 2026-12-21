@@ -9341,6 +9341,8 @@ export interface components {
         TrustEarned: {
             /** Generated At */
             generated_at: string;
+            /** Mature Days */
+            mature_days: number;
             /** Note */
             note: string;
             /** Units */
