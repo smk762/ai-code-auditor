@@ -9,10 +9,11 @@ flow, and its Cursor rule is hand-written) from GitHub: the mirror URL in ``conf
 and the repo's ``branch`` (``dev``). ``AGENTS.md`` must contain the marked section
 ``render_agents_section`` renders; ``.cursor/rules/agent-coding-packs.mdc`` must equal ``render_rule``.
 
-A file that differs, or that is absent on a repo GitHub does serve, is drift: the line names the
-repo and the file and says to re-run the installer. A repo GitHub answers 404 for is not called
-drift (this token cannot see a private repo); it is printed as not checked. A failed read (timeout,
-5xx) is an error, not a match and not drift.
+A file that differs, or that is absent on a branch GitHub does serve, is drift: the line names the
+repo and the file and says to re-run the installer. A repo GitHub answers 404 for, or a branch it
+does not serve, is not called drift (this token cannot see a private repo, and a missing branch is
+not an uninstalled block); it is printed as not checked. A failed read (timeout, 5xx) is an error,
+not a match and not drift.
 
 Exit 0 when every readable copy matches, 1 when any has drifted, 2 when a copy could not be read
 or the config is wrong. CI runs it (``.github/workflows/pack-awareness.yml``). Suite-only: a profile
@@ -135,6 +136,26 @@ def repo_visible(slug: str) -> bool:
     raise ReadFailure(f"HTTP {code}")
 
 
+def branch_url(slug: str, branch: str) -> str:
+    if not _SLUG.match(slug) or not _BRANCH.match(branch):
+        raise ValueError(f"refusing to build a URL for {slug!r} {branch!r}")
+    return f"https://{_API}/repos/{slug}/branches/{branch}"
+
+
+def branch_visible(slug: str, branch: str) -> bool:
+    """Whether GitHub serves ``branch``. 404 is absent; anything else raises.
+
+    The branches endpoint also 404s for a private or absent repo, so this does not replace
+    ``repo_visible``. A raw-file 404 cannot tell a missing file from a missing branch.
+    """
+    code, _body = _get(branch_url(slug, branch))
+    if code == 200:
+        return True
+    if code == 404:
+        return False
+    raise ReadFailure(f"HTTP {code}")
+
+
 def suite_targets(ecosystem: str | Path | None = None, mirrors: str | Path | None = None) -> list[Target]:
     """Enabled scanned repos except the flow source, at each mirror's GitHub slug and scan branch.
 
@@ -173,11 +194,12 @@ def drift_report(
     targets: Sequence[Target],
     fetch: Callable[[str, str, str], str | None],
     visible: Callable[[str], bool],
+    branch_visible: Callable[[str, str], bool],
 ) -> tuple[list[str], list[str], list[str]]:
-    """``(drift lines, repos GitHub does not serve, read errors)``.
+    """``(drift lines, repos not checked, read errors)``.
 
-    A 404 file on a repo GitHub serves is drift (the block was never committed). A 404 for the
-    repo itself is "not checked", one line, not a request to re-run the installer.
+    A 404 file on a branch GitHub serves is drift (the block was never committed). A 404 for the
+    repo itself, or for its branch, is "not checked", one line, not a request to re-run the installer.
     """
     drifts: list[str] = []
     unseen: list[str] = []
@@ -210,6 +232,20 @@ def drift_report(
         if not served:
             unseen.append(f"{target.repo}: not checked (github.com/{target.slug} returned HTTP 404).")
             continue
+        # raw 404s every file when the ref is absent too. A served repo does not make that drift.
+        if not saw_file:
+            try:
+                on_branch = branch_visible(target.slug, target.branch)
+            except ReadFailure as exc:
+                for rel in missing:
+                    errors.append(f"{target.repo} {rel}: could not be read ({exc.reason}).")
+                continue
+            if not on_branch:
+                unseen.append(
+                    f"{target.repo}: not checked "
+                    f"(github.com/{target.slug} branch {target.branch} returned HTTP 404)."
+                )
+                continue
         for rel in missing:
             line = installed_drift(target.repo, rel, None)
             if line:
@@ -227,7 +263,7 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    drifts, unseen, errors = drift_report(targets, fetch_file, repo_visible)
+    drifts, unseen, errors = drift_report(targets, fetch_file, repo_visible, branch_visible)
     for line in (*drifts, *unseen, *errors):
         print(line)
     if errors:

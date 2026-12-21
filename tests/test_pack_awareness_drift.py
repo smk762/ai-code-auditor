@@ -119,6 +119,7 @@ def test_a_missing_file_on_a_visible_repo_is_drift(check, monkeypatch, capsys) -
     monkeypatch.setattr(check, "suite_targets", lambda: [check.Target("argus-x", "smk762/argus-x", "dev")])
     monkeypatch.setattr(check, "fetch_file", lambda *_a: None)
     monkeypatch.setattr(check, "repo_visible", lambda _slug: True)
+    monkeypatch.setattr(check, "branch_visible", lambda _slug, _branch: True)
     assert check.main([]) == 1
     out = capsys.readouterr().out
     for rel in pa.AWARENESS_FILES:
@@ -134,6 +135,33 @@ def test_an_unreadable_repo_is_not_told_to_reinstall(check, monkeypatch, capsys)
     out = capsys.readouterr().out
     assert "voluptas: not checked (github.com/smk762/voluptas returned HTTP 404)" in out
     assert pa.INSTALLER not in out
+
+
+def test_a_missing_branch_on_a_served_repo_is_not_drift(check, monkeypatch, capsys) -> None:
+    """A raw 404 for every file because the configured branch is absent is not drift.
+
+    raw.githubusercontent.com answers 404 for a missing file and for a missing ref. The repo
+    endpoint can be 200 while the branches endpoint is 404; that case is not checked, not an
+    uninstalled block.
+    """
+    monkeypatch.setattr(check, "suite_targets", lambda: [check.Target("argus-x", "smk762/argus-x", "no-such")])
+
+    def fake_get(url, timeout=20):
+        if url == "https://api.github.com/repos/smk762/argus-x":
+            return 200, b"{}"
+        if url == "https://api.github.com/repos/smk762/argus-x/branches/no-such":
+            return 404, b""
+        if url.startswith("https://raw.githubusercontent.com/smk762/argus-x/no-such/"):
+            return 404, b""
+        raise AssertionError(url)
+
+    monkeypatch.setattr(check, "_get", fake_get)
+    assert check.main([]) == 0
+    out = capsys.readouterr().out
+    assert "argus-x: not checked (github.com/smk762/argus-x branch no-such returned HTTP 404)." in out
+    assert "github.com/smk762/argus-x returned HTTP 404" not in out
+    assert pa.INSTALLER not in out
+    assert "ok: installed copies match the generator (0 repo(s) read, 1 not checked)." in out
 
 
 def test_a_failed_read_is_not_a_clean_result(check, monkeypatch, capsys) -> None:
