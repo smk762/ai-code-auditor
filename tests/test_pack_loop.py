@@ -915,15 +915,15 @@ def test_a_sessions_line_keeps_how_its_model_was_dealt(tmp_path, monkeypatch, se
     from auditor import comparisons
 
     set_comparisons(OUTSIDE_COMPARISONS)
+    # a pack outside-low deals an outside arm, which repo r (never opted in) holds, so the trial takes it
     pid = next(f"pack-r-{i:04x}" for i in range(500)
-               if comparisons.walk(f"pack-r-{i:04x}", "LOW").comparison.name == "low-haiku-vs-sonnet-1")
+               if comparisons.walk(f"pack-r-{i:04x}", "LOW").comparison.name == "outside-low")
     o, _ = _work_one(tmp_path, monkeypatch, _p(pid, severity="LOW", title="Typo in a log line"))
     deal = json.loads(json.dumps(asdict(o)))["deal"]  # the line is the outcome's fields
     assert deal["tier"] == "LOW" and deal["config"] == comparisons.digest() and len(deal["config"]) == 12
     *passed, last = deal["steps"]
-    assert [s["outcome"] for s in passed] == ["held", "held"]  # repo r hasn't opted in: each outside arm says so
+    assert [s["outcome"] for s in passed] == ["held"] and passed[0]["share"] == 0.1 and 0 <= passed[0]["position"] < 20
     assert last["outcome"] == "dealt" and last["model"] == o.model and last["share"] == 0.5 and last["position"] in (0, 1)
-    assert all(s["share"] == 0.1 and 0 <= s["position"] < 100 for s in passed)
     set_comparisons(OUTSIDE_COMPARISONS.replace("share_pct: 10}", "share_pct: 20}", 1))
     assert comparisons.digest() != deal["config"]  # another config, another digest
     o, _ = _work_one(tmp_path, monkeypatch, _p(pid, severity="LOW"), model="claude-x-1-0")
