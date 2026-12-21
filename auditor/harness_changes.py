@@ -403,7 +403,12 @@ def share_margin(gate: dict[str, Any] | None, before: dict[str, Any], after: dic
     if gate is None or not gate.get("rate") or gate.get("threshold") in (None, 0, 0.0, 1, 1.0):
         return None
     sides = [(r.get("value"), r.get("n")) for r in (before, after)]
-    if any(not isinstance(v, int | float) or not 0 <= v <= 1 or not n for v, n in sides):
+    # n must be a positive number. `not n` lets a negative sample through (total 0, or a negative
+    # spread under the square root) and a non-numeric one (TypeError in sum). bool is an int, so it
+    # has to be rejected on its own or True is counted as a sample of 1.
+    if any(not isinstance(v, int | float) or not 0 <= v <= 1
+           or not isinstance(n, int | float) or isinstance(n, bool) or not n > 0
+           for v, n in sides):
         return None
     total = sum(n for _, n in sides)
     p = sum(v * n for v, n in sides) / total

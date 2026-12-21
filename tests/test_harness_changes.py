@@ -335,3 +335,40 @@ def test_a_gate_redefined_since_a_changes_baseline_gives_it_no_verdict(tmp_path:
     rows = {c["id"]: c for c in hc.report(tmp_path)["changes"]}
     assert "redefined" in rows[old["id"]]["unjudgeable"] and rows[old["id"]]["latest"] is None
     assert rows[new["id"]]["state"] == "as_expected" and not rows[new["id"]]["unjudgeable"]
+
+
+def _share_gate(out: Path, metric: str, value: float, n, *, status: str = "pass") -> None:
+    """A share gate in the scan report (``trust_eval.json``), which the night reads as the after sample."""
+    out.mkdir(parents=True, exist_ok=True)
+    (out / REPORT_NAME).write_text(json.dumps({"gates": [{
+        "id": metric, "value": value, "n": n, "min_n": 5, "op": "<=",
+        "threshold": 0.2, "rate": True, "status": status,
+    }]}))
+
+
+@pytest.mark.parametrize("bad_n", [-5, -10, "5", True])
+def test_a_bad_sample_size_in_the_scan_report_is_no_margin_not_a_night_crash(tmp_path: Path, bad_n) -> None:
+    """A share gate's n comes from the scan report. ``not n`` only drops 0/None, so a negative n divides by
+    zero or takes a square root of a negative spread, a string raises in ``sum``, and ``True`` is counted as
+    one row. Any of those must be no margin, not an abort of the nightly observation."""
+    metric = "gc.other_rate"  # rolling, and not a running total, so a negative n makes the spread negative
+    _share_gate(tmp_path, metric, 0.2, 10)
+    _add(tmp_path, metric=metric, expect="hold")
+    # a string n would also fail the later sample comparison; insufficient skips that, so the crash under
+    # test is the one in share_margin
+    _share_gate(tmp_path, metric, 0.3, bad_n, status="insufficient" if isinstance(bad_n, str) else "pass")
+    assert hc.observe_due(tmp_path, now=T0 + timedelta(days=14))["observed"] == 1
+    obs = hc.load(tmp_path)[0]["observations"][0]
+    assert "margin" not in obs
+    gate = {"rate": True, "threshold": 0.2}
+    good = {"value": 0.2, "n": 10}
+    assert hc.share_margin(gate, good, {"value": 0.3, "n": bad_n}) is None
+
+
+def test_share_margin_accepts_a_positive_float_sample_and_rejects_unusable_ones() -> None:
+    gate = {"rate": True, "threshold": 0.2}
+    good = {"value": 0.2, "n": 10}
+    assert hc.share_margin(gate, good, {"value": 0.3, "n": 12.5}) is not None
+    for bad in (-5, -0.5, "5", True, False, None, 0, 0.0):
+        assert hc.share_margin(gate, good, {"value": 0.3, "n": bad}) is None
+        assert hc.share_margin(gate, {"value": 0.2, "n": bad}, good) is None
