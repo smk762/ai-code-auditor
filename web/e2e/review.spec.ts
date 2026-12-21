@@ -17,12 +17,12 @@ test.describe("Overview", () => {
 
   test("the findings and open packs tiles say what each one counts", async ({ page }) => {
     await page.goto("/");
-    const finding = page.getByRole("button", { name: "About findings" });
+    const finding = page.getByRole("button", { name: "About findings", exact: true });
     await finding.hover();
     await expect(page.getByRole("tooltip").filter({ hasText: "A finding is one problem a scan reported" })).toBeVisible();
     await expect(finding).toHaveAccessibleDescription(/a report, not work/);
     await page.mouse.move(0, 0);
-    const pack = page.getByRole("button", { name: "About open packs" });
+    const pack = page.getByRole("button", { name: "About open packs", exact: true });
     await pack.focus();
     await expect(page.getByRole("tooltip").filter({ hasText: "A pack is one unit of agent work" })).toBeVisible();
     await page.screenshot({ path: process.env.SHOT ?? "test-results/overview-pack-info.png" });
@@ -47,6 +47,51 @@ test.describe("Overview", () => {
     await expect(page.getByText("some of it did not")).toBeVisible();
     await expect(page.getByText("Nothing needs you right now")).toBeHidden();
     await expect(page.getByText("ledger unavailable")).toBeVisible();
+  });
+
+  test("the tiles draw what was a sentence: pull requests by state, spend against its cap", async ({ page }) => {
+    await page.goto("/");
+    const tiles = page.getByRole("group", { name: "Headline numbers" });
+    await expect(tiles.getByRole("img", { name: "Ready 3, Blocked 2, Waiting, pending or draft 3" })).toBeVisible();
+    await expect(tiles.getByRole("link", { name: "2 blocked" })).toHaveAttribute("href", "/ui/prs?state=blocked");
+    await expect(tiles.getByRole("img", { name: "83% of the $50.00 cap is spent" })).toBeVisible();
+    await tiles.getByRole("button", { name: "About p0" }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: "other work waits on it" })).toBeVisible();
+  });
+
+  test("findings and open packs each show how they moved, with the numbers behind View data", async ({ page }) => {
+    await page.goto("/");
+    const findings = page.locator("section.card").filter({ has: page.getByRole("heading", { name: "Findings by severity" }) });
+    await expect(findings.getByRole("img", { name: /^Findings per run, over the last 10 runs: 106 at the first/ })).toBeVisible();
+    await findings.getByRole("button", { name: "View data" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByRole("heading", { name: "Findings per run" })).toBeVisible();
+    await expect(dialog.locator("tbody tr")).toHaveCount(10);
+    await expect(dialog.locator("tbody tr").first()).toContainText("repo-audit-0001");
+    await expect(page).toHaveURL(/data=findings/);
+    await page.keyboard.press("Escape");
+    const packs = page.locator("section.card").filter({ has: page.getByRole("heading", { name: "Packs by status" }) });
+    await expect(packs.getByRole("img", { name: /^Open finding packs per night, over the last 10 nights: 228 at the first, 210 at the newest/ })).toBeVisible();
+    await packs.getByRole("button", { name: "View data" }).click();
+    await expect(page.getByRole("dialog").locator("tbody tr")).toHaveCount(10);
+  });
+
+  test("a trend that can't be read leaves its card with the newest numbers and no chart", async ({ page, api }) => {
+    api.answer("/audit/findings/trends.json", { status: 500, json: { detail: "down" } });
+    api.answer("/audit/trust/history.json", { status: 500, json: { detail: "down" } });
+    await page.goto("/");
+    await expect(page.getByRole("img", { name: /^Critical 1, High 2/ })).toBeVisible();
+    await expect(page.getByRole("img", { name: /^open 12, claimed 1/ })).toBeVisible();
+    await expect(page.locator("main canvas")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "View data" })).toHaveCount(0);
+  });
+
+  test("the list of every page is folded away until asked for", async ({ page }) => {
+    await page.goto("/");
+    const fold = page.getByRole("button", { name: "All pages" });
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await fold.click();
+    await expect(page.locator(".pages").getByRole("link", { name: "Repos", exact: true })).toHaveAttribute("href", "/ui/repos");
   });
 });
 
@@ -96,9 +141,87 @@ test.describe("Repos", () => {
     await expect(panel).toContainText("holds customer data");
   });
 
-  test("readiness is set against how fixes ended", async ({ page }) => {
+  test("readiness is set against how fixes ended: a rate with its sample, a small sample greyed, the table behind View data", async ({ page }) => {
     await page.goto("/ui/repos");
-    await expect(page.getByText("Readiness against fix outcomes")).toBeVisible();
+    const card = page.locator("section.card").filter({ hasText: "Readiness against fix outcomes" });
+    await expect(card.getByRole("img", { name: /^Share of resolved packs that were waived, per readiness level: 1 · Runnable — of 20 \(too few to read\); 2 · Documented 20\.0% of 20/ })).toBeVisible();
+    await expect(card.getByRole("img", { name: /^Share of judged packs left unverified/ })).toContainText("13.0% of 23");
+    await expect(card).toContainText("Grey: fewer than 10 judged packs");
+    await expect(card.locator(".rates [data-few]")).toHaveCount(4);
+    await card.getByRole("button", { name: "About waived" }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: "the share resolved on a waiver" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await card.getByRole("button", { name: "View data" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.locator("tbody tr")).toHaveCount(4);
+    await expect(dialog.locator("tbody tr").nth(1)).toContainText("harbour, meadow");
+  });
+
+  test("the fleet's totals lead, and each goes to its list", async ({ page }) => {
+    await page.goto("/ui/repos");
+    const fleet = page.getByRole("group", { name: "Fleet totals" });
+    await expect(fleet).toContainText("1 in flight · 3 unverified");
+    await expect(fleet).toContainText("1 repo never scanned");
+    await expect(fleet).toContainText("of 7 open · 1 repo not read");
+    await expect(fleet.getByRole("link", { name: "12" })).toHaveAttribute("href", "/ui/work?show=todo");
+    await expect(fleet.getByRole("link", { name: "3", exact: true })).toHaveAttribute("href", "/ui/work?severity=CRITICAL%2CHIGH&show=todo");
+    await fleet.getByRole("button", { name: "About high+ open packs" }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: "Critical or high severity" })).toBeVisible();
+  });
+
+  test("a row draws its work and findings as bars on the list's scale, a level as steps, and its headings explain", async ({ page }) => {
+    await page.goto("/ui/repos?q=forge");
+    const row = rows(page).first();
+    await expect(row.getByRole("img", { name: "To do 6, In flight 1, Unverified 2" })).toBeVisible();
+    await expect(row.getByRole("img", { name: "Critical 0, High 2, Medium 5, Low 3, Info 0" })).toBeVisible();
+    await expect(row.getByRole("img", { name: "Level 3 of 4: Tested" })).toBeVisible();
+    await expect(row.getByRole("img", { name: "2 of 2 ready to run tests" })).toBeVisible();
+    await expect(row.getByRole("link", { name: "2 high+" })).toHaveAttribute("href", "/ui/work?repo=forge&severity=CRITICAL%2CHIGH&show=todo");
+    await expect(page.getByRole("group", { name: "Open packs bar" })).toContainText("In flight");
+    await page.getByRole("button", { name: "About dev tip" }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: "Mirrors sync in the nightly rest window" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "About readiness", exact: true }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: "runs, checked, documented and guarded" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByLabel("Filter repos").fill("");
+    await page.getByRole("group", { name: "Filters" }).getByRole("button", { name: "View data" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.locator("tbody tr")).toHaveCount(6);
+    await expect(dialog.getByRole("columnheader", { name: /^High\+ open packs/ })).toBeVisible();
+  });
+
+  test("the open row says an agent's standing in plain words, with the terms explained", async ({ page }) => {
+    await page.goto("/ui/repos?open=forge");
+    const panel = page.getByRole("region", { name: "Repo" });
+    await expect(panel.getByRole("img", { name: "30 of 30 merges in a row without harm" })).toBeVisible();
+    await expect(panel).toContainText("1 later fix waits for a person's label");
+    await expect(panel.getByRole("img", { name: /^To do 6, In flight 1, Unverified 2, Resolved 14/ })).toBeVisible();
+    await panel.getByRole("button", { name: "About fixes holding" }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: "whether this agent's fixes stay fixed" })).toBeVisible();
+  });
+
+  test("a repo's page shows how its findings and open packs moved, and how long a pull request has sat", async ({ page }) => {
+    await page.goto("/ui/repos/forge");
+    await expect(page.getByRole("img", { name: /^Findings in forge per run by severity, over the last 10 runs: 37 at the first/ })).toBeVisible();
+    await expect(page.getByRole("img", { name: /^Open packs in forge per night, over the last 30 nights/ })).toBeVisible();
+    const nights = page.locator("section.card").filter({ has: page.getByRole("heading", { name: "Open packs per night" }) });
+    await nights.getByRole("button", { name: "View data" }).click();
+    await expect(page.getByRole("dialog").locator("tbody tr")).toHaveCount(30);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("img", { name: /^To do 6, In flight 1, Unverified 2, Resolved 14/ })).toBeVisible();
+    const prs = page.locator("section.card").filter({ has: page.getByRole("heading", { name: "Open pull requests" }) });
+    await expect(prs.locator("tbody tr").first()).toContainText("6d");
+    await prs.getByRole("button", { name: "About idle" }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: "Days since the pull request last changed" })).toBeVisible();
+    await expect(page.getByRole("img", { name: "Level 3 of 4: Tested" })).toBeVisible();
+  });
+
+  test("a repo's trend that can't be read says so, and the page stands", async ({ page, api }) => {
+    api.answer("/audit/work/history.json", { status: 500, json: { detail: "down" } });
+    await page.goto("/ui/repos/forge");
+    await expect(page.getByText(/^Could not load the trend/)).toBeVisible();
+    await expect(page.getByRole("link", { name: "all packs" })).toBeVisible();
   });
 
   test("a repo's page links its work with the repo as the filter", async ({ page }) => {
