@@ -6,7 +6,7 @@ const NOW = Date.parse("2026-11-20T14:00:00Z");
 const mission = (repo: string, status: string, findings: Session["missions"][number]["findings"] = []): Session["missions"][number] =>
   ({ id: `${repo}-${status}`, repo, mission: "bughunt", title: "", status, summary: "", escalate_reason: "", findings });
 const finding = (title: string, severity: string | null) =>
-  ({ id: null, title, severity, category: null, confidence: null, evidence: null, recommendation: null });
+  ({ id: null, title, severity, category: null, missing_evidence: null, evidence: null, recommendation: null });
 
 test("missions that went wrong come first, whichever word the worker used for escalated", () => {
   const order = [mission("b", "COMPLETED"), mission("a", "COMPLETED"), mission("c", "ESCALATE"), mission("d", "PARTIAL"), mission("e", "FAILED")].sort(byTrouble);

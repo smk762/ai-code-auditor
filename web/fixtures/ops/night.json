@@ -75,7 +75,7 @@
       "title": "Upload handle is never closed when the size check fails",
       "severity": "HIGH",
       "category": "bug",
-      "confidence": 0.9,
+      "missing_evidence": "the caller's input path was not traced",
       "evidence": null,
       "recommendation": "Close the handle in a finally block."
      },
@@ -84,7 +84,7 @@
       "title": "Retry count is read before it is set",
       "severity": "LOW",
       "category": "bug",
-      "confidence": 0.9,
+      "missing_evidence": "the caller's input path was not traced",
       "evidence": null,
       "recommendation": "Set the default in the constructor."
      }
@@ -134,7 +134,7 @@
       "title": "Stored dates are read as local time in one place and UTC in another",
       "severity": "MEDIUM",
       "category": "bug",
-      "confidence": 0.9,
+      "missing_evidence": "the caller's input path was not traced",
       "evidence": null,
       "recommendation": "Choose one and convert at the edge."
      }

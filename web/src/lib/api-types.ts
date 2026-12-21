@@ -5799,12 +5799,12 @@ export interface components {
         MissionFinding: {
             /** Category */
             category: unknown;
-            /** Confidence */
-            confidence: unknown;
             /** Evidence */
             evidence: unknown;
             /** Id */
             id: unknown;
+            /** Missing Evidence */
+            missing_evidence: unknown;
             /** Recommendation */
             recommendation: string | null;
             /** Severity */

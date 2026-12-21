@@ -74,7 +74,7 @@ class MissionFinding(Shape):
     title: str | None
     severity: str | None
     category: Any
-    confidence: Any
+    missing_evidence: Any
     evidence: Any
     recommendation: str | None
 

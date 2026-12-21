@@ -76,7 +76,7 @@ def _mission(path: Path) -> dict[str, Any] | None:
         "escalate_reason": str(result.get("escalate_reason") or ""),
         # title, severity and recommendation are shown: text, whatever JSON the worker put there
         "findings": [
-            {k: str(f[k]) if k in _SHOWN and f.get(k) is not None else f.get(k) for k in ("id", "title", "severity", "category", "confidence", "evidence", "recommendation")}
+            {k: str(f[k]) if k in _SHOWN and f.get(k) is not None else f.get(k) for k in ("id", "title", "severity", "category", "missing_evidence", "evidence", "recommendation")}
             for f in findings
         ],
     }

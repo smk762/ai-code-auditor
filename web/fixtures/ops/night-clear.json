@@ -39,7 +39,7 @@
       "title": "Cache key ignores the branch",
       "severity": "LOW",
       "category": "bug",
-      "confidence": 0.9,
+      "missing_evidence": "the caller's input path was not traced",
       "evidence": null,
       "recommendation": "Add the branch to the key."
      }
