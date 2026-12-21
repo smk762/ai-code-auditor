@@ -14,6 +14,9 @@ bot of the cleanup crew (:mod:`auditor.pr_scanner`) looks at the agent PRs that 
 * **One merge per repo a pass**, since a merge moves dev under the repo's other PRs (a refused one moves nothing, so
   the repo's next PR is asked about), and none of a PR another session holds the lease on. A PR the server refused is
   asked about again after ``retry_minutes``; until then its reason stands in the status the PR fixes page shows.
+* **A PR refused because dev changed the lines next to it** is marked for the conflict bot, which merges dev in
+  (:mod:`auditor.dev_moved`). Its new head is then sent to ``validate_patch`` once, as its author, before the merge is
+  asked for: the only call here that isn't a question.
 
 It runs no model and costs nothing. Every merge or refusal of the route is in ``server_merges.jsonl``, as ever.
 """
@@ -33,8 +36,8 @@ from typing import Any
 
 import yaml
 
-from auditor import (action_log, agent_tokens, http_open, pack_loop, pr_fixes, pr_lease, pr_scanner, standing_agents,
-                     suspension, unblock)
+from auditor import (action_log, agent_tokens, dev_moved, http_open, pack_loop, pr_fixes, pr_lease, pr_scanner,
+                     standing_agents, suspension, unblock)
 from auditor.textio import read_text_lenient
 from auditor.trailers import CLAUDE_CODE_TOOL, parse_agent
 
@@ -106,11 +109,45 @@ def _why(answer: dict[str, Any]) -> str:
     return ("the server won't merge it: " + "; ".join(reasons) if reasons else "the server gave no reason")[:500]
 
 
-def _one(rep: pr_scanner.Pass, item: dict[str, Any], *, ask: Api, out: Path, dry_run: bool) -> bool:
+def _revalidate(rep: pr_scanner.Pass, item: dict[str, Any], pack_id: str, *, ask: Api, out: Path) -> None:
+    """Send the PR's diff against dev, at its new head, to validate_patch as its author: once per head. A run longer
+    than this call goes on in the server; the merge is asked for on a later pass, once it is recorded."""
+    from auditor import awaiting_evidence, merge_trust
+
+    url, head = item["url"], str(item.get("head") or "")
+    author = parse_agent(str(item["author"]))
+    slug = merge_trust.github_slug(item["repo"])
+    if not (slug and pack_id and author):
+        rep.left[url] = "dev was merged in, but it can't be validated again here (no GitHub mirror, pack or author)"
+        return
+    base, diff = awaiting_evidence.GitHubHub().compare(slug, "dev", head)
+    if not (base and diff.strip()):
+        rep.left[url] = "dev was merged in, but GitHub gave no diff to validate again"
+        return
+    dev_moved.sent(out, url, head)  # before the call: a run that outlasts it isn't sent twice
+    try:
+        got = ask("POST", "/audit/validate_patch", {"repo": item["repo"], "patch": diff, "pack_id": pack_id,
+                                                    "base_ref": base, "agent": author}, author)
+    except Unanswered as exc:
+        rep.left[url] = f"dev was merged in and validate_patch is running on the new diff ({exc}); asked again later"
+        return
+    rep.left[url] = ("dev was merged in and the new diff validated: the merge is asked for next pass"
+                     if got.get("passed") else f"dev was merged in, and the new diff didn't pass validate_patch: "
+                     f"{'; '.join(map(str, got.get('failure_summary') or []))[:300] or 'no reason given'}")
+
+
+def _one(rep: pr_scanner.Pass, item: dict[str, Any], *, ask: Api, out: Path, dry_run: bool,
+         pack_id: str = "") -> bool:
     """Ask about one PR, and for its merge where the server says it would. Whether that moved the repo's dev, or may
     have (a dry run: would have)."""
     url, repo, number = item["url"], item["repo"], int(item["number"])
     author = parse_agent(str(item["author"]))
+    if dev_moved.due(out, url, str(item.get("head") or "")):
+        if not dry_run:
+            _revalidate(rep, item, pack_id, ask=ask, out=out)
+        else:
+            rep.left[url] = "dev was merged in: would send the new diff to validate_patch"
+        return False
     route = ask("GET", "/audit/autonomy/decide?" + urllib.parse.urlencode({"repo": repo, "pr": number}), None,
                 "").get("route")
     if not isinstance(route, dict) or route.get("would_merge") is not True:
@@ -134,8 +171,12 @@ def _one(rep: pr_scanner.Pass, item: dict[str, Any], *, ask: Api, out: Path, dry
         pr_lease.release(out, url, author, lease["token"])
     if got.get("merged") is True:
         rep.merged.append(url)
+        dev_moved.clear(out, url)
         return True
     rep.left[url] = _why(got)
+    if code := next((c for c in got.get("codes") or [] if c in dev_moved.CODES), ""):
+        dev_moved.mark(out, url, str(got.get("head") or item.get("head") or ""), code)
+        rep.left[url] += "; handed to the conflict bot to merge dev in"
     return got.get("outcome") != "refused"  # "error": the route doesn't know whether it merged
 
 
@@ -188,7 +229,7 @@ def _run(out: Path, rep: pr_scanner.Pass, who: pr_scanner.Bot, *, ask: Api, dry_
         rep.requested_by = pr_scanner.take_request(out, who.name)
 
     followed = pack_loop._load_prs(out)
-    green = unblock.selection(out, view=view, now=now, states=(who.state,))
+    green = unblock.selection(out, view=view, now=now, states=(who.state,), with_head=True)
     rep.looked_at = len(green)
     rep.asked = {i["url"]: rep.asked[i["url"]] for i in green if i["url"] in rep.asked}
     said = before.get("left") or {}
@@ -213,7 +254,8 @@ def _run(out: Path, rep: pr_scanner.Pass, who: pr_scanner.Bot, *, ask: Api, dry_
             if not dry_run:
                 rep.asked[url] = rep.started_at
             try:
-                may_have_moved = _one(rep, item, ask=ask, out=out, dry_run=dry_run)
+                may_have_moved = _one(rep, item, ask=ask, out=out, dry_run=dry_run,
+                                      pack_id=str((followed.get(url) or {}).get("pack_id") or ""))
             except (Unanswered, OSError, ValueError, yaml.YAMLError, agent_tokens.TokenRefused) as exc:
                 may_have_moved = url in rep.todo  # the merge was asked for, and may have gone through
                 rep.left[url] = f"{NO_ANSWER}: {exc}"[:300]
