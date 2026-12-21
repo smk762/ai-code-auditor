@@ -175,11 +175,17 @@ def render_flow(repo: str, api_base: str = DEFAULT_API_BASE) -> str:
     return f"# Agent coding packs for {repo} (ai-code-auditor)\n\n{_body(repo, api_base)}\n"
 
 
+_REPO_SLUG = re.compile(r"[A-Za-z0-9._-]+")
+
+
 def _fetch_command(repo: str, base: str) -> str:
     """The shell line that fetches the flow. The host is whatever the reader's own environment names, so every
     deployment can use the same committed stub; only the URL's form is checked: https, a host and maybe a port, and no
     userinfo, path or query that could send the request elsewhere. A *base* written in at install time was checked by
-    :func:`_checked_api_base`, and may be http on localhost."""
+    :func:`_checked_api_base`, and may be http on localhost. *repo* sits inside the same double quotes, so it must
+    be a plain slug: anything else (``$(...)``, a backtick, a quote) would run in the reader's shell."""
+    if not _REPO_SLUG.fullmatch(repo or "") or not repo.strip("."):
+        raise ValueError(f"repo {repo!r} is not a plain name ([A-Za-z0-9._-]+); refusing to write it into a shell line")
     if base != DEFAULT_API_BASE:
         return f'curl -fsS "{base}{FLOW_ROUTE}?repo={repo}"'
     return (f'case "{base}" in https://*[!A-Za-z0-9.:-]*) false ;; https://[A-Za-z0-9]*) ;; *) false ;; esac || '
