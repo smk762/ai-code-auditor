@@ -24,9 +24,9 @@ const PARTS = [
 function Bar({ u, scale, days }: { u: Unit; scale: number; days: number }) {
   const at = (n: number) => `${(n / scale) * 100}%`;
   return (
-    <div className={`earned-bar tier-${u.tier}`} role="img" aria-label={`${PARTS.map((p) => `${u[p.key]} ${p.words}`).join(", ")}${u.pending ? ` (maturing means merged in the last ${days} days)` : ""}; the next rank asks for a run of ${u.needs}`}>
+    <div className={`earned-bar tier-${u.tier}`} role="img" aria-label={`${PARTS.map((p) => `${u[p.key]} ${p.words}`).join(", ")}${u.pending ? ` (maturing means merged in the last ${days} days)` : ""}; merge asks for a run of ${u.needs}`}>
       {PARTS.map((p) => !!u[p.key] && <i key={p.key} className={p.cls} style={{ width: at(u[p.key]) }} />)}
-      <b className="need" style={{ left: at(u.needs) }} title={`A run of ${u.needs} earns the next rank`} />
+      <b className="need" style={{ left: at(u.needs) }} title={`The run merge asks for: ${u.needs}`} />
     </div>
   );
 }
@@ -35,13 +35,13 @@ function Tier({ tier, units, days }: { tier: string; units: Unit[]; days: number
   const scale = Math.max(1, ...units.map((u) => Math.max(u.needs, u.prs)));
   return (
     <section className="earned-tier">
-      <h3><i className={`tier-${tier}`} />{tier}<span className="faint"> · bars end at {int(scale)} PRs; the line is the run this tier asks for</span></h3>
+      <h3><i className={`tier-${tier}`} />{tier}<span className="faint"> · bars end at {int(scale)} PRs; the line is the run merge asks for in this tier</span></h3>
       {units.map((u) => (
         <div className="earned-row" key={u.agent} data-unit={`${u.agent}/${u.tier}`}>
-          <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><Logo of={providerOf(u.agent)} x={0} y={0} /></svg>
+          <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true"><Logo of={providerOf(modelOf(u.agent))} x={0} y={0} /></svg>
           <div className="who"><b>{modelOf(u.agent)}</b><span className="faint"> {harnessOf(u.agent)} · rank {u.rank}</span></div>
           <Bar u={u} scale={scale} days={days} />
-          <div className="sum"><b>{int(u.run)}</b> of {int(u.needs)} clean · {int(u.pending)} this week{u.harms ? <span className="bad"> · {plural(u.harms, "harm")}</span> : null}</div>
+          <div className="sum"><b>{int(u.run)}</b> of {int(u.needs)} clean · {int(u.pending)} maturing{u.harms ? <span className="bad"> · {plural(u.harms, "harm")}</span> : null}</div>
         </div>
       ))}
     </section>

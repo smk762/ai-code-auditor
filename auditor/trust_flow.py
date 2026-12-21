@@ -140,7 +140,7 @@ def _merger(out: Path, cfg: Any, now: datetime,
 def build(output_dir: str | Path, *, repo: str = "", range_: str = "week", now: datetime | None = None,
           cfg: Any = None) -> dict[str, Any]:
     """The graph: ``flows`` (tier, agent, who merges → packs), the agents' results, and the live grants. Only
-    *repo*'s packs when given; ``repos`` always counts them all. Raises LookupError before the first stored action
+    *repo*'s packs when given; ``repos`` counts every repo's packs in the range. Raises LookupError before the first stored action
     record, ValueError for an invalid autonomy config or a *range_* not in :data:`RANGES` (the stored record holds
     7 days, so a month or all time waits on a longer stored summary)."""
     from auditor import autonomy, merge_grants, risk, usage_store, work
@@ -156,8 +156,10 @@ def build(output_dir: str | Path, *, repo: str = "", range_: str = "week", now: 
     if range_ not in RANGES:
         raise ValueError(f"range {range_!r}: one of {', '.join(RANGES)}")
     until_at = work._ts(meta.get("until"))
-    cutoff = (until_at - timedelta(days=RANGES[range_])).isoformat(timespec="seconds") if until_at else ""
-    in_scope = [r for r in records if (not repo or r.repo == repo) and r.at >= cutoff]
+    # a record with no readable `until` is measured back from now, so the range asked is the range answered
+    cutoff = ((until_at or now) - timedelta(days=RANGES[range_])).isoformat(timespec="seconds")
+    scope = [r for r in records if r.at >= cutoff]
+    in_scope = [r for r in scope if not repo or r.repo == repo]
     index = [e for e in work._index_entries(out) if work.is_work(str(e.get("kind") or ""))]
     # the index is live and the record isn't: a status set after the record may be an agent's it doesn't know of
     until = work._ts(meta.get("until"))
@@ -183,10 +185,10 @@ def build(output_dir: str | Path, *, repo: str = "", range_: str = "week", now: 
     return {
         "generated_at": now.isoformat(timespec="seconds"),
         "record": {"generated_at": meta.get("generated_at"), "until": meta.get("until"),
-                   "since": max(str(meta.get("since")), cutoff) if cutoff and meta.get("since") else meta.get("since")},
+                   "since": max(str(meta.get("since")), cutoff) if meta.get("since") else meta.get("since")},
         "range": range_,
         "note": NOTE, "repo": repo or None,
-        "repos": dict(sorted(Counter(r.repo for r in {(r.agent, r.pack_id): r for r in records if r.repo and r.pack_id
+        "repos": dict(sorted(Counter(r.repo for r in {(r.agent, r.pack_id): r for r in scope if r.repo and r.pack_id
                                                       and r.success and r.action_type == "claim" and ":" in r.agent
                                                       }.values()).items())),
         "shared_token_packs": shared,
@@ -210,9 +212,10 @@ def earned(output_dir: str | Path) -> dict[str, Any]:
     the run its rank asks for. Read-only, no GitHub; the rules are :mod:`autonomy`'s, this only sorts its counts."""
     from auditor import autonomy
 
+    state = autonomy.load_state(output_dir)
     units: list[dict[str, Any]] = []
     unnamed = 0
-    for u in sorted(autonomy.load_state(output_dir).get("units", {}).values(), key=lambda u: (u["agent"], u["tier"])):
+    for u in sorted(state.get("units", {}).values(), key=lambda u: (u["agent"], u["tier"])):
         if u["agent"] in ("unknown", "cursor"):  # PRs no agent token named, and an old harness-only id
             unnamed += int(u.get("not_counted") or 0)
             continue
@@ -223,7 +226,6 @@ def earned(output_dir: str | Path) -> dict[str, Any]:
                       "prs": prs, "run": run, "pending": pending, "unproven": unproven, "harms": harms,
                       "uncounted": int(u.get("not_counted") or 0),
                       "earlier": max(0, prs - run - pending - unproven - harms)})
-    state = autonomy.load_state(output_dir)
     return {"generated_at": datetime.now(UTC).isoformat(timespec="seconds"), "note": EARNED_NOTE,
-            "mature_days": int(state.get("mature_days") or autonomy.Config().mature_days),
+            "mature_days": int(state.get("mature_days") or autonomy.load_config().mature_days),
             "unnamed_prs": unnamed, "units": units}

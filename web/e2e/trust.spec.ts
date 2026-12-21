@@ -534,7 +534,7 @@ test.describe("earned", () => {
     await expect(page.getByText("Work claimed is not trust earned")).toBeVisible();
     await expect(page.locator(".earned-tier")).toHaveCount(2);
     const opus = page.locator('[data-unit="claude-code:opus-demo/HIGH"]');
-    await expect(opus).toContainText("69 of 150 clean · 33 this week");
+    await expect(opus).toContainText("69 of 150 clean · 33 maturing");
     await expect(page.getByText("a short range of claims against every merged PR")).toBeVisible();
     await expect(opus.locator("svg.logo")).toHaveCount(1);
     await expect(page.locator('[data-unit="fix-loop:grok-demo/LOW"]')).toContainText("1 harm");

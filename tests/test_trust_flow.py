@@ -185,3 +185,34 @@ def test_range_keeps_the_last_day_or_week_of_the_record_and_refuses_the_rest(cli
     assert [sum(f["packs"] for f in got[r]["flows"]) for r in ("day", "week")] == [1, 2]
     assert got["day"]["range"] == "day" and got["day"]["record"]["since"] > got["week"]["record"]["since"]
     assert client.get("/audit/trust/flow.json", params={"range": "month"}).status_code == 422
+
+
+def test_a_record_without_a_readable_end_still_answers_the_range_asked(client: TestClient, tmp_path: Path,
+                                                                      merging: None) -> None:
+    store(tmp_path, [rec(1, "claim", "old"), {**rec(2, "claim", "new"), "at": (NOW - timedelta(hours=2)).isoformat()}])
+    path = tmp_path / usage_store.RECORDS_NAME
+    path.write_text(json.dumps({**json.loads(path.read_text()), "until": "not a time"}))
+    day = client.get("/audit/trust/flow.json", params={"range": "day"}).json()
+    assert day["range"] == "day" and sum(f["packs"] for f in day["flows"]) == 1
+
+
+def test_the_repo_counts_are_those_of_the_range_asked(client: TestClient, tmp_path: Path, merging: None) -> None:
+    store(tmp_path, [rec(1, "claim", "old", repo="gone"),
+                     {**rec(2, "claim", "new", repo="here"), "at": (NOW - timedelta(hours=2)).isoformat()}])
+    got = {r: client.get("/audit/trust/flow.json", params={"range": r}).json()["repos"] for r in ("day", "week")}
+    assert got == {"day": {"here": 1}, "week": {"gone": 1, "here": 1}}
+
+
+def test_a_state_that_is_not_what_it_should_be_answers_with_the_detail_not_a_bare_500(client: TestClient,
+                                                                                    tmp_path: Path) -> None:
+    for state in ([], {"units": {"x": {"tier": "LOW"}}}, {"units": []}):
+        (tmp_path / au.STATE_NAME).write_text(json.dumps(state))
+        r = client.get("/audit/trust/earned.json")
+        assert r.status_code == 500 and "autonomy state is invalid" in r.json()["detail"], state
+
+
+def test_the_maturing_period_falls_back_to_the_policys_not_the_built_in_one(client: TestClient, tmp_path: Path,
+                                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / au.STATE_NAME).write_text(json.dumps({"units": {}}))
+    monkeypatch.setattr(au, "load_config", lambda *a, **k: au.Config(mature_days=14))
+    assert client.get("/audit/trust/earned.json").json()["mature_days"] == 14

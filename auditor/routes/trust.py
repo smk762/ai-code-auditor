@@ -114,7 +114,7 @@ def get_trust_earned_json(out_dir: str = Depends(output_dir)) -> JSONResponse:
 
     try:
         return JSONResponse(trust_flow.earned(out_dir))
-    except ValueError as exc:
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
         raise HTTPException(status_code=500, detail=f"the autonomy state is invalid: {exc}") from exc
 
 
