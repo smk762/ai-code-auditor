@@ -56,8 +56,11 @@ def shown(path: Path) -> str:
         return str(path)
 
 
-def git(mirror: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(mirror), *args], check=True, capture_output=True, text=True).stdout
+def git(mirror: Path, *args: str, timeout: float = 60) -> str:
+    return subprocess.run(
+        ["git", "-C", str(mirror), *args], check=True, capture_output=True, encoding="utf-8", errors="replace",
+        timeout=timeout
+    ).stdout
 
 
 def main() -> int:
