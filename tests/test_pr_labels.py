@@ -218,6 +218,59 @@ def test_code_never_takes_a_hold_off_and_clears_evidence_only_when_it_read_the_e
     assert [c[1] for c in hub.calls if c[0] == "DELETE"] == ["/repos/o/r/issues/7/labels/test-timeout"]
 
 
+# The draft cases (#1459 reviews): the sweep runs, then the re-validation. Each row is one way a draft ends up.
+
+def _draft(want: dict | None = None, *, known: bool = True) -> pr_labels.Verdict:
+    return pr_labels.Verdict(want=want or {}, evidence_known=known, draft=True)
+
+
+def test_d1_a_draft_that_waited_on_a_run_is_left_for_the_re_validation_to_ready() -> None:
+    for labels in ([pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT], [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_ENV_ERROR],
+                   [pr_labels.LEGACY_EVIDENCE]):
+        assert pr_labels.plan(labels, _draft()) == ([], []), labels
+
+
+def test_d2_a_held_draft_has_its_evidence_cleared_and_keeps_the_hold() -> None:
+    labels = [pr_labels.NEEDS_HUMAN, pr_labels.TOUCHES_AUTH, pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT]
+    want = {pr_labels.NEEDS_HUMAN: "x", pr_labels.TOUCHES_AUTH: "x"}
+    assert pr_labels.plan(labels, _draft(want)) == ([], [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT])
+
+
+def test_d3_d5_a_proven_draft_no_run_waited_on_has_its_labels_cleared() -> None:
+    for labels in ([pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_MISSING], [pr_labels.NEEDS_EVIDENCE, pr_labels.EVIDENCE_STALE]):
+        assert pr_labels.plan(labels, _draft()) == ([], labels), labels
+
+
+def test_an_unproven_draft_gets_its_true_labels_like_any_pr() -> None:
+    want = {pr_labels.NEEDS_EVIDENCE: "x", pr_labels.EVIDENCE_STALE: "x"}
+    assert pr_labels.plan([pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT], _draft(want)) == (
+        [pr_labels.EVIDENCE_STALE], [pr_labels.TEST_TIMEOUT])
+
+
+def test_d6_a_proven_ready_pr_has_its_labels_cleared() -> None:
+    labels = [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT]
+    assert pr_labels.plan(labels, pr_labels.Verdict(want={}, evidence_known=True)) == ([], labels)
+
+
+def test_d4_a_handed_off_pr_is_re_validated_once_its_head_moves(tmp_path: Path) -> None:
+    pr = {**_ev_pr((pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_FAILING)), "head": "1" * 40}
+    failed = {"passed": False, "patch_applied": True, "errors": [], "failure_summary": ["test_x failed"]}
+    hub = EvidenceHub([{**pr, "labels": [pr_labels.NEEDS_EVIDENCE]}])
+    assert awaiting_evidence.run(tmp_path, hub=hub, post=lambda b: failed, repos={REPO})["counts"] == {"failed": 1}
+    hub.prs = [pr]  # handed off: needs-human on, then a person fixed and pushed nothing yet, and took it off
+    assert awaiting_evidence.run(tmp_path, hub=hub, post=_proven, repos={REPO})["outcomes"] == []
+    hub.prs = [{**pr, "head": "2" * 40}]  # a new head
+    assert awaiting_evidence.run(tmp_path, hub=hub, post=_proven, repos={REPO})["counts"] == {"proven": 1}
+    assert hub.ready == ["PR_7"]
+
+
+def test_a_test_missing_label_the_sweep_set_is_never_re_validated(tmp_path: Path) -> None:
+    """Only this pass's own handoff is retried on a new head: a sweep's test-missing on a ready PR stays the
+    gardener's, or re-validation would hand it to a person."""
+    hub = EvidenceHub([_ev_pr((pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_MISSING))])
+    assert awaiting_evidence.run(tmp_path, hub=hub, post=_proven, repos={REPO})["outcomes"] == []
+
+
 def test_the_old_evidence_label_is_swapped_for_the_new_one() -> None:
     v = pr_labels.Verdict(want={pr_labels.NEEDS_EVIDENCE: "x", pr_labels.TEST_MISSING: "x"}, evidence_known=True)
     assert pr_labels.plan([pr_labels.LEGACY_EVIDENCE], v) == (

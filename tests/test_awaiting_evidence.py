@@ -212,7 +212,7 @@ def test_env_failures_retry_quietly_then_escalate_and_a_new_head_resets_the_coun
         rep = _run(tmp_path, hub, lambda body: TIMED_OUT)
     assert rep["counts"] == {"escalated": 1}
     assert hub.label_calls == _handed("test-timeout")
-    assert "timed out" in hub.comments[0][1] and _pr()["url"] not in rep["prs"]
+    assert "timed out" in hub.comments[0][1] and rep["prs"][_pr()["url"]]["result"] == "escalated"  # remembered by head
 
 
 @pytest.mark.parametrize("fail", [

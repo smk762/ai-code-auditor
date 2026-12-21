@@ -69,7 +69,7 @@ NEEDS_HUMAN = pr_labels.NEEDS_HUMAN
 NOT_RERUN = frozenset({pr_labels.TEST_MISSING, pr_labels.TEST_FAILING})
 # A draft whose only reason is evidence-stale was never drafted for a run that couldn't finish (the server labels every
 # unproven pack PR): proof clears its evidence labels, but it stays a draft for what its body says it waits on.
-WAITED_ON_A_RUN = frozenset({LEGACY, pr_labels.TEST_TIMEOUT, pr_labels.TEST_ENV_ERROR})
+WAITED_ON_A_RUN = pr_labels.RUN_REASONS
 REPORT_NAME = "awaiting_evidence.json"
 MAX_ENV_FAILURES = 3
 # 4xx a later night can clear (429: every validation slot busy). 408 is no answer in time and counts like a timeout.
@@ -344,7 +344,7 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
         post = api_poster(timeout_s=request_timeout_s(timeout_s), origin="awaiting-evidence")
     found = {p["url"]: p for name in (LABEL, LEGACY) for p in hub.open_prs(owner, name)}
     prs = [p for p in found.values() if p.get("repo") in repos]
-    prs = [p for p in prs if NEEDS_HUMAN not in (p.get("labels") or []) and not NOT_RERUN & set(p.get("labels") or [])]
+    prs = [p for p in prs if selected(p, saved)]
     if limit:
         prs = prs[:limit]
     outcomes = [process(p, hub, post, saved.get(p["url"]) or {}, timeout_s=timeout_s, dry_run=dry_run, held=held)
@@ -353,8 +353,11 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
     for o in outcomes:
         if o.result == "env":
             saved[o.url] = {"head": o.head, "env_failures": o.env_failures, "at": now}
-        elif o.result != "error" and not dry_run:
-            saved.pop(o.url, None)
+        elif o.result in ("proven", "dry_run", "error") or dry_run:
+            if o.result == "proven":
+                saved.pop(o.url, None)
+        else:  # handed to a person: remembered by head, so a new commit is re-validated (selected)
+            saved[o.url] = {"head": o.head, "result": o.result, "at": now}
     counts: dict[str, int] = {}
     for o in outcomes:
         counts[o.result] = counts.get(o.result, 0) + 1
@@ -363,6 +366,20 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
     if not dry_run:
         atomic_write_text(out / REPORT_NAME, json.dumps(report, indent=1))
     return report
+
+
+def selected(pr: dict[str, Any], saved: dict[str, Any]) -> bool:
+    """Whether the pass takes *pr* tonight. Never one a person holds (``needs-human``). One with a reason only a new
+    commit clears (``test-missing``, ``test-failing``) only when this pass handed it over on another head: the
+    handoff says the next night re-validates a new head. A sweep's own such label is never taken, or a re-run would
+    hand a PR it never drafted to a person."""
+    labels = set(pr.get("labels") or [])
+    if NEEDS_HUMAN in labels:
+        return False
+    if NOT_RERUN & labels:
+        prev = saved.get(pr["url"]) or {}
+        return bool(prev.get("result")) and prev.get("head") != pr.get("head")
+    return True
 
 
 def enabled() -> bool:

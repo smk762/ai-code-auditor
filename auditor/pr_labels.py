@@ -92,6 +92,9 @@ EVIDENCE_REASONS = frozenset(n for n, lb in LABELS.items() if lb.group == "evide
 HUMAN_REASONS = frozenset(n for n, lb in LABELS.items() if lb.group == "human" and not lb.primary)
 # A re-run can change these; test-missing and test-failing need a new commit.
 REVALIDATE = frozenset({TEST_ENV_ERROR, TEST_TIMEOUT, EVIDENCE_STALE})
+# A draft with one of these waited on a validation run that couldn't finish: the one draft the nightly re-validation
+# marks ready on proof (``awaiting_evidence``), so the sweep leaves its labels for that pass to clear.
+RUN_REASONS = frozenset({LEGACY_EVIDENCE, TEST_TIMEOUT, TEST_ENV_ERROR})
 TOUCHES = frozenset(n for n in HUMAN_REASONS if n.startswith("touches-"))
 
 
@@ -199,6 +202,7 @@ class Verdict:
     want: dict[str, str] = field(default_factory=dict)
     evidence_known: bool = False
     problem: str = ""
+    draft: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {"want": self.want, "evidence_known": self.evidence_known, "problem": self.problem}
@@ -210,6 +214,12 @@ def plan(current: Iterable[str], v: Verdict) -> tuple[list[str], list[str]]:
     have = {c.lower() for c in current}
     add = [n for n in v.want if n.lower() not in have]
     remove: list[str] = []
+    if (v.draft and v.evidence_known and NEEDS_EVIDENCE not in v.want and have & RUN_REASONS
+            and NEEDS_HUMAN not in have and NEEDS_HUMAN not in v.want):
+        # proven, and drafted for a run that couldn't finish: the re-validation marks it ready and clears these.
+        # Cleared here first, it would stay a draft no pass selects (#1459, second review). Held drafts and drafts
+        # that waited on anything else get the truth like any PR: the re-validation never selects them.
+        return add, remove
     if LEGACY_EVIDENCE in have:
         if not v.evidence_known:
             add += [n for n in (NEEDS_EVIDENCE, TEST_ENV_ERROR) if n not in have and n not in add]
