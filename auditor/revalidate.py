@@ -196,21 +196,22 @@ def _pair_matches(git_dir: Path, chain_sha: str, chain_id: str, pr_sha: str, pr_
 
 
 def _rebase_chain_matches(git_dir: Path, chain_shas: list[str], pr_shas: list[str]) -> bool | None:
-    """Whether *chain_shas* are *pr_shas* replayed. None when a PR commit isn't in the cache, so the
-    replay can't be checked — a rebase merge's originals are rarely fetched, and the chain is then
-    still the only record of what landed."""
+    """Whether *chain_shas* (newest first) are *pr_shas* (oldest first) replayed in order. None when a
+    PR commit isn't in the cache, so the replay can't be checked — a rebase merge's originals are
+    rarely fetched, and the chain is then still the only record of what landed."""
     if len(chain_shas) != len(pr_shas) or not pr_shas:
         return False
     if not all(_has(git_dir, sha) for sha in pr_shas):
         return None
-    chain_ids = [_patch_id(git_dir, sha) for sha in chain_shas]
+    # *chain_shas* come from rev-list, newest first; GitHub's ``commit_shas`` are oldest first. A rebase
+    # merge replays the PR in its order, so compare in that one order: the PR's commits landed in any
+    # other order are not its replay.
+    oldest_first = list(reversed(chain_shas))
+    chain_ids = [_patch_id(git_dir, sha) for sha in oldest_first]
     pr_ids = [_patch_id(git_dir, sha) for sha in pr_shas]
     # patch-id is the replay check per commit; fall back to messages only at positions where both lack an id
-    for ordered_shas, ordered_ids in ((pr_shas, pr_ids), (list(reversed(pr_shas)), list(reversed(pr_ids)))):
-        if all(_pair_matches(git_dir, c_sha, c_id, p_sha, p_id)
-               for c_sha, c_id, p_sha, p_id in zip(chain_shas, chain_ids, ordered_shas, ordered_ids, strict=True)):
-            return True
-    return False
+    return all(_pair_matches(git_dir, c_sha, c_id, p_sha, p_id)
+               for c_sha, c_id, p_sha, p_id in zip(oldest_first, chain_ids, pr_shas, pr_ids, strict=True))
 
 
 def _merge_base_of_pr(git_dir: Path, merge: str, pr: dict[str, Any]) -> tuple[str, list[str]]:

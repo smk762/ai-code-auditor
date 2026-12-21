@@ -143,3 +143,23 @@ def test_a_glob_character_in_a_file_name_matches_only_that_file(tmp_path) -> Non
     _, patch, files = rv.fix_patch(repo / ".git", pr, "app/x[12].py")
     assert files == ["app/x[12].py"]
     assert "B = 1" in patch and "A = 2" not in patch  # x1.py isn't in the fix: the glob didn't reach it
+
+
+# --- 2cd3d36867: a chain holding the PR's commits in another order is not a replay -----------------
+
+def test_rebase_chain_in_another_order_is_not_a_replay(tmp_path) -> None:
+    """A rebase merge replays the PR's commits in their order. The same commits landed in the
+    reverse order are a different series, so the walk back is unknown, not the PR's base."""
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a - b\n"}, "init")
+    _git(repo, "checkout", "-qb", "fix")
+    c1 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix calc")
+    c2 = _commit(repo, {"tests/test_calc.py": "def test_add():\n    pass\n"}, "add test")
+    _git(repo, "checkout", "-q", "dev")
+    _commit(repo, {"app/other.py": "X = 1\n"}, "dev moves")
+    _git(repo, "cherry-pick", c2, c1)  # the PR's commits, landed newest first
+    pr = {"merge_sha": _git(repo, "rev-parse", "HEAD"), "commit_shas": [c1, c2], "number": 7, "url": "u"}
+
+    assert rv.fix_patch(repo / ".git", pr, "app/calc.py") == ("", "", [])
