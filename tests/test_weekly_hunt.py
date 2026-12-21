@@ -105,6 +105,27 @@ def test_a_dry_run_calls_nothing_and_a_failed_repo_keeps_its_place(monkeypatch: 
     assert rotation.load(out, weekly_hunt.ROTATION) == {}
 
 
+def test_a_non_list_index_payload_is_an_empty_index_not_a_crash(monkeypatch: pytest.MonkeyPatch,
+                                                               tmp_path: Path):
+    """INDEX.json from the pack index (a number, bool, or {"packs": <non-list>}) must not crash the weekly pass."""
+    repos = _repos(tmp_path, "a", "b", "c")
+    out = _env(monkeypatch, tmp_path, repos)
+
+    def fake_loop(task, **kw):
+        # b.py:12 would be known if the open pack at b.py:10 were loaded; a bad index must count it new.
+        findings = [{"file": "b.py", "line": 12, "title": "t"}] if task.repo == "b" else []
+        r = WorkerResult(task_id=task.id, status="COMPLETED", summary="s", findings=findings)
+        r.trace = {"cost_usd": 0.5}
+        return r
+
+    monkeypatch.setattr(hunter_loop, "run_tool_loop", fake_loop)
+    for payload in (5, True, {"packs": 5}, {"packs": True}):
+        (out / "INDEX.json").write_text(json.dumps(payload), encoding="utf-8")
+        s = weekly_hunt.run_weekly(repos=1, emit=lambda **kw: None)
+        assert s["repos"] == ["b"]
+        assert (s["findings"], s["known"], s["new"]) == (1, 0, 1)
+
+
 def test_a_suspended_repo_is_not_hunted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     from auditor import suspension
 

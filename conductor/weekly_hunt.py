@@ -99,7 +99,10 @@ def _index(output_dir: Path) -> list[dict[str, Any]]:
     except (OSError, json.JSONDecodeError):
         return []
     items = data.get("packs") if isinstance(data, dict) else data
-    return [e for e in (items or []) if isinstance(e, dict)]
+    # A number, bool, or other non-list (top-level or under "packs") is malformed, not an index.
+    if not isinstance(items, list):
+        return []
+    return [e for e in items if isinstance(e, dict)]
 
 
 def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, repos: int = DEFAULT_REPOS,
