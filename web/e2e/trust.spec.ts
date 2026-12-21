@@ -93,7 +93,7 @@ test.describe("flow", () => {
     await expect(grok).toContainText("fix-loop:grok-demo");
     await expect(grok).toContainText("14 of 24 resolved");
     await page.getByRole("button", { name: "About who would merge now" }).click();
-    await expect(page.getByRole("tooltip").filter({ hasText: "Who would merge the unit's pull request" })).toBeVisible();
+    await expect(page.getByRole("tooltip").filter({ hasText: "Who would merge a pull request for the pack" })).toBeVisible();
   });
 
   test("pointing at an agent dims what isn't its own and says how its packs ended", async ({ page }) => {

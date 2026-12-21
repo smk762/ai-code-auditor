@@ -30,7 +30,7 @@ export const TRUST = {
   repro_fidelity: "Whether a repro test exercises the bug its pack describes, by hand labels. A repro proves that a test fails before the fix and passes after, not that it tests the finding.",
   // auditor/runtime_unchecked.py
   runtime_unchecked: "A pack resolved on a waiver because its behaviour only shows against a running system, such as a live service, a database or hardware. The patch check runs without those, so nothing has checked the fix where it runs.",
-  // auditor/autonomy.py
+  // auditor/autonomy.py; never_above: auditor/trust_policy.py (the caps)
   harm_run: "The count of consecutive mature, verified pull requests in the tier with no harm. The merge rank needs a set number of them, and one harm restarts the count.",
   run_asked: "How long a harm run the merge rank needs in this tier. The server's policy sets it per tier.",
   maturing: "Merged too recently to count: trouble may not have shown yet.",
@@ -40,7 +40,7 @@ export const TRUST = {
   pinned: "A rank fixed by an override in the config, whatever the record says.",
   hysteresis: "Promotion asks for the upper bound of the came-back rate below the tolerance, and demotion waits for the lower bound above it. A rate near the line therefore does not flip the rank back and forth.",
   old_level: "The name the rank had under the levels that came before ranks. It is still answered beside the rank, so older callers keep working.",
-  never_above: "The highest rank a change of this kind can be given, whatever rank the agent holds.",
+  never_above: "The highest rank a change of this kind can reach, whatever rank the agent holds.",
   ceiling: "The highest rank the config lets any agent hold. A person raises it by their own commit.",
   unproven: "A merged pull request the server cannot credit to the agent's own token, or whose packs lack evidence. It is shown and never counted.",
   before_last_harm: "Clean pull requests merged before the unit's latest harm. The harm restarted the run, so they no longer count toward it.",
@@ -50,8 +50,8 @@ export const TRUST = {
   refusal_code: "The short name the route answers with when a condition does not hold, so an agent or a script can tell which one failed.",
   // auditor/tag_grants.py, auditor/server_tag.py
   tag_grant: "A person's recorded, expiring permission for the server to tag a repo up to a level. Only the server's tag route makes the tag, and only while every condition holds.",
-  tag_level: "How far a tag goes: a nightly, a release candidate or a release. Each level asks more of the commit than the one before.",
-  route_would: "What the server's route answers if asked now. Nothing is done by looking: it is the same answer an agent would get.",
+  tag_level: "How far a tag goes, lowest first: a nightly on the dev tip, a release candidate on an aged nightly, or a release on main after a person merged it. A grant at a level includes the levels below it.",
+  route_would: "Whether the tag route would tag at this level if asked now, read from the same conditions it checks. Looking tags nothing.",
   // auditor/harness_changes.py
   harness_change: "A logged change to what agents and the scan run inside: a prompt, a guard, a seed, the evidence bar or an autonomy setting. Each names the metric that judges it.",
   change_verdict: "What the metric did after the change: as expected, no change, contrary, or insufficient when either side is under its minimum sample. Waiting means it cannot be judged yet.",
@@ -74,6 +74,6 @@ export const TRUST = {
   by_evidence: "The arm's resolved packs by the kind of evidence each one showed.",
   gap: "The difference in resolve rate between two arms, with the interval it plausibly lies in. An interval that spans zero shows no gap.",
   detectable_gap: "The smallest gap the current sample could show. A real difference smaller than this would go unseen.",
-  // auditor/trust_flow.py
-  who_merges: "Who would merge the unit's pull request if one were ready now: a person, or the server where the rank or a live grant allows it.",
+  // auditor/trust_flow.py (_merger)
+  who_merges: "Who would merge a pull request for the pack as things stand: a person, the server on the agent's own rank or on a person's live grant, or nobody where the agent opens no pull request.",
 } as const satisfies Terms;
