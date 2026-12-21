@@ -1,30 +1,33 @@
-/* Risk tiers are an order, so they are three steps of one hue, darker (on dark, lighter) for a higher risk. */
-.trust .flow-graph, .trust .flow-key { --LOW: var(--seq-3); --MEDIUM: var(--seq-5); --HIGH: var(--seq-7); }
+/* Tiers are three categorical slots, in the validated order (orange, blue, green): they must stay apart where ribbons
+   overlap, and their names are always beside them, so the order of risk is read from the labels, not the hue. */
+.trust .flow-graph, .trust .flow-key { --HIGH: var(--series-2); --MEDIUM: var(--series-1); --LOW: var(--series-3); }
 .flow-graph { position: relative; }
-.flow-graph svg { display: block; width: 100%; min-width: 860px; max-width: 1280px; margin: 0 auto; }
+.flow-graph svg { display: block; width: 100%; min-width: 760px; max-width: 1180px; margin: 0 auto; overflow: visible; }
 .flow-graph text { font-size: 12px; fill: var(--text-secondary); }
-.flow-graph text.mono { font-size: 12px; }
 .flow-graph .name { fill: var(--text-primary); font-weight: 600; }
 .flow-graph .faint, .flow-graph .heads text { fill: var(--text-muted); font-size: 11px; }
-.flow-graph .ribbon { fill: none; opacity: .5; transition: opacity .12s; }
-.flow-graph .ribbon.tier-LOW { stroke: var(--LOW); } .flow-graph .ribbon.tier-MEDIUM { stroke: var(--MEDIUM); } .flow-graph .ribbon.tier-HIGH { stroke: var(--HIGH); }
-.flow-graph .ribbon.dim { opacity: .07; }
-.flow-graph .box { transition: opacity .12s; }
-.flow-graph .box.dim { opacity: .35; }
-.flow-graph .box > rect:first-of-type { fill: var(--surface-2); stroke: var(--border); }
-.flow-graph .edge { fill: var(--neutral); }
-.flow-graph .edge.tier-LOW { fill: var(--LOW); } .flow-graph .edge.tier-MEDIUM { fill: var(--MEDIUM); } .flow-graph .edge.tier-HIGH { fill: var(--HIGH); }
-.flow-graph .edge.earned, .flow-graph .edge.grant { fill: var(--ok); } .flow-graph .edge.no_pr { fill: var(--critical); }
-.flow-graph .chip rect { fill: var(--surface-1); stroke: var(--border); }
-.flow-graph .chip rect.merge { stroke: var(--ok); } .flow-graph .chip rect.report { stroke: var(--critical); }
-.flow-graph .chip text { font-size: 10.5px; }
-.flow-graph .chip:is(:hover, :focus-visible, [aria-current]) rect { stroke: var(--link); stroke-width: 2; }
-.flow-graph .chip:focus-visible { outline: none; }
+.flow-graph .heads text { text-transform: uppercase; letter-spacing: .04em; }
+/* A label over ribbons keeps a ring of the card's own colour, so it reads whatever runs beneath it. */
+.flow-graph .halo { paint-order: stroke; stroke: var(--surface-1); stroke-opacity: .85; stroke-width: 3px; stroke-linejoin: round; }
+.flow-graph .ribbon { fill: none; stroke-opacity: .4; transition: stroke-opacity .15s; }
+.flow-graph .ribbon.lit { stroke-opacity: .75; }
+.flow-graph .ribbon.dim { stroke-opacity: .06; }
+.flow-graph .tier-HIGH { stroke: var(--HIGH); } .flow-graph .tier-MEDIUM { stroke: var(--MEDIUM); } .flow-graph .tier-LOW { stroke: var(--LOW); }
+.flow-graph .bar { fill: var(--text-secondary); stroke: none; }
+.flow-graph .bar.tier-HIGH { fill: var(--HIGH); } .flow-graph .bar.tier-MEDIUM { fill: var(--MEDIUM); } .flow-graph .bar.tier-LOW { fill: var(--LOW); }
+.flow-graph .bar.earned, .flow-graph .bar.grant { fill: var(--ok); } .flow-graph .bar.no_pr { fill: var(--critical); }
+.flow-graph .node { transition: opacity .15s; }
+.flow-graph .node.dim { opacity: .3; }
+.flow-graph .mark { font-weight: 600; fill: var(--text-primary); }
+.flow-graph .mark.merge, .flow-graph .mark.grant { fill: var(--ok); }
+.flow-graph .mark.report, .flow-graph .mark.suspended { fill: var(--critical); }
+.flow-graph .name-link:is(:hover, :focus-visible) text, .flow-graph .name-link[aria-current] text { fill: var(--link); text-decoration: underline; }
+.flow-graph .name-link:focus-visible { outline: none; }
 .flow-tip {
-  position: absolute; z-index: 5; pointer-events: none; max-width: 290px; padding: 8px 10px; border-radius: 6px; font-size: 12px;
+  position: absolute; z-index: 5; pointer-events: none; max-width: 300px; padding: 8px 10px; border-radius: 6px; font-size: 12px;
   background: var(--surface-1); color: var(--text-secondary); border: 1px solid var(--border); box-shadow: 0 4px 14px rgb(0 0 0 / .16); overflow-wrap: anywhere;
 }
 .flow-tip b { color: var(--text-primary); }
-.flow-key { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.flow-key { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; }
 .flow-key i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 5px; vertical-align: -2px; }
 .flow-key .tier-LOW { background: var(--LOW); } .flow-key .tier-MEDIUM { background: var(--MEDIUM); } .flow-key .tier-HIGH { background: var(--HIGH); }

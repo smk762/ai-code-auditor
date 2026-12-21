@@ -8,7 +8,7 @@ import { ago, int, plural, until } from "@/lib/format";
 import { useUrlState } from "@/lib/location";
 import { Code, NotYet, RankBadges } from "../parts";
 import { UnitDetail } from "../UnitDetail";
-import { type Box, type Hot, layout, lit, TIERS, WIDTH } from "./layout-flow";
+import { BAR, type Bar, fold, type Hot, layout, lit, OTHER, TIERS, WIDTH, X } from "./layout-flow";
 import "./flow.css";
 
 type Data = Json<"/audit/trust/flow.json">;
@@ -42,51 +42,72 @@ function mergerWords(d: Data, merger: string): { name: string; note: string } {
   return { name: "Server merges, by grant", note: g ? `${g.id}, ${expiry(g.expires)}` : merger.slice("grant:".length) };
 }
 
-/** The marks after a rank: a grant, a hold or a pin. Each is explained in the key and in full in the panel. */
-const marks = (b: Standing["badges"]) => !b ? "" : `${b.grants.length ? " ◆" : ""}${b.suspended.length ? " ‖" : ""}${b.pinned || b.repo_pins.length ? " •" : ""}`;
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+const share = (n: number, of: number) => `${Math.round((n / (of || 1)) * 100)}%`;
+const SHORT: Record<string, string> = { HIGH: "HIGH", MEDIUM: "MED", LOW: "LOW" };
+
+/** What sets an agent's tier apart from the rest: a rank other than the default, a grant, a suspension or a pin. */
+function exceptions(s: Standing | undefined, usual: string): string[] {
+  if (!s) return [];
+  const b = s.badges;
+  return [
+    ...(s.rank !== usual ? [s.rank] : []),
+    ...(b?.grants.length ? ["◆ grant"] : []),
+    ...(b?.suspended.length ? ["‖ suspended"] : []),
+    ...(b && (b.pinned || b.repo_pins.length) ? ["• pinned"] : []),
+  ];
+}
 
 type Tip = { x: number; y: number; title: string; lines: string[] };
 
-function Graph({ d, at, panel }: { d: Data; at: Map<string, Standing>; panel: ListPanel }) {
+function Graph({ d, at, usual, panel }: { d: Data; at: Map<string, Standing>; usual: string; panel: ListPanel }) {
   const box = useRef<HTMLDivElement>(null);
   const [hot, setHot] = useState<Hot | null>(null);
   const [tip, setTip] = useState<Tip | null>(null);
-  const g = useMemo(() => layout(d.flows, d.grants.map((x) => `grant:${x.id}`)), [d]);
+  const { flows, folded } = useMemo(() => fold(d.flows), [d]);
+  const g = useMemo(() => layout(flows, d.grants.map((x) => `grant:${x.id}`)), [flows, d]);
 
-  const point = (to: Hot, title: string, lines: string[]) => {
-    const move = (e: MouseEvent) => {
+  const point = (to: Hot, title: string, lines: string[]) => ({
+    onMouseMove: (e: MouseEvent) => {
       const r = box.current?.getBoundingClientRect();
       setHot(to);
-      if (r) setTip({ x: Math.min(e.clientX - r.left + 14, Math.max(0, r.width - 290)), y: e.clientY - r.top + 16, title, lines });
-    };
-    return { onMouseMove: move, onMouseLeave: () => { setHot(null); setTip(null); } };
-  };
-  const tierLines = (agent: string) => TIERS.flatMap((t) => {
+      if (r) setTip({ x: Math.min(e.clientX - r.left + 14, Math.max(0, r.width - 300)), y: e.clientY - r.top + 16, title, lines });
+    },
+    onMouseLeave: () => { setHot(null); setTip(null); },
+  });
+  const ended = (agent: string) => TIERS.flatMap((t) => {
     const r = d.results.find((x) => x.agent === agent && x.tier === t);
     return r ? [`${t}: ${resultWords(r)}`] : [];
   });
-  const dim = (b: Box) => !!hot && !d.flows.some((f) => f[b.column] === b.id && lit(f, hot));
+  const dim = (b: Bar) => !!hot && !flows.some((f) => f[b.column] === b.id && lit(f, hot));
+  const biggest = (agent: string) => TIERS.map((t) => ({ t, n: d.flows.filter((f) => f.agent === agent && f.tier === t).reduce((n, f) => n + f.packs, 0) }))
+    .sort((a, b) => b.n - a.n)[0]!.t;
 
   return (
     <div className="flow-graph" ref={box}>
       <div className="table-wrap">
-        <svg viewBox={`0 -26 ${WIDTH} ${g.height + 30}`} role="group" aria-label="Packs by tier, to the agents that claimed them, to who merges their fixes. The table below has the same numbers.">
+        <svg viewBox={`0 -30 ${WIDTH} ${g.height + 40}`} role="group" aria-label="Packs by tier, to the agents that claimed them, to who would merge their fixes. The table below has the same numbers.">
           <g className="heads">
-            <text x={0} y={-10}>Packs, by risk tier</text><text x={340} y={-10}>Agent, and its rank per tier</text><text x={850} y={-10}>Who would merge the fix now</text>
+            <text x={X.tier + BAR} y={-14} textAnchor="end">Risk tier</text>
+            <text x={X.agent} y={-14}>Agent</text>
+            <text x={X.merger} y={-14}>Who would merge it now</text>
           </g>
-          {g.ribbons.map((r) => (
-            <path key={r.key} d={r.d} strokeWidth={r.width} className={`ribbon tier-${r.tier}${hot && !lit(r.hot as Required<Hot> as Data["flows"][number], hot) ? " dim" : ""}`}
-              {...point(r.hot, `${plural(r.packs, "pack")}`, [`${r.tier} → ${r.hot.agent}`, `→ ${mergerWords(d, r.hot.merger ?? "").name}`])} />
-          ))}
-          {g.boxes.map((b) => {
+          <g className="ribbons">
+            {g.ribbons.map((r) => (
+              <path key={r.key} d={r.d} strokeWidth={r.width} className={`ribbon tier-${r.tier}${hot ? lit(r.hot, hot) ? " lit" : " dim" : ""}`}
+                {...point(r.hot, `${plural(r.packs, "pack")} · ${share(r.packs, g.total)}`, [`${r.tier} → ${r.hot.agent === OTHER ? "other agents" : r.hot.agent}`, `→ ${mergerWords(d, r.hot.merger).name}`])} />
+            ))}
+          </g>
+          {g.bars.map((b) => {
             const mid = b.y + b.h / 2;
-            const on = { className: `box ${b.column}${dim(b) ? " dim" : ""}`, "data-node": `${b.column}:${b.id}` };
+            const on = { className: `node ${b.column}${dim(b) ? " dim" : ""}`, "data-node": `${b.column}:${b.id}` };
+            const bar = <rect x={b.x} y={b.y} width={BAR} height={b.h} rx={2} className={b.column === "tier" ? `bar tier-${b.id}` : `bar ${b.id.split(":")[0]}`} />;
             if (b.column === "tier") return (
               <g key={b.id} {...on} {...point({ tier: b.id }, b.id, [`${plural(b.packs, "pack")} claimed in the window`, `${int(d.open[b.id])} open now`])}>
-                <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={6} /><rect className={`edge tier-${b.id}`} x={b.x + b.w - 5} y={b.y} width={5} height={b.h} />
-                <text x={b.x + 12} y={mid - 8} className="name">{b.id}</text>
-                <text x={b.x + 12} y={mid + 8}>{int(b.packs)} claimed</text><text x={b.x + 12} y={mid + 22} className="faint">{int(d.open[b.id])} open now</text>
+                {bar}
+                <text x={b.x - 10} y={mid - 4} textAnchor="end" className="name">{b.id}</text>
+                <text x={b.x - 10} y={mid + 12} textAnchor="end">{int(b.packs)} · {share(b.packs, g.total)}</text>
+                <text x={b.x - 10} y={mid + 26} textAnchor="end" className="faint">{int(d.open[b.id])} open now</text>
               </g>
             );
             if (b.column === "merger") {
@@ -94,27 +115,31 @@ function Graph({ d, at, panel }: { d: Data; at: Map<string, Standing>; panel: Li
               const why = Object.entries(d.reasons[b.id] ?? {}).map(([k, n]) => `${int(n)}: ${k}`);
               return (
                 <g key={b.id} {...on} {...point({ merger: b.id }, w.name, grant ? [scope(grant), `given by ${grant.by ?? "—"}: ${grant.reason ?? "no reason"}`] : why)}>
-                  <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={6} /><rect className={`edge ${b.id.split(":")[0]}`} x={b.x} y={b.y} width={5} height={b.h} />
-                  <text x={b.x + 16} y={mid - 10} className="name">{w.name}</text>
-                  <text x={b.x + 16} y={mid + 6}>{clip(w.note, 34)}</text><text x={b.x + 16} y={mid + 21} className="faint">{plural(b.packs, "pack")}</text>
+                  {bar}
+                  <text x={b.x + BAR + 10} y={mid - 10} className="name">{w.name}</text>
+                  <text x={b.x + BAR + 10} y={mid + 6}>{plural(b.packs, "pack")} · {share(b.packs, g.total)}</text>
+                  <text x={b.x + BAR + 10} y={mid + 21} className="faint">{clip(w.note, 36)}</text>
                 </g>
               );
             }
+            if (b.id === OTHER) return (
+              <g key={b.id} {...on} {...point({ agent: OTHER }, `${plural(folded.length, "other agent")}`, folded.map((f) => `${f.agent}: ${int(f.packs)}`))}>
+                {bar}
+                <text x={b.x + BAR + 8} y={mid - 3} className="name halo">{plural(folded.length, "other agent")}</text>
+                <text x={b.x + BAR + 8} y={mid + 12} className="halo">{int(b.packs)} · {share(b.packs, g.total)} · listed in the table</text>
+              </g>
+            );
+            const marked = TIERS.flatMap((t) => exceptions(at.get(unitOf(b.id, t)), usual).map((x) => ({ t, x })));
             return (
-              <g key={b.id} {...on} {...point({ agent: b.id }, b.id, tierLines(b.id))}>
-                <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={6} />
-                <text x={b.x + 12} y={mid - 7} className="name mono">{clip(b.id, 34)}</text>
-                <text x={b.x + b.w - 12} y={mid - 7} textAnchor="end">{int(b.packs)}</text>
-                {TIERS.map((t, i) => {
-                  const unit = unitOf(b.id, t), s = at.get(unit);
-                  return (
-                    <RowLink key={t} panel={panel} id={unit} className="chip">
-                      <title>{`${t}: ${s ? `rank ${s.rank}` : "no rank recorded"}`}</title>
-                      <rect x={b.x + 10 + i * 101} y={mid + 1} width={97} height={18} rx={9} className={s?.rank === "merge" ? "merge" : s?.rank === "report" ? "report" : ""} />
-                      <text x={b.x + 58.5 + i * 101} y={mid + 13.5} textAnchor="middle">{t === "MEDIUM" ? "MED" : t} {s?.rank ?? "—"}{marks(s?.badges)}</text>
-                    </RowLink>
-                  );
-                })}
+              <g key={b.id} {...on} {...point({ agent: b.id }, b.id, ended(b.id))}>
+                {bar}
+                <RowLink panel={panel} id={unitOf(b.id, biggest(b.id))} className="name-link">
+                  <text x={b.x + BAR + 8} y={mid - 3} className="name mono halo">{clip(b.id, 34)}</text>
+                </RowLink>
+                <text x={b.x + BAR + 8} y={mid + 12} className="halo">
+                  {int(b.packs)} · {share(b.packs, g.total)}
+                  {marked.map(({ t, x }) => <tspan key={t + x} className={`mark ${x.split(" ").at(-1)}`}>{`   ·  ${SHORT[t]} ${x}`}</tspan>)}
+                </text>
               </g>
             );
           })}
@@ -159,9 +184,10 @@ export function FlowPage() {
   const { state, set } = useUrlState(FILTERS);
   const { data: d, error } = useApi("/audit/trust/flow.json", { query: { repo: state.repo } });
   const units = useApi("/audit/trust/units.json");
+  const usual = units.data?.policy.default ?? "pr";
   const at = useMemo(() => standings(units.data, d?.ranks ?? []), [units.data, d]);
   const panel = useListPanel("trust-flow", d?.results.map((r) => unitOf(r.agent, r.tier)), (u) => `/ui/trust?open=${encodeURIComponent(u)}`);
-  const idle = d && units.data ? [...new Set([...units.data.units, ...units.data.no_history].map((u) => u.agent))].filter((a) => !d.flows.some((f) => f.agent === a)) : [];
+  const idle = d && units.data ? [...new Set([...units.data.units, ...units.data.no_history].map((u) => u.agent))].filter((a) => a !== "unknown" && !d.flows.some((f) => f.agent === a)) : [];
   return (
     <div className="trust">
       <PageHead title="Trust flow" sub={d && (
@@ -173,16 +199,16 @@ export function FlowPage() {
         {d && <Pick label="Repo" value={state.repo} onChange={(repo) => set({ repo })} options={d.repos} names={Object.fromEntries(Object.keys(d.repos).map((r) => [r, r]))} />}
       </PageHead>
       <div className="grid">
-        <Card title="Which packs go to which agents, and who merges" hint="A ribbon is as thick as its packs. Point at anything to follow it; open a rank for its reason and what is left. A pack two agents claimed counts for each.">
+        <Card title="Which packs go to which agents, and who merges" hint="A ribbon is as thick as its packs, in its tier&apos;s colour all the way across. Point at anything to follow it; an agent&apos;s name opens its rank. A pack two agents claimed counts for each.">
           {d && <StaleNote error={error} />}
           {units.error && <p className="err" role="alert">Could not load the ranks: {units.error}</p>}
           {!d ? <NotYet error={error} /> : !d.flows.length ? <Empty>No agent claimed a pack{d.repo ? ` in ${d.repo}` : ""} in this window.</Empty> : (
             <>
-              <Graph d={d} at={at} panel={panel} />
+              <Graph d={d} at={at} usual={usual} panel={panel} />
               <p className="hint flow-key">
                 {TIERS.map((t) => <span key={t}><i className={`tier-${t}`} />{t}</span>)}
-                <span><b>pr</b> opens PRs</span><span><b>merge</b> the server merges</span><span><b>report</b> no PR</span>
-                <span>◆ a live grant</span><span>‖ a suspension</span><span>• a pin</span>
+                <span>Every agent is at <Code>{usual}</Code> in every tier unless marked: <b>merge</b> the server merges its PRs,
+                  {" "}<b>report</b> it opens none, ◆ a live grant, ‖ a suspension, • a pin</span>
               </p>
               <p className="hint">{d.note}</p>
             </>
