@@ -281,17 +281,40 @@ class MovedServer(Server):
         return super().__call__(method, path, body, agent)
 
 
-class Hub:
-    def compare(self, slug: str, base: str, head: str) -> tuple[str, str]:
-        assert (slug, base) == ("acme/a", "dev")
-        return "base-" + head, f"diff at {head}"
+def _diff(around: str, *changed: str) -> str:
+    adds = "".join(f"+{c}\n" for c in changed)
+    return (f"diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n@@ -1,2 +1,{2 + len(changed)} @@\n {around}\n"
+            f"{adds} end\n")
+
+
+REFUSED, MERGED = _diff("a = 0", "x = 1"), _diff("a = 2", "x = 1")  # the same change, by other lines once dev moved
+
+
+def _github(monkeypatch, heads: dict[str, str]) -> list[str]:
+    asked: list[str] = []
+    def compare(slug: str, head: str) -> tuple[str, str]:
+        assert slug == "acme/a"
+        asked.append(head)
+        if isinstance(heads[head], Exception):
+            raise heads[head]
+        return "base-" + head, heads[head]
+    monkeypatch.setattr(merge_bot, "gh_compare", compare)
+    return asked
+
+
+def _validated(out: Path, diff: str = REFUSED, agent: str = GROK) -> None:
+    from auditor import merge_trust
+
+    assert merge_trust.record(out, repo="a", patch=diff, agent=agent, base_sha="b0",
+                              packs=[{"id": "p-1", "class": "c"}, {"id": "p-2", "class": "c"}])
 
 
 def test_a_pr_refused_for_dev_moving_goes_to_the_conflict_bot_then_is_validated_once_as_its_author(
         out: Path, monkeypatch) -> None:
-    from auditor import awaiting_evidence, dev_moved, pack_loop, unblock
+    from auditor import dev_moved, pack_loop, unblock
 
-    monkeypatch.setattr(awaiting_evidence, "GitHubHub", Hub)
+    _github(monkeypatch, {"h1": REFUSED, "h2": MERGED})
+    _validated(out)
     _follow(out, (1, "a"))
     at = {"head": "h1"}
     def view(u: str) -> dict:
@@ -305,21 +328,43 @@ def test_a_pr_refused_for_dev_moving_goes_to_the_conflict_bot_then_is_validated_
     assert merge_bot.run(out, WHO, ask=_never, view=view, now=NOW + timedelta(hours=1)).looked_at == 0
     assert dev_moved.PROBLEM in pack_loop.CI_FIX.format(repo="a", branch="b", pr_url="u", pack_id="p", attempt=1,
                                                          max_fixes=3, problem=dev_moved.PROBLEM, detail="")
-    # dev merged in: the new head is validated once, as the PR's author, against its merge base; then asked as usual
+    # dev merged in: the new head is validated once, as the PR's author, for the packs its run resolved
     at["head"] = "h2"
     rep = merge_bot.run(out, WHO, ask=server, view=view, now=NOW + timedelta(hours=2))
     [(body, agent)] = server.validations
-    assert agent == GROK and body == {"repo": "a", "patch": "diff at h2", "pack_id": "p-1", "base_ref": "base-h2",
+    assert agent == GROK and body == {"repo": "a", "patch": MERGED, "pack_ids": ["p-1", "p-2"], "base_ref": "base-h2",
                                       "agent": GROK}
     assert "validated" in rep.left[_url(1, "a")] and len(server.asked) == 1
+    assert _url(1, "a") not in dev_moved.load(out)  # one try: a later push isn't validated as the author
     merge_bot.run(out, WHO, ask=Server({1: YES}), view=view, now=NOW + timedelta(hours=3))
-    assert len(server.validations) == 1 and _url(1, "a") not in dev_moved.load(out)  # merged: the mark goes
+    assert len(server.validations) == 1
+
+
+@pytest.mark.parametrize(("new", "runs", "why"), [
+    (_diff("a = 2", "x = 1", "y = 2"), [GROK], "other lines"),  # someone pushed more than the dev merge
+    (MERGED, ["claude-code:claude-opus-5.5"], "no passing run of"),  # the run was another agent's
+    (MERGED, [], "no passing run of"),
+])
+def test_a_new_head_is_not_validated_as_its_author_unless_only_dev_changed_and_the_author_validated_it(
+        out: Path, monkeypatch, new: str, runs: list[str], why: str) -> None:
+    from auditor import dev_moved
+
+    _github(monkeypatch, {"h1": REFUSED, "h2": new})
+    for agent in runs:
+        _validated(out, agent=agent)
+    _follow(out, (1, "a"))
+    dev_moved.mark(out, _url(1, "a"), "h1", "dev_moved_here", now=NOW)
+    server = MovedServer()
+    rep = merge_bot.run(out, WHO, ask=server, view=lambda u: {**GREEN, "headRefOid": "h2"}, now=NOW)
+    assert server.validations == [] and why in rep.left[_url(1, "a")]
+    assert _url(1, "a") not in dev_moved.load(out)
 
 
 def test_a_validation_that_outlasts_the_call_is_not_sent_again(out: Path, monkeypatch) -> None:
-    from auditor import awaiting_evidence, dev_moved
+    from auditor import dev_moved
 
-    monkeypatch.setattr(awaiting_evidence, "GitHubHub", Hub)
+    _github(monkeypatch, {"h1": REFUSED, "h2": MERGED})
+    _validated(out)
     _follow(out, (1, "a"))
     dev_moved.mark(out, _url(1, "a"), "h1", "dev_moved_here", now=NOW)
     def view(u: str) -> dict:
@@ -331,4 +376,50 @@ def test_a_validation_that_outlasts_the_call_is_not_sent_again(out: Path, monkey
     no = {"would_merge": False, "agent": GROK, "reasons": ["no validate_patch run matches yet"]}
     rep = merge_bot.run(out, WHO, ask=Server({1: no}), view=view, now=NOW + timedelta(hours=1))
     assert "no validate_patch run" in rep.left[_url(1, "a")]
-    assert dev_moved.blocks(out, _url(1, "a"), "h1") and not dev_moved.blocks(out, _url(1, "a"), "h2")
+    assert not dev_moved.blocks(out, _url(1, "a"), "h1") and not dev_moved.blocks(out, _url(1, "a"), "h2")
+
+
+def test_a_call_that_fails_before_the_server_answers_is_tried_again_a_few_times_then_left(
+        out: Path, monkeypatch) -> None:
+    from auditor import dev_moved
+
+    _github(monkeypatch, {"h1": REFUSED, "h2": merge_bot.Unanswered("gh api compare: HTTP 502")})
+    _follow(out, (1, "a"))
+    dev_moved.mark(out, _url(1, "a"), "h1", "dev_moved_here", now=NOW)
+    server = MovedServer()
+    def view(u: str) -> dict:
+        return {**GREEN, "headRefOid": "h2"}
+
+    for n in range(dev_moved.TRIES):
+        rep = merge_bot.run(out, WHO, ask=server, view=view, now=NOW + timedelta(hours=n))
+        assert "couldn't be read" in rep.left[_url(1, "a")] and not rep.stopped
+    assert "left for its author" in rep.left[_url(1, "a")] and _url(1, "a") not in dev_moved.load(out)
+    assert server.validations == []
+
+
+def test_github_s_diff_is_read_as_bytes_so_crlf_lines_keep_their_carriage_returns(monkeypatch) -> None:
+    import subprocess
+
+    def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+        assert "encoding" not in kw and "text" not in kw
+        body = b'{"merge_base_commit": {"sha": "b0"}}' if cmd[3].endswith("+json") else b"+x = 1\r\n"
+        return subprocess.CompletedProcess(cmd, 0, body, b"")
+    monkeypatch.setattr(merge_bot.subprocess, "run", run)
+    assert merge_bot.gh_compare("acme/a", "h2") == ("b0", "+x = 1\r\n")
+
+
+def test_an_author_token_that_cant_be_had_counts_as_a_failed_try(out: Path, monkeypatch) -> None:
+    from auditor import dev_moved
+
+    _github(monkeypatch, {"h1": REFUSED, "h2": MERGED})
+    _validated(out)
+    _follow(out, (1, "a"))
+    dev_moved.mark(out, _url(1, "a"), "h1", "dev_moved_here", now=NOW)
+    server = MovedServer(OSError("session store unreadable"))
+    def view(u: str) -> dict:
+        return {**GREEN, "headRefOid": "h2"}
+
+    for n in range(dev_moved.TRIES):
+        rep = merge_bot.run(out, WHO, ask=server, view=view, now=NOW + timedelta(hours=n))
+        assert "token couldn't be had" in rep.left[_url(1, "a")]
+    assert _url(1, "a") not in dev_moved.load(out) and len(server.validations) == dev_moved.TRIES

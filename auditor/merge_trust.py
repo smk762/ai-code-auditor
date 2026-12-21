@@ -429,6 +429,32 @@ def matching(output_dir: str | Path | None, repo: str, fp: str, cfp: str, bfp: s
     return out
 
 
+
+def author_packs(output_dir: str | Path | None, repo: str, diff: str, author: str) -> list[str]:
+    """The packs that *author*'s latest recorded run on the change *diff* makes resolved, whatever lines were around it
+    (the :func:`fingerprint` and :func:`binary_fingerprint` only): what that change was validated for. [] for none."""
+    from auditor.trailers import parse_agent
+
+    fp, bfp = fingerprint(diff), binary_fingerprint(diff)
+    if not (fp and author):
+        return []
+    try:
+        # strict-decode: a damaged record vouches for nothing, so no packs come from part of one
+        lines = _record_path(output_dir).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return []
+    packs: list[str] = []
+    for raw in lines:
+        try:
+            rec = json.loads(raw)
+        except ValueError:
+            continue
+        if (isinstance(rec, dict) and rec.get("repo") == repo and rec.get("fingerprint") == fp
+                and str(rec.get("binary_fingerprint") or "") == bfp
+                and parse_agent(str(rec.get("agent") or "")) == author):
+            packs = [str(p["id"]) for p in rec.get("packs") or [] if isinstance(p, dict) and p.get("id")]
+    return packs
+
 # ── the PR ───────────────────────────────────────────────────────────────────
 
 class PrUnavailable(RuntimeError):
