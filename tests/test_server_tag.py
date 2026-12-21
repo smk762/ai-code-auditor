@@ -612,6 +612,9 @@ def test_harm_in_release_found_after_the_head_on_a_pr_it_holds(world, kind: str)
     assert "confirmed" in o.reasons[-1] and DEV_TIP[:12] in o.reasons[-1]
     _trust(world["out"], [_pr(1, "", **harm)])  # a merge time that can't be read counts as in the head
     _refused(world, "release", "harm_in_release")
+    # the head is that PR's own merge commit, dated a second before GitHub's merged_at: it is in the release
+    _trust(world["out"], [_pr(1, _iso(NOW - timedelta(hours=1) + timedelta(seconds=1)), **harm)])
+    _refused(world, "release", "harm_in_release")
     # merged after the head: not in the release
     _trust(world["out"], [_pr(1, _iso(NOW - timedelta(minutes=45)), **harm)])
     assert _tag(world, "release").tagged
@@ -629,6 +632,11 @@ def test_harm_found_before_the_head_is_in_it_already(world) -> None:
     hub.history.add((DEV_TIP, rev))
     _trust(world["out"], [_pr(1, _iso(NOW - timedelta(days=2)), reverts=[rev])])
     assert _tag(world, "release").tagged
+    # a clock that ran ahead, or a date that can't be read: the head holds the revert, so it is in the release
+    for date in (_iso(NOW - timedelta(minutes=10)), ""):
+        del hub.refs["v0.4.0"]
+        hub.dates[rev] = date
+        assert _tag(world, "release").tagged, date
 
 
 def test_harm_dated_before_the_head_but_not_in_it_refuses_the_release(world) -> None:

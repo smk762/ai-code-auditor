@@ -480,6 +480,7 @@ def _shown(o: Outcome, events: list[dict[str, Any]], window: str) -> None:
                        "where": {k: HARM_WHERE[k] for k in SHOWN_HARM}, "note": note}
 
 
+MERGED_AT_SLACK = timedelta(minutes=1)  # GitHub's merged_at runs a second or so past the merge commit's own date
 FUTURE_SLACK = timedelta(minutes=5)  # a report dated further ahead than this has no age that can be trusted
 # A preview's note is a reason and what the answer stands for instead: longer than a reason, and never cut mid-sentence
 NOTE_MAX = 2 * server_merge.REASON_MAX
@@ -769,13 +770,16 @@ def _release_harm(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str 
     if at is None:
         o.refuse("forge_unreadable", f"when the release head {head[:12]} was committed couldn't be read")
         return
-    # as at rc: a merge time that can't be read counts as in the head, an event time as after it
+    # as at rc: a merge time that can't be read counts as in the head, an event time as after it. The head is
+    # usually its last PR's merge commit, dated a second or so before that PR's merged_at: the slack keeps that PR in
+    # (one merged just after the head is judged too, which can only refuse)
     found = []
-    for e in [e for e in events if (_when(e["merged_at"]) or at) <= at]:
+    for e in [e for e in events if (_when(e["merged_at"]) or at) <= at + MERGED_AT_SLACK]:
         after = (_when(e["at"]) or now) > at
-        if not after and e["kind"] in BLOCKING_HARM and e.get("sha"):
+        if e["kind"] in BLOCKING_HARM and e.get("sha"):
             # a commit's date is when it was made, not when it reached dev (a merge commit keeps its branch's
-            # dates): a revert or fix-forward dated before the head is in the release only if the head holds it
+            # dates, and a clock may run ahead): a revert or fix-forward is in the release only if the head holds
+            # it, whatever its date or a date that can't be read
             has = _read(o, f"whether the release head {head[:12]} holds {e['sha'][:12]}",
                         functools.partial(hub.contains, slug, head, e["sha"]))
             if has is None:
