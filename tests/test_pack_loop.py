@@ -909,6 +909,45 @@ def test_a_session_runs_on_its_routed_model_and_records_it(tmp_path, monkeypatch
     assert seen["model"] == o.model == "claude-x-1-0" and o.tier == "forced"
 
 
+def test_a_sessions_line_keeps_how_its_model_was_dealt(tmp_path, monkeypatch, set_comparisons):
+    """#1139: an analysis of the deal needs the arm's share, the hash's position and which config dealt it, as numbers:
+    the shares change by hand, and the reason text alone can't be summed."""
+    from auditor import comparisons
+
+    set_comparisons(OUTSIDE_COMPARISONS)
+    # a pack outside-low deals an outside arm, which repo r (never opted in) holds, so the trial takes it
+    pid = next(f"pack-r-{i:04x}" for i in range(500)
+               if comparisons.walk(f"pack-r-{i:04x}", "LOW").comparison.name == "outside-low")
+    o, _ = _work_one(tmp_path, monkeypatch, _p(pid, severity="LOW", title="Typo in a log line"))
+    deal = json.loads(json.dumps(asdict(o)))["deal"]  # the line is the outcome's fields
+    assert deal["tier"] == "LOW" and deal["config"] == comparisons.digest() and len(deal["config"]) == 12
+    *passed, last = deal["steps"]
+    assert [s["outcome"] for s in passed] == ["held"] and passed[0]["share"] == 0.1 and 0 <= passed[0]["position"] < 20
+    assert last["outcome"] == "dealt" and last["model"] == o.model and last["share"] == 0.5 and last["position"] in (0, 1)
+    assert (passed[0]["rule"], last["rule"]) == ("shares", "even")
+    # every arm's hold, not only the picked one's: r holds both outside arms, no Claude arm is held
+    assert set(passed[0]["holds"].values()) == {"opt_in"} and set(last["holds"].values()) == {""}
+    set_comparisons(OUTSIDE_COMPARISONS.replace("share_pct: 10}", "share_pct: 20}", 1))
+    assert comparisons.digest() != deal["config"]  # another config, another digest
+    o, _ = _work_one(tmp_path, monkeypatch, _p(pid, severity="LOW"), model="claude-x-1-0")
+    assert o.deal == {}  # a forced session was dealt by no one
+
+
+def test_a_deal_records_the_hold_of_every_arm_the_hash_did_not_pick(outside, monkeypatch):
+    """#1139: which arms a pack could have reached, whichever the hash chose. Grok deals it while Neon's key is
+    unset that night: a runtime hold no config shows, so only the line can say Neon's arm had none of these packs."""
+    from auditor import comparisons
+
+    monkeypatch.delenv("GEMINI_API_KEY")
+    pid = next(f"pack-{i:04x}" for i in range(2000)
+               if (s := comparisons.walk(f"pack-{i:04x}", "LOW").steps[0]).arm and s.arm.agent == "fix-loop:grok-4.7")
+    r = pack_loop.route(_p(pid, severity="LOW", title=PLAIN))
+    step = r.deal["steps"][0]
+    assert r.model == "xai/grok-4.7" and step["outcome"] == "dealt"
+    assert step["holds"] == {"fix-loop:gemini-4-neon": "key", "fix-loop:grok-4.7": ""}
+    assert set(step["holds"].values()) <= {"", "stopped", *pack_loop.HOLD_CODES}
+
+
 def test_a_ci_fix_runs_on_the_model_that_opened_the_pr(tmp_path):
     out = tmp_path / "out"
     _follow(out, {"u/h": {"model": pack_loop.HAIKU}, "u/old": {}})
