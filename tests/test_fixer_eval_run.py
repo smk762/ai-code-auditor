@@ -43,3 +43,41 @@ def test_up_returns_once_the_proxy_stays_running(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(fr.time, "monotonic", lambda: float(next(clock)))
     fr.up(_args(tmp_path), "claude-opus-5-5")
     assert sum(c[:2] == ["docker", "inspect"] for c in calls) >= 2  # polled through the settle window
+
+
+def _venv_task(tmp_path: Path, venv: str):
+    import types
+    cache = tmp_path / "tasks" / "venvs" / "r"
+    (cache / ".venv-abc" / "bin").mkdir(parents=True)
+    (cache / ".uv-python").mkdir()
+    (cache / ".venv-other").mkdir()
+    return argparse.Namespace(tasks=tmp_path / "tasks"), types.SimpleNamespace(repo="r", venv=venv), cache
+
+
+def _record_copies(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Path, Path]]:
+    copies: list[tuple[Path, Path]] = []
+    monkeypatch.setattr(fr.shutil, "copytree", lambda src, dst, **kw: copies.append((Path(src), Path(dst))))
+    return copies
+
+
+def test_venv_copy_takes_an_absolute_env_relative_to_the_cache(monkeypatch: pytest.MonkeyPatch,
+                                                               tmp_path: Path) -> None:
+    """pack-ai-code-auditor-7c5e7f0c81: an absolute task.venv (as _record_env writes for an interpreter it can't
+    relate to the cache) gave the name "/", so the copy targeted the filesystem root and missed the env."""
+    args, task, cache = _venv_task(tmp_path, "")
+    task.venv = str(cache / ".venv-abc" / "bin" / "python")
+    copies = _record_copies(monkeypatch)
+    dest = tmp_path / "out"
+    fr.venv_copy(args, task, dest)
+    assert sorted(d.name for _, d in copies) == [".uv-python", ".venv-abc"]
+    assert all(d.parent == dest and s.parent == cache for s, d in copies)
+
+
+@pytest.mark.parametrize("venv", ["/usr/bin/python3", "../../etc/x", "/"])
+def test_venv_copy_refuses_an_env_outside_the_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                    venv: str) -> None:
+    args, task, _ = _venv_task(tmp_path, venv)
+    copies = _record_copies(monkeypatch)
+    with pytest.raises(ValueError, match="outside"):
+        fr.venv_copy(args, task, tmp_path / "out")
+    assert copies == []
