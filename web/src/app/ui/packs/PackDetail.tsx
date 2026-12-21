@@ -4,11 +4,16 @@ import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { AppLink } from "@/components/AppLink";
 import { HandoffBox, useHandoff } from "@/components/Handoff";
 import { Markdown } from "@/components/Markdown";
-import { Badge, Card, Grid, Severity, StaleNote, Waiting } from "@/components/ui";
+import { Badge, Card, Grid, InfoTip, Severity, StaleNote, Waiting } from "@/components/ui";
+import { ViewData } from "@/components/ViewData";
 import { type Json, send, useApi } from "@/lib/api";
 import { ago, int, when, words } from "@/lib/format";
+import type { Term } from "@/lib/glossary";
 import { findingUrl, packsUrl, packUrl, repoUrl, runUrl } from "@/lib/links";
-import { ACTIVE, PackPrs, PackStatus, type Status, STATUSES, WikiLinks } from "./parts";
+import { css, neutral } from "@/lib/palette";
+import type { Column } from "@/lib/table";
+import { GROUP_TOKEN, groupOf } from "../work/show";
+import { ACTIVE, PackPrs, PackStatus, type Status, STATUS_TERM, STATUSES, WikiLinks } from "./parts";
 
 type Detail = Json<"/audit/packs/{pack_id}/detail.json">;
 
@@ -57,40 +62,61 @@ function StatusForm({ pack, onSaved }: { pack: Detail; onSaved: (status: string)
         value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} />
       <p className="hint">
         Needs the API token or auth code. The note is kept in the history. A pack resolves through{" "}
-        <span className="mono">validate_patch</span> with evidence; resolving it here is your override, and the{" "}
-        <span className="mono">evidence.direct_resolve</span> gate counts it.
+        <span className="mono">validate_patch</span> with evidence<InfoTip term="evidence" />; resolving it here is your
+        override<InfoTip term="direct_resolve" label="About resolving by override" />.
       </p>
     </form>
   );
 }
 
+type Step = Detail["history"][number];
+const STEP: Column<Step>[] = [
+  { key: "at", label: "When", render: (h) => when(h.at) },
+  { key: "status", label: "Status", render: (h) => words(h.status) },
+  { key: "agent", label: "By", info: "The agent whose token made the change, when one did." },
+  { key: "note", label: "Note", wide: true },
+];
+
+/** The pack's path as a timeline, the newest step first; the same steps are a table behind the link. */
 function History({ rows }: { rows: Detail["history"] }) {
   if (!rows.length) return <p className="muted">No status changes yet.</p>;
+  const newest = [...rows].reverse();
   return (
-    <div className="table-wrap"><table aria-label="Status history">
-      <thead><tr><th>When</th><th>Status</th><th>Note</th></tr></thead>
-      <tbody>
-        {[...rows].reverse().map((h, i) => (
-          <tr key={`${h.at}:${i}`}>
-            <td title={h.at}>{ago(h.at)}</td><td>{words(h.status)}</td>
-            <td>{h.note}{h.agent && <div className="muted mono">{h.agent}</div>}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table></div>
+    <>
+      <ol className="timeline" aria-label="Status history">
+        {newest.map((h, i) => {
+          const group = groupOf(h.status);
+          return (
+            <li key={`${h.at}:${i}`}>
+              <i aria-hidden="true" style={{ background: css(group ? GROUP_TOKEN[group] : neutral()) }} />
+              <div><b>{words(h.status)}</b> <span className="muted" title={when(h.at)}>{ago(h.at)}</span>{h.agent && <span className="muted mono"> · {h.agent}</span>}</div>
+              {h.note && <div className="note">{h.note}</div>}
+            </li>
+          );
+        })}
+      </ol>
+      <div className="chart-foot"><div /><ViewData id="history" title="Status history" columns={STEP} rows={newest} note="Every status change, the newest first" /></div>
+    </>
   );
 }
 
 const PROOF: Record<string, string> = {
   repro: "fails on dev, passes with the fix", tests: "tests ran", test_only: "test-only change", non_code: "docs/config only",
-  waiver: "waived", none: "missing",
+  structure: "violation gone, tests ran", waiver: "waived", none: "missing",
+};
+const PROOF_TERM: Record<string, Term> = {
+  repro: "repro", tests: "evidence_tests", test_only: "evidence_test_only", non_code: "evidence_non_code", structure: "evidence_structure",
+  waiver: "waiver", none: "unverified",
 };
 
 /** What validate_patch saw when it last judged this pack: why it resolved, or what's missing. */
 function EvidenceCard({ ev }: { ev: NonNullable<Detail["evidence"]> }) {
+  const term = PROOF_TERM[ev.kind];
   return (
-    <Card title="Evidence">
-      <p><span className={`status ${ev.kind === "none" ? "warn" : "ok"}`}>{PROOF[ev.kind] ?? words(ev.kind)}</span> <span className="muted" title={ev.at}>{ago(ev.at)}</span></p>
+    <Card title="Evidence" term="evidence">
+      <p><span className={`status ${ev.kind === "none" ? "warn" : "ok"}`}>{PROOF[ev.kind] ?? words(ev.kind)}</span>
+        {term && <InfoTip term={term} label={`About ${PROOF[ev.kind] ?? words(ev.kind)}`} />}{" "}
+        <span className="muted" title={ev.at}>{ago(ev.at)}</span></p>
       {ev.reason && <p>{ev.reason}</p>}
       {ev.waiver && <p><b>Waiver:</b> {ev.waiver}</p>}
       {!!ev.repro.length && <><p><b>Tests that prove it</b></p><ul>{ev.repro.map((t) => <li key={t} className="mono">{t}</li>)}</ul></>}
@@ -110,13 +136,14 @@ function EvidenceCard({ ev }: { ev: NonNullable<Detail["evidence"]> }) {
 function GuardCard({ guard }: { guard: NonNullable<Detail["guard"]> }) {
   const open = guard.children.filter((c) => ACTIVE.includes(c.status)).length;
   return (
-    <Card title={`Guard for ${words(guard.class_id)} (${guard.guard_type})`}>
+    <Card title={`Guard for ${words(guard.class_id)} (${guard.guard_type})`} term="guard">
       <p><b>Guards</b></p>
       {!guard.guards.length ? <p className="muted">None recorded yet.</p> : (
         <ul>{guard.guards.map((g) => (
           <li key={g.repo}>
             <b>{g.repo}</b> <span className="mono">{g.commit.slice(0, 10)}</span>{" "}
             <span className={`status ${g.status === "proven" ? "ok" : g.status === "failed" ? "warn" : ""}`}>{words(g.status)}</span>
+            {g.status === "proven" && <InfoTip term="guard_proven" label="About proven" />}
             {g.note && <div className="muted">{g.note}</div>}
           </li>
         ))}</ul>
@@ -125,7 +152,7 @@ function GuardCard({ guard }: { guard: NonNullable<Detail["guard"]> }) {
         <summary>Findings: {int(open)} open of {int(guard.children.length)}</summary>
         <ul className="plain">{guard.children.map((c) => (
           <li key={c.id}><Severity value={c.severity} /> <PackLink id={c.id}>{c.title || c.id}</PackLink>
-            <div className="muted">{c.repo} · {c.path}:{c.line} · {words(c.status)}{c.exception && " · guard can't express it"}</div></li>
+            <div className="muted">{c.repo} · {c.path}:{c.line} · {words(c.status)}{c.exception && <> · guard can&apos;t express it<InfoTip term="class_exception" label="About guard can't express it" /></>}</div></li>
         ))}</ul>
       </details>
     </Card>
@@ -141,10 +168,10 @@ function Similar({ id }: { id: string }) {
   return (
     <details>
       <summary>Similar past findings ({int(data.matches.length)}){area?.any && <> <Badge>area came back</Badge></>}</summary>
-      <p className="hint">Packs resolved in this repo before this one was found, close in meaning (cosine distance). Candidates only: they change no status or metric.</p>
+      <p className="hint">Packs resolved in this repo before this one was found, close in meaning (cosine distance<InfoTip term="cosine_distance" />). Candidates only: they change no status or metric.</p>
       {area?.any && (
         <p className="hint">
-          Area came back: this file had a close finding resolved before this one was found, so the fix may need a sweep, not a patch.
+          Area came back<InfoTip term="came_back" label="About area came back" />: this file had a close finding resolved before this one was found, so the fix may need a sweep, not a patch.
           Same file within distance {area.threshold}: {area.precision == null ? "?" : Math.round(area.precision * 100)}% of {int(area.n)} labelled
           pairs were the same issue or area, on the labels this threshold was chosen from, not a held-out set. Evidence only.
         </p>
@@ -178,7 +205,7 @@ export function PackDetail({ id, compact = false, onSaved, gone }: {
   const where = pack.path ? `${pack.path}${pack.line ? `:${pack.line}` : ""}` : "";
 
   const work = (
-    <Card title={<>Status: <PackStatus value={pack.status} /></>}>
+    <Card title={<>Status: <PackStatus value={pack.status} /></>} term={STATUS_TERM[pack.status as Status]}>
       {pack.status === "open" && pack.layer !== "world_model" && (
         <p><button type="button" className="primary" disabled={handoff.busy} onClick={() => void handOff([pack.id])}>Copy agent instruction</button></p>
       )}
@@ -196,15 +223,15 @@ export function PackDetail({ id, compact = false, onSaved, gone }: {
         {pack.run_id && pack.finding?.run_id !== pack.run_id && <><dt>Found by</dt><dd className="mono">{pack.run_id}</dd></>}
         {pack.finding && <><dt>Run</dt><dd><a href={runUrl(pack.finding.run_id)} className="mono">{pack.finding.run_id}</a></dd></>}
         {pack.finding_class && (
-          <><dt>Class</dt><dd>
+          <><dt>Class<InfoTip term="finding_class" label="About class" /></dt><dd>
             <AppLink href={packsUrl({ cls: pack.finding_class })}>{words(pack.finding_class)}</AppLink>
-            {pack.class_unverified && <span className="muted" title="Given by the three-model classifier, which agreed with hand labels on about 55% of fresh findings"> (model-given, unverified)</span>}
-            {pack.class_parent && <> · guard task: <PackLink id={pack.class_parent} /></>}
+            {pack.class_unverified && <><span className="muted"> (model-given, unverified)</span><InfoTip term="class_unverified" label="About model-given classes" /></>}
+            {pack.class_parent && <> · guard task<InfoTip term="guard" />: <PackLink id={pack.class_parent} /></>}
             {pack.class_exception && <div className="muted">Still reported after the guard merged, so it stays open: {pack.class_exception}</div>}
           </dd></>
         )}
-        {pack.duplicate_of && <><dt>Duplicate of</dt><dd><PackLink id={pack.duplicate_of} /></dd></>}
-        {pack.recurrence_of && <><dt>Came back after</dt><dd><PackLink id={pack.recurrence_of} /></dd></>}
+        {pack.duplicate_of && <><dt>Duplicate of<InfoTip term="duplicate_pack" label="About duplicates" /></dt><dd><PackLink id={pack.duplicate_of} /></dd></>}
+        {pack.recurrence_of && <><dt>Came back after<InfoTip term="recurrence" label="About coming back" /></dt><dd><PackLink id={pack.recurrence_of} /></dd></>}
         <dt>Wiki</dt><dd><WikiLinks repo={pack.repo} pages={pack.wiki} /></dd>
       </dl>
       <Similar id={pack.id} />
@@ -227,7 +254,7 @@ export function PackDetail({ id, compact = false, onSaved, gone }: {
         <h1>{pack.title}</h1>
         <div className="sub">
           <Severity value={pack.severity} /> · <AppLink href={repoUrl(pack.repo)}>{pack.repo}</AppLink>
-          {where && <> · <span className="mono">{where}</span></>} · {words(pack.kind)} · score {pack.score.toFixed(2)}
+          {where && <> · <span className="mono">{where}</span></>} · {words(pack.kind)}<InfoTip term="kind" /> · score {pack.score.toFixed(2)}<InfoTip term="score" />
           {pack.detected_at && <> · <span title={when(pack.detected_at)}>found {ago(pack.detected_at)}</span></>}
           <div><span className="mono">{pack.id}</span> · <a href={api}>JSON</a> · <a href={`${api}/brief`}>brief (markdown)</a></div>
         </div>

@@ -1,16 +1,18 @@
 "use client";
-import type { ChartConfiguration } from "chart.js";
-import { useCallback } from "react";
-import { Chart, token } from "@/components/Chart";
+import { ChartCard } from "@/components/ChartCard";
 import { RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
 import { Pager } from "@/components/Pager";
-import { Card, Delta, Empty, Grid, Kpi, PageHead, Pick, Severity, StaleNote, Waiting } from "@/components/ui";
+import { Card, Delta, Empty, Grid, Kpi, PageHead, Pick, Severity, StaleNote, Th, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
+import { stackedBars } from "@/lib/charts";
 import { ago, int, when } from "@/lib/format";
 import { packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
+import type { Column } from "@/lib/table";
+import { repoWork } from "../marks";
 import { PackPanel, PackStatus, place, PrLink } from "../packs";
-import { RepoPick, RepoTable, useRepo } from "../repo";
+import { RepoPick, useRepo } from "../repo";
+import { GROUP_LABEL, GROUP_TOKEN, OPEN_WORK } from "../show";
 import { backlogChange, day, openOf, OUTCOMES, recent, totalOf } from "./trend";
 import "../work.css";
 
@@ -35,7 +37,7 @@ export function HistoryPage() {
       </PageHead>
       {data && <StaleNote error={error} />}
       {!data ? <section className="card"><Waiting error={error} /></section>
-        : !repo ? <section className="card">{data.repos.length ? <RepoTable repos={data.repos} onChange={pickRepo} /> : <Empty>No packs yet: the nightly audit writes them.</Empty>}</section>
+        : !repo ? <Grid><Repos repos={data.repos} /></Grid>
           : <Trend data={data} />}
       {repo && (
         <Grid>
@@ -47,7 +49,11 @@ export function HistoryPage() {
             {list.data && <StaleNote error={list.error} />}
             {!list.data ? <Waiting error={list.error} /> : !list.data.rows.length ? <Empty>No closed packs{f.outcome ? " with this outcome" : ""}.</Empty> : (
               <div className="table-wrap"><table className="rows">
-                <thead><tr><th>Moved</th><th>Outcome</th><th>Pack</th><th>Severity</th><th>Kind</th><th>Location</th></tr></thead>
+                <thead><tr>
+                  <Th info="When the pack moved to the status it closed with.">Moved</Th>
+                  <Th info="How the pack closed: resolved with a fix that showed its evidence, wontfix by a decision, a duplicate of another pack, or obsolete because the scanners stopped reporting it.">Outcome</Th>
+                  <Th term="pack">Pack</Th><Th term="severity">Severity</Th><Th term="kind">Kind</Th><Th>Location</Th>
+                </tr></thead>
                 <tbody>
                   {list.data.rows.map((r) => (
                     <tr key={r.id} {...rowProps(panel, r.id)}>
@@ -71,78 +77,63 @@ export function HistoryPage() {
   );
 }
 
+/** With no repo picked: where the open work is, and the way to a repo's own history. */
+function Repos({ repos }: { repos: History["repos"] }) {
+  const by = repoWork(repos, { href: (r) => `/ui/work/history?repo=${encodeURIComponent(r)}` });
+  return (
+    <ChartCard title="Open work by repo" hint="Pick a repo above for its trend and its closed packs." empty="No packs yet: the nightly audit writes them."
+      info="Packs still to close in each repo: to do, in flight and unverified, as the pack index has them now."
+      label={by.label} chart={by.chart} data={{ id: "repos", columns: by.columns, rows: by.rows, keyOf: (r) => r.repo, note: "Open packs, the repo with the most first" }} />
+  );
+}
+
+type Week = History["closed"][number];
+type Night = History["backlog"][number];
+const WEEK: Column<Week>[] = [
+  { key: "week", label: "Week of", render: (w) => day(w.week) },
+  { key: "resolved", label: "Resolved", num: true, term: "resolved" },
+  { key: "wontfix", label: "Wontfix", num: true, term: "wontfix" },
+  { key: "obsolete", label: "Obsolete", num: true, term: "obsolete" },
+  { key: "total", label: "Total", num: true, value: totalOf },
+];
+const NIGHT: Column<Night>[] = [
+  { key: "date", label: "Night", render: (n) => day(n.date) },
+  { key: "todo", label: "To do", num: true, term: "todo" },
+  { key: "in_flight", label: "In flight", num: true, term: "in_flight" },
+  { key: "unverified", label: "Unverified", num: true, term: "unverified" },
+  { key: "open", label: "Open", num: true, value: openOf },
+];
+
 function Trend({ data }: { data: History }) {
   const { closed, backlog, repo } = data;
   const four = recent(closed, 4);
   const change = backlogChange(backlog, 28);
   const now = backlog.at(-1);
-
-  const bars = useCallback((): ChartConfiguration => ({
-    type: "bar",
-    data: {
-      labels: closed.map((w) => day(w.week)),
-      datasets: OUTCOMES.map(([o, color]) => ({ label: o, data: closed.map((w) => w[o]), backgroundColor: token(color), maxBarThickness: 28 })),
-    },
-    options: {
-      interaction: { mode: "index", intersect: false },
-      scales: { x: { stacked: true, grid: { display: false }, ticks: { maxRotation: 0, autoSkipPadding: 14 } }, y: { stacked: true, beginAtZero: true, ticks: { precision: 0 } } },
-      plugins: {
-        legend: { position: "bottom", labels: { boxWidth: 10, boxHeight: 10 } },
-        tooltip: { callbacks: { title: (i) => `Week of ${i[0]?.label ?? ""}`, footer: (i) => `total: ${int(i.reduce((a, x) => a + (x.parsed.y ?? 0), 0))}` } },
-      },
-    },
-  }), [closed]);
-  const line = useCallback((): ChartConfiguration => ({
-    type: "line",
-    data: {
-      labels: backlog.map((n) => day(n.date)),
-      datasets: [{ label: "open", data: backlog.map(openOf), borderColor: token("--series-7"), backgroundColor: token("--series-7"), borderWidth: 2, pointRadius: 2 }],
-    },
-    options: {
-      interaction: { mode: "index", intersect: false },
-      scales: { x: { grid: { display: false }, ticks: { maxRotation: 0, autoSkipPadding: 14 } }, y: { beginAtZero: true, ticks: { precision: 0 } } },
-      plugins: {
-        legend: { display: false },
-        tooltip: { callbacks: { afterBody: (i) => {
-          const n = backlog[i[0]?.dataIndex ?? -1];
-          return n ? [`to do: ${int(n.todo)}`, `in flight: ${int(n.in_flight)}`, `unverified: ${int(n.unverified)}`] : [];
-        } } },
-      },
-    },
-  }), [backlog]);
-
   return (
     <>
       <Grid label="Headline numbers">
-        <Kpi span={4} label="Resolved, last 4 weeks" value={int(four.resolved)} note="closed with a fix" />
-        <Kpi span={4} label="Dismissed, last 4 weeks" value={int(four.wontfix + four.obsolete)} note="wontfix or obsolete" />
+        <Kpi span={4} label="Resolved, last 4 weeks" value={int(four.resolved)} note="closed with a fix" term="resolved" />
+        <Kpi span={4} label="Dismissed, last 4 weeks" value={int(four.wontfix + four.obsolete)} note="wontfix or obsolete"
+          info="Packs closed without a fix: someone decided against fixing it (wontfix), or the scanners stopped reporting it (obsolete)." />
         <Kpi span={4} label="Open at the last count" value={now ? int(openOf(now)) : "—"}
-          note={change ? <><Delta n={change.by} /> since {day(change.since)}</> : "to do, in flight and unverified"} />
+          note={change ? <><Delta n={change.by} /> since {day(change.since)}</> : "to do, in flight and unverified"}
+          info="Packs still to close at the latest nightly count: to do, in flight and unverified together." />
       </Grid>
       <Grid>
-        <Card span={7} title="Closed per week" hint="Packs that moved to resolved, wontfix or obsolete, by the week they moved.">
-          {!closed.length ? <Empty>No closures recorded yet: the trend is written by the nightly trust refresh.</Empty> : (
-            <>
-              <Chart make={bars} label={`Packs closed per week in ${repo}, by outcome`} />
-              <details className="tbl"><summary>Show as table</summary><div className="table-wrap"><table>
-                <thead><tr><th>Week of</th>{OUTCOMES.map(([o]) => <th key={o} className="num">{o}</th>)}<th className="num">Total</th></tr></thead>
-                <tbody>{closed.toReversed().map((w) => <tr key={w.week}><td>{day(w.week)}</td>{OUTCOMES.map(([o]) => <td key={o} className="num">{int(w[o])}</td>)}<td className="num"><b>{int(totalOf(w))}</b></td></tr>)}</tbody>
-              </table></div></details>
-            </>
-          )}
-        </Card>
-        <Card span={5} title="Open work over time" hint="To do, in flight and unverified, counted each night.">
-          {backlog.length < 2 ? (
-            <Empty>{backlog[0] ? `Counting since ${day(backlog[0].date)}: the line starts after the second night.` : "Counted each night from the next trust refresh."} Packs
-              never touched carry no date they were opened, so earlier nights aren&apos;t reconstructed.</Empty>
-          ) : <Chart make={line} label={`Open packs per night in ${repo}`} />}
-          {!!backlog.length && (
-            <details className="tbl"><summary>Show as table</summary><div className="table-wrap"><table>
-              <thead><tr><th>Night</th><th className="num">To do</th><th className="num">In flight</th><th className="num">Unverified</th><th className="num">Open</th></tr></thead>
-              <tbody>{backlog.toReversed().map((n) => <tr key={n.date}><td>{day(n.date)}</td><td className="num">{int(n.todo)}</td><td className="num">{int(n.in_flight)}</td><td className="num">{int(n.unverified)}</td><td className="num"><b>{int(openOf(n))}</b></td></tr>)}</tbody>
-            </table></div></details>
-          )}
-        </Card>
+        <ChartCard span={7} title="Closed per week" hint="Packs that left the backlog, by the week they moved and how they closed."
+          info="Each bar is a week, named by the day it starts. A pack counts in the week it moved to resolved, wontfix or obsolete."
+          empty="No closures recorded yet: the trend is written by the nightly trust refresh."
+          label={`Packs closed per week in ${repo}, by outcome`}
+          chart={stackedBars({ labels: closed.map((w) => day(w.week)), format: int, series: OUTCOMES.map((o) => ({ label: GROUP_LABEL[o], colour: GROUP_TOKEN[o], values: closed.map((w) => w[o]) })) })}
+          data={{ id: "closed", columns: WEEK, rows: closed.toReversed(), keyOf: (w) => w.week, note: "Packs closed per week, the newest week first" }} />
+        <ChartCard span={5} title="Open work over time" hint="The backlog each night, split by where its packs stand."
+          info="Counted once a night. Packs never touched carry no date they were opened, so nights before the counting began aren't reconstructed."
+          empty="Counted each night from the next trust refresh."
+          label={`Open packs per night in ${repo}, split into to do, in flight and unverified`}
+          chart={stackedBars({ labels: backlog.map((n) => day(n.date)), format: int, series: OPEN_WORK.map((g) => ({ label: GROUP_LABEL[g], colour: GROUP_TOKEN[g], values: backlog.map((n) => n[g as "todo"]) })) })}
+          data={{ id: "backlog", columns: NIGHT, rows: backlog.toReversed(), keyOf: (n) => n.date, note: "Open packs per night, the newest night first" }}>
+          {backlog.length === 1 && backlog[0] && `Counting since ${day(backlog[0].date)}: a trend shows from the second night.`}
+        </ChartCard>
       </Grid>
     </>
   );

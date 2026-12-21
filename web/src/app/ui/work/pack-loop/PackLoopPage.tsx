@@ -1,15 +1,25 @@
 "use client";
 import { ExtLink } from "@/components/AppLink";
+import { ChartCard } from "@/components/ChartCard";
 import { CopyLine } from "@/components/Handoff";
 import { RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
-import { Card, Empty, Grid, Kpi, PageHead, Severity, StaleNote, Waiting } from "@/components/ui";
+import { StackBar } from "@/components/StackBar";
+import { Card, Empty, Grid, InfoTip, Kpi, PageHead, Severity, StaleNote, Th, Waiting } from "@/components/ui";
+import { ViewData } from "@/components/ViewData";
 import { apiUrl, type Json, useApi } from "@/lib/api";
+import { stackedBars } from "@/lib/charts";
 import { ago, int, money, plural, when, words } from "@/lib/format";
 import { packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
+import { neutral } from "@/lib/palette";
+import type { Column } from "@/lib/table";
+import { STATUSES } from "../../packs/parts";
+import { day, modelLabel, modelToken } from "../../usage/format";
 import { PackPanel, PackStatus, PrLink } from "../packs";
 import { RepoPick, useRepo } from "../repo";
+import { GROUP_TOKEN, groupOf } from "../show";
 import { useTyped } from "../typed";
+import { acrossBilling, modelsOf, nightsInOrder } from "./nights";
 import { ProviderErrors } from "./ProviderErrors";
 import "../work.css";
 
@@ -19,7 +29,7 @@ type Run = NonNullable<Loop["last"]>;
 export function PackLoopPage() {
   const { data, error } = useApi("/audit/pack-loop.json", undefined, { poll: 60_000 });
   const last = data?.last;
-  const ids = last ? [...new Set([...last.outcomes, ...last.preflight].map((o) => o.id).filter((id) => id !== null))] : undefined;
+  const ids = last ? [...new Set(last.outcomes.map((o) => o.id).filter((id) => id !== null))] : undefined;
   const panel = useListPanel("pack-loop", ids, packUrl);
   return (
     <div className="work-page">
@@ -27,16 +37,45 @@ export function PackLoopPage() {
       {data && <StaleNote error={error} />}
       {!data ? <section className="card"><Waiting error={error} /></section> : !last ? <section className="card"><Empty>No run report yet.</Empty></section> : <LastRun run={last} panel={panel} />}
       <Grid>
-        <ClearPacks />
         {data && <Nights days={data.days} />}
         <ProviderErrors />
       </Grid>
-      <Grid>
+      <div className="part"><h2>Hand work to your own agent</h2><InfoTip term="work_handoff" label="About handing work to an agent" /></div>
+      <Grid label="Agent hand-offs">
+        <ClearPacks />
         <Unblock />
       </Grid>
       <SidePanel panel={panel} label="Pack">{(id) => <PackPanel id={id} />}</SidePanel>
     </div>
   );
+}
+
+type Outcome = Run["outcomes"][number];
+type Skip = Run["preflight"][number];
+type CiFix = Run["ci"][number];
+const packCell = (id: string | null) => (id ? <a href={packUrl(id)} className="mono">{id}</a> : "—");
+const SKIPPED: Column<Skip>[] = [
+  { key: "id", label: "Pack", term: "pack", render: (s) => packCell(s.id) },
+  { key: "repo", label: "Repo" },
+  { key: "why", label: "Why it was skipped", wide: true, info: "The pre-flight's reason: the file or the cited lines are gone from dev, or the finding's scanner rule is no longer run or was held for the night." },
+];
+const CI: Column<CiFix>[] = [
+  { key: "url", label: "PR", render: (c) => <ExtLink href={c.url}>{c.url ?? "—"}</ExtLink> },
+  { key: "state", label: "CI was", info: "What the loop found on the pull request, such as red checks or a conflict with dev.", render: (c) => words(c.state) },
+  { key: "action", label: "Did", info: "What the loop did about it.", render: (c) => words(c.action) },
+  { key: "cost_usd", label: "Cost", num: true, render: (c) => money(c.cost_usd) },
+];
+
+/** How the run's sessions left their packs, as one bar: the statuses in the order a pack moves through them. */
+function OutcomeSplit({ outcomes }: { outcomes: readonly Outcome[] }) {
+  const counts: Record<string, number> = {};
+  for (const o of outcomes) counts[o.status_after || "unknown"] = (counts[o.status_after || "unknown"] ?? 0) + 1;
+  const known = (STATUSES as readonly string[]).filter((st) => counts[st]);
+  const parts = [...known, ...Object.keys(counts).filter((st) => !known.includes(st)).sort()].map((st) => {
+    const group = groupOf(st);
+    return { key: st, label: words(st).replace(/^./, (c) => c.toUpperCase()), color: group ? GROUP_TOKEN[group] : neutral() };
+  });
+  return <div className="split"><StackBar parts={parts} counts={counts} legend /></div>;
 }
 
 function LastRun({ run, panel }: { run: Run; panel: ReturnType<typeof useListPanel> }) {
@@ -46,42 +85,52 @@ function LastRun({ run, panel }: { run: Run; panel: ReturnType<typeof useListPan
   return (
     <>
       <Grid label="Last run">
-        <Kpi label="Last run" value={ago(run.started_at)} note={`stopped: ${run.stopped || "not recorded"}`} />
-        <Kpi label="Packs worked" value={int(run.outcomes.length)} note={`of ${int(run.eligible)} it could take`} />
-        <Kpi label="Resolved" value={int(resolved)} note={`${plural(prs, "PR")} opened`} />
-        <Kpi label="Spent" value={money(run.spent)} note={run.ci.length ? `${plural(run.ci.length, "CI fix session")} included` : "no CI fix sessions"} />
+        <Kpi label="Last run" value={ago(run.started_at)} note={`stopped: ${run.stopped || "not recorded"}`}
+          info="When the loop last started, and why it stopped: its pack limit, the night's budget, the deadline, nothing left to try, or too many sessions in a row ending without a decision." />
+        <Kpi label="Packs worked" value={int(run.outcomes.length)} note={`of ${int(run.eligible)} it could take`} term="loop_eligible" />
+        <Kpi label="Resolved" value={int(resolved)} note={`${plural(prs, "PR")} opened`} term="resolved" />
+        <Kpi label="Spent" value={money(run.spent)} note={run.ci.length ? `${plural(run.ci.length, "CI fix session")} included` : "no CI fix sessions"}
+          info="What the run's sessions cost, one paid session per pack. A plan-billed session's figure is the tool's own estimate, not money." />
       </Grid>
       <Grid>
-        <Card title="What the last run did" hint={`Started ${when(run.started_at)}.`}>
+        <Card title="What the last run did" hint={`Started ${when(run.started_at)}. One session per pack, in the order they ran.`}
+          info="Each row is one session. The bar counts the packs by the status their session left them in.">
           {!run.outcomes.length ? <Empty>No session ran.</Empty> : (
-            <div className="table-wrap"><table className="rows">
-              <thead><tr><th>Pack</th><th>Severity</th><th>After</th><th className="num">Cost</th><th className="num">Min</th><th>Result</th></tr></thead>
-              <tbody>
-                {run.outcomes.map((o, i) => (
-                  <tr key={`${o.id}:${i}`} {...(o.id ? rowProps(panel, o.id) : {})}>
-                    <td className="title">{name(o.id, o.title || o.id || "—")}<div className="muted mono">{[o.repo, o.model].filter(Boolean).join(" · ")}</div></td>
-                    <td>{o.severity ? <Severity value={o.severity} /> : "—"}</td>
-                    <td className="nowrap"><PackStatus value={o.status_after} /><PrLink url={o.pr_url} /></td>
-                    <td className="num">{money(o.cost_usd)}</td><td className="num">{o.minutes}</td>
-                    <td className="muted why">{o.result}{!!o.breaches.length && <div className="status warn">{o.breaches.join("; ")}</div>}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table></div>
+            <>
+              <OutcomeSplit outcomes={run.outcomes} />
+              <div className="table-wrap"><table className="rows">
+                <thead><tr>
+                  <Th term="pack">Pack</Th><Th term="severity">Severity</Th>
+                  <Th info="The pack's status when its session ended. Only the server's check of the patch resolves a pack.">After</Th>
+                  <Th num info="What the session cost. A plan-billed session's figure is the tool's own estimate, not money.">Cost</Th>
+                  <Th num info="Minutes the session ran.">Min</Th>
+                  <Th info="The session's own closing line, and under it any breach of the loop's rules on running tests, read from its transcript.">Result</Th>
+                </tr></thead>
+                <tbody>
+                  {run.outcomes.map((o, i) => (
+                    <tr key={`${o.id}:${i}`} {...(o.id ? rowProps(panel, o.id) : {})}>
+                      <td className="title">{name(o.id, o.title || o.id || "—")}<div className="muted mono">{[o.repo, o.model, o.billing === "plan" ? "plan-billed" : ""].filter(Boolean).join(" · ")}</div></td>
+                      <td>{o.severity ? <Severity value={o.severity} /> : "—"}</td>
+                      <td className="nowrap"><PackStatus value={o.status_after} /><PrLink url={o.pr_url} /></td>
+                      <td className="num">{money(o.cost_usd)}</td><td className="num">{o.minutes}</td>
+                      <td className="muted why">{o.result}{!!o.breaches.length && <div className="status warn">{o.breaches.join("; ")}</div>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table></div>
+            </>
           )}
-          {!!run.preflight.length && (
-            <details className="tbl"><summary>{plural(run.preflight.length, "pack")} skipped before a session, at no cost</summary>
-              <div className="table-wrap"><table><thead><tr><th>Pack</th><th>Why</th></tr></thead><tbody>
-                {run.preflight.map((s, i) => <tr key={`${s.id}:${i}`}><td className="mono">{name(s.id, s.id ?? "—")}</td><td className="muted why">{s.why}</td></tr>)}
-              </tbody></table></div>
-            </details>
-          )}
-          {!!run.ci.length && (
-            <details className="tbl"><summary>{plural(run.ci.length, "CI fix session")}</summary>
-              <div className="table-wrap"><table><thead><tr><th>PR</th><th>CI was</th><th>Did</th><th className="num">Cost</th></tr></thead><tbody>
-                {run.ci.map((c, i) => <tr key={`${c.url}:${i}`}><td className="mono"><ExtLink href={c.url}>{c.url ?? "—"}</ExtLink></td><td>{words(c.state)}</td><td>{words(c.action)}</td><td className="num">{money(c.cost_usd)}</td></tr>)}
-              </tbody></table></div>
-            </details>
+          {(!!run.preflight.length || !!run.ci.length) && (
+            <ul className="more">
+              {!!run.preflight.length && (
+                <li>{plural(run.preflight.length, "pack")} skipped at pre-flight, at no cost<InfoTip term="preflight" /> ·{" "}
+                  <ViewData id="preflight" title="Skipped at pre-flight" label="View skipped packs" columns={SKIPPED} rows={run.preflight} note="Packs the last run skipped before a session, at no cost" /></li>
+              )}
+              {!!run.ci.length && (
+                <li>{plural(run.ci.length, "CI fix session")}<InfoTip term="ci_fix_session" /> ·{" "}
+                  <ViewData id="ci" title="CI fix sessions" label="View CI fix sessions" columns={CI} rows={run.ci} note="Sessions the last run started on agent pull requests" /></li>
+              )}
+            </ul>
           )}
         </Card>
       </Grid>
@@ -101,8 +150,8 @@ function ClearPacks() {
   const query = { severity: f.severity, count: f.count.trim(), repo: named ? repo : "" };
   const { data, error } = useApi("/audit/work/clear-packs", { query });
   return (
-    <Card span={7} title="Clear packs from your own agent"
-      hint="An interactive agent (Claude Code, Cursor) works the repo's packs one at a time, in the loop's order, until the count or nothing is left. Each pack it clears is one the paid loop doesn't work.">
+    <Card span={6} title="Clear packs from your own agent" hint="An interactive agent (Claude Code, Cursor) works the repo's packs one at a time, in the loop's order."
+      info="It goes on until the count is reached or nothing is left. Each pack it clears is one the paid loop doesn't work.">
       <div className="toolbar" role="group" aria-label="Clear packs">
         <RepoPick repos={repos.data?.repos ?? []} value={repo} onChange={choose} />
         <label>Severity{" "}
@@ -136,8 +185,8 @@ function ClearPacks() {
 function Unblock() {
   const { data, error } = useApi("/audit/work/unblock", undefined, { poll: 60_000 });
   return (
-    <Card span={12} title="Unblock agent PRs"
-      hint="Agent PRs that are red, conflict with dev, or wait only on the pre-merge review. Like works on like: only the agent that opened a PR fixes or reviews it, so an agent's list holds its own PRs alone.">
+    <Card span={6} title="Unblock agent PRs" hint="Agent PRs that are red, conflict with dev, or wait only on the pre-merge review."
+      info="Like works on like: only the agent that opened a PR fixes or reviews it, so an agent's list holds its own PRs alone.">
       {error && <p className="err" role="alert">{error}</p>}
       {!data ? !error && <Waiting /> : (
         <>
@@ -145,7 +194,12 @@ function Unblock() {
           <CopyLine text={data.instruction} label="Unblock instruction" />
           {!data.items.length ? <Empty>No agent PR is blocked.</Empty> : (
             <div className="table-wrap"><table>
-              <thead><tr><th>PR</th><th>Waits on</th><th>Opened by</th><th>Lease</th></tr></thead>
+              <thead><tr>
+                <Th>PR</Th>
+                <Th info="What blocks the pull request: red checks, a conflict with dev, or only the pre-merge review.">Waits on</Th>
+                <Th info="The agent that opened the pull request.">Opened by</Th>
+                <Th term="lease">Lease</Th>
+              </tr></thead>
               <tbody>
                 {data.items.map((i) => (
                   <tr key={i.url}>
@@ -168,24 +222,57 @@ function Unblock() {
   );
 }
 
+type Day = Loop["days"][number];
+const NIGHT: Column<Day>[] = [
+  { key: "date", label: "Night", render: (d) => day(d.date, true) },
+  { key: "sessions", label: "Sessions", num: true, info: "Sessions that ran and cost something, one per pack." },
+  { key: "resolved", label: "Resolved", num: true, term: "resolved" },
+  { key: "prs", label: "PRs", num: true, info: "Sessions that ended with a pull request open." },
+  { key: "spent", label: "Spent", num: true, render: (d) => money(d.spent) },
+  { key: "preflight_skipped", label: "Skipped at pre-flight", num: true, term: "preflight" },
+  { key: "attempts", label: "Attempts", num: true, info: "Sessions tried, counting the ones a plan refused for usage.", value: (d) => acrossBilling(d, "attempts") },
+  { key: "limited", label: "Refused", num: true, info: "Plan-billed sessions the plan refused for usage.", value: (d) => acrossBilling(d, "limited") },
+  { key: "errors", label: "Errors", num: true, info: "Sessions that ended in an error.", value: (d) => acrossBilling(d, "errors") },
+  { key: "mean_min", label: "Mean minutes", info: "Minutes per session, for each way the night's sessions were billed.",
+    value: (d) => Object.entries(d.by_billing).filter(([, b]) => b.mean_min != null).map(([k, b]) => `${k} ${b.mean_min}`).join(" · ") },
+];
+const TOP_MODELS = 7; // the palette has eight colours: past seven models the rest are one grey series
+
+/** The last nights as two pictures on the same days: what the sessions achieved, and what they cost by model. */
 function Nights({ days }: { days: Loop["days"] }) {
+  const nights = nightsInOrder(days);
+  const labels = nights.map((n) => day(n.date));
+  const models = modelsOf(days);
+  const named = models.slice(0, TOP_MODELS), rest = models.slice(TOP_MODELS);
+  const spent = (d: Day | undefined, ms: readonly string[]) => (d ? ms.reduce((a, m) => a + (d.by_model[m]?.spent ?? 0), 0) : null);
+  const newest = days.toSorted((a, b) => b.date.localeCompare(a.date));
+  const gaps = nights.filter((n) => !n.night).length;
+  const spendColumns: Column<Day>[] = [
+    { key: "date", label: "Night", render: (d) => day(d.date, true) },
+    ...models.map((m): Column<Day> => ({ key: m, label: modelLabel(m.split("/").at(-1) ?? m), num: true, value: (d) => d.by_model[m]?.spent ?? 0, render: (d) => money(d.by_model[m]?.spent ?? 0) })),
+    { key: "spent", label: "Night's total", num: true, render: (d) => money(d.spent) },
+  ];
+  const missing = !!gaps && `${plural(gaps, "night")} with no bar never ran.`;
   return (
-    <Card span={5} title="Recent nights" hint="The last 14 days. A night that never ran is missing, not zero.">
-      {!days.length ? <Empty>No sessions in the last 14 days.</Empty> : (
-        <div className="table-wrap"><table>
-          <thead><tr><th>Night</th><th className="num">Sessions</th><th className="num">Resolved</th><th className="num">PRs</th><th className="num">Spent</th></tr></thead>
-          <tbody>
-            {days.map((d) => (
-              <tr key={d.date}>
-                <td className="nowrap">{d.date}
-                  {Object.keys(d.by_model).length > 1 && <div className="muted models">{Object.entries(d.by_model).map(([m, t]) => `${m.split("/").at(-1)} ${t.resolved}/${t.sessions}`).join(" · ")}</div>}
-                </td>
-                <td className="num">{int(d.sessions)}</td><td className="num">{int(d.resolved)}</td><td className="num">{int(d.prs)}</td><td className="num">{money(d.spent)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table></div>
-      )}
-    </Card>
+    <>
+      <ChartCard span={7} title="Sessions per night" hint="How many paid sessions ran each night, and how many resolved their pack."
+        info="A session is one paid agent run on one pack. Resolved means the server's check of the patch closed the pack; the rest ended with a PR still open, a pack judged wrong or blocked, or no decision."
+        empty="No sessions in the last 14 days." label="Pack-loop sessions per night, split into those that resolved their pack and those that did not"
+        chart={stackedBars({ labels, format: int, series: [
+          { label: "Resolved", colour: GROUP_TOKEN.resolved, values: nights.map((n) => n.night?.resolved ?? null) },
+          { label: "Not resolved", colour: neutral(), values: nights.map((n) => (n.night ? Math.max(0, n.night.sessions - n.night.resolved) : null)) },
+        ] })}
+        data={{ id: "nights", columns: NIGHT, rows: newest, keyOf: (d) => d.date, note: "Nights the loop ran, the newest first; a night that never ran has no row" }}>
+        {missing}
+      </ChartCard>
+      <ChartCard span={5} title="Spend per night, by model" hint="What each night's sessions cost, by the model that ran them."
+        info="A plan-billed session's figure is the tool's own estimate, not money. The night's total is in the table."
+        empty="No sessions in the last 14 days." label="Pack-loop spend per night, stacked by model"
+        chart={stackedBars({ labels, format: money, tick: (n) => `$${n.toLocaleString()}`, series: [
+          ...named.map((m) => ({ label: modelLabel(m.split("/").at(-1) ?? m), colour: modelToken(m), values: nights.map((n) => spent(n.night, [m])) })),
+          ...(rest.length ? [{ label: "Other models", colour: neutral(), values: nights.map((n) => spent(n.night, rest)) }] : []),
+        ] })}
+        data={{ id: "spend", columns: spendColumns, rows: newest, keyOf: (d) => d.date, note: "US dollars per night and model, the newest night first" }} />
+    </>
   );
 }

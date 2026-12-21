@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { backlogChange, openOf, recent, totalOf } from "./history/trend";
+import { modelsOf, nightsInOrder } from "./pack-loop/nights";
 import { canHandOver } from "./packs";
-import { groupsOfStatus, OPEN_WORK, shownGroups, toggled } from "./show";
+import { groupOf, GROUP_TOKEN, GROUPS, groupsOfStatus, OPEN_WORK, shownGroups, toggled } from "./show";
 
 describe("the statuses shown", () => {
   it("come from the address, then this browser, then are the open ones", () => {
@@ -45,5 +46,32 @@ describe("the trend", () => {
     expect(backlogChange([night("2026-10-01", 99), night("2026-12-01", 5), night("2026-12-15", 2)], 28)).toEqual({ by: -3, since: "2026-12-01" });
     expect(backlogChange([night("2026-12-15", 2)], 28)).toBeNull();
     expect(backlogChange([], 28)).toBeNull();
+  });
+});
+
+describe("a status's group and colour", () => {
+  it("names the group of a status met outside the queue", () => {
+    expect(groupOf("open")).toBe("todo");
+    expect(groupOf("in_progress")).toBe("in_flight");
+    expect(groupOf("wontfix")).toBe("wontfix");
+    expect(groupOf("all")).toBeUndefined();
+    expect(groupOf("constructor")).toBeUndefined();
+  });
+  it("gives every group a colour of its own", () => {
+    expect(new Set(GROUPS.map(([g]) => GROUP_TOKEN[g])).size).toBe(GROUPS.length);
+  });
+});
+
+describe("the pack loop's nights", () => {
+  const tally = { sessions: 1, spent: 1, resolved: 1, prs: 1 };
+  const night = (date: string, by_model: Record<string, typeof tally> = {}) => ({ ...tally, date, preflight_skipped: 0, by_model, by_billing: {} });
+  it("keep a place for a night that never ran, oldest first", () => {
+    const days = nightsInOrder([night("2026-12-12"), night("2026-12-10")]);
+    expect(days.map((d) => d.date)).toEqual(["2026-12-10", "2026-12-11", "2026-12-12"]);
+    expect(days.map((d) => !!d.night)).toEqual([true, false, true]);
+    expect(nightsInOrder([])).toEqual([]);
+  });
+  it("list the models by what they spent", () => {
+    expect(modelsOf([night("2026-12-10", { a: tally, b: { ...tally, spent: 3 } }), night("2026-12-11", { c: { ...tally, spent: 2 } })])).toEqual(["b", "c", "a"]);
   });
 });
