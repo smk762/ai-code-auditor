@@ -65,31 +65,48 @@ test("numbers kept from an earlier visit say so when they can't be read again", 
 test.describe("flow", () => {
   const node = (page: Page, id: string) => page.locator(`[data-node="${id}"]`);
 
-  test("shows each tier's packs, the agents with their ranks and grants, and who merges", async ({ page }) => {
+  test("shows each tier's packs, the agents with what sets their ranks apart, and who merges", async ({ page }) => {
     await page.goto("/ui/trust/flow");
-    await expect(node(page, "tier:LOW")).toContainText("118 claimed");
+    await expect(node(page, "tier:LOW")).toContainText("118 · 47%");
     await expect(node(page, "tier:LOW")).toContainText("212 open now");
-    await expect(node(page, "agent:claude-code:opus-demo")).toContainText("LOW merge");
-    await expect(node(page, "agent:claude-code:sonnet-demo")).toContainText("LOW pr ◆");
-    await expect(node(page, "agent:fix-loop:grok-demo")).toContainText("LOW pr ‖ •");
-    await expect(node(page, "merger:grant:gr-20260108-aa01")).toContainText("expires in 4 d");
-    await expect(page.locator(".flow-graph path.ribbon")).toHaveCount(18);
-    await expect(rows(page)).toHaveCount(6);
+    await expect(node(page, "agent:opus-demo")).toContainText("HIGH • pinned");
+    await expect(node(page, "agent:opus-demo")).toContainText("LOW merge");
+    await expect(node(page, "agent:sonnet-demo")).toContainText("LOW ◆ grant");
+    await expect(node(page, "agent:sonnet-demo")).not.toContainText("MED");
+    await expect(node(page, "agent:grok-demo")).toContainText("LOW ‖ suspended (fix-loop)");
+    await expect(node(page, "agent:grok-demo")).toContainText("30 packs · 12%");
+    await expect(node(page, "agent:grok-demo").locator("svg.logo")).toHaveCount(1);
+    await expect(page.locator('[data-node^="merger:"]')).toHaveCount(0);
+    await expect(page.locator(".flow-graph path.ribbon")).toHaveCount(6);
+    await expect(rows(page)).toHaveCount(7);
     await expect(rows(page).nth(3)).toContainText("33: Server merges, by grant gr-20260108-aa01");
     await expect(page.getByText("Claimed nothing here in this window: fix-loop:gemini-demo.")).toBeVisible();
   });
 
   test("pointing at an agent dims what isn't its own and says how its packs ended", async ({ page }) => {
     await page.goto("/ui/trust/flow");
-    await node(page, "agent:fix-loop:grok-demo").hover({ position: { x: 20, y: 8 } });
-    await expect(page.locator(".flow-graph path.ribbon:not(.dim)")).toHaveCount(4);
-    await expect(node(page, "merger:earned")).toHaveClass(/dim/);
+    await node(page, "agent:grok-demo").locator("rect").first().hover();
+    await expect(page.locator(".flow-graph path.ribbon.lit")).toHaveCount(1);
+    await expect(node(page, "tier:HIGH")).toHaveClass(/dim/);
+    await expect(node(page, "agent:opus-demo")).toHaveClass(/dim/);
     await expect(page.locator(".flow-tip")).toContainText("LOW: 19 resolved, 5 unverified, 4 given back, 2 no result yet");
+  });
+
+  test("past nine agents the smallest fold into one, and the table still lists each", async ({ page, api }) => {
+    const base = fixture<{ flows: { tier: string; agent: string; merger: string; packs: number }[]; results: object[] }>("trust/flow.json");
+    const agents = Array.from({ length: 11 }, (_, i) => `fix-loop:demo-${i}`);
+    api.answer("/audit/trust/flow.json", { json: { ...base,
+      flows: agents.map((agent, i) => ({ tier: "LOW", agent, merger: "person", packs: 40 - i })),
+      results: agents.map((agent) => ({ agent, tier: "LOW", resolved: 1, unverified: 0, wontfix: 0, returned: 0, none: 0 })) } });
+    await page.goto("/ui/trust/flow");
+    await expect(page.locator('[data-node^="agent:"]')).toHaveCount(9);
+    await expect(node(page, "agent:other")).toContainText("3 other models");
+    await expect(rows(page)).toHaveCount(11);
   });
 
   test("a rank opens the unit, and Back closes it", async ({ page }) => {
     await page.goto("/ui/trust/flow");
-    await node(page, "agent:claude-code:opus-demo").getByRole("link").nth(1).click();
+    await node(page, "agent:opus-demo").getByRole("link").click();
     await expect(page).toHaveURL(/open=claude-code%3Aopus-demo%2FMEDIUM/);
     await expect(page.getByRole("region", { name: "Agent in a tier" })).toContainText("harm run: 18 of 45");
     await page.goBack();
@@ -100,7 +117,7 @@ test.describe("flow", () => {
     await page.setViewportSize({ width: 1440, height: 500 });
     await page.goto("/ui/trust/flow");
     await rows(page).last().scrollIntoViewIfNeeded();
-    await expect(node(page, "agent:claude-code:opus-demo")).not.toBeInViewport();
+    await expect(node(page, "agent:opus-demo")).not.toBeInViewport();
     await rows(page).last().getByRole("link").click();
     await expect(page.getByRole("region", { name: "Agent in a tier" })).toBeVisible();
     await expect(rows(page).last()).toBeInViewport();
@@ -113,14 +130,15 @@ test.describe("flow", () => {
     await page.getByLabel("Repo").selectOption("lantern");
     await expect(page).toHaveURL(/repo=lantern/);
     await expect(rows(page)).toHaveCount(2);
-    await expect(node(page, "merger:no_pr")).toContainText("4 packs");
+    await expect(node(page, "agent:grok-demo")).toContainText("4 packs · 31%");
   });
 
   test("with no ranks the flow still shows, and says so", async ({ page, api }) => {
     api.answer("/audit/trust/units.json", { status: 500, json: { detail: "bad file" } });
     await page.goto("/ui/trust/flow");
     await expect(page.getByText("Could not load the ranks: 500 bad file")).toBeVisible();
-    await expect(node(page, "agent:claude-code:opus-demo")).toContainText("LOW —");
+    await expect(node(page, "agent:opus-demo")).toContainText("128 packs · 51%");
+    await expect(node(page, "agent:opus-demo")).not.toContainText("merge");
   });
 });
 

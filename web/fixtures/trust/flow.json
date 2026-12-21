@@ -58,13 +58,19 @@
    "tier": "LOW",
    "agent": "fix-loop:grok-demo",
    "merger": "person",
-   "packs": 26
+   "packs": 20
   },
   {
    "tier": "LOW",
    "agent": "fix-loop:grok-demo",
    "merger": "no_pr",
    "packs": 4
+  },
+  {
+   "tier": "LOW",
+   "agent": "cursor:grok-demo",
+   "merger": "person",
+   "packs": 6
   }
  ],
  "results": [
@@ -116,11 +122,20 @@
   {
    "agent": "fix-loop:grok-demo",
    "tier": "LOW",
-   "resolved": 19,
+   "resolved": 14,
    "unverified": 5,
    "wontfix": 0,
-   "returned": 4,
+   "returned": 3,
    "none": 2
+  },
+  {
+   "agent": "cursor:grok-demo",
+   "tier": "LOW",
+   "resolved": 5,
+   "unverified": 0,
+   "wontfix": 0,
+   "returned": 1,
+   "none": 0
   }
  ],
  "repo": null,
@@ -202,6 +217,21 @@
   },
   {
    "agent": "fix-loop:grok-demo",
+   "tier": "HIGH",
+   "rank": "pr"
+  },
+  {
+   "agent": "cursor:grok-demo",
+   "tier": "LOW",
+   "rank": "pr"
+  },
+  {
+   "agent": "cursor:grok-demo",
+   "tier": "MEDIUM",
+   "rank": "pr"
+  },
+  {
+   "agent": "cursor:grok-demo",
    "tier": "HIGH",
    "rank": "pr"
   }
