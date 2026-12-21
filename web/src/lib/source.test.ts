@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
  *  look for, so neither is read. */
 const SRC = join(__dirname, "..");
 const files = readdirSync(SRC, { recursive: true, encoding: "utf8" })
-  .filter((f) => /\.tsx?$/.test(f) && !/\.test\.ts$|api-types\.ts$/.test(f))
+  .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$|api-types\.ts$/.test(f))
   .map((f) => ({ name: f.replaceAll("\\", "/"), text: readFileSync(join(SRC, f), "utf8") }));
 const holding = (what: RegExp) => files.filter((f) => what.test(f.text)).map((f) => f.name).sort();
 

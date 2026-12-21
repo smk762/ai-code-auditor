@@ -1,0 +1,67 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { define } from "@/lib/glossary";
+import type { Column } from "@/lib/table";
+import { DataTable } from "./DataTable";
+import { InfoTip } from "./InfoTip";
+import { Meter, Sparkline } from "./marks";
+import { Card, Kpi, Th } from "./ui";
+
+type Row = { repo: string; cost: number | null };
+const COLS: Column<Row>[] = [{ key: "repo", label: "Repo", term: "pack" }, { key: "cost", label: "Spend", num: true, render: (r) => `$${r.cost}` }];
+
+describe("InfoTip", () => {
+  it("is a button described by its tooltip, which holds the glossary's words", () => {
+    const html = renderToStaticMarkup(<InfoTip term="pack" />);
+    const id = /aria-describedby="([^"]+)"/.exec(html)?.[1];
+    expect(html).toContain('aria-label="About pack"');
+    expect(html).toContain(`role="tooltip" id="${id}" popover="manual"`);
+    expect(html).toContain(define("pack"));
+  });
+  it("takes words of the page's own, and a name for them", () => {
+    const html = renderToStaticMarkup(<InfoTip label="About spend per call">Spend divided by calls.</InfoTip>);
+    expect(html).toContain('aria-label="About spend per call"');
+    expect(html).toContain("Spend divided by calls.");
+  });
+});
+
+describe("a heading's info tip", () => {
+  it("is named after the heading, and absent with neither a term nor words", () => {
+    expect(renderToStaticMarkup(<Card title="Open packs" term="pack" />)).toContain('aria-label="About open packs"');
+    expect(renderToStaticMarkup(<Card title="Open packs" />)).not.toContain("infotip");
+    expect(renderToStaticMarkup(<Kpi label="Findings" value="3" info="One problem." />)).toContain('aria-label="About findings"');
+    expect(renderToStaticMarkup(<table><thead><tr><Th num term="in_flight"><b>Busy</b></Th></tr></thead></table>)).toContain('aria-label="About in flight"');
+  });
+});
+
+describe("DataTable", () => {
+  it("draws a heading per column with its tip, and each cell as the column renders it", () => {
+    const html = renderToStaticMarkup(<DataTable columns={COLS} rows={[{ repo: "forge", cost: 2 }]} />);
+    expect(html).toContain('<th scope="col">Repo<span class="infotip"');
+    expect(html).toContain('<th scope="col" class="num">Spend</th>');
+    expect(html).toContain('<td>forge</td><td class="num">$2</td>');
+  });
+  it("shows a missing value as a dash, and one line when there are no rows", () => {
+    expect(renderToStaticMarkup(<DataTable columns={[{ key: "cost", label: "Spend" }]} rows={[{ cost: null }]} />)).toContain("<td>—</td>");
+    expect(renderToStaticMarkup(<DataTable columns={COLS} rows={[]} empty="nothing spent" />)).toContain('<td colSpan="2" class="muted">nothing spent</td>');
+  });
+});
+
+describe("marks", () => {
+  it("a meter says its share in words and never overfills", () => {
+    const html = renderToStaticMarkup(<Meter value={150} of={100} label="150% of the cap" tone="critical" />);
+    expect(html).toContain('role="img" aria-label="150% of the cap"');
+    expect(html).toContain("width:100%");
+    expect(html).toContain("var(--critical)");
+    expect(renderToStaticMarkup(<Meter value={1} of={0} label="none" />)).toContain("width:0%");
+  });
+  it("a stepped meter has a block per step, the first ones on", () => {
+    const html = renderToStaticMarkup(<Meter value={3} of={4} steps label="Level 3 of 4" />);
+    expect(html.match(/<i/g)).toHaveLength(4);
+    expect(html.match(/data-on/g)).toHaveLength(3);
+  });
+  it("a sparkline reads its values, and draws nothing for one point", () => {
+    expect(renderToStaticMarkup(<Sparkline values={[1, 2, 3]} />)).toContain('aria-label="Trend: 1, 2, 3"');
+    expect(renderToStaticMarkup(<Sparkline values={[1]} />)).toBe("");
+  });
+});

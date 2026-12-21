@@ -1,12 +1,12 @@
 "use client";
 import "./usage.css";
 import { AppLink } from "@/components/AppLink";
+import { Bars, Dot } from "@/components/marks";
 import { Card, Empty, Grid, PageHead, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { ago, money } from "@/lib/format";
 import { useUrlState } from "@/lib/location";
 import { modelToken, share } from "./format";
-import { Bars, Dot } from "./parts";
 
 type Usage = Json<"/audit/agents/usage.json">;
 type Window = keyof Usage["windows"];

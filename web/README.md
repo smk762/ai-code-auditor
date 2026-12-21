@@ -34,4 +34,109 @@ node scripts/shot.mjs /tmp '/ui/runs' '/ui/runs@390x800' '/ui/runs#dark'   # scr
 - A queue a person labels: `useLabelQueue` and `LabelPage` (`src/app/ui/labelling`). `blind` keeps ids, which name
   repos, out of the address.
 - Handing work to an agent: `useHandoff` and `HandoffBox`, or `CopyLine` for text the page already has.
-- Charts: `Chart` with colours from `token()`, plus the numbers in words or a table.
+- Every piece below is drawn on `/ui/kit` over invented numbers (`src/app/ui/kit/KitPage.tsx` is the code to copy).
+
+### Explaining a word: info tips and the glossary
+
+An info icon beside a heading opens a sentence or two on hover, keyboard focus or a tap. It is never clipped by a card
+or a scrolling table. Give a heading `term=` (a key of the glossary: a typo fails typecheck) or `info=` (words only this
+page needs). `Card`, `FoldCard`, `Kpi`, `Th` and a table column all take both; `InfoTip` goes inline in a sentence.
+
+```tsx
+<Card title="Open packs" term="pack">…</Card>
+<Kpi label="Unverified" value={int(n)} term="unverified" />
+<Th num info="Spend divided by calls.">$/call</Th>
+<p>Packs in flight<InfoTip term="in_flight" /> are left out.</p>
+<InfoTip label="About the cap">Words of this page's own.</InfoTip>
+```
+
+A term used on more than one page goes in the glossary, `src/lib/glossary/`. Keys are `lower_case`, unique across
+the files. A definition says what the thing is, from the module that owns it, in at most 240 characters and with no
+digits: a threshold is the server's to state (`glossary.test.ts` fails otherwise).
+
+A term used by more than one area lives in `core.ts`; area files (`review.ts`, `findings.ts`, `work.ts`, `trust.ts`,
+`spend.ts`, `ops.ts`, `structure.ts`, `labelling.ts`) hold only terms their own pages use. Look in `core.ts` before
+adding one: the same key in two files fails the test once both are on `dev`. If another area turns out to need a term
+of yours, move it to `core.ts` rather than defining it twice. A tip is not a place for what a reader must see to use the page: that stays on it.
+
+### Tables: `DataTable` and columns
+
+Say a table's columns once, as `Column<Row>[]` (`src/lib/table.ts`), and hand them to `DataTable`. `value` is the
+cell's data (a plain number, an ISO date) and `render` is how the screen shows it; without them the cell is `row[key]`.
+
+```tsx
+const COLUMNS: Column<Row>[] = [
+  { key: "repo", label: "Repo" },
+  { key: "packs", label: "Open packs", num: true, term: "pack" },
+  { key: "cost", label: "Spend", num: true, render: (r) => money(r.cost) },
+  { key: "rate", label: "$/call", num: true, value: (r) => r.cost / r.calls, render: (r) => money(r.cost / r.calls) },
+];
+<DataTable columns={COLUMNS} rows={rows} keyOf={(r) => r.repo} empty="no repo spent" />
+```
+
+A hand-written `<table>` (rows that open, sortable headings) keeps working: use `<Th>` for a heading that needs a tip.
+
+### The table behind a link: `ViewData`, with CSV and JSON
+
+When a picture says it better, the table leaves the page and goes behind a "View data" link: a window with the same
+`DataTable`, and CSV and JSON downloads built from the same columns (`value`, never `render`, so a spreadsheet gets
+12.5 and not "$12.50"). The open window is `?data=<id>` in the address, beside `?open=`: Back closes it. `id` is short,
+lower case and unique on its page; the file is `<page>-<id>-<date>.csv`.
+
+```tsx
+<ViewData id="processes" title="Hungriest processes" columns={COLUMNS} rows={rows} keyOf={(r) => r.name}
+  note="US dollars, this budget month" label="View data" />
+```
+
+It exports what the page holds: for a paged list say so in `note`, or leave the list on the page.
+
+### Charts: a preset in a `ChartCard`
+
+`ChartCard` is a card, its chart, and the "View data" link to the chart's numbers; `data` is required, so no chart
+ships without its table. The chart is a preset from `src/lib/charts.ts`: give it data and `format` (`money`, `int`,
+`pct`, `compact` from `lib/format.ts`; `tick` for a shorter axis), build it inline, write no Chart.js options.
+
+| The numbers | Preset |
+|---|---|
+| A measure or a few over time | `timeSeries({ labels, series })`; `area` for one line, `zero: false` when changes matter more than size |
+| Parts of a total, per day or category | `stackedBars({ labels, series })`; `horizontal` for long names |
+| One measure across things | `rankedBars({ rows })`: largest first, value at the bar's end; `top` folds the tail into "Other"; `keepOrder` for a list the API ranked |
+| Two opposite amounts (new and gone, over and under) | `divergingBars({ labels, positive, negative })` |
+| A rate with its interval and sample size | `dotInterval({ rows })`; `reference` draws a line at a value the API gave, never a number written in the app |
+| One number, or a trend in a cell | not a chart: `Kpi`, or a mark below |
+
+```tsx
+<ChartCard span={8} title="Spend per day, by lane" term="lane" label="Spend per day, stacked by lane"
+  chart={stackedBars({ labels: days.map(day), series: lanes.map((l) => ({ label: l.label, colour: l.token, values: l.perDay })), format: money })}
+  data={{ id: "daily", columns: COLUMNS, rows: days }} empty="No spend yet." />
+```
+
+`label` says what the picture shows for a screen reader. `children` go under the chart (a total, a caveat). A chart no
+preset fits still goes through `Chart make={…}`; put a `ViewData` beside it. `usage/LanesPage.tsx` is the worked page.
+
+### Colours: ask the palette
+
+Never write a token's name or a hex. `src/lib/palette.ts` answers by the job a colour does, and presets and marks take
+what it returns:
+
+```ts
+series(i)            // the i-th series, fixed order; a 9th is grey: fold the tail into "Other"
+severity("HIGH")     // the severity scale
+status("warn")       // ok, warn, critical: a state, never a series, and always with its word
+sequential(v / max)  // how much, one hue; undefined for nothing
+diverging(v / max)   // −1…1 around grey; DIVERGING.positive / .negative for the two sides of a bar
+css(token)           // for a style: background: css(series(0))
+```
+
+A thing keeps its colour on every chart of a page (a lane, a model): map it to an index once, as `usage/format.ts`
+does, and pass `colour` in the series. Colour is never the only sign: a legend, a label or a word says it too.
+
+### Small marks (`src/components/marks.tsx`)
+
+```tsx
+<Bars rows={[{ key, label, value, token: series(0), amount: <>{money(v)} · 35%</> }]} />   // ranked, named, with amounts
+<Sparkline values={trend} />                              // a trend in a table cell
+<Meter value={3} of={5} steps label="Level 3 of 5" /> 3 of 5    // a level; print the words beside it
+<Meter value={spent} of={cap} tone="warn" label="82% of the cap" />
+<Dot token={laneToken(lane)} />{laneLabel(lane)}
+```
