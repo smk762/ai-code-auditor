@@ -156,3 +156,21 @@ def test_the_route_filters_by_repo_and_parses_no_pack(client: TestClient, tmp_pa
     whole, one = (client.get("/audit/trust/flow.json", params=p).json() for p in ({}, {"repo": "b"}))
     assert sum(f["packs"] for f in whole["flows"]) == 2
     assert [(f["tier"], f["packs"]) for f in one["flows"]] == [("HIGH", 1)] and one["repos"] == whole["repos"]
+
+
+def unit(agent: str, tier: str, **counts: int) -> dict[str, Any]:
+    return {"agent": agent, "tier": tier, "rank": "pr", "n": 30, "run": 0, "prs": 0, "pending": 0, "unproven": 0,
+            "harms": 0, "not_counted": 0, **counts}
+
+
+def test_earned_counts_the_clean_run_apart_from_the_work_claimed(client: TestClient, tmp_path: Path) -> None:
+    (tmp_path / au.STATE_NAME).write_text(json.dumps({"units": {
+        "a/LOW": unit(CC, "LOW", prs=40, run=25, pending=5, unproven=2, harms=1),
+        "b/LOW": unit(CURSOR, "LOW", prs=100, run=1, pending=99),
+        "c/HIGH": unit(CC, "HIGH"),
+        "unknown/LOW": unit("unknown", "LOW", not_counted=7),
+    }}))
+    got = client.get("/audit/trust/earned.json").json()
+    assert [(u["agent"], u["tier"], u["run"], u["pending"], u["earlier"]) for u in got["units"]] == [
+        (CC, "LOW", 25, 5, 7), (CURSOR, "LOW", 1, 99, 0)]
+    assert got["unnamed_prs"] == 7 and "claimed" in got["note"]

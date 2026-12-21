@@ -47,7 +47,7 @@ function exceptions(s: Standing | undefined, usual: string): string[] {
 }
 
 /** Marks for who makes a model, drawn here (simplified, not the companies' own artwork) in their brand colours. */
-function Logo({ of, x, y, size = 28 }: { of: Provider; x: number; y: number; size?: number }) {
+export function Logo({ of, x, y, size = 28 }: { of: Provider; x: number; y: number; size?: number }) {
   return (
     <svg x={x} y={y} width={size} height={size} viewBox="0 0 24 24" className={`logo ${of}`} aria-hidden="true">
       {of === "anthropic" && [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((i) => {
@@ -227,6 +227,7 @@ export function FlowPage() {
               </p>
             </>
           )}
+          {d && <p className="hint">This is work <b>claimed</b>, not trust <b>earned</b>: a model that leads here may hold a short clean record of merged PRs. Rank follows <AppLink href="/ui/trust/flow/earned">what each model has earned</AppLink>.</p>}
           {d && !!d.shared_token_packs && <p className="hint">Not drawn: {plural(d.shared_token_packs, "pack")} claimed with the shared token (people and the CLI).</p>}
           {!!idle.length && <p className="hint">Claimed nothing here in this window: {idle.map((a, i) => <span key={a}>{i > 0 && ", "}<Code>{a}</Code></span>)}.</p>}
         </Card>

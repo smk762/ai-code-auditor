@@ -17,8 +17,8 @@ from fastapi.responses import JSONResponse
 
 from auditor.api_models import answers
 from auditor.api_models.trust import (Comparisons, HarnessChanges, PackArm, TagForecast, Tagging, TrustActivity,
-                                      TrustEvidence, TrustFlow, TrustGates, TrustHeadline, TrustHistory, TrustRanks,
-                                      TrustUnits, WriteRequests)
+                                      TrustEarned, TrustEvidence, TrustFlow, TrustGates, TrustHeadline, TrustHistory,
+                                      TrustRanks, TrustUnits, WriteRequests)
 from auditor.api_models.trust_policy import PolicyMerge, PolicyRules, PolicyTag
 from auditor.routes import UI_TAG, output_dir
 
@@ -102,6 +102,19 @@ def get_trust_flow_json(repo: str = "", out_dir: str = Depends(output_dir)) -> J
         raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {exc}") from exc
+
+
+@router.get("/audit/trust/earned.json", responses=answers(TrustEarned))
+def get_trust_earned_json(out_dir: str = Depends(output_dir)) -> JSONResponse:
+    """What each agent has earned, by risk tier: its merged PRs that count toward a rank (the clean mature run),
+    those still maturing, unproven or harmful, and the run its rank asks for. Counts from the autonomy state, not
+    packs claimed (that is ``flow.json``). 500 when the state cannot be read."""
+    from auditor import trust_flow
+
+    try:
+        return JSONResponse(trust_flow.earned(out_dir))
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=f"the autonomy state is invalid: {exc}") from exc
 
 
 @router.get("/audit/trust/tagging/state.json", responses=answers(Tagging))

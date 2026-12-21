@@ -4,7 +4,7 @@ import { expect, fixture, rows, test } from "./mock";
 const NOW = new Date("2026-01-10T12:00:00Z");
 test.beforeEach(async ({ page }) => { await page.clock.setFixedTime(NOW); });
 
-const PAGES = ["", "/flow", "/gates", "/harness-changes", "/comparisons", "/policy", "/policy/merge-grants", "/policy/tag-grants"]
+const PAGES = ["", "/flow", "/flow/earned", "/gates", "/harness-changes", "/comparisons", "/policy", "/policy/merge-grants", "/policy/tag-grants"]
   .map((p) => `/ui/trust${p}`);
 const card = (page: Page, title: string) => page.locator("section.card").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
 const FILE: Record<string, string> = {
@@ -514,5 +514,19 @@ test.describe("tag grants", () => {
     await page.locator("#tag-line").getByLabel("Repo").fill("forge");
     await page.locator("#tag-line").getByLabel("Level").selectOption("release");
     await expect(page.getByLabel("The tag line")).toHaveValue(/\/audit\/autonomy\/tag" .*-d '\{"repo":"forge","level":"release"\}'$/);
+  });
+});
+
+test.describe("earned", () => {
+  test("separates trust earned on merged PRs from the packs claimed, per tier", async ({ page }) => {
+    await page.goto("/ui/trust/flow/earned");
+    await expect(page.getByText("Work claimed is not trust earned")).toBeVisible();
+    await expect(page.locator(".earned-tier")).toHaveCount(2);
+    const opus = page.locator('[data-unit="claude-code:opus-demo/HIGH"]');
+    await expect(opus).toContainText("69 of 150 clean");
+    await expect(opus.locator("svg.logo")).toHaveCount(1);
+    await expect(page.locator('[data-unit="fix-loop:grok-demo/LOW"]')).toContainText("1 harm");
+    await expect(page.locator("#earned-rows tbody tr")).toHaveCount(5);
+    await expect(page.getByText("Not drawn: 12 merged PRs")).toBeVisible();
   });
 });

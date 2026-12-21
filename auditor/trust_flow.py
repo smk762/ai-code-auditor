@@ -189,3 +189,30 @@ def build(output_dir: str | Path, *, repo: str = "", now: datetime | None = None
         "grants": [{k: g.get(k) for k in ("id", "agent", "repos", "tier_ceiling", "reason", "by", "expires")}
                    for g in grants],
     }
+
+
+EARNED_NOTE = ("Rank is earned on merged PRs that were checked, have sat for the maturing period and did no harm, not on "
+               "packs claimed. A harmful PR starts the run again. PRs from agents the server could not name count for none.")
+
+
+def earned(output_dir: str | Path) -> dict[str, Any]:
+    """What each agent has earned, from the autonomy state the ranks page reads: per agent and tier, its merged PRs
+    by what they count for (the clean mature run, still maturing, unproven, harmful, earlier than the last harm) and
+    the run its rank asks for. Read-only, no GitHub; the rules are :mod:`autonomy`'s, this only sorts its counts."""
+    from auditor import autonomy
+
+    units: list[dict[str, Any]] = []
+    unnamed = 0
+    for u in sorted(autonomy.load_state(output_dir).get("units", {}).values(), key=lambda u: (u["agent"], u["tier"])):
+        if u["agent"] in ("unknown", "cursor"):  # PRs no agent token named, and an old harness-only id
+            unnamed += int(u.get("not_counted") or 0)
+            continue
+        prs, run, pending, unproven, harms = (int(u.get(k) or 0) for k in ("prs", "run", "pending", "unproven", "harms"))
+        if not (prs or harms):
+            continue
+        units.append({"agent": u["agent"], "tier": u["tier"], "rank": u["rank"], "needs": int(u.get("n") or 0),
+                      "prs": prs, "run": run, "pending": pending, "unproven": unproven, "harms": harms,
+                      "uncounted": int(u.get("not_counted") or 0),
+                      "earlier": max(0, prs - run - pending - unproven - harms)})
+    return {"generated_at": datetime.now(UTC).isoformat(timespec="seconds"), "note": EARNED_NOTE,
+            "unnamed_prs": unnamed, "units": units}

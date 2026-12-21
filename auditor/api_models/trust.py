@@ -1109,3 +1109,26 @@ class TagGrants(Shape):
     levels: list[TagLevel]
     max_days: int
     min_reason: int
+
+
+class EarnedUnit(Shape):
+    """One agent's merged PRs in one tier, by what they count for. ``needs`` is the clean run the next rank asks
+    for; ``earlier`` PRs came before the last harm and no longer count; ``uncounted`` were never checked."""
+    agent: str
+    tier: Tier
+    rank: str
+    needs: int
+    prs: int
+    run: int
+    pending: int
+    unproven: int
+    harms: int
+    uncounted: int
+    earlier: int
+
+
+class TrustEarned(Shape):
+    generated_at: str
+    note: str
+    unnamed_prs: int
+    units: list[EarnedUnit]
