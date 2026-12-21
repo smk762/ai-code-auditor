@@ -149,15 +149,32 @@ def wait_running(name: str, *, settle_s: float = 3.0, poll_s: float = 0.5) -> No
         time.sleep(poll_s)
 
 
+def _env_dir(cache: Path, venv: str) -> str:
+    """The cache's top-level directory that holds `venv`. An absolute venv (as `_record_env` writes for an
+    interpreter it can't relate to the cache) is taken relative to the cache; one outside it is refused, so a
+    copy never targets "/" or anything beyond the cache."""
+    path = Path(venv)
+    if path.is_absolute():
+        try:
+            path = path.relative_to(cache) if path.is_relative_to(cache) else path.resolve().relative_to(
+                cache.resolve())
+        except ValueError:
+            raise ValueError(f"task env {venv!r} is outside the venv cache {cache}") from None
+    if not path.parts or path.parts[0] in ("", ".", "..") or ".." in path.parts:
+        raise ValueError(f"task env {venv!r} is outside the venv cache {cache}")
+    return path.parts[0]
+
+
 def venv_copy(args: argparse.Namespace, task: Task, dest: Path) -> Path:
     """This run's own copy of its task's test env: the cache needs a writable lock, and no run may touch
     another's. Only the task's env (and uv's interpreters, which a non-default env links to) is copied:
     a repo's whole cache can be tens of GB. Paths inside the env are the container's, so they still hold."""
     cache = args.tasks / "venvs" / task.repo
+    env = _env_dir(cache, task.venv) if task.venv else ""
     shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True)
     # ".uv-python" in a cache built before #1294, ".uv-python-<hash of its path>" since
-    for name in ({Path(task.venv).parts[0], *(p.name for p in cache.glob(".uv-python*"))} if task.venv
+    for name in ({env, *(p.name for p in cache.glob(".uv-python*"))} if task.venv
                  else {p.name for p in cache.iterdir()}):
         if (cache / name).is_dir():
             shutil.copytree(cache / name, dest / name, symlinks=True)
