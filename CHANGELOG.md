@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The server labels agent PRs (#1456):** `needs-human` and `needs-evidence`, each with a second label that says
+  why (`touches-auth`, `touches-workflows`, `test-missing`, `test-timeout` and others: house rules §8). The labels
+  come from the PR's diff, title and packs, and from the validate_patch runs on its exact diff. They go on when an
+  agent registers the PR, and every night through `ai-audit pr-labels`. `awaiting-evidence` is now `needs-evidence`.
+  A PR that the nightly re-validation hands to a person keeps it, so the PR shows both labels. The pack loop's
+  `needs-human` label now goes on through the REST API: `gh pr edit --add-label` had failed on every repo, leaving the
+  comment without the label. A draft's body now starts with a `Draft:` line saying why it is one (`evidence`,
+  `sensitive`, `blocked`). Once its packs are proven on its diff, code marks it ready only when that line says
+  `evidence` alone and no `needs-human` is on it.
 - **Fixer eval, hard tasks:** the report also compares fixers over the tasks whose pack a pack-loop session failed on
   before it was fixed, apart from the rest. Report only; it changes no pack.
 - The README compares what the auditor catches with Bandit, Ruff and Skylos.

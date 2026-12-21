@@ -133,6 +133,7 @@ from auditor import (
     limits,
     pack_feedback,
     pack_preflight,
+    pr_labels,
     pr_lease,
     risk,
     rule_hold,
@@ -1835,16 +1836,49 @@ def _branch_worktree(checkout: Path, branch: str) -> Path:
     return path
 
 
-def needs_human(url: str, cwd: Path, why: str) -> None:
+_PR_SLUG = re.compile(r"^https://github\.com/([^/]+/[^/]+)/pull/(\d+)$")
+
+
+def _gh_labels(cwd: Path, slug: str, number: int, names: list[str]) -> None:
+    """Add *names* to PR *number* through ``gh api`` (the same REST call, on gh's own login), each label created with
+    its colour and meaning first. Raises when the add fails."""
+    for lb in (pr_labels.LABELS[n] for n in names if n in pr_labels.LABELS):
+        subprocess.run(["gh", "label", "create", lb.name, "--color", lb.color, "--description", lb.description,
+                        "--force", "-R", slug], cwd=cwd, capture_output=True, **LENIENT_TEXT, timeout=60, check=False)
+    subprocess.run(["gh", "api", "--method", "POST", f"repos/{slug}/issues/{number}/labels",
+                    *[x for n in names for x in ("-f", f"labels[]={n}")]],
+                   cwd=cwd, capture_output=True, **LENIENT_TEXT, timeout=60, check=True)
+
+
+def needs_human(url: str, cwd: Path, why: str, *, reason: str = "") -> None:
+    """Hand PR *url* to a person: ``needs-human`` and *reason* (default ``fix-attempts-exhausted``; #1456) through
+    the REST API, then a comment saying why. ``gh pr edit --add-label`` exits 1 on these repos and changes nothing,
+    so the label never landed while the comment did. A label that can't be put on is logged; the comment still goes."""
     from auditor import secret_screen
 
-    body = (f"**needs-human** (pack loop CI pass): {why}\n\nThe loop stops sending fix sessions to this PR. "
-            "What has to change, or who has to act, is in the failure above and the last session's result.")
+    reason = reason or pr_labels.FIX_ATTEMPTS_EXHAUSTED
+    body = (f"**needs-human** (pack loop CI pass, `{reason}`): {why}\n\nThe loop stops sending fix sessions to this "
+            "PR. What has to change, or who has to act, is in the failure above and the last session's result.")
     body = secret_screen.redact(body, where=f"needs-human comment {url}")  # leaves the host (#759 task 3)
-    for cmd in (["gh", "label", "create", "needs-human", "--color", "B60205", "--force"],
-                ["gh", "pr", "edit", url, "--add-label", "needs-human"],
-                ["gh", "pr", "comment", url, "--body", body]):
-        subprocess.run(cmd, cwd=cwd, capture_output=True, **LENIENT_TEXT, timeout=60, check=False)
+    if m := _PR_SLUG.match(url):
+        slug, number, names = m.group(1), int(m.group(2)), [pr_labels.NEEDS_HUMAN, reason]
+        try:
+            from auditor.awaiting_evidence import GitHubHub
+
+            try:
+                hub = GitHubHub()
+            except RuntimeError:  # no token in the env: the loop's services log in through gh, so label through it
+                hub = None
+            if hub is None:
+                _gh_labels(cwd, slug, number, names)
+            else:
+                pr_labels.apply(hub, slug, number, add=names)
+        except Exception:  # the comment still tells a person; the nightly sweep can't add this one
+            logger.warning("pack-loop: couldn't label %s needs-human", url, exc_info=True)
+    else:
+        logger.warning("pack-loop: %s is not a GitHub PR URL; not labelled", url)
+    subprocess.run(["gh", "pr", "comment", url, "--body", body], cwd=cwd, capture_output=True, **LENIENT_TEXT,
+                   timeout=60, check=False)
 
 
 STOPPED = "stopped on request (interrupt)"  # Report.stopped of a run whose *stopping* answered True
@@ -1914,9 +1948,10 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
         p = live[url]
         p["state"], p["checked_at"] = state, datetime.now(UTC).isoformat(timespec="seconds")
         r = CiResult(url=url, pack_id=str(p.get("pack_id")), repo=str(p.get("repo")), state=state)
-        if any(str((lb or {}).get("name") or "") == "needs-human" for lb in v.get("labels") or []):
+        if pr_labels.handed_off(str((lb or {}).get("name") or "") for lb in v.get("labels") or []):
             # a person (or an agent, by the house rules) handed it over on the forge: no paid session while the label
-            # stays. Read again each pass, not kept: a person who takes the label off hands the PR back.
+            # stays. Read again each pass, not kept: a person who takes the label off hands the PR back. A touches-*
+            # hold alone holds only the merge (pr_labels.handed_off).
             r.action = "needs_human"
         elif kinds is not None and state in COUNTERS and state not in kinds:
             r.action, r.error = "left", f"it is now {state}: another bot's"
@@ -1945,7 +1980,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                        f"{author}, and no interactive agent runs as it either, so a person takes it (or runs the "
                        "review and posts its marker)")
                 r.action, r.error = "needs_human", why[:500]
-                needs_human(url, Path(str(p.get("checkout"))), why)
+                needs_human(url, Path(str(p.get("checkout"))), why, reason=pr_labels.AGENT_UNAVAILABLE)
                 p["needs_human"] = True
             elif not want:
                 r.action, r.error = "left", left[:500]

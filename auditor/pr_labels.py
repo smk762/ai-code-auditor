@@ -1,0 +1,301 @@
+"""Labels on agent PRs (#1456): one vocabulary, what each label means, and the server working out which apply.
+
+Agents used to label their own PRs by hand. They wrote "draft: changes auth" or "waiting on evidence" in the body
+and left the label off, and the pack loop's own ``gh pr edit --add-label`` failed silently on every repo. Now the
+facts decide. :func:`wanted` reads a PR's diff, title, packs and the validate_patch runs on its exact diff, and
+:func:`apply` adds the labels through the REST API. The server does this when an agent registers a PR
+(``POST /audit/prs/opened``), and :func:`sweep` does it each night for every open agent PR in the suite.
+
+Two primary labels gate work. A PR with one always gets at least one secondary label that says why:
+
+* ``needs-human``: a person must act before the PR merges, and the merge route holds it (``server_merge._holds``).
+  Its ``touches-*`` secondaries come from the diff. They match ``autonomy.sensitive_reason`` and more besides
+  (workflows, the harness), because a missed sensitive change costs more than a false alarm. The others come from
+  the loops: ``fix-attempts-exhausted``, ``agent-unavailable``, and ``test-failing`` after a re-validation.
+* ``needs-evidence``: nothing proves the fix on this head yet. Gardener agents look for this flag and repair the
+  PR. Its secondaries (:data:`EVIDENCE_REASONS`) say what is missing. The nightly re-validation
+  (``auditor/awaiting_evidence.py``) retries the ones a re-run can fix. ``test-missing`` waits for someone to write
+  a test.
+
+What code may take off: only the evidence labels, and only once the facts were read whole and show the evidence.
+Code never removes ``needs-human`` or a ``touches-*`` label. A person lifts a hold (house rules §3).
+"""
+from __future__ import annotations
+
+import logging
+import os
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Label:
+    name: str
+    color: str
+    description: str  # GitHub's limit is 100 characters
+    group: str        # "human" | "evidence"
+    primary: bool = False
+
+
+NEEDS_HUMAN = "needs-human"
+NEEDS_EVIDENCE = "needs-evidence"
+LEGACY_EVIDENCE = "awaiting-evidence"  # the old name: the sweep swaps it for needs-evidence + test-env-error
+
+TOUCHES_AUTH = "touches-auth"
+TOUCHES_SECRETS = "touches-secrets"
+TOUCHES_SECURITY = "touches-security"
+TOUCHES_WORKFLOWS = "touches-workflows"
+TOUCHES_HARNESS = "touches-harness"
+TOUCHES_MIGRATIONS = "touches-migrations"
+TOUCHES_DATA_DELETION = "touches-data-deletion"
+TOUCHES_PAYMENTS = "touches-payments"
+FIX_ATTEMPTS_EXHAUSTED = "fix-attempts-exhausted"
+AGENT_UNAVAILABLE = "agent-unavailable"
+
+TEST_MISSING = "test-missing"
+TEST_ENV_ERROR = "test-env-error"
+TEST_TIMEOUT = "test-timeout"
+TEST_FAILING = "test-failing"
+EVIDENCE_STALE = "evidence-stale"
+
+_RED, _AMBER, _PINK, _YELLOW = "B60205", "D93F0B", "F9D0C4", "FBCA04"
+LABELS: dict[str, Label] = {lb.name: lb for lb in (
+    Label(NEEDS_HUMAN, _RED, "A person must act before this merges; a touches-* or other label says why", "human",
+          primary=True),
+    Label(TOUCHES_AUTH, _PINK, "Changes authentication or authorization (auth paths, fail-open class, auth words)",
+          "human"),
+    Label(TOUCHES_SECRETS, _PINK, "Changes secrets, credentials or .env files", "human"),
+    Label(TOUCHES_SECURITY, _PINK, "A security finding class or word, or another sensitive rule matched", "human"),
+    Label(TOUCHES_WORKFLOWS, _PINK, "Changes .github/workflows or actions: a person merges it", "human"),
+    Label(TOUCHES_HARNESS, _PINK, "Changes the merge policy, prompts, guards or agent instructions", "human"),
+    Label(TOUCHES_MIGRATIONS, _PINK, "Changes a database migration or SQL", "human"),
+    Label(TOUCHES_DATA_DELETION, _PINK, "Deletes, drops, purges or wipes data", "human"),
+    Label(TOUCHES_PAYMENTS, _PINK, "Changes payments, billing or checkout", "human"),
+    Label(FIX_ATTEMPTS_EXHAUSTED, _PINK, "Agent sessions ran out of tries on red CI, a conflict or the review", "human"),
+    Label(AGENT_UNAVAILABLE, _PINK, "No agent that may work this PR can run unattended", "human"),
+    Label(NEEDS_EVIDENCE, _YELLOW, "No validate_patch evidence on this head yet; a test-*/evidence-* label says why",
+          "evidence", primary=True),
+    Label(TEST_MISSING, "FEF2C0", "Tests pass, but none fails on dev and passes with the fix: write one", "evidence"),
+    Label(TEST_ENV_ERROR, "FEF2C0", "validate_patch couldn't run the tests (deps, services, no project)", "evidence"),
+    Label(TEST_TIMEOUT, "FEF2C0", "A validate_patch test run timed out; the nightly re-validation retries it",
+          "evidence"),
+    Label(TEST_FAILING, _AMBER, "validate_patch ran the tests and one failed", "evidence"),
+    Label(EVIDENCE_STALE, "FEF2C0", "No validate_patch run on this exact diff (never run, or the PR changed since)",
+          "evidence"),
+)}
+EVIDENCE_REASONS = frozenset(n for n, lb in LABELS.items() if lb.group == "evidence" and not lb.primary)
+HUMAN_REASONS = frozenset(n for n, lb in LABELS.items() if lb.group == "human" and not lb.primary)
+# A re-run can change these; test-missing and test-failing need a new commit.
+REVALIDATE = frozenset({TEST_ENV_ERROR, TEST_TIMEOUT, EVIDENCE_STALE})
+# The reasons a draft PR may give, in a ``Draft:`` line of its body: ``Draft: evidence, sensitive``.
+DRAFT_EVIDENCE, DRAFT_SENSITIVE, DRAFT_BLOCKED = "evidence", "sensitive", "blocked"
+DRAFT_REASONS = (DRAFT_EVIDENCE, DRAFT_SENSITIVE, DRAFT_BLOCKED)
+_DRAFT_LINE = re.compile(r"^[ \t]*\**Draft:\**[ \t]*(.*)$", re.IGNORECASE | re.MULTILINE)
+TOUCHES = frozenset(n for n in HUMAN_REASONS if n.startswith("touches-"))
+
+
+def handed_off(names: Iterable[str]) -> bool:
+    """Whether labels *names* hand the PR to a person: ``needs-human`` on, for a reason other than what its diff
+    touches (a loop's handoff, a person's own label, or no reason at all). A ``touches-*`` hold alone stops the merge,
+    not the agents that fix the PR's CI, resolve its conflicts or review it."""
+    have = {str(n).lower() for n in names}
+    return NEEDS_HUMAN in have and (not have & TOUCHES or bool(have & (HUMAN_REASONS - TOUCHES)))
+
+
+def draft_reasons(body: str | None) -> frozenset[str] | None:
+    """The reasons PR *body*'s ``Draft:`` line gives, lower-cased, unknown words kept (they keep it a draft); None
+    when the body has no such line. The first line counts."""
+    m = _DRAFT_LINE.search(body or "")
+    if m is None:
+        return None
+    return frozenset(w for w in re.split(r"[\s,;]+", m.group(1).strip().strip("*`").lower()) if w)
+
+
+def may_ready(reasons: frozenset[str] | None, labels: Iterable[str]) -> bool:
+    """Whether a draft whose evidence is proven on its diff may be marked ready by code. Only a draft that waited on
+    evidence alone: its ``Draft:`` line says exactly ``evidence``, or it has no line and carries the label agents put
+    on before the line existed (``awaiting-evidence``). Never one with a hold on: ``needs-human`` or a reason for it.
+    Any other draft waits on something code can't see, so a person or its agent marks it ready."""
+    have = {str(n).lower() for n in labels}
+    if NEEDS_HUMAN in have or have & HUMAN_REASONS:
+        return False
+    if reasons is None:
+        return LEGACY_EVIDENCE in have
+    return reasons == {DRAFT_EVIDENCE}
+
+
+# ── evidence ─────────────────────────────────────────────────────────────────
+
+_TIMEOUT = re.compile(r"\btimed? ?out\b|\btimeout\b", re.I)
+# words of a run the environment stopped (an install, an import, a service), never of a weak but finished run
+_ENV = re.compile(r"\b(install\w*|no recognised project|could not run|couldn't run|can't run|no module named|"
+                  r"connection refused|blocked_by_env)\b", re.I)
+
+
+def _part(d: Mapping[str, Any], key: str) -> dict[str, Any]:
+    v = d.get(key)
+    return v if isinstance(v, dict) else {}
+
+
+@dataclass(frozen=True)
+class PackEvidence:
+    """What a pack's own file says about its evidence."""
+    id: str
+    found: bool = True
+    status: str = ""
+    kind: str = ""
+    last_outcome: str = ""
+    last_reason: str = ""
+    last_tool: str = ""
+    finding_class: str = ""
+    title: str = ""
+
+    @classmethod
+    def load(cls, output_dir: str | Path, pack_id: str) -> PackEvidence:
+        from auditor.agent_pack import load_pack
+
+        try:
+            pk = load_pack(output_dir, pack_id)
+        except (OSError, ValueError) as exc:
+            logger.info("pr labels: pack %s unreadable: %s", pack_id, exc)
+            pk = None
+        if not isinstance(pk, dict):
+            return cls(pack_id, found=False)
+        ver, gov, nar = _part(pk, "verification"), _part(pk, "governance"), _part(pk, "narrative")
+        ev = _part(ver, "evidence")
+        att = [a for a in ver.get("attempts") or [] if isinstance(a, dict)]
+        last: dict[str, Any] = att[-1] if att else {}
+        fc = gov.get("finding_class")
+        return cls(pack_id, status=str(pk.get("status") or ""), kind=str(ev.get("kind") or ""),
+                   last_outcome=str(last.get("outcome") or ""), last_reason=str(last.get("reason") or ""),
+                   last_tool=str(last.get("tool") or ""),
+                   finding_class=str(fc.get("id") or "") if isinstance(fc, dict) else str(fc or ""),
+                   title=str(nar.get("title") or ""))
+
+    def proven(self) -> bool:
+        """What the evidence bar says (``evidence.decide``), never a stricter rule of this module's: a pack it resolved
+        is proven, ``test_only`` included (a finding about a test is fixed by changing that test)."""
+        return self.status == "resolved"
+
+    def missing(self) -> tuple[str, str]:
+        """``(evidence label, why)`` for a pack that isn't proven."""
+        last = f"{self.last_outcome}: {self.last_reason}"[:200]
+        if not self.found:
+            return EVIDENCE_STALE, f"{self.id}: no such pack on the server"
+        if not self.last_outcome and self.status != "resolved":
+            return EVIDENCE_STALE, f"{self.id}: never validated"
+        if _TIMEOUT.search(self.last_reason):
+            return TEST_TIMEOUT, f"{self.id}: {last}"
+        if self.last_outcome == "not_applied":
+            return EVIDENCE_STALE, f"{self.id}: the patch didn't apply to dev: {self.last_reason[:150]}"
+        if self.last_outcome == "failed":
+            return TEST_FAILING, f"{self.id}: {last}"
+        if self.last_outcome == "skipped" or self.last_tool == "skipped" or (
+                self.last_outcome != "resolved" and _ENV.search(self.last_reason)):
+            return TEST_ENV_ERROR, f"{self.id}: {last}"
+        return TEST_MISSING, f"{self.id}: {self.status or 'not resolved'}: {self.last_reason[:150] or 'no evidence'}"
+
+
+def evidence(packs: Sequence[PackEvidence], matched: Iterable[str]) -> dict[str, str]:
+    """``{evidence label: why}`` for a pack PR, ``{}`` when every pack it names is proven on its exact diff.
+    *matched* are the packs a validate_patch run resolved on that diff (``merge_trust.derive``)."""
+    got: dict[str, str] = {}
+    for p in packs:
+        if not p.proven():
+            label, why = p.missing()
+            got.setdefault(label, why)
+    if not got and (stale := [p.id for p in packs if p.id not in set(matched)]):
+        got[EVIDENCE_STALE] = (f"{', '.join(stale[:3])} resolved, but no validate_patch run on this PR's exact diff: "
+                               "merge dev in if needed and validate the diff the PR carries")
+    if got:
+        got = {NEEDS_EVIDENCE: next(iter(got.values())), **got}
+    return got
+
+
+# ── one PR ───────────────────────────────────────────────────────────────────
+
+@dataclass
+class Verdict:
+    """The labels a PR should carry, each with why, and whether its evidence was read whole."""
+    want: dict[str, str] = field(default_factory=dict)
+    evidence_known: bool = False
+    problem: str = ""
+    draft: bool = False
+    reasons: frozenset[str] | None = None  # its body's Draft: line (``draft_reasons``)
+    node_id: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"want": self.want, "evidence_known": self.evidence_known, "problem": self.problem}
+
+    def ready(self, current: Iterable[str]) -> bool:
+        """Whether this draft, carrying labels *current*, is proven on its diff and may be marked ready now."""
+        return (self.draft and bool(self.node_id) and self.evidence_known and NEEDS_EVIDENCE not in self.want
+                and may_ready(self.reasons, [*current, *self.want]))
+
+
+def plan(current: Iterable[str], v: Verdict) -> tuple[list[str], list[str]]:
+    """``(add, remove)`` to bring labels *current* to verdict *v*. Adds every wanted label. Removes only evidence
+    labels, and only when the evidence was read whole; the old ``awaiting-evidence`` goes once its replacement is on
+    (on a draft, once proven). Whether a proven draft is marked ready is ``may_ready``'s call, not this one's."""
+    have = {c.lower() for c in current}
+    add = [n for n in v.want if n.lower() not in have]
+    remove: list[str] = []
+    if LEGACY_EVIDENCE in have:
+        if not v.evidence_known:
+            add += [n for n in (NEEDS_EVIDENCE, TEST_ENV_ERROR) if n not in have and n not in add]
+        if not v.draft or (v.evidence_known and NEEDS_EVIDENCE not in v.want):
+            # a draft keeps it until proven: it is the only sign a draft from before the Draft: line waits on evidence
+            # alone (``may_ready``)
+            remove.append(LEGACY_EVIDENCE)
+    if v.evidence_known:
+        remove += [n for n in (NEEDS_EVIDENCE, *sorted(EVIDENCE_REASONS)) if n in have and n not in v.want]
+    return add, remove
+
+
+def ensure(hub: Any, slug: str, names: Iterable[str]) -> None:
+    """Create or correct each label's colour and description on *slug*. A failure is logged: GitHub creates a
+    missing label on first use anyway, only without its description."""
+    for name in names:
+        lb = LABELS.get(name)
+        if lb is None:
+            continue
+        body = {"name": lb.name, "color": lb.color, "description": lb.description}
+        try:
+            hub._call("POST", f"/repos/{slug}/labels", body)
+        except (OSError, ValueError) as exc:  # an HTTPError 422: it exists, so make it match
+            if getattr(exc, "code", None) != 422:
+                logger.warning("pr labels: couldn't create %s on %s: %s", name, slug, exc)
+                continue
+            try:
+                from urllib.parse import quote
+
+                hub._call("PATCH", f"/repos/{slug}/labels/{quote(name, safe='')}",
+                          {"color": lb.color, "description": lb.description})
+            except (OSError, ValueError) as exc2:
+                logger.warning("pr labels: couldn't update %s on %s: %s", name, slug, exc2)
+
+
+def apply(hub: Any, slug: str, number: int, *, add: Sequence[str], remove: Sequence[str] = ()) -> None:
+    """Add then remove labels on one PR through the REST API (``gh pr edit --add-label`` fails on these repos).
+    Never removes ``needs-human`` or a ``touches-*`` label, whatever *remove* says."""
+    from urllib.parse import quote
+
+    remove = [r for r in remove if r not in (NEEDS_HUMAN, *HUMAN_REASONS)]
+    if add:
+        ensure(hub, slug, add)
+        hub._call("POST", f"/repos/{slug}/issues/{int(number)}/labels", {"labels": list(add)})
+    for name in remove:
+        try:
+            hub._call("DELETE", f"/repos/{slug}/issues/{int(number)}/labels/{quote(name, safe='')}")
+        except Exception as exc:  # 404: already gone
+            if getattr(exc, "code", None) != 404:
+                raise
+
+
+def enabled() -> bool:
+    return os.getenv("AI_AUDIT_PR_LABELS", "1").strip().lower() not in ("0", "false", "no", "off")

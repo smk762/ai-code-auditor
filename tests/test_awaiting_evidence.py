@@ -23,9 +23,9 @@ class FakeHub:
         self.ready: list[str] = []
         self.compared: list[tuple[str, str, str]] = []
 
-    def open_prs(self, owner, label):
-        assert label == ae.LABEL
-        return self.prs
+    def open_prs(self, owner, label, *, query=""):
+        assert label in (ae.LABEL, ae.LEGACY)
+        return [p for p in self.prs if label in p.get("labels", ())]
 
     def compare(self, slug, base, head):
         self.compared.append((slug, base, head))
@@ -44,7 +44,7 @@ class FakeHub:
 def _pr(number=7, head=HEAD, labels=(ae.LABEL,), repo="ai-code-auditor", draft=True, packs=(PACK,)):
     msgs = [f"Fix it\n\nPack: {p}\n" for p in packs]
     return {"url": f"https://github.com/o/{repo}/pull/{number}", "number": number, "node_id": f"PR_{number}",
-            "draft": draft, "body": "", "head": head, "base_branch": "dev", "repo": repo, "slug": f"o/{repo}",
+            "draft": draft, "body": "Draft: evidence", "head": head, "base_branch": "dev", "repo": repo, "slug": f"o/{repo}",
             "labels": list(labels), "messages": msgs}
 
 
@@ -54,6 +54,11 @@ def _passed(*packs, evidence="repro"):
 
 
 TIMED_OUT = {"passed": False, "patch_applied": True, "errors": ["tests timed out after 600s"], "failure_summary": ["== ."]}
+
+
+def _handed(reason):
+    """The one label call of a handoff: needs-human and the reason on, needs-evidence kept (#1456)."""
+    return [(7, [ae.NEEDS_HUMAN, reason], [])]
 
 
 def _run(tmp_path, hub, post, **kw):
@@ -163,11 +168,11 @@ def test_a_failed_handoff_comment_takes_needs_human_back_off(tmp_path):
               "failure_summary": ["assert 1 == 2"]}
     rep = _run(tmp_path, hub, lambda b: failed)
     assert hub.comments == []
-    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN], [ae.LABEL]), (7, [ae.LABEL], [ae.NEEDS_HUMAN])]
+    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN, "test-failing"], []), (7, [], [ae.NEEDS_HUMAN, "test-failing"])]
     assert "PR update failed" in rep["outcomes"][0]["detail"]
 
     rep = _run(tmp_path, hub, lambda b: failed)
-    assert len(hub.comments) == 1 and hub.label_calls[-1] == (7, [ae.NEEDS_HUMAN], [ae.LABEL])
+    assert len(hub.comments) == 1 and hub.label_calls[-1] == (7, [ae.NEEDS_HUMAN, "test-failing"], [])
     assert rep["counts"] == {"failed": 1}
 
 
@@ -206,8 +211,8 @@ def test_env_failures_retry_quietly_then_escalate_and_a_new_head_resets_the_coun
     for _ in range(ae.MAX_ENV_FAILURES - 1):
         rep = _run(tmp_path, hub, lambda body: TIMED_OUT)
     assert rep["counts"] == {"escalated": 1}
-    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN], [ae.LABEL])]
-    assert "timed out" in hub.comments[0][1] and _pr()["url"] not in rep["prs"]
+    assert hub.label_calls == _handed("test-timeout")
+    assert "timed out" in hub.comments[0][1] and rep["prs"][_pr()["url"]]["result"] == "escalated"  # remembered by head
 
 
 @pytest.mark.parametrize("fail", [
@@ -227,7 +232,7 @@ def test_no_answer_in_time_counts_toward_the_commit_so_it_cannot_retry_every_nig
         assert rep["counts"] == {"env": 1} and rep["prs"][_pr()["url"]]["env_failures"] == night
     rep = _run(tmp_path, hub, post)
     assert rep["counts"] == {"escalated": 1}
-    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN], [ae.LABEL])]
+    assert hub.label_calls == _handed("test-timeout")
 
 
 def test_a_gateway_timeout_counts_as_still_running_not_an_uncounted_retry(tmp_path):
@@ -247,7 +252,7 @@ def test_a_gateway_timeout_counts_as_still_running_not_an_uncounted_retry(tmp_pa
         assert hub.comments == [] and hub.label_calls == []
     rep = _run(tmp_path, hub, post)
     assert rep["counts"] == {"escalated": 1}
-    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN], [ae.LABEL])]
+    assert hub.label_calls == _handed("test-timeout")
 
 
 def test_a_refusal_by_the_open_timeout_circuit_counts_as_a_timeout(tmp_path):
@@ -266,17 +271,18 @@ def test_the_default_per_run_timeout_is_the_validator_limit(tmp_path, set_limits
     assert sent[0]["timeout_s"] == 900
 
 
-@pytest.mark.parametrize(("body", "result"), [
-    ({"passed": False, "patch_applied": True, "errors": [], "failure_summary": ["test_x failed"]}, "failed"),
+@pytest.mark.parametrize(("body", "result", "reason"), [
+    ({"passed": False, "patch_applied": True, "errors": [], "failure_summary": ["test_x failed"]}, "failed",
+     "test-failing"),
     ({"passed": True, "patch_applied": True,
-      "packs": [{"id": PACK, "status": "unverified", "reason": "no test fails on dev"}]}, "weak"),
-    ({"passed": False, "patch_applied": False, "patch_error": "does not apply"}, "no_patch"),
+      "packs": [{"id": PACK, "status": "unverified", "reason": "no test fails on dev"}]}, "weak", "test-missing"),
+    ({"passed": False, "patch_applied": False, "patch_error": "does not apply"}, "no_patch", "evidence-stale"),
 ])
-def test_a_real_failure_goes_to_a_person_at_once(tmp_path, body, result):
+def test_a_real_failure_goes_to_a_person_at_once(tmp_path, body, result, reason):
     hub = FakeHub([_pr()])
     rep = _run(tmp_path, hub, lambda b: body)
     assert rep["counts"] == {result: 1}
-    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN], [ae.LABEL])] and hub.ready == []
+    assert hub.label_calls == _handed(reason) and hub.ready == []
     assert hub.comments[0][1].startswith(ae.NEEDS_HUMAN)
 
 
@@ -291,7 +297,7 @@ def test_a_pr_naming_no_pack_is_never_validated(tmp_path):
     hub, sent = FakeHub([_pr(packs=())]), []
     rep = _run(tmp_path, hub, lambda b: sent.append(b) or _passed())
     assert rep["counts"] == {"no_packs": 1} and sent == [] and hub.compared == []
-    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN], [ae.LABEL])]
+    assert hub.label_calls == _handed("evidence-stale")
 
 
 def test_needs_human_prs_and_other_repos_are_left_alone(tmp_path):
@@ -325,7 +331,7 @@ def test_a_refused_request_goes_to_a_person_and_a_down_api_retries_uncounted(tmp
 
     rep = _run(tmp_path, hub, refused)
     assert rep["counts"] == {"rejected": 1} and "unknown pack" in hub.comments[0][1]
-    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN], [ae.LABEL])]
+    assert hub.label_calls == _handed("evidence-stale")
 
 
 @pytest.mark.parametrize("code", [409, 429])
@@ -353,7 +359,7 @@ def test_a_pack_word_in_the_body_is_not_a_pack(tmp_path):
     pr = _pr() | {"body": "An empty pack-loop branch; see pack-summary.\n\n| Pack | Class |\n|---|---|\n"
                           f"| `{PACK}` `pack-loop race` | x |\n| `pack-class-fail-open` `t` | y |\n"}
     assert ae.pack_ids(pr) == [PACK, "pack-class-fail-open"]
-    hub, sent = FakeHub([_pr() | {"body": "An empty pack-loop branch."}]), []
+    hub, sent = FakeHub([_pr() | {"body": "Draft: evidence\n\nAn empty pack-loop branch."}]), []
     _run(tmp_path, hub, lambda body: sent.append(body) or _passed(PACK))
     assert sent[0]["pack_ids"] == [PACK] and hub.ready
 
@@ -382,7 +388,7 @@ def test_a_skip_a_retry_cannot_change_goes_to_a_person_at_once(tmp_path):
                "skipped_reason": "no recognised project type (no pyproject.toml, package.json, go.mod, or Cargo.toml)"}
     rep = _run(tmp_path, hub, lambda b: skipped)
     assert rep["counts"] == {"unrunnable": 1} and "no recognised project type" in hub.comments[0][1]
-    assert hub.label_calls == [(7, [ae.NEEDS_HUMAN], [ae.LABEL])]
+    assert hub.label_calls == _handed("test-env-error")
 
 
 def test_a_sandbox_that_failed_to_start_is_retried(tmp_path):
@@ -527,14 +533,14 @@ def test_pull_lists_every_file_with_its_blob_or_none_when_it_cant(monkeypatch) -
 
 
 def test_a_failed_label_removal_undoes_the_add_so_the_pr_stays_selectable(monkeypatch) -> None:
-    """needs-human alone drops the PR from the nightly selection. If that add sticks and the awaiting-evidence
+    """needs-human alone drops the PR from the nightly selection. If that add sticks and the needs-evidence
     remove then fails, the handoff comment never posts and no later night retries it."""
     hub = ae.GitHubHub(token="t")
     calls: list[tuple[str, str]] = []
 
     def call(method, path, body=None, accept="application/vnd.github+json"):
         calls.append((method, path))
-        if method == "DELETE" and path.endswith("/labels/awaiting-evidence"):
+        if method == "DELETE" and path.endswith("/labels/needs-evidence"):
             raise urllib.error.HTTPError("u", 500, "down", {}, io.BytesIO(b""))
         return {}
 
@@ -542,7 +548,7 @@ def test_a_failed_label_removal_undoes_the_add_so_the_pr_stays_selectable(monkey
     with pytest.raises(urllib.error.HTTPError):
         hub.labels("o/r", 7, add=[ae.NEEDS_HUMAN], remove=[ae.LABEL])
     assert ("DELETE", "/repos/o/r/issues/7/labels/needs-human") in calls
-    assert ("DELETE", "/repos/o/r/issues/7/labels/awaiting-evidence") in calls
+    assert ("DELETE", "/repos/o/r/issues/7/labels/needs-evidence") in calls
 
 
 def test_a_failed_label_removal_does_not_strip_a_label_already_on_the_pr(monkeypatch) -> None:
@@ -555,7 +561,7 @@ def test_a_failed_label_removal_does_not_strip_a_label_already_on_the_pr(monkeyp
         calls.append((method, path))
         if method == "GET":
             return [{"name": ae.NEEDS_HUMAN}]
-        if method == "DELETE" and path.endswith("/labels/awaiting-evidence"):
+        if method == "DELETE" and path.endswith("/labels/needs-evidence"):
             raise urllib.error.HTTPError("u", 500, "down", {}, io.BytesIO(b""))
         return {}
 
@@ -563,7 +569,7 @@ def test_a_failed_label_removal_does_not_strip_a_label_already_on_the_pr(monkeyp
     with pytest.raises(urllib.error.HTTPError):
         hub.labels("o/r", 7, add=[ae.NEEDS_HUMAN], remove=[ae.LABEL])
     assert ("DELETE", "/repos/o/r/issues/7/labels/needs-human") not in calls
-    assert ("DELETE", "/repos/o/r/issues/7/labels/awaiting-evidence") in calls
+    assert ("DELETE", "/repos/o/r/issues/7/labels/needs-evidence") in calls
 
 
 def test_removing_a_label_encodes_its_name(monkeypatch) -> None:

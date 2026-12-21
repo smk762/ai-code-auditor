@@ -151,11 +151,17 @@ def test_the_fix_loops_pr_and_the_pack_loops_comment_send_no_decoy(tmp_path: Pat
         sent.append(cmd)
         return subprocess.CompletedProcess(cmd, 0, "https://github.com/o/r/pull/2\n", "")
 
+    class Hub:  # the handoff's labels go through REST (#1456): fixed names, but screened like the rest
+        def _call(self, method: str, path: str, body: Any = None, **kw: Any) -> Any:
+            sent.append([method, path, repr(body)])
+            return []
+
     monkeypatch.setattr(fix_loop.subprocess, "run", run)
     monkeypatch.setattr(pack_loop.subprocess, "run", run)
+    monkeypatch.setattr(awaiting_evidence, "GitHubHub", Hub)
     fix_loop.open_pr(tmp_path, "fix/x", f"Fix {STRIPE}", PROSE, draft=True)
     pack_loop.needs_human("https://github.com/o/r/pull/2", tmp_path, f"CI printed {GITHUB}")
-    assert len(sent) == 4 and _leaks(sent) == []
+    assert [c[0] for c in sent] == ["gh", "POST", "POST", "POST", "gh"] and _leaks(sent) == []
 
 
 def test_the_pack_summary_section_holds_no_decoy_from_an_old_pack(tmp_path: Path) -> None:
