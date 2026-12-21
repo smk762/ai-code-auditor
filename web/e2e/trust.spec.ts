@@ -346,6 +346,17 @@ test.describe("harness changes", () => {
     await expect(panel).toContainText("+0.03");
   });
 
+  test("a reading below zero is drawn below the one at zero, not on it", async ({ page, api }) => {
+    type Change = { before: { value: number }; latest: { after: { value: number } } | null };
+    const all = fixture<{ changes: Change[] }>("trust/harness-changes.json");
+    const changes = all.changes.map((c, i) => (i === 1 && c.latest ? { ...c, before: { ...c.before, value: 0 }, latest: { ...c.latest, after: { ...c.latest.after, value: -18 } } } : c));
+    api.answer("/audit/trust/harness-changes.json", { json: { ...all, changes } });
+    await page.goto("/ui/trust/harness-changes");
+    const left = (mark: string) => rows(page).nth(1).locator(`.dumbbell .${mark}`).evaluate((e) => parseFloat((e as HTMLElement).style.left));
+    expect(await left("before")).toBe(100); // zero is the top of this scale
+    expect(await left("after")).toBeLessThan(50);
+  });
+
   test("an unknown spend is never $0, and too small a sample is never a gain", async ({ page }) => {
     await page.goto("/ui/trust/harness-changes");
     await expect(rows(page).nth(3).locator("td").nth(5)).toHaveText("unknown");
@@ -361,6 +372,8 @@ test.describe("harness changes", () => {
     await expect(rows(page).nth(1).getByRole("img", { name: "Before 12%, after 8%; lower is better; as expected" })).toBeVisible();
     await expect(rows(page).nth(3).getByRole("img", { name: "Before 12%, after 15%; lower is better; contrary" })).toBeVisible();
     await expect(rows(page).nth(1).locator(".reading")).toHaveText("12% n=80 → 8% n=75");
+    const left = (row: number, mark: string) => rows(page).nth(row).locator(`.dumbbell .${mark}`).evaluate((e) => parseFloat((e as HTMLElement).style.left));
+    expect(await left(1, "after")).toBeLessThan(await left(1, "before"));
     await expect(rows(page).nth(1).locator(".dumbbell")).toHaveClass(/down/); // the arrowhead: lower is better
     await page.getByRole("button", { name: "About verdict" }).click();
     await expect(page.getByRole("tooltip").filter({ hasText: "What the metric did after the change" })).toBeVisible();
@@ -410,6 +423,15 @@ test("the gates list the packs that came back, a page at a time", async ({ page 
   await card(page, "Packs that came back").getByRole("button", { name: "Next page" }).click();
   await expect(page).toHaveURL(/\?back=10$/);
   await expect(card(page, "Packs that came back")).toContainText("11–20 of 34");
+});
+
+test("a capped list of packs that came back draws no shape of its own", async ({ page, api }) => {
+  const all = fixture<{ recurrences: object[] }>("trust/activity.json");
+  api.answer("/audit/trust/activity.json", { json: { ...all, recurrences_total: 592 } }); // the list is the first 34 the server walked
+  await page.goto("/ui/trust/gates");
+  await expect(page.locator("#recur tbody tr")).toHaveCount(10);
+  await expect(card(page, "Packs that came back")).toContainText("Listed: 34 of 592.");
+  await expect(page.locator("#recur-summary")).toHaveCount(0);
 });
 
 test("comparisons name no winner, and look a pack up", async ({ page, api }) => {

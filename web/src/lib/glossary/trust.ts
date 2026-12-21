@@ -42,7 +42,7 @@ export const TRUST = {
   old_level: "The name the rank had under the levels that came before ranks. It is still answered beside the rank, so older callers keep working.",
   never_above: "The highest rank a change of this kind can reach, whatever rank the agent holds.",
   ceiling: "The highest rank the config lets any agent hold. A person raises it by their own commit.",
-  unproven: "A merged pull request the server cannot credit to the agent's own token, or whose packs lack evidence. It is shown and never counted.",
+  unproven: "A mature, verified pull request with a pack that was resolved without the patch check's evidence: on a waiver, on lint alone, or with no checked resolution at all. It is shown and never counted.",
   before_last_harm: "Clean pull requests merged before the unit's latest harm. The harm restarted the run, so they no longer count toward it.",
   // auditor/merge_grants.py
   merge_grant: "A person's recorded, expiring permission for the server to merge an agent's pull requests in named repos before the rank is earned. Every other merge rule still holds.",

@@ -22,7 +22,9 @@ function CameBack({ evidence }: { evidence: string }) {
 
 const tally = (of: readonly string[]) => of.reduce<Record<string, number>>((a, k) => ({ ...a, [k]: (a[k] ?? 0) + 1 }), {});
 
-/** The listed packs by kind and by repo, so the list below is read against its shape. */
+/** The packs that came back by kind and by repo, so the list below is read against its shape. Drawn only when the
+ *  list holds every one of them: past its cap the server lists the first it walked, which can all be one repo's, and
+ *  their shape is then the cap's. The whole record per repo is in the "Per repo" table. */
 function Summary({ rows }: { rows: Activity["recurrences"] }) {
   const kinds = tally(rows.map((e) => e.kind));
   const parts = [...KINDS, ...Object.keys(kinds).filter((k) => !KINDS.some((p) => p.key === k)).map((k) => ({ key: k, label: k, color: neutral() }))];
@@ -43,7 +45,7 @@ export function Recurrences({ of: d, error, offset, go }: { of: Activity; error:
       {d.recurrences_total > d.recurrences.length && ` Listed: ${int(d.recurrences.length)} of ${int(d.recurrences_total)}.`}
     </>}>
       <StaleNote error={error} />
-      {!!d.recurrences.length && <Summary rows={d.recurrences} />}
+      {!!d.recurrences.length && d.recurrences.length >= d.recurrences_total && <Summary rows={d.recurrences} />}
       <div className="table-wrap" id="recur">
         <table>
           <thead><tr>

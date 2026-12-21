@@ -37,15 +37,17 @@ const VERDICTS = [
   { key: "waiting", label: "waiting", color: sequential(0.2) ?? neutral() },
 ];
 
-/** The metric before the change and after it, on one scale from zero: a ring where it was, a dot where it is now in
- *  the colour of the server's verdict, and which way is better. A change not yet observed has the ring alone. */
+/** The metric before the change and after it, on one scale that holds zero: a ring where it was, a dot where it is
+ *  now in the colour of the server's verdict, and which way is better. A change not yet observed has the ring alone.
+ *  The scale starts at zero unless a reading is below it (a metric that is a difference can be), and then under that. */
 function Dumbbell({ of: c }: { of: Change }) {
   const before = c.latest?.before ?? c.before, after = c.latest?.after;
   const b = before?.value, a = after?.value;
   if (b == null) return <span className="muted">—</span>;
-  const far = Math.max(b, a ?? 0);
-  const top = far <= 1 ? Math.min(1, far * 1.25 || 1) : far * 1.25;
-  const at = (x: number) => (Math.max(0, Math.min(1, x / top))) * 100;
+  const low = Math.min(0, b, a ?? 0), far = Math.max(0, b, a ?? 0);
+  const top = far <= 1 ? Math.min(1, far * 1.25 || (low < 0 ? 0 : 1)) : far * 1.25;
+  const bottom = low * 1.25;
+  const at = (x: number) => (Math.max(0, Math.min(1, (x - bottom) / (top - bottom)))) * 100;
   const tone = TONE[c.state];
   const good = c.better === "down" ? "lower is better" : "higher is better";
   return (
@@ -145,7 +147,7 @@ export function HarnessChangesPage() {
             <table className="rows">
               <thead><tr>
                 <Th>Change</Th><Th>Date</Th><Th term="change_verdict">Verdict</Th><Th term="judging_metric">Metric</Th>
-                <Th info="The metric when the change was recorded (the ring) and at its last observation (the dot, in the colour of the verdict), on a scale from zero. The arrowhead at one end of the line points the way that is better. Observed is after minus before, in the metric's units.">Before → after</Th>
+                <Th info="The metric when the change was recorded (the ring) and at its last observation (the dot, in the colour of the verdict), on a scale that holds zero. The arrowhead at one end of the line points the way that is better. Observed is after minus before, in the metric's units.">Before → after</Th>
                 <Th num info="Read from the spend ledger when the page loads, plus anything paid outside it. A change that names no spend shows unknown, never $0.">Spend</Th>
                 <Th num term="usd_per_unit">$ / unit</Th>
               </tr></thead>
