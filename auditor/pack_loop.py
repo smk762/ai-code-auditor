@@ -128,6 +128,7 @@ from auditor import (
     agent_box,
     agent_tokens,
     comparisons,
+    dev_moved,
     http_open,
     limits,
     pack_feedback,
@@ -1595,7 +1596,7 @@ def review_only(view: dict[str, Any]) -> bool:
 
 def gh_view(url: str) -> dict[str, Any]:
     out = subprocess.run(["gh", "pr", "view", url, "--json",
-                          "state,mergeable,headRefName,statusCheckRollup,labels,isDraft"],
+                          "state,mergeable,headRefName,headRefOid,statusCheckRollup,labels,isDraft"],
                          capture_output=True, **LENIENT_TEXT, timeout=60, check=True).stdout
     return json.loads(out or "{}")
 
@@ -1871,6 +1872,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                 if st == "red" and review_only(v):
                     # the review waits for the other checks: a fix after it moves the head and voids its marker
                     st = "pending" if any(_pending(c) for c in v.get("statusCheckRollup") or []) else "review"
+                elif st == "green" and dev_moved.blocks(out, url, str(v.get("headRefOid") or "")):
+                    st = "conflict"  # the merge route refused it until dev is merged in
                 states[url] = (st, v)
             except (subprocess.SubprocessError, OSError, ValueError) as exc:
                 states[url] = ("unknown", {"error": str(exc)[:200]})
@@ -2031,7 +2034,9 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
                                    attempt=p["reviews"], max_reviews=MAX_REVIEWS)
             detail = ""
         else:
-            problem = ("it conflicts with dev." if r.state == "conflict" else "CI is red. The failed checks and logs:")
+            problem = ((dev_moved.PROBLEM if output_dir is not None and dev_moved.blocks(output_dir, r.url, str(v.get("headRefOid") or ""))
+                        else "it conflicts with dev.") if r.state == "conflict"
+                       else "CI is red. The failed checks and logs:")
             detail = "" if r.state == "conflict" else failure_detail(v, logs_cwd)
             counter = COUNTERS.get(r.state, "fixes")
             prompt = CI_FIX.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id,

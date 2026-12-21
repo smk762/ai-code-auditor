@@ -257,3 +257,78 @@ def test_the_api_client_sends_the_agents_own_token_only_where_asked_and_reads_a_
     assert sent[0].get_header("X-audit-origin") == "merge-bot"
     with pytest.raises(ValueError):
         merge_bot.api("file:///etc")
+
+
+# ── a PR the route refused because dev moved next to it (auditor/dev_moved.py) ──────────────────────────────────
+
+class MovedServer(Server):
+    """The merge route refuses PR 1 at head h1 because dev moved; validate_patch answers as *validated* says."""
+
+    def __init__(self, validated: dict | Exception | None = None) -> None:
+        super().__init__({1: YES})
+        self.validated, self.validations = validated, []
+
+    def __call__(self, method: str, path: str, body: dict | None, agent: str) -> dict:
+        if path == "/audit/validate_patch":
+            self.validations.append((body, agent))
+            if isinstance(self.validated, Exception):
+                raise self.validated
+            return self.validated or {"passed": True}
+        if method == "POST":
+            self.asked.append((body["repo"], body["pr"], agent))
+            return {"merged": False, "outcome": "refused", "head": "h1", "codes": ["dev_moved_here"],
+                    "reasons": ["dev changed the lines next to this PR's changes"]}
+        return super().__call__(method, path, body, agent)
+
+
+class Hub:
+    def compare(self, slug: str, base: str, head: str) -> tuple[str, str]:
+        assert (slug, base) == ("acme/a", "dev")
+        return "base-" + head, f"diff at {head}"
+
+
+def test_a_pr_refused_for_dev_moving_goes_to_the_conflict_bot_then_is_validated_once_as_its_author(
+        out: Path, monkeypatch) -> None:
+    from auditor import awaiting_evidence, dev_moved, pack_loop, unblock
+
+    monkeypatch.setattr(awaiting_evidence, "GitHubHub", Hub)
+    _follow(out, (1, "a"))
+    at = {"head": "h1"}
+    def view(u: str) -> dict:
+        return {**GREEN, "headRefOid": at["head"]}
+
+    server = MovedServer()
+    rep = merge_bot.run(out, WHO, ask=server, view=view, now=NOW)
+    assert server.asked == [("a", 1, GROK)] and "conflict bot" in rep.left[_url(1, "a")]
+    # until dev is merged in, the conflict bot has it and the merge bot doesn't
+    assert [i["state"] for i in unblock.selection(out, view=view, now=NOW, max_age_s=0)] == ["conflict"]
+    assert merge_bot.run(out, WHO, ask=_never, view=view, now=NOW + timedelta(hours=1)).looked_at == 0
+    assert dev_moved.PROBLEM in pack_loop.CI_FIX.format(repo="a", branch="b", pr_url="u", pack_id="p", attempt=1,
+                                                         max_fixes=3, problem=dev_moved.PROBLEM, detail="")
+    # dev merged in: the new head is validated once, as the PR's author, against its merge base; then asked as usual
+    at["head"] = "h2"
+    rep = merge_bot.run(out, WHO, ask=server, view=view, now=NOW + timedelta(hours=2))
+    [(body, agent)] = server.validations
+    assert agent == GROK and body == {"repo": "a", "patch": "diff at h2", "pack_id": "p-1", "base_ref": "base-h2",
+                                      "agent": GROK}
+    assert "validated" in rep.left[_url(1, "a")] and len(server.asked) == 1
+    merge_bot.run(out, WHO, ask=Server({1: YES}), view=view, now=NOW + timedelta(hours=3))
+    assert len(server.validations) == 1 and _url(1, "a") not in dev_moved.load(out)  # merged: the mark goes
+
+
+def test_a_validation_that_outlasts_the_call_is_not_sent_again(out: Path, monkeypatch) -> None:
+    from auditor import awaiting_evidence, dev_moved
+
+    monkeypatch.setattr(awaiting_evidence, "GitHubHub", Hub)
+    _follow(out, (1, "a"))
+    dev_moved.mark(out, _url(1, "a"), "h1", "dev_moved_here", now=NOW)
+    def view(u: str) -> dict:
+        return {**GREEN, "headRefOid": "h2"}
+
+    server = MovedServer(merge_bot.Unanswered("POST /audit/validate_patch: TimeoutError"))
+    rep = merge_bot.run(out, WHO, ask=server, view=view, now=NOW)
+    assert "running" in rep.left[_url(1, "a")] and len(server.validations) == 1
+    no = {"would_merge": False, "agent": GROK, "reasons": ["no validate_patch run matches yet"]}
+    rep = merge_bot.run(out, WHO, ask=Server({1: no}), view=view, now=NOW + timedelta(hours=1))
+    assert "no validate_patch run" in rep.left[_url(1, "a")]
+    assert dev_moved.blocks(out, _url(1, "a"), "h1") and not dev_moved.blocks(out, _url(1, "a"), "h2")

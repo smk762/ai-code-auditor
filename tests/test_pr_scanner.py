@@ -585,3 +585,21 @@ def test_a_provider_turning_sessions_away_never_stops_the_bot(out: Path, refused
     assert _scan(out, Forge({2: RED}), ci=_ci(fixer)).todo == [_url(2)]
     [run] = standing_agents.runs(standing_agents.get(RED_CI.agent_id), out)
     assert (run["outcome"] == "failed") is failed
+
+
+def test_a_green_pr_the_merge_route_refused_for_dev_moving_is_the_conflict_bots_until_its_head_moves(out: Path) -> None:
+    from auditor import dev_moved
+
+    _follow(out, {1: "claude-haiku-5-5"})
+    dev_moved.mark(out, _url(1), "h1", "dev_moved_here", now=NOW)
+    ran: list[str] = []
+
+    def fixer(r, p, v, **kw):
+        ran.append(r.state)
+        r.result_line = "RESULT: pushed"
+        return r
+
+    rep = _scan(out, Forge({1: {**GREEN, "headRefOid": "h1"}}), CONFLICTS, ci=_ci(fixer))
+    assert ran == ["conflict"] and rep.todo == [_url(1)]
+    later = NOW + timedelta(hours=1)  # past the cached view of the PR
+    assert _scan(out, Forge({1: {**GREEN, "headRefOid": "h2"}}), CONFLICTS, ci=_never, spent=_never, now=later).todo == []
