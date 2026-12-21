@@ -7,6 +7,9 @@ import { ApiError } from "@/lib/api";
 import { int, words } from "@/lib/format";
 import { packUrl } from "@/lib/links";
 
+/** An axis tick for a count: whole numbers only, so a chart of ones and twos has no "0.5" on its axis. */
+export const wholeTick = (n: number) => (Number.isInteger(n) ? int(n) : "");
+
 export const candidateUrl = (id: string) => `/ui/architecture/extraction/${encodeURIComponent(id)}`;
 export const cycleUrl = (id: string) => `/ui/architecture/cycles/${encodeURIComponent(id)}`;
 

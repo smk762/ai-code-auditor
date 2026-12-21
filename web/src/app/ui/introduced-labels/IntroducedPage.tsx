@@ -1,7 +1,11 @@
 "use client";
 import { ExtLink } from "@/components/AppLink";
 import { Markdown } from "@/components/Markdown";
-import { FoldCard, Severity } from "@/components/ui";
+import { Chart } from "@/components/Chart";
+import { FoldCard, InfoTip, Severity } from "@/components/ui";
+import { ViewData } from "@/components/ViewData";
+import { dotInterval } from "@/lib/charts";
+import type { Column } from "@/lib/table";
 import { type Json, send, useApi } from "@/lib/api";
 import { int, words } from "@/lib/format";
 import { useUrlState } from "@/lib/location";
@@ -34,7 +38,7 @@ export function IntroducedPage() {
       missing="No sample yet." empty="No open introduced finding of medium severity or above."
       sub={(t) => <>{int(t.waiting)} of {int(t.total)} in the sample wait for a label.</>}
       how={<>
-        <p>Each item is an open MEDIUM+ finding the post-merge diff audit raised on a line the merge added (#617). Before a PR is ever blocked on such findings, a person checks how often they are right.</p>
+        <p>Each item is an open MEDIUM+ finding the post-merge diff audit raised on a line the merge added<InfoTip term="introduced_finding" /> (#617). Before a PR is ever blocked on such findings, a person checks how often they are right.</p>
         <dl>
           <dt>Real</dt><dd>A defect in the code the merge added.</dd>
           <dt>Not real</dt><dd>A misread, a non-issue, or not about the added code.</dd>
@@ -71,27 +75,36 @@ export function IntroducedPage() {
   );
 }
 
+// The scale runs a little past 100%, so a dot at 100% is drawn whole instead of cut in half by the chart's edge.
+const EDGE = 1.04;
+type Line = { name: string; c: Counts };
+const LINES: Column<Line>[] = [
+  { key: "name", label: "Group" },
+  { key: "labelled", label: "Labelled", num: true, value: (l) => l.c.labelled },
+  { key: "real", label: "Real", num: true, value: (l) => l.c.real },
+  { key: "not_real", label: "Not real", num: true, value: (l) => l.c.not_real },
+  { key: "unsure", label: "Unsure", num: true, info: "A skip: it never counts in precision.", value: (l) => l.c.unsure },
+  { key: "precision", label: "Precision", num: true, term: "label_precision", value: (l) => l.c.precision, render: (l) => pct(l.c.precision) },
+  { key: "ci_low", label: "95% CI from", num: true, term: "interval", value: (l) => l.c.ci95?.[0] ?? null, render: (l) => pct(l.c.ci95?.[0]) },
+  { key: "ci_high", label: "95% CI to", num: true, value: (l) => l.c.ci95?.[1] ?? null, render: (l) => pct(l.c.ci95?.[1]) },
+];
+
 function Precision({ s }: { s: Summary }) {
-  const line = (name: string, c: Counts) => (
-    <tr key={name}>
-      <td>{name}</td><td className="num">{int(c.labelled)}</td><td className="num">{int(c.real)}</td><td className="num">{int(c.not_real)}</td>
-      <td className="num">{int(c.unsure)}</td><td className="num">{pct(c.precision)}</td><td className="num">{ci(c.ci95)}</td>
-    </tr>
-  );
+  const lines: Line[] = [
+    { name: "All", c: s },
+    ...Object.entries(s.by_severity).map(([k, v]) => ({ name: k.charAt(0) + k.slice(1).toLowerCase(), c: v })),
+    ...Object.entries(s.by_side).map(([k, v]) => ({ name: SIDES[k] ?? k, c: v })),
+  ];
   return (
     // closed at first: a running score beside the question can lean the next answer
-    <FoldCard panel="precision" title="Precision so far" startClosed>
+    <FoldCard panel="precision" title="Precision so far" startClosed term="label_precision">
       <p><b>{pct(s.precision)}</b> <span className="muted">(95% Wilson {ci(s.ci95)})</span></p>
       <p className="muted">{int(s.labelled)} labelled · sample {int(s.sample)} of {int(s.population)} open introduced MEDIUM+ diff-audit packs. Precision = real / (real + not real).</p>
-      <div className="table-wrap">
-        <table>
-          <thead><tr><th /><th className="num">Labelled</th><th className="num">Real</th><th className="num">Not real</th><th className="num">Unsure</th><th className="num">Precision</th><th className="num">95% CI</th></tr></thead>
-          <tbody>
-            {line("All", s)}
-            {Object.entries(s.by_severity).map(([k, v]) => line(k, v))}
-            {Object.entries(s.by_side).map(([k, v]) => line(SIDES[k] ?? k, v))}
-          </tbody>
-        </table>
+      <Chart label="Precision of introduced findings with its 95% interval, for all labels, by severity and by who wrote the line; n is the labels that count. The same numbers are in the table behind “View data”."
+        spec={dotInterval({ max: EDGE, tick: (n) => (n > 1 ? "" : pct(n)), rows: lines.map((l) => ({ label: l.name, rate: l.c.precision, lower: l.c.ci95?.[0] ?? null, upper: l.c.ci95?.[1] ?? null, n: l.c.real + l.c.not_real })) })} />
+      <div className="chart-foot">
+        <div>A dot is the share labelled real; the bar behind it is the range the true share plausibly lies in. No dot: nothing counted yet.</div>
+        <ViewData id="precision" title="Precision so far" columns={LINES} rows={lines} keyOf={(l) => l.name} note="Labels on introduced findings, by severity and by who wrote the line" />
       </div>
     </FoldCard>
   );

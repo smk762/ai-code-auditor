@@ -31,3 +31,37 @@
 .arch-detail .conf-high { color: var(--ok); }
 .arch-detail .conf-low, .arch-detail .conf-stale { color: var(--warn); }
 @media (max-width: 700px) { .arch-ev, td.arch-path { min-width: 200px; } }
+
+/* ── a cycle, drawn ── */
+.cycle-graph { margin: 0 0 10px; }
+.cycle-graph > svg { display: block; width: 100%; max-width: 440px; height: auto; margin: 0 auto; }
+.cycle-graph .module circle { fill: var(--surface-1); stroke: var(--text-primary); stroke-width: 2; }
+.cycle-graph .module text { font: 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: var(--text-primary); }
+.cycle-graph .edge .line, .cycle-key .line { fill: none; stroke: var(--text-secondary); stroke-width: 1.5; }
+.cycle-graph .edge .hit { fill: none; stroke: transparent; stroke-width: 14; }
+.cycle-graph .lazy .line, .cycle-key .line.lazy { stroke-dasharray: 6 4; }
+.cycle-graph .implicit .line, .cycle-key .line.implicit { stroke-dasharray: 1.5 4; stroke-linecap: round; }
+.cycle-graph .cut .line, .cycle-key .line.cut { stroke: var(--series-2); stroke-width: 3; }
+.cycle-graph .bar, .cycle-key .bar { stroke: var(--series-2); stroke-width: 3; stroke-linecap: round; }
+.cycle-graph marker path { fill: var(--text-secondary); }
+.cycle-graph marker.cut path { fill: var(--series-2); }
+.cycle-key { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 16px; font-size: 12px; color: var(--text-secondary); margin-top: 6px; }
+.cycle-key > span { display: inline-flex; align-items: center; gap: 6px; }
+.cycle-key > span > svg { width: 30px; height: 10px; flex: none; }
+.arch-detail .imports li { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
+.arch-detail .imports .badge { font-family: inherit; }
+.arch-detail .card-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 14px; align-items: baseline; margin-top: 8px; }
+.arch-detail .card-foot .hint { margin: 0; }
+.arch-detail .card h2 { display: flex; align-items: center; }
+
+/* ── lists ── */
+.arch-list .grid { margin-bottom: 12px; }
+.arch-bars button { font: inherit; padding: 0; border: 0; background: none; color: var(--link); cursor: pointer; text-align: left; text-decoration: underline; overflow-wrap: anywhere; }
+.arch-bars button[aria-pressed="true"] { color: var(--text-primary); font-weight: 600; text-decoration: none; }
+.arch-bars .clear { font-size: 12px; margin-top: 8px; }
+.arch-risk { display: inline-flex; align-items: center; gap: 8px; justify-content: flex-end; white-space: nowrap; }
+.arch-parts { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+.arch-left { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.arch-pips { display: inline-flex; gap: 2px; vertical-align: middle; margin-right: 6px; }
+.arch-pips i { width: 8px; height: 8px; border-radius: 2px; background: var(--seq-5); }
+.arch-members { display: flex; flex-wrap: wrap; gap: 2px 10px; }

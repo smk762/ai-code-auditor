@@ -2,7 +2,10 @@
 import { X } from "lucide-react";
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef } from "react";
 import { AppLink, ExtLink } from "@/components/AppLink";
-import { Badge, Empty, FoldCard, PageHead, StaleNote, Waiting } from "@/components/ui";
+import { Badge, Empty, FoldCard, InfoTip, PageHead, StaleNote, Th, Waiting } from "@/components/ui";
+import { ViewData } from "@/components/ViewData";
+import { define, type Term } from "@/lib/glossary";
+import type { Column } from "@/lib/table";
 import { useApi } from "@/lib/api";
 import { int, plural } from "@/lib/format";
 import { useKeys } from "@/lib/keys";
@@ -14,9 +17,9 @@ import { degrees, type Edge, type Kind, type MapData, type MapNode, matches } fr
 import "./topology.css";
 
 const FILTERS = { node: "", q: "", hide: "" };
-const KINDS: { kind: Kind; label: string }[] = [
-  { kind: "flow", label: "documented flow" }, { kind: "imports", label: "code imports" },
-  { kind: "uses", label: "service use" }, { kind: "violation", label: "policy violation" },
+const KINDS: { kind: Kind; label: string; term: Term }[] = [
+  { kind: "flow", label: "documented flow", term: "documented_flow" }, { kind: "imports", label: "code imports", term: "code_import" },
+  { kind: "uses", label: "service use", term: "service_use" }, { kind: "violation", label: "policy violation", term: "policy_link" },
 ];
 type Ref = { path: string; line: number };
 const evidence = (e: Edge): Ref[] => ("evidence" in e ? e.evidence : []);
@@ -75,6 +78,12 @@ export function TopologyPage() {
                     <svg viewBox="0 0 22 8" className={kind} aria-hidden="true"><line x1={1} y1={4} x2={21} y2={4} /></svg>{label}
                   </button>
                 ))}
+                <InfoTip label="About the kinds of link">
+                  <span className="kinds-tip">
+                    {KINDS.map(({ kind, label, term }) => <span key={kind}><b>{label[0]?.toUpperCase()}{label.slice(1)}.</b> {define(term)}</span>)}
+                    A switch hides its kind on the map and in the list of connections.
+                  </span>
+                </InfoTip>
                 {lit && <span className="muted" role="status">{lit.size === 1 ? "1 match" : `${int(lit.size)} matches`}</span>}
               </div>
               <EcosystemMap data={data} edges={edges} lit={lit} selected={node?.id ?? null} onSelect={open} />
@@ -208,7 +217,13 @@ function Nodes({ data, nodes, selected, open }: { data: MapData; nodes: MapNode[
   if (!nodes.length) return <Empty>No repo or service matches.</Empty>;
   return (
     <div className="table-wrap"><table>
-      <thead><tr><th>Name</th><th>What it is</th><th>Stage or kind</th><th className="num">Links</th><th className="num">Violations</th></tr></thead>
+      <thead><tr>
+        <Th>Name</Th>
+        <Th info="For a repo, what its code shows it to be (UI, API, CLI, library and so on) and its role in the suite.">What it is</Th>
+        <Th term="pipeline_stage">Stage or kind</Th>
+        <Th num info="Every connection drawn to or from it, of any kind, whatever is switched off above the map.">Links</Th>
+        <Th num term="violation">Violations</Th>
+      </tr></thead>
       <tbody>
         {nodes.map((n) => (
           <tr key={n.id} data-open={n.id === selected || undefined}>
@@ -224,22 +239,45 @@ function Nodes({ data, nodes, selected, open }: { data: MapData; nodes: MapNode[
   );
 }
 
+type Row = { edge: Edge; from: string; to: string };
+const CONNECTION: Column<Row>[] = [
+  { key: "from", label: "From" },
+  { key: "to", label: "To" },
+  { key: "kind", label: "Kind", value: (r) => KINDS.find((k) => k.kind === r.edge.kind)?.label ?? r.edge.kind },
+  { key: "label", label: "What links them", value: (r) => r.edge.label, wide: true },
+  { key: "files", label: "Files", num: true, info: "How many files the link was found in. The map draws a link found in more files thicker.", value: (r) => (evidence(r.edge).length ? r.edge.weight : null) },
+  { key: "example", label: "Example", value: (r) => { const at = evidence(r.edge)[0]; return at ? `${at.path}:${at.line}` : ""; } },
+];
+
 function Connections({ data, edges, open }: { data: MapData; edges: Edge[]; open: (id: string) => void }) {
   if (!edges.length) return <Empty>No connections to show.</Empty>;
   const name = (id: string) => <button type="button" className="link" onClick={() => open(id)}>{nameOf(data, id)}</button>;
   return (
-    <div className="table-wrap"><table>
-      <thead><tr><th>From</th><th>To</th><th>Kind</th><th className="num">Files</th><th>Example</th></tr></thead>
-      <tbody>
-        {edges.map((e) => (
-          <tr key={`${e.kind}:${e.source}:${e.target}:${e.label}`}>
-            <td>{name(e.source)}</td><td>{name(e.target)}</td>
-            <td>{e.label}{e.kind === "violation" && <> · <a href={packUrl(e.pack)}>pack</a></>}</td>
-            <td className="num">{evidence(e).length ? int(e.weight) : "—"}</td>
-            <td className="mono"><Refs data={data} repo={e.source} refs={evidence(e).slice(0, 1)} /></td>
-          </tr>
-        ))}
-      </tbody>
-    </table></div>
+    <>
+      <div className="table-wrap"><table>
+        <thead><tr>
+          <Th>From</Th><Th>To</Th>
+          <Th info="What the link is: a documented flow, an import, the use of a service, or a broken rule.">Kind</Th>
+          <Th num info="How many files the link was found in. The map draws a link found in more files thicker.">Files</Th>
+          <Th info="One place in the code the link was read from.">Example</Th>
+        </tr></thead>
+        <tbody>
+          {edges.map((e) => (
+            <tr key={`${e.kind}:${e.source}:${e.target}:${e.label}`}>
+              <td>{name(e.source)}</td><td>{name(e.target)}</td>
+              <td>{e.label}{e.kind === "violation" && <> · <a href={packUrl(e.pack)}>pack</a></>}</td>
+              <td className="num">{evidence(e).length ? int(e.weight) : "—"}</td>
+              <td className="mono"><Refs data={data} repo={e.source} refs={evidence(e).slice(0, 1)} /></td>
+            </tr>
+          ))}
+        </tbody>
+      </table></div>
+      <div className="chart-foot">
+        <div />
+        <ViewData id="connections" title="Connections" label="Download these connections" columns={CONNECTION}
+          rows={edges.map((edge) => ({ edge, from: nameOf(data, edge.source), to: nameOf(data, edge.target) }))}
+          keyOf={(r) => `${r.edge.kind}:${r.edge.source}:${r.edge.target}:${r.edge.label}`} note="The kinds switched on, and the searched names if there is a search" />
+      </div>
+    </>
   );
 }

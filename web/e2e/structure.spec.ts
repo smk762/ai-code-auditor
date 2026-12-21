@@ -11,9 +11,12 @@ test.describe("violations", () => {
     await page.goto("/ui/architecture");
     await expect(page.getByRole("row")).toHaveCount(5);
     await expect(page.getByRole("link", { name: "pack claimed" })).toHaveAttribute("href", "/ui/packs/pack-forge-arch-2");
-    await page.getByRole("button", { name: "ui in worker 2" }).click();
+    await page.getByRole("button", { name: "ui in worker" }).click();
     await expect(page).toHaveURL(/\?rule=ui_in_worker$/);
     await expect(page.getByRole("row")).toHaveCount(3);
+    await expect(page.getByRole("button", { name: "ui in worker" })).toHaveAttribute("aria-pressed", "true");
+    await page.getByRole("button", { name: "Show all 4" }).click();
+    await expect(page.getByRole("row")).toHaveCount(5);
     expect(api.calls.filter((c) => /architecture\.json|extraction|cycles|patterns/.test(c))).toEqual([]);
   });
 
@@ -25,6 +28,18 @@ test.describe("violations", () => {
     }
   });
 
+  test("the counts by rule and by repo are bars, with their numbers behind View data", async ({ page }) => {
+    await page.goto("/ui/architecture");
+    const byRepo = page.locator("section.card").filter({ has: page.getByRole("heading", { name: "By repo" }) });
+    await expect(byRepo.getByRole("button", { name: "harbour" })).toBeVisible();
+    await byRepo.getByRole("button", { name: "View data" }).click();
+    await expect(page).toHaveURL(/data=repos/);
+    await expect(page.getByRole("dialog").getByRole("row")).toHaveCount(4);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "About rule" }).first().focus();
+    await expect(page.getByRole("tooltip").filter({ hasText: "architecture rules file" }).first()).toBeVisible();
+  });
+
   test("no report yet is said, not shown as no violations", async ({ page, api }) => {
     api.answer("/audit/architecture/violations.json", { json: { source: null, generated_at: null, violations: [], total: 0, by_rule: {}, by_repo: {}, filters: {} } });
     await page.goto("/ui/architecture");
@@ -34,7 +49,8 @@ test.describe("violations", () => {
 
 test("patterns: the proposals and their counts", async ({ page }) => {
   await page.goto("/ui/architecture/patterns");
-  await expect(page.getByText("3 proposals · 2 pending, 1 approved")).toBeVisible();
+  await expect(page.getByText("3 proposals")).toBeVisible();
+  await expect(page.getByRole("img", { name: "pending 2, approved 1" })).toBeVisible();
   await expect(page.getByRole("cell", { name: "retry_with_backoff" })).toBeVisible();
 });
 
@@ -106,6 +122,20 @@ test.describe("extraction", () => {
     await expect(panel.getByText("could not be read")).toBeVisible();
     await expect(panel.getByRole("button", { name: "Copy agent instruction" })).toHaveCount(0);
     await expect(panel.getByRole("button", { name: "Withdraw" })).toBeVisible();
+  });
+
+  test("copy risk is drawn with its parts, and the decisions and repos are charts", async ({ page }) => {
+    await page.goto("/ui/architecture/extraction");
+    await expect(page.getByRole("img", { name: "To decide 8, Approved 2, Dismissed 1" })).toBeVisible();
+    await expect(rows(page).first().getByRole("img", { name: "Copy risk 0.88 of 1" })).toBeVisible();
+    await expect(rows(page).first()).toContainText("3 copies · churn 0.40 · 1 agent PR");
+    await page.getByRole("button", { name: "View data" }).click();
+    await expect(page.getByRole("dialog").getByRole("row").nth(1)).toContainText("beacon");
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "About copy risk" }).focus();
+    await expect(page.getByRole("tooltip").filter({ hasText: "copy the duplicated logic again" })).toBeVisible();
+    await page.goto("/ui/architecture/extraction?view=approved");
+    await expect(rows(page).first().getByRole("img", { name: "1 of 2 copies replaced" })).toBeVisible();
   });
 
   test("a dismissed candidate can be restored", async ({ page, api }) => {
@@ -187,6 +217,33 @@ test.describe("cycles", () => {
     expect(api.sent).toEqual([{ status: "dismissed", note: "" }]);
   });
 
+  test("a cycle is drawn: the cut is marked, a lazy import dashed, an implicit one dotted, and the imports download", async ({ page }) => {
+    await page.goto("/ui/architecture/cycles/cyc-0005");
+    const graph = page.getByRole("img", { name: /^3 modules and the 3 imports between them/ });
+    await expect(graph).toBeVisible();
+    await expect(graph.locator(".module")).toHaveCount(3);
+    await expect(graph.locator(".edge.cut.implicit")).toHaveCount(1);
+    await expect(graph.locator(".edge.lazy")).toHaveCount(1);
+    await expect(page.locator(".cycle-key")).toContainText("in the fewest cuts (a hint)");
+    await expect(page.getByRole("listitem").filter({ hasText: "kiln/fire.py:8 → kiln/clay.py" })).toContainText("fewest cuts");
+    await page.getByRole("button", { name: "View data" }).click();
+    await expect(page.getByRole("dialog").getByRole("row")).toHaveCount(4);
+    await expect(page.getByRole("dialog").getByRole("row").nth(1)).not.toContainText("yes");
+    await expect(page.getByRole("dialog").getByRole("row").nth(3)).toContainText("yes");
+  });
+
+  test("the list charts cycles by repo and where the agents' proposals stand", async ({ page }) => {
+    await page.goto("/ui/architecture/cycles");
+    const proposals = page.locator("section.card").filter({ has: page.getByRole("heading", { name: "Proposals from agents" }) });
+    await expect(proposals).toContainText("Ready to review");
+    await expect(proposals).toContainText("No proposal");
+    await page.getByRole("button", { name: "View data" }).click();
+    await expect(page.getByRole("dialog").getByRole("row")).toHaveCount(6);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "About fewest cuts (hint)" }).focus();
+    await expect(page.getByRole("tooltip").filter({ hasText: "A hint, not a fix" })).toBeVisible();
+  });
+
   test("the list says what was not read, and filters by where the proposal stands", async ({ page }) => {
     await page.goto("/ui/architecture/cycles");
     await expect(page.getByText("not read whole: signal")).toBeVisible();
@@ -243,6 +300,17 @@ test.describe("the ecosystem map", () => {
     await expect(page.locator(".edge.uses")).toHaveCount(0);
     await page.getByRole("button", { name: "service use" }).click();
     await expect(page).toHaveURL(/\/ui\/topology$/);
+  });
+
+  test("a link found in more files is drawn thicker, and the kinds are explained", async ({ page }) => {
+    await page.goto("/ui/topology");
+    await expect(page.locator(".edge.flow")).toHaveCount(5);
+    const widths = await page.locator(".edge.imports").evaluateAll((els) => els.map((e) => parseFloat(getComputedStyle(e).strokeWidth)));
+    expect(Math.max(...widths)).toBeGreaterThan(Math.min(...widths));
+    expect(Math.max(...widths)).toBeLessThan(5);
+    await expect(page.locator(".map-legend")).toContainText("thicker link: found in more files");
+    await page.getByRole("button", { name: "About the kinds of link" }).focus();
+    await expect(page.getByRole("tooltip").filter({ hasText: "pipeline diagram" })).toBeVisible();
   });
 
   test("a search lights its matches, shortens the list, and Enter opens the first", async ({ page }) => {
@@ -352,4 +420,26 @@ test("every page fits a phone", async ({ page }) => {
     await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
     await noSidewaysScroll(page);
   }
+});
+
+test("the wiki list counts what is stale, behind and dropped, and downloads", async ({ page }) => {
+  await page.goto("/ui/wiki");
+  const tile = (name: string) => page.locator(".kpi").filter({ hasText: name });
+  await expect(tile("Repos with a wiki")).toContainText("3");
+  await expect(tile("Behind dev")).toContainText("2");
+  await expect(tile("Stale pages")).toContainText("3");
+  await expect(tile("Claims dropped")).toContainText("508 citations checked");
+  await page.getByRole("button", { name: "About claims dropped" }).first().focus();
+  await expect(page.getByRole("tooltip").filter({ hasText: "citation check removed" }).first()).toBeVisible();
+  await page.getByRole("button", { name: "View data" }).click();
+  await expect(page.getByRole("dialog").getByRole("row")).toHaveCount(4);
+});
+
+test("the MCP page counts read-only and state-changing tools, and folds each tool's arguments", async ({ page }) => {
+  await page.goto("/ui/mcp");
+  await expect(page.getByRole("img", { name: "read-only 3, changes state: needs a token 2" })).toBeVisible();
+  const tool = page.locator("#packs-list");
+  await expect(tool.getByRole("table")).toBeHidden();
+  await tool.getByText("2 arguments").click();
+  await expect(tool.getByRole("cell", { name: "limit" })).toBeVisible();
 });

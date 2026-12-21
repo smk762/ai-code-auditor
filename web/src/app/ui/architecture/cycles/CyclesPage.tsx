@@ -1,12 +1,17 @@
 "use client";
 import { useState } from "react";
 import { RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
-import { Card, Empty, PageHead, Pick, StaleNote, Waiting } from "@/components/ui";
+import { ChartCard } from "@/components/ChartCard";
+import { Bars } from "@/components/marks";
+import { Card, Empty, Grid, InfoTip, PageHead, Pick, StaleNote, Th, Waiting } from "@/components/ui";
+import { rankedBars } from "@/lib/charts";
+import { neutral, series, type Token } from "@/lib/palette";
+import type { Column } from "@/lib/table";
 import { type Json, useApi } from "@/lib/api";
 import { ago, int, plural } from "@/lib/format";
 import { useUrlState } from "@/lib/location";
 import { around } from "@/lib/trail";
-import { asView, AUTH_HINT, Chips, cycleUrl, noneIn, PackLink, type View, VIEWS } from "../parts";
+import { asView, AUTH_HINT, Chips, wholeTick, cycleUrl, noneIn, PackLink, type View, VIEWS } from "../parts";
 import { CycleDetail, seen } from "./CycleDetail";
 
 const FILTERS = { view: "open", repo: "", proposal: "" };
@@ -17,6 +22,20 @@ const PROPOSAL: Record<Row["proposal_state"], string> = {
   none: "", offered: "Agent proposal ready to review", review: "Agent proposal needs a closer look",
   leave: "Agent suggests leaving it alone", stale: "Agent proposal out of date",
 };
+/** Where an agent's proposal stands, in the order a person reads them: ready first, nothing last. Each keeps its colour. */
+const STATES: { state: Row["proposal_state"]; label: string; token: Token }[] = [
+  { state: "offered", label: "Ready to review", token: series(2) },
+  { state: "review", label: "Needs a closer look", token: series(3) },
+  { state: "leave", label: "Suggests leaving it", token: series(0) },
+  { state: "stale", label: "Out of date", token: series(1) },
+  { state: "none", label: "No proposal", token: neutral() },
+];
+type RepoRow = { repo: string; cycles: number; modules: number };
+const REPO: Column<RepoRow>[] = [
+  { key: "repo", label: "Repo" },
+  { key: "cycles", label: "Cycles", num: true, term: "module_cycle" },
+  { key: "modules", label: "Modules in them", num: true, info: "Every module that is a member of one of the repo's cycles in this list." },
+];
 const count = (values: string[]) => values.reduce<Record<string, number>>((n, v) => ({ ...n, [v]: (n[v] ?? 0) + 1 }), {});
 
 export function CyclesPage() {
@@ -35,11 +54,32 @@ export function CyclesPage() {
     void reload();
   };
   const scanned = !!data && (data.at !== null || data.cycles.length > 0);
+  const perRepo: RepoRow[] = Object.entries(count(inView.map((c) => c.repo)))
+    .map(([repo, cycles]) => ({ repo, cycles, modules: inView.filter((c) => c.repo === repo).reduce((a, c) => a + c.members.length, 0) }))
+    .sort((a, b) => b.cycles - a.cycles || a.repo.localeCompare(b.repo));
+  const states = count((data?.cycles ?? []).filter((c) => !c.decision).map((c) => c.proposal_state));
   return (
-    <>
-      <PageHead title="Module cycles" sub={data && scanned
-        ? `${plural(data.cycles.filter((c) => !c.decision).length, "cycle")} to decide${data.at ? ` · scanned ${ago(data.at)}` : ""}${data.unread.length ? ` · not read whole: ${data.unread.join(", ")}` : ""}` : undefined} />
-      <Card hint={`Modules inside one repo that import each other in a circle; imports inside functions count. A cycle is only a proposal. Approving it, with a note on what to move, writes one agent pack. Dismissing it keeps it out of this list unless it grows. ${AUTH_HINT}`}>
+    <div className="arch-list">
+      <PageHead title="Module cycles" sub={data && scanned ? (
+        <>
+          {plural(data.cycles.filter((c) => !c.decision).length, "cycle")} to decide{data.at ? ` · scanned ${ago(data.at)}` : ""}
+          {data.unread.length > 0 && <> · not read whole: {data.unread.join(", ")}<InfoTip term="not_read_whole" /></>}
+        </>
+      ) : undefined} />
+      {data && scanned && (
+        <Grid>
+          <ChartCard span={7} title={`Cycles by repo: ${VIEWS[view].toLowerCase()}`} term="module_cycle" empty={noneIn(view)}
+            label={`Module cycles per repo, ${VIEWS[view].toLowerCase()}, the repo with the most first`}
+            chart={rankedBars({ rows: perRepo.map((r) => ({ label: r.repo, value: r.cycles })), top: 12, format: int, tick: wholeTick })}
+            data={{ id: "repos", columns: REPO, rows: perRepo, keyOf: (r) => r.repo, note: VIEWS[view] }} />
+          <Card span={5} title="Proposals from agents" term="cycle_proposal" hint="Where an agent's suggestion stands on the cycles still to decide.">
+            {Object.keys(states).length ? (
+              <Bars rows={STATES.filter((s) => states[s.state]).map((s) => ({ key: s.state, label: s.label, value: states[s.state] ?? 0, token: s.token, amount: plural(states[s.state] ?? 0, "cycle") }))} />
+            ) : <Empty>Nothing left to decide.</Empty>}
+          </Card>
+        </Grid>
+      )}
+      <Card hint={<>A cycle is only a proposal. Approving it, with a note on what to move, writes one agent pack; dismissing it keeps it out of this list unless it grows. {AUTH_HINT}</>}>
         {data && <StaleNote error={error} />}
         {data?.decisions_error && <p className="err" role="alert">Decisions file unreadable: {data.decisions_error}</p>}
         {data && scanned && (
@@ -56,16 +96,16 @@ export function CyclesPage() {
           : !rows.length ? <Empty>{inView.length ? "No cycles match these filters." : noneIn(view)}</Empty> : (
             <div className="table-wrap"><table className="rows">
               <thead><tr>
-                <th>Cycle</th>
-                <th title="The fewest imports whose removal clears the cycle. A hint: it counts imports and can't see which one is the real dependency">Fewest cuts (hint)</th>
-                {view === "approved" && <th>Pack</th>}
+                <Th term="module_cycle">Cycle</Th>
+                <Th term="fewest_cuts">Fewest cuts (hint)</Th>
+                {view === "approved" && <Th term="pack">Pack</Th>}
               </tr></thead>
               <tbody>
                 {rows.map((c) => (
                   <tr key={c.id} {...rowProps(panel, c.id)}>
                     <td>
                       <RowLink panel={panel} id={c.id}><b>{c.repo}</b> · {plural(c.members.length, "module")}</RowLink>
-                      <div className="muted mono arch-path">{c.members.map((m) => <div key={m}>{m}</div>)}</div>
+                      <div className="muted mono arch-path arch-members">{c.members.map((m) => <span key={m}>{m}</span>)}</div>
                       <div className="muted mono">{[c.id, seen(c.reported)].filter(Boolean).join(" · ")}</div>
                       {c.was && <div className="muted">Still or again a cycle after {c.was} was resolved: needs a fresh approval</div>}
                       {c.decision_note && <div className="muted">{c.decision_note}</div>}
@@ -89,6 +129,6 @@ export function CyclesPage() {
           return <CycleDetail id={id} onChanged={() => decided(id)} next={to ? () => panel.show(to) : undefined} />;
         }}
       </SidePanel>
-    </>
+    </div>
   );
 }
