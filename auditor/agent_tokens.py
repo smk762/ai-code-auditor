@@ -251,8 +251,10 @@ def _load() -> list[dict[str, Any]]:
     p = path()
     try:
         st = p.stat()
-    except OSError:
+    except FileNotFoundError:
         return []
+    except OSError as exc:  # there but unreadable (a directory it can't search): auth stays on, no token passes
+        raise TokenRefused(f"agent token file unreadable: {exc.__class__.__name__}") from exc
     key = (str(p), st.st_mtime_ns, st.st_size)
     with _cache_lock:
         if _cache["key"] == key:

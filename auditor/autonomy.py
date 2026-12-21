@@ -882,7 +882,8 @@ def refresh(output_dir: str | Path, *, trust_report: dict[str, Any] | None = Non
     report = trust_report if isinstance(trust_report, dict) else {}
     if not isinstance(report.get("by_unit"), dict):
         raise ValueError("the trust report has no by_unit (from before ranks): refresh the trust metrics first")
-    labels = harm_labels.harm_map(out) if labels is None else labels
+    # strict: an unreadable label file raises (yesterday's ranks stay) rather than drop every harmful label
+    labels = harm_labels.harm_map(out, strict=True) if labels is None else labels
     prev_state = load_state(out)
     prev = prev_state["units"]
     units = compute(report["by_unit"], cfg, now, prev, labels)
@@ -979,6 +980,9 @@ POLICY_PATHS: tuple[str, ...] = (
     "auditor/merge_enforcement.py",
     # a person's harm labels move ranks (#546): the module and its store
     "auditor/harm_labels.py", "harm_labels.jsonl", "*/harm_labels.jsonl",
+    # the security classes and tiers decide reads (SECURITY_CLASSES is the sensitive floor no config can drop), and
+    # the routes that refuse agent tokens a person's grants and labels (PERSON_ROUTES, WORK_ROUTES' enforcement)
+    "auditor/risk.py", "auditor/audit_api.py",
 )
 
 

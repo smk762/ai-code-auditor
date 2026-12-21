@@ -42,7 +42,7 @@ of these holds, all checked at call time on the PR's current head:
 Then the merge is GitHub's merge-commit method with ``sha`` set to the checked head, so a push after the checks
 makes GitHub refuse the merge (409) instead of merging unchecked commits. Anything not established is a refusal with
 its reason: an exception at any step refuses, and a merge call that errors is recorded as ``error`` (it may or may
-not have merged; the nightly reconciliation in ``auditor/merge_enforcement.py`` settles it by merge sha).
+not have merged; the nightly reconciliation in ``auditor/merge_enforcement.py`` settles it by its repo and PR).
 
 Every call, merged or refused, is written twice: onto the request's action-log line (``action_log.note``: repo, pr,
 head, outcome, refusal codes, grant, merge sha; labels only) and as one line of ``reports/server_merges.jsonl`` with
@@ -125,7 +125,7 @@ CONDITIONS: dict[str, str] = {
     "holds_unreadable": "The PR's labels, reviews and review threads are read whole just before the merge; a failed "
                         "read or a list cut short refuses.",
     "merge_refused": "GitHub accepts the merge pinned to the checked head (a push after the checks is a 409).",
-    "merge_error": "The merge call answers; one that fails is recorded as error and settled nightly by merge sha.",
+    "merge_error": "The merge call answers; one that fails is recorded as error and settled nightly by its repo and PR.",
     "policy_untracked": "The merge policy loads from the checkout's config/autonomy.yaml (in a profile, the "
                         "profile's own): an AI_AUDIT_AUTONOMY_CONFIG naming any other file refuses every merge.",
     "internal_error": "Nothing unexpected happens on the way; anything that does refuses.",
@@ -780,6 +780,11 @@ def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: 
     try:
         got = hub.merge(slug, pr, sha=o.head, message=_message(o, title))
     except urllib.error.HTTPError as exc:
+        if exc.code >= 500:  # a gateway or server error after the PUT: GitHub may have merged it all the same
+            o.outcome = "error"
+            o.refuse("merge_error", f"the merge call failed (GitHub answered {exc.code}): whether it merged is "
+                                    "unknown; the nightly reconciliation settles it")
+            return
         o.refuse("merge_refused", f"GitHub refused the merge ({exc.code}): "
                  + ("the head moved after the checks" if exc.code == 409 else
                     "it isn't mergeable as it stands" if exc.code == 405 else str(exc.reason)))
@@ -787,7 +792,7 @@ def _run(o: Outcome, repo: str, pr: int, *, output_dir: str | Path | None, hub: 
     except Exception as exc:  # noqa: BLE001 — unknown whether it merged: recorded as error, settled nightly
         o.outcome = "error"
         o.refuse("merge_error", f"the merge call failed ({type(exc).__name__}): whether it merged is unknown; "
-                                "the nightly reconciliation settles it by merge sha")
+                                "the nightly reconciliation settles it by its repo and PR")
         return
     if got.get("merged") and got.get("sha"):
         o.outcome, o.merge_sha = "merged", str(got["sha"])

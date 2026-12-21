@@ -64,10 +64,13 @@ def candidate_id(pr_url: str, sha: str) -> str:
     return f"{pr_url}@{sha}"
 
 
-def load(output_dir: str | Path | None = None) -> dict[str, dict[str, Any]]:
+def load(output_dir: str | Path | None = None, *, strict: bool = False) -> dict[str, dict[str, Any]]:
     """``{candidate id: its latest label line}``. A line that can't be read is skipped (and logged), never fatal:
     the candidate it names (when its id can be read) goes back to pending, which blocks promotion and demotes
-    nothing. An earlier ``harmful`` stands: only a label that can be read takes confirmed harm back."""
+    nothing. An earlier ``harmful`` stands: only a label that can be read takes confirmed harm back.
+
+    A file that exists but can't be read would drop every ``harmful`` label at once, so with *strict* (what the rank
+    and tag gates read, :func:`harm_map`) it raises OSError; without it (the pages) every candidate shows pending."""
     path = _out(output_dir) / LOG_NAME
     out: dict[str, dict[str, Any]] = {}
     try:
@@ -75,6 +78,8 @@ def load(output_dir: str | Path | None = None) -> dict[str, dict[str, Any]]:
     except FileNotFoundError:
         return out
     except OSError as exc:
+        if strict:
+            raise
         logger.warning("harm labels unreadable (%s): every candidate stays pending", exc)
         return out
     for i, line in enumerate(lines, 1):
@@ -101,9 +106,10 @@ def _unlabel(labels: dict[str, dict[str, Any]], cid: str) -> None:
         labels.pop(cid, None)
 
 
-def harm_map(output_dir: str | Path | None = None) -> dict[str, str]:
-    """``{candidate id: label}``: what ``autonomy`` reads."""
-    return {k: str(v["label"]) for k, v in load(output_dir).items()}
+def harm_map(output_dir: str | Path | None = None, *, strict: bool = False) -> dict[str, str]:
+    """``{candidate id: label}``: what ``autonomy`` reads. *strict* (the rank and tag gates): an existing file that
+    can't be read raises OSError rather than read as no labels (:func:`load`)."""
+    return {k: str(v["label"]) for k, v in load(output_dir, strict=strict).items()}
 
 
 def _report(output_dir: str | Path | None) -> dict[str, Any]:

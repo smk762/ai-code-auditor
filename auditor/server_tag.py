@@ -111,8 +111,8 @@ CONDITIONS: dict[str, str] = {
     "tags_not_restricted": "nightly, rc, release: creating, moving and deleting nightly-* and v* tags is restricted on "
                            "the forge, by a tag ruleset (merge-enforcement check reads it restricted, not open or "
                            "unknown).",
-    "no_harm_record": "nightly, rc: the trust report (reports/trust.json, by_unit) can be read, so harm can be "
-                      "ruled out.",
+    "no_harm_record": "nightly, rc: the trust report (reports/trust.json, by_unit) and the harm labels can be read, "
+                      "so harm can be ruled out.",
     "harm_record_stale": "nightly, rc: the trust report was computed, from an agent PR list fetched from GitHub, within "
                          "tag.trust_max_age_hours (config/autonomy.yaml, default 1h) of the tag, so a revert or harm "
                          "since the last recompute isn't missed (#641). "
@@ -389,8 +389,8 @@ def harm_events(repo: str, output_dir: str | Path | None, cfg: Any, revert_date:
                 report: dict[str, Any] | None = None) -> list[dict[str, Any]] | None:
     """Every harm event on *repo*'s agent PRs, from the trust report and the harm labels (module docstring): ``[{pr,
     merged_at, kind, why, at}]``, ``kind`` one of revert, harmful, came_back, unlabelled; ``at`` "" when unknown.
-    None when the trust report (or its ``by_unit``) can't be read. *revert_date* reads a revert commit's date;
-    *report* is the trust report when the caller read it already."""
+    None when the trust report (or its ``by_unit``), or an existing harm label file, can't be read. *revert_date*
+    reads a revert commit's date; *report* is the trust report when the caller read it already."""
     from auditor import autonomy, harm_labels
 
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
@@ -398,7 +398,11 @@ def harm_events(repo: str, output_dir: str | Path | None, cfg: Any, revert_date:
     by_unit = report.get("by_unit") if isinstance(report, dict) else None
     if not isinstance(by_unit, dict):
         return None
-    labels = harm_labels.harm_map(out)
+    try:
+        labels = harm_labels.harm_map(out, strict=True)
+    except OSError as exc:  # unread labels would read every harmful label as none: harm can't be ruled out
+        logger.warning("tag route: the harm labels can't be read (%s): no tag", type(exc).__name__)
+        return None
     seen: set[str] = set()
     events: list[dict[str, Any]] = []
     rows = [pr for unit in by_unit.values() if isinstance(unit, dict) for pr in unit.get("prs") or []]
@@ -513,8 +517,9 @@ def _harms(o: Outcome, repo: str, output_dir: str | Path | None, cfg: Any, hub: 
     report = _trust_report(output_dir)
     events = harm_events(repo, output_dir, cfg, lambda sha: hub.commit_date(slug, sha), report=report)
     if events is None:
-        o.refuse("no_harm_record", "the trust report (reports/trust.json, by_unit) can't be read, so harm in the repo "
-                                   "can't be ruled out: refresh the trust metrics")
+        o.refuse("no_harm_record", "the trust report (reports/trust.json, by_unit) or the harm labels "
+                                   "(reports/harm_labels.jsonl) can't be read, so harm in the repo can't be ruled "
+                                   "out: refresh the trust metrics, or repair the label file")
         return None
     _fresh(o, report or {}, now, cfg)
     return events
@@ -797,6 +802,11 @@ def _run(o: Outcome, *, output_dir: str | Path | None, hub: TagHub | None, enfor
     try:
         got = hub.create_tag(slug, o.tag, o.sha, _message(o))
     except urllib.error.HTTPError as exc:
+        if exc.code >= 500:  # a gateway or server error: the tag object, or the ref too, may exist all the same
+            o.outcome = "error"
+            o.refuse("tag_error", f"the tag call failed (GitHub answered {exc.code}): whether {o.tag} exists is "
+                                  "unknown; check the repo's tags before asking again")
+            return
         o.refuse("tag_refused", f"GitHub refused {o.tag} ({exc.code}): "
                  + ("it exists already" if exc.code == 422 else str(exc.reason)))
         return
