@@ -5,22 +5,18 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+from tests.repo_files import repo_files
+
 ROOT = Path(__file__).resolve().parents[1]
 RENDERER = "auditor/ui.py"
 # Libraries that turn markdown into HTML (import names, not package names).
 MARKDOWN_LIBRARIES = frozenset({"markdown_it", "markdown", "markdown2", "mistune", "commonmark", "cmarkgfm", "misaka",
                                 "marko", "mistletoe", "pycmarkgfm", "pypandoc", "mdx_gfm", "mdit_py_plugins"})
-_SKIP_DIRS = frozenset({"tests", "node_modules", "build", "dist"})
 
 
 def _sources() -> list[Path]:
     """Every Python file that ships or runs here; tests may parse markdown to check what was rendered."""
-    out = []
-    for path in ROOT.rglob("*.py"):
-        parts = path.relative_to(ROOT).parts[:-1]
-        if not any(p in _SKIP_DIRS or p.startswith(".") or p.endswith(".egg-info") for p in parts):
-            out.append(path)
-    return out
+    return [p for p in repo_files("*.py") if p.relative_to(ROOT).parts[0] != "tests"]
 
 
 def markdown_imports(source: str) -> set[str]:
