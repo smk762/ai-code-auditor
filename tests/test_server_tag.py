@@ -626,7 +626,41 @@ def test_harm_found_before_the_head_is_in_it_already(world) -> None:
     hub.history.add((DEV_TIP, AGED))
     rev = "e" * 40
     hub.dates[rev] = _iso(NOW - timedelta(hours=5))
+    hub.history.add((DEV_TIP, rev))
     _trust(world["out"], [_pr(1, _iso(NOW - timedelta(days=2)), reverts=[rev])])
+    assert _tag(world, "release").tagged
+
+
+def test_harm_dated_before_the_head_but_not_in_it_refuses_the_release(world) -> None:
+    """A merge keeps its branch's commit dates: a revert made before the head but merged after it isn't in the
+    release, so the harm it undoes ships. Whether the head holds it decides, not its date."""
+    _grant(world)
+    hub = world["hub"]
+    hub.prs[50]["head_sha"] = DEV_TIP
+    hub.refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    hub.history.add((DEV_TIP, AGED))
+    rev = "e" * 40
+    hub.dates[rev] = _iso(NOW - timedelta(hours=5))  # made before the head, merged into dev after it
+    _trust(world["out"], [_pr(1, _iso(NOW - timedelta(days=2)), reverts=[rev])])
+    o = _refused(world, "release", "harm_in_release")
+    assert DEV_TIP[:12] in o.reasons[-1]
+    hub.broken.add("contains")
+    _refused(world, "release", "forge_unreadable")
+
+
+def test_a_head_past_its_rc_needs_green_ci_on_the_head(world) -> None:
+    """A head past its rc holds commits no nightly read CI on: the head's own CI must be green."""
+    _grant(world)
+    hub = world["hub"]
+    hub.prs[50]["head_sha"] = DEV_TIP
+    hub.refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    hub.history.add((DEV_TIP, AGED))
+    hub.ci = RED
+    _refused(world, "release", "ci_not_green")
+    hub.broken.add("rollup")
+    _refused(world, "release", "ci_not_green")
+    hub.broken.discard("rollup")
+    hub.ci = GREEN
     assert _tag(world, "release").tagged
 
 
