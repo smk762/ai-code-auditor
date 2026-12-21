@@ -61,3 +61,19 @@ def test_a_pack_id_that_is_not_a_plain_name_is_refused_before_any_read(pid: str,
     monkeypatch.setattr(sys, "argv", ["record_demo_tape.py", "--reports", str(tmp_path)])
     with pytest.raises(SystemExit, match="pack id"):
         mod.main()
+
+
+def test_git_passes_a_subprocess_timeout(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-6b448379bc: git() must bound subprocess.run with a timeout."""
+    import subprocess
+
+    mod = _load(monkeypatch, tmp_path, "repo: r\npacks: {}\n")
+    seen: list[float | None] = []
+
+    def fake_run(cmd, **kw):
+        seen.append(kw.get("timeout"))
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok\n", stderr="")
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    assert mod.git(tmp_path, "status") == "ok\n"
+    assert seen and all(t is not None and t > 0 for t in seen)

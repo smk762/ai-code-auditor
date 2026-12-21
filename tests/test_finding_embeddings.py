@@ -504,3 +504,12 @@ def test_the_documented_similar_query_carries_the_repo_wildcard_the_code_runs() 
     shown = blocks[0].split("```", 1)[0]
     assert "(:any_repo OR f.repo = :repo)" in shown
     assert "f.repo = :repo AND" not in shown
+
+
+def test_finding_embeddings_and_locked_install_have_no_workaround_markers() -> None:
+    """pack-ai-code-auditor-ee5eab03a4, -5f14d0f27e, -c57e878dba: no stale workaround comments remain."""
+    from auditor import workaround
+
+    root = Path(__file__).resolve().parents[1]
+    targets = ["auditor/finding_embeddings.py", "scripts/install_locked.sh", "tests/test_image_tools.py"]
+    assert workaround.scan("ai-code-auditor", root, targets) == []

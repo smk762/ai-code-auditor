@@ -109,9 +109,10 @@ PATCHES: list[tuple[str, str, str, dict[str, tuple[str, str]]]] = [
 ]
 
 
-def git(cwd: Path, *args: str) -> str:
+def git(cwd: Path, *args: str, timeout: float = 60) -> str:
     return subprocess.run(["git", "-c", "user.name=example", "-c", "user.email=example@example.invalid", *args],
-                          cwd=cwd, check=True, capture_output=True, text=True).stdout
+                          cwd=cwd, check=True, capture_output=True, encoding="utf-8", errors="replace",
+                          timeout=timeout).stdout
 
 
 def build_workspace(ws: Path) -> None:

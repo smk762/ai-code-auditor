@@ -353,17 +353,28 @@ def _avg(values: Iterable[float]) -> float:
     return sum(vals) / len(vals)
 
 
-def _count_git_changes(repo_root: str, file_path: str, since: str) -> int:
+_GIT_TIMEOUT_S = 30
+
+
+def _count_git_changes(repo_root: str, file_path: str, since: str, *, timeout: float = _GIT_TIMEOUT_S) -> int:
     cmd = ["git", "-C", repo_root, "log", f"--since={since}", "--pretty=format:%H", "--", file_path]
-    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    try:
+        result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", check=False,
+                                timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 0
     if result.returncode != 0:
         return 0
     return len([line for line in result.stdout.splitlines() if line.strip()])
 
 
-def _git_contributors(repo_root: str, file_path: str, since: str) -> set[str]:
+def _git_contributors(repo_root: str, file_path: str, since: str, *, timeout: float = _GIT_TIMEOUT_S) -> set[str]:
     cmd = ["git", "-C", repo_root, "log", f"--since={since}", "--pretty=format:%an", "--", file_path]
-    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    try:
+        result = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", check=False,
+                                timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return set()
     if result.returncode != 0:
         return set()
     return {line.strip() for line in result.stdout.splitlines() if line.strip()}
