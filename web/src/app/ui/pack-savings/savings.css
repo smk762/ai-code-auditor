@@ -5,9 +5,9 @@
 .savings .bar[data-sign="neg"] span { color: var(--critical); }
 .savings .bar .fill.neg { background: var(--critical); border-radius: 3px 0 0 3px; }
 .savings .bar span { width: 38px; text-align: right; }
-.savings th button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; white-space: nowrap; }
-.savings th[aria-sort="ascending"] button::after { content: " ▲"; font-size: 9px; }
-.savings th[aria-sort="descending"] button::after { content: " ▼"; font-size: 9px; }
-.savings .legend i { width: 18px; height: 0; border-radius: 0; border-top: 2px solid; }
-.savings details { margin-top: 10px; }
-.savings details summary { cursor: pointer; font-size: 12px; color: var(--text-secondary); width: fit-content; }
+.savings th > button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; white-space: nowrap; }
+.savings th[aria-sort="ascending"] > button::after { content: " ▲"; font-size: 9px; }
+.savings th[aria-sort="descending"] > button::after { content: " ▼"; font-size: 9px; }
+.savings th .infotip { margin-left: 2px; }
+.savings .ratio { margin-top: 18px; font-size: 13px; }
+.savings .ratio p { margin: 0 0 8px; }
