@@ -1,5 +1,6 @@
 "use client";
 // The tasks worth a daytime session (GET /audit/work/triage, MCP triage_list), each picked up through the hand-off.
+import { useState } from "react";
 import { ChartCard } from "@/components/ChartCard";
 import { HandoffBox, useHandoff } from "@/components/Handoff";
 import { Dot } from "@/components/marks";
@@ -41,14 +42,22 @@ const REPO_COLUMNS: Column<RepoTasks>[] = [
   { key: "tasks", label: "Tasks", num: true, value: tasksOf },
 ];
 
-/** Which repos hold the tasks, and of which kinds: one bar per repo, the one with the most first. */
+const TOP_REPOS = 6; // drawn in the chart, as on the pack list; the table behind it has every repo
+
+/** Which repos hold the tasks, and of which kinds: one bar per repo, the one with the most first. Past TOP_REPOS the
+ *  rest are one last bar, so the chart never pushes the tasks under it off the screen. */
 function ByRepo({ repos }: { repos: Triage["repos"] }) {
   const rows = [...repos].sort((a, b) => tasksOf(b) - tasksOf(a));
+  const rest = rows.length > TOP_REPOS ? rows.slice(TOP_REPOS) : [];
+  const sum = (k: Kind) => rest.reduce((a, r) => a + r[k], 0);
+  const drawn = rest.length ? [...rows.slice(0, TOP_REPOS), { repo: `Other (${rest.length})`, urgent: sum("urgent"), file: sum("file"), person: sum("person") }] : rows;
   return (
     <ChartCard title="Tasks by repo" info={<Defs rows={KIND_DEFS} />} hint="Where a daytime session is most worth it, by kind of task."
       label={`Triage tasks per repo, by kind${rows[0] ? `; the most are in ${rows[0].repo}, ${int(tasksOf(rows[0]))}` : ""}`}
-      chart={stackedBars({ horizontal: true, labels: rows.map((r) => r.repo), format: int, series: KINDS.map(([k, label]) => ({ label, colour: TOKEN[k], values: rows.map((r) => r[k]) })) })}
-      data={{ id: "repos", columns: REPO_COLUMNS, rows, keyOf: (r) => r.repo, note: "Tasks per repo, whatever the filters below" }} />
+      chart={stackedBars({ horizontal: true, labels: drawn.map((r) => r.repo), format: int, series: KINDS.map(([k, label]) => ({ label, colour: TOKEN[k], values: drawn.map((r) => r[k]) })) })}
+      data={{ id: "repos", columns: REPO_COLUMNS, rows, keyOf: (r) => r.repo, note: "Tasks per repo, whatever the filters below" }}>
+      {rest.length > 0 && `The ${TOP_REPOS} repos with the most tasks; the rest are added up.`}
+    </ChartCard>
   );
 }
 
@@ -65,7 +74,11 @@ export function TriagePage() {
   const { data, error } = useApi("/audit/work/triage", { query: { repo: f.repo, kind, limit: LIMIT, offset } });
   const { state: hand, handOff, close } = useHandoff();
   const go = (patch: { repo?: string; kind?: string; offset?: string }) => { close(); set({ offset: "", ...patch }); };
-  const repos = data?.repos ?? [];
+  // The repos are the same whatever the filters, so the last answer's stay while the next is on its way: the chart
+  // over the switches would otherwise leave the page at every click and move them from under the pointer.
+  const [last, setLast] = useState<Triage>();
+  if (data && data !== last) setLast(data);
+  const repos = (data ?? last)?.repos ?? [];
 
   return (
     <div className="work-page">

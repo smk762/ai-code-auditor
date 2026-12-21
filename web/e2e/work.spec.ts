@@ -592,3 +592,30 @@ test("a pack's history window opened by the address shows in the panel, whose hi
   await expect(window).toBeHidden();
   await expect(panelOf(page).getByRole("list", { name: "Status history" })).toBeVisible();
 });
+
+test("triage keeps its chart by repo while a filter's answer is on its way", async ({ page }) => {
+  await page.goto("/ui/work/triage");
+  const chart = page.getByRole("img", { name: /^Triage tasks per repo/ });
+  await expect(chart).toBeVisible();
+  let release = () => {};
+  const held = new Promise<void>((done) => { release = done; });
+  await page.route(/\/audit\/work\/triage\?.*kind=urgent/, async (route) => { await held; await route.fallback(); });
+  await page.getByRole("button", { name: /^Urgent/ }).click();
+  await expect(page.getByText("Loading…")).toBeVisible();
+  await expect(chart).toBeVisible(); // the switches under it stay where they were clicked
+  release();
+  await expect(rows(page).first()).toBeVisible();
+});
+
+test("triage draws only the repos with the most tasks, and keeps every repo in the table", async ({ page, api }) => {
+  const triage = fixture<{ repos: { repo: string; urgent: number; file: number; person: number }[] }>("work/triage.json");
+  const repos = Array.from({ length: 30 }, (_, i) => ({ repo: `repo-${String(i).padStart(2, "0")}`, urgent: 30 - i, file: 0, person: 0 }));
+  api.answer("/audit/work/triage", { json: { ...triage, repos } });
+  await page.goto("/ui/work/triage");
+  const chart = page.getByRole("img", { name: /^Triage tasks per repo, by kind; the most are in repo-00, 30/ });
+  await expect(chart).toBeVisible();
+  expect((await chart.boundingBox())!.height).toBeLessThan(400); // thirty bars would be a thousand pixels over the tasks
+  await expect(page.getByText("The 6 repos with the most tasks; the rest are added up.")).toBeVisible();
+  await page.getByRole("button", { name: "View data" }).click();
+  await expect(page.getByRole("dialog").locator("tbody tr")).toHaveCount(30);
+});
