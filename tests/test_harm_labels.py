@@ -64,6 +64,14 @@ def test_an_undecodable_label_file_keeps_every_candidate_pending(tmp_path: Path)
     assert harm_labels.load(tmp_path) == {}
 
 
+def test_a_label_file_that_cant_be_read_fails_the_gates_closed(tmp_path: Path) -> None:
+    """A file there but unreadable would drop every harmful label: the gates (strict) raise, the pages show pending."""
+    (tmp_path / harm_labels.LOG_NAME).mkdir()  # read_text raises IsADirectoryError, an OSError
+    assert harm_labels.load(tmp_path) == {}
+    with pytest.raises(OSError):
+        harm_labels.harm_map(tmp_path, strict=True)
+
+
 def test_the_routes_are_in_the_api_docstring() -> None:
     doc = audit_api.__doc__ or ""
     assert "GET  /audit/trust/harm-candidates.json " in doc
@@ -74,6 +82,12 @@ def test_the_labels_are_merge_policy() -> None:
     from auditor import autonomy
 
     assert autonomy.policy_reason(["auditor/harm_labels.py"]) and autonomy.policy_reason(["reports/harm_labels.jsonl"])
+
+
+def test_the_security_classes_and_person_routes_are_merge_policy() -> None:
+    from auditor import autonomy
+
+    assert autonomy.policy_reason(["auditor/risk.py"]) and autonomy.policy_reason(["auditor/audit_api.py"])
 
 
 def test_the_cli_labels_as_the_person_and_refuses_an_agent_session(api: TestClient, tmp_path: Path, monkeypatch,

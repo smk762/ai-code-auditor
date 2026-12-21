@@ -441,6 +441,13 @@ def test_a_merge_call_that_errors_is_recorded_as_error_not_merged(world) -> None
     assert server_merge.merged_shas(world["out"]) == {}
 
 
+def test_a_server_error_on_the_merge_call_is_error_not_a_refusal(world) -> None:
+    """A 502 after the PUT doesn't say GitHub didn't merge: it is unknown, as a timeout is."""
+    world["hub"].merge_error = urllib.error.HTTPError("u", 502, "Bad Gateway", cast(Any, {}), None)
+    status, body = _merge(world)
+    assert status == 409 and body["outcome"] == "error" and body["codes"] == ["merge_error"]
+
+
 # ── grants ───────────────────────────────────────────────────────────────────
 
 def test_a_grant_pin_does_not_raise_the_ceiling_for_other_tiers(world) -> None:
@@ -928,6 +935,18 @@ def test_the_reconciliation_tells_the_route_the_owner_and_anyone_else_apart(worl
     assert checks["merges:identity_unlogged"].status == "fail" and "demo#10" in checks["merges:identity_unlogged"].detail
     assert checks["merges:outside_route"].status == "warn"
     assert "demo#9" in checks["merges:outside_route"].detail and "demo#8" not in checks["merges:outside_route"].detail
+
+
+def test_the_reconciliation_settles_a_merge_call_that_errored(world) -> None:
+    """A merge call recorded as error has no merge sha in the log: GitHub naming the merge identity for that PR
+    settles it as the route's own merge, not a credential used outside the route."""
+    world["hub"].merge_error = TimeoutError("read timed out")
+    assert _merge(world)[1]["outcome"] == "error"
+    now = datetime.now(UTC)
+    hub = _github(_prs(now, (7, MERGE_SHA)), {7: "audit-merge-bot"})
+    rep = merge_enforcement.reconcile(world["out"], hub=hub, targets=[("demo", "owner/demo")], now=now,
+                                      identity="audit-merge-bot", owners=set())
+    assert rep["by_route"] == 1 and not rep["flagged"]
 
 
 def test_the_reconciliation_reads_who_merged_each_merge_once(world) -> None:

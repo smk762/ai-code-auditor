@@ -692,6 +692,10 @@ def reconcile(output_dir: str | Path | None = None, *, repos: list[str] | None =
     ident = github_auth.merge_identity() if identity is None else identity
     own = {o.lower() for o in (github_auth.merge_owners() if owners is None else owners)}
     logged = set(server_merge.merged_shas(output_dir))
+    # A merge call that ended in error (it may have merged) has no merge sha in the log: it is settled here, by the
+    # repo and PR it was for, as the route's own merge when GitHub names the merge identity.
+    errored = {(str(r.get("repo")), r.get("pr")) for r in server_merge.read_log(output_dir)
+               if r.get("outcome") == "error"}
     known = _load_merged_by(output_dir)
     # kept while in the window, whether or not this run reads its repo (a --repo run mustn't drop the others)
     seen = {k: v for k, v in known.items() if (t := _when(v.get("merged_at"))) is not None and t >= since}
@@ -712,6 +716,7 @@ def reconcile(output_dir: str | Path | None = None, *, repos: list[str] | None =
     for (name, _slug), (merges, err) in zip(want, listed, strict=True):
         rows = []
         read_here = 0
+        logged_here = logged | {m["merge_sha"] for m in merges if (name, m["pr"]) in errored}
         for m in merges:
             if (hit := known.get(m["merge_sha"])) is not None:
                 by: str | None = hit["by"]
@@ -723,7 +728,7 @@ def reconcile(output_dir: str | Path | None = None, *, repos: list[str] | None =
                 by = None
             if by:
                 seen[m["merge_sha"]] = {"by": by, "merged_at": str(m["merged_at"])}
-            cat = categorize(m["merge_sha"], by, logged, ident, own)
+            cat = categorize(m["merge_sha"], by, logged_here, ident, own)
             rows.append({**m, "repo": name, "merged_by": by, "category": cat})
         by_cat: dict[str, int] = {}
         for r in rows:

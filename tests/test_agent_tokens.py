@@ -218,6 +218,18 @@ def test_an_unreadable_token_file_opens_nothing(api: TestClient) -> None:
     assert r.status_code == 401
 
 
+def test_a_token_file_that_cant_be_stat_keeps_auth_on(monkeypatch) -> None:
+    """Only a missing file is "no tokens": one there but unreadable (stat refused) must not turn auth off."""
+    class Unstattable:
+        def stat(self) -> os.stat_result:
+            raise PermissionError("denied")
+
+    monkeypatch.setattr(agent_tokens, "path", Unstattable)
+    assert agent_tokens.configured() is True
+    with pytest.raises(agent_tokens.TokenRefused):
+        agent_tokens.resolve("aat_anything")
+
+
 def test_expect_status_cant_take_over_a_held_claim(api: TestClient, tmp_path: Path) -> None:
     # pack-ai-code-auditor-138bc119a2: naming the holder's status in expect_status acted like force.
     first, second = agent_tokens.add("cursor", "work"), agent_tokens.add("codex", "work")

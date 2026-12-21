@@ -571,6 +571,27 @@ def test_tag_error_is_recorded_as_error(world) -> None:
     assert json.loads(server_tag.log_path(world["out"]).read_text().splitlines()[-1])["outcome"] == "error"
 
 
+def test_a_server_error_on_the_tag_call_is_error_not_a_refusal(world) -> None:
+    _grant(world)
+    world["hub"].create_error = urllib.error.HTTPError("u", 502, "Bad Gateway", {}, None)
+    o = _tag(world, "nightly")
+    assert o.outcome == "error" and o.codes == ["tag_error"]
+
+
+def test_unreadable_harm_labels_refuse_the_tag(world, monkeypatch) -> None:
+    """An existing label file that can't be read would read every harmful label as none: no tag."""
+    from auditor import harm_labels
+
+    _grant(world)
+
+    def unreadable(*_a: object, **_k: object) -> dict:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(harm_labels, "load", unreadable)
+    o = _tag(world, "nightly")
+    assert not o.tagged and "no_harm_record" in o.codes
+
+
 def test_an_untracked_policy_file_refuses_the_tag_and_decide_fails_closed(world, tmp_path: Path, monkeypatch) -> None:
     _grant(world, "nightly")
     monkeypatch.setattr(autonomy, "load_config", REAL_LOAD_CONFIG)
