@@ -150,11 +150,14 @@ TOKEN_ASK = ("If you are a listed model and that fails (no line for you) or you 
 
 
 def suite_token_command(var: str = "AUDIT_WORK_OPUS", files: tuple[str, ...] = (USER_SUITE_FILE, SUITE_FILE)) -> str:
-    """The shell line that puts *var*'s value, from the first of *files* that has it, in AI_AUDIT_AGENT_TOKEN, and
-    fails (exit 1, a line on stderr) when none has it. *files* are shell words: quote them as the shell needs. It
-    prints nothing of the token, reads no other line, and drops quotes around the value."""
-    return (f"export AI_AUDIT_AGENT_TOKEN=\"$(sed -n 's/^{var}=//p' {' '.join(files)} 2>/dev/null | head -n 1 "
-            f"| tr -d \"\\\"'\")\"; [ -n \"$AI_AUDIT_AGENT_TOKEN\" ] || {{ echo 'no {var} in the Argus suite file' >&2; false; }}")
+    """The shell line that puts *var*'s value, from the first of *files* that has a non-empty one, in
+    AI_AUDIT_AGENT_TOKEN, and fails (exit 1, a line on stderr) when none has it. An empty assignment does not
+    count, including one whose value is only quotes or whitespace. *files* are shell words: quote them as the
+    shell needs. It prints nothing of the token, reads no other line, and drops quotes around the value."""
+    # Drop quotes before blank matches: `VAR=` or `VAR=""` in an earlier file must not hide a later token.
+    return (f"export AI_AUDIT_AGENT_TOKEN=\"$(sed -n 's/^{var}=//p' {' '.join(files)} 2>/dev/null "
+            f"| tr -d \"\\\"'\" | sed '/^[[:space:]]*$/d' | head -n 1)\"; "
+            f"[ -n \"$AI_AUDIT_AGENT_TOKEN\" ] || {{ echo 'no {var} in the Argus suite file' >&2; false; }}")
 
 
 SUITE_TOKEN_COMMAND = suite_token_command()
