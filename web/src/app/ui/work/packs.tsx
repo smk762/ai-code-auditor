@@ -3,16 +3,15 @@
 import { ExtLink } from "@/components/AppLink";
 import { HandoffBox, useHandoff } from "@/components/Handoff";
 import { Markdown } from "@/components/Markdown";
-import { Severity, StaleNote, Waiting } from "@/components/ui";
+import { InfoTip, Severity, StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { ago, int, words } from "@/lib/format";
 import { findingsUrl, packUrl, safeUrl } from "@/lib/links";
+import { PackStatus } from "../packs/parts";
 
 export type PackRow = Json<"/audit/work/queue.json">["rows"][number];
 
-const TONE: Record<string, string> = { claimed: "warn", in_progress: "warn", unverified: "warn", resolved: "ok", wontfix: "muted", obsolete: "muted" };
-
-export const PackStatus = ({ value }: { value: string }) => <span className={`status ${TONE[value] ?? ""}`}>{words(value) || "—"}</span>;
+export { PackStatus };
 
 /** A hand-off takes only open or unverified work packs (never world-model reference packs). */
 export const canHandOver = (status: string, kind = "") => (status === "open" || status === "unverified") && kind !== "world_model";
@@ -34,8 +33,8 @@ export function PackPanel({ id }: { id: string }) {
       <dl className="facts">
         <dt>Status</dt><dd><PackStatus value={p.status} /><PrLink url={p.draft_pr_url} />{p.group === "duplicate" && <span className="muted"> (a duplicate)</span>}{p.status_updated_at && <span className="muted"> · {ago(p.status_updated_at)}</span>}</dd>
         <dt>Severity</dt><dd>{p.severity ? <Severity value={p.severity} /> : "—"}</dd>
-        <dt>Kind</dt><dd>{p.kind_label}</dd>
-        {p.finding_class && <><dt>Class</dt><dd>{words(p.finding_class)}{p.class_parent && <> · <a href={packUrl(p.class_parent)}>its class pack</a></>}</dd></>}
+        <dt>Kind<InfoTip term="kind" /></dt><dd>{p.kind_label}</dd>
+        {p.finding_class && <><dt>Class<InfoTip term="finding_class" label="About class" /></dt><dd>{words(p.finding_class)}{p.class_parent && <> · <a href={packUrl(p.class_parent)}>its class pack</a></>}</dd></>}
         {p.path && <><dt>Location</dt><dd className="mono">{place(p)}</dd></>}
         <dt>Repo</dt><dd>{p.repo} · <a href={findingsUrl({ repo: p.repo })}>findings</a> · <a href={`/ui/wiki/${encodeURIComponent(p.repo)}`}>wiki</a></dd>
       </dl>

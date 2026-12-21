@@ -21,3 +21,30 @@
 .work-page .models { font-size: 11px; white-space: normal; }
 .work-page ul.plain { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 4px; font-size: 13px; }
 .work-page .ids { font-size: 11px; color: var(--text-muted); margin-top: 2px; overflow-wrap: anywhere; }
+.work-page .pipeline { margin: 0 0 12px; }
+.work-page .pipeline .bar { display: flex; gap: 2px; height: 12px; margin-bottom: 8px; }
+.work-page .pipeline .bar i { min-width: 3px; border-radius: 2px; }
+.work-page .pipeline .bar i:first-child { border-radius: 4px 2px 2px 4px; }
+.work-page .pipeline .bar i:last-child { border-radius: 2px 4px 4px 2px; }
+.work-page .pipeline .bar i[data-off] { opacity: .3; }
+.work-page .pipeline .filters.show { margin: 0; }
+.work-page .filters.show { margin-left: 0; }
+.work-page .filters.show button { display: inline-flex; align-items: center; }
+.work-page .filters.show .muted { display: inline-flex; align-items: center; font-size: 12px; margin-right: 4px; }
+.work-page .tipped { display: inline-flex; align-items: center; }
+.work-page td.score { white-space: nowrap; }
+.work-page td.score .meter { width: 40px; margin-right: 4px; }
+.infotip .defs { display: grid; gap: 4px; }
+.infotip .defs > span { display: block; }
+.work-page .grid + .card { margin-top: 12px; }
+.work-page td.packs .track { width: 64px; margin-left: auto; }
+.work-page .part { display: flex; align-items: center; margin: 24px 0 10px; padding-top: 16px; border-top: 1px solid var(--border); }
+.work-page .part h2 { font-size: 14px; font-weight: 600; margin: 0; }
+.work-page .split { margin: 0 0 12px; }
+.work-page .split .track { height: 12px; gap: 2px; background: none; }
+.work-page .split .fill { border-radius: 2px; }
+.work-page ul.more { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; font-size: 12px; color: var(--text-secondary); }
+.work-page ul.more .view-data { margin-left: 0; }
+.work-page .signatures { margin-top: 14px; }
+.work-page th { white-space: nowrap; }
+.work-page .filters.show .n { margin-left: 5px; }

@@ -45,20 +45,3 @@ export function RepoPick({ repos, value, onChange, every = false }: {
     </label>
   );
 }
-
-/** Every repo with its open work, to start from when none is picked. */
-export function RepoTable({ repos, onChange }: { repos: RepoWork[]; onChange: (repo: string) => void }) {
-  return (
-    <div className="table-wrap"><table>
-      <thead><tr><th>Repo</th><th className="num">To do</th><th className="num">In flight</th><th className="num">Unverified</th></tr></thead>
-      <tbody>
-        {repos.map((r) => (
-          <tr key={r.repo}>
-            <td><button type="button" className="linklike" onClick={() => onChange(r.repo)}>{r.repo}</button></td>
-            <td className="num">{int(r.todo)}</td><td className="num">{int(r.in_flight)}</td><td className="num">{int(r.unverified)}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table></div>
-  );
-}

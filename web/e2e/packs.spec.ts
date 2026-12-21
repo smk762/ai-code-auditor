@@ -49,6 +49,24 @@ test("a pack leads to its finding, PRs, run, repo, class and wiki", async ({ pag
   await expect(main.getByRole("link", { name: "Socket left open after a timeout" })).toBeVisible();
 });
 
+test("the status history is a timeline with its table behind a link, and the page explains its words", async ({ page }) => {
+  await page.goto("/ui/packs/pack-forge-0001");
+  const steps = page.getByRole("list", { name: "Status history" }).getByRole("listitem");
+  await expect(steps).toHaveCount(2);
+  await expect(steps.first()).toContainText("released: needs a fixture"); // the newest first
+  await page.getByRole("button", { name: "View data" }).click();
+  await expect(page.getByRole("dialog").getByRole("row").filter({ hasText: "taken by the loop" })).toContainText("example-agent");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "About score" }).click();
+  await expect(page.getByRole("tooltip").filter({ hasText: "A pack's priority number" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "About model-given classes" }).click();
+  await expect(page.getByRole("tooltip").filter({ hasText: "which no person has checked" })).toBeVisible();
+  await page.goto("/ui/packs/pack-class-resource-leak");
+  await page.getByRole("button", { name: "About proven" }).click();
+  await expect(page.getByRole("tooltip").filter({ hasText: "stays quiet on a good one" })).toBeVisible();
+});
+
 test("a stored address that isn't https is text, never a link", async ({ page }) => {
   await page.goto("/ui/packs/pack-harbour-0004");
   await expect(page.getByText("Draft PR")).toBeVisible();

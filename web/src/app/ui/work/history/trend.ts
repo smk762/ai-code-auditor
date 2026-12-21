@@ -4,8 +4,8 @@ type History = Json<"/audit/work/history.json">;
 type Week = History["closed"][number];
 type Night = History["backlog"][number];
 
-/** Each outcome and its colour, bottom of the bar first. */
-export const OUTCOMES = [["resolved", "--series-1"], ["wontfix", "--series-2"], ["obsolete", "--series-3"]] as const;
+/** The outcomes a week's closures are counted in, bottom of the bar first. */
+export const OUTCOMES = ["resolved", "wontfix", "obsolete"] as const;
 
 export const day = (iso: string) => new Date(`${iso}T00:00:00`).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 export const totalOf = (w: Week) => w.resolved + w.wontfix + w.obsolete;
