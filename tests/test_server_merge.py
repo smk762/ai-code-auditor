@@ -328,12 +328,13 @@ def test_ci_that_cant_be_read_is_refused(world, monkeypatch) -> None:
 @pytest.mark.parametrize("held, code", [
     (_held(labels=("bug", "needs-human")), "needs_human"),
     (_held(labels=("Needs-Human",)), "needs_human"),
+    (_held(labels=("human-only",)), "needs_human"),
     (_held(reviews=(_review("APPROVED", {"__typename": "User", "login": "other"}), _review("CHANGES_REQUESTED"))),
      "changes_requested"),
     (_held(reviews=(_review("CHANGES_REQUESTED", None),)), "changes_requested"),
     (_held(threads=(_thread(resolved=True), _thread())), "open_thread"),
     (_held(threads=(_thread(None),)), "open_thread"),
-], ids=["label", "label_case", "changes", "changes_deleted_account", "thread", "thread_deleted_account"])
+], ids=["label", "label_case", "human_only", "changes", "changes_deleted_account", "thread", "thread_deleted_account"])
 def test_a_persons_hold_refuses_and_lifting_it_merges_the_same_head(world, held: dict, code: str) -> None:
     world["hub"].held = held
     assert _refused(world, code)["codes"] == [code]

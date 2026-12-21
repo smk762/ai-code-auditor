@@ -606,3 +606,210 @@ def test_registering_a_pr_labels_it_and_a_label_failure_never_refuses_it(client,
     monkeypatch.setattr(pr_labeller, "label_pr", down)
     r = client.post("/audit/prs/opened", json={"repo": REPO, "pr": 8}, headers={"X-API-Token": tok})
     assert r.status_code == 200 and r.json()["recorded"] is True and "unreachable" in r.json()["labels"]["error"]
+
+
+# ── follow-up fixes for the five review findings on #1459 ────────────────────
+
+def test_an_unreadable_pr_preserves_legacy_awaiting_evidence_on_old_drafts() -> None:
+    """Finding 1: when GitHub is unreachable, wanted() does not know whether the PR is a draft, so plan()
+    must change no labels at all (preserving awaiting-evidence on pre-Draft:-line drafts)."""
+    def down(repo, number):
+        raise merge_trust.PrUnavailable("GitHub: 503")
+
+    v = pr_labeller.wanted(REPO, 7, "reports", fetch=down)
+    assert not v.readable and not v.evidence_known and "503" in v.problem
+    assert pr_labels.plan([pr_labels.LEGACY_EVIDENCE], v) == ([], [])
+    assert not v.ready([pr_labels.LEGACY_EVIDENCE])
+
+
+def test_human_only_stops_agents_even_on_a_sensitive_pr() -> None:
+    """Finding 2: adding human-only hands a PR to a person even when needs-human + touches-* are already on it."""
+    from auditor import unblock
+
+    for labels in (
+        (pr_labels.HUMAN_ONLY,),
+        (pr_labels.NEEDS_HUMAN, pr_labels.TOUCHES_AUTH, pr_labels.HUMAN_ONLY),
+        (pr_labels.NEEDS_HUMAN, pr_labels.TOUCHES_HARNESS, pr_labels.HUMAN_ONLY),
+    ):
+        assert pr_labels.handed_off(labels) is True
+        view = {"state": "OPEN", "labels": [{"name": n} for n in labels],
+                "statusCheckRollup": [{"name": "pytest", "status": "COMPLETED", "conclusion": "FAILURE"}]}
+        assert unblock.state_of(view) == "needs_human"
+        assert not awaiting_evidence.selected({"url": "u", "head": "h", "labels": list(labels)}, {})
+        assert not pr_labels.may_ready({"evidence"}, labels)
+
+
+def test_hold_lifted_stops_the_server_from_re_adding_needs_human_or_touches() -> None:
+    """Finding 3: once a person removes needs-human/touches-* and adds hold-lifted, future sweeps/registrations
+    never put the hold back, while evidence labels still track normally and code never removes hold-lifted."""
+    v = pr_labels.Verdict(
+        want={
+            pr_labels.NEEDS_HUMAN: "touches harness",
+            pr_labels.TOUCHES_HARNESS: "house_rules.md",
+            pr_labels.NEEDS_EVIDENCE: "missing",
+            pr_labels.TEST_MISSING: "missing",
+        },
+        evidence_known=True,
+    )
+    add, remove = pr_labels.plan([pr_labels.HOLD_LIFTED], v)
+    assert add == [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_MISSING]
+    assert pr_labels.NEEDS_HUMAN not in add and pr_labels.TOUCHES_HARNESS not in add
+    assert remove == []
+
+    # Evidence clears cleanly once proven, while hold-lifted is never removed by code.
+    proven = pr_labels.Verdict(want={pr_labels.NEEDS_HUMAN: "x", pr_labels.TOUCHES_HARNESS: "x"}, evidence_known=True)
+    add2, remove2 = pr_labels.plan([pr_labels.HOLD_LIFTED, pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_MISSING], proven)
+    assert add2 == [] and remove2 == [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_MISSING]
+
+    hub = Hub()
+    pr_labels.apply(hub, "o/r", 7, add=[], remove=[pr_labels.HOLD_LIFTED, pr_labels.TEST_MISSING])
+    assert [c[1] for c in hub.calls if c[0] == "DELETE"] == ["/repos/o/r/issues/7/labels/test-missing"]
+
+
+def test_open_prs_scopes_to_suite_repos_and_one_bad_pr_does_not_abort_sweep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Finding 4: GitHubHub.open_prs searches only suite repos when repos= is given, ignores outside repos
+    before reading commits, and isolates a single PR's commit-read error so the rest of the sweep proceeds."""
+    queries: list[str] = []
+    commit_reads: list[tuple[str, int]] = []
+
+    class FakeGitHubHub(awaiting_evidence.GitHubHub):
+        def __init__(self) -> None:
+            self.token = "tok"
+            self.api = "https://api.github.com"
+
+        def _graphql(self, query: str, variables: dict) -> dict:
+            queries.append(variables["q"])
+            return {
+                "search": {
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                    "nodes": [
+                        # Non-suite repo: must be ignored before _search_messages is ever called
+                        {"id": "n0", "number": 99, "url": "https://github.com/acme/unrelated/pull/99",
+                         "isDraft": False, "body": f"Pack: {PACK}", "headRefOid": HEAD, "baseRefName": "dev",
+                         "repository": {"name": "unrelated", "nameWithOwner": "acme/unrelated"},
+                         "labels": {"nodes": []},
+                         "commits": {"pageInfo": {"hasPreviousPage": True}, "nodes": []}},
+                        # Suite PR whose commit pagination fails: recorded as an error, does not abort
+                        {"id": "n1", "number": 1, "url": f"https://github.com/acme/{REPO}/pull/1",
+                         "isDraft": False, "body": f"Pack: {PACK}", "headRefOid": HEAD, "baseRefName": "dev",
+                         "repository": {"name": REPO, "nameWithOwner": f"acme/{REPO}"},
+                         "labels": {"nodes": []},
+                         "commits": {"pageInfo": {"hasPreviousPage": True}, "nodes": []}},
+                        # Healthy suite PR: still returned and labelled
+                        {"id": "n2", "number": 2, "url": f"https://github.com/acme/{REPO}/pull/2",
+                         "isDraft": False, "body": f"Pack: {PACK}", "headRefOid": HEAD, "baseRefName": "dev",
+                         "repository": {"name": REPO, "nameWithOwner": f"acme/{REPO}"},
+                         "labels": {"nodes": []},
+                         "commits": {"pageInfo": {"hasPreviousPage": False},
+                                     "nodes": [{"commit": {"message": f"fix\n\nPack: {PACK}"}}]}},
+                    ],
+                }
+            }
+
+        def _pr_commits(self, slug: str, number: int) -> list[str]:
+            commit_reads.append((slug, number))
+            raise RuntimeError("502 Bad Gateway")
+
+    hub = FakeGitHubHub()
+    labelled: list[int] = []
+    monkeypatch.setattr(
+        pr_labeller,
+        "label_pr",
+        lambda repo, number, out, **_kw: labelled.append(number) or {"added": [], "removed": [], "ready": False},
+    )
+    rep = pr_labeller.sweep(tmp_path, hub=hub, owner="acme", repos={REPO})
+    assert queries and all(f"repo:acme/{REPO}" in q and "user:acme" not in q for q in queries)
+    assert commit_reads == [(f"acme/{REPO}", 1)]  # never touched unrelated/99
+    assert labelled == [2]
+    assert rep["errors"] == 1
+
+
+def test_unblock_give_up_step_adds_fix_attempts_exhausted_with_needs_human() -> None:
+    """Finding 5: unblock give-up instructions must tell agents to add fix-attempts-exhausted alongside
+    needs-human via REST so sensitive PRs also stop getting sessions."""
+    from auditor import unblock
+
+    text = "\n".join(unblock.steps("https://audit.example", {
+        "repo": REPO, "number": 7, "url": f"https://github.com/acme/{REPO}/pull/7",
+        "branch": "fix/x", "state": "red",
+    }))
+    assert pr_labels.NEEDS_HUMAN in text and pr_labels.FIX_ATTEMPTS_EXHAUSTED in text
+    assert "gh api repos/" in text and "gh pr edit" not in text
+
+
+def test_awaiting_evidence_respects_hold_lifted_on_sensitive_diff(tmp_path: Path) -> None:
+    """When a person removes needs-human/touches-* and adds hold-lifted on a PR still waiting on evidence,
+    awaiting_evidence must not re-add needs-human or touches-*, and still must not auto-ready the draft."""
+    hub = EvidenceHub(
+        [_ev_pr((pr_labels.HOLD_LIFTED, pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT))],
+        diff=_diff("src/auth/session.py"),
+    )
+    rep = awaiting_evidence.run(tmp_path, hub=hub, post=_proven, repos={REPO}, held=pr_labeller.held_for)
+    assert rep["counts"] == {"proven": 1}
+    assert hub.ready == []
+    assert hub.label_calls == [(7, [], [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT])]
+    assert "`hold-lifted` respected" in hub.comments[-1] and "`needs-human` added" not in hub.comments[-1]
+
+
+def test_awaiting_evidence_run_surfaces_open_prs_errors_while_processing_healthy_prs(tmp_path: Path) -> None:
+    """Search/commit errors under tolerate_errors=True must surface in counts['error'] and outcomes rather than
+    being silently discarded, while healthy PRs are still validated."""
+    class FlakyGitHubHub(awaiting_evidence.GitHubHub):
+        def __init__(self) -> None:
+            self.token = "tok"
+            self.api = "https://api.github.com"
+            self.ready: list[str] = []
+            self.comments: list[str] = []
+            self.label_ops: list[tuple[list[str], list[str]]] = []
+
+        def _graphql(self, query: str, variables: dict) -> dict:
+            if f'label:"{awaiting_evidence.LEGACY}"' in variables["q"]:
+                raise RuntimeError("503 Service Unavailable")
+            return {
+                "search": {
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                    "nodes": [
+                        {"id": "n1", "number": 1, "url": f"https://github.com/acme/{REPO}/pull/1",
+                         "isDraft": True, "body": f"Draft: evidence\n\nPack: {PACK}", "headRefOid": HEAD,
+                         "baseRefName": "dev", "repository": {"name": REPO, "nameWithOwner": f"acme/{REPO}"},
+                         "labels": {"nodes": [{"name": pr_labels.NEEDS_EVIDENCE}, {"name": pr_labels.TEST_TIMEOUT}]},
+                         "commits": {"pageInfo": {"hasPreviousPage": True}, "nodes": []}},
+                        {"id": "n2", "number": 2, "url": f"https://github.com/acme/{REPO}/pull/2",
+                         "isDraft": True, "body": f"Draft: evidence\n\nPack: {PACK}", "headRefOid": HEAD,
+                         "baseRefName": "dev", "repository": {"name": REPO, "nameWithOwner": f"acme/{REPO}"},
+                         "labels": {"nodes": [{"name": pr_labels.NEEDS_EVIDENCE}, {"name": pr_labels.TEST_TIMEOUT}]},
+                         "commits": {"pageInfo": {"hasPreviousPage": False},
+                                     "nodes": [{"commit": {"message": f"fix\n\nPack: {PACK}"}}]}},
+                    ],
+                }
+            }
+
+        def _pr_commits(self, slug: str, number: int) -> list[str]:
+            raise RuntimeError("502 Bad Gateway")
+
+        def compare(self, slug: str, base: str, head: str) -> tuple[str, str]:
+            return "b" * 40, "diff --git a/app/x.py b/app/x.py\n"
+
+        def labels(self, slug: str, number: int, *, add: list[str], remove: list[str]) -> None:
+            self.label_ops.append((list(add), list(remove)))
+
+        def mark_ready(self, node_id: str) -> None:
+            self.ready.append(node_id)
+
+        def comment(self, slug: str, number: int, body: str) -> None:
+            self.comments.append(body)
+
+    hub = FlakyGitHubHub()
+    rep = awaiting_evidence.run(
+        tmp_path,
+        hub=hub,
+        post=lambda _p: {"passed": True, "packs": [{"id": PACK, "status": "resolved", "evidence": "repro"}]},
+        owner="acme",
+        repos={REPO},
+        held=pr_labeller.held_for,
+    )
+    assert rep["counts"].get("proven") == 1
+    assert rep["counts"].get("error") == 2  # 1 failed LEGACY search batch + 1 unreadable commits PR
+    assert hub.ready == ["n2"]

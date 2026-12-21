@@ -38,7 +38,7 @@ class Label:
     name: str
     color: str
     description: str  # GitHub's limit is 100 characters
-    group: str        # "human" | "evidence"
+    group: str        # "human" | "evidence" | "override"
     primary: bool = False
 
 
@@ -56,6 +56,8 @@ TOUCHES_DATA_DELETION = "touches-data-deletion"
 TOUCHES_PAYMENTS = "touches-payments"
 FIX_ATTEMPTS_EXHAUSTED = "fix-attempts-exhausted"
 AGENT_UNAVAILABLE = "agent-unavailable"
+HUMAN_ONLY = "human-only"
+HOLD_LIFTED = "hold-lifted"
 
 TEST_MISSING = "test-missing"
 TEST_ENV_ERROR = "test-env-error"
@@ -78,6 +80,9 @@ LABELS: dict[str, Label] = {lb.name: lb for lb in (
     Label(TOUCHES_PAYMENTS, _PINK, "Changes payments, billing or checkout", "human"),
     Label(FIX_ATTEMPTS_EXHAUSTED, _PINK, "Agent sessions ran out of tries on red CI, a conflict or the review", "human"),
     Label(AGENT_UNAVAILABLE, _PINK, "No agent that may work this PR can run unattended", "human"),
+    Label(HUMAN_ONLY, _RED, "A person is handling this PR; agents must not push, fix or review it", "human"),
+    Label(HOLD_LIFTED, "0E8A16", "A person lifted the hold; server will not re-add needs-human or touches-*",
+          "override"),
     Label(NEEDS_EVIDENCE, _YELLOW, "No validate_patch evidence on this head yet; a test-*/evidence-* label says why",
           "evidence", primary=True),
     Label(TEST_MISSING, "FEF2C0", "Tests pass, but none fails on dev and passes with the fix: write one", "evidence"),
@@ -100,10 +105,13 @@ TOUCHES = frozenset(n for n in HUMAN_REASONS if n.startswith("touches-"))
 
 
 def handed_off(names: Iterable[str]) -> bool:
-    """Whether labels *names* hand the PR to a person: ``needs-human`` on, for a reason other than what its diff
-    touches (a loop's handoff, a person's own label, or no reason at all). A ``touches-*`` hold alone stops the merge,
-    not the agents that fix the PR's CI, resolve its conflicts or review it."""
+    """Whether labels *names* hand the PR to a person: ``human-only`` (a person took it away from agents, even on a
+    sensitive PR), or ``needs-human`` on for a reason other than what its diff touches (a loop's handoff, a person's
+    own label, or no reason at all). A ``touches-*`` hold alone stops the merge, not the agents that fix the PR's CI,
+    resolve its conflicts or review it."""
     have = {str(n).lower() for n in names}
+    if HUMAN_ONLY in have:
+        return True
     return NEEDS_HUMAN in have and (not have & TOUCHES or bool(have & (HUMAN_REASONS - TOUCHES)))
 
 
@@ -228,22 +236,30 @@ class Verdict:
     draft: bool = False
     reasons: frozenset[str] | None = None  # its body's Draft: line (``draft_reasons``)
     node_id: str = ""
+    readable: bool = True
 
     def as_dict(self) -> dict[str, Any]:
         return {"want": self.want, "evidence_known": self.evidence_known, "problem": self.problem}
 
     def ready(self, current: Iterable[str]) -> bool:
         """Whether this draft, carrying labels *current*, is proven on its diff and may be marked ready now."""
-        return (self.draft and bool(self.node_id) and self.evidence_known and NEEDS_EVIDENCE not in self.want
-                and may_ready(self.reasons, [*current, *self.want]))
+        return (self.readable and self.draft and bool(self.node_id) and self.evidence_known
+                and NEEDS_EVIDENCE not in self.want and may_ready(self.reasons, [*current, *self.want]))
 
 
 def plan(current: Iterable[str], v: Verdict) -> tuple[list[str], list[str]]:
-    """``(add, remove)`` to bring labels *current* to verdict *v*. Adds every wanted label. Removes only evidence
-    labels, and only when the evidence was read whole; the old ``awaiting-evidence`` goes once its replacement is on
-    (on a draft, once proven). Whether a proven draft is marked ready is ``may_ready``'s call, not this one's."""
+    """``(add, remove)`` to bring labels *current* to verdict *v*. Changes nothing when the PR couldn't be read.
+    Respects ``hold-lifted`` by not re-adding ``needs-human`` or ``touches-*``. Removes only evidence labels, and
+    only when the evidence was read whole; the old ``awaiting-evidence`` goes once its replacement is on (on a draft,
+    once proven). Whether a proven draft is marked ready is ``may_ready``'s call, not this one's."""
+    if not v.readable:
+        return [], []
     have = {c.lower() for c in current}
-    add = [n for n in v.want if n.lower() not in have]
+    lifted = HOLD_LIFTED in have
+    add = [
+        n for n in v.want
+        if n.lower() not in have and not (lifted and (n == NEEDS_HUMAN or n in TOUCHES))
+    ]
     remove: list[str] = []
     if LEGACY_EVIDENCE in have:
         if not v.evidence_known:
@@ -282,10 +298,11 @@ def ensure(hub: Any, slug: str, names: Iterable[str]) -> None:
 
 def apply(hub: Any, slug: str, number: int, *, add: Sequence[str], remove: Sequence[str] = ()) -> None:
     """Add then remove labels on one PR through the REST API (``gh pr edit --add-label`` fails on these repos).
-    Never removes ``needs-human`` or a ``touches-*`` label, whatever *remove* says."""
+    Never removes ``needs-human``, ``hold-lifted`` or a human reason label, whatever *remove* says."""
     from urllib.parse import quote
 
-    remove = [r for r in remove if r not in (NEEDS_HUMAN, *HUMAN_REASONS)]
+    protected = {NEEDS_HUMAN, HOLD_LIFTED, *HUMAN_REASONS}
+    remove = [r for r in remove if r.lower() not in protected]
     if add:
         ensure(hub, slug, add)
         hub._call("POST", f"/repos/{slug}/issues/{int(number)}/labels", {"labels": list(add)})

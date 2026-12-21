@@ -137,11 +137,13 @@ def wanted(repo: str, number: int, output_dir: str | Path, *,
     d = merge_trust.derive(repo, number, output_dir, fetch=once)
     v = Verdict(problem=d.problem, draft=d.draft)
     if d.paths is None:
+        v.readable = False
         return v
     try:
         pr = once(repo, number)
     except merge_trust.PrUnavailable as exc:  # cached: derive just read it, so this is the same answer
         v.problem = str(exc)
+        v.readable = False
         return v
     v.reasons, v.node_id = draft_reasons(str(pr.get("body") or "")), str(pr.get("node_id") or "")
     packs = [PackEvidence.load(output_dir, pid) for pid in pack_ids(pr)]
@@ -232,9 +234,22 @@ def sweep(output_dir: str | Path, *, hub: Any = None, owner: str = "smk762", rep
     out = Path(output_dir)
     tracked = _loop_prs(out)
     tracked |= {f"https://github.com/{owner}/{r.get('repo')}/pull/{r.get('pr')}" for r in opened_prs.records(out)}
-    prs = [p for p in hub.open_prs(owner, "", query="base:dev") if p.get("repo") in repos and _agent_pr(p, tracked)]
+    import inspect
+
+    params = inspect.signature(hub.open_prs).parameters
+    if "repos" in params and "tolerate_errors" in params:
+        raw_prs = hub.open_prs(owner, "", query="base:dev", repos=repos, tolerate_errors=True)
+    elif "repos" in params:
+        raw_prs = hub.open_prs(owner, "", query="base:dev", repos=repos)
+    else:
+        raw_prs = hub.open_prs(owner, "", query="base:dev")
     rows = []
-    for p in prs:
+    for p in raw_prs:
+        if p.get("error"):
+            rows.append({"url": str(p.get("url") or ""), "error": str(p["error"])[:300]})
+            continue
+        if p.get("repo") not in repos or not _agent_pr(p, tracked):
+            continue
         try:
             r = label_pr(p["repo"], int(p["number"]), out, hub=hub, current=p.get("labels") or [], dry_run=dry_run)
             rows.append({"url": p["url"], **r})
