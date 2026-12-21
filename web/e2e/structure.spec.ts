@@ -475,6 +475,19 @@ test("the wiki list counts what is stale, behind and dropped, and downloads", as
   await expect(page.getByRole("dialog").getByRole("row")).toHaveCount(4);
 });
 
+// every page's styles stay loaded after a move inside the app, so the wiki's bars must not answer to another page's rules
+test("the wiki list's bars keep their own styles after the Repos page was open", async ({ page }) => {
+  await page.goto("/ui/repos");
+  await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
+  await page.getByRole("navigation", { name: "Main" }).locator('a[href="/ui/wiki"]').first().click();
+  await expect(page).toHaveURL(/\/ui\/wiki$/);
+  const zero = page.locator(".wiki-home tbody tr").filter({ hasText: "lantern" }).locator(".wiki-scaled");
+  await expect(zero).toHaveCount(1);
+  await expect(zero).toHaveText("0");
+  expect(await zero.locator("i").evaluate((i) => i.getBoundingClientRect().width)).toBe(0);
+  expect(await zero.evaluate((s) => getComputedStyle(s).marginTop)).toBe("0px");
+});
+
 test("a wiki whose commit can't be compared with dev is not counted as up to date", async ({ page, api }) => {
   type Home = { repos: { behind: boolean | null; commits: number | null; tip_sha: string | null }[] };
   const home = fixture<Home>("wiki/home.json");

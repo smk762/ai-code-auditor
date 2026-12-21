@@ -26,7 +26,7 @@ const REPO: Column<Repo>[] = [
 /** A count beside a bar of it, on the scale of the column's largest: which rows stand out, at a glance. */
 function Scaled({ n, max, tone }: { n: number; max: number; tone?: "warn" }) {
   return (
-    <span className="scaled">
+    <span className="wiki-scaled">
       <span className="bar" aria-hidden="true"><i className={tone} style={{ width: `${max > 0 ? (n / max) * 100 : 0}%` }} /></span>
       <span>{int(n)}</span>
     </span>

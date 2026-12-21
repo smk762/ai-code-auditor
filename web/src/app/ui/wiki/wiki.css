@@ -4,7 +4,7 @@
 .wiki-home .hits li { padding: 10px 0; border-top: 1px solid var(--border); }
 .wiki-home .hits p { margin: 2px 0 0; font-size: 13px; color: var(--text-secondary); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .wiki-home input[type="search"] { width: min(380px, 100%); }
-.wiki-home .scaled { display: inline-flex; align-items: center; gap: 8px; justify-content: flex-end; }
+.wiki-home .wiki-scaled { display: inline-flex; align-items: center; gap: 8px; justify-content: flex-end; }
 .wiki-home .bar { display: inline-block; width: 56px; height: 6px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
 .wiki-home .bar i { display: block; height: 100%; border-radius: 3px; background: var(--seq-5); }
 .wiki-home .bar i.warn { background: var(--warn); }
