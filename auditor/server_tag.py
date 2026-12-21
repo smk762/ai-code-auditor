@@ -15,8 +15,8 @@ rc         an aged nightly-tagged commit          a live grant at rc or above; t
                                                   at or before it; ``X.Y.Z`` is ``tag.next_version`` for the repo
 release    ``vX.Y.Z`` on ``main``'s tip           a live grant at release; ``main``'s tip is the merge commit of a
                                                   merged dev → main PR, merged by a person (not the server's merge
-                                                  identity); its head is an rc-tagged commit of ``X.Y.Z``; no
-                                                  ``vX.Y.Z`` tag yet
+                                                  identity); its head is, or contains, an rc-tagged commit of
+                                                  ``X.Y.Z``; no ``vX.Y.Z`` tag yet
 =========  =====================================  =================================================================
 
 Every level also needs the forge to restrict ``nightly-*`` and ``v*`` tags (``merge_enforcement.check_tags``: a tag
@@ -130,7 +130,8 @@ CONDITIONS: dict[str, str] = {
     "main_not_release_merge": "release: main's tip is the merge commit of a merged PR from dev into main.",
     "merged_by_server": "release: a person merged that PR (GitHub names who), not the server's merge identity or "
                         "another bot.",
-    "head_not_rc": "release: the merged PR's head is a commit an rc tag of that version points to.",
+    "head_not_rc": "release: the merged PR's head is, or contains, a commit an rc tag of that version points to "
+                  "(dev keeps merging while an rc ages, so the release PR's head is usually past it).",
     "tag_refused": "GitHub accepts the tag (a tag that appeared in between, or a permission or ruleset refusal, is "
                    "refused).",
     "tag_error": "The tag call answers; one that fails is recorded as error (it may or may not have been created).",
@@ -153,8 +154,8 @@ LEVEL_CODES: dict[str, tuple[str, ...]] = {
 LEVEL_TAGS: dict[str, str] = {
     "nightly": "dev's tip, as nightly-YYYY-MM-DD (the UTC date)",
     "rc": "the newest nightly-tagged commit at least tag.rc_age_nights old, as vX.Y.Z-rc.N (N the next unused)",
-    "release": "main's tip, the merge commit of a person-merged dev to main PR whose head is an rc of X.Y.Z, as "
-               "vX.Y.Z",
+    "release": "main's tip, the merge commit of a person-merged dev to main PR whose head is or contains an rc of "
+               "X.Y.Z, as vX.Y.Z",
 }
 
 # What :func:`decide` leaves to the act: the App's mint, and whether GitHub accepts the create.
@@ -171,6 +172,7 @@ class TagHub(Protocol):
     def commit_date(self, slug: str, sha: str) -> str: ...
     def pulls_for_commit(self, slug: str, sha: str) -> list[int]: ...
     def pull(self, slug: str, number: int) -> dict[str, Any]: ...
+    def contains(self, slug: str, head: str, base: str) -> bool: ...
     def create_tag(self, slug: str, name: str, sha: str, message: str) -> dict[str, str]: ...
 
 
@@ -235,6 +237,16 @@ class GitHubTagHub(server_merge.GitHubRest):
                 "merge_commit_sha": str(m.get("merge_commit_sha") or ""),
                 "merged_by": str((m.get("merged_by") or {}).get("login") or ""),
                 "merged_by_type": str((m.get("merged_by") or {}).get("type") or "")}
+
+    def contains(self, slug: str, head: str, base: str) -> bool:
+        """Whether *head* has *base* in its history (the compare API: *head* is ahead of *base*, or is it)."""
+        got = self._call("GET", f"/repos/{slug}/compare/{quote(base, safe='')}...{quote(head, safe='')}") or {}
+        status = str(got.get("status") or "")
+        if status in ("ahead", "identical"):
+            return True
+        if status in ("behind", "diverged"):
+            return False
+        raise ValueError(f"compare answered no status for {base[:12]}...{head[:12]}")
 
     def create_tag(self, slug: str, name: str, sha: str, message: str) -> dict[str, str]:
         obj = self._call("POST", f"/repos/{slug}/git/tags",
@@ -707,12 +719,29 @@ def _release(o: Outcome, hub: TagHub, slug: str, cfg: Any) -> None:
     rcs = _rc_commits(o, hub, slug, version, parsed)
     if rcs is None:
         return
-    if pr["head_sha"] not in rcs:
-        o.refuse("head_not_rc", f"PR #{pr['number']}'s head {pr['head_sha'][:12] or 'unknown'} is not tagged as an rc "
-                                f"of v{version}" + (f" (rc tags: {', '.join(sorted(rcs.values()))})" if rcs else
-                                                    " (it has no rc yet)"))
-    else:
-        o.facts["rc"] = rcs[pr["head_sha"]]
+    head = pr["head_sha"]
+    if head in rcs:
+        o.facts["rc"] = rcs[head]
+        return
+    # dev keeps merging while an rc ages: the head may be past the rc. The newest rc it contains is the one it ships.
+    newest = sorted(rcs.items(), key=lambda kv: _rc_number(kv[1]), reverse=True)
+    for commit, name in newest:
+        has = _read(o, f"whether PR #{pr['number']}'s head contains {name}",
+                    functools.partial(hub.contains, slug, head, commit)) if head else False
+        if has is None:
+            return
+        if has:
+            o.facts["rc"], o.facts["past_rc"] = name, True
+            return
+    o.refuse("head_not_rc", f"PR #{pr['number']}'s head {head[:12] or 'unknown'} is not, and doesn't contain, an rc "
+                            f"of v{version}" + (f" (rc tags: {', '.join(sorted(rcs.values()))})" if rcs else
+                                                " (it has no rc yet)"))
+
+
+def _rc_number(name: str) -> int:
+    """The N of ``vX.Y.Z-rc.N`` (0 when it doesn't parse)."""
+    tail = name.rsplit("-rc.", 1)[-1]
+    return int(tail) if tail.isdigit() else 0
 
 
 def _tags_restricted(o: Outcome, slug: str, enforce_hub: Any) -> None:

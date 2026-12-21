@@ -58,6 +58,7 @@ class FakeTagHub:
         self.calls: list[str] = []
         self.create_error: Exception | None = None
         self.broken: set[str] = set()
+        self.history: set[tuple[str, str]] = set()  # (head, base): head has base in its history
 
     def _call(self, name: str) -> None:
         self.calls.append(name)
@@ -91,6 +92,10 @@ class FakeTagHub:
     def pull(self, slug: str, number: int) -> dict:
         self._call("pull")
         return dict(self.prs[number])
+
+    def contains(self, slug: str, head: str, base: str) -> bool:
+        self._call("contains")
+        return head == base or (head, base) in self.history
 
     def create_tag(self, slug: str, name: str, sha: str, message: str) -> dict[str, str]:
         self._call("create_tag")
@@ -554,6 +559,44 @@ def test_head_not_rc(world) -> None:
     _refused(world, "release", "head_not_rc")
     world["hub"].refs["v0.3.0-rc.1"] = {"commit": AGED, "at": "2026-11-06T03:00:00Z"}  # another version's rc
     _refused(world, "release", "head_not_rc")
+
+
+def test_a_head_past_its_rc_releases_and_names_the_rc(world) -> None:
+    """dev keeps merging while an rc ages: a release PR whose head contains an rc of the version releases it."""
+    _grant(world)
+    hub = world["hub"]
+    hub.prs[50]["head_sha"] = DEV_TIP
+    hub.refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    _refused(world, "release", "head_not_rc")  # the head doesn't contain it
+    hub.history.add((DEV_TIP, AGED))
+    o = _tag(world, "release")
+    assert o.tagged and o.tag == "v0.4.0" and o.sha == MAIN_TIP, o.as_dict()
+    assert o.facts["rc"] == "v0.4.0-rc.1" and o.facts["past_rc"] is True
+    assert hub.created[0]["name"] == "v0.4.0"
+
+
+def test_the_newest_contained_rc_is_named_and_another_versions_rc_never_counts(world) -> None:
+    _grant(world)
+    hub = world["hub"]
+    hub.prs[50]["head_sha"] = DEV_TIP
+    hub.refs["v0.3.0-rc.9"] = {"commit": OLD_RC, "at": "2026-11-06T03:00:00Z"}
+    hub.history.add((DEV_TIP, OLD_RC))
+    _refused(world, "release", "head_not_rc")
+    hub.refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    hub.refs["v0.4.0-rc.2"] = {"commit": YOUNG, "at": "2026-12-09T03:00:00Z"}
+    hub.history |= {(DEV_TIP, AGED), (DEV_TIP, YOUNG)}
+    o = _tag(world, "release")
+    assert o.tagged and o.facts["rc"] == "v0.4.0-rc.2", o.as_dict()
+
+
+def test_an_unreadable_compare_refuses_the_release(world) -> None:
+    _grant(world)
+    hub = world["hub"]
+    hub.prs[50]["head_sha"] = DEV_TIP
+    hub.refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    hub.history.add((DEV_TIP, AGED))
+    hub.broken.add("contains")
+    _refused(world, "release", "forge_unreadable")
 
 
 def test_tag_refused(world) -> None:
