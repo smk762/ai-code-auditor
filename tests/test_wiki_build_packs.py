@@ -195,3 +195,18 @@ def test_missing_draft_result_records_page_failure_instead_of_keyerror(
     assert "overview" in rep.repos["svc"].pages_failed
     assert "missing" in rep.repos["svc"].pages_failed["overview"]
     assert "architecture" in rep.repos["svc"].pages_written
+
+
+def test_write_repo_refuses_repo_name_escaping_wiki_dir(ecosystem: Path) -> None:
+    """pack-ai-code-auditor-17bac8213a: build() must refuse writing raw drafts outside wiki/_raw (e.g. via symlink)."""
+    from argus_cortex.fs import PathRefused
+
+    outside = ecosystem / "outside"
+    outside.mkdir(parents=True)
+    raw_root = ecosystem / "wiki" / "_raw"
+    raw_root.mkdir(parents=True)
+    (raw_root / "svc").symlink_to(outside)
+    with pytest.raises(PathRefused):
+        build_mod.build(["svc"], ecosystem, runner=Runner(ecosystem, client=FakeClient(), poll_s=0),
+                        pages={"svc": {"overview"}})
+    assert not (outside / "overview.md").exists()

@@ -32,6 +32,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from argus_cortex.fs import safe_join
+
 logger = logging.getLogger(__name__)
 
 TOOL = "tripwire"
@@ -154,7 +156,7 @@ def arm(home: Path, environ: dict[str, str] | None = None) -> Tripwire:
     home.with_name(home.name + "-tmp").mkdir(mode=0o700, exist_ok=True)
     needles: dict[str, str] = {}
     for label, (rel, text, token) in _decoys().items():
-        path = home / rel
+        path = safe_join(home, rel, label="decoy")
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         path.chmod(0o600)

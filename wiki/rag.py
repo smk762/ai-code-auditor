@@ -85,7 +85,10 @@ def documents_for_repo(output_dir: str | Path, repo: str, pages: set[str] | None
             continue
         if not isinstance(entry.get("file"), str):
             continue
-        path = d / entry["file"]
+        try:
+            path = safe_join(d, entry["file"], label="wiki page")
+        except PathRefused:
+            continue
         if path.parent != d or not path.is_file():
             continue
         try:

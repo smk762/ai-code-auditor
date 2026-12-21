@@ -172,3 +172,22 @@ def test_the_prompt_version_changes_with_the_template_and_not_with_the_pack() ->
     sha = session_archive.prompt_sha
     assert sha(fix_loop.SYSTEM, "[]") == sha(fix_loop.SYSTEM, "[]") != sha(fix_loop.SYSTEM + " ", "[]")
     assert sha("ab", "c") != sha("a", "bc")
+
+
+def test_subagents_refuses_unsafe_session_stems_and_symlinked_dirs(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-012313eaf3: save_transcript must validate the session stem before reading subagents."""
+    src = tmp_path / ".hidden.jsonl"
+    src.write_text('{"n": 1}\n')
+    hidden = tmp_path / ".hidden" / "subagents"
+    hidden.mkdir(parents=True)
+    (hidden / "agent-a.jsonl").write_text('{"marker": "from-hidden-subagent"}\n')
+    seen: list[str] = []
+    real_screen = secret_screen.screen_text
+
+    def spy_screen(text: str, **kw):
+        seen.append(text)
+        return real_screen(text, **kw)
+
+    monkeypatch.setattr(secret_screen, "screen_text", spy_screen)
+    assert session_archive.save_transcript(tmp_path / "out", src) == ""
+    assert not any("from-hidden-subagent" in s for s in seen)

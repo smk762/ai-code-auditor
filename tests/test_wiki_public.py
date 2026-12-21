@@ -662,3 +662,26 @@ def test_github_visibility_caps_the_response(monkeypatch) -> None:
     monkeypatch.setattr(http_open, "urlopen", lambda req, timeout=15: _Huge())
     assert public.github_visibility("some-repo") is None
     assert seen and seen[0] is not None and seen[0] > 0
+
+
+def test_write_bundle_refuses_repo_or_slug_outside_staging(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-8b000f7180: export/_write_bundle must validate repo names with safe_name/safe_join."""
+    for repo in ("argus-a", "argus-b"):
+        d = tmp_path / "wiki" / repo
+        d.mkdir(parents=True)
+        (d / "overview.md").write_text("# Overview\n\nClean text.\n")
+        (d / "INDEX.json").write_text(json.dumps({
+            "repo": repo, "source_sha": "abc123", "branch": "dev", "built_at": "2026-12-01T00:00:00Z",
+            "pages": [{"slug": "overview", "title": "Overview", "file": "overview.md", "source_sha": "abc123"}],
+        }))
+
+    class _Cfg:
+        repos = [RepoConfig("argus-a", "/x"), RepoConfig("argus-a/../argus-b", "/x")]
+
+    from argus_cortex.fs import PathRefused
+
+    monkeypatch.setattr("auditor.config.load_ecosystem_config", lambda: _Cfg())
+    (tmp_path / "deny.txt").write_text("forbidden-host\n", encoding="utf-8")
+    vis = {"argus-a": "public", "argus-a/../argus-b": "public"}
+    with pytest.raises(PathRefused):
+        public.export(tmp_path, denylist_path=tmp_path / "deny.txt", visibility=vis.get)

@@ -319,3 +319,21 @@ def test_loose_tests_never_lists_tests_outside_the_root(tmp_path: Path) -> None:
     (root / "test_ok.py").write_text("import numpy\n")
     assert validator.loose_tests(root, ["ok.py"]) == {".": ["test_ok.py"]}
     assert validator.loose_tests(root, ["../outside/x.py"]) == {}
+
+
+def test_env_gap_cause_ignores_changed_paths_outside_the_tree(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-6daae373e8: env-gap diagnosis must not join or probe changed paths outside tree."""
+    tree = tmp_path / "tree"
+    _write(tree, {"pyproject.toml": "[project]\nname='a'\n", "tests/test_a.py": "", "ok.py": "X = 1\n"})
+    monkeypatch.setattr(validator, "ensure_test_venv", lambda root, cache, extra=None: (Path(sys.executable), ""))
+    monkeypatch.setattr(
+        validator,
+        "_run_project_tests",
+        lambda *a, **k: (
+            "env_gap",
+            ValidationResult(passed=False, tool="pytest", duration_ms=1, errors=[], raw_output="",
+                             tests={"missing_modules": ["outside"]}),
+        ),
+    )
+    res = validator.validate_patch_tree(_Repo(), tree, ["ok.py", "../outside.py"], cache_dir=tmp_path / "cache")
+    assert any("the env lacks outside" in reason for reason in res.lint_only_why), res.lint_only_why

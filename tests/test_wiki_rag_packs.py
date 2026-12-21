@@ -101,3 +101,14 @@ def test_documents_never_read_an_index_outside_the_wiki_dir(tmp_path: Path) -> N
     (outside / "overview.md").write_text("# O\n\n## Setup\nleaked\n")
     (tmp_path / "wiki").mkdir()
     assert rag.documents_for_repo(tmp_path, "../outside") == []
+
+
+def test_documents_never_follow_a_symlinked_page_outside_the_repo_dir(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-919ecbc213: entry['file'] must stay inside the repo's wiki dir via safe_join."""
+    outside = tmp_path / "secret.md"
+    outside.write_text("# Secret\n\n## Key\nleaked\n")
+    d = tmp_path / "wiki" / "svc"
+    d.mkdir(parents=True)
+    (d / "INDEX.json").write_text(json.dumps({"pages": [{"slug": "overview", "file": "overview.md"}]}))
+    (d / "overview.md").symlink_to(outside)
+    assert rag.documents_for_repo(tmp_path, "svc") == []
