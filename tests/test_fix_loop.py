@@ -1025,15 +1025,16 @@ def test_a_review_is_recorded_only_once_the_whole_diff_was_read_and_nothing_abov
                         [_call("write_file", path="pkg/m.py", content="def pages(n, size):\n    return -(-n // size)\n")],
                         [_call("reviewed", summary="Round up once.", findings=[{**BUG, "status": "fixed"}])])
     res, said = _review(tree, tmp_path, provider)
-    assert res["result"] == "RESULT: reviewed 1 findings: 1 fixed, 0 LOW left" and not res["is_error"]
+    assert res["result"] == "RESULT: reviewed 1 findings: 1 fixed, 0 LOW left; the fixes wait for a second review"
+    assert not res["is_error"]
     assert "aren't read to the end" in provider.bodies[1]["body"] and "are left" in provider.bodies[3]["body"]
     assert "no file has changed" in provider.bodies[4]["body"]
     _git(tree, "fetch", "-q", "origin")
     head = _git(tree, "rev-parse", "origin/fix/pack-loop-p1").strip()
     assert "Agent: fix-loop:grok-4.7" in _git(tree, "log", "-1", "--format=%B", head)
-    # recorded on the commit that holds its fixes, and the model's words about the bug stay off the PR
-    assert review_marker(head, [{"body": said[0], "author_association": "OWNER"}]) == "high"
-    assert AGENT in said[0] and "exact multiple" not in said[0]
+    # pushed, but not marked: the commit holding its fixes waits for a reviewer that didn't write it (house rules §2)
+    assert said == [] and review_marker(head, []) == ""
+    assert "exact multiple" not in _git(tree, "log", "-1", "--format=%s", head)
 
 
 def test_a_review_names_the_commit_it_read_not_a_later_push(tree: Path, tmp_path: Path, keys,

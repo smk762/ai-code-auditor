@@ -1,4 +1,4 @@
-"""Unblocking agent PRs (auditor/unblock.py): only agents' own PRs, like works on like for fixes and reviews alike,
+"""Unblocking agent PRs (auditor/unblock.py): only agents' PRs, a fix or a conflict for its author alone, a review for any agent,
 an exclusive lease shared with the pack loop's CI pass, and one text served by the route, the MCP tools and the page."""
 from __future__ import annotations
 
@@ -88,20 +88,31 @@ def test_only_an_agents_blocked_prs_are_listed_and_a_persons_pr_is_never_read(pr
     assert {(i["number"], i["state"], i["author"]) for i in items} == {
         (1, "red", HAIKU), (2, "conflict", GROK), (3, "review", OPUS)}
     assert _url(4) not in asked  # never asked about: no agent opened it
-    assert all(i["take"] == i["author"] for i in items)  # like works on like, in every state
+    assert all(i["take"] == i["author"] for i in items)  # the author first, in every state
+    assert {i["number"]: i["why"] for i in items}[3] == unblock.REVIEW_WHY
 
 
 def test_an_agent_is_listed_only_its_own_prs_and_a_person_sees_all(prs: Path) -> None:
     def numbers(caller: str) -> list[int]:
         return [i["number"] for i in unblock.listing(prs, "https://a", caller=caller, view=_view(), now=NOW)["items"]]
 
-    assert numbers(HAIKU) == [1]
-    assert numbers(GROK) == [2]
-    assert numbers(OPUS) == [3]  # a review too: Opus reviews only what Opus opened
-    assert numbers("fix-loop:grok-4.7") == []  # another tool on the same model is another agent
+    assert numbers(HAIKU) == [1, 3]  # its own red PR, and Opus's PR waiting on a review: a review is anyone's
+    assert numbers(GROK) == [2, 3]
+    assert numbers(OPUS) == [3]
+    assert numbers("fix-loop:grok-4.7") == []  # another tool on the same model is another agent, and not a listed one
     assert numbers("") == [1, 2, 3]  # a person's overview, read-only
     mine = unblock.listing(prs, "https://a", caller=GROK, view=_view(), now=NOW)
-    assert mine["mine"] is True and mine["others"] == 2
+    assert mine["mine"] is True and mine["others"] == 1
+
+
+def test_any_agent_may_take_a_review_but_only_the_author_a_fix_or_a_conflict() -> None:
+    for state in ("red", "conflict"):
+        assert unblock.may_take(OPUS, {"author": OPUS, "state": state})
+        assert not unblock.may_take(HAIKU, {"author": OPUS, "state": state})
+    assert unblock.may_take(HAIKU, {"author": OPUS, "state": "review"})
+    assert unblock.may_take("cursor:grok-4.7", {"author": OPUS, "state": "review"})
+    for other in ("not-an-agent", "nobody:unknown-model", "fix-loop:grok-4.7"):  # only a listed model reviews
+        assert not unblock.may_take(other, {"author": OPUS, "state": "review"})
 
 
 def test_a_caller_that_does_not_parse_as_an_agent_gets_nothing_not_the_whole_list(prs: Path) -> None:
@@ -338,7 +349,7 @@ def test_the_route_filters_to_the_callers_agent_and_serves_one_text(prs: Path, m
     grok, opus = agent_tokens.add(GROK, "work"), agent_tokens.add(OPUS, "work")
     with _api(prs, monkeypatch) as c:
         j = c.get("/audit/work/unblock", headers={"X-API-Token": grok}).json()
-        assert [i["number"] for i in j["items"]] == [2] and j["mine"] is True
+        assert [i["number"] for i in j["items"]] == [2, 3] and j["mine"] is True  # 3 waits on a review: anyone's
         assert c.get("/audit/work/unblock", params={"all": "1"}, headers={"X-API-Token": grok}).json()["items"] == \
             j["items"]  # no option widens an agent's list
         assert [i["number"] for i in c.get("/audit/work/unblock").json()["items"]] == [1, 2, 3]
@@ -353,7 +364,7 @@ def test_the_route_filters_to_the_callers_agent_and_serves_one_text(prs: Path, m
         assert listed["prompt"].replace("http://testserver", "https://audit.example") == j["prompt"]
 
 
-def test_a_claim_goes_to_the_author_alone_and_only_once(prs: Path, monkeypatch) -> None:
+def test_a_fix_claim_goes_to_the_author_alone_a_review_to_anyone_and_only_once(prs: Path, monkeypatch) -> None:
     grok, opus = agent_tokens.add(GROK, "work"), agent_tokens.add(OPUS, "work")
     other_grok = agent_tokens.add("antigravity:gemini-4-neon", "work")
     with _api(prs, monkeypatch) as c:
@@ -377,8 +388,10 @@ def test_a_claim_goes_to_the_author_alone_and_only_once(prs: Path, monkeypatch) 
         err, text = _call(c, "unblock_claim", token=opus, repo="demo", pr=3, release=True,
                           lease_token=json.loads(text)["token"])
         assert not err and json.loads(text)["released"] is True
-        err, text = _call(c, "unblock_claim", token=grok, repo="demo", pr=3)
-        assert err and "only that agent" in text
+        err, text = _call(c, "unblock_claim", token=grok, repo="demo", pr=3)  # Opus's PR, waiting on a review
+        assert not err and json.loads(text)["item"]["lease"]["agent"] == GROK
+        err, text = _call(c, "unblock_claim", token=opus, repo="demo", pr=3)
+        assert err and "holds it" in text  # one reviewer at a time, the author too
 
 
 def test_the_shared_token_can_read_the_list_but_never_claim(prs: Path, monkeypatch) -> None:

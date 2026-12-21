@@ -1181,9 +1181,9 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
                post: Callable[..., Any] | None = None, comment: Callable[[Path, str, str], None] = post_comment,
                fetch_lock: contextlib.AbstractContextManager[Any] | None = None) -> dict[str, Any]:
     """The pre-merge review of a PR this *model* opened: a chat that reads the diff, fixes what is MEDIUM or above, and
-    ends with its findings. The loop, not the model, pushes the fixes and then records the review on the commit it
-    pushed (``pre_merge_review.MARKER``). It records none while part of the diff was never shown, or a MEDIUM or above
-    is left. The comment holds counts only: the model's words about a bug don't go on a public PR. The last line is
+    ends with its findings. The loop, not the model, pushes the fixes. It records the review (``pre_merge_review.MARKER``)
+    only on a head it read and left unchanged: a commit it pushed is one nobody has reviewed, so a second review records
+    that one (house rules §2). It records none while part of the diff was never shown, or a MEDIUM or above is left. The comment holds counts only: the model's words about a bug don't go on a public PR. The last line is
     ``RESULT: reviewed|cant_fix``, then why. *fetch_lock* is held for the fetch of dev (``pack_loop.repo_git_lock``)."""
     from auditor.pre_merge_review import MARKER
 
@@ -1246,12 +1246,16 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
                      env=_commit_env())
                 _git(wt.root, "push", "-q", "origin", f"HEAD:refs/heads/{branch}", env=_commit_env())
             pushed = True
-            # the commit this session read or made, never the PR's head as it is now: someone else's push since then
-            # hasn't been reviewed
-            head = _git(wt.root, "rev-parse", "HEAD").strip()
-            comment(wt.root, pr_url, f"{MARKER.format(sha=head, level='high')}\nPre-merge review by {agent} through "
-                                     f"the fix loop: {counts}.")
-            line = f"RESULT: reviewed {counts}"
+            if n["fixed"]:
+                # this session wrote that commit: a second reviewer records it, never the one that made it
+                line = f"RESULT: reviewed {counts}; the fixes wait for a second review"
+            else:
+                # the commit this session read, never the PR's head as it is now: someone else's push since then
+                # hasn't been reviewed
+                head = _git(wt.root, "rev-parse", "HEAD").strip()
+                comment(wt.root, pr_url, f"{MARKER.format(sha=head, level='high')}\nPre-merge review by {agent} through "
+                                         f"the fix loop: {counts}.")
+                line = f"RESULT: reviewed {counts}"
         except (subprocess.SubprocessError, OSError) as exc:
             error = f"the review {'was not recorded' if pushed else 'did not push'}: {type(exc).__name__}: {exc}"[:500]
     elif end.outcome == "cant_fix":

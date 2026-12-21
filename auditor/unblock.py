@@ -9,9 +9,11 @@ An agent PR is blocked when its CI is red, it conflicts with ``dev``, or its onl
   one labelled ``needs-human`` (a person has it), a draft (it waits on something its body names), or one merged or
   closed. The forge is read once per PR (:func:`gh_view`: the GitHub API, else ``gh``); the answer is kept for
   :data:`CACHE_S` so a page or an agent asking again doesn't ask GitHub again.
-* Like works on like (owner, 2026-12-17): only the agent that opened a PR takes it, fix or review, compared as
-  canonical agent ids the way suspensions compare them (:func:`may_take`). An agent's list holds only its own PRs,
-  and a claim by any other agent is refused. Unattended, the pack loop runs a session only as the author
+* A PR's CI fixes and conflicts are its author's: only the agent that opened it takes those, compared as canonical
+  agent ids the way suspensions compare them (:func:`may_take`). Its review is anyone's (owner, 2026-12-20: review is
+  measured as its own record, #713, so who reviews needs no longer be the author): any agent may take a PR whose only
+  red check is the pre-merge review, though never the session that wrote what it reviews (house rules §2). An agent's
+  list holds its own blocked PRs and every PR waiting on a review. Unattended, the pack loop still runs a session only as the author
   (:func:`auditor.pr_lease.unattended_model`), never as another model. A PR an IDE agent opened and registered waits
   for that agent to take it interactively, unless the fix loop runs the same model (``pr_lease.SAME_MODEL``: Grok 4.7
   in Cursor), when the PR scanner takes it on after half an hour blocked.
@@ -185,16 +187,23 @@ def state_of(view: Mapping[str, Any]) -> str:
     return st
 
 
-TAKE_WHY = "like works on like: the agent that opened the PR fixes and reviews it, so its cost and track record are its own"
+TAKE_WHY = "the agent that opened the PR fixes it, so its cost and track record are its own"
+REVIEW_WHY = "any listed model may review it, never the session that wrote what it reviews; the author's model reviews it unattended"
 
 
 def may_take(caller: str, item: Mapping[str, Any]) -> bool:
-    """Whether agent *caller* may take *item*: only its author, compared as canonical agent ids (as suspensions
-    compare them), whatever the state. Nobody else, and no fallback to another model."""
+    """Whether agent *caller* may take *item*: its author, compared as canonical agent ids (as suspensions compare
+    them), in any state; any listed model (``agent_tokens.LISTED_MODELS``) for a review. A CI fix or a conflict never
+    goes to another agent."""
+    from auditor.agent_tokens import LISTED_MODELS
     from auditor.trailers import parse_agent
 
     who = parse_agent(caller)
-    return bool(who) and who == parse_agent(str(item.get("author") or ""))
+    if not who:
+        return False
+    if who == parse_agent(str(item.get("author") or "")):
+        return True
+    return item.get("state") == "review" and who in {parse_agent(a) for _, a, _ in LISTED_MODELS}
 
 
 # ── the selection ────────────────────────────────────────────────────────────
@@ -346,7 +355,8 @@ def selection(output_dir: str | Path, *, view: Callable[[str], dict[str, Any]] |
             continue
         items.append({"url": url, "repo": p["repo"], "number": p["number"], "state": state,
                       "branch": st.get("branch") or "", "author": p["author"], "source": p["source"],
-                      "model": p["model"], "take": p["author"], "why": TAKE_WHY, "lease": held.get(url),
+                      "model": p["model"], "take": p["author"],
+                      "why": REVIEW_WHY if st["state"] == "review" else TAKE_WHY, "lease": held.get(url),
                       **({"head": str(st.get("head") or "")} if with_head else {})})
     return sorted(items, key=lambda i: (i["repo"], i["number"]))
 
@@ -414,7 +424,7 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
         f"Claim it: curl -s -X POST {claim_url}/claim {auth}. Keep the answer's `token`: only it releases the lease. "
         "A 409 means another session holds it (the pack loop, "
         "or another session of yours): take the next. A 403 means it isn't yours: only the agent that opened a PR "
-        "takes it.",
+        "fixes its CI or its conflicts; a review is anyone's.",
         f"Work on the PR's own head branch, in a worktree of your own, at the branch's tip on origin (never a stale "
         f"local copy): `git fetch origin {branch} && git worktree add -B {branch} ../{repo}-pr{number} "
         f"origin/{branch}`.",
@@ -440,8 +450,8 @@ def instructions(base_url: str) -> dict[str, Any]:
         work.api_note(base) + " unblock_list and unblock_claim are the MCP tools for the list and the claim.",
         "",
         f"1. List what you may take: MCP unblock_list(), or curl -s \"{url}\" {work.AUTH_HEADER}. With your agent "
-        "token it answers `items`: the blocked PRs you opened yourself (like works on like: their fixes and reviews "
-        "are yours alone), each with its state, its `lease`, and its own `steps`. Pass over an item whose `lease` "
+        "token it answers `items`: the blocked PRs you opened yourself (their CI fixes and conflicts are yours "
+        "alone) and every agent PR waiting on its pre-merge review, whoever opened it, each with its state, its `lease`, and its own `steps`. Pass over an item whose `lease` "
         "another session holds. If the answer's `mine` is false, your request carried no agent token and the list "
         "is everyone's: stop and say so.",
         *[f"{i}. {s}" for i, s in enumerate(steps(base), start=2)],
@@ -459,8 +469,8 @@ def instructions(base_url: str) -> dict[str, Any]:
 
 def listing(output_dir: str | Path, base_url: str, *, caller: str = "",
             view: Callable[[str], dict[str, Any]] | None = None, now: datetime | None = None) -> dict[str, Any]:
-    """The route's answer. For an agent (*caller*): only the blocked PRs it opened, always; an agent never gets the
-    whole list, and a caller that doesn't parse as an agent gets none. With no caller (a person's page, the shared
+    """The route's answer. For an agent (*caller*): the blocked PRs it opened and every PR waiting on a review, always;
+    an agent never gets the whole list, and a caller that doesn't parse as an agent gets none. With no caller (a person's page, the shared
     token) every blocked PR, read-only: a claim needs the author's own token. Each item comes with its steps;
     ``others`` counts the ones left out."""
     from auditor.trailers import parse_agent
