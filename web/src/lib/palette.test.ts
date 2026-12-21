@@ -7,7 +7,7 @@ const CSS = readFileSync(join(__dirname, "..", "app", "globals.css"), "utf8");
 /** The three places a colour token is given a value: light, dark by the system, dark by the switch. */
 const blocks = [/^:root \{([\s\S]*?)^\}/m, /^ {2}:root:not\(\[data-theme="light"\]\) \{([\s\S]*?)^ {2}\}/m, /^:root\[data-theme="dark"\] \{([\s\S]*?)^\}/m]
   .map((re) => re.exec(CSS)?.[1] ?? "");
-const valueOf = (block: string, name: string) => new RegExp(`${name}:\\s*(#[0-9a-f]{6})`).exec(block)?.[1];
+const valueOf = (block: string, name: string) => [...block.matchAll(/(--[\w-]+):\s*(#[0-9a-f]{6})/g)].find((m) => m[1] === name)?.[2];
 
 /** WCAG relative luminance and OKLab lightness of a hex colour. */
 const linear = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
