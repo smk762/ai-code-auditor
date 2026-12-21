@@ -431,7 +431,7 @@ test.describe("cost efficiency", () => {
     await page.goto("/ui/cost");
     const title = "Cost per successful outcome";
     // on the page: a line per model and tier, with the interval drawn and said
-    const opus = item(page, title, "opus-5-5");
+    const opus = item(page, title, "opus-5-5").filter({ hasText: "high tier" });
     await expect(opus).toContainText("high tier · n 42");
     await expect(opus.getByRole("img", { name: "opus-5-5, high tier: $1.27 ($1.20 to $1.40) of backed cost per success" })).toBeVisible();
     await expect(opus.getByRole("img", { name: "opus-5-5, high tier: success 90% (82% to 96%), n 42" })).toBeVisible();
@@ -449,7 +449,8 @@ test.describe("cost efficiency", () => {
     await expect(item(page, title, "grok-4.7")).not.toContainText("$");
     // behind View data: every kind of work, the interval's bounds in columns of their own
     const cells = await viewData(page, title);
-    await expect(page.getByRole("dialog").locator("tbody tr")).toHaveCount(7);
+    await expect(cells("CI fix session")).toHaveCount(1);
+    await expect(cells("Interactive")).toHaveCount(2);
     for (const s of ["$1.27", "$1.20", "$1.40"]) await expect(cells("Pack-loop session").first()).toContainText(s);
     await expect(cells("gemini-4-neon")).not.toContainText("$0.68");
     await expect(cells("gemini-4-neon")).not.toContainText("no upper bound");
