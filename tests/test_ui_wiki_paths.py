@@ -41,6 +41,35 @@ def test_a_page_file_linked_out_of_the_repo_dir_is_not_read(out: Path) -> None:
     assert ui_wiki.page_data(out, "r", "up") is None
 
 
+def test_a_url_repo_with_dotdot_or_a_traversal_suffix_is_not_opened(out: Path, monkeypatch) -> None:
+    """The repo segment of GET /audit/wiki/{repo} is one name: ``..`` is not a path, and the
+    pattern is a full match so a prefix like ``argus-cortex`` cannot accept ``/../../secret``."""
+    from fastapi.testclient import TestClient
+
+    from auditor.audit_api import app
+
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(out))
+    plain = out / "wiki" / "argus-x"
+    _index(plain, [{"slug": "s", "title": "S", "file": "s.md"}])
+    (plain / "s.md").write_text("# hi", encoding="utf-8")
+    name = "argus-cortex..secret"
+    hidden = out / "wiki" / name
+    _index(hidden, [{"slug": "s", "title": "Secret", "file": "s.md"}])
+    (hidden / "s.md").write_text("escaped", encoding="utf-8")
+    client = TestClient(app)
+    assert client.get("/audit/wiki/argus-x").status_code == 200
+    assert client.get("/audit/wiki/argus-x/s").json()["markdown"] == "# hi"
+    # a name containing ".." is not a wiki path, even when that directory exists under wiki/
+    assert ui_wiki.repo_index(out, name) is None
+    assert ui_wiki.page_data(out, name, "s") is None
+    assert client.get(f"/audit/wiki/{name}").status_code == 404
+    assert client.get(f"/audit/wiki/{name}/s").status_code == 404
+    # a traversal suffix on a valid prefix is not a repo, from the same URL
+    suffix = "argus-cortex%2F..%2F..%2Fsecret"
+    assert client.get(f"/audit/wiki/{suffix}").status_code == 404
+    assert client.get(f"/audit/wiki/{suffix}/s").status_code == 404
+
+
 def test_a_plain_page_still_reads(out: Path) -> None:
     d = out / "wiki" / "argus-x.y_z"
     _index(d, [{"slug": "s", "title": "S", "file": "s.md"}])

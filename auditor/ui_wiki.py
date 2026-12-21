@@ -31,12 +31,13 @@ def _wiki_root(output_dir: str | Path) -> Path:
     return Path(output_dir) / "wiki"
 
 
-_REPO_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+# Anchored, so match() and search() cannot accept a traversal suffix on a valid prefix.
+_REPO_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 
 
 def _repo_dir(output_dir: str | Path, repo: str) -> Path | None:
     """``wiki/<repo>``, or None unless *repo* is one plain path segment (it comes from the URL)."""
-    if not isinstance(repo, str) or not _REPO_NAME.fullmatch(repo) or set(repo) == {"."}:
+    if not isinstance(repo, str) or not _REPO_NAME.fullmatch(repo) or ".." in repo or set(repo) == {"."}:
         return None
     return _wiki_root(output_dir) / repo
 
