@@ -23066,6 +23066,14 @@
             "title": "Open",
             "type": "object"
           },
+          "range": {
+            "enum": [
+              "day",
+              "week"
+            ],
+            "title": "Range",
+            "type": "string"
+          },
           "ranks": {
             "items": {
               "$ref": "#/components/schemas/NoHistory"
@@ -23119,6 +23127,7 @@
         "required": [
           "generated_at",
           "record",
+          "range",
           "note",
           "repo",
           "repos",
@@ -31523,7 +31532,7 @@
     },
     "/audit/trust/flow.json": {
       "get": {
-        "description": "Which packs each agent claimed in the stored action record's window (7 days), by risk tier, and who would merge\ntheir fixes now: a person, the server on the agent's rank, or the server on a grant. ``repo`` keeps one repo's.\n404 before the first stored record; 500 when the autonomy config is invalid.",
+        "description": "Which packs each agent claimed in the stored action record's window (7 days), by risk tier, and who would merge\ntheir fixes now: a person, the server on the agent's rank, or the server on a grant. ``repo`` keeps one repo's;\n``range`` is the last ``day`` or ``week`` of the stored record (a month waits on a longer stored summary).\n404 before the first stored record; 500 when the autonomy config is invalid.",
         "operationId": "get_trust_flow_json_audit_trust_flow_json_get",
         "parameters": [
           {
@@ -31533,6 +31542,20 @@
             "schema": {
               "default": "",
               "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "range",
+            "required": false,
+            "schema": {
+              "default": "week",
+              "enum": [
+                "day",
+                "week"
+              ],
+              "title": "Range",
               "type": "string"
             }
           }

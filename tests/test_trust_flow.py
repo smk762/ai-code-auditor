@@ -174,3 +174,14 @@ def test_earned_counts_the_clean_run_apart_from_the_work_claimed(client: TestCli
     assert [(u["agent"], u["tier"], u["run"], u["pending"], u["earlier"]) for u in got["units"]] == [
         (CC, "LOW", 25, 5, 7), (CURSOR, "LOW", 1, 99, 0)]
     assert got["mature_days"] == 7 and got["unnamed_prs"] == 7 and "claimed" in got["note"]
+
+
+def test_range_keeps_the_last_day_or_week_of_the_record_and_refuses_the_rest(client: TestClient, tmp_path: Path,
+                                                                             merging: None) -> None:
+    store(tmp_path, [rec(1, "claim", "old"), {**rec(2, "claim", "new"), "at": (NOW - timedelta(hours=2)).isoformat()}])
+    path = tmp_path / usage_store.RECORDS_NAME
+    path.write_text(json.dumps({**json.loads(path.read_text()), "since": (NOW - timedelta(days=7)).isoformat()}))
+    got = {r: client.get("/audit/trust/flow.json", params={"range": r}).json() for r in ("day", "week")}
+    assert [sum(f["packs"] for f in got[r]["flows"]) for r in ("day", "week")] == [1, 2]
+    assert got["day"]["range"] == "day" and got["day"]["record"]["since"] > got["week"]["record"]["since"]
+    assert client.get("/audit/trust/flow.json", params={"range": "month"}).status_code == 422

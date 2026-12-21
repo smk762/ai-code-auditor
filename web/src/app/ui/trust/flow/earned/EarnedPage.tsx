@@ -77,14 +77,14 @@ export function EarnedPage() {
           <div className="earned-split">
             <div>
               <h4>Claimed <span className="faint">· <AppLink href="/ui/trust/flow">the Flow tab</AppLink></span></h4>
-              <p>How much work an agent was handed, and how it ended: packs taken in the last 7 days only, counted as soon as they are claimed. A fast agent running in a loop can lead it by a wide margin.</p>
+              <p>How much work an agent was handed, and how it ended: packs taken in the range you pick there (a day or a week), counted as soon as they are claimed. A fast agent running in a loop can lead it by a wide margin.</p>
             </div>
             <div>
               <h4>Earned <span className="faint">· this tab</span></h4>
               <p>What an agent has proved, over its whole record. Only a merged PR that was checked, has sat through the maturing period and did no harm counts. A run of them earns a rank; a harmful one starts the run again. This is what decides who may merge.</p>
             </div>
           </div>
-          <p className="hint">The two tabs span different time: one week of claims against every merged PR on record. A PR merged in the last {d ? d.mature_days : 7} days is still maturing, so those PRs are the same week the Flow tab shows (“this week” on each row). A model that took a burst of work this week can lead the Flow tab and still hold a short clean run here. The rank follows this tab.</p>
+          <p className="hint">The two tabs span different time: a short range of claims against every merged PR on record. A PR merged in the last {d ? d.mature_days : 7} days is still maturing, so those PRs are the same week the Flow tab shows (“this week” on each row). A model that took a burst of work this week can lead the Flow tab and still hold a short clean run here. The rank follows this tab.</p>
         </Card>
         <Card title="Merged PRs by what they count for" hint="Solid is the clean run that earns rank. Striped PRs are still maturing and will count if they stay clean. Grey ones are unproven or came before a harm and no longer count. Red ones did harm.">
           {d && <StaleNote error={error} />}

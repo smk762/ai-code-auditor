@@ -1571,7 +1571,8 @@ export interface paths {
         /**
          * Get Trust Flow Json
          * @description Which packs each agent claimed in the stored action record's window (7 days), by risk tier, and who would merge
-         *     their fixes now: a person, the server on the agent's rank, or the server on a grant. ``repo`` keeps one repo's.
+         *     their fixes now: a person, the server on the agent's rank, or the server on a grant. ``repo`` keeps one repo's;
+         *     ``range`` is the last ``day`` or ``week`` of the stored record (a month waits on a longer stored summary).
          *     404 before the first stored record; 500 when the autonomy config is invalid.
          */
         get: operations["get_trust_flow_json_audit_trust_flow_json_get"];
@@ -9374,6 +9375,11 @@ export interface components {
             open: {
                 [key: string]: number;
             };
+            /**
+             * Range
+             * @enum {string}
+             */
+            range: "day" | "week";
             /** Ranks */
             ranks: components["schemas"]["NoHistory"][];
             /** Reasons */
@@ -12982,6 +12988,7 @@ export interface operations {
         parameters: {
             query?: {
                 repo?: string;
+                range?: "day" | "week";
             };
             header?: never;
             path?: never;

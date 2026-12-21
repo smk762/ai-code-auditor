@@ -5,6 +5,7 @@
   "since": "2026-01-03T02:30:00+00:00",
   "until": "2026-01-10T02:30:00+00:00"
  },
+ "range": "week",
  "note": "Who merges is today's answer for the pack alone. The merge route also checks the files the PR changed, the other packs in it and its CI, so a PR can still wait for a person.",
  "repos": {
   "forge": 118,

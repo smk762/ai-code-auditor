@@ -165,6 +165,7 @@ class FlowGrant(Shape):
 class TrustFlow(Shape):
     generated_at: str
     record: FlowRecord
+    range: Literal["day", "week"]
     note: str
     repo: str | None
     repos: dict[str, int]

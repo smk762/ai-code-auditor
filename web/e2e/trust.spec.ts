@@ -26,7 +26,7 @@ test("no page scrolls sideways on a phone, and each has its data", async ({ page
 test("each page reads only its own data", async ({ page, api }) => {
   const reads: Record<string, string[]> = {
     "/ui/trust": ["/audit/trust/units.json", "/audit/trust/gates.json"],
-    "/ui/trust/flow": ["/audit/trust/flow.json", "/audit/trust/units.json"],
+    "/ui/trust/flow": ["/audit/trust/flow.json?range=week", "/audit/trust/units.json"],
     "/ui/trust/gates": ["/audit/trust/headline.json", "/audit/trust/gates.json", "/audit/trust/history.json", "/audit/trust/activity.json", "/audit/trust/evidence.json"],
     "/ui/trust/policy": ["/audit/trust/policy/rules.json"],
     "/ui/trust/policy/merge-grants": ["/audit/autonomy/grants.json", "/audit/trust/policy/merge.json"],
@@ -131,6 +131,17 @@ test.describe("flow", () => {
     await expect(page).toHaveURL(/repo=lantern/);
     await expect(rows(page)).toHaveCount(2);
     await expect(node(page, "agent:grok-demo")).toContainText("4 packs · 31%");
+  });
+
+  test("the range is a preset in the address; a month and all time wait on a longer record", async ({ page }) => {
+    await page.goto("/ui/trust/flow");
+    const asked = page.waitForRequest((r) => r.url().includes("/audit/trust/flow.json") && r.url().includes("range=day"));
+    await page.getByLabel("Range").selectOption("day");
+    await asked;
+    await expect(page).toHaveURL(/range=day/);
+    await expect(page.getByText("Packs claimed in the last day, by model")).toBeVisible();
+    await expect(page.getByRole("option", { name: /Last month/ })).toBeDisabled();
+    await expect(page.getByRole("option", { name: /All time/ })).toBeDisabled();
   });
 
   test("with no ranks the flow still shows, and says so", async ({ page, api }) => {
@@ -524,7 +535,7 @@ test.describe("earned", () => {
     await expect(page.locator(".earned-tier")).toHaveCount(2);
     const opus = page.locator('[data-unit="claude-code:opus-demo/HIGH"]');
     await expect(opus).toContainText("69 of 150 clean · 33 this week");
-    await expect(page.getByText("one week of claims against every merged PR")).toBeVisible();
+    await expect(page.getByText("a short range of claims against every merged PR")).toBeVisible();
     await expect(opus.locator("svg.logo")).toHaveCount(1);
     await expect(page.locator('[data-unit="fix-loop:grok-demo/LOW"]')).toContainText("1 harm");
     await expect(page.locator("#earned-rows tbody tr")).toHaveCount(5);
