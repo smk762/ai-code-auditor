@@ -62,7 +62,7 @@ test.describe("night", () => {
     await page.goto("/ui/night");
     const kpis = page.getByRole("group", { name: "Headline numbers" });
     await expect(kpis.getByRole("img", { name: "completed 2, partial 1, escalated 1, failed 2" })).toBeVisible();
-    await expect(kpis.getByRole("img", { name: "confirmed 2, for manual review 1, dismissed 1" })).toBeVisible();
+    await expect(kpis).toContainText("confirmed · 1 dismissed · 1 for manual review"); // three separate counts, not parts of one total
     const nights = card(page, "Recent nights");
     await expect(nights.getByRole("img", { name: /^Missions per night, stacked by how they ended, for the last 3 nights/ })).toBeVisible();
     await expect(nights.getByRole("img", { name: /^Conductor spend per night/ })).toBeVisible();

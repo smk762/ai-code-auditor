@@ -63,7 +63,7 @@ function HelpersTable({ rows }: { rows: Coverage["shared_helpers"] }) {
         <thead>
           <tr>
             <Th>Rule</Th>
-            <Th>In the library since</Th>
+            <Th info="The first release of the shared library that ships all of this rule's helpers.">First release</Th>
             <Th info="Repos the rule reaches and finds no copy in, of all the repos checked.">Repos done</Th>
             <Th num term="copies_left">Copies left</Th>
             <Th num term="helper_exempt">Exempt</Th>

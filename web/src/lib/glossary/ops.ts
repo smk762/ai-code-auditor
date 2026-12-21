@@ -5,19 +5,18 @@ export const OPS = {
   // auditor/agent_usage.py, auditor/evidence.py
   validation: "One run of the server's patch check on an agent's diff. A pack resolves only through a run that passes and shows its evidence.",
   trailer_merge: "A merged pull request credited to the agent its own commit trailer names. The agent writes that line itself, so it is shown and never counted toward trust.",
-  refused_call: "A write request the server turned down with a client error, such as one outside the token's scope.",
+  refused_call: "A write request the server answered with a client error.",
   // auditor/agent_tokens.py
   token_scope: "What a token may do, in rising order: read only, the pack loop's writes as its agent, or decisions and overrides too. No scope may do what is a person's alone.",
   rotating: "A token being replaced. The old one keeps working for a short while so its machine can switch to the new one, then stops by itself.",
   machine_label: "The name a token carries for the machine it lives on. Activity is split by it; trust and rank stay per agent.",
   // auditor/ui_runs.py
-  pipeline: "Which kind of audit a run is: each pipeline has its own stages, and a run is compared with the previous run of the same pipeline.",
+  pipeline: "The kind of audit a run is. A run's changes are counted against an earlier successful run of the same pipeline.",
   findings_stored: "Findings saved in the database under this run. The pipeline's own count, shown beside it when the two differ, is what the run reported as it ended.",
-  stage: "One step of a pipeline, in the order it ran. Its time is how long that step took within the run.",
+  stage: "One named step of a run, with the time the run recorded for it.",
   // conductor/missions.py, conductor/session.py, auditor/ui_night.py
-  escalated: "A mission its worker handed back undecided, with the reason, for a person to judge.",
   held_at_report: "A confirmed fix that got no draft pull request, because the agent's rank for that work allows a report only. It stays a pack.",
-  night_checked: "What the session made of the findings its missions reported: confirmed, dismissed, or left for a person to review.",
+  night_checked: "Confirmed counts findings in the missions' results. Dismissed counts scanner findings filtered out before a mission saw them. Manual review counts the decisions left for a person.",
   scanner_error: "A static scanner that failed on a repo, so that night's static scan is incomplete there.",
   // auditor/class_night.py, auditor/class_coverage.py
   class_coverage: "Of the repos with open findings in a class, how many have a proven guard or a stated exemption. The class guard is done when all of them do.",

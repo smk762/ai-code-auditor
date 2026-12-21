@@ -126,7 +126,7 @@ test("the charts follow the filter, and a list with no runs draws none", async (
 test("the list's headings explain their words", async ({ page }) => {
   await page.goto("/ui/runs");
   await page.getByRole("columnheader", { name: /^Pipeline/ }).getByRole("button", { name: "About pipeline" }).click();
-  await expect(page.getByRole("tooltip").filter({ hasText: /^Which kind of audit a run is/ })).toBeVisible();
+  await expect(page.getByRole("tooltip").filter({ hasText: /^The kind of audit a run is/ })).toBeVisible();
   await page.keyboard.press("Escape");
   await page.getByRole("columnheader", { name: /^Findings/ }).getByRole("button").focus();
   await expect(page.getByRole("tooltip").filter({ hasText: /^Findings saved in the database under this run/ })).toBeVisible();

@@ -1,7 +1,4 @@
 .agents-page .table-wrap th { vertical-align: bottom; }
-.agents-page .usage td:first-child { min-width: 180px; overflow-wrap: anywhere; }
-.agents-page tr.machine td { color: var(--text-muted); border-bottom-style: dashed; }
-.agents-page tr.machine td:first-child { padding-left: 22px; }
 .agents-page .nowrap { white-space: nowrap; }
 .agents-page .form { display: grid; gap: 8px; margin-bottom: 10px; }
 .agents-page .form label { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 8px; align-items: center; font-size: 13px; color: var(--text-secondary); }
@@ -36,3 +33,5 @@ dialog.ui-auth.confirm code { display: block; font-size: 11px; padding: 8px; bac
 .agents-page .facts { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 10px; font-size: 13px; }
 .agents-page .writes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 16px 28px; margin-bottom: 14px; }
 .agents-page .writes h3, .agents-page h3.refused { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+/* The write requests sit in their own wrapper, which the grid-after-grid gap does not reach. */
+.agents-page .grid + .trust { margin-top: 12px; }

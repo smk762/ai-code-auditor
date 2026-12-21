@@ -174,7 +174,7 @@ export function RunDetail({ id, compact = false }: { id: string; compact?: boole
                 : "In the previous run, gone in this one, which reviewed all of the file."}>
               <Findings list={delta?.fixed_findings} none="None." />
             </Card>
-            <Card span={6} title="Where the time went" term="stage" hint="Stages in the order they ran; each part of the bar is one stage's share of the time.">
+            <Card span={6} title="Where the time went" term="stage" hint="Each part of the bar is one stage&apos;s share of the recorded time.">
               {!stages.length ? <Empty>No stage timings recorded.</Empty> : (
                 <>
                   <div className="split">

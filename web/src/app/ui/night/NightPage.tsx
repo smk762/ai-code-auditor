@@ -33,10 +33,6 @@ const MISSION_PARTS: (Part & { color: Token })[] = [
   { key: "COMPLETED", label: "completed", color: status("ok") }, { key: "PARTIAL", label: "partial", color: status("warn") },
   { key: "ESCALATE", label: "escalated", color: series(6) }, { key: "FAILED", label: "failed", color: status("critical") },
 ];
-const CHECKED_PARTS: Part[] = [
-  { key: "confirmed", label: "confirmed", color: series(0) }, { key: "manual_review", label: "for manual review", color: series(6) },
-  { key: "dismissed", label: "dismissed", color: neutral() },
-];
 
 function Headline({ s }: { s: Session }) {
   const counts = missionCounts(s.mission_counts);
@@ -45,8 +41,7 @@ function Headline({ s }: { s: Session }) {
       <Kpi label="Missions completed" term="mission" value={<>{int(counts.COMPLETED)}<span className="muted"> / {int(s.missions_total)}</span></>}
         note={<><StackBar parts={MISSION_PARTS} counts={counts} /><Counts of={s.mission_counts} /></>} />
       <Kpi label="Findings" term="night_checked" value={int(s.confirmed ?? s.findings_reported)} note={
-        <>{s.confirmed != null && <StackBar parts={CHECKED_PARTS} counts={{ confirmed: s.confirmed, dismissed: s.dismissed ?? 0, manual_review: s.manual_review ?? 0 }} />}
-          {s.confirmed != null ? `confirmed · ${int(s.dismissed)} dismissed · ${int(s.manual_review)} for manual review` : "reported by missions"}
+        <>{s.confirmed != null ? `confirmed · ${int(s.dismissed)} dismissed · ${int(s.manual_review)} for manual review` : "reported by missions"}
           {!!s.scanner_errors.length && <> · <span className="status warn">{plural(s.scanner_errors.length, "scanner error")}: static scan incomplete</span></>}
           {!!s.scanner_repeated.length && <> · <span className="status warn">{s.scanner_repeated.join(", ")} failed two nights running</span></>}</>} />
       <Kpi label="Draft PRs" info="Pull requests the session opened as drafts for confirmed fixes. A fix is held back when the agent's rank allows a report only, or when its worker could not finish checking it." value={int(s.draft_prs.length)} note={
