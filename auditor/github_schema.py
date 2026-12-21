@@ -49,6 +49,7 @@ _FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
 _DRAFT_LINE_RE = re.compile(r"^[ \t]*\**Draft:\**[ \t]*(.*)$", re.IGNORECASE | re.MULTILINE)
 _ALERT_RE = re.compile(r"^>[ \t]*\[!(?:IMPORTANT|WARNING|CAUTION|NOTE)\][ \t]*$", re.MULTILINE)
 _TABLE_ROW_RE = re.compile(r"^\|\s*\**([^|\n*]+?)\**\s*\|\s*(.*?)\s*\|[ \t]*$")
+_CELL_UNESCAPE_RE = re.compile(r"\\([\\|])")
 _SECTION_RE = re.compile(r"^(#{2,3})[ \t]+(.+?)[ \t]*$", re.MULTILINE)
 _AUDIT_PACKS_HEAD_RE = re.compile(r"^\s*#{2,3}[ \t]+Audit packs[ \t]*\n+", re.IGNORECASE)
 _NONE_VALUES = frozenset({"", "none", "no", "n/a", "-", "—"})
@@ -151,8 +152,19 @@ def _clean_inline(text: str, limit: int = 240, *, where: str = "schema text") ->
 
 
 def _clean_cell(text: str, limit: int = 240, *, where: str = "schema cell") -> str:
-    """Single-line table cell: secret-screened first, control chars stripped, bounded and pipe-escaped."""
-    return _clean_inline(text, limit, where=where).replace("|", "\\|")
+    """Single-line table cell: secret-screened first, control chars stripped, escaped, then bounded.
+
+    Backslashes are escaped before pipes, so a ``\\`` already in the text can't cancel the escape of the pipe
+    after it or of the cell's closing delimiter. *limit* bounds the escaped output, and a cut never splits a pair.
+    """
+    escaped = _clean_inline(text, max(limit, 1) * 2, where=where).replace("\\", "\\\\").replace("|", "\\|")
+    if len(escaped) <= limit:
+        return escaped
+    cut = escaped[: max(0, limit - 1)]
+    trailing = len(cut) - len(cut.rstrip("\\"))
+    if trailing % 2:
+        cut = cut[:-1]  # drop the half of an escape pair
+    return cut.rstrip() + "…"
 
 
 def _code_cell(text: str, limit: int = 120, *, where: str = "schema cell") -> str:
@@ -254,7 +266,7 @@ def _parse_top_table(text: str) -> dict[str, str]:
             in_table = True
             continue
         in_table = True
-        fields[key] = val.replace("\\|", "|")
+        fields[key] = _CELL_UNESCAPE_RE.sub(r"\1", val)
     return fields
 
 
