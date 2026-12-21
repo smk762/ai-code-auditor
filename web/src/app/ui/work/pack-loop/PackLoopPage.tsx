@@ -186,11 +186,11 @@ function Unblock() {
   const { data, error } = useApi("/audit/work/unblock", undefined, { poll: 60_000 });
   return (
     <Card span={6} title="Unblock agent PRs" hint="Agent PRs that are red, conflict with dev, or wait only on the pre-merge review."
-      info="Like works on like: only the agent that opened a PR fixes or reviews it, so an agent's list holds its own PRs alone.">
+      info="A red or conflicting pull request is fixed only by the agent that opened it. One that waits only on the pre-merge review may be taken by any agent, though never by the session that wrote it.">
       {error && <p className="err" role="alert">{error}</p>}
       {!data ? !error && <Waiting /> : (
         <>
-          <p className="label-line">In the agent that opened them, paste this line:</p>
+          <p className="label-line">In your agent, paste this line:</p>
           <CopyLine text={data.instruction} label="Unblock instruction" />
           {!data.items.length ? <Empty>No agent PR is blocked.</Empty> : (
             <div className="table-wrap"><table>
