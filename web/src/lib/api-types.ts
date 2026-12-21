@@ -1518,6 +1518,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/trust/earned.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trust Earned Json
+         * @description What each agent has earned, by risk tier: its merged PRs that count toward a rank (the clean mature run),
+         *     those still maturing, unproven or harmful, and the run its rank asks for. Counts from the autonomy state, not
+         *     packs claimed (that is ``flow.json``). 500 when the state cannot be read.
+         */
+        get: operations["get_trust_earned_json_audit_trust_earned_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/trust/evidence.json": {
         parameters: {
             query?: never;
@@ -1549,7 +1571,8 @@ export interface paths {
         /**
          * Get Trust Flow Json
          * @description Which packs each agent claimed in the stored action record's window (7 days), by risk tier, and who would merge
-         *     their fixes now: a person, the server on the agent's rank, or the server on a grant. ``repo`` keeps one repo's.
+         *     their fixes now: a person, the server on the agent's rank, or the server on a grant. ``repo`` keeps one repo's;
+         *     ``range`` is the last ``day`` or ``week`` of the stored record (a month waits on a longer stored summary).
          *     404 before the first stored record; 500 when the autonomy config is invalid.
          */
         get: operations["get_trust_flow_json_audit_trust_flow_json_get"];
@@ -3950,6 +3973,38 @@ export interface components {
             /** Schedule */
             schedule: string;
             start: components["schemas"]["StartRank"];
+        };
+        /**
+         * EarnedUnit
+         * @description One agent's merged PRs in one tier, by what they count for. ``needs`` is the clean run the next rank asks
+         *     for; ``earlier`` PRs came before the last harm and no longer count; ``uncounted`` were never checked.
+         */
+        EarnedUnit: {
+            /** Agent */
+            agent: string;
+            /** Earlier */
+            earlier: number;
+            /** Harms */
+            harms: number;
+            /** Needs */
+            needs: number;
+            /** Pending */
+            pending: number;
+            /** Prs */
+            prs: number;
+            /** Rank */
+            rank: string;
+            /** Run */
+            run: number;
+            /**
+             * Tier
+             * @enum {string}
+             */
+            tier: "LOW" | "MEDIUM" | "HIGH";
+            /** Uncounted */
+            uncounted: number;
+            /** Unproven */
+            unproven: number;
         };
         /**
          * Edge
@@ -9283,6 +9338,19 @@ export interface components {
             /** Recurrences Total */
             recurrences_total: number;
         };
+        /** TrustEarned */
+        TrustEarned: {
+            /** Generated At */
+            generated_at: string;
+            /** Mature Days */
+            mature_days: number;
+            /** Note */
+            note: string;
+            /** Units */
+            units: components["schemas"]["EarnedUnit"][];
+            /** Unnamed Prs */
+            unnamed_prs: number;
+        };
         /** TrustEvidence */
         TrustEvidence: {
             causes: components["schemas"]["Causes"];
@@ -9307,6 +9375,11 @@ export interface components {
             open: {
                 [key: string]: number;
             };
+            /**
+             * Range
+             * @enum {string}
+             */
+            range: "day" | "week";
             /** Ranks */
             ranks: components["schemas"]["NoHistory"][];
             /** Reasons */
@@ -12871,6 +12944,26 @@ export interface operations {
             };
         };
     };
+    get_trust_earned_json_audit_trust_earned_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrustEarned"];
+                };
+            };
+        };
+    };
     get_trust_evidence_json_audit_trust_evidence_json_get: {
         parameters: {
             query?: never;
@@ -12895,6 +12988,7 @@ export interface operations {
         parameters: {
             query?: {
                 repo?: string;
+                range?: "day" | "week";
             };
             header?: never;
             path?: never;

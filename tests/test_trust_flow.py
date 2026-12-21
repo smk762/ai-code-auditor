@@ -156,3 +156,63 @@ def test_the_route_filters_by_repo_and_parses_no_pack(client: TestClient, tmp_pa
     whole, one = (client.get("/audit/trust/flow.json", params=p).json() for p in ({}, {"repo": "b"}))
     assert sum(f["packs"] for f in whole["flows"]) == 2
     assert [(f["tier"], f["packs"]) for f in one["flows"]] == [("HIGH", 1)] and one["repos"] == whole["repos"]
+
+
+def unit(agent: str, tier: str, **counts: int) -> dict[str, Any]:
+    return {"agent": agent, "tier": tier, "rank": "pr", "n": 30, "run": 0, "prs": 0, "pending": 0, "unproven": 0,
+            "harms": 0, "not_counted": 0, **counts}
+
+
+def test_earned_counts_the_clean_run_apart_from_the_work_claimed(client: TestClient, tmp_path: Path) -> None:
+    (tmp_path / au.STATE_NAME).write_text(json.dumps({"units": {
+        "a/LOW": unit(CC, "LOW", prs=40, run=25, pending=5, unproven=2, harms=1),
+        "b/LOW": unit(CURSOR, "LOW", prs=100, run=1, pending=99),
+        "c/HIGH": unit(CC, "HIGH"),
+        "unknown/LOW": unit("unknown", "LOW", not_counted=7),
+    }}))
+    got = client.get("/audit/trust/earned.json").json()
+    assert [(u["agent"], u["tier"], u["run"], u["pending"], u["earlier"]) for u in got["units"]] == [
+        (CC, "LOW", 25, 5, 7), (CURSOR, "LOW", 1, 99, 0)]
+    assert got["mature_days"] == 7 and got["unnamed_prs"] == 7 and "claimed" in got["note"]
+
+
+def test_range_keeps_the_last_day_or_week_of_the_record_and_refuses_the_rest(client: TestClient, tmp_path: Path,
+                                                                             merging: None) -> None:
+    store(tmp_path, [rec(1, "claim", "old"), {**rec(2, "claim", "new"), "at": (NOW - timedelta(hours=2)).isoformat()}])
+    path = tmp_path / usage_store.RECORDS_NAME
+    path.write_text(json.dumps({**json.loads(path.read_text()), "since": (NOW - timedelta(days=7)).isoformat()}))
+    got = {r: client.get("/audit/trust/flow.json", params={"range": r}).json() for r in ("day", "week")}
+    assert [sum(f["packs"] for f in got[r]["flows"]) for r in ("day", "week")] == [1, 2]
+    assert got["day"]["range"] == "day" and got["day"]["record"]["since"] > got["week"]["record"]["since"]
+    assert client.get("/audit/trust/flow.json", params={"range": "month"}).status_code == 422
+
+
+def test_a_record_without_a_readable_end_still_answers_the_range_asked(client: TestClient, tmp_path: Path,
+                                                                      merging: None) -> None:
+    store(tmp_path, [rec(1, "claim", "old"), {**rec(2, "claim", "new"), "at": (NOW - timedelta(hours=2)).isoformat()}])
+    path = tmp_path / usage_store.RECORDS_NAME
+    path.write_text(json.dumps({**json.loads(path.read_text()), "until": "not a time"}))
+    day = client.get("/audit/trust/flow.json", params={"range": "day"}).json()
+    assert day["range"] == "day" and sum(f["packs"] for f in day["flows"]) == 1
+
+
+def test_the_repo_counts_are_those_of_the_range_asked(client: TestClient, tmp_path: Path, merging: None) -> None:
+    store(tmp_path, [rec(1, "claim", "old", repo="gone"),
+                     {**rec(2, "claim", "new", repo="here"), "at": (NOW - timedelta(hours=2)).isoformat()}])
+    got = {r: client.get("/audit/trust/flow.json", params={"range": r}).json()["repos"] for r in ("day", "week")}
+    assert got == {"day": {"here": 1}, "week": {"gone": 1, "here": 1}}
+
+
+def test_a_state_that_is_not_what_it_should_be_answers_with_the_detail_not_a_bare_500(client: TestClient,
+                                                                                    tmp_path: Path) -> None:
+    for state in ([], {"units": {"x": {"tier": "LOW"}}}, {"units": []}):
+        (tmp_path / au.STATE_NAME).write_text(json.dumps(state))
+        r = client.get("/audit/trust/earned.json")
+        assert r.status_code == 500 and "autonomy state is invalid" in r.json()["detail"], state
+
+
+def test_the_maturing_period_falls_back_to_the_policys_not_the_built_in_one(client: TestClient, tmp_path: Path,
+                                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / au.STATE_NAME).write_text(json.dumps({"units": {}}))
+    monkeypatch.setattr(au, "load_config", lambda *a, **k: au.Config(mature_days=14))
+    assert client.get("/audit/trust/earned.json").json()["mature_days"] == 14

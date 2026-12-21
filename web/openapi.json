@@ -5753,6 +5753,76 @@
         "title": "Earned",
         "type": "object"
       },
+      "EarnedUnit": {
+        "additionalProperties": false,
+        "description": "One agent's merged PRs in one tier, by what they count for. ``needs`` is the clean run the next rank asks\nfor; ``earlier`` PRs came before the last harm and no longer count; ``uncounted`` were never checked.",
+        "properties": {
+          "agent": {
+            "title": "Agent",
+            "type": "string"
+          },
+          "earlier": {
+            "title": "Earlier",
+            "type": "integer"
+          },
+          "harms": {
+            "title": "Harms",
+            "type": "integer"
+          },
+          "needs": {
+            "title": "Needs",
+            "type": "integer"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "integer"
+          },
+          "prs": {
+            "title": "Prs",
+            "type": "integer"
+          },
+          "rank": {
+            "title": "Rank",
+            "type": "string"
+          },
+          "run": {
+            "title": "Run",
+            "type": "integer"
+          },
+          "tier": {
+            "enum": [
+              "LOW",
+              "MEDIUM",
+              "HIGH"
+            ],
+            "title": "Tier",
+            "type": "string"
+          },
+          "uncounted": {
+            "title": "Uncounted",
+            "type": "integer"
+          },
+          "unproven": {
+            "title": "Unproven",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "agent",
+          "tier",
+          "rank",
+          "needs",
+          "prs",
+          "run",
+          "pending",
+          "unproven",
+          "harms",
+          "uncounted",
+          "earlier"
+        ],
+        "title": "EarnedUnit",
+        "type": "object"
+      },
       "Edge": {
         "additionalProperties": false,
         "description": "``from`` waits on ``to``.",
@@ -22893,6 +22963,43 @@
         "title": "TrustActivity",
         "type": "object"
       },
+      "TrustEarned": {
+        "additionalProperties": false,
+        "properties": {
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "mature_days": {
+            "title": "Mature Days",
+            "type": "integer"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "units": {
+            "items": {
+              "$ref": "#/components/schemas/EarnedUnit"
+            },
+            "title": "Units",
+            "type": "array"
+          },
+          "unnamed_prs": {
+            "title": "Unnamed Prs",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "generated_at",
+          "note",
+          "mature_days",
+          "unnamed_prs",
+          "units"
+        ],
+        "title": "TrustEarned",
+        "type": "object"
+      },
       "TrustEvidence": {
         "additionalProperties": false,
         "properties": {
@@ -22959,6 +23066,14 @@
             "title": "Open",
             "type": "object"
           },
+          "range": {
+            "enum": [
+              "day",
+              "week"
+            ],
+            "title": "Range",
+            "type": "string"
+          },
           "ranks": {
             "items": {
               "$ref": "#/components/schemas/NoHistory"
@@ -23012,6 +23127,7 @@
         "required": [
           "generated_at",
           "record",
+          "range",
           "note",
           "repo",
           "repos",
@@ -31370,6 +31486,28 @@
         ]
       }
     },
+    "/audit/trust/earned.json": {
+      "get": {
+        "description": "What each agent has earned, by risk tier: its merged PRs that count toward a rank (the clean mature run),\nthose still maturing, unproven or harmful, and the run its rank asks for. Counts from the autonomy state, not\npacks claimed (that is ``flow.json``). 500 when the state cannot be read.",
+        "operationId": "get_trust_earned_json_audit_trust_earned_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrustEarned"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Trust Earned Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
     "/audit/trust/evidence.json": {
       "get": {
         "description": "From ``/audit/trust.json``: why packs end unverified or waived, whether repro tests show the bug, fixes nothing\nhas run against a live system, and the rates per repo.",
@@ -31394,7 +31532,7 @@
     },
     "/audit/trust/flow.json": {
       "get": {
-        "description": "Which packs each agent claimed in the stored action record's window (7 days), by risk tier, and who would merge\ntheir fixes now: a person, the server on the agent's rank, or the server on a grant. ``repo`` keeps one repo's.\n404 before the first stored record; 500 when the autonomy config is invalid.",
+        "description": "Which packs each agent claimed in the stored action record's window (7 days), by risk tier, and who would merge\ntheir fixes now: a person, the server on the agent's rank, or the server on a grant. ``repo`` keeps one repo's;\n``range`` is the last ``day`` or ``week`` of the stored record (a month waits on a longer stored summary).\n404 before the first stored record; 500 when the autonomy config is invalid.",
         "operationId": "get_trust_flow_json_audit_trust_flow_json_get",
         "parameters": [
           {
@@ -31404,6 +31542,20 @@
             "schema": {
               "default": "",
               "title": "Repo",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "range",
+            "required": false,
+            "schema": {
+              "default": "week",
+              "enum": [
+                "day",
+                "week"
+              ],
+              "title": "Range",
               "type": "string"
             }
           }

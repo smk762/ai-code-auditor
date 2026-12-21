@@ -10,15 +10,15 @@ import json
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 
 from auditor.api_models import answers
 from auditor.api_models.trust import (Comparisons, HarnessChanges, PackArm, TagForecast, Tagging, TrustActivity,
-                                      TrustEvidence, TrustFlow, TrustGates, TrustHeadline, TrustHistory, TrustRanks,
-                                      TrustUnits, WriteRequests)
+                                      TrustEarned, TrustEvidence, TrustFlow, TrustGates, TrustHeadline, TrustHistory,
+                                      TrustRanks, TrustUnits, WriteRequests)
 from auditor.api_models.trust_policy import PolicyMerge, PolicyRules, PolicyTag
 from auditor.routes import UI_TAG, output_dir
 
@@ -90,18 +90,32 @@ def get_trust_units_json(out_dir: str = Depends(output_dir)) -> JSONResponse:
 
 
 @router.get("/audit/trust/flow.json", responses=answers(TrustFlow))
-def get_trust_flow_json(repo: str = "", out_dir: str = Depends(output_dir)) -> JSONResponse:
+def get_trust_flow_json(repo: str = "", range: Literal["day", "week"] = "week", out_dir: str = Depends(output_dir)) -> JSONResponse:
     """Which packs each agent claimed in the stored action record's window (7 days), by risk tier, and who would merge
-    their fixes now: a person, the server on the agent's rank, or the server on a grant. ``repo`` keeps one repo's.
+    their fixes now: a person, the server on the agent's rank, or the server on a grant. ``repo`` keeps one repo's;
+    ``range`` is the last ``day`` or ``week`` of the stored record (a month waits on a longer stored summary).
     404 before the first stored record; 500 when the autonomy config is invalid."""
     from auditor import trust_flow
 
     try:
-        return JSONResponse(trust_flow.build(out_dir, repo=repo))
+        return JSONResponse(trust_flow.build(out_dir, repo=repo, range_=range))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc.args[0])) from exc
     except ValueError as exc:
         raise HTTPException(status_code=500, detail=f"the autonomy config is invalid: {exc}") from exc
+
+
+@router.get("/audit/trust/earned.json", responses=answers(TrustEarned))
+def get_trust_earned_json(out_dir: str = Depends(output_dir)) -> JSONResponse:
+    """What each agent has earned, by risk tier: its merged PRs that count toward a rank (the clean mature run),
+    those still maturing, unproven or harmful, and the run its rank asks for. Counts from the autonomy state, not
+    packs claimed (that is ``flow.json``). 500 when the state cannot be read."""
+    from auditor import trust_flow
+
+    try:
+        return JSONResponse(trust_flow.earned(out_dir))
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise HTTPException(status_code=500, detail=f"the autonomy state is invalid: {exc}") from exc
 
 
 @router.get("/audit/trust/tagging/state.json", responses=answers(Tagging))

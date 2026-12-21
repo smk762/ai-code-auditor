@@ -25,6 +25,7 @@ from typing import Any
 
 PERSON, EARNED, NO_PR = "person", "earned", "no_pr"
 GRANT = "grant:"  # + the grant's id
+RANGES = {"day": 1, "week": 7}  # days back from the stored record
 RESULTS = ("resolved", "unverified", "wontfix", "returned", "none")
 NOTE = ("Who merges is today's answer for the pack alone. The merge route also checks the files the PR changed, the "
         "other packs in it and its CI, so a PR can still wait for a person.")
@@ -136,10 +137,12 @@ def _merger(out: Path, cfg: Any, now: datetime,
     return merger
 
 
-def build(output_dir: str | Path, *, repo: str = "", now: datetime | None = None, cfg: Any = None) -> dict[str, Any]:
+def build(output_dir: str | Path, *, repo: str = "", range_: str = "week", now: datetime | None = None,
+          cfg: Any = None) -> dict[str, Any]:
     """The graph: ``flows`` (tier, agent, who merges → packs), the agents' results, and the live grants. Only
-    *repo*'s packs when given; ``repos`` always counts them all. Raises LookupError before the first stored action
-    record, ValueError for an invalid autonomy config."""
+    *repo*'s packs when given; ``repos`` counts every repo's packs in the range. Raises LookupError before the first stored action
+    record, ValueError for an invalid autonomy config or a *range_* not in :data:`RANGES` (the stored record holds
+    7 days, so a month or all time waits on a longer stored summary)."""
     from auditor import autonomy, merge_grants, risk, usage_store, work
 
     out = Path(output_dir)
@@ -150,7 +153,13 @@ def build(output_dir: str | Path, *, repo: str = "", now: datetime | None = None
         raise LookupError("No stored action record yet: it is written by the nightly run and the pack loop, or "
                           "POST /audit/actions/refresh.")
     meta, records = stored
-    in_scope = [r for r in records if not repo or r.repo == repo]
+    if range_ not in RANGES:
+        raise ValueError(f"range {range_!r}: one of {', '.join(RANGES)}")
+    until_at = work._ts(meta.get("until"))
+    # a record with no readable `until` is measured back from now, so the range asked is the range answered
+    cutoff = ((until_at or now) - timedelta(days=RANGES[range_])).isoformat(timespec="seconds")
+    scope = [r for r in records if r.at >= cutoff]
+    in_scope = [r for r in scope if not repo or r.repo == repo]
     index = [e for e in work._index_entries(out) if work.is_work(str(e.get("kind") or ""))]
     # the index is live and the record isn't: a status set after the record may be an agent's it doesn't know of
     until = work._ts(meta.get("until"))
@@ -175,9 +184,11 @@ def build(output_dir: str | Path, *, repo: str = "", now: datetime | None = None
     grants = [g for g in merge_grants.live(out, now=now) if not repo or repo in g["repos"]]
     return {
         "generated_at": now.isoformat(timespec="seconds"),
-        "record": {"generated_at": meta.get("generated_at"), "since": meta.get("since"), "until": meta.get("until")},
+        "record": {"generated_at": meta.get("generated_at"), "until": meta.get("until"),
+                   "since": max(str(meta.get("since")), cutoff) if meta.get("since") else meta.get("since")},
+        "range": range_,
         "note": NOTE, "repo": repo or None,
-        "repos": dict(sorted(Counter(r.repo for r in {(r.agent, r.pack_id): r for r in records if r.repo and r.pack_id
+        "repos": dict(sorted(Counter(r.repo for r in {(r.agent, r.pack_id): r for r in scope if r.repo and r.pack_id
                                                       and r.success and r.action_type == "claim" and ":" in r.agent
                                                       }.values()).items())),
         "shared_token_packs": shared,
@@ -189,3 +200,32 @@ def build(output_dir: str | Path, *, repo: str = "", now: datetime | None = None
         "grants": [{k: g.get(k) for k in ("id", "agent", "repos", "tier_ceiling", "reason", "by", "expires")}
                    for g in grants],
     }
+
+
+EARNED_NOTE = ("Rank is earned on merged PRs that were checked, have sat for the maturing period and did no harm, not on "
+               "packs claimed. A harmful PR starts the run again. PRs from agents the server could not name count for none.")
+
+
+def earned(output_dir: str | Path) -> dict[str, Any]:
+    """What each agent has earned, from the autonomy state the ranks page reads: per agent and tier, its merged PRs
+    by what they count for (the clean mature run, still maturing, unproven, harmful, earlier than the last harm) and
+    the run its rank asks for. Read-only, no GitHub; the rules are :mod:`autonomy`'s, this only sorts its counts."""
+    from auditor import autonomy
+
+    state = autonomy.load_state(output_dir)
+    units: list[dict[str, Any]] = []
+    unnamed = 0
+    for u in sorted(state.get("units", {}).values(), key=lambda u: (u["agent"], u["tier"])):
+        if u["agent"] in ("unknown", "cursor"):  # PRs no agent token named, and an old harness-only id
+            unnamed += int(u.get("not_counted") or 0)
+            continue
+        prs, run, pending, unproven, harms = (int(u.get(k) or 0) for k in ("prs", "run", "pending", "unproven", "harms"))
+        if not (prs or harms):
+            continue
+        units.append({"agent": u["agent"], "tier": u["tier"], "rank": u["rank"], "needs": int(u.get("n") or 0),
+                      "prs": prs, "run": run, "pending": pending, "unproven": unproven, "harms": harms,
+                      "uncounted": int(u.get("not_counted") or 0),
+                      "earlier": max(0, prs - run - pending - unproven - harms)})
+    return {"generated_at": datetime.now(UTC).isoformat(timespec="seconds"), "note": EARNED_NOTE,
+            "mature_days": int(state.get("mature_days") or autonomy.load_config().mature_days),
+            "unnamed_prs": unnamed, "units": units}

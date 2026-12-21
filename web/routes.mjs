@@ -59,6 +59,7 @@ export const STATIC = [
   "/ui/trust",
   "/ui/trust/comparisons",
   "/ui/trust/flow",
+  "/ui/trust/flow/earned",
   "/ui/trust/gates",
   "/ui/trust/harness-changes",
   "/ui/trust/policy",

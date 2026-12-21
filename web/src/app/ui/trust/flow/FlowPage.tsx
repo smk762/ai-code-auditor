@@ -16,7 +16,10 @@ type Units = Json<"/audit/trust/units.json">;
 type Standing = { rank: string; badges?: Units["units"][number]["badges"] };
 
 const unitOf = (agent: string, tier: string) => `${agent}/${tier}`;
-const FILTERS = { repo: "" };
+const FILTERS = { repo: "", range: "week" };
+const RANGES = [["day", "Last day"], ["week", "Last week"]] as const;
+/** Month and all time need a longer record than the 7 days the server keeps for claims. */
+const SOON = ["Last month", "All time"];
 
 /** Each agent and tier's rank, from the same answer as the ranks page. An agent that answer doesn't know has no history:
  *  its rank is the flow's own (`ranks`, the server's decision for it). */
@@ -47,7 +50,7 @@ function exceptions(s: Standing | undefined, usual: string): string[] {
 }
 
 /** Marks for who makes a model, drawn here (simplified, not the companies' own artwork) in their brand colours. */
-function Logo({ of, x, y, size = 28 }: { of: Provider; x: number; y: number; size?: number }) {
+export function Logo({ of, x, y, size = 28 }: { of: Provider; x: number; y: number; size?: number }) {
   return (
     <svg x={x} y={y} width={size} height={size} viewBox="0 0 24 24" className={`logo ${of}`} aria-hidden="true">
       {of === "anthropic" && [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((i) => {
@@ -196,7 +199,7 @@ function Numbers({ d, at, panel }: { d: Data; at: Map<string, Standing>; panel: 
 
 export function FlowPage() {
   const { state, set } = useUrlState(FILTERS);
-  const { data: d, error } = useApi("/audit/trust/flow.json", { query: { repo: state.repo } });
+  const { data: d, error } = useApi("/audit/trust/flow.json", { query: { repo: state.repo, range: state.range === "day" ? "day" : "week" } });
   const units = useApi("/audit/trust/units.json");
   const usual = units.data?.policy.default ?? "pr";
   const at = useMemo(() => standings(units.data, d?.ranks ?? []), [units.data, d]);
@@ -207,13 +210,19 @@ export function FlowPage() {
       <PageHead title="Trust flow" sub={d && (
         <>
           Packs claimed {String(d.record.since).slice(0, 10)} to {String(d.record.until).slice(0, 10)}, counted {ago(d.record.generated_at)}; ranks and grants as of now
-          {" "}· <a href={`/audit/trust/flow.json${state.repo ? `?repo=${encodeURIComponent(state.repo)}` : ""}`}>JSON</a>
+          {" "}· <a href={`/audit/trust/flow.json?${new URLSearchParams({ range: d.range, ...(state.repo ? { repo: state.repo } : {}) })}`}>JSON</a>
         </>
       )}>
+        <label>Range{" "}
+          <select value={state.range === "day" ? "day" : "week"} onChange={(e) => set({ range: e.target.value })}>
+            {RANGES.map(([k, name]) => <option key={k} value={k}>{name}</option>)}
+            {SOON.map((name) => <option key={name} disabled>{name} (needs a longer record)</option>)}
+          </select>
+        </label>
         {d && <Pick label="Repo" value={state.repo} onChange={(repo) => set({ repo })} options={d.repos} names={Object.fromEntries(Object.keys(d.repos).map((r) => [r, r]))} />}
       </PageHead>
       <div className="grid">
-        <Card title="Which packs go to which models" hint="A ribbon is as thick as its packs, in its tier&apos;s colour all the way across. Point at anything to follow it; a model&apos;s name opens its busiest agent&apos;s rank. A pack two agents claimed counts for each.">
+        <Card title={`Packs claimed in the last ${state.range === "day" ? "day" : "week"}, by model`} hint="A ribbon is as thick as its packs, in its tier&apos;s colour all the way across. Point at anything to follow it; a model&apos;s name opens its busiest agent&apos;s rank. A pack two agents claimed counts for each.">
           {d && <StaleNote error={error} />}
           {units.error && <p className="err" role="alert">Could not load the ranks: {units.error}</p>}
           {!d ? <NotYet error={error} /> : !d.flows.length ? <Empty>No agent claimed a pack{d.repo ? ` in ${d.repo}` : ""} in this window.</Empty> : (
@@ -227,6 +236,7 @@ export function FlowPage() {
               </p>
             </>
           )}
+          {d && <p className="hint">This is a short window of work <b>claimed</b>, not trust <b>earned</b> over a model&apos;s whole record: a model that leads here may hold a short clean run of merged PRs. Rank follows <AppLink href="/ui/trust/flow/earned">what each model has earned</AppLink>.</p>}
           {d && !!d.shared_token_packs && <p className="hint">Not drawn: {plural(d.shared_token_packs, "pack")} claimed with the shared token (people and the CLI).</p>}
           {!!idle.length && <p className="hint">Claimed nothing here in this window: {idle.map((a, i) => <span key={a}>{i > 0 && ", "}<Code>{a}</Code></span>)}.</p>}
         </Card>
