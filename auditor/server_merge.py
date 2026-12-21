@@ -82,6 +82,7 @@ REASON_MAX = 400
 WORKFLOWS_DIR = ".github/workflows/"  # the App has no Workflows permission: a change here is a person's to merge
 HOLD_LABEL = "needs-human"
 COMPARE_FILES_CAP = 300  # GitHub's compare lists at most this many files: a list that reaches it may be cut
+COMPARE_PAGE = 100  # files GitHub gives on one page of a compare
 
 # Every refusal the route gives, by its code (the action log keeps the codes; the policy page lists these).
 # test_server_merge checks each code the route can give is here.
@@ -256,14 +257,29 @@ class GitHubMergeHub(GitHubRest):
                 "head": str((meta.get("head") or {}).get("sha") or ""), "mergeable": meta.get("mergeable"),
                 "mergeable_state": str(meta.get("mergeable_state") or ""), "title": str(meta.get("title") or "")}
 
+    def _compare_files(self, path: str) -> list[Any] | None:
+        """Every file of the compare at *path*, read page by page (GitHub gives 100 a page), or None when the list
+        is missing or reaches :data:`COMPARE_FILES_CAP`, where GitHub may have cut it."""
+        files: list[Any] = []
+        page = 1
+        while True:
+            got = (self._call("GET", f"{path}?per_page={COMPARE_PAGE}&page={page}") or {}).get("files")
+            if not isinstance(got, list):
+                return None
+            files.extend(got)
+            if len(files) >= COMPARE_FILES_CAP:
+                return None
+            if len(got) < COMPARE_PAGE:
+                return files
+            page += 1
+
     def change_at(self, slug: str, base: str, sha: str) -> dict[str, Any]:
         """The change *sha* makes against *base* (three dots: from their merge base, as a PR shows it), pinned to
         that commit: its diff and ``files`` (``[{filename, status, sha}]``, None when GitHub cut the list)."""
         path = f"/repos/{slug}/compare/{quote(base, safe='')}...{quote(sha, safe='')}"
         diff = self._call("GET", path, accept="application/vnd.github.diff")
-        meta = self._call("GET", path + "?per_page=100") or {}
-        got = meta.get("files")
-        files = None if not isinstance(got, list) or len(got) >= COMPARE_FILES_CAP else [
+        got = self._compare_files(path)
+        files = None if got is None else [
             {"filename": str(f.get("filename") or ""), "status": str(f.get("status") or ""),
              "sha": str(f.get("sha") or "")} for f in got if isinstance(f, dict)]
         return {"diff": str(diff or ""), "files": files}
@@ -275,9 +291,8 @@ class GitHubMergeHub(GitHubRest):
     def changed_between(self, slug: str, old: str, new: str) -> set[str] | None:
         """Every path (both sides of a rename) *new* changed since its merge base with *old*, or None when GitHub's
         list is missing or cut short."""
-        meta = self._call("GET", f"/repos/{slug}/compare/{quote(old, safe='')}...{quote(new, safe='')}?per_page=100")
-        got = (meta or {}).get("files")
-        if not isinstance(got, list) or len(got) >= COMPARE_FILES_CAP or not all(isinstance(f, dict) for f in got):
+        got = self._compare_files(f"/repos/{slug}/compare/{quote(old, safe='')}...{quote(new, safe='')}")
+        if got is None or not all(isinstance(f, dict) for f in got):
             return None
         return {str(f[k]) for f in got for k in ("filename", "previous_filename") if f.get(k)}
 

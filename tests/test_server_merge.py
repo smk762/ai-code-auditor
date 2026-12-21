@@ -1407,3 +1407,21 @@ def test_a_missing_policy_file_answers_decide_fail_closed_never_a_500(world, tmp
     assert r.status_code == 200, r.text
     assert r.json()["may_merge"] is False and r.json()["route"]["codes"] == ["policy_untracked"], r.json()
     assert server_merge.preview("demo", 7, output_dir=tmp_path)["would_merge"] is False
+
+
+def test_what_github_says_changed_reads_every_page_of_compare_files(monkeypatch) -> None:
+    """GitHub pages compare files 100 at a time: a 150-file change is two pages, never the first one alone."""
+    hub = server_merge.GitHubMergeHub("t")
+    files = [{"filename": f"{i}.py", "status": "modified", "sha": str(i)} for i in range(150)]
+
+    def call(method, path, body=None, **kw):
+        if kw.get("accept"):
+            return "diff"
+        page = int(path.rsplit("page=", 1)[1]) if "&page=" in path else 1
+        return {"files": files[(page - 1) * 100:page * 100]}
+
+    monkeypatch.setattr(hub, "_call", call)
+    assert hub.changed_between("o/d", "a", "b") == {f"{i}.py" for i in range(150)}
+    assert len(hub.change_at("o/d", "dev", "b")["files"]) == 150
+    files.extend({"filename": f"x{i}.py"} for i in range(server_merge.COMPARE_FILES_CAP))
+    assert hub.changed_between("o/d", "a", "b") is None and hub.change_at("o/d", "dev", "b")["files"] is None
