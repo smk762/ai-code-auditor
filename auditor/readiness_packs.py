@@ -13,7 +13,8 @@ A pack follows its check on the latest report, the way the extraction and cycle 
   below. A ``wontfix`` stays closed: a person decided the check doesn't fit the repo.
 - **unknown**, or a repo the report couldn't read or doesn't have: nothing moves. Unknown never opens, resolves
   or closes, so a missing, empty or partial report closes nothing.
-- an open pack whose check a repo the report read no longer has is ``obsolete``.
+- an active pack (open, claimed, in progress, unverified) whose check a repo the report read no longer
+  has is ``obsolete``, so a vanished check cannot keep a ``max_active`` or ``max_per_repo`` slot.
 
 Volume: 32 repos and 18 checks would open well over a hundred packs on the first night. At most
 ``readiness.packs_max_active`` readiness packs are active (open, claimed, in progress, unverified) at once,
@@ -189,7 +190,7 @@ def plan(report: dict[str, Any] | None, existing: dict[str, dict[str, Any]], *,
     # only a repo the report read can make a pack obsolete: absent (missing, empty or partial report) is unread.
     # known before the caps, so a pack this sync retires does not keep a max_active or max_per_repo slot.
     read = set(repos) - unread
-    obsolete = {pid for pid, st in status.items() if st == "open" and pid not in wanted
+    obsolete = {pid for pid, st in status.items() if st in ACTIVE and pid not in wanted
                 and str(((existing[pid].get("repo") or {}).get("name")) or "") in read}
     active_by_repo: dict[str, int] = {}
     for pid, st in status.items():
@@ -287,7 +288,7 @@ def sync_packs(output_dir: str | Path | None = None, *, dry_run: bool = False, p
             changed = True
         for pid in p["obsolete"]:
             data = load_pack(out, pid)
-            if not data or str(data.get("status") or "open") != "open":
+            if not data or str(data.get("status") or "open") not in ACTIVE:
                 continue
             pack = AgentCodingPack.from_dict(data, fallback_id=pid)
             pack.apply_status("obsolete", "the readiness report no longer has this check for this repo")
