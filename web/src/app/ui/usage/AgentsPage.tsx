@@ -42,8 +42,10 @@ export function AgentsPage() {
   const spent = rows.filter((r) => (r.spend ?? 0) > 0).sort((a, b) => (b.spend ?? 0) - (a.spend ?? 0));
   const unattributed = data?.unattributed_pack_loop_usd?.[w] ?? 0;
   const total = spent.reduce((a, r) => a + (r.spend ?? 0), 0);
-  const unrecorded = rows.filter((r) => r.kind === "agent" && r.spend === null);
-  const idle = rows.filter((r) => r.kind === "agent" && r.spend === 0);
+  // with no ledger every agent's spend is null: that is unknown, not "never charged", and the lists below say neither
+  const readable = !!data?.ledger_readable;
+  const unrecorded = rows.filter((r) => readable && r.kind === "agent" && r.spend === null);
+  const idle = rows.filter((r) => readable && r.kind === "agent" && r.spend === 0);
   const callers = rows.filter((r) => r.kind === "caller");
   const all = [...rows, ...(unattributed ? [{ key: "none", label: NO_AGENT, kind: "none", spend: unattributed }] : [])];
   const names = (list: Row[], mono = true) => list.map((r, i) => <span key={r.key}>{i > 0 && ", "}<span className={mono ? "mono" : undefined}>{r.label}</span></span>);

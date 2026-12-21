@@ -114,7 +114,8 @@ function Provider({ p, span, range }: { p: Panel; span: 6 | 12; range: string })
         {p.key_source === "shared" && p.own_key_env && <span className="status warn" title="Other suite services bill the same key">shared key: set {p.own_key_env}</span>}
       </span>}>
       {p.cap != null && (
-        <MeterRow name="This budget month, against the cap" value={p.month.cost} of={p.cap} tone={over ? "critical" : undefined}
+        // a cap of $0 is reached by any spend, and by none: a full bar, never the empty one a share of nothing draws
+        <MeterRow name="This budget month, against the cap" value={p.cap > 0 ? p.month.cost : 1} of={p.cap > 0 ? p.cap : 1} tone={over ? "critical" : undefined}
           said={<>{over && <span className="status critical">at the cap · </span>}{ofCap(p.month.cost, p.cap)} of {money(p.cap)}</>}
           label={`${p.label}: ${money(p.month.cost)} of the ${money(p.cap)} cap spent this budget month`} />
       )}

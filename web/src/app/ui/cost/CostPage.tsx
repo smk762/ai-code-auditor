@@ -193,13 +193,25 @@ function WasteCard({ w, priced }: { w: Waste; priced: boolean }) {
   );
 }
 
-const CausesCard = ({ w }: { w: Waste }) => (
-  <ChartCard span={7} title="What the wasted work ended in" hint="Sessions that ended in nothing, by cause, most often first. Their cost is behind “View data”."
-    info="Grouped by the session's own error, the blocking feedback it left, or the patch check's outcome. Interactive units are estimates and are counted apart from sessions."
-    label="Sessions that ended in nothing, by cause" empty="no work ended in nothing"
-    chart={rankedBars({ rows: w.by_cause.filter((g) => g.sessions > 0).map((g) => ({ label: g.cause, value: g.sessions, colour: NOTHING })), top: 10, format: int })}
-    data={{ id: "causes", columns: CAUSE, rows: w.by_cause, keyOf: (g) => g.cause }} />
-);
+function CausesCard({ w }: { w: Waste }) {
+  const title = "What the wasted work ended in", hint = "Sessions that ended in nothing, by cause, most often first. Their cost is behind “View data”.";
+  const info = "Grouped by the session's own error, the blocking feedback it left, or the patch check's outcome. Interactive units are estimates and are counted apart from sessions.";
+  const data = { id: "causes", columns: CAUSE, rows: w.by_cause, keyOf: (g: Cause) => g.cause };
+  const drawn = w.by_cause.filter((g) => g.sessions > 0);
+  // every cause is interactive work's: there is no session to draw, and a chart with no bars says nothing
+  if (w.by_cause.length && !drawn.length) {
+    return (
+      <Card span={7} title={title} hint={hint} info={info}>
+        <p className="muted">no session ended in nothing; the interactive units that did are in the data</p>
+        <div className="chart-foot"><div /><ViewData title={title} {...data} /></div>
+      </Card>
+    );
+  }
+  return (
+    <ChartCard span={7} title={title} hint={hint} info={info} label="Sessions that ended in nothing, by cause" empty="no work ended in nothing"
+      chart={rankedBars({ rows: drawn.map((g) => ({ label: g.cause, value: g.sessions, colour: NOTHING })), top: 10, format: int })} data={data} />
+  );
+}
 
 type Rule = Waste["rule_outcomes"][number];
 const RULE: Column<Rule>[] = [
@@ -274,7 +286,7 @@ const PAIR: Column<Pair>[] = [
   { key: "tier", label: "Tier", term: "tier" },
   { key: "cheaper", label: "Cheaper", render: (c) => <Mono>{c.cheaper}</Mono> },
   { key: "dearer", label: "Dearer", render: (c) => <Mono>{c.dearer}</Mono> },
-  { key: "price_ratio", label: "Price ratio", num: true, info: "How many times the cheaper model's list price the dearer one's is." },
+  { key: "price_ratio", label: "Price ratio", num: true, info: "The cheaper model's list input price divided by the dearer one's: below 1, and the smaller it is, the more the cheaper model saves." },
   { key: "design", label: "Design", term: "comparison_design" },
   { key: "verdict", label: "Verdict", wide: true, term: "cheaper_model" },
   { key: "n_needed", label: "n needed per model", num: true, info: "The sessions each model needs before a difference the size of the margin could be told from chance." },
@@ -322,6 +334,12 @@ function CheaperCard({ r }: { r: Report }) {
                 <div className="verdict">
                   <span className={`status ${tone(c.verdict)}`}>{c.verdict}</span>
                   <div className="muted">n {int(c.cheaper_side.n)} vs {int(c.dearer_side.n)} · needs {int(c.n_needed)} per model</div>
+                  {/* the verdict is the worse of two measures and the plot draws one: when the other decided, say so, or
+                      the verdict reads as a claim about the interval beside it */}
+                  {c.verdict !== c.verdict_success && (
+                    <div className="muted">decided by the resolved share{low(c.resolved_diff_interval) != null && high(c.resolved_diff_interval) != null
+                      && <> ({points(low(c.resolved_diff_interval) ?? 0)} to {points(high(c.resolved_diff_interval) ?? 0)})</>}, not the success share drawn here, which alone reads: {c.verdict_success}</div>
+                  )}
                 </div>
               </div>
             );

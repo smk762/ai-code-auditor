@@ -65,17 +65,23 @@ const SERVICE: Column<Service>[] = [
   { key: "net", label: "Net", num: true, term: "net_bill", render: (s) => signed(s.net) },
 ];
 
-/** Each service's cost to the right and the credits taken off it to the left: what is left between them is the net. */
-const Services = ({ bill }: { bill: Bill }) => (
-  <ChartCard span={7} title="Bill by service" term="net_bill" empty="Nothing billed this budget month yet."
-    hint="Every Google Cloud service on the billing account, from its BigQuery export: cost against the credits taken off it. It lags by up to a day or more."
-    label={`Cost and credits per Google Cloud service; net ${signed(bill.net)}`}
-    chart={divergingBars({ horizontal: true, labels: bill.services.map((s) => s.service || "(no service)"), format: money, tick: (n) => `$${n.toLocaleString()}`,
-      positive: { label: "Cost before credits", values: bill.services.map((s) => s.gross) }, negative: { label: "Credits", values: bill.services.map((s) => s.credits) } })}
-    data={{ id: "services", columns: SERVICE, rows: bill.services, keyOf: (s) => s.service, note: "US dollars this budget month" }}>
-    <p><b>{signed(bill.net)}</b> net: {signed(bill.gross)} cost, {signed(bill.credits)} credits</p>
-  </ChartCard>
-);
+/** Each service's cost to the right and the credits taken off it to the left: what is left between them is the net.
+ *  The chart takes each side as a size, so a cost below zero (Google's own correction of an earlier charge) goes to
+ *  the left with the credits, where money taken off belongs: drawn as given it would read as a charge. */
+function Services({ bill }: { bill: Bill }) {
+  const corrected = bill.services.some((s) => s.gross < 0);
+  return (
+    <ChartCard span={7} title="Bill by service" term="net_bill" empty="Nothing billed this budget month yet."
+      hint="Every Google Cloud service on the billing account, from its BigQuery export: cost against the credits taken off it. It lags by up to a day or more."
+      label={`Cost and credits per Google Cloud service; net ${signed(bill.net)}`}
+      chart={divergingBars({ horizontal: true, labels: bill.services.map((s) => s.service || "(no service)"), format: money, tick: (n) => `$${n.toLocaleString()}`,
+        positive: { label: "Cost before credits", values: bill.services.map((s) => Math.max(0, s.gross)) },
+        negative: { label: corrected ? "Credits and corrections" : "Credits", values: bill.services.map((s) => s.credits + Math.min(0, s.gross)) } })}
+      data={{ id: "services", columns: SERVICE, rows: bill.services, keyOf: (s) => s.service, note: "US dollars this budget month" }}>
+      <p><b>{signed(bill.net)}</b> net: {signed(bill.gross)} cost, {signed(bill.credits)} credits</p>
+    </ChartCard>
+  );
+}
 
 type Request = Live["requests"][number];
 const REQUEST: Column<Request>[] = [
@@ -89,10 +95,13 @@ const REQUEST: Column<Request>[] = [
 
 function Requests({ rows }: { rows: Live["requests"] }) {
   if (!rows.length) return <Empty>No requests in the last 24 hours.</Empty>;
+  // two keys in one project are two rows: each names its key, or the two would read the same
+  const shared = (r: Request) => rows.filter((o) => o.service === r.service && o.project === r.project).length > 1;
   return (
     <>
       <Bars rows={rows.map((r) => ({
-        key: `${r.service}:${r.project}:${r.credential}`, value: r.day, token: series(0), label: <>{service(r.service)} <span className="muted">· {r.project}</span></>,
+        key: `${r.service}:${r.project}:${r.credential}`, value: r.day, token: series(0),
+        label: <>{service(r.service)} <span className="muted">· {r.project}{shared(r) && <> · {r.credential || "no key"}</>}</span></>,
         amount: <>{int(r.day)} · {int(r.hour)} in the last hour{!!r.failed && <> · <span className="status warn">{int(r.failed)} failed</span></>}</>,
       }))} />
       <div className="chart-foot"><div /><ViewData id="requests" title="Requests, last 24 hours" columns={REQUEST} rows={rows} keyOf={(r) => `${r.service}:${r.project}:${r.credential}`} /></div>

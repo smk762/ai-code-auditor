@@ -47,6 +47,17 @@ test.describe("google", () => {
     await expect(requests("generativelanguage")).toContainText("apikey:11111111");
   });
 
+  test("two keys in one project are two bars that each name their key", async ({ page, api }) => {
+    const g = fixture<{ live: { requests: { credential: string }[] } }>("spend/google.json");
+    const first = g.live.requests[0]!;
+    api.answer("/audit/usage/google.json", { json: { ...g, live: { ...g.live, requests: [first, { ...first, credential: "apikey:99999999", day: 40, hour: 2, failed: 0 }, ...g.live.requests.slice(1)] } } });
+    await page.goto("/ui/usage/google");
+    const requests = card(page, "Requests, last 24 hours");
+    await expect(requests.locator(".bars > div").filter({ hasText: "apikey:11111111" })).toContainText("412 · 18 in the last hour");
+    await expect(requests.locator(".bars > div").filter({ hasText: "apikey:99999999" })).toContainText("40 · 2 in the last hour");
+    await expect(requests.locator(".bars > div").filter({ hasText: "bigquery" })).not.toContainText("no key"); // alone in its project: no key to tell apart
+  });
+
   test("a limit is a meter, and one nobody read is hatched and unknown, never an empty bar", async ({ page }) => {
     await page.goto("/ui/usage/google");
     const minute = item(page, "Gemini tokens and limits", "per minute");
@@ -362,6 +373,15 @@ test.describe("by lane and by model", () => {
     await gemini.getByRole("button", { name: "View models" }).click();
     await expect(page.getByRole("dialog", { name: "Google Gemini: models, budget month" }).getByRole("row").filter({ hasText: "gemini-4-neon" })).toContainText("$9.07");
   });
+
+  test("by model: a cap of $0 is a full bar at the cap, never an empty one", async ({ page, api }) => {
+    const m = fixture<{ providers: { id: string; cap: number | null }[] }>("spend/models.json");
+    api.answer("/audit/usage/models.json", { json: { ...m, providers: m.providers.map((p) => (p.id === "gemini" ? { ...p, cap: 0 } : p)) } });
+    await page.goto("/ui/usage/models");
+    const gemini = page.locator("main section.card").filter({ has: page.getByRole("button", { name: /^Google Gemini/ }) });
+    await expect(gemini).toContainText("at the cap · 100% of $0.00");
+    await expect(gemini.getByRole("img", { name: "Google Gemini: $9.07 of the $0.00 cap spent this budget month" }).locator("i")).toHaveAttribute("style", /width: 100%/);
+  });
 });
 
 test.describe("by agent", () => {
@@ -412,6 +432,8 @@ test.describe("by agent", () => {
     await page.goto("/ui/usage/agents");
     await expect(page.getByRole("alert").filter({ hasText: "Spend ledger unreadable" })).toBeVisible();
     await expect(card(page, "Not in the bars")).toContainText("Unknown for every agent");
+    // an agent whose spend couldn't be read is not one the ledger "has never charged"
+    await expect(card(page, "Not in the bars")).not.toContainText("Not recorded");
     await open(page);
     await expect(everyAgent(page).first()).toContainText("unknown");
     await expect(everyAgent(page).first()).not.toContainText("$");
@@ -500,6 +522,17 @@ test.describe("cost efficiency", () => {
     await expect(page.getByRole("dialog").locator("thead th")).toHaveCount(12);
   });
 
+  test("causes that only interactive work ended in draw no empty chart: the page says so and keeps the data", async ({ page, api }) => {
+    const c = fixture<{ waste: { by_cause: object[] } }>("spend/cost.json");
+    api.answer("/audit/cost/efficiency.json", { json: { ...c, waste: { ...c.waste, by_cause: c.waste.by_cause.map((g) => ({ ...g, units: 2, sessions: 0 })) } } });
+    await page.goto("/ui/cost");
+    const causes = card(page, "What the wasted work ended in");
+    await expect(causes).toContainText("no session ended in nothing");
+    await expect(causes.getByRole("img")).toHaveCount(0);
+    const rows = await viewData(page, "What the wasted work ended in");
+    await expect(rows("validate_patch failed: tests red")).toHaveCount(1);
+  });
+
   test("a cheaper model is judged by the server: the page draws the interval and repeats the verdict", async ({ page, api }) => {
     await page.goto("/ui/cost");
     const title = "Cheaper-model candidates";
@@ -521,6 +554,17 @@ test.describe("cost efficiency", () => {
     await expect(item(page, title, "low tier")).toContainText("no interval: too few sessions");
     await expect(item(page, title, "low tier")).toContainText("insufficient (n=4 vs 17, need 384 each)");
     await expect(item(page, title, "low tier").getByRole("img")).toHaveCount(0);
+  });
+
+  test("a verdict the resolved share decided says so beside the success interval it wasn't read from", async ({ page, api }) => {
+    const c = fixture<{ cheaper_model: { tier: string }[] }>("spend/cost.json");
+    api.answer("/audit/cost/efficiency.json", { json: { ...c, cheaper_model: c.cheaper_model.map((p) => (p.tier !== "medium" ? p
+      : { ...p, verdict: "cheaper model loses", verdict_resolved: "cheaper model loses", resolved_diff_interval: [-0.41, -0.12] })) } });
+    await page.goto("/ui/cost");
+    const medium = item(page, "Cheaper-model candidates", "medium tier");
+    await expect(medium).toContainText("cheaper model loses");
+    await expect(medium).toContainText("decided by the resolved share (−41 pts to −12 pts), not the success share drawn here, which alone reads: cheaper model holds");
+    await expect(item(page, "Cheaper-model candidates", "high tier")).not.toContainText("decided by the resolved share");
   });
 
   test("estimates are drawn beside backed money, per agent, and never as one figure", async ({ page }) => {
@@ -619,6 +663,22 @@ for (const path of [...Object.keys(PAGES), "/ui/usage/agents", "/ui/cost", "/ui/
     await page.goto(path);
     await expect(page.locator("main .grid .card h2").first()).toBeVisible();
     await page.waitForLoadState("networkidle");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  });
+}
+
+// beside the sidebar a card is narrower than the screen: its lists fold to one column by their own width
+for (const width of [901, 960]) {
+  test(`/ui/cost keeps its lists inside their cards at ${width}px, beside the sidebar`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto("/ui/cost");
+    for (const [title, list] of [["Cost per successful outcome", ".eff"], ["Cheaper-model candidates", ".forest"]] as const) {
+      const box = (await card(page, title).boundingBox())!;
+      for (const row of await card(page, title).locator(`${list} .row:not(.head) > *`).all()) {
+        const cell = (await row.boundingBox())!;
+        expect(cell.x + cell.width, `${title} at ${width}px`).toBeLessThanOrEqual(box.x + box.width);
+      }
+    }
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   });
 }

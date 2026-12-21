@@ -26,11 +26,18 @@
 .cost .why { font-size: 12px; }
 .cost .forest .sides { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text-muted); }
 .cost .forest .verdict .muted, .cost .forest .who .muted { font-size: 12px; }
-@media (max-width: 760px) {
-  .cost .eff .row, .cost .forest .row { grid-template-columns: minmax(0, 1fr); }
-  .cost .row.head { display: none; }
+/* One column once the list is narrower than its columns need. That is asked of the list, not of the screen: beside
+   the sidebar a card is narrower than a phone-sized breakpoint would guess, and the columns would run out of it. */
+.cost .eff, .cost .forest { container-type: inline-size; }
+@container (max-width: 700px) {
+  .cost .eff .row { grid-template-columns: minmax(0, 1fr); }
+  .cost .eff .row.head { display: none; }
   .cost .eff .cell::before { content: attr(data-cap); display: block; font-size: 11px; color: var(--text-muted); }
   .cost .eff .measure .figure { top: auto; bottom: 0; }
+}
+@container (max-width: 640px) {
+  .cost .forest .row { grid-template-columns: minmax(0, 1fr); }
+  .cost .forest .row.head { display: none; }
 }
 
 .cost .multiples { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 18px 24px; margin-top: 12px; }
