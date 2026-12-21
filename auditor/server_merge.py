@@ -259,13 +259,17 @@ class GitHubMergeHub(GitHubRest):
 
     def _compare_files(self, path: str) -> list[Any] | None:
         """Every file of the compare at *path*, read page by page (GitHub gives 100 a page), or None when the list
-        is missing or reaches :data:`COMPARE_FILES_CAP`, where GitHub may have cut it."""
+        is missing or reaches :data:`COMPARE_FILES_CAP`, where GitHub may have cut it. GitHub's ``page`` pages the
+        compare's commits and may list every file on the first page alone: a later page with no files, or none that
+        aren't listed already, ends the list."""
         files: list[Any] = []
         page = 1
         while True:
             got = (self._call("GET", f"{path}?per_page={COMPARE_PAGE}&page={page}") or {}).get("files")
             if not isinstance(got, list):
-                return None
+                return files if page > 1 else None
+            if page > 1 and all(f in files for f in got):
+                return files
             files.extend(got)
             if len(files) >= COMPARE_FILES_CAP:
                 return None

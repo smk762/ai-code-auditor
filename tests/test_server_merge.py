@@ -1425,3 +1425,19 @@ def test_what_github_says_changed_reads_every_page_of_compare_files(monkeypatch)
     assert len(hub.change_at("o/d", "dev", "b")["files"]) == 150
     files.extend({"filename": f"x{i}.py"} for i in range(server_merge.COMPARE_FILES_CAP))
     assert hub.changed_between("o/d", "a", "b") is None and hub.change_at("o/d", "dev", "b")["files"] is None
+
+
+def test_compare_files_all_on_the_first_page_are_read_once_whatever_later_pages_say(monkeypatch) -> None:
+    """GitHub may list every file of a compare on its first page: a later page that omits them, lists none, or
+    repeats them neither refuses the list nor counts a file twice."""
+    hub = server_merge.GitHubMergeHub("t")
+    files = [{"filename": f"{i}.py", "status": "modified", "sha": str(i)} for i in range(150)]
+    for later in ({}, {"files": []}, {"files": files}):
+        def call(method, path, body=None, later=later, **kw):
+            if kw.get("accept"):
+                return "diff"
+            return {"files": files} if "&page=1" in path else later
+
+        monkeypatch.setattr(hub, "_call", call)
+        assert hub.changed_between("o/d", "a", "b") == {f"{i}.py" for i in range(150)}, later
+        assert len(hub.change_at("o/d", "dev", "b")["files"]) == 150, later
