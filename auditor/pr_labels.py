@@ -199,7 +199,6 @@ class Verdict:
     want: dict[str, str] = field(default_factory=dict)
     evidence_known: bool = False
     problem: str = ""
-    draft: bool = False  # a draft's evidence labels are the re-validation's to clear: it marks the PR ready
 
     def as_dict(self) -> dict[str, Any]:
         return {"want": self.want, "evidence_known": self.evidence_known, "problem": self.problem}
@@ -207,19 +206,15 @@ class Verdict:
 
 def plan(current: Iterable[str], v: Verdict) -> tuple[list[str], list[str]]:
     """``(add, remove)`` to bring labels *current* to verdict *v*. Adds every wanted label. Removes only evidence
-    labels, and only when the evidence was read whole; the old ``awaiting-evidence`` goes once its replacement is on.
-
-    On a draft, no evidence label comes off: the nightly re-validation (``awaiting_evidence``) selects by them, and it
-    is what marks a proven draft ready and says so. Taking them off here first left a proven draft unlabelled, still
-    a draft, and never selected again."""
+    labels, and only when the evidence was read whole; the old ``awaiting-evidence`` goes once its replacement is on."""
     have = {c.lower() for c in current}
     add = [n for n in v.want if n.lower() not in have]
     remove: list[str] = []
     if LEGACY_EVIDENCE in have:
-        if not v.evidence_known or v.draft:
+        if not v.evidence_known:
             add += [n for n in (NEEDS_EVIDENCE, TEST_ENV_ERROR) if n not in have and n not in add]
         remove.append(LEGACY_EVIDENCE)
-    if v.evidence_known and not v.draft:
+    if v.evidence_known:
         remove += [n for n in (NEEDS_EVIDENCE, *sorted(EVIDENCE_REASONS)) if n in have and n not in v.want]
     return add, remove
 

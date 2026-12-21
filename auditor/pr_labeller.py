@@ -134,7 +134,7 @@ def wanted(repo: str, number: int, output_dir: str | Path, *,
 
     once = _once(fetch or merge_trust.fetch_pr)
     d = merge_trust.derive(repo, number, output_dir, fetch=once)
-    v = Verdict(problem=d.problem, draft=d.draft)
+    v = Verdict(problem=d.problem)
     if d.paths is None:
         return v
     try:
