@@ -92,6 +92,15 @@ EVIDENCE_REASONS = frozenset(n for n, lb in LABELS.items() if lb.group == "evide
 HUMAN_REASONS = frozenset(n for n, lb in LABELS.items() if lb.group == "human" and not lb.primary)
 # A re-run can change these; test-missing and test-failing need a new commit.
 REVALIDATE = frozenset({TEST_ENV_ERROR, TEST_TIMEOUT, EVIDENCE_STALE})
+TOUCHES = frozenset(n for n in HUMAN_REASONS if n.startswith("touches-"))
+
+
+def handed_off(names: Iterable[str]) -> bool:
+    """Whether labels *names* hand the PR to a person: ``needs-human`` on, for a reason other than what its diff
+    touches (a loop's handoff, a person's own label, or no reason at all). A ``touches-*`` hold alone stops the merge,
+    not the agents that fix the PR's CI, resolve its conflicts or review it."""
+    have = {str(n).lower() for n in names}
+    return NEEDS_HUMAN in have and (not have & TOUCHES or bool(have & (HUMAN_REASONS - TOUCHES)))
 
 
 # ── evidence ─────────────────────────────────────────────────────────────────

@@ -307,6 +307,9 @@ def test_the_pack_loops_handoff_labels_through_rest_and_still_comments(monkeypat
 
     monkeypatch.setattr(awaiting_evidence, "GitHubHub", no_token)
     pack_loop.needs_human("https://github.com/acme/lantern/pull/9", tmp_path, "why", reason="agent-unavailable")
+    # no token in the env (the loop's services log in through gh): the same REST add goes through gh api
+    assert ["gh", "api", "--method", "POST", "repos/acme/lantern/issues/9/labels", "-f", "labels[]=needs-human",
+            "-f", "labels[]=agent-unavailable"] in ran
     assert [c[:3] for c in ran][-1] == ["gh", "pr", "comment"]  # the comment still tells a person
 
 
@@ -362,6 +365,37 @@ def test_a_proven_draft_with_a_sensitive_diff_stays_a_draft_for_a_person(tmp_pat
     assert hub.label_calls == [(7, [pr_labels.NEEDS_HUMAN, pr_labels.TOUCHES_AUTH],
                                 [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT])]
     assert "stays a draft for a person" in hub.comments[0]
+
+
+def test_a_proven_draft_that_never_waited_on_a_run_stays_a_draft(tmp_path: Path) -> None:
+    """The server labels every unproven pack PR: a draft labelled only evidence-stale was drafted for something its
+    body names, so proof drops the evidence labels and leaves it a draft."""
+    hub = EvidenceHub([_ev_pr((pr_labels.NEEDS_EVIDENCE, pr_labels.EVIDENCE_STALE))])
+    rep = awaiting_evidence.run(tmp_path, hub=hub, post=_proven, repos={REPO}, held=pr_labeller.held_for)
+    assert rep["counts"] == {"proven": 1} and hub.ready == []
+    assert hub.label_calls == [(7, [], [pr_labels.NEEDS_EVIDENCE, pr_labels.EVIDENCE_STALE])]
+    assert "stays a draft" in hub.comments[0]
+    hub = EvidenceHub([_ev_pr((pr_labels.NEEDS_EVIDENCE, pr_labels.EVIDENCE_STALE, pr_labels.TEST_ENV_ERROR))])
+    (tmp_path / "b").mkdir()
+    awaiting_evidence.run(tmp_path / "b", hub=hub, post=_proven, repos={REPO}, held=pr_labeller.held_for)
+    assert hub.ready == ["PR_7"]
+
+
+@pytest.mark.parametrize("labels, handed", [
+    ((pr_labels.NEEDS_HUMAN,), True),  # a person's or an older loop's, no reason
+    ((pr_labels.NEEDS_HUMAN, pr_labels.FIX_ATTEMPTS_EXHAUSTED), True),
+    ((pr_labels.NEEDS_HUMAN, pr_labels.TEST_FAILING), True),  # the re-validation's handoff
+    ((pr_labels.NEEDS_HUMAN, pr_labels.TOUCHES_HARNESS), False),  # a hold on the merge only
+    ((pr_labels.NEEDS_HUMAN, pr_labels.TOUCHES_AUTH, pr_labels.AGENT_UNAVAILABLE), True),
+    ((pr_labels.TOUCHES_AUTH,), False),
+])
+def test_a_touches_hold_alone_keeps_the_cleanup_crew_on_the_pr(labels, handed) -> None:
+    from auditor import unblock
+
+    assert pr_labels.handed_off(labels) is handed
+    view = {"state": "OPEN", "labels": [{"name": n} for n in labels],
+            "statusCheckRollup": [{"name": "pytest", "status": "COMPLETED", "conclusion": "FAILURE"}]}
+    assert unblock.state_of(view) == ("needs_human" if handed else "red")
 
 
 def test_every_caller_of_the_re_validation_reads_the_diff_for_a_hold() -> None:
