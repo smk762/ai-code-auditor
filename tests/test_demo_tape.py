@@ -137,7 +137,7 @@ def test_the_site_builds_every_pack_page_with_no_inline_script_or_style(tmp_path
     build.build(tmp_path / "out", tape)
     pages = list((tmp_path / "out" / "packs").glob("*/index.html"))
     assert len(pages) == len(tape["packs"])
-    assert "script-src 'self'" in (tmp_path / "out" / "_headers").read_text()
+    assert "script-src 'self' https://static.cloudflareinsights.com;" in (tmp_path / "out" / "_headers").read_text()
     index = (tmp_path / "out" / "index.html").read_text()
     assert index.count('class="tile ') == len(tape["packs"])
     for f in [tmp_path / "out" / "index.html", *pages]:
