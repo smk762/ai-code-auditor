@@ -218,6 +218,15 @@ def test_code_never_takes_a_hold_off_and_clears_evidence_only_when_it_read_the_e
     assert [c[1] for c in hub.calls if c[0] == "DELETE"] == ["/repos/o/r/issues/7/labels/test-timeout"]
 
 
+def test_a_proven_draft_keeps_its_evidence_labels_for_the_re_validation_to_clear() -> None:
+    """The sweep runs first. Clearing a proven draft's labels there left it a draft no pass would select again."""
+    labels = [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT]
+    assert pr_labels.plan(labels, pr_labels.Verdict(want={}, evidence_known=True, draft=True)) == ([], [])
+    assert pr_labels.plan([pr_labels.LEGACY_EVIDENCE], pr_labels.Verdict(want={}, evidence_known=True, draft=True)) == (
+        [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_ENV_ERROR], [pr_labels.LEGACY_EVIDENCE])
+    assert pr_labels.plan(labels, pr_labels.Verdict(want={}, evidence_known=True)) == ([], labels)  # ready: cleared
+
+
 def test_the_old_evidence_label_is_swapped_for_the_new_one() -> None:
     v = pr_labels.Verdict(want={pr_labels.NEEDS_EVIDENCE: "x", pr_labels.TEST_MISSING: "x"}, evidence_known=True)
     assert pr_labels.plan([pr_labels.LEGACY_EVIDENCE], v) == (
