@@ -8,7 +8,6 @@ export const LABELLING = {
   // auditor/class_review.py
   neighbourhood: "The packs whose text is closest in meaning to a pack's own, found by comparing embeddings made without the class, so that agreeing on a class is not built in.",
   close_pair: "Two active packs whose text is nearer in meaning than the report's threshold.",
-  cosine_distance: "How far apart two texts are in meaning, from their embeddings: nought is the same, and larger is less alike.",
   class_suggestion: "An unclassed pack whose close classed neighbours mostly share one class. Evidence for a person to read: it never writes the class.",
   new_class_candidate: "A group of unclassed packs close to each other and to no classed pack: a mistake that keeps happening and has no name yet.",
   class_split: "A class whose packs fall into separate tight groups, which suggests it is too coarse.",
@@ -31,10 +30,7 @@ export const LABELLING = {
   label_precision: "Of the items labelled real or not real, the share labelled real. Skips are left out.",
   // auditor/harm_labels.py, auditor/autonomy.py
   harm_candidate: "A merged agent pull request with a later fix commit that names it. A person says whether it broke something, only partly fixed its own bug, or was matched by mistake.",
-  harm_run: "How many mature verified pull requests in a row a unit has merged with no harm, counted since its last harm.",
   // auditor/repro_fidelity.py, auditor/evidence.py
   evidence_bar: "The server's check that a fix shows what its pack requires before the pack resolves. These labels measure whether the tests it accepted exercise the bug.",
   adjacent_test: "A test of the right code but the wrong property: it checks something near the finding, not the finding.",
-  // auditor/outcome_causes.py
-  outcome_cause: "Why a pack ended unverified or waived, such as no test or a validator gap. Rules name the cause, and these labels measure the rules.",
 } as const satisfies Terms;
