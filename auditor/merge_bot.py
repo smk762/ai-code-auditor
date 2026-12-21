@@ -117,12 +117,12 @@ def gh_compare(slug: str, head: str) -> tuple[str, str]:
     def get(accept: str) -> str:
         try:
             got = subprocess.run(["gh", "api", "-H", f"Accept: {accept}", f"repos/{slug}/compare/dev...{head}"],
-                                 capture_output=True, encoding="utf-8", errors="replace", timeout=120, check=False)
+                                 capture_output=True, timeout=120, check=False)  # bytes: text mode would rewrite CRLF
         except (OSError, subprocess.SubprocessError) as exc:
             raise Unanswered(f"gh api compare: {type(exc).__name__}") from exc
         if got.returncode:
-            raise Unanswered(f"gh api compare: {(got.stderr or '').strip()[:200] or got.returncode}")
-        return got.stdout
+            raise Unanswered(f"gh api compare: {got.stderr.decode('utf-8', 'replace').strip()[:200] or got.returncode}")
+        return got.stdout.decode("utf-8", "surrogateescape")
 
     try:
         base = str((json.loads(get("application/vnd.github+json")).get("merge_base_commit") or {}).get("sha") or "")
@@ -166,6 +166,11 @@ def _revalidate(rep: pr_scanner.Pass, item: dict[str, Any], refused: str, *, ask
             **({"pack_id": packs[0]} if len(packs) == 1 else {"pack_ids": packs})}
     try:
         got = ask("POST", "/audit/validate_patch", body, author)
+    except (OSError, ValueError, yaml.YAMLError, agent_tokens.TokenRefused) as exc:  # the author's token: unsent
+        again = dev_moved.failed(out, url, f"{type(exc).__name__}: {exc}")
+        rep.left[url] = f"dev was merged in, but its author's token couldn't be had ({type(exc).__name__})" + (
+            "; tried again next pass" if again else "; left for its author to validate")
+        return
     except Unanswered as exc:
         if "Timeout" in str(exc):  # the server has it and goes on with it
             dev_moved.clear(out, url)

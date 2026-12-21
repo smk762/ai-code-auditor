@@ -33,8 +33,9 @@ NAME = "dev_moved.json"
 TRIES = 3  # calls that fail before the server answers, before the mark goes
 CODES = ("dev_moved_here",)  # the merge route's refusals that merging dev in answers
 PROBLEM = ("dev changed the lines next to this PR's changes after they were validated, so the merge route won't "
-           "merge it. Merge origin/dev into the branch even if it merges cleanly, commit, and push: the merge bot "
-           "validates the new diff and asks for the merge.")
+           "merge it. Merge origin/dev into the branch even if it merges cleanly, commit, and push: if that changed "
+           "none of the PR's own lines, the merge bot validates the new diff and asks for the merge. If it needed a "
+           "conflict fix, validate the new diff yourself with validate_patch.")
 
 
 def _file(out: Path) -> Path:

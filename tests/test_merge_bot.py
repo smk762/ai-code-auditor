@@ -395,3 +395,31 @@ def test_a_call_that_fails_before_the_server_answers_is_tried_again_a_few_times_
         assert "couldn't be read" in rep.left[_url(1, "a")] and not rep.stopped
     assert "left for its author" in rep.left[_url(1, "a")] and _url(1, "a") not in dev_moved.load(out)
     assert server.validations == []
+
+
+def test_github_s_diff_is_read_as_bytes_so_crlf_lines_keep_their_carriage_returns(monkeypatch) -> None:
+    import subprocess
+
+    def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
+        assert "encoding" not in kw and "text" not in kw
+        body = b'{"merge_base_commit": {"sha": "b0"}}' if cmd[3].endswith("+json") else b"+x = 1\r\n"
+        return subprocess.CompletedProcess(cmd, 0, body, b"")
+    monkeypatch.setattr(merge_bot.subprocess, "run", run)
+    assert merge_bot.gh_compare("acme/a", "h2") == ("b0", "+x = 1\r\n")
+
+
+def test_an_author_token_that_cant_be_had_counts_as_a_failed_try(out: Path, monkeypatch) -> None:
+    from auditor import dev_moved
+
+    _github(monkeypatch, {"h1": REFUSED, "h2": MERGED})
+    _validated(out)
+    _follow(out, (1, "a"))
+    dev_moved.mark(out, _url(1, "a"), "h1", "dev_moved_here", now=NOW)
+    server = MovedServer(OSError("session store unreadable"))
+    def view(u: str) -> dict:
+        return {**GREEN, "headRefOid": "h2"}
+
+    for n in range(dev_moved.TRIES):
+        rep = merge_bot.run(out, WHO, ask=server, view=view, now=NOW + timedelta(hours=n))
+        assert "token couldn't be had" in rep.left[_url(1, "a")]
+    assert _url(1, "a") not in dev_moved.load(out) and len(server.validations) == dev_moved.TRIES
