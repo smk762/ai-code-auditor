@@ -3924,7 +3924,7 @@ def _unblock_target(route: str, repo: str, pr: int) -> tuple[str, str]:
 @app.post("/audit/work/unblock/{repo}/{pr}/claim", dependencies=[Depends(_require_mutating_auth)])
 def post_unblock_claim(repo: str, pr: int) -> JSONResponse:
     """Take the lease on a blocked agent PR (``auditor/unblock.py``): compare-and-set, so two agents can't both hold
-    it. Only the PR's author may (like works on like): 403 for any other agent, 404 when the PR isn't blocked or isn't
+    it. A CI fix or a conflict is the PR's author's alone, a review any agent's: 403 for another agent on a fix, 404 when the PR isn't blocked or isn't
     an agent's, 409 while another session holds it."""
     from auditor import pr_lease, unblock
 
@@ -3938,7 +3938,7 @@ def post_unblock_claim(repo: str, pr: int) -> JSONResponse:
     if not unblock.may_take(agent, item):
         action_log.refuse("not_author")
         raise HTTPException(status_code=403, detail=f"{repo}#{pr} was opened by {item['author']}: only that agent "
-                                                    "takes it (like works on like)")
+                                                    "fixes its CI or its conflicts; a review is anyone's")
     try:
         lease = pr_lease.claim(_output_dir(), item["url"], agent)
     except pr_lease.Held as exc:

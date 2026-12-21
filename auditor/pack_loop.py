@@ -77,7 +77,7 @@ of a run and at its end (waiting up to ``ci_wait_s`` for checks still running, w
 pending waits for the next pass, and red or conflicting starts one fix session on the PR's branch, with the failure
 log. A PR whose only red check is the house rules' ``pre-merge review`` status, once its other checks are done,
 gets a review session instead (:data:`REVIEW`, or :func:`fix_loop.run_review` for an outside model; at most :data:`MAX_REVIEWS`). Every session runs as the PR's author
-(like works on like, :mod:`auditor.unblock`), under the PR's lease; a PR no unattended harness can take as its author
+(:mod:`auditor.unblock`; interactively, any agent may take a review), under the PR's lease; a PR no unattended harness can take as its author
 waits for that agent to take it interactively. After
 :data:`MAX_CI_FIXES` fix attempts, or one that says it can't, the PR is labelled ``needs-human`` with a
 comment, as the house rules say. The PRs it follows are kept in ``pack_loop/prs.json``.
@@ -237,7 +237,8 @@ REPORT_DIR = pr_lease.REPORT_DIR
 PRS_NAME = "prs.json"
 MAX_CI_FIXES = 3
 # A PR whose only red check is the house rules' `pre-merge review` status (auditor/pre_merge_review.py) needs a review,
-# not a fix: the CI pass hands it to a separate session of the author's own model, which didn't write it.
+# not a fix: the CI pass hands it to a separate session of the author's own model, which didn't write it. A session
+# that pushes review fixes leaves the marker to a second review, as house rules §2 says.
 MAX_REVIEWS = 2
 MAX_CONFLICTS = 3  # apart from the CI fixes: a busy dev can conflict with a PR several times, through no fault of its own
 # blocked state → the PR's attempt counter in prs.json
