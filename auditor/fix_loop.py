@@ -962,7 +962,10 @@ def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: 
     if push:
         _git(wt.root, "push", "-q", "-u", "origin", branch, env=_commit_env())
     finding = trailers.code_span(title, 200, table=False)
+    draft = [r for r, on in ((pr_labels.DRAFT_EVIDENCE, not resolved), (pr_labels.DRAFT_SENSITIVE, bool(sensitive)))
+             if on]
     body = "\n\n".join(x for x in (
+        f"Draft: {', '.join(draft)}" if draft else "",
         f"## What\n\n{what}",
         f"## Finding\n\nThe finding's title, quoted from the scanned repo: {finding}" if finding else "",
         "## Waits for\n\n" + "\n".join(f"- {w}" for w in waits) if waits else "",

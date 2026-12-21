@@ -308,6 +308,7 @@ def test_a_pass_without_evidence_opens_a_draft_that_says_what_it_waits_for(tree:
     assert res["result"] == "RESULT: unverified https://github.com/o/r/pull/7"
     assert prs[0]["draft"] and prs[0]["labels"] == ["needs-evidence", "test-missing"]
     assert "## Waits for" in prs[0]["body"] and "no test fails without the fix" in prs[0]["body"]
+    assert prs[0]["body"].startswith("Draft: evidence\n")  # the line code readies it by, once proven (#1456)
     assert api.summaries == [("", "fix-loop:grok-4.7")]  # no evidence kind claimed for a pack that isn't resolved
 
 
@@ -386,6 +387,7 @@ def test_a_pack_validate_patch_keeps_in_progress_is_done_once_it_has_evidence(tr
     res, prs = _run(tree, Provider(FIX, VALIDATE, VALIDATE), api, tmp_path)
     assert len(api.validated) == 1 and res["result"].startswith("RESULT: resolved")
     assert not prs[0]["draft"] and prs[0]["labels"] == [] and api.summaries == [("repro", AGENT)]
+    assert "Draft:" not in prs[0]["body"]
     _again(tree)
     bare = {**IN_PROGRESS, "pack": {"status": "in_progress", "evidence": "none", "reason": "no test fails on dev"}}
     res, prs = _run(tree, Provider(FIX, VALIDATE, VALIDATE, VALIDATE), Api(bare, bare, bare), tmp_path)
@@ -521,6 +523,7 @@ def test_a_sensitive_change_opens_as_a_draft_even_when_resolved(tree: Path, tmp_
     res, prs = _run(tree, Provider(edit, VALIDATE), Api(RESOLVED), tmp_path)
     assert res["result"].startswith("RESULT: resolved") and prs[0]["draft"]
     assert prs[0]["labels"] == ["needs-human", "touches-auth"]  # the draft's reason is a label too (#1456)
+    assert prs[0]["body"].startswith("Draft: sensitive\n")  # so proof alone never readies it
     assert "sensitive change" in prs[0]["body"]
 
 

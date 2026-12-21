@@ -26,7 +26,7 @@ If you changed anything `dev` does not already contain, commit it (`TZ=UTC`, wit
 first: the PR is the review gate. Open it ready
 for review. Open it as a draft only when the change touches auth, secrets, migrations, data deletion or
 another sensitive area, or when it waits on something (a test that can't run yet, evidence still
-unverified), and say in its body what it waits for.
+unverified), and say in its body what it waits for, starting with a `Draft:` line (§2).
 
 Once the PR is open, register it with your own agent token (MCP `pr_opened`, or the curl below), whether or not a
 pack produced it. The server records which agent opened it, from the token, after checking on the forge that the
@@ -82,12 +82,15 @@ it from a fresh worktree off `origin/dev` (§1), not as a commit on the merged b
 
 **No evidence yet.** When `validate_patch` can't finish (its test run times out, or its environment can't
 run the tests) and nothing else is wrong, don't retry it by hand or wait on it. Open the PR as a draft, say
-so in its body, and set the packs back to `open` with `blocked_by_env` feedback. Registering the PR labels it
+so in its body, and set the packs back to `open` with `blocked_by_env` feedback. Every draft's body starts with a
+line naming why it is one: `Draft: evidence`, `Draft: sensitive`, `Draft: blocked` (it waits on another PR or a
+person's decision), or several, as in `Draft: evidence, sensitive`. Registering the PR labels it
 `needs-evidence` with the reason (§8). Each night `ai-audit awaiting-evidence` re-validates the PRs whose
-reason a re-run can clear. On a pass it removes the evidence labels and marks the PR ready. A test that fails,
-or 3 timeouts on the same commit, adds `needs-human` and keeps `needs-evidence`, so the PR shows both. Only a
-draft that has no other reason to wait is marked ready: one drafted for auth, secrets, migrations or data
-deletion carries `needs-human` and stays a draft until a person acts.
+reason a re-run can clear. On a pass it removes the evidence labels, and the nightly label sweep does the same
+for a PR proven some other way. A test that fails, or 3 timeouts on the same commit, adds `needs-human` and keeps
+`needs-evidence`, so the PR shows both. Code marks a proven draft ready only when its line says
+`Draft: evidence` and nothing else, and no `needs-human` is on it. Any other draft, or one with no line, stays a
+draft until you or a person mark it ready.
 
 **Waived for want of a test.** A waiver is the last resort: `validate_patch` judges the run first and records
 the evidence it shows, so pass one only when the answer says what is missing. When a pack does resolve on a

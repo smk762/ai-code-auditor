@@ -29,6 +29,7 @@ from auditor.pr_labels import (
     PackEvidence,
     Verdict,
     apply,
+    draft_reasons,
     enabled,
     evidence,
     plan,
@@ -142,6 +143,7 @@ def wanted(repo: str, number: int, output_dir: str | Path, *,
     except merge_trust.PrUnavailable as exc:  # cached: derive just read it, so this is the same answer
         v.problem = str(exc)
         return v
+    v.reasons, v.node_id = draft_reasons(str(pr.get("body") or "")), str(pr.get("node_id") or "")
     packs = [PackEvidence.load(output_dir, pid) for pid in pack_ids(pr)]
     classes = [*d.classes, *(p.finding_class for p in packs)]
     for label, why in sensitive(d.paths, d.title, classes, [p.title for p in packs], cfg=cfg).items():
@@ -169,10 +171,24 @@ def label_pr(repo: str, number: int, output_dir: str | Path, *, hub: Any = None,
     if current is None:
         got = hub._call("GET", f"/repos/{slug}/issues/{int(number)}/labels?per_page=100") or []
         current = [str(x.get("name") or "") for x in got if isinstance(x, dict)]
+    current = list(current)
     add, remove = plan(current, v)
-    if not dry_run and (add or remove):
-        apply(hub, slug, number, add=add, remove=remove)
-    return {"added": add, "removed": remove, **v.as_dict()}
+    ready = v.ready(current)
+    if not dry_run:
+        if ready:  # before its labels come off: a failure here leaves them on, so the re-validation still selects it
+            hub.mark_ready(v.node_id)
+        if add or remove:
+            apply(hub, slug, number, add=add, remove=remove)
+        if ready:
+            try:
+                hub.comment(slug, int(number), READY_COMMENT)
+            except (OSError, ValueError) as exc:  # it is ready either way; the comment only says why
+                logger.warning("pr labels: ready comment on %s#%s failed: %s", slug, number, exc)
+    return {"added": add, "removed": remove, "ready": ready, **v.as_dict()}
+
+
+READY_COMMENT = ("Marked ready for review: this draft waited on evidence alone (its `Draft:` line), and validate_patch "
+                 "has proven its packs on this exact diff. Merging still follows `/audit/autonomy/decide`.")
 
 
 # ── every open agent PR, nightly ─────────────────────────────────────────────
@@ -226,7 +242,7 @@ def sweep(output_dir: str | Path, *, hub: Any = None, owner: str = "smk762", rep
             logger.warning("pr labels: %s failed: %s", p.get("url"), exc, exc_info=True)
             rows.append({"url": p["url"], "error": str(exc)[:300]})
     return {"dry_run": dry_run, "prs": rows,
-            "changed": sum(1 for r in rows if r.get("added") or r.get("removed")),
+            "changed": sum(1 for r in rows if r.get("added") or r.get("removed") or r.get("ready")),
             "errors": sum(1 for r in rows if r.get("error"))}
 
 

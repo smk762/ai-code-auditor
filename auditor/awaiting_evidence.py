@@ -38,8 +38,9 @@ Each night (``run_quietly``, from the nightly pipeline; ``ai-audit awaiting-evid
 
 A new commit on the PR resets its count. Only a PR without ``needs-human`` is selected, and a PR drafted for
 another reason (auth, secrets, migrations, data deletion) carries it. A draft is marked ready on proof only when it
-waited on a run (``awaiting-evidence``, ``test-timeout``, ``test-env-error``): one labelled only ``evidence-stale`` was
-drafted for something else, so it stays a draft. ``awaiting_evidence.json`` keeps each PR's outcome and its count.
+waited on evidence alone (``pr_labels.may_ready``: its ``Draft:`` line says ``evidence`` and nothing else, or it has no
+line and the old ``awaiting-evidence`` label); any other draft stays one, with its evidence labels cleared.
+``awaiting_evidence.json`` keeps each PR's outcome and its count.
 Nothing here writes a pack, a mirror, or anything that gates packs or decides autonomy.
 """
 from __future__ import annotations
@@ -67,9 +68,6 @@ LEGACY = pr_labels.LEGACY_EVIDENCE  # the old name, still selected until the lab
 NEEDS_HUMAN = pr_labels.NEEDS_HUMAN
 # Evidence a re-run can't change: the PR waits for a new commit (a test written, a failure fixed), not for a night.
 NOT_RERUN = frozenset({pr_labels.TEST_MISSING, pr_labels.TEST_FAILING})
-# A draft whose only reason is evidence-stale was never drafted for a run that couldn't finish (the server labels every
-# unproven pack PR): proof clears its evidence labels, but it stays a draft for what its body says it waits on.
-WAITED_ON_A_RUN = pr_labels.RUN_REASONS
 REPORT_NAME = "awaiting_evidence.json"
 MAX_ENV_FAILURES = 3
 # 4xx a later night can clear (429: every validation slot busy). 408 is no answer in time and counts like a timeout.
@@ -108,7 +106,7 @@ class Outcome:
     evidence: dict[str, str] = field(default_factory=dict)
     env_failures: int = 0
     held: dict[str, str] = field(default_factory=dict)  # sensitive labels a proven draft keeps it a draft for
-    kept_draft: bool = False  # a proven draft left a draft: it was never drafted for a run that couldn't finish
+    kept_draft: bool = False  # a proven draft left a draft: its Draft: line waits on more than evidence
 
 
 def pack_ids(pr: dict[str, Any]) -> list[str]:
@@ -180,7 +178,7 @@ def _comment(o: Outcome) -> str:
     if o.result == "proven":
         rows = "\n".join(f"| `{p}` | {o.evidence.get(p, '')} |" for p in o.packs)
         then = (f"it stays a draft for a person: {next(iter(o.held.values()))} (`{NEEDS_HUMAN}` added)" if o.held
-                else "it stays a draft: what else it waits on is in its body" if o.kept_draft
+                else "it stays a draft: its `Draft:` line waits on more than evidence, or it has none" if o.kept_draft
                 else "marked ready for review")
         return (f"validate_patch passed on this PR's diff (head `{o.head[:12]}`), so it is no longer waiting for "
                 f"evidence: label `{LABEL}` removed, {then}.\n\n| Pack | Evidence |\n|---|---|\n{rows}\n\n"
@@ -290,11 +288,10 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
         # call, and if it fails the draft is unlabelled, still a draft, uncommented, and never selected.
         add, remove = verdict_labels(o, pr.get("labels") or [])
         if o.result == "proven" and pr.get("draft") and pr.get("node_id") and not o.held:
-            have = set(pr.get("labels") or [])
-            if pr_labels.EVIDENCE_STALE in have and not have & WAITED_ON_A_RUN:
-                o.kept_draft = True
-            else:
+            if pr_labels.may_ready(pr_labels.draft_reasons(pr.get("body")), pr.get("labels") or []):
                 hub.mark_ready(pr["node_id"])
+            else:
+                o.kept_draft = True  # its Draft: line names something besides evidence, or it has none
         hub.labels(slug, n, add=add, remove=remove)
     except Exception as exc:  # a failure before the label change leaves the PR selected, so the next night retries it
         logger.warning("awaiting-evidence: PR update failed: %s", exc, exc_info=True)
@@ -496,6 +493,7 @@ class GitHubHub:
             meta, commits, diff, files = meta_f.result() or {}, commits_f.result(), diff_f.result(), files_f.result()
         return {"title": str(meta.get("title") or ""), "draft": bool(meta.get("draft")),
                 "state": str(meta.get("state") or ""), "head": str((meta.get("head") or {}).get("sha") or ""),
+                "node_id": str(meta.get("node_id") or ""),
                 "body": str(meta.get("body") or ""),
                 "messages": [str((c.get("commit") or {}).get("message") or "") for c in commits
                              if isinstance(c, dict)],

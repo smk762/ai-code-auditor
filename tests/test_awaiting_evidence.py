@@ -44,7 +44,7 @@ class FakeHub:
 def _pr(number=7, head=HEAD, labels=(ae.LABEL,), repo="ai-code-auditor", draft=True, packs=(PACK,)):
     msgs = [f"Fix it\n\nPack: {p}\n" for p in packs]
     return {"url": f"https://github.com/o/{repo}/pull/{number}", "number": number, "node_id": f"PR_{number}",
-            "draft": draft, "body": "", "head": head, "base_branch": "dev", "repo": repo, "slug": f"o/{repo}",
+            "draft": draft, "body": "Draft: evidence", "head": head, "base_branch": "dev", "repo": repo, "slug": f"o/{repo}",
             "labels": list(labels), "messages": msgs}
 
 
@@ -359,7 +359,7 @@ def test_a_pack_word_in_the_body_is_not_a_pack(tmp_path):
     pr = _pr() | {"body": "An empty pack-loop branch; see pack-summary.\n\n| Pack | Class |\n|---|---|\n"
                           f"| `{PACK}` `pack-loop race` | x |\n| `pack-class-fail-open` `t` | y |\n"}
     assert ae.pack_ids(pr) == [PACK, "pack-class-fail-open"]
-    hub, sent = FakeHub([_pr() | {"body": "An empty pack-loop branch."}]), []
+    hub, sent = FakeHub([_pr() | {"body": "Draft: evidence\n\nAn empty pack-loop branch."}]), []
     _run(tmp_path, hub, lambda body: sent.append(body) or _passed(PACK))
     assert sent[0]["pack_ids"] == [PACK] and hub.ready
 

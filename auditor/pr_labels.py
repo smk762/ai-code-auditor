@@ -92,9 +92,10 @@ EVIDENCE_REASONS = frozenset(n for n, lb in LABELS.items() if lb.group == "evide
 HUMAN_REASONS = frozenset(n for n, lb in LABELS.items() if lb.group == "human" and not lb.primary)
 # A re-run can change these; test-missing and test-failing need a new commit.
 REVALIDATE = frozenset({TEST_ENV_ERROR, TEST_TIMEOUT, EVIDENCE_STALE})
-# A draft with one of these waited on a validation run that couldn't finish: the one draft the nightly re-validation
-# marks ready on proof (``awaiting_evidence``), so the sweep leaves its labels for that pass to clear.
-RUN_REASONS = frozenset({LEGACY_EVIDENCE, TEST_TIMEOUT, TEST_ENV_ERROR})
+# The reasons a draft PR may give, in a ``Draft:`` line of its body: ``Draft: evidence, sensitive``.
+DRAFT_EVIDENCE, DRAFT_SENSITIVE, DRAFT_BLOCKED = "evidence", "sensitive", "blocked"
+DRAFT_REASONS = (DRAFT_EVIDENCE, DRAFT_SENSITIVE, DRAFT_BLOCKED)
+_DRAFT_LINE = re.compile(r"^[ \t]*\**Draft:\**[ \t]*(.*)$", re.IGNORECASE | re.MULTILINE)
 TOUCHES = frozenset(n for n in HUMAN_REASONS if n.startswith("touches-"))
 
 
@@ -104,6 +105,28 @@ def handed_off(names: Iterable[str]) -> bool:
     not the agents that fix the PR's CI, resolve its conflicts or review it."""
     have = {str(n).lower() for n in names}
     return NEEDS_HUMAN in have and (not have & TOUCHES or bool(have & (HUMAN_REASONS - TOUCHES)))
+
+
+def draft_reasons(body: str | None) -> frozenset[str] | None:
+    """The reasons PR *body*'s ``Draft:`` line gives, lower-cased, unknown words kept (they keep it a draft); None
+    when the body has no such line. The first line counts."""
+    m = _DRAFT_LINE.search(body or "")
+    if m is None:
+        return None
+    return frozenset(w for w in re.split(r"[\s,;]+", m.group(1).strip().strip("*`").lower()) if w)
+
+
+def may_ready(reasons: frozenset[str] | None, labels: Iterable[str]) -> bool:
+    """Whether a draft whose evidence is proven on its diff may be marked ready by code. Only a draft that waited on
+    evidence alone: its ``Draft:`` line says exactly ``evidence``, or it has no line and carries the label agents put
+    on before the line existed (``awaiting-evidence``). Never one with a hold on: ``needs-human`` or a reason for it.
+    Any other draft waits on something code can't see, so a person or its agent marks it ready."""
+    have = {str(n).lower() for n in labels}
+    if NEEDS_HUMAN in have or have & HUMAN_REASONS:
+        return False
+    if reasons is None:
+        return LEGACY_EVIDENCE in have
+    return reasons == {DRAFT_EVIDENCE}
 
 
 # ── evidence ─────────────────────────────────────────────────────────────────
@@ -203,27 +226,32 @@ class Verdict:
     evidence_known: bool = False
     problem: str = ""
     draft: bool = False
+    reasons: frozenset[str] | None = None  # its body's Draft: line (``draft_reasons``)
+    node_id: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {"want": self.want, "evidence_known": self.evidence_known, "problem": self.problem}
 
+    def ready(self, current: Iterable[str]) -> bool:
+        """Whether this draft, carrying labels *current*, is proven on its diff and may be marked ready now."""
+        return (self.draft and bool(self.node_id) and self.evidence_known and NEEDS_EVIDENCE not in self.want
+                and may_ready(self.reasons, [*current, *self.want]))
+
 
 def plan(current: Iterable[str], v: Verdict) -> tuple[list[str], list[str]]:
     """``(add, remove)`` to bring labels *current* to verdict *v*. Adds every wanted label. Removes only evidence
-    labels, and only when the evidence was read whole; the old ``awaiting-evidence`` goes once its replacement is on."""
+    labels, and only when the evidence was read whole; the old ``awaiting-evidence`` goes once its replacement is on
+    (on a draft, once proven). Whether a proven draft is marked ready is ``may_ready``'s call, not this one's."""
     have = {c.lower() for c in current}
     add = [n for n in v.want if n.lower() not in have]
     remove: list[str] = []
-    if (v.draft and v.evidence_known and NEEDS_EVIDENCE not in v.want and have & RUN_REASONS
-            and NEEDS_HUMAN not in have and NEEDS_HUMAN not in v.want):
-        # proven, and drafted for a run that couldn't finish: the re-validation marks it ready and clears these.
-        # Cleared here first, it would stay a draft no pass selects (#1459, second review). Held drafts and drafts
-        # that waited on anything else get the truth like any PR: the re-validation never selects them.
-        return add, remove
     if LEGACY_EVIDENCE in have:
         if not v.evidence_known:
             add += [n for n in (NEEDS_EVIDENCE, TEST_ENV_ERROR) if n not in have and n not in add]
-        remove.append(LEGACY_EVIDENCE)
+        if not v.draft or (v.evidence_known and NEEDS_EVIDENCE not in v.want):
+            # a draft keeps it until proven: it is the only sign a draft from before the Draft: line waits on evidence
+            # alone (``may_ready``)
+            remove.append(LEGACY_EVIDENCE)
     if v.evidence_known:
         remove += [n for n in (NEEDS_EVIDENCE, *sorted(EVIDENCE_REASONS)) if n in have and n not in v.want]
     return add, remove

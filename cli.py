@@ -2035,8 +2035,9 @@ def _run_pr_labels(args: argparse.Namespace) -> None:
     for r in rep["prs"]:
         if r.get("error"):
             print(f"  error  {r['url']}  {r['error'][:140]}")
-        elif r.get("added") or r.get("removed"):
-            print(f"  {r['url']}  {verb} {', '.join(r['added']) or '-'}; removed {', '.join(r['removed']) or '-'}")
+        elif r.get("added") or r.get("removed") or r.get("ready"):
+            ready = (" (would mark ready)" if args.dry_run else " (marked ready)") if r.get("ready") else ""
+            print(f"  {r['url']}  {verb} {', '.join(r['added']) or '-'}; removed {', '.join(r['removed']) or '-'}{ready}")
 
 
 def _run_validate_circuit(args: argparse.Namespace) -> None:

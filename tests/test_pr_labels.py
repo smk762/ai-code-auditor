@@ -34,10 +34,10 @@ def _pack(out: Path, status: str = "resolved", kind: str = "repro", attempts: li
     p.write_text(yaml.safe_dump(data), encoding="utf-8")
 
 
-def _fetch(diff: str, title: str = "fix(x): src/app.py [0123456789]", body: str = ""):
+def _fetch(diff: str, title: str = "fix(x): src/app.py [0123456789]", body: str = "", draft: bool = True):
     msgs = [f"Fix it\n\nPack: {PACK}\nAgent: claude-code:claude-opus-5.5\n"]
-    return lambda repo, number: {"title": title, "draft": True, "state": "open", "head": HEAD, "body": body,
-                                 "messages": msgs, "diff": diff, "files": []}
+    return lambda repo, number: {"title": title, "draft": draft, "state": "open", "head": HEAD, "body": body,
+                                 "node_id": "PR_7", "messages": msgs, "diff": diff, "files": []}
 
 
 def _validated(out: Path, diff: str) -> None:
@@ -224,10 +224,52 @@ def _draft(want: dict | None = None, *, known: bool = True) -> pr_labels.Verdict
     return pr_labels.Verdict(want=want or {}, evidence_known=known, draft=True)
 
 
-def test_d1_a_draft_that_waited_on_a_run_is_left_for_the_re_validation_to_ready() -> None:
+def test_d1_a_proven_draft_has_its_evidence_labels_cleared_whatever_it_waited_on() -> None:
     for labels in ([pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT], [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_ENV_ERROR],
                    [pr_labels.LEGACY_EVIDENCE]):
-        assert pr_labels.plan(labels, _draft()) == ([], []), labels
+        assert pr_labels.plan(labels, _draft()) == ([], labels), labels
+
+
+def test_a_draft_keeps_the_old_label_until_proven_it_is_what_says_it_waits_on_evidence() -> None:
+    unproven = _draft({pr_labels.NEEDS_EVIDENCE: "x", pr_labels.TEST_TIMEOUT: "x"})
+    assert pr_labels.plan([pr_labels.LEGACY_EVIDENCE], unproven) == ([pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT], [])
+    unread = _draft(known=False)
+    assert pr_labels.plan([pr_labels.LEGACY_EVIDENCE], unread) == ([pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_ENV_ERROR], [])
+    ready = pr_labels.Verdict(want={pr_labels.NEEDS_EVIDENCE: "x"}, evidence_known=True)
+    assert pr_labels.plan([pr_labels.LEGACY_EVIDENCE], ready) == ([pr_labels.NEEDS_EVIDENCE], [pr_labels.LEGACY_EVIDENCE])
+
+
+@pytest.mark.parametrize("body, reasons", [
+    ("", None),
+    ("## What\n\nNo line here. A draft: is not one.", None),
+    ("Draft: evidence", {"evidence"}),
+    ("draft:  Evidence, sensitive\n\n## What", {"evidence", "sensitive"}),
+    ("**Draft:** blocked", {"blocked"}),
+    ("## What\n\nfix\n\nDraft: evidence; waits-on-#12", {"evidence", "waits-on-#12"}),
+    ("Draft:", set()),
+])
+def test_the_draft_line_is_read_word_by_word(body, reasons) -> None:
+    got = pr_labels.draft_reasons(body)
+    assert got == (None if reasons is None else frozenset(reasons))
+
+
+@pytest.mark.parametrize("reasons, labels, ok", [
+    ({"evidence"}, [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT], True),
+    ({"evidence"}, [pr_labels.NEEDS_EVIDENCE, pr_labels.EVIDENCE_STALE], True),
+    ({"evidence", "sensitive"}, [pr_labels.NEEDS_EVIDENCE], False),
+    ({"blocked"}, [pr_labels.NEEDS_EVIDENCE], False),
+    ({"evidence", "x"}, [], False),  # a word code doesn't know is something else it waits on
+    (set(), [pr_labels.LEGACY_EVIDENCE], False),
+    ({"evidence"}, [pr_labels.NEEDS_HUMAN], False),
+    ({"evidence"}, [pr_labels.TOUCHES_AUTH], False),
+    ({"evidence"}, [pr_labels.FIX_ATTEMPTS_EXHAUSTED], False),
+    (None, [pr_labels.LEGACY_EVIDENCE], True),  # drafted before the line existed, by an agent, for evidence
+    (None, [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT], False),  # the server's label says nothing of why
+    (None, [pr_labels.LEGACY_EVIDENCE, pr_labels.NEEDS_HUMAN], False),
+])
+def test_code_readies_only_a_draft_that_waited_on_evidence_alone(reasons, labels, ok) -> None:
+    rs = None if reasons is None else frozenset(reasons)
+    assert pr_labels.may_ready(rs, labels) is ok
 
 
 def test_d2_a_held_draft_has_its_evidence_cleared_and_keeps_the_hold() -> None:
@@ -311,6 +353,78 @@ def test_label_pr_puts_on_what_the_facts_say(tmp_path: Path, monkeypatch) -> Non
     dry = Hub()
     pr_labeller.label_pr(REPO, 7, tmp_path, hub=dry, current=[], fetch=_fetch(_diff()), dry_run=True)
     assert dry.calls == []
+
+
+class ReadyHub(Hub):
+    def __init__(self, *, ready_fails: bool = False) -> None:
+        super().__init__()
+        self.ready_fails = ready_fails
+
+    def mark_ready(self, node_id: str) -> None:
+        if self.ready_fails:
+            raise OSError("graphql down")
+        self.calls.append(("READY", node_id, None))
+
+    def comment(self, slug: str, number: int, body: str) -> None:
+        self.calls.append(("COMMENT", f"{slug}#{number}", body))
+
+
+def _proven_on_the_diff(out: Path, path: str = "src/app.py") -> str:
+    diff = _diff(path)
+    _pack(out)
+    _validated(out, diff)
+    return diff
+
+
+def test_the_sweep_readies_a_proven_draft_that_waited_on_evidence_alone(tmp_path: Path, monkeypatch) -> None:
+    """Ready first, then its labels off, then the comment: a failed ready leaves the labels for the next pass."""
+    monkeypatch.setattr(merge_trust, "github_slug", lambda repo: "acme/lantern")
+    diff = _proven_on_the_diff(tmp_path)
+    hub = ReadyHub()
+    labels = [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT]
+    got = pr_labeller.label_pr(REPO, 7, tmp_path, hub=hub, current=labels, fetch=_fetch(diff, body="Draft: evidence"))
+    assert got["ready"] and got["removed"] == labels
+    kinds = [c[0] for c in hub.calls]
+    assert kinds.index("READY") < kinds.index("DELETE") < kinds.index("COMMENT")
+    dry = ReadyHub()
+    assert pr_labeller.label_pr(REPO, 7, tmp_path, hub=dry, current=labels, fetch=_fetch(diff, body="Draft: evidence"),
+                                dry_run=True)["ready"]
+    assert dry.calls == []
+    down = ReadyHub(ready_fails=True)
+    with pytest.raises(OSError):
+        pr_labeller.label_pr(REPO, 7, tmp_path, hub=down, current=labels, fetch=_fetch(diff, body="Draft: evidence"))
+    assert down.calls == []
+
+
+@pytest.mark.parametrize("body, labels, path", [
+    ("Draft: evidence, blocked", [pr_labels.NEEDS_EVIDENCE], "src/app.py"),
+    ("", [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT], "src/app.py"),  # no line: why is unknown
+    ("Draft: evidence", [pr_labels.NEEDS_EVIDENCE, pr_labels.NEEDS_HUMAN], "src/app.py"),  # a person's hold
+    ("Draft: evidence", [pr_labels.NEEDS_EVIDENCE], "src/auth/session.py"),  # the diff earns a hold
+])
+def test_the_sweep_leaves_any_other_proven_draft_a_draft(tmp_path: Path, monkeypatch, body, labels, path) -> None:
+    monkeypatch.setattr(merge_trust, "github_slug", lambda repo: "acme/lantern")
+    diff = _proven_on_the_diff(tmp_path, path)
+    hub = ReadyHub()
+    got = pr_labeller.label_pr(REPO, 7, tmp_path, hub=hub, current=labels, fetch=_fetch(diff, body=body))
+    assert not got["ready"] and "READY" not in [c[0] for c in hub.calls]
+    assert pr_labels.NEEDS_EVIDENCE in got["removed"]  # its labels still tell the truth
+
+
+def test_the_sweep_readies_an_old_agent_draft_by_its_old_label_and_nothing_unproven(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(merge_trust, "github_slug", lambda repo: "acme/lantern")
+    diff = _proven_on_the_diff(tmp_path)
+    hub = ReadyHub()
+    got = pr_labeller.label_pr(REPO, 7, tmp_path, hub=hub, current=[pr_labels.LEGACY_EVIDENCE], fetch=_fetch(diff))
+    assert got["ready"] and got["removed"] == [pr_labels.LEGACY_EVIDENCE]
+    stale = ReadyHub()  # proven, but on another diff: the evidence is stale, so it stays a draft
+    got = pr_labeller.label_pr(REPO, 7, tmp_path, hub=stale, current=[pr_labels.NEEDS_EVIDENCE],
+                               fetch=_fetch(_diff("src/other.py"), body="Draft: evidence"))
+    assert not got["ready"] and pr_labels.EVIDENCE_STALE in got["added"]
+    ready_pr = ReadyHub()
+    got = pr_labeller.label_pr(REPO, 7, tmp_path, hub=ready_pr, current=[], fetch=_fetch(diff, body="Draft: evidence",
+                                                                                      draft=False))
+    assert not got["ready"]
 
 
 # ── every open agent PR ──────────────────────────────────────────────────────
@@ -402,7 +516,7 @@ class EvidenceHub:
 
 
 def _ev_pr(labels: tuple[str, ...]) -> dict:
-    return {**_open(7, messages=(f"Fix\n\nPack: {PACK}\n",)), "labels": list(labels), "node_id": "PR_7",
+    return {**_open(7, body="Draft: evidence", messages=(f"Fix\n\nPack: {PACK}\n",)), "labels": list(labels), "node_id": "PR_7",
             "base_branch": "dev"}
 
 
@@ -432,18 +546,20 @@ def test_a_proven_draft_with_a_sensitive_diff_stays_a_draft_for_a_person(tmp_pat
     assert "stays a draft for a person" in hub.comments[0]
 
 
-def test_a_proven_draft_that_never_waited_on_a_run_stays_a_draft(tmp_path: Path) -> None:
-    """The server labels every unproven pack PR: a draft labelled only evidence-stale was drafted for something its
-    body names, so proof drops the evidence labels and leaves it a draft."""
+def test_a_proven_draft_whose_line_names_more_than_evidence_stays_a_draft(tmp_path: Path) -> None:
+    """Proof drops the evidence labels of every draft; only one that says it waits on evidence alone is marked
+    ready. One with no line, or another reason in it, waits on something code can't see."""
+    for i, body in enumerate(("Draft: evidence, blocked", "", "Draft: sensitive")):
+        hub = EvidenceHub([{**_ev_pr((pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT)), "body": body}])
+        (tmp_path / str(i)).mkdir()
+        rep = awaiting_evidence.run(tmp_path / str(i), hub=hub, post=_proven, repos={REPO}, held=pr_labeller.held_for)
+        assert rep["counts"] == {"proven": 1} and hub.ready == [], body
+        assert hub.label_calls == [(7, [], [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT])]
+        assert "stays a draft" in hub.comments[0]
     hub = EvidenceHub([_ev_pr((pr_labels.NEEDS_EVIDENCE, pr_labels.EVIDENCE_STALE))])
-    rep = awaiting_evidence.run(tmp_path, hub=hub, post=_proven, repos={REPO}, held=pr_labeller.held_for)
-    assert rep["counts"] == {"proven": 1} and hub.ready == []
-    assert hub.label_calls == [(7, [], [pr_labels.NEEDS_EVIDENCE, pr_labels.EVIDENCE_STALE])]
-    assert "stays a draft" in hub.comments[0]
-    hub = EvidenceHub([_ev_pr((pr_labels.NEEDS_EVIDENCE, pr_labels.EVIDENCE_STALE, pr_labels.TEST_ENV_ERROR))])
-    (tmp_path / "b").mkdir()
-    awaiting_evidence.run(tmp_path / "b", hub=hub, post=_proven, repos={REPO}, held=pr_labeller.held_for)
-    assert hub.ready == ["PR_7"]
+    (tmp_path / "e").mkdir()
+    awaiting_evidence.run(tmp_path / "e", hub=hub, post=_proven, repos={REPO}, held=pr_labeller.held_for)
+    assert hub.ready == ["PR_7"]  # what it was labelled with doesn't matter: its line said evidence
 
 
 @pytest.mark.parametrize("labels, handed", [
