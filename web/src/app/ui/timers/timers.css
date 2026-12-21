@@ -13,3 +13,8 @@
 .timers aside + .grid { margin-top: 12px; }
 .timers #down { margin-bottom: 12px; }
 .timers #down td:last-child { min-width: 280px; }
+.timers .took { display: flex; align-items: center; gap: 8px; margin-top: 4px; white-space: nowrap; font-size: 12px; }
+.timers .took polyline { fill: none; stroke: var(--text-secondary); stroke-width: 1.5; stroke-linejoin: round; }
+.timers .took circle { fill: var(--text-primary); }
+.timers .took .usual { stroke: var(--text-muted); stroke-width: 1; stroke-dasharray: 3 3; }
+.timers .cap { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
