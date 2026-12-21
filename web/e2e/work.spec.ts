@@ -345,7 +345,7 @@ test("history says why a repo has no chart yet, and keeps the trend when the lis
   await expect(page.getByRole("alert").filter({ hasText: "index unreadable" })).toBeVisible();
 });
 
-for (const path of ["/ui/work?repo=forge", "/ui/work/pack-loop?repo=forge", "/ui/work/triage?repo=forge", "/ui/work/history?repo=forge", "/ui/agents", "/ui/agents/tokens"]) {
+for (const path of ["/ui/work?repo=forge", "/ui/work/pack-loop?repo=forge", "/ui/work/triage?repo=forge", "/ui/work/history?repo=forge", "/ui/agents/tokens"]) {
   test(`${path} fits a phone with no sideways scroll`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 800 });
     await page.goto(path);

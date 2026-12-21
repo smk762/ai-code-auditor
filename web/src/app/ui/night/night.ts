@@ -29,3 +29,9 @@ export function topFindings(s: Pick<Session, "top_findings" | "missions">): Top[
   return s.missions.flatMap((m) => m.findings.map((f) => ({ title: f.title, severity: f.severity, repo: m.repo })))
     .sort((a, b) => rank(a.severity) - rank(b.severity)).slice(0, 8);
 }
+
+/** The counts by the four ways a mission ends, with the older spelling of "escalated" counted under the newer. */
+export function missionCounts(counts: Record<string, number>): Record<string, number> {
+  const known = { COMPLETED: counts.COMPLETED ?? 0, PARTIAL: counts.PARTIAL ?? 0, ESCALATE: (counts.ESCALATE ?? 0) + (counts.ESCALATED ?? 0), FAILED: counts.FAILED ?? 0 };
+  return known;
+}

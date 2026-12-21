@@ -1,6 +1,7 @@
 "use client";
 import { AppLink } from "@/components/AppLink";
-import { Badge, Card, Empty, StaleNote, Waiting } from "@/components/ui";
+import { Meter } from "@/components/marks";
+import { Badge, Card, Empty, InfoTip, StaleNote, Th, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { int } from "@/lib/format";
 import { packUrl } from "@/lib/links";
@@ -13,12 +14,12 @@ function ClassTable({ rows, days }: { rows: Coverage["classes"]; days: number })
     <div className="table-wrap"><table>
       <thead>
         <tr>
-          <th>Class</th>
-          <th>Guard</th>
-          <th className="num">Repos covered</th>
-          <th className="num">Open baseline</th>
-          <th className="num">New ({days}d)</th>
-          <th>Remaining repos</th>
+          <Th term="finding_class">Class</Th>
+          <Th term="guard">Guard</Th>
+          <Th term="class_coverage">Repos covered</Th>
+          <Th num term="open_baseline">Open baseline</Th>
+          <Th num info="Findings in this class first detected within the window, whatever became of them.">New ({days}d)</Th>
+          <Th info="Affected repos with neither a proven guard nor an exemption yet.">Remaining repos</Th>
         </tr>
       </thead>
       <tbody>
@@ -32,8 +33,9 @@ function ClassTable({ rows, days }: { rows: Coverage["classes"]; days: number })
               {r.guard_type || "—"}
               {r.reference_helper && <div className="ids">{r.reference_helper}</div>}
             </td>
-            <td className="num">
-              <span className={r.done ? "status ok" : undefined}>{int(r.repos_covered)} / {int(r.repos_affected)}</span>
+            <td>
+              <span className="covered"><Meter value={r.repos_covered} of={r.repos_affected} tone={r.done ? "ok" : undefined} label={`${int(r.repos_covered)} of ${int(r.repos_affected)} repos covered`} />
+                <span className={r.done ? "status ok" : undefined}>{int(r.repos_covered)} / {int(r.repos_affected)}</span></span>
             </td>
             <td className="num">{int(r.open_baseline)}</td>
             <td className="num">{r.new_last_week ? <span className="status warn">+{int(r.new_last_week)}</span> : "0"}</td>
@@ -56,16 +58,16 @@ function HelpersTable({ rows }: { rows: Coverage["shared_helpers"] }) {
   if (!rows.length) return null;
   return (
     <>
-      <h3 style={{ marginTop: "1rem", marginBottom: "0.4rem" }}>Shared helpers (argus-cortex)</h3>
+      <h3 className="helpers">Shared helpers<InfoTip term="shared_helper" /></h3>
       <div className="table-wrap"><table>
         <thead>
           <tr>
-            <th>Rule</th>
-            <th>Cortex since</th>
-            <th className="num">Repos done</th>
-            <th className="num">Copies left</th>
-            <th className="num">Exempt</th>
-            <th className="num">Not reached</th>
+            <Th>Rule</Th>
+            <Th>In the library since</Th>
+            <Th info="Repos the rule reaches and finds no copy in, of all the repos checked.">Repos done</Th>
+            <Th num term="copies_left">Copies left</Th>
+            <Th num term="helper_exempt">Exempt</Th>
+            <Th num term="not_reached">Not reached</Th>
           </tr>
         </thead>
         <tbody>
@@ -73,7 +75,7 @@ function HelpersTable({ rows }: { rows: Coverage["shared_helpers"] }) {
             <tr key={h.rule}>
               <td className="mono">{h.rule}</td>
               <td>{h.since || "—"}</td>
-              <td className="num">{int(h.done)} / {int(h.repos)}</td>
+              <td><span className="covered"><Meter value={h.done} of={h.repos} tone={h.repos > 0 && h.done >= h.repos ? "ok" : undefined} label={`${int(h.done)} of ${int(h.repos)} repos done`} />{int(h.done)} / {int(h.repos)}</span></td>
               <td className="num">{h.copies ? <span className="status warn">{int(h.copies)}</span> : "0"}</td>
               <td className="num">{int(h.exempt)}</td>
               <td className="num" title={h.not_reached.length ? h.not_reached.join(", ") : undefined}>{int(h.not_reached.length)}</td>
@@ -91,7 +93,8 @@ export function ClassCoverage() {
   return (
     <Card
       title="Class guards and shared helpers"
-      hint="Per finding class: repos with a proven guard or exemption, current open baseline, and findings detected in the last 7 days (#771)."
+      term="class_coverage"
+      hint="Per finding class: how far its guard reaches, what is still open, and what was newly found."
     >
       {!data ? <Waiting error={error} /> : (
         <>

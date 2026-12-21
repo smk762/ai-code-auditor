@@ -1,9 +1,10 @@
 "use client";
 import { type FormEvent, useCallback, useRef, useState } from "react";
 import { AppLink } from "@/components/AppLink";
-import { Card, Empty, Grid, PageHead, Pick, StaleNote, Waiting } from "@/components/ui";
+import { Card, Empty, Grid, PageHead, Pick, StaleNote, Th, Waiting } from "@/components/ui";
 import { apiUrl, type Json, send, useApi } from "@/lib/api";
 import { ago, int, plural, until, when } from "@/lib/format";
+import { define } from "@/lib/glossary";
 import { useUrlState } from "@/lib/location";
 import { type Ask, Confirm } from "./Confirm";
 import { type Issue, issueLines, listLine, type Revoke, revokeLines, rotateLines } from "./commands";
@@ -86,7 +87,7 @@ export function TokensPage() {
       {shown && <NewToken shown={shown} close={hide} />}
       <p className={`flash ${flash?.bad ? "err" : "muted"}`} role="status">{busy ? "Working…" : flash?.text}</p>
       <Grid>
-        <Card title="Tokens" hint="Each by its sha256 prefix: the token itself is shown once, when it is issued. Last used is its last write request; the log keeps no reads.">
+        <Card title="Tokens" hint="Each by its sha256 prefix: the token itself is shown once, when it is issued.">
           <div className="toolbar" role="group" aria-label="Filters">
             <Pick label="Agent" value={f.agent} onChange={(agent) => set({ agent })} options={choices(data?.facets.agent)} />
             <Pick label="Model" value={f.model} onChange={(model) => set({ model })} options={choices(data?.facets.model)} />
@@ -98,7 +99,13 @@ export function TokensPage() {
           {data && <StaleNote error={error} />}
           {!data ? <Waiting error={error} /> : !rows.length ? <Empty>No tokens match.{hidden ? ` ${plural(hidden, "revoked or expired one")} not shown.` : ""}</Empty> : (
             <div className="table-wrap"><table>
-              <thead><tr><th>Agent</th><th>Scope</th><th>Machine</th><th>Created</th><th>Expires</th><th>Last used</th><th>State</th><th>sha256</th><th><span className="muted">Actions</span></th></tr></thead>
+              <thead><tr>
+                <Th>Agent</Th><Th term="token_scope">Scope</Th><Th term="machine_label">Machine</Th><Th>Created</Th><Th>Expires</Th>
+                <Th info="Its last write request: the log keeps no reads.">Last used</Th>
+                <Th info={<>Live, rotating, revoked or expired. <b>Rotating</b>: {define("rotating")}</>}>State</Th>
+                <Th info="The first characters of the token's hash: enough to name a token, never enough to use it.">sha256</Th>
+                <th><span className="muted">Actions</span></th>
+              </tr></thead>
               <tbody>
                 {rows.map((t) => (
                   <tr key={t.sha256}>

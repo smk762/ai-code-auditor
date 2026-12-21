@@ -18,6 +18,20 @@ describe("running now", () => {
     expect(items[1]?.note).toBe("repo-audit · at scan · 1 of 4 repos");
     expect(items[2]?.note).toBe("forge · claimed by an agent");
   });
+  it("says how far along a run is by its repos, and a job by what it usually takes, never past the end of the bar", () => {
+    const job = (started: number, more: object = {}) => unit({ unit: "ai-audit-merge-poll", health: "running", median_s: 600, runs: [{ result: "running", started_at: iso(started) }], ...more });
+    const [late] = running([job(-0.5)], [], [], NOW);
+    expect(late?.progress).toEqual({ value: 600, of: 600, label: "30 min so far, longer than the usual 10 min" });
+    const [early] = running([job(-0.05)], [], [], NOW);
+    expect(early?.progress).toEqual({ value: 180, of: 600, label: "3 min of the usual 10 min" });
+    const [r] = running([], [run({ status: "running", started_at: iso(-1), repos_total: 4, repos_completed: 1 })], [], NOW);
+    expect(r?.progress).toEqual({ value: 1, of: 4, label: "1 of 4 repos done" });
+    // nothing to draw: no usual time, no repo count, a job list too old to vouch for the job, a held pack
+    expect(running([job(-0.5, { median_s: null })], [], [], NOW)[0]?.progress).toBeUndefined();
+    expect(running([job(-0.5)], [], [], NOW, iso(-1))[0]?.progress).toBeUndefined();
+    expect(running([], [run({ status: "running" })], [], NOW)[0]?.progress).toBeUndefined();
+    expect(running([], [], [{ id: "p", title: "Leak", repo: "forge", status: "claimed", status_updated_at: iso(-3) }] as never, NOW)[0]?.progress).toBeUndefined();
+  });
   it("says when a run marked running has most likely died", () => {
     const [stale] = running([], [run({ status: "running", started_at: iso(-30) })], [], NOW);
     expect(stale?.tone).toBe("critical");
