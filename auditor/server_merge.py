@@ -261,7 +261,8 @@ class GitHubMergeHub(GitHubRest):
         that commit: its diff and ``files`` (``[{filename, status, sha}]``, None when GitHub cut the list)."""
         path = f"/repos/{slug}/compare/{quote(base, safe='')}...{quote(sha, safe='')}"
         diff = self._call("GET", path, accept="application/vnd.github.diff")
-        meta = self._call("GET", path + "?per_page=100") or {}
+        # per_page paginates commits only; GitHub returns the full files list (up to COMPARE_FILES_CAP) on page 1.
+        meta = self._call("GET", path + "?per_page=1") or {}
         got = meta.get("files")
         files = None if not isinstance(got, list) or len(got) >= COMPARE_FILES_CAP else [
             {"filename": str(f.get("filename") or ""), "status": str(f.get("status") or ""),
@@ -275,7 +276,8 @@ class GitHubMergeHub(GitHubRest):
     def changed_between(self, slug: str, old: str, new: str) -> set[str] | None:
         """Every path (both sides of a rename) *new* changed since its merge base with *old*, or None when GitHub's
         list is missing or cut short."""
-        meta = self._call("GET", f"/repos/{slug}/compare/{quote(old, safe='')}...{quote(new, safe='')}?per_page=100")
+        # per_page paginates commits only; GitHub returns the full files list (up to COMPARE_FILES_CAP) on page 1.
+        meta = self._call("GET", f"/repos/{slug}/compare/{quote(old, safe='')}...{quote(new, safe='')}?per_page=1")
         got = (meta or {}).get("files")
         if not isinstance(got, list) or len(got) >= COMPARE_FILES_CAP or not all(isinstance(f, dict) for f in got):
             return None
