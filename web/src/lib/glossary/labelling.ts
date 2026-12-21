@@ -19,7 +19,7 @@ export const LABELLING = {
   gold_set: "Findings a person has labelled with their class, used to score the classifier.",
   held_out: "Gold findings kept apart to score a prompt on. Once a prompt is changed after its results were seen, they are development data and a fresh set is needed.",
   blind_set: "Findings nobody has labelled, shown as text and file path only: no class, no model answer and no repo.",
-  settle_round: "A second pick on some findings of a scored set: the ones the classifier missed mixed with as many it got right, without saying which is which or what was picked before.",
+  settle_round: "A second pick on some findings of a scored set: some the classifier missed mixed with some it got right, without saying which is which or what was picked before.",
   class_recheck: "A second look at your own labels in the classes most often read too widely, against the written definitions. The first label is shown.",
   root_mechanism: "What goes wrong in the code itself, as opposed to what follows from it. Classes are picked by the mechanism, not by the consequence.",
   // auditor/recurrence_labels.py, auditor/area_recurrence.py

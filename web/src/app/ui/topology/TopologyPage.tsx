@@ -240,11 +240,13 @@ function Nodes({ data, nodes, selected, open }: { data: MapData; nodes: MapNode[
 }
 
 type Row = { edge: Edge; from: string; to: string };
+// "Kind" holds what the list's own Kind column shows (the link in words); which of the four kinds it is has its own column.
 const CONNECTION: Column<Row>[] = [
   { key: "from", label: "From" },
   { key: "to", label: "To" },
-  { key: "kind", label: "Kind", value: (r) => KINDS.find((k) => k.kind === r.edge.kind)?.label ?? r.edge.kind },
-  { key: "label", label: "What links them", value: (r) => r.edge.label, wide: true },
+  { key: "kind", label: "Kind", info: "What the link is: a documented flow, an import, the use of a service, or a broken rule.", value: (r) => r.edge.label },
+  { key: "type", label: "Link type", value: (r) => KINDS.find((k) => k.kind === r.edge.kind)?.label ?? r.edge.kind },
+  { key: "pack", label: "Pack", info: "The pack filed for a broken rule.", value: (r) => (r.edge.kind === "violation" ? r.edge.pack : null) },
   { key: "files", label: "Files", num: true, info: "How many files the link was found in. The map draws a link found in more files thicker.", value: (r) => (evidence(r.edge).length ? r.edge.weight : null) },
   { key: "example", label: "Example", value: (r) => { const at = evidence(r.edge)[0]; return at ? `${at.path}:${at.line}` : ""; } },
 ];

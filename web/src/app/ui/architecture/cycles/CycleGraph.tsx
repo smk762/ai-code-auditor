@@ -7,8 +7,9 @@ import { InfoTip } from "@/components/ui";
 export type GraphEdge = { from: string; to: string; names: readonly string[]; lazy: boolean; implicit: boolean };
 type Point = { x: number; y: number };
 
-const W = 380, PAD_X = 128, PAD_Y = 34, NODE = 7;
+const W = 380, PAD_X = 134, PAD_Y = 34, NODE = 7; // PAD_X: room beside the oval for a name of `short`'s full length
 const FEW = 4; // up to this many modules, a name sits above or below its dot; past it, beside the dot, where names can't collide
+const STEP = 20; // the least height between two neighbours down one side: a line for each name, and the dots apart
 
 /** The last two parts of a module's path, which is what tells two modules of one repo apart; cut when still long. */
 export function short(path: string, max = 18): string {
@@ -22,6 +23,23 @@ export function ring(members: readonly string[], cx: number, cy: number, rx: num
   return new Map(members.map((m, i) => {
     const a = -Math.PI / 2 + (2 * Math.PI * i) / Math.max(n, 1);
     return [m, { x: cx + rx * Math.cos(a), y: cy + ry * Math.sin(a) }];
+  }));
+}
+
+/** Half the height of the drawing's ring for `n` modules: it grows with them, and past a point by a step for every
+ *  two, so the names down each side of the oval always have a line each. */
+export const rise = (n: number) => (n <= 2 ? 0 : Math.max(Math.min(150, 48 + n * 12), (n * STEP) / 4));
+
+/** Where each of many modules sits: round an oval, the first at the top, down the right side and back up the left in
+ *  even steps of height. Their names sit beside the dots, and even steps keep two names a line apart however many
+ *  there are; placed by angle, as `ring` does, the ones near the top and the bottom would print over each other. */
+export function oval(members: readonly string[], cx: number, cy: number, rx: number, ry: number): Map<string, Point> {
+  const n = members.length;
+  return new Map(members.map((m, i) => {
+    const t = i / Math.max(n, 1); // 0 at the top, a half at the bottom
+    const down = t <= 0.5 ? 4 * t - 1 : 3 - 4 * t; // −1 at the top, 1 at the bottom
+    const out = Math.sqrt(Math.max(0, 1 - down * down));
+    return [m, { x: cx + (t <= 0.5 ? rx : -rx) * out, y: cy + ry * down }];
   }));
 }
 
@@ -46,11 +64,12 @@ const said = (e: GraphEdge, cut: boolean) =>
 export function CycleGraph({ members, edges, cuts }: { members: readonly string[]; edges: readonly GraphEdge[]; cuts: readonly { from: string; to: string }[] }) {
   const n = members.length;
   const few = n <= FEW;
-  const ry = n <= 2 ? 0 : Math.min(150, 48 + n * 12);
+  const ry = rise(n);
   const h = 2 * ry + 2 * PAD_Y + (n <= 2 ? 44 : 0);
   const cx = W / 2, cy = h / 2;
   const rx = few ? 118 : W / 2 - PAD_X;
-  const at = n === 2 ? new Map([[members[0] ?? "", { x: cx - rx, y: cy }], [members[1] ?? "", { x: cx + rx, y: cy }]]) : ring(members, cx, cy, rx, ry);
+  const at = n === 2 ? new Map([[members[0] ?? "", { x: cx - rx, y: cy }], [members[1] ?? "", { x: cx + rx, y: cy }]])
+    : few ? ring(members, cx, cy, rx, ry) : oval(members, cx, cy, rx, ry);
   const cut = new Set(cuts.map(key));
   const has = (kind: (e: GraphEdge) => boolean) => edges.some(kind);
   return (
@@ -78,10 +97,11 @@ export function CycleGraph({ members, edges, cuts }: { members: readonly string[
             </g>
           );
         })}
-        {members.map((m) => {
+        {members.map((m, i) => {
           const p = at.get(m);
           if (!p) return null;
-          const side = few || Math.abs(p.x - cx) < 4 ? 0 : p.x > cx ? 1 : -1;
+          // of many, the one at the top and the one at the bottom have their name above or below; the rest beside, right then left
+          const side = few || i === 0 || 2 * i === n ? 0 : 2 * i < n ? 1 : -1;
           const below = side === 0 && (n === 2 || p.y >= cy);
           return (
             <g key={m} className="module">

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { arrow, ring, short } from "./CycleGraph";
+import { arrow, oval, ring, rise, short } from "./CycleGraph";
 
 describe("a cycle's drawing", () => {
   it("puts the modules evenly round a ring, the first at the top", () => {
@@ -8,6 +8,21 @@ describe("a cycle's drawing", () => {
     expect(at.get("b")?.x).toBeCloseTo(150);
     expect(at.get("c")?.y).toBeCloseTo(140);
     expect(at.get("d")?.x).toBeCloseTo(50);
+  });
+
+  it("puts many modules round an oval with a line of height between neighbours, however many there are", () => {
+    for (const n of [5, 8, 30, 120]) {
+      const names = Array.from({ length: n }, (_, i) => `m${i}`);
+      const at = oval(names, 190, 500, 56, rise(n));
+      const ys = names.map((m) => at.get(m)?.y ?? NaN);
+      const down = ys.slice(0, Math.floor(n / 2) + 1), up = ys.slice(Math.ceil(n / 2));
+      for (let i = 1; i < down.length; i++) expect((down[i] ?? 0) - (down[i - 1] ?? 0), `${n} modules, right side`).toBeGreaterThanOrEqual(14 - 1e-9);
+      for (let i = 1; i < up.length; i++) expect((up[i - 1] ?? 0) - (up[i] ?? 0), `${n} modules, left side`).toBeGreaterThanOrEqual(14 - 1e-9);
+      expect(at.get("m0")).toEqual({ x: 190, y: 500 - rise(n) });
+      for (const m of names) expect(Math.abs((at.get(m)?.x ?? 0) - 190)).toBeLessThanOrEqual(56);
+    }
+    expect(rise(2)).toBe(0);
+    expect(rise(8)).toBe(144);
   });
 
   it("draws a → b and b → a as two lines, bowed to opposite sides", () => {

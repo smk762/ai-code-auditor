@@ -30,11 +30,12 @@ const STATES: { state: Row["proposal_state"]; label: string; token: Token }[] = 
   { state: "stale", label: "Out of date", token: series(1) },
   { state: "none", label: "No proposal", token: neutral() },
 ];
-type RepoRow = { repo: string; cycles: number; modules: number };
+type RepoRow = { repo: string; cycles: number; modules: number; whole: boolean };
 const REPO: Column<RepoRow>[] = [
   { key: "repo", label: "Repo" },
   { key: "cycles", label: "Cycles", num: true, term: "module_cycle" },
   { key: "modules", label: "Modules in them", num: true, info: "Every module that is a member of one of the repo's cycles in this list." },
+  { key: "whole", label: "Read whole", term: "not_read_whole" },
 ];
 const count = (values: string[]) => values.reduce<Record<string, number>>((n, v) => ({ ...n, [v]: (n[v] ?? 0) + 1 }), {});
 
@@ -55,7 +56,9 @@ export function CyclesPage() {
   };
   const scanned = !!data && (data.at !== null || data.cycles.length > 0);
   const perRepo: RepoRow[] = Object.entries(count(inView.map((c) => c.repo)))
-    .map(([repo, cycles]) => ({ repo, cycles, modules: inView.filter((c) => c.repo === repo).reduce((a, c) => a + c.members.length, 0) }))
+    .map(([repo, cycles]) => ({
+      repo, cycles, modules: inView.filter((c) => c.repo === repo).reduce((a, c) => a + c.members.length, 0), whole: !data?.unread.includes(repo),
+    }))
     .sort((a, b) => b.cycles - a.cycles || a.repo.localeCompare(b.repo));
   const states = count((data?.cycles ?? []).filter((c) => !c.decision).map((c) => c.proposal_state));
   return (
@@ -71,7 +74,10 @@ export function CyclesPage() {
           <ChartCard span={7} title={`Cycles by repo: ${VIEWS[view].toLowerCase()}`} term="module_cycle" empty={noneIn(view)}
             label={`Module cycles per repo, ${VIEWS[view].toLowerCase()}, the repo with the most first`}
             chart={rankedBars({ rows: perRepo.map((r) => ({ label: r.repo, value: r.cycles })), top: 12, format: int, tick: wholeTick })}
-            data={{ id: "repos", columns: REPO, rows: perRepo, keyOf: (r) => r.repo, note: VIEWS[view] }} />
+            data={{ id: "repos", columns: REPO, rows: perRepo, keyOf: (r) => r.repo, note: VIEWS[view] }}>
+            {/* a repo the scan read in part has a count that may be short, and one with no bar is not known to have none */}
+            {data.unread.length > 0 && <>The scan could not read all of {data.unread.join(", ")}: a count there may be short, or missing from this chart.</>}
+          </ChartCard>
           <Card span={5} title="Proposals from agents" term="cycle_proposal" hint="Where an agent's suggestion stands on the cycles still to decide.">
             {Object.keys(states).length ? (
               <Bars rows={STATES.filter((s) => states[s.state]).map((s) => ({ key: s.state, label: s.label, value: states[s.state] ?? 0, token: s.token, amount: plural(states[s.state] ?? 0, "cycle") }))} />

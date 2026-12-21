@@ -56,8 +56,8 @@
 
 /* ── lists ── */
 .arch-list .grid { margin-bottom: 12px; }
-.arch-bars button { font: inherit; padding: 0; border: 0; background: none; color: var(--link); cursor: pointer; text-align: left; text-decoration: underline; overflow-wrap: anywhere; }
-.arch-bars button[aria-pressed="true"] { color: var(--text-primary); font-weight: 600; text-decoration: none; }
+.arch-bars .bars button { font: inherit; padding: 0; border: 0; background: none; color: var(--link); cursor: pointer; text-align: left; text-decoration: underline; overflow-wrap: anywhere; }
+.arch-bars .bars button[aria-pressed="true"] { color: var(--text-primary); font-weight: 600; text-decoration: none; }
 .arch-bars .clear { font-size: 12px; margin-top: 8px; }
 .arch-risk { display: inline-flex; align-items: center; gap: 8px; justify-content: flex-end; white-space: nowrap; }
 .arch-parts { font-size: 11px; color: var(--text-muted); white-space: nowrap; }

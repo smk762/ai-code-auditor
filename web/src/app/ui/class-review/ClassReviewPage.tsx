@@ -59,20 +59,24 @@ const BOUNDARY: Column<Boundary>[] = [
   { key: "pairs", label: "Close pairs", num: true, term: "close_pair" },
 ];
 type Split = Review["split"][number];
-const grouped = (s: Split) => s.groups.reduce((a, g) => a + g.size, 0);
+// The report puts every pack of the class in exactly one group, so a pack close to no other is a "group" of one.
+// A group here is two packs or more, largest first; how many make a tight group is the server's to say.
+const together = (s: Split) => s.groups.filter((g) => g.size > 1).sort((a, b) => b.size - a.size);
+const sizes = (groups: Split["groups"]) => groups.reduce((a, g) => a + g.size, 0);
+const alone = (s: Split) => Math.max(0, s.packs - sizes(together(s)));
 const SPLIT: Column<Split>[] = [
   { key: "finding_class", label: "Class", term: "finding_class" },
   { key: "packs", label: "Packs", num: true },
-  { key: "groups", label: "Tight groups", num: true, value: (s) => s.groups.length },
-  { key: "sizes", label: "Group sizes", value: (s) => s.groups.map((g) => g.size).join(" + ") },
-  { key: "rest", label: "In no group", num: true, value: (s) => Math.max(0, s.packs - grouped(s)) },
+  { key: "groups", label: "Groups", num: true, info: "Sets of two or more packs of the class that are close to each other and to no pack of another set.", value: (s) => together(s).length },
+  { key: "sizes", label: "Group sizes", value: (s) => together(s).map((g) => g.size).join(" + ") },
+  { key: "rest", label: "On their own", num: true, info: "Packs of the class close to no other pack of it.", value: alone },
 ];
+const DRAWN = 6; // groups with a colour of their own; the ones after them are one part of the bar
 
 function Charts({ r }: { r: Review }) {
-  const most = Math.max(0, ...r.split.map((s) => s.groups.length));
-  const groups = Array.from({ length: Math.min(most, 6) }, (_, i) => i);
-  // a seventh group and beyond, and the packs in no tight group, are the grey end of the bar
-  const rest = (s: Split) => Math.max(0, s.packs - s.groups.slice(0, groups.length).reduce((a, g) => a + g.size, 0));
+  const most = Math.max(0, ...r.split.map((s) => together(s).length));
+  const groups = Array.from({ length: Math.min(most, DRAWN) }, (_, i) => i);
+  const later = (s: Split) => sizes(together(s).slice(DRAWN));
   return (
     <>
       <ChartCard span={6} title="Classes that overlap" term="class_boundary" empty="No close pair crosses two classes at this threshold."
@@ -81,13 +85,14 @@ function Charts({ r }: { r: Review }) {
         chart={rankedBars({ rows: r.boundary.map((b) => ({ label: b.classes.join(" / "), value: b.pairs })), top: 12, format: int, tick: whole })}
         data={{ id: "boundary", columns: BOUNDARY, rows: r.boundary, keyOf: (b) => b.classes.join("/"), note: `Cosine distance at most ${r.threshold}` }} />
       <ChartCard span={6} title="Classes that fall apart" term="class_split" empty="No class falls into separate groups at this threshold."
-        hint="Each bar is one class, cut into its tight groups: too coarse a class."
-        label="Each class that falls into separate tight groups, as one bar cut by group size"
+        hint="Each bar is one class, cut into its groups of close packs, the largest first: too coarse a class."
+        label="Each class that falls into separate groups, as one bar cut by group size, with the packs close to no other at its end"
         chart={stackedBars({
           horizontal: true, labels: r.split.map((s) => s.finding_class), format: int, tick: whole,
           series: [
-            ...groups.map((i) => ({ label: `Group ${i + 1}`, colour: series(i), values: r.split.map((s) => s.groups[i]?.size ?? 0) })),
-            ...(r.split.some((s) => rest(s) > 0) ? [{ label: "In no tight group", colour: neutral(), values: r.split.map(rest) }] : []),
+            ...groups.map((i) => ({ label: `Group ${i + 1}`, colour: series(i), values: r.split.map((s) => together(s)[i]?.size ?? 0) })),
+            ...(r.split.some((s) => later(s) > 0) ? [{ label: "Smaller groups", colour: series(DRAWN), values: r.split.map(later) }] : []),
+            ...(r.split.some((s) => alone(s) > 0) ? [{ label: "On their own", colour: neutral(), values: r.split.map(alone) }] : []),
           ],
         })}
         data={{ id: "split", columns: SPLIT, rows: r.split, keyOf: (s) => s.finding_class, note: `Cosine distance at most ${r.threshold}` }} />

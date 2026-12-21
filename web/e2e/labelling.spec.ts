@@ -404,6 +404,22 @@ test("class review lists the four kinds of evidence", async ({ page, api }) => {
   await expect(page.getByText("No report yet.")).toBeVisible();
 });
 
+test("class review: a pack close to no other of its class is not counted as one of the class's groups", async ({ page, api }) => {
+  // the report puts every pack of a class in one group, so a pack alone is a group of one (auditor/class_review.py)
+  type Group = { size: number; packs: object[] };
+  type Report = { split: { finding_class: string; packs: number; groups: Group[] }[] };
+  const report = fixture<Report>("labelling/class-review.json");
+  const [first, second, pair] = report.split[0]?.groups ?? [];
+  const alone = (pair?.packs ?? []).map((p) => ({ size: 1, packs: [p] }));
+  api.answer("/audit/class-review.json", { json: { ...report, split: [{ ...report.split[0], groups: [first, second, ...alone] }] } });
+  await page.goto("/ui/class-review");
+  const apart = page.locator("section.card").filter({ has: page.getByRole("heading", { name: "Classes that fall apart" }) });
+  await apart.getByRole("button", { name: "View data" }).click();
+  const row = page.getByRole("dialog").getByRole("row").nth(1);
+  await expect(page.getByRole("dialog").getByRole("columnheader")).toHaveText([/^Class/, /^Packs/, /^Groups/, /^Group sizes/, /^On their own/]);
+  await expect(row.getByRole("cell")).toHaveText(["resource_leak", "9", "2", "4 + 3", "2"]);
+});
+
 test("every labelling page fits a phone", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 800 });
   for (const path of ["labelling", "outcome-labels", "harm-labels", "introduced-labels", "recurrence-labels", "repro-labels", "class-review", "class-relabel", "class-gold"]) {

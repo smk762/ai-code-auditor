@@ -52,7 +52,8 @@ export function WikiHomePage() {
   const repos = d?.repos ?? [];
   const sum = (of: (r: Repo) => number) => repos.reduce((a, r) => a + of(r), 0);
   const pages = sum((r) => r.pages.length), stale = sum((r) => r.pages.filter((p) => p.stale).length);
-  const behind = repos.filter((r) => r.behind).length;
+  // `behind` is null where the built commit or the dev tip is not known: such a repo is neither behind nor up to date.
+  const compared = repos.filter((r) => r.behind !== null).length, behind = repos.filter((r) => r.behind).length;
   const citations = sum((r) => r.citations), dropped = sum((r) => r.dropped_claims);
   const mostBehind = Math.max(1, ...repos.map((r) => r.commits ?? 0)), mostDropped = Math.max(0, ...repos.map((r) => r.dropped_claims));
   return (
@@ -71,7 +72,8 @@ export function WikiHomePage() {
         {!!d?.repos.length && (
           <>
             <Kpi label="Repos with a wiki" value={int(d.repos.length)} note={d.missing.length ? `${int(d.missing.length)} without one` : "every repo"} />
-            <Kpi label="Behind dev" value={int(behind)} note={`of ${plural(d.repos.length, "repo")}`} term="wiki_behind" />
+            <Kpi label="Behind dev" value={compared ? int(behind) : "—"} term="wiki_behind"
+              note={compared === d.repos.length ? `of ${plural(d.repos.length, "repo")}` : `of ${int(compared)} compared with dev · ${int(d.repos.length - compared)} not known`} />
             <Kpi label="Stale pages" value={int(stale)} note={`of ${plural(pages, "page")}`} term="stale_page" />
             <Kpi label="Claims dropped" value={int(dropped)} note={`${int(citations)} citations checked`} term="dropped_claim" />
           </>

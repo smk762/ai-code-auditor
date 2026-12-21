@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import { expect, rows, test } from "./mock";
+import { expect, fixture, rows, test } from "./mock";
 
 const APPROVE = "/audit/extraction/ext-0001/decision";
 const CYCLE = "/audit/cycles/cyc-0002/decision";
@@ -35,6 +35,9 @@ test.describe("violations", () => {
     await byRepo.getByRole("button", { name: "View data" }).click();
     await expect(page).toHaveURL(/data=repos/);
     await expect(page.getByRole("dialog").getByRole("row")).toHaveCount(4);
+    // the bars' names are styled as links; the window's own buttons, which sit inside the same card, are not
+    await expect(page.getByRole("dialog").getByRole("button", { name: "CSV" })).toHaveCSS("text-decoration-line", "none");
+    await expect(page.getByRole("dialog").getByRole("button", { name: "CSV" })).not.toHaveCSS("border-top-width", "0px");
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "About rule" }).first().focus();
     await expect(page.getByRole("tooltip").filter({ hasText: "architecture rules file" }).first()).toBeVisible();
@@ -232,8 +235,30 @@ test.describe("cycles", () => {
     await expect(page.getByRole("dialog").getByRole("row").nth(3)).toContainText("yes");
   });
 
+  test("a cycle of many modules is drawn with every name clear of the others and inside the drawing", async ({ page, api }) => {
+    type Cycle = { members: string[]; edges: object[]; cuts: object[] };
+    for (const n of [8, 40]) {
+      const members = Array.from({ length: n }, (_, i) => `src/argus_lens/reconcile_${i}/openai_compat_${i}.py`);
+      const edges = members.map((from, i) => ({ from, to: members[(i + 1) % n], names: ["load"], lazy: false, implicit: false, sites: [`${from}:${i + 1}`] }));
+      api.answer("/audit/cycles/cyc-0005/proposal", { json: { ...fixture<Cycle>("structure/cycle-cyc-0005.json"), members, edges, cuts: [] } });
+      await page.goto("/ui/architecture/cycles/cyc-0005");
+      const graph = page.getByRole("img", { name: new RegExp(`^${n} modules and the ${n} imports between them`) });
+      await expect(graph.locator(".module")).toHaveCount(n);
+      const frame = await graph.evaluate((e) => { const b = e.getBoundingClientRect(); return { left: b.left, right: b.right }; });
+      const names = await graph.locator(".module text").evaluateAll((els) => els.map((e) => { const b = e.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom }; }));
+      for (const a of names) {
+        expect(a.left, `${n} modules`).toBeGreaterThanOrEqual(frame.left - 0.5);
+        expect(a.right, `${n} modules`).toBeLessThanOrEqual(frame.right + 0.5);
+      }
+      const over = names.flatMap((a, i) => names.slice(i + 1).filter((b) => a.left < b.right && b.left < a.right && a.top < b.bottom - 1 && b.top < a.bottom - 1));
+      expect(over, `${n} modules`).toEqual([]);
+    }
+  });
+
   test("the list charts cycles by repo and where the agents' proposals stand", async ({ page }) => {
     await page.goto("/ui/architecture/cycles");
+    // signal has no cycle to decide in this list, and wasn't read whole: the chart says so rather than leave it looking clean
+    await expect(page.getByText("The scan could not read all of signal: a count there may be short, or missing from this chart.")).toBeVisible();
     const proposals = page.locator("section.card").filter({ has: page.getByRole("heading", { name: "Proposals from agents" }) });
     await expect(proposals).toContainText("Ready to review");
     await expect(proposals).toContainText("No proposal");
@@ -311,6 +336,21 @@ test.describe("the ecosystem map", () => {
     await expect(page.locator(".map-legend")).toContainText("thicker link: found in more files");
     await page.getByRole("button", { name: "About the kinds of link" }).focus();
     await expect(page.getByRole("tooltip").filter({ hasText: "pipeline diagram" })).toBeVisible();
+  });
+
+  test("the connections download says Kind as the list does, and names a broken rule's pack", async ({ page }) => {
+    await page.goto("/ui/topology");
+    await page.getByRole("button", { name: "All connections" }).click();
+    const list = page.locator("section.card").filter({ has: page.getByRole("button", { name: "All connections" }) });
+    const onPage = list.locator("tbody tr").filter({ hasText: "imports argus_cortex" }).first();
+    await expect(onPage.getByRole("cell").nth(2)).toHaveText("imports argus_cortex");
+    await list.getByRole("button", { name: "Download these connections" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByRole("columnheader")).toHaveText([/^From/, /^To/, /^Kind/, /^Link type/, /^Pack/, /^Files/, /^Example/]);
+    const row = dialog.getByRole("row").filter({ hasText: "imports argus_cortex" }).first();
+    await expect(row.getByRole("cell").nth(2)).toHaveText("imports argus_cortex");
+    await expect(row.getByRole("cell").nth(3)).toHaveText("code imports");
+    await expect(dialog.getByRole("row").filter({ hasText: "call graph violation" }).getByRole("cell").nth(4)).toHaveText("pack-forge-arch-2");
   });
 
   test("a search lights its matches, shortens the list, and Enter opens the first", async ({ page }) => {
@@ -433,6 +473,21 @@ test("the wiki list counts what is stale, behind and dropped, and downloads", as
   await expect(page.getByRole("tooltip").filter({ hasText: "citation check removed" }).first()).toBeVisible();
   await page.getByRole("button", { name: "View data" }).click();
   await expect(page.getByRole("dialog").getByRole("row")).toHaveCount(4);
+});
+
+test("a wiki whose commit can't be compared with dev is not counted as up to date", async ({ page, api }) => {
+  type Home = { repos: { behind: boolean | null; commits: number | null; tip_sha: string | null }[] };
+  const home = fixture<Home>("wiki/home.json");
+  const unknown = { behind: null, commits: null, tip_sha: null };
+  api.answer("/audit/wiki", { json: { ...home, repos: home.repos.map((r, i) => (i === 0 ? r : { ...r, ...unknown })) } });
+  await page.goto("/ui/wiki");
+  const tile = page.locator(".kpi").filter({ hasText: "Behind dev" });
+  await expect(tile).toContainText("1");
+  await expect(tile).toContainText("of 1 compared with dev · 2 not known");
+  api.answer("/audit/wiki", { json: { ...home, repos: home.repos.map((r) => ({ ...r, ...unknown })) } });
+  await page.reload();
+  await expect(tile.locator(".value")).toHaveText("—");
+  await expect(tile).toContainText("of 0 compared with dev · 3 not known");
 });
 
 test("the MCP page counts read-only and state-changing tools, and folds each tool's arguments", async ({ page }) => {
