@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type Flow, fold, layout, lit, OTHER } from "./layout-flow";
+import { byModel, type Flow, fold, harnessOf, layout, lit, modelOf, OTHER, providerOf } from "./layout-flow";
 
 const f = (tier: Flow["tier"], agent: string, merger: string, packs: number): Flow => ({ tier, agent, merger, packs });
 const FLOWS = [f("LOW", "a", "person", 300), f("LOW", "a", "grant:g1", 40), f("HIGH", "b", "person", 1), f("MEDIUM", "b", "earned", 500),
@@ -59,4 +59,17 @@ it("a flow is lit when every part pointed at is its own", () => {
   expect(FLOWS.filter((x) => lit(x, { agent: "a" })).length).toBe(2);
   expect(FLOWS.filter((x) => lit(x, { agent: "a", merger: "person" })).length).toBe(1);
   expect(FLOWS.filter((x) => lit(x, null)).length).toBe(5);
+});
+
+it("names an agent by its model, whatever harness ran it, and adds the packs of one model", () => {
+  expect([modelOf("antigravity:gemini-4-neon"), modelOf("fix-loop:gemini-4-neon"), modelOf("bare")]).toEqual(["gemini-4-neon", "gemini-4-neon", "bare"]);
+  expect(harnessOf("fix-loop:gemini-4-neon")).toBe("fix-loop");
+  const merged = byModel([f("LOW", "antigravity:gemini-4-neon", "person", 30), f("LOW", "fix-loop:gemini-4-neon", "person", 12),
+    f("LOW", "fix-loop:gemini-4-neon", "earned", 3), f("MEDIUM", "cursor:grok-4.7", "person", 5)]);
+  expect(merged).toEqual([f("LOW", "gemini-4-neon", "person", 42), f("LOW", "gemini-4-neon", "earned", 3), f("MEDIUM", "grok-4.7", "person", 5)]);
+});
+
+it("knows who makes a model by its name", () => {
+  expect(["claude-opus-5.5", "claude-fable-5.2", "opus-demo", "grok-4.7", "gemini-helium", "gemini-3.5-flash-lite", "mystery-1"].map(providerOf))
+    .toEqual(["anthropic", "anthropic", "anthropic", "xai", "google", "google", "other"]);
 });

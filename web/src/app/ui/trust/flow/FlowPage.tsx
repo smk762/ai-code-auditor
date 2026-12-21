@@ -8,7 +8,7 @@ import { ago, int, plural, until } from "@/lib/format";
 import { useUrlState } from "@/lib/location";
 import { Code, NotYet, RankBadges } from "../parts";
 import { UnitDetail } from "../UnitDetail";
-import { BAR, type Bar, fold, type Hot, layout, lit, OTHER, TIERS, WIDTH, X } from "./layout-flow";
+import { BAR, type Bar, byModel, fold, harnessOf, type Hot, layout, lit, modelOf, OTHER, type Provider, providerOf, TIERS, WIDTH, X } from "./layout-flow";
 import "./flow.css";
 
 type Data = Json<"/audit/trust/flow.json">;
@@ -58,13 +58,29 @@ function exceptions(s: Standing | undefined, usual: string): string[] {
   ];
 }
 
+/** Simplified marks for who makes a model, drawn here (not the companies' own artwork): in the text colour, so the
+ *  tiers keep the only hues on the chart. */
+function Logo({ of, x, y, size = 17 }: { of: Provider; x: number; y: number; size?: number }) {
+  return (
+    <svg x={x} y={y} width={size} height={size} viewBox="0 0 24 24" className="logo" aria-hidden="true">
+      {of === "anthropic" && [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((i) => {
+        const a = (i * Math.PI) / 6, r = i % 2 ? 7.5 : 10.5;
+        return <line key={i} x1={12 + Math.cos(a) * 2.5} y1={12 + Math.sin(a) * 2.5} x2={12 + Math.cos(a) * r} y2={12 + Math.sin(a) * r} />;
+      })}
+      {of === "google" && <path d="M12 2C12.8 7.6 16.4 11.2 22 12C16.4 12.8 12.8 16.4 12 22C11.2 16.4 7.6 12.8 2 12C7.6 11.2 11.2 7.6 12 2Z" className="solid" />}
+      {of === "xai" && <path d="M4 4L20 20M20 4L13.2 10.8M4 20L9.2 14.8" />}
+      {of === "other" && <><rect x="5" y="5" width="14" height="14" rx="3" /><rect x="9.5" y="9.5" width="5" height="5" rx="1" /></>}
+    </svg>
+  );
+}
+
 type Tip = { x: number; y: number; title: string; lines: string[] };
 
 function Graph({ d, at, usual, panel }: { d: Data; at: Map<string, Standing>; usual: string; panel: ListPanel }) {
   const box = useRef<HTMLDivElement>(null);
   const [hot, setHot] = useState<Hot | null>(null);
   const [tip, setTip] = useState<Tip | null>(null);
-  const { flows, folded } = useMemo(() => fold(d.flows), [d]);
+  const { flows, folded } = useMemo(() => fold(byModel(d.flows)), [d]);
   const g = useMemo(() => layout(flows, d.grants.map((x) => `grant:${x.id}`)), [flows, d]);
 
   const point = (to: Hot, title: string, lines: string[]) => ({
@@ -75,13 +91,31 @@ function Graph({ d, at, usual, panel }: { d: Data; at: Map<string, Standing>; us
     },
     onMouseLeave: () => { setHot(null); setTip(null); },
   });
-  const ended = (agent: string) => TIERS.flatMap((t) => {
-    const r = d.results.find((x) => x.agent === agent && x.tier === t);
-    return r ? [`${t}: ${resultWords(r)}`] : [];
+  /** The agents running a model, here and in the table: one model in two harnesses is drawn as one. */
+  const running = (model: string) => [...new Set(d.flows.filter((f) => modelOf(f.agent) === model).map((f) => f.agent))];
+  const ended = (model: string) => TIERS.flatMap((t) => {
+    const mine = d.results.filter((x) => modelOf(x.agent) === model && x.tier === t);
+    const sum = Object.fromEntries(KEYS.map((k) => [k, mine.reduce((n, r) => n + r[k], 0)])) as Record<(typeof KEYS)[number], number>;
+    return mine.length ? [`${t}: ${resultWords({ agent: model, tier: t, ...sum })}`] : [];
   });
   const dim = (b: Bar) => !!hot && !flows.some((f) => f[b.column] === b.id && lit(f, hot));
-  const biggest = (agent: string) => TIERS.map((t) => ({ t, n: d.flows.filter((f) => f.agent === agent && f.tier === t).reduce((n, f) => n + f.packs, 0) }))
-    .sort((a, b) => b.n - a.n)[0]!.t;
+  /** The unit a model's name opens: its busiest agent's busiest tier. */
+  const busiest = (model: string) => {
+    const units = running(model).flatMap((a) => TIERS.map((t) => ({ unit: unitOf(a, t),
+      n: d.flows.filter((f) => f.agent === a && f.tier === t).reduce((n, f) => n + f.packs, 0) })));
+    return units.sort((a, b) => b.n - a.n)[0]!.unit;
+  };
+  /** What sets a model apart in a tier, once for the agents that share it; the harnesses are named when not all do. */
+  const marked = (model: string) => {
+    const members = running(model), found = new Map<string, { t: string; x: string; who: string[] }>();
+    for (const a of members) for (const t of TIERS) for (const x of exceptions(at.get(unitOf(a, t)), usual)) {
+      const one = found.get(`${t} ${x}`) ?? { t, x, who: [] };
+      one.who.push(harnessOf(a));
+      found.set(`${t} ${x}`, one);
+    }
+    return [...found.values()].sort((a, b) => TIERS.indexOf(a.t as never) - TIERS.indexOf(b.t as never))
+      .map((m) => `${SHORT[m.t]} ${m.x}${m.who.length < members.length ? ` (${m.who.join(", ")})` : ""}`);
+  };
 
   return (
     <div className="flow-graph" ref={box}>
@@ -89,13 +123,13 @@ function Graph({ d, at, usual, panel }: { d: Data; at: Map<string, Standing>; us
         <svg viewBox={`0 -30 ${WIDTH} ${g.height + 40}`} role="group" aria-label="Packs by tier, to the agents that claimed them, to who would merge their fixes. The table below has the same numbers.">
           <g className="heads">
             <text x={X.tier + BAR} y={-14} textAnchor="end">Risk tier</text>
-            <text x={X.agent} y={-14}>Agent</text>
+            <text x={X.agent} y={-14}>Model</text>
             <text x={X.merger} y={-14}>Who would merge it now</text>
           </g>
           <g className="ribbons">
             {g.ribbons.map((r) => (
               <path key={r.key} d={r.d} strokeWidth={r.width} className={`ribbon tier-${r.tier}${hot ? lit(r.hot, hot) ? " lit" : " dim" : ""}`}
-                {...point(r.hot, `${plural(r.packs, "pack")} · ${share(r.packs, g.total)}`, [`${r.tier} → ${r.hot.agent === OTHER ? "other agents" : r.hot.agent}`, `→ ${mergerWords(d, r.hot.merger).name}`])} />
+                {...point(r.hot, `${plural(r.packs, "pack")} · ${share(r.packs, g.total)}`, [`${r.tier} → ${r.hot.agent === OTHER ? "other models" : r.hot.agent}`, `→ ${mergerWords(d, r.hot.merger).name}`])} />
             ))}
           </g>
           {g.bars.map((b) => {
@@ -123,22 +157,23 @@ function Graph({ d, at, usual, panel }: { d: Data; at: Map<string, Standing>; us
               );
             }
             if (b.id === OTHER) return (
-              <g key={b.id} {...on} {...point({ agent: OTHER }, `${plural(folded.length, "other agent")}`, folded.map((f) => `${f.agent}: ${int(f.packs)}`))}>
+              <g key={b.id} {...on} {...point({ agent: OTHER }, plural(folded.length, "other model"), folded.map((f) => `${f.agent}: ${int(f.packs)}`))}>
                 {bar}
-                <text x={b.x + BAR + 8} y={mid - 3} className="name halo">{plural(folded.length, "other agent")}</text>
-                <text x={b.x + BAR + 8} y={mid + 12} className="halo">{int(b.packs)} · {share(b.packs, g.total)} · listed in the table</text>
+                <Logo of="other" x={b.x + BAR + 8} y={mid - 27} />
+                <text x={b.x + BAR + 8} y={mid + 1} className="name halo">{plural(folded.length, "other model")}</text>
+                <text x={b.x + BAR + 8} y={mid + 16} className="halo">{int(b.packs)} · {share(b.packs, g.total)} · listed in the table</text>
               </g>
             );
-            const marked = TIERS.flatMap((t) => exceptions(at.get(unitOf(b.id, t)), usual).map((x) => ({ t, x })));
             return (
-              <g key={b.id} {...on} {...point({ agent: b.id }, b.id, ended(b.id))}>
+              <g key={b.id} {...on} {...point({ agent: b.id }, b.id, [...running(b.id).map((a) => `run as ${a}`), ...ended(b.id)])}>
                 {bar}
-                <RowLink panel={panel} id={unitOf(b.id, biggest(b.id))} className="name-link">
-                  <text x={b.x + BAR + 8} y={mid - 3} className="name mono halo">{clip(b.id, 34)}</text>
+                <Logo of={providerOf(b.id)} x={b.x + BAR + 8} y={mid - 27} />
+                <RowLink panel={panel} id={busiest(b.id)} className="name-link">
+                  <text x={b.x + BAR + 8} y={mid + 1} className="name mono halo">{clip(b.id, 34)}</text>
                 </RowLink>
-                <text x={b.x + BAR + 8} y={mid + 12} className="halo">
+                <text x={b.x + BAR + 8} y={mid + 16} className="halo">
                   {int(b.packs)} · {share(b.packs, g.total)}
-                  {marked.map(({ t, x }) => <tspan key={t + x} className={`mark ${x.split(" ").at(-1)}`}>{`   ·  ${SHORT[t]} ${x}`}</tspan>)}
+                  {marked(b.id).map((m) => <tspan key={m} className={`mark ${/merge|grant|report|suspended|pinned/.exec(m)?.[0] ?? ""}`}>{`   ·  ${m}`}</tspan>)}
                 </text>
               </g>
             );
@@ -199,7 +234,7 @@ export function FlowPage() {
         {d && <Pick label="Repo" value={state.repo} onChange={(repo) => set({ repo })} options={d.repos} names={Object.fromEntries(Object.keys(d.repos).map((r) => [r, r]))} />}
       </PageHead>
       <div className="grid">
-        <Card title="Which packs go to which agents, and who merges" hint="A ribbon is as thick as its packs, in its tier&apos;s colour all the way across. Point at anything to follow it; an agent&apos;s name opens its rank. A pack two agents claimed counts for each.">
+        <Card title="Which packs go to which agents, and who merges" hint="A ribbon is as thick as its packs, in its tier&apos;s colour all the way across. Point at anything to follow it; a model&apos;s name opens its busiest agent&apos;s rank. A pack two agents claimed counts for each.">
           {d && <StaleNote error={error} />}
           {units.error && <p className="err" role="alert">Could not load the ranks: {units.error}</p>}
           {!d ? <NotYet error={error} /> : !d.flows.length ? <Empty>No agent claimed a pack{d.repo ? ` in ${d.repo}` : ""} in this window.</Empty> : (
@@ -207,6 +242,7 @@ export function FlowPage() {
               <Graph d={d} at={at} usual={usual} panel={panel} />
               <p className="hint flow-key">
                 {TIERS.map((t) => <span key={t}><i className={`tier-${t}`} />{t}</span>)}
+                <span>One model run by two harnesses (say Claude Code and the fix loop) is drawn once; the table splits them.</span>
                 <span>Every agent is at <Code>{usual}</Code> in every tier unless marked: <b>merge</b> the server merges its PRs,
                   {" "}<b>report</b> it opens none, ◆ a live grant, ‖ a suspension, • a pin</span>
               </p>

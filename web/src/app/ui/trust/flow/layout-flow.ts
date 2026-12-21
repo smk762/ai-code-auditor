@@ -17,12 +17,33 @@ export const WIDTH = 1000;
 export const BAR = 10;
 /** Each column's bar, and how much room a label beside it needs. */
 export const X: Record<Column, number> = { tier: 150, agent: 455, merger: 770 };
-const ROOM: Record<Column, number> = { tier: 44, agent: 38, merger: 52 };
+const ROOM: Record<Column, number> = { tier: 44, agent: 50, merger: 52 };
 const GAP: Record<Column, number> = { tier: 22, agent: 8, merger: 22 };
 const INK = 380; // px of bar for all packs together
 const THINNEST = 1.5;
 /** At most this many agents are drawn; past it the smallest fold into one "other" bar (the table lists them all). */
 export const MOST_AGENTS = 9;
+
+/** "antigravity:gemini-4-neon" → "gemini-4-neon": the model, whatever harness ran it. */
+export const modelOf = (agent: string) => agent.slice(agent.indexOf(":") + 1);
+export const harnessOf = (agent: string) => (agent.includes(":") ? agent.slice(0, agent.indexOf(":")) : "");
+
+export type Provider = "anthropic" | "xai" | "google" | "other";
+/** Who makes a model, from its name. */
+export const providerOf = (model: string): Provider =>
+  /claude|opus|sonnet|haiku|fable/i.test(model) ? "anthropic" : /grok/i.test(model) ? "xai" : /gemini/i.test(model) ? "google" : "other";
+
+/** The flows with each agent named by its model: one model run by two harnesses is one. */
+export function byModel(flows: readonly Flow[]): Flow[] {
+  const merged = new Map<string, Flow>();
+  for (const f of flows) {
+    const g = { ...f, agent: modelOf(f.agent) };
+    const k = `${g.tier} ${g.agent} ${g.merger}`;
+    const was = merged.get(k);
+    merged.set(k, was ? { ...was, packs: was.packs + g.packs } : g);
+  }
+  return [...merged.values()];
+}
 
 export const lit = (f: Pick<Flow, "tier" | "agent" | "merger">, hot: Hot | null) =>
   !hot || (Object.keys(hot) as Column[]).every((c) => hot[c] === f[c]);

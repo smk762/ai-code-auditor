@@ -31,3 +31,5 @@
 .flow-key { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: baseline; }
 .flow-key i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 5px; vertical-align: -2px; }
 .flow-key .tier-LOW { background: var(--LOW); } .flow-key .tier-MEDIUM { background: var(--MEDIUM); } .flow-key .tier-HIGH { background: var(--HIGH); }
+.flow-graph .logo { fill: none; stroke: var(--text-secondary); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.flow-graph .logo .solid { fill: var(--text-secondary); stroke-width: 1; }
