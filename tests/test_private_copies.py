@@ -6,6 +6,7 @@ exist (CI) there is nothing to leak and the test has nothing to compare.
 """
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
@@ -13,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = Path.home() / ".config" / "ai-code-auditor"
 MIN_LINE = 24       # shorter lines (braces, common words) say nothing about where a file came from
 SHARED_TO_FAIL = 3  # a tracked file holding this many private lines is a copy, or a quote of one
+# One JSON or YAML field, or a bare value: `"path": "auditor/x.py",` says only which of this repo's files a finding was in
+FIELD = re.compile(r'^(?:"?[\w.-]+"?\s*:\s*)?"?([^"\s]+?)"?,?$')
 
 
 def _private_lines() -> dict[str, str]:
@@ -80,6 +83,22 @@ def _text(f: Path) -> str:
         return raw.decode("latin-1")
 
 
+def _names_a_tracked_file(line: str, tracked: set[str]) -> bool:
+    """*line* is nothing but the path of a file this repo tracks (public already, so it can't say where a file came
+    from): a suite-rules baseline and a private scan both list findings by path."""
+    m = FIELD.match(line)
+    return bool(m) and m.group(1) in tracked
+
+
+def test_a_line_naming_only_a_tracked_file_is_not_private() -> None:
+    tracked = {"auditor/evidence.py", "docker-compose.yml"}
+    for line in ('"path": "auditor/evidence.py",', "file: docker-compose.yml", '"docker-compose.yml"'):
+        assert _names_a_tracked_file(line, tracked), line
+    for line in ('"path": "auditor/not_tracked.py",', '"title": "auditor/evidence.py leaks a token",',
+                 '"path": "auditor/evidence.py", "line": 12'):
+        assert not _names_a_tracked_file(line, tracked), line
+
+
 def _copied_lines(text: str, private: dict[str, str]) -> set[str]:
     """The distinct private lines *text* holds: one line repeated is one line, not a copy."""
     return {ln.strip() for ln in text.splitlines() if ln.strip() in private}
@@ -97,9 +116,12 @@ def test_a_copy_is_counted_by_distinct_lines_in_any_encoding(tmp_path: Path) -> 
 
 def test_no_tracked_file_copies_the_deny_list_or_the_gold_set() -> None:
     public = _public_by_gate()
-    private = {ln: src for ln, src in _private_lines().items() if ln not in public}
+    files = _tracked()
+    paths = {str(f.relative_to(ROOT)) for f in files}
+    private = {ln: src for ln, src in _private_lines().items()
+               if ln not in public and not _names_a_tracked_file(ln, paths)}
     copies = {}
-    for f in _tracked():
+    for f in files:
         if not f.is_file() or f.stat().st_size > 5_000_000:
             continue
         try:
