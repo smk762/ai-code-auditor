@@ -2,7 +2,7 @@
 
 A static replay of demo/tape/tape.json (scripts/record_demo_tape.py records it): a run page and one page per
 pack, with the shared design layer (vendor/dh, the strip pasted in). No inline script or style, so _headers'
-CSP allows only this origin. Before writing, every string on the tape goes through the opsec gate again, with
+CSP allows only this origin plus Cloudflare Web Analytics' beacon. Before writing, every string on the tape goes through the opsec gate again, with
 the deny-list when ``AI_AUDIT_OPSEC_DENYLIST`` names one (CI passes it as a secret); a hit stops the build, and
 so does a named deny-list that is missing, unreadable or empty.
 """
@@ -36,6 +36,8 @@ REPO_URL = "https://github.com/smk762/ai-code-auditor"
 DOCS_URL = "https://docs.dragonhound.dev/packages/auditor/"
 POST_URL = "https://dragonhound.dev/updates/2026-11-28-auditor-one-night/"
 ORIGIN = "https://auditor.dragonhound.dev"  # where the demo is served: link preview tags need absolute URLs
+BEACON_SCRIPT = "https://static.cloudflareinsights.com"
+BEACON_REPORT = "https://cloudflareinsights.com"
 OG_IMAGE_ALT = ("The Auditor demo in dark mode: 27 tiles, one per finding, 11 green for fixes proven by a failing test, "
                 "1 blue test-only, 10 amber resolved on a waiver and 5 dashed for wrong findings, above a timeline from "
                 "the nightly scan to the merged pull request")
@@ -410,7 +412,8 @@ def build(out: Path, tape: dict) -> None:
     (out / "robots.txt").write_text(f"User-agent: *\nAllow: /\n\nSitemap: {ORIGIN}/sitemap.xml\n", encoding="utf-8")
     (out / "_headers").write_text(
         "/*\n"
-        "  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+        f"  Content-Security-Policy: default-src 'self'; script-src 'self' {BEACON_SCRIPT}; style-src 'self'; "
+        f"img-src 'self' data:; connect-src 'self' {BEACON_REPORT}; "
         "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\n"
         "  X-Content-Type-Options: nosniff\n"
         "  Referrer-Policy: strict-origin-when-cross-origin\n"

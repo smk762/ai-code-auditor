@@ -34,6 +34,19 @@ release.
 reverted, 0 of the 20 needed). 2.6% of 2,789 resolved issues came back; 2.5% of 2,394 resolutions in 14 days ran no tests
 and 9.4% were waived. The exit criteria are not met. [Every gate, and what they don't prove](#how-it-checks-itself).
 
+## What it catches
+
+Static checkers are fast, deterministic and cheap, and this tool runs Bandit and Semgrep as part of its own scan. It
+adds a model review for cross-function bugs and design drift, turns each finding into a work pack, and requires a
+failing-before / passing-after test in `validate_patch` before a bug or security pack resolves.
+
+| Tool | What it checks | Speed & cost | False positives & evidence |
+|---|---|---|---|
+| **ai-code-auditor** | Nightly scans combining Bandit, Semgrep and model review (logic bugs, security issues, module cycles, structural drift) | Minutes per repo; model API spend (cached per code unit) or local Ollama | On one public repo ([demo](https://auditor.dragonhound.dev/)), 22 of 27 findings were real and 5 were wrong; a 10 Dec hand-check found at least 18 of 40 "proven" bugs were not hittable in practice, driving stricter pruning. `validate_patch` requires a test that fails before the fix and passes after (or a recorded waiver) |
+| **Bandit** | Python AST security patterns (e.g. `shell=True`, weak hashes, unsafe YAML) | Seconds; local, free | Deterministic rules; no cross-file flow or fix verification. Run inside `ai-code-auditor` |
+| **Ruff** | Python linting, formatting and fast rule-based checks (unused code, bugbear, security rules) | Milliseconds; local, free | Very low false-positive rate on style and local patterns; no whole-function semantic review or fix proof |
+| **Skylos** | Static dead-code and security/quality analysis (Python, TypeScript, Go) | Seconds; local, free | Deterministic AST/call-graph rules; catches unreachable code and known patterns without model review or test-backed fix proof |
+
 ## From finding to resolved pack
 
 ```mermaid
