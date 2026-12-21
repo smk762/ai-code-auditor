@@ -59,11 +59,18 @@ def test_a_kept_pass_is_reused_for_the_same_key_with_when_and_where_it_ran(tmp_p
     {"repo": "other"}, {"base": SimpleNamespace(sha="c" * 40, prefix="")}, {"pinned": True},
     {"base": SimpleNamespace(sha=SHA, prefix="svc")}, {"patch": FIX + NEW_TEST}, {"timeout_s": 300},
     {"repo_cfg": {"name": "mono", "path": "/elsewhere"}}, {"caller": "agent:codex|codex|def"},
-    {"caller": "job:host:jobs||"},
-], ids=["repo", "commit", "pinned", "prefix", "patch", "timeout", "repo_cfg", "another-agent", "the-job"])
+    {"caller": "job:host:jobs||"}, {"python": "3.12"},
+], ids=["repo", "commit", "pinned", "prefix", "patch", "timeout", "repo_cfg", "another-agent", "the-job",
+        "requested-python"])
 def test_any_change_in_the_key_is_a_miss(tmp_path, change) -> None:
     assert _kept(tmp_path).put(_passed(), [_env()])
     assert _kept(tmp_path, **change).get() is None
+
+
+def test_no_requested_python_keeps_the_key_every_kept_run_has(tmp_path) -> None:
+    """#1484: the python part joins the key only when a request chose one, so no kept run went stale."""
+    assert _kept(tmp_path).put(_passed(), [_env()])
+    assert _kept(tmp_path, python="").get() is not None
 
 
 def test_a_lone_surrogate_in_the_repr_fallback_still_digests(tmp_path) -> None:

@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import time
 from collections import Counter
+from contextvars import ContextVar, Token
 from pathlib import Path
 from typing import Any, Callable
 
@@ -933,28 +934,28 @@ def test_python(root: Path, here: str = "") -> tuple[str, str]:
     review-key test reads 3.12+'s f-string tokens; the image has run CI's pin since #557). Else the
     image's own interpreter when it satisfies the project's ``requires-python`` (or the project declares
     none): nothing to download, and envs keep their cache keys. Otherwise the oldest minor version that satisfies it, which is what a project's
-    CI most often tests first (#141)."""
+    CI most often tests first (#141). After :func:`set_requested_python`, that request's version wherever
+    ``requires-python`` allows it."""
     import sys
-
-    from packaging.specifiers import InvalidSpecifier, SpecifierSet
 
     here = here or f"{sys.version_info[0]}.{sys.version_info[1]}"
     spec_text = requires_python(root)
+    asked = _REQUESTED_PYTHON.get()
+    if asked and asked in TEST_PYTHONS and _fits(spec_text, asked):
+        return asked, ""  # the request's (#1484); a sub-project its requires-python rules out keeps its own pick
     use_ci = _use_ci_python()
     if not spec_text:
         ci = ci_python(root) if use_ci else ""
         return (ci if ci in TEST_PYTHONS else here), ""
+    from packaging.specifiers import InvalidSpecifier, SpecifierSet
+
     try:
-        spec = SpecifierSet(spec_text)
+        SpecifierSet(spec_text)
     except InvalidSpecifier:
         return here, ""  # an unreadable spec: keep the old behaviour rather than refuse
 
-    # Patch releases a spec may name (``==3.11.4``, ``>=3.10.2,<3.10.8``), not just X.Y.0 and X.Y.99.
-    named = {s.version for s in spec if "*" not in s.version}
-
     def fits(minor: str) -> bool:
-        probes = {f"{minor}.{patch}" for patch in range(100)} | {v for v in named if v.startswith(f"{minor}.")}
-        return any(spec.contains(v) for v in probes)
+        return _fits(spec_text, minor)
 
     ci = ci_python(root) if use_ci else ""
     if ci and ci != here and ci in TEST_PYTHONS and fits(ci):
@@ -988,6 +989,68 @@ def ci_python(root: Path) -> str:
                 return ""
             found.add(f"{m.group(1)}.{m.group(2)}")
     return found.pop() if len(found) == 1 else ""
+
+
+# ``python-version:`` / ``python-versions:`` with its inline value (``"3.12"``, ``["3.12", "3.13"]``,
+# ``'["3.12", "3.13"]'``, argus-ci's input) or none, then any block-list items under it (``- "3.12"``).
+_CI_PYTHONS_RE = re.compile(r"^([ \t]*)-?[ \t]*python-versions?[ \t]*:[ \t]*([^\n#]*)((?:\n\1[ \t]+-[ \t]*[^\n]*)*)",
+                             re.M)
+
+
+def ci_pythons(root: Path) -> list[str]:
+    """Every minor version (``3.12``) a ``python-version`` or ``python-versions`` in *root*'s CI workflows
+    names, matrices and argus-ci's list input included, oldest first. A value that is an expression
+    (``${{ matrix.python-version }}``) names none."""
+    found: set[str] = set()
+    for text in _workflow_texts(root):
+        for _indent, inline, block in _CI_PYTHONS_RE.findall(text):
+            for m in re.finditer(r"(?<![\d.])(\d+)\.(\d+)(?:\.\d+)?(?![\d.])", f"{inline}\n{block}"):
+                found.add(f"{m.group(1)}.{m.group(2)}")
+    return sorted(found, key=lambda v: tuple(int(p) for p in v.split(".")))
+
+
+# The Python one validate_patch request asked for (#1484): every test env that request builds uses it, the
+# suite's and the repro's, so the two never run on different interpreters. "" (the default): test_python's own pick.
+_REQUESTED_PYTHON: ContextVar[str] = ContextVar("requested_python", default="")
+
+
+def set_requested_python(minor: str) -> Token[str]:
+    """Run this context's test envs on *minor* (checked first by :func:`python_choice_error`) until
+    :func:`reset_requested_python` with the token; "" changes nothing."""
+    return _REQUESTED_PYTHON.set(minor)
+
+
+def reset_requested_python(token: Token[str]) -> None:
+    _REQUESTED_PYTHON.reset(token)
+
+
+def python_choice_error(root: Path, minor: str) -> str:
+    """Why *root*'s tests may not run on *minor*, or "" when they may: it must be a version the repo's own CI
+    tests and its ``requires-python`` allows. Any other would prove what CI never checks."""
+    if minor not in TEST_PYTHONS:
+        return f"python {minor!r} is not one validate_patch can provide ({', '.join(TEST_PYTHONS)})"
+    ci = ci_pythons(root)
+    if minor not in ci:
+        named = ", ".join(ci) or "none"
+        return f"the repo's CI doesn't test Python {minor} (its workflows name: {named})"
+    if not _fits(requires_python(root), minor):
+        return f"Python {minor} is outside the repo's requires-python {requires_python(root)!r}"
+    return ""
+
+
+def _fits(spec_text: str, minor: str) -> bool:
+    """Whether some ``minor.patch`` satisfies *spec_text* (none, or an unreadable one, allows every version)."""
+    from packaging.specifiers import InvalidSpecifier, SpecifierSet
+
+    if not spec_text:
+        return True
+    try:
+        spec = SpecifierSet(spec_text)
+    except InvalidSpecifier:
+        return True
+    named = {s.version for s in spec if "*" not in s.version}
+    probes = {f"{minor}.{patch}" for patch in range(100)} | {v for v in named if v.startswith(f"{minor}.")}
+    return any(spec.contains(v) for v in probes)
 
 
 def _uv() -> str:
