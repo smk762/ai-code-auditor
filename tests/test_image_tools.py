@@ -61,7 +61,7 @@ def test_semgrep_never_runs_auto_config_with_metrics_off(monkeypatch) -> None:
 
 def test_scanners_are_found_beside_the_interpreter_when_the_unit_path_lacks_the_venv(tmp_path: Path, monkeypatch) -> None:
     # systemd user units get a PATH without .venv/bin: the nightly repo-run --batch found no semgrep and returned no
-    # semgrep findings silently, until the watchdog's canary (#364) said "not installed" on its first timer run.
+    # semgrep findings silently, before the watchdog's canary (#364) reported "not installed" on its first timer run.
     from auditor import static_tools
 
     fake = tmp_path / "semgrep"
