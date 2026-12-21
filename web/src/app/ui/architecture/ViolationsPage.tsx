@@ -21,7 +21,7 @@ const TOP = 12; // as many bars as read at a glance; the rest are in the table b
 type Count = { name: string; count: number };
 const COUNTS = (what: string, name: (c: Count) => string): Column<Count>[] => [
   { key: "name", label: what, value: name },
-  { key: "count", label: "Violations", num: true, term: "violation" },
+  { key: "count", label: "Violations", num: true, term: "architecture_violation" },
 ];
 const ranked = (counts: Record<string, number>): Count[] =>
   Object.entries(counts).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
@@ -80,7 +80,7 @@ export function ViolationsPage() {
           </Card>
         </Grid>
       )}
-      <Card title={data?.source ? "Violations" : undefined} term="violation"
+      <Card title={data?.source ? "Violations" : undefined} term="architecture_violation"
         hint={<>Each is filed as a pack; the run closes it once it no longer finds the violation. The rules are in <span className="mono">config/architecture_rules.yaml</span>.</>}>
         {data && <StaleNote error={error} />}
         {!data ? <Waiting error={error} /> : !data.source ? <Empty>No architecture report yet: it is written by the ecosystem run.</Empty> : (

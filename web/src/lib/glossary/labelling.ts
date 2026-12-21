@@ -31,7 +31,7 @@ export const LABELLING = {
   label_precision: "Of the items labelled real or not real, the share labelled real. Skips are left out.",
   // auditor/harm_labels.py, auditor/autonomy.py
   harm_candidate: "A merged agent pull request with a later fix commit that names it. A person says whether it broke something, only partly fixed its own bug, or was matched by mistake.",
-  harm_run: "How many of a unit's mature verified pull requests in a row did no harm. A harmful label restarts it.",
+  harm_run: "How many mature verified pull requests in a row a unit has merged with no harm, counted since its last harm.",
   // auditor/repro_fidelity.py, auditor/evidence.py
   evidence_bar: "The server's check that a fix shows what its pack requires before the pack resolves. These labels measure whether the tests it accepted exercise the bug.",
   adjacent_test: "A test of the right code but the wrong property: it checks something near the finding, not the finding.",

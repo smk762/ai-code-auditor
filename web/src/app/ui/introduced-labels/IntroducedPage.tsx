@@ -75,8 +75,8 @@ export function IntroducedPage() {
   );
 }
 
-// The scale runs a little past 100%, so a dot at 100% is drawn whole instead of cut in half by the chart's edge.
-const EDGE = 1.04;
+// The scale runs a step past 100%, so a dot at 100% is drawn whole instead of cut in half by the chart's edge.
+const EDGE = 1.2;
 type Line = { name: string; c: Counts };
 const LINES: Column<Line>[] = [
   { key: "name", label: "Group" },
@@ -101,7 +101,7 @@ function Precision({ s }: { s: Summary }) {
       <p><b>{pct(s.precision)}</b> <span className="muted">(95% Wilson {ci(s.ci95)})</span></p>
       <p className="muted">{int(s.labelled)} labelled · sample {int(s.sample)} of {int(s.population)} open introduced MEDIUM+ diff-audit packs. Precision = real / (real + not real).</p>
       <Chart label="Precision of introduced findings with its 95% interval, for all labels, by severity and by who wrote the line; n is the labels that count. The same numbers are in the table behind “View data”."
-        spec={dotInterval({ max: EDGE, tick: (n) => (n > 1 ? "" : pct(n)), rows: lines.map((l) => ({ label: l.name, rate: l.c.precision, lower: l.c.ci95?.[0] ?? null, upper: l.c.ci95?.[1] ?? null, n: l.c.real + l.c.not_real })) })} />
+        spec={dotInterval({ max: EDGE, tick: (n) => (n > 1.001 ? "" : pct(n)), rows: lines.map((l) => ({ label: l.name, rate: l.c.precision, lower: l.c.ci95?.[0] ?? null, upper: l.c.ci95?.[1] ?? null, n: l.c.real + l.c.not_real })) })} />
       <div className="chart-foot">
         <div>A dot is the share labelled real; the bar behind it is the range the true share plausibly lies in. No dot: nothing counted yet.</div>
         <ViewData id="precision" title="Precision so far" columns={LINES} rows={lines} keyOf={(l) => l.name} note="Labels on introduced findings, by severity and by who wrote the line" />

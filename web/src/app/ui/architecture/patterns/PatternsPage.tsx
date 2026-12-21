@@ -30,10 +30,10 @@ export function PatternsPage() {
               <div className="table-wrap"><table>
                 <thead><tr>
                   <Th term="pattern_proposal">Pattern</Th>
-                  <Th info="Where the proposal stands, as the pattern report records it.">Status</Th>
-                  <Th info="The part of the code the pattern is about, such as logging or error handling.">Domain</Th>
+                  <Th info="The proposal's status, as the pattern report gives it.">Status</Th>
+                  <Th info="The area the run filed the pattern under.">Domain</Th>
                   <Th info="What the run suggests every repo does.">Recommendation</Th>
-                  <Th info="What could go wrong in making it the standard, as the run judged it.">Risk</Th>
+                  <Th info="The run's note on the risk of standardising it.">Risk</Th>
                 </tr></thead>
                 <tbody>
                   {rows.map((p, i) => (

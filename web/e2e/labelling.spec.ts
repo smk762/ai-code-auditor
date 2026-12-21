@@ -346,7 +346,7 @@ test("a desk shows how far the labels are toward what is needed, and explains it
   await page.goto("/ui/outcome-labels");
   await expect(page.locator("header.page").getByRole("img", { name: "1 of the 50 labels needed" })).toBeVisible();
   await page.getByRole("button", { name: "About outcome cause" }).focus();
-  await expect(page.getByRole("tooltip").filter({ hasText: "these labels measure the rules" })).toBeVisible();
+  await expect(page.getByRole("tooltip").filter({ hasText: "pack ended unverified" })).toBeVisible();
 });
 
 test("harm: waiting ones first, labelled ones on request, and a PR link only when it is https", async ({ page }) => {
