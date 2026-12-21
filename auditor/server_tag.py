@@ -240,7 +240,9 @@ class GitHubTagHub(server_merge.GitHubRest):
 
     def contains(self, slug: str, head: str, base: str) -> bool:
         """Whether *head* has *base* in its history (the compare API: *head* is ahead of *base*, or is it)."""
-        got = self._call("GET", f"/repos/{slug}/compare/{quote(base, safe='')}...{quote(head, safe='')}") or {}
+        # per_page=1: only the status is read, so no need for GitHub to page out the commits in between.
+        got = self._call("GET", f"/repos/{slug}/compare/{quote(base, safe='')}...{quote(head, safe='')}"
+                                "?per_page=1") or {}
         status = str(got.get("status") or "")
         if status in ("ahead", "identical"):
             return True

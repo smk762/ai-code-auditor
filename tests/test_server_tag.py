@@ -744,6 +744,23 @@ def test_the_tag_code_path_calls_no_merge_api(world, monkeypatch, level: str) ->
     assert "PUT" not in {m for m, _ in router.seen}
 
 
+@pytest.mark.parametrize("status,want", [("ahead", True), ("identical", True), ("behind", False),
+                                         ("diverged", False), ("", None)])
+def test_the_real_hub_reads_containment_from_the_compare_status(monkeypatch, status: str, want) -> None:
+    """The real hub's contains: compare rc...head, one commit a page; ahead or identical contains, behind or diverged
+    doesn't, and no status raises (the route refuses it as forge_unreadable)."""
+    seen: list[str] = []
+    gh = REAL_HUB(READ_SECRET)
+    monkeypatch.setattr(gh, "_send", lambda token, method, path, body, accept: seen.append(path) or
+                        ({"status": status} if status else {}))
+    if want is None:
+        with pytest.raises(ValueError):
+            gh.contains("owner/demo", DEV_TIP, AGED)
+    else:
+        assert gh.contains("owner/demo", DEV_TIP, AGED) is want
+    assert seen == [f"/repos/owner/demo/compare/{AGED}...{DEV_TIP}?per_page=1"]
+
+
 def test_the_tag_route_holds_no_merge_call_in_its_source() -> None:
     src = Path(server_tag.__file__).read_text(encoding="utf-8")
     assert "/merge" not in src and ".merge(" not in src and "GitHubMergeHub" not in src
