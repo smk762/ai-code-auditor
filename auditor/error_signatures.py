@@ -6,15 +6,15 @@ those in a row end the provider's night, and the reason sits in per-session trac
 page lists the errors sessions ended in (``auditor/provider_errors.py``, the page half of #613); this is the other
 half, with no model:
 
-- :func:`signature` is an error text with what varies masked. The masking is the night page's
-  (:func:`provider_errors.signature`: one masker, so a notice and the page name a fault the same way); what is added
-  here is the fix loop's own refusals of a tool call, which name a path or a pattern where no mask can tell it from
-  a word (:data:`_TOOL_TEXTS`).
-- :func:`session_signatures` gives a session's signatures: the error it ended in (``end``: the run log's ``error``
-  as the night page reads it, so not an end at the session's own limit; with the reply's shape when the model went
-  silent), each tool call the loop couldn't read as a call (``call``: no such tool, arguments that aren't a JSON
-  object or don't fit the tool) and each call a tool refused (``tool``: a path that isn't there, a pattern git can't
-  read). The last are the model's own slips: counted, never told.
+- :func:`signature` is an error text with what varies masked: ids, quoted values, file paths, query strings, amounts
+  and numbers (an HTTP status stays). The night page reads it from here: one masker, so a notice and the page name
+  a fault the same way. The fix loop's own refusals of a tool call name a path or a pattern where no mask can tell
+  it from a word, so those are masked by where it stands (:data:`_TOOL_TEXTS`).
+- :func:`session_signatures` gives a session's signatures: the error it ended in (``end``: the run log's ``error``,
+  by :func:`ended_in`, so not an end at the session's own limit; with the reply's shape when the model went
+  silent), each tool call the loop couldn't run as a call (``call``: no such tool, arguments that aren't a JSON
+  object, don't fit the tool or leave out what it needs) and each call a tool refused (``tool``: a path that isn't
+  there, a pattern git can't read). The last are the model's own slips: counted, never told.
 - :func:`observe` is called for every session the pack loop writes to its run log (a pack's, a CI fix, a review).
   It appends the session's signatures to ``pack_loop/error_signatures.jsonl`` (append-only; one line per session and
   signature, with its count) and sends the status webhooks a ``notice`` for each ``end`` or ``call`` signature its
@@ -43,7 +43,7 @@ from typing import Any
 
 from argus_cortex.fs import PathRefused, safe_name
 
-from auditor import provider_errors
+from auditor.git_ops import redact_secrets
 from auditor.providers import provider_of
 
 logger = logging.getLogger(__name__)
@@ -54,11 +54,27 @@ LOG_NAME = "error_signatures.jsonl"
 WINDOW_DAYS = 30   # a signature its provider hasn't shown for this long is new again
 MAX_NOTICES = 5    # new-signature notices per provider and night: past it they are logged and counted, not sent
 TOLD = ("end", "call")  # the kinds a new signature of is told; ``tool`` is the model's slip with a tool that works
-# fix_loop.converse's refusals of a call it couldn't run as one, as they open (test_error_signatures holds them to
-# the loop's own words): the signs of a provider whose tool calls changed shape
-CALL_SHAPE = ("no such tool", "arguments are not JSON", "arguments must be a JSON object", "bad arguments")
+# The fix loop's refusals of a call it couldn't run as one (test_error_signatures holds them to the loop's own
+# words): no such tool, arguments it can't read, an argument the tool needs left out. The signs of a provider whose
+# tool calls changed shape; none was seen in the 314 refused calls of 17 real nights but one made-up tool name.
+CALL_SHAPE = re.compile(r"no such tool|arguments are not JSON|arguments must be a JSON object|bad arguments"
+                        r"|\w+ is required, as a string")
 ENDED = re.compile(r"^session ended on (\w+)")  # fix_loop's End outcome, as the run log's ``error`` opens
+MAX_TEXT = 200
+# How a session says it reached a limit: the fix loop's ends (auditor/fix_loop.py: converse) and Claude Code's.
+AT_LIMIT = frozenset({"error_turns", "error_budget", "error_tool_bytes", "error_timeout", "error_max_turns",
+                      "error_max_budget_usd"})
 _LOCK = threading.Lock()
+
+_MASKS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(https?://[^\s?#'\"]+)[?#][^\s'\"]*"), r"\1"),
+    (re.compile(r"(?<!\w)'[^']*'(?!\w)|\"[^\"]*\""), "'…'"),
+    (re.compile(r"(?<![\w:/.])~?/(?:[\w.@+-]+/)+[\w.@+-]*"), "<path>"),
+    (re.compile(r"\b(?=[\w-]*\d)[A-Za-z0-9_-]{20,}\b|\b(?=[0-9a-f]*\d)[0-9a-f]{8,}\b"), "<id>"),
+)
+_NUMBER = re.compile(r"(?<![\w.<-])\d[\d,]*(?:\.\d+)?(?=(?:ms|s|k|M)?\b)(?!-)")
+_STATUS = re.compile(r"[45]\d\d")
+_BOX_NOTE = re.compile(r"(?:^|; )agent box kept at .*", re.DOTALL)  # pack_loop.work_one's, after any error
 
 # The fix loop's refusals of a tool call (conductor/hunter_tools.py, auditor/fix_loop.py), each with what it names
 # masked by where it stands: a bare ``venv`` or ``docs`` is a path only there, the model's grep pattern may hold any
@@ -80,15 +96,31 @@ _TOOL_TEXTS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 
 def signature(text: Any) -> str:
-    """*text* (a session's end, a tool call's refusal) with what varies masked. "" for no text."""
-    line = next((ln.strip() for ln in str(text or "").splitlines() if ln.strip()), "")
-    if not line:
-        return ""
+    """The first line of an error (a session's end, a tool call's refusal), with what differs between two runs of
+    the same fault masked. The night page's text for it, and the notice's."""
+    line = next((ln for ln in (ln.strip() for ln in redact_secrets(str(text or "")).splitlines()) if ln),
+                "no error text")
     for pattern, put in _TOOL_TEXTS:
         line, n = pattern.subn(put, line, count=1)
         if n:
             break
-    return provider_errors.signature(line)
+    for pattern, put in _MASKS:
+        line = pattern.sub(put, line)
+    line = _NUMBER.sub(lambda m: m.group(0) if _STATUS.fullmatch(m.group(0)) else "<n>", line)
+    return line if len(line) <= MAX_TEXT else line[:MAX_TEXT - 1] + "…"
+
+
+def ended_in(row: dict[str, Any]) -> tuple[str, str]:
+    """How a run-log line's session ended: ``("limit", "")`` at one of its own limits, ``("error", text)`` in an
+    error (the text without the loop's note of where it kept the box, "" when the line gives none), else
+    ``("ok", "")``. A CI-fix line has no ``subtype``: the fix loop's end at a limit is read from its ``error``."""
+    error = str(row.get("error") or "")
+    ended = ENDED.match(error)
+    subtype = str(row.get("subtype") or "") or (f"error_{ended.group(1)}" if ended else "")
+    if row.get("limited") or subtype in AT_LIMIT:
+        return "limit", ""
+    error = _BOX_NOTE.sub("", error)
+    return ("error", error) if error or row.get("is_error") else ("ok", "")
 
 
 def _shape(trace: Iterable[Any]) -> str:
@@ -103,29 +135,19 @@ def _shape(trace: Iterable[Any]) -> str:
 
 def session_signatures(row: dict[str, Any], trace: Iterable[Any] = ()) -> list[tuple[str, str, int]]:
     """``(kind, signature, count)`` for one session: its run-log *row* and its fix-loop *trace* rows, when it has
-    one. ``end`` is the error the session ended in, when it did (:func:`provider_errors.ended_in`); ``call`` and
+    one. ``end`` is the error the session ended in, when it did (:func:`ended_in`); ``call`` and
     ``tool`` are one kind of refused tool call, with how many of them."""
     trace = [r for r in trace if isinstance(r, dict)]
     out: list[tuple[str, str, int]] = []
-    how, error = _ended_in(row)
+    how, error = ended_in(row)
     if how == "error":
-        end = signature(error) or f"no error text ({row.get('subtype') or 'no subtype'})"
+        end = signature(error) if error.strip() else f"no error text ({row.get('subtype') or 'no subtype'})"
         ended = ENDED.match(error)
         shape = _shape(trace) if ended and ended.group(1) == "silent" else ""
         out.append(("end", f"{end} [{shape}]" if shape else end, 1))
-    tools = Counter(s for s in (signature(r.get("error")) for r in trace if r.get("error") and r.get("tool") is not None)
-                    if s)
-    out += [("call" if s.startswith(CALL_SHAPE) else "tool", s, n) for s, n in sorted(tools.items())]
+    tools = Counter(signature(r["error"]) for r in trace if r.get("error") and r.get("tool") is not None)
+    out += [("call" if CALL_SHAPE.match(s) else "tool", s, n) for s, n in sorted(tools.items())]
     return out
-
-
-def _ended_in(row: dict[str, Any]) -> tuple[str, str]:
-    """:func:`provider_errors.ended_in`, for a CI-fix line too: it has no ``subtype``, so the fix loop's end at one
-    of the session's own limits is read from its ``error``."""
-    ended = ENDED.match(str(row.get("error") or ""))
-    if ended and not row.get("subtype") and f"error_{ended.group(1)}" in provider_errors.AT_LIMIT:
-        return "limit", ""
-    return provider_errors.ended_in(row)
 
 
 def _trace(output_dir: Path, session: str) -> list[Any]:
@@ -168,13 +190,12 @@ def _ran(row: dict[str, Any]) -> bool:
     return bool(row.get("started_at")) and not row.get("preflight") and row.get("action", "fix") != "none"
 
 
-def _rows(output_dir: Path, row: dict[str, Any], *, new: set[tuple[str, str]] = frozenset()) -> list[dict[str, Any]]:
+def _rows(output_dir: Path, row: dict[str, Any]) -> list[dict[str, Any]]:
     model = str(row.get("model") or "")
     provider = provider_of(model) if model else ""
     session = str(row.get("session_id") or "")
     return [{"night": str(row.get("started_at") or "")[:10], "provider": provider, "model": model,
-             "agent": str(row.get("agent") or ""), "kind": kind, "signature": sig, "n": n, "session": session,
-             **({"new": True} if (kind, sig) in new else {})}
+             "agent": str(row.get("agent") or ""), "kind": kind, "signature": sig, "n": n, "session": session}
             for kind, sig, n in session_signatures(row, _trace(output_dir, session))]
 
 
@@ -271,7 +292,8 @@ def observe(output_dir: str | Path, row: dict[str, Any], *,
 
 
 def night_counts(output_dir: str | Path, night: str) -> dict[str, dict[str, Any]]:
-    """*night*'s table per provider: ``sessions`` and how many ended in an ``error`` (from the run logs), and ``signatures``: ``{(kind, signature): {"n", "sessions", "models", "first_seen", "new"}}`` from the log,
+    """*night*'s table per provider: ``sessions`` and how many ended in an ``error`` (from the run logs), and
+    ``signatures``: ``{(kind, signature): {"n", "sessions", "models", "first_seen", "new"}}`` from the log,
     ``first_seen`` being the first night the log holds it for the provider."""
     out = Path(output_dir)
     table: dict[str, dict[str, Any]] = {}
@@ -285,7 +307,7 @@ def night_counts(output_dir: str | Path, night: str) -> dict[str, dict[str, Any]
         model = str(row.get("model") or "")
         t = of(provider_of(model) if model else "")
         t["sessions"] += 1
-        t["error"] += _ended_in(row)[0] == "error"
+        t["error"] += ended_in(row)[0] == "error"
     first: dict[tuple[Any, ...], str] = {}
     log = read(out)
     for r in log:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -193,8 +194,9 @@ def test_one_cause_with_another_number_id_or_tail_is_one_signature(one: str, oth
     assert es.signature(one) == es.signature(other) != ""
 
 
-def test_no_text_is_no_signature() -> None:
-    assert es.signature("") == es.signature(None) == es.signature("  \n ") == ""
+def test_no_text_is_said_and_makes_no_tool_signature() -> None:
+    assert es.signature("") == es.signature(None) == es.signature("  \n ") == "no error text"
+    assert es.session_signatures({}, [{"tool": "grep", "error": ""}, {"tool": "grep"}]) == []
 
 
 # ── a provider that changes its tool-call format ─────────────────────────────
@@ -230,56 +232,85 @@ class Provider:
         return Resp()
 
 
-def _session(out: Path, session: str, provider: Provider, monkeypatch, night: str = "2026-12-22") -> dict[str, Any]:
-    """One fix-loop session against *provider*, through the loop's own turn, tool dispatch and trace; the run-log
-    row the pack loop would write for it."""
-    monkeypatch.setenv("XAI_API_KEY", "xk-" + "s" * 30)
-    chat = fix_loop.Chat(model=GROK, agent=AGENT, session=session, budget_usd=5, lane="pack_loop", note="n",
-                         messages=[{"role": "user", "content": "fix it"}], post=provider)
-    end = fix_loop.converse(chat, [], {"read_file": lambda a: f"text of {a['path']}",
-                                       "give_up": lambda a: fix_loop.End("gave_up", "can't")})
-    decided = end.outcome == "gave_up"
-    error = "" if decided else f"session ended on {end.outcome}: {end.detail}"[:300]
-    fix_loop._write_trace(out, session, chat, pack="p1", repo="r", result="RESULT: p1 none", error=error)
-    return {"started_at": f"{night}T19:00:00+00:00", "model": GROK, "agent": AGENT, "session_id": session,
-            "is_error": bool(error), "error": error, "subtype": "" if decided else f"error_{end.outcome}"}
+GIVE_UP = {"category": "false_positive", "message": "pages() already rounds up on dev."}
+
+
+class Api:
+    """The audit API a session talks to: it claims, reads its brief and gives up."""
+
+    def claim(self, pack_id: str) -> None:
+        return None
+
+    def brief(self, pack_id: str) -> str:
+        return "# p1\nOff-by-one in pkg/m.py."
+
+    def feedback(self, *_a: Any) -> None:
+        return None
 
 
 @pytest.fixture
-def out(tmp_path: Path, monkeypatch) -> Path:
+def tree(tmp_path: Path, monkeypatch, outside_models_allowed) -> Path:
+    """A checkout on a pack's branch, and what a fix-loop session needs around it."""
+    monkeypatch.setenv("XAI_API_KEY", "xk-" + "s" * 30)
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", "shared-" + "t" * 30)
+    wt = tmp_path / "repo"
+    (wt / "pkg").mkdir(parents=True)
+    (wt / "pkg" / "m.py").write_text("def pages(n, size):\n    return n // size\n")
+    for cmd in (["init", "-q", "-b", "fix/pack-loop-p1"], ["add", "-A"],
+                ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "base"]):
+        subprocess.run(["git", "-C", str(wt), *cmd], check=True, capture_output=True)
+    return wt
+
+
+def _session(tree: Path, provider: Provider, night: str = "2026-12-22") -> dict[str, Any]:
+    """One fix-loop session on a pack against *provider* (``fix_loop.run_pack``: the loop's own turns, tools and
+    trace), and the line the pack loop writes to its run log for it."""
+    res = fix_loop.run_pack(repo="r", pack_id="p1", title="t", finding_class="", file_path="pkg/m.py", kind="finding",
+                            worktree=tree, branch="fix/pack-loop-p1", model=GROK, agent=AGENT, lane="pack_loop",
+                            harness_paths=(), max_validates=3, budget_usd=5.0, api_base="http://audit.invalid",
+                            output_dir=tree.parent, post=provider, api=Api(), pr=lambda *a, **k: "")
+    return {"started_at": f"{night}T19:00:00+00:00", "model": GROK, "agent": AGENT, "session_id": res["session_id"],
+            "is_error": res["is_error"], "subtype": res["subtype"],
+            "error": str(res["result"])[:500] if res["is_error"] else ""}
+
+
+@pytest.fixture
+def out(tree: Path) -> Path:
     """An output dir whose log already knows how this provider's sessions usually go wrong."""
-    rows = [_session(tmp_path, f"fl-old{i}", body, monkeypatch, night="2026-12-21") for i, body in enumerate([
-        Provider(_reply({"content": "I am done."}, finish="stop")),            # silent, the usual reply
-        Provider(_good("read_file", path="a.py"), _good("give_up")),            # fine
-        Provider(_good("git_status"), _good("give_up")),                        # a tool it made up
-        Provider(_good("read_file", path="a.py")),                              # reads until the turn cap
-    ])]
-    (tmp_path / "pack_loop" / "2026-12-21.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-    assert es.backfill(tmp_path) == 2 and es.backfill(tmp_path) == 0, "once: the log is append-only from then on"
-    known = {(r["kind"], r["signature"]) for r in es.read(tmp_path)}
+    out = tree.parent
+    rows = [_session(tree, body, night="2026-12-21") for body in [
+        Provider(_reply({"content": "I am done."}, finish="stop")),                    # silent, the usual reply
+        Provider(_good("read_file", path="pkg/m.py"), _good("give_up", **GIVE_UP)),    # fine
+        Provider(_good("git_status"), _good("give_up", **GIVE_UP)),                    # a tool it made up
+        Provider(_good("read_file", path="pkg/m.py")),                                 # reads until the turn cap
+    ]]
+    assert [r["subtype"] for r in rows] == ["error_silent", "", "", "error_turns"]
+    (out / "pack_loop" / "2026-12-21.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert es.backfill(out) == 2 and es.backfill(out) == 0, "once: the log is append-only from then on"
+    known = {(r["kind"], r["signature"]) for r in es.read(out)}
     assert known == {("call", "no such tool: <name>"),
                      ("end", "session ended on silent: the model stopped calling tools [finish=stop keys=content,role]")}, \
         "an end at the turn cap is the session's own limit, as on the night page: no signature"
-    return tmp_path
+    return out
 
 
 CHANGED = {
     # the arguments arrive as a list of pairs instead of a JSON object
     "arguments in another form": _reply({"content": "", "tool_calls": [
-        {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "[[\"path\", \"a.py\"]]"}}]}),
+        {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "[[\"path\", \"pkg/m.py\"]]"}}]}),
     # the arguments arrive as text that isn't JSON
     "arguments that aren't JSON": _reply({"content": "", "tool_calls": [
-        {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "path=a.py"}}]}),
+        {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": "path=pkg/m.py"}}]}),
     # the name moves out of ``function``
     "the name somewhere else": _reply({"content": "", "tool_calls": [
-        {"id": "c1", "type": "function", "name": "read_file", "arguments": "{\"path\": \"a.py\"}"}]}),
+        {"id": "c1", "type": "function", "name": "read_file", "arguments": "{\"path\": \"pkg/m.py\"}"}]}),
     # the arguments are wrapped in another object: the tool's own argument is missing
     "arguments under another key": _reply({"content": "", "tool_calls": [
         {"id": "c1", "type": "function", "function": {"name": "read_file",
-                                                      "arguments": "{\"input\": {\"path\": \"a.py\"}}"}}]}),
+                                                      "arguments": "{\"input\": {\"path\": \"pkg/m.py\"}}"}}]}),
     # the calls move to another field of the message: the loop sees a reply with no call
     "the calls in another field": _reply({"content": "", "function_call": {"name": "read_file",
-                                                                         "arguments": "{\"path\": \"a.py\"}"}}),
+                                                                         "arguments": "{\"path\": \"pkg/m.py\"}"}}),
     # the reply itself has another top-level shape
     "no choices at all": {"candidates": [{"content": {"parts": [{"functionCall": {"name": "read_file"}}]}}],
                           "usage": {"prompt_tokens": 100, "completion_tokens": 10}},
@@ -292,7 +323,7 @@ EXPECTED = {
     "arguments in another form": ("call", "arguments must be a JSON object"),
     "arguments that aren't JSON": ("call", "arguments are not JSON: Expecting value: line <n> column <n> (char <n>)"),
     "the name somewhere else": ("call", "no such tool:"),
-    "arguments under another key": ("call", "bad arguments"),
+    "arguments under another key": ("call", "path is required, as a string"),
     "the calls in another field": ("end", "session ended on silent: the model stopped calling tools "
                                           "[finish=tool_calls keys=function_call,role]"),
     "no choices at all": ("end", "session ended on silent: the model stopped calling tools "
@@ -302,43 +333,67 @@ EXPECTED = {
 
 
 @pytest.mark.parametrize("change", sorted(CHANGED))
-def test_a_changed_tool_call_shape_is_told_after_the_first_session(change: str, out: Path, monkeypatch) -> None:
+def test_a_changed_tool_call_shape_is_told_after_the_first_session(change: str, out: Path, tree: Path) -> None:
     """The first session of a provider whose tool calls changed shape names a new signature to the status webhooks,
     so before the run's ``MAX_CONSECUTIVE_MISSES`` sessions in a row end the provider's night; the same failure in
     the next session is known."""
     assert pack_loop.MAX_CONSECUTIVE_MISSES > 1
     told: list[dict[str, Any]] = []
-    row = _session(out, "fl-new1", Provider(CHANGED[change]), monkeypatch)
+    row = _session(tree, Provider(CHANGED[change]))
     assert row["is_error"], "the changed shape ends the session without a decision"
     es.observe(out, row, notify=told.append)
     assert len(told) == 1, change
     status = told[0]
     assert status["type"] == "pack_loop_error_signature" and status["severity"] == "notice"
-    assert status["provider"] == "xai" and status["session"] == "fl-new1" and status["signatures"]
-    assert "xai" in status["summary_one_liner"] and "fl-new1" in status["summary"]
+    assert status["provider"] == "xai" and status["session"] == row["session_id"] and row["session_id"]
+    assert "xai" in status["summary_one_liner"] and row["session_id"] in status["summary"]
     assert [(s["kind"], s["signature"]) for s in status["signatures"]] == [EXPECTED[change]]
-    again = _session(out, "fl-new2", Provider(CHANGED[change]), monkeypatch)
-    es.observe(out, again, notify=told.append)
+    es.observe(out, _session(tree, Provider(CHANGED[change])), notify=told.append)
     assert len(told) == 1, "the same failure a second time is not new"
 
 
-def test_the_pack_loop_tells_it_when_it_writes_the_session_to_its_run_log(out: Path, monkeypatch) -> None:
+def _loop(tmp_path: Path, monkeypatch, sessions: list[dict[str, Any]], ci: list[pack_loop.CiResult]) -> pack_loop.Report:
+    """A pack-loop run whose sessions end as *sessions* say, with *ci* as its CI pass."""
+    out = tmp_path / "out"
+    (out / "agent_packs").mkdir(parents=True)
+    (out / "agent_packs" / "INDEX.json").write_text(json.dumps({"packs": [
+        {"id": f"p{i}", "repo": "r", "kind": "nightly", "status": "open", "severity": "MEDIUM", "score": 0.5 - i / 100,
+         "file_path": "/host/r/pkg/m.py"} for i in range(len(sessions))]}))
+    co = tmp_path / "r"
+    (co / "pkg").mkdir(parents=True)
+    (co / "pyproject.toml").write_text("")
+    monkeypatch.setattr(pack_loop, "checkouts", lambda: {"r": co})
+    left = list(sessions)
+
+    def worker(pick: pack_loop.Pick, **_kw: Any) -> pack_loop.Outcome:
+        return pack_loop.Outcome(pick=pick, started_at="2026-12-22T19:00:00+00:00", cost_usd=0.1, **left.pop(0))
+
+    return pack_loop.run(out, api=pack_loop.Api("http://x", "t"), binary="claude", limit=10, budget_usd=100,
+                         per_pack_usd=5, worker=worker, ci=lambda *_a, **_k: ci)
+
+
+FAILED = {"model": GROK, "agent": AGENT, "is_error": True, "subtype": "error_error"}
+
+
+def test_the_pack_loop_tells_it_when_it_writes_the_session_to_its_run_log(tmp_path: Path, monkeypatch) -> None:
     sent: list[dict[str, Any]] = []
     monkeypatch.setattr("conductor.webhook.notify_extra_targets",
                         lambda *, status, **_kw: sent.append(status) or [{"sent": True}])
-    row = _session(out, "fl-new1", Provider(CHANGED["arguments in another form"]), monkeypatch)
-    o = pack_loop.Outcome(pick=_pick(),
-                          started_at=row["started_at"], model=GROK, agent=AGENT, session_id="fl-new1",
-                          is_error=True, error=row["error"], subtype=row["subtype"])
-    pack_loop._append(out, o)
-    assert [s["type"] for s in sent] == ["pack_loop_error_signature"]
-    assert (out / "pack_loop" / "2026-12-22.jsonl").exists()
-
-    ci = pack_loop.CiResult(url="https://example.invalid/o/r/pull/1", pack_id="p1", repo="r", state="red",
-                            action="fix", started_at=row["started_at"], model="gemini/gemini-4-neon",
+    (tmp_path / "out" / "pack_loop").mkdir(parents=True)
+    (tmp_path / "out" / "pack_loop" / es.LOG_NAME).write_text("")  # a host whose log has begun
+    ci = pack_loop.CiResult(url="https://example.invalid/o/r/pull/1", pack_id="p9", repo="r", state="red",
+                            action="fix", started_at="2026-12-22T19:30:00+00:00", model="gemini/gemini-4-neon",
                             session_id="fl-ci1", error="session ended on error: KeyError: 'choices'")
-    pack_loop._append_ci(out, [ci])
-    assert len(sent) == 2 and sent[1]["provider"] == "gemini", "a CI-fix session's, and per provider"
+    rep = _loop(tmp_path, monkeypatch, [
+        {**FAILED, "session_id": "s0", "error": "session ended on error: KeyError: 'choices'"},
+        {**FAILED, "session_id": "s1", "error": "session ended on error: KeyError: 'message'"},
+        {"model": GROK, "session_id": "s2", "status_after": "resolved"},
+    ], [ci])
+    assert len(rep.outcomes) == 3
+    assert [(s["type"], s["provider"], s["session"]) for s in sent] == [
+        ("pack_loop_error_signature", "gemini", "fl-ci1"),  # the CI pass runs first: a CI-fix session's, per provider
+        ("pack_loop_error_signature", "xai", "s0")], "once: the second session failed the same way"
+    assert {r["session"] for r in es.read(tmp_path / "out")} == {"fl-ci1", "s0", "s1"}
 
 
 def test_a_logging_failure_never_stops_the_loop(tmp_path: Path, monkeypatch) -> None:
@@ -346,14 +401,9 @@ def test_a_logging_failure_never_stops_the_loop(tmp_path: Path, monkeypatch) -> 
         raise RuntimeError("no disk")
 
     monkeypatch.setattr(es, "observe", boom)
-    o = pack_loop.Outcome(pick=_pick(),
-                          started_at="2026-12-22T19:00:00+00:00", model=GROK, error="x")
-    pack_loop._append(tmp_path, o)
-    assert (tmp_path / "pack_loop" / "2026-12-22.jsonl").exists()
-
-
-def _pick() -> pack_loop.Pick:
-    return pack_loop.Pick(id="p1", repo="r", severity="LOW", score=1.0, status="open", checkout="/nowhere")
+    rep = _loop(tmp_path, monkeypatch, [{**FAILED, "session_id": "s0", "error": "x"},
+                                        {"model": GROK, "session_id": "s1", "status_after": "resolved"}], [])
+    assert len(rep.outcomes) == 2 and len((tmp_path / "out" / "pack_loop" / "2026-12-22.jsonl").read_text().splitlines()) == 2
 
 
 def _row(session: str, error: str, *, night: str = "2026-12-22", model: str = GROK) -> dict[str, Any]:
@@ -361,16 +411,16 @@ def _row(session: str, error: str, *, night: str = "2026-12-22", model: str = GR
             "error": error}
 
 
-def test_a_models_slip_with_a_working_tool_is_counted_and_never_told(out: Path, monkeypatch) -> None:
+def test_a_models_slip_with_a_working_tool_is_counted_and_never_told(out: Path, tree: Path) -> None:
     told: list[dict[str, Any]] = []
-    slip = Provider(_good("read_file", path="a.py"), _good("give_up"))
-    chat_row = _session(out, "fl-slip", slip, monkeypatch)
-    trace = out / "pack_loop" / "fix_loop" / "fl-slip.json"
-    got = json.loads(trace.read_text())
-    got["trace"].append({"turn": 1, "tool": "grep", "error": "grep failed: fatal: -e option, '(?i)x': Some new reason"})
-    trace.write_text(json.dumps(got))
-    rows = es.observe(out, chat_row, notify=told.append)
-    assert [(r["kind"], r["n"]) for r in rows] == [("tool", 1)] and told == []
+    slips = [_good("read_file", path="pkg/gone.py"), _good("read_file", path="/etc/hosts"),
+             _good("read_file", path="pkg/nor_this.py"), _good("grep", pattern="(?<!x)y"), _good("give_up", **GIVE_UP)]
+    rows = es.observe(out, _session(tree, Provider(*slips)), notify=told.append)
+    assert sorted((r["kind"], r["signature"], r["n"]) for r in rows) == [
+        ("tool", "absolute paths are refused: name a path relative to the repo root (<path>)", 1),
+        ("tool", "grep failed: fatal: -e option, <pattern>: Invalid preceding regular expression", 1),
+        ("tool", "no such path on the worktree: <path>", 2)]
+    assert told == []
 
 
 def test_a_first_run_with_logs_on_disk_takes_them_as_known(tmp_path: Path) -> None:
@@ -430,6 +480,7 @@ def test_an_end_at_the_sessions_own_limit_is_no_error(tmp_path: Path) -> None:
     capped = {"session_id": "s", "is_error": True, "error": "session ended on turns: 30 turns"}
     assert es.session_signatures({**capped, "subtype": "error_turns"}) == []
     assert es.session_signatures(capped) == [], "a CI-fix line"
+    assert es.ended_in(capped) == ("limit", "") and es.ended_in({}) == ("ok", "")
     assert es.session_signatures({"error": "session ended on budget: $1 spent; the next turn could cost $1, past "
                                            "the $1 cap"}) == []
     assert es.session_signatures({"limited": True, "is_error": True, "error": "usage limit reached"}) == []
@@ -449,9 +500,9 @@ def test_a_skipped_pick_and_a_pr_only_looked_at_are_no_session(tmp_path: Path) -
     assert not (tmp_path / "pack_loop" / es.LOG_NAME).exists()
 
 
-def test_the_nights_table_counts_per_provider_and_signature(out: Path, monkeypatch) -> None:
-    for i in range(2):
-        row = _session(out, f"fl-n{i}", Provider(CHANGED["arguments in another form"]), monkeypatch)
+def test_the_nights_table_counts_per_provider_and_signature(out: Path, tree: Path) -> None:
+    for _ in range(2):
+        row = _session(tree, Provider(CHANGED["arguments in another form"]))
         with (out / "pack_loop" / "2026-12-22.jsonl").open("a") as fh:
             fh.write(json.dumps(row) + "\n")
         es.observe(out, row, notify=lambda s: [{"sent": True}])
@@ -460,7 +511,7 @@ def test_the_nights_table_counts_per_provider_and_signature(out: Path, monkeypat
         fh.write(json.dumps(_row("e1", "session ended on error: KeyError: 'choices'")) + "\n")
     table = es.night_counts(out, "2026-12-22")
     xai = table["xai"]
-    assert (xai["sessions"], xai["error"]) == (4, 1)
+    assert (xai["sessions"], xai["error"]) == (4, 1), "the two that ran out of turns ended at their own limit"
     call = xai["signatures"][("call", "arguments must be a JSON object")]
     assert call["sessions"] == 2 and call["n"] >= 2 and call["new"] and call["first_seen"] == "2026-12-22"
     text = es.render(out, "2026-12-22")
