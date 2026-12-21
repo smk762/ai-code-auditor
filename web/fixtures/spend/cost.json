@@ -106,6 +106,96 @@
   },
   {
    "action_type": "session",
+   "model": "claude-sonnet-5-5",
+   "tier": "low",
+   "n": 22,
+   "resolved": 15,
+   "correct_verdict": 3,
+   "nothing": 4,
+   "success_share": 0.8182,
+   "success_interval": [
+    0.64,
+    0.93
+   ],
+   "resolved_share": 0.6818,
+   "priced": 22,
+   "priced_share": 1.0,
+   "usd": 11.5236,
+   "mean_usd": 0.5238,
+   "usd_per_success": 0.6402,
+   "usd_per_success_interval": [
+    0.5632,
+    0.8184
+   ],
+   "tokens_in": 11000000.0,
+   "tokens_out": 1220000.0,
+   "tokens_per_success": 678889,
+   "usd_estimate": null,
+   "estimated": 0,
+   "estimate_per_success": null
+  },
+  {
+   "action_type": "session",
+   "model": "claude-opus-5-5",
+   "tier": "medium",
+   "n": 40,
+   "resolved": 27,
+   "correct_verdict": 7,
+   "nothing": 6,
+   "success_share": 0.85,
+   "success_interval": [
+    0.73,
+    0.93
+   ],
+   "resolved_share": 0.675,
+   "priced": 40,
+   "priced_share": 1.0,
+   "usd": 44.5536,
+   "mean_usd": 1.1138,
+   "usd_per_success": 1.3104,
+   "usd_per_success_interval": [
+    1.1977,
+    1.5258
+   ],
+   "tokens_in": 26400000.0,
+   "tokens_out": 2930000.0,
+   "tokens_per_success": 862647,
+   "usd_estimate": null,
+   "estimated": 0,
+   "estimate_per_success": null
+  },
+  {
+   "action_type": "session",
+   "model": "claude-sonnet-5-5",
+   "tier": "high",
+   "n": 30,
+   "resolved": 12,
+   "correct_verdict": 5,
+   "nothing": 13,
+   "success_share": 0.5667,
+   "success_interval": [
+    0.41,
+    0.71
+   ],
+   "resolved_share": 0.4,
+   "priced": 30,
+   "priced_share": 1.0,
+   "usd": 17.34,
+   "mean_usd": 0.578,
+   "usd_per_success": 1.02,
+   "usd_per_success_interval": [
+    0.8141,
+    1.4098
+   ],
+   "tokens_in": 15000000.0,
+   "tokens_out": 1670000.0,
+   "tokens_per_success": 980588,
+   "usd_estimate": null,
+   "estimated": 0,
+   "estimate_per_success": null
+  },
+  {
+   "action_type": "session",
    "model": "gemini-4-neon",
    "tier": "medium",
    "n": 3,

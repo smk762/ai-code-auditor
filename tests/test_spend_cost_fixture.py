@@ -56,10 +56,9 @@ def test_cost_fixture_usd_per_success_is_priced_spend_only() -> None:
         for side_name, model in (("cheaper_side", cell["cheaper"]), ("dearer_side", cell["dearer"])):
             side = cell[side_name]
             key = (cell["action_type"], model, cell["tier"], side["n"], side["successes"], side["priced"])
-            if key not in by_cohort:
-                continue
+            assert key in by_cohort, ("cheaper_model side has no matching efficiency row", key)
             compared += 1
             assert side["usd_per_success"] == by_cohort[key], (key, side["usd_per_success"], by_cohort[key])
 
-    # Not every side has an efficiency row, but a drifted key must not make the loop vacuous.
-    assert compared >= 3, f"only {compared} cheaper_model sides matched an efficiency row"
+    assert compared == 2 * len(body["cheaper_model"]), (
+        f"only {compared} cheaper_model sides matched an efficiency row")

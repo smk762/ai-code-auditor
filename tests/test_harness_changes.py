@@ -106,14 +106,17 @@ def test_a_manual_metric_is_observed_by_hand_only(tmp_path: Path) -> None:
 
 
 def test_a_gate_metric_never_takes_a_typed_in_value(tmp_path: Path) -> None:
-    """pack-ai-code-auditor-0afe4d4650: a gate metric's verdict rests on the gate's reading, so a value given by
-    hand (the CLI's --value) is refused; only the nightly passes a reading on."""
+    """pack-ai-code-auditor-0afe4d4650 and pack-ai-code-auditor-eb786e988c: a gate metric's verdict rests on
+    the gate's reading, so a value given by hand is refused. ``source`` is a caller-supplied label, so naming
+    ``nightly`` must not let a typed-in value through; only :func:`observe_due` records the gate's reading."""
     _gates(tmp_path, scan__persistence=(0.73, 15, 10, ">="))
     c = _add(tmp_path)
     with pytest.raises(hc.HarnessChangeError, match="gate metric"):
         hc.observe(tmp_path, c["id"], after={"value": 0.99, "n": 500, "min_n": 10})
+    with pytest.raises(hc.HarnessChangeError, match="gate metric"):
+        hc.observe(tmp_path, c["id"], after={"value": 0.8, "n": 20, "min_n": 10}, source="nightly")
     assert hc.load(tmp_path)[0]["observations"] == []
-    hc.observe(tmp_path, c["id"], after={"value": 0.8, "n": 20, "min_n": 10}, source="nightly")
+    assert hc.observe_due(tmp_path, now=T0 + timedelta(days=14))["observed"] == 1
     assert len(hc.load(tmp_path)[0]["observations"]) == 1
 
 

@@ -268,3 +268,20 @@ def test_api_poster_caps_the_validate_patch_response(monkeypatch) -> None:
     with pytest.raises(ValueError, match="exceeded"):
         validate_client.api_poster("http://api.test", timeout_s=1, busy_wait_s=0)({})
     assert seen and seen[0] is not None and seen[0] > 0
+
+
+def test_fix_patch_rejects_rebased_chain_whose_code_differs_despite_an_empty_commit(tmp_path) -> None:
+    """pack-ai-code-auditor-0e6c638866: one empty commit must not drop patch-id comparison on the other commits."""
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a - b\n"}, "init")
+    _git(repo, "checkout", "-qb", "pr")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "empty marker")
+    c1 = _git(repo, "rev-parse", "HEAD")
+    c2 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    _git(repo, "checkout", "-q", "dev")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "empty marker")
+    d2 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a * b\n"}, "fix add")
+    pr = {"merge_sha": d2, "commit_shas": [c1, c2], "number": 7, "url": "u", "pack_ids": ["pack-a"]}
+    assert rv.fix_patch(repo / ".git", pr, "app/calc.py") == ("", "", [])
