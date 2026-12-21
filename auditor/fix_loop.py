@@ -959,14 +959,32 @@ def _open_pack_pr(api: AgentApi, wt: Worktree, pr: Callable[..., str], *, repo: 
     if push:
         _git(wt.root, "push", "-q", "-u", "origin", branch, env=_commit_env())
     finding = trailers.code_span(title, 200, table=False)
-    body = "\n\n".join(x for x in (
-        f"## What\n\n{what}",
-        f"## Finding\n\nThe finding's title, quoted from the scanned repo: {finding}" if finding else "",
-        "## Waits for\n\n" + "\n".join(f"- {w}" for w in waits) if waits else "",
-        f"## Audit packs\n\n{str(summary.get('markdown') or '').strip()}",
-        (f"Written by `{agent}` ({model}) in the ai-code-auditor pack loop's fix loop. The model had no shell: "
-         "the loop validated, committed and opened this PR."),
-    ) if x)
+    from auditor import github_schema
+
+    draft_reasons = tuple(r for r, on in (("evidence", not resolved), ("sensitive", bool(sensitive))) if on)
+    waiting_on = tuple(
+        w for w, on in (("awaiting-evidence", not resolved), ("human-review", bool(sensitive))) if on
+    )
+    body = github_schema.render_pr_body(
+        github_schema.PrDocument(
+            summary=what,
+            kind="pack-fix",
+            draft=bool(waits),
+            draft_reasons=draft_reasons,
+            waiting_on=waiting_on,
+            waiting_detail="; ".join(waits),
+            sensitive=(sensitive,) if sensitive else (),
+            evidence=state.evidence if resolved and state.evidence else ("resolved" if resolved else "none yet"),
+            origin=f"fix-loop ({agent} / {model})",
+            finding=f"The finding's title, quoted from the scanned repo: {finding}" if finding else "",
+            audit_packs_markdown=str(summary.get("markdown") or "").strip(),
+            extra_sections=(("Waits for", "\n".join(f"- {w}" for w in waits)),) if waits else (),
+            footer=(
+                f"Written by `{agent}` ({model}) in the ai-code-auditor pack loop's fix loop. The model had no shell: "
+                "the loop validated, committed and opened this PR."
+            ),
+        )
+    )
     return pr(wt.root, branch, subject, body, draft=bool(waits),
               label=AWAITING_EVIDENCE if not resolved else "")
 

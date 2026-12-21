@@ -120,6 +120,7 @@ class PrIntel:
     p0: bool = False
     linchpin: list[str] = field(default_factory=list)  # why it is P0: cross_repo, cycle
     cross_repo: bool = False  # head branch lives in a fork, so it can never be another PR's base
+    draft_detail: str = ""  # internal: parsed draft reason from PR body, omitted from API JSON
 
     @property
     def ref(self) -> str:
@@ -130,6 +131,7 @@ class PrIntel:
 
     def to_dict(self, now: datetime) -> dict[str, Any]:
         d = asdict(self)
+        d.pop("draft_detail", None)
         d["ref"] = self.ref
         d["idle_days"] = round(self.age_days(now), 1)
         d["open_days"] = round(days_since(self.created_at, now), 1)

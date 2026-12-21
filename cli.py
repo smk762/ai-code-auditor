@@ -950,6 +950,36 @@ def _build_parser() -> argparse.ArgumentParser:
     prs_.add_argument("--agent", default=os.getenv("AI_AUDIT_AGENT", ""), metavar="TOOL[:MODEL]",
                       help="With --trailers: who made the fix, as an Agent: trailer (default $AI_AUDIT_AGENT)")
 
+    prb_ = sub.add_parser("pr-body", help="Render a v1 structured PR body with at-a-glance status card (#1458)")
+    prb_.add_argument("--summary", required=True, help="Concise summary of what changed and why")
+    prb_.add_argument("--kind", default="feature", choices=["pack-fix", "class-guard", "feature", "bugfix", "docs", "chore"])
+    prb_.add_argument("--draft", action="store_true", help="Mark the PR as a draft")
+    prb_.add_argument("--draft-reason", action="append", default=[], choices=["evidence", "sensitive", "blocked"],
+                      help="Draft reason (repeatable; aligned with #1459 Draft: line)")
+    prb_.add_argument("--waiting-on", action="append", default=[], help="Blocker/wait token (repeatable)")
+    prb_.add_argument("--waiting-detail", default="", help="Human-readable detail for the top draft callout")
+    prb_.add_argument("--sensitive", action="append", default=[], help="Sensitive area or touches-* label (repeatable)")
+    prb_.add_argument("--evidence", default="", help="Verification evidence summary (e.g. 'repro (test_x)')")
+    prb_.add_argument("--dep", action="append", default=[], help="Dependency or blocker ref (repeatable, e.g. 'depends on #12')")
+    prb_.add_argument("--adr", default="n/a", help="ADR path or 'no-adr: <reason>'")
+    prb_.add_argument("--origin", default="", help="Author/tool provenance (e.g. 'agent (claude-code:claude-opus-5.5)')")
+    prb_.add_argument("--verification", default="", help="Tests and checks run locally")
+    prb_.add_argument("--pack", action="append", default=[], help="Audit pack id (repeatable; renders Audit packs table)")
+    prb_.add_argument("--risks", default="", help="Optional risks or follow-ups")
+    prb_.add_argument("--json", action="store_true", help="Output JSON with markdown, labels, and validation")
+
+    isb_ = sub.add_parser("issue-body", help="Render a v1 structured GitHub issue body (#1458)")
+    isb_.add_argument("--problem", required=True, help="Problem statement or context")
+    isb_.add_argument("--type", default="enhancement", choices=["bug", "enhancement", "audit-finding", "class-guard", "ops-incident", "epic"])
+    isb_.add_argument("--priority", default="", choices=["", "P0", "P1", "P2", "P3"])
+    isb_.add_argument("--area", action="append", default=[], help="Area tag (repeatable)")
+    isb_.add_argument("--status", default="open", help="Status (e.g. open, parked (<reopen condition>))")
+    isb_.add_argument("--blocked-by", action="append", default=[], help="Blocking PR/issue ref (repeatable)")
+    isb_.add_argument("--linked", action="append", default=[], help="Linked pack/PR/issue ref (repeatable)")
+    isb_.add_argument("--criterion", action="append", default=[], help="Acceptance criterion checkbox (repeatable)")
+    isb_.add_argument("--ref", action="append", default=[], help="Reference link or path (repeatable)")
+    isb_.add_argument("--json", action="store_true", help="Output JSON with markdown and validation")
+
     tr = sub.add_parser(
         "trust",
         help="Trust metrics: false-resolve, reopen, recurrence, scan persistence, agent PR reverts (#52)",
@@ -3980,6 +4010,57 @@ def main() -> None:
                 raise SystemExit(str(exc)) from exc
         else:
             print(trailers.summary_markdown(_output_dir_default(), ids))
+    elif args.command == "pr-body":
+        from auditor import github_schema, trailers
+
+        packs_md = trailers.summary_markdown(_output_dir_default(), list(args.pack)) if args.pack else ""
+        doc = github_schema.PrDocument(
+            summary=args.summary,
+            kind=args.kind,
+            draft=bool(args.draft),
+            draft_reasons=tuple(args.draft_reason),
+            waiting_on=tuple(args.waiting_on),
+            waiting_detail=args.waiting_detail,
+            sensitive=tuple(args.sensitive),
+            evidence=args.evidence,
+            dependencies=tuple(args.dep),
+            adr=args.adr,
+            origin=args.origin,
+            verification=args.verification,
+            audit_packs_markdown=packs_md,
+            risks=args.risks,
+        )
+        md = github_schema.render_pr_body(doc)
+        if args.json:
+            derived = list(github_schema.derive_labels(doc))
+            val = github_schema.validate_pr_body(md, is_draft=doc.draft, labels=derived)
+            print(json.dumps({"markdown": md, "labels": derived,
+                              "validation": {"ok": val.ok, "errors": list(val.errors), "warnings": list(val.warnings)}},
+                             indent=2))
+        else:
+            print(md)
+    elif args.command == "issue-body":
+        from auditor import github_schema
+
+        doc = github_schema.IssueDocument(
+            problem=args.problem,
+            type=args.type,
+            priority=args.priority,
+            areas=tuple(args.area),
+            status=args.status,
+            blocked_by=tuple(args.blocked_by),
+            linked=tuple(args.linked),
+            acceptance_criteria=tuple(args.criterion),
+            references=tuple(args.ref),
+        )
+        md = github_schema.render_issue_body(doc)
+        if args.json:
+            val = github_schema.validate_issue_body(md)
+            print(json.dumps({"markdown": md,
+                              "validation": {"ok": val.ok, "errors": list(val.errors), "warnings": list(val.warnings)}},
+                             indent=2))
+        else:
+            print(md)
     elif args.command == "trust" and args.view == "status":
         from auditor import trust_status
 

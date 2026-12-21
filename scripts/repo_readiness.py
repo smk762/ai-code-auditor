@@ -329,43 +329,49 @@ def review_findings(rev: dict | None) -> list[dict]:
 
 
 def issue_body(name: str, snap_sha: str, gi: dict, pre: dict, rev: dict | None, public: bool) -> str:
-    L = [f"Audited at `dev` @ `{snap_sha[:10]}` by ai-code-auditor's scan-readiness check "
-         f"(smk762/ai-code-auditor#8). The suite DeepWiki"
-         + (" and the docs imported into the demo UIs (smk762/argus-studio#169) read" if public else " reads")
-         + " this repo's README, docs and code, so drift here shows up there.", ""]
+    from auditor import github_schema
+
+    intro = [
+        f"Audited at `dev` @ `{snap_sha[:10]}` by ai-code-auditor's scan-readiness check "
+        f"(smk762/ai-code-auditor#8). The suite DeepWiki"
+        + (" and the docs imported into the demo UIs (smk762/argus-studio#169) read" if public else " reads")
+        + " this repo's README, docs and code, so drift here shows up there.",
+    ]
     if gi.get("readme"):
-        L.append(f"README last changed {gi.get('readme_last_date', '?')} (`{gi.get('readme_last_commit', '?')}`); "
-                 f"{gi.get('code_commits_since_readme', '?')} code commits on `dev` since.")
+        intro.append(f"README last changed {gi.get('readme_last_date', '?')} (`{gi.get('readme_last_commit', '?')}`); "
+                     f"{gi.get('code_commits_since_readme', '?')} code commits on `dev` since.")
     else:
-        L.append("**No README.**")
+        intro.append("**No README.**")
     if rev and "findings" in rev:
-        L.append(f"README accuracy: {rev.get('readme_freshness', '?')}/5. {rev.get('summary', '')}")
-    L.append("")
+        intro.append(f"README accuracy: {rev.get('readme_freshness', '?')}/5. {rev.get('summary', '')}")
+
+    extra: list[tuple[str, str]] = []
     if findings := review_findings(rev):
-        L += ["## README / docs vs code", ""]
         order = {"high": 0, "medium": 1, "low": 2}
-        for f in sorted(findings, key=lambda f: order.get(str(f.get("severity", "")).lower(), 3)):
-            L.append(f"- [ ] **{f.get('severity', '?')} · {f.get('kind', '?')}**: {f.get('fix', '?')}  \n"
-                     f"  Docs: {f.get('readme_says', '?')}  \n  Code: {f.get('code_shows', '?')} "
-                     f"(`{f.get('evidence', '?')}`)")
-        L.append("")
+        lines = [
+            f"- [ ] **{f.get('severity', '?')} · {f.get('kind', '?')}**: {f.get('fix', '?')}  \n"
+            f"  Docs: {f.get('readme_says', '?')}  \n  Code: {f.get('code_shows', '?')} "
+            f"(`{f.get('evidence', '?')}`)"
+            for f in sorted(findings, key=lambda f: order.get(str(f.get("severity", "")).lower(), 3))
+        ]
+        extra.append(("README / docs vs code", "\n".join(lines)))
     if pre["opsec"]:
-        L += ["## Opsec (published docs must pass, see argus-studio#169 Approach 6)", ""]
-        L += [f"- [ ] `{_opsec_item(x, public)}` → replace with a placeholder (`<GPU_HOST>`, `<LAN_HOST>`, `<AGENT_HOST>`)"
-              for x in pre["opsec"]]
-        L.append("")
+        opsec_lines = [
+            f"- [ ] `{_opsec_item(x, public)}` → replace with a placeholder (`<GPU_HOST>`, `<LAN_HOST>`, `<AGENT_HOST>`)"
+            for x in pre["opsec"]
+        ]
+        extra.append(("Opsec (published docs must pass, see argus-studio#169 Approach 6)", "\n".join(opsec_lines)))
     undoc = [("env vars", pre["undocumented_env"]), ("HTTP routes", pre["undocumented_routes"]),
              ("CLI subcommands", pre["undocumented_subcommands"])]
     if any(v for _, v in undoc) or pre["undocumented_entry_points"]:
-        L += ["## Defined in code, not mentioned in any doc", "",
-              "Document the user-facing ones; internal ones can stay undocumented (tick them off).", ""]
+        undoc_lines = ["Document the user-facing ones; internal ones can stay undocumented (tick them off).", ""]
         for label, items in undoc:
             if items:
-                L.append(f"- {label}: " + ", ".join(f"`{k}` ({v})" for k, v in list(items.items())[:25])
-                         + (f" … and {len(items) - 25} more" if len(items) > 25 else ""))
+                undoc_lines.append(f"- {label}: " + ", ".join(f"`{k}` ({v})" for k, v in list(items.items())[:25])
+                                   + (f" … and {len(items) - 25} more" if len(items) > 25 else ""))
         if pre["undocumented_entry_points"]:
-            L.append("- console scripts: " + ", ".join(f"`{s}`" for s in pre["undocumented_entry_points"]))
-        L.append("")
+            undoc_lines.append("- console scripts: " + ", ".join(f"`{s}`" for s in pre["undocumented_entry_points"]))
+        extra.append(("Defined in code, not mentioned in any doc", "\n".join(undoc_lines)))
     struct = []
     if pre["package_init_without_all"]:
         struct.append("Add `__all__` to " + ", ".join(f"`{p}`" for p in pre["package_init_without_all"])
@@ -380,10 +386,21 @@ def issue_body(name: str, snap_sha: str, gi: dict, pre: dict, rev: dict | None, 
         struct.append("Consider a `docs/` folder for reference material (CLI, config, API) so the README "
                       "stays an overview; #169 imports an explicit allowlist of README sections + `docs/*.md`.")
     if struct:
-        L += ["## Make it easier to scan", ""] + [f"- [ ] {s}" for s in struct] + [""]
-    L.append("Agent/planning files (`CLAUDE.md`, `AGENTS.md`, `TODO.md`) are never published or used as wiki input; "
-             "nothing to do for them.")
-    return "\n".join(L)
+        extra.append(("Make it easier to scan", "\n".join(f"- [ ] {s}" for s in struct)))
+    return github_schema.render_issue_body(
+        github_schema.IssueDocument(
+            problem="\n\n".join(intro),
+            type="enhancement",
+            areas=("packs",),
+            status="open",
+            linked=(f"repo:{name}",),
+            extra_sections=tuple(extra),
+            footer=(
+                "Agent/planning files (`CLAUDE.md`, `AGENTS.md`, `TODO.md`) are never published or used as wiki "
+                "input; nothing to do for them."
+            ),
+        )
+    )
 
 
 def _new_run_dir(base: Path) -> Path:

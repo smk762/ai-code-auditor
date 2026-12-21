@@ -4330,6 +4330,91 @@ def get_pr_summary(
                          "markdown": trailers.summary_markdown(_output_dir(), ids)})
 
 
+class PrBodyRequest(BaseModel):
+    summary: str = Field(..., min_length=1, max_length=20_000)
+    kind: str = Field(default="feature", max_length=40)
+    draft: bool = False
+    draft_reasons: list[str] = Field(default_factory=list, max_length=10)
+    waiting_on: list[str] = Field(default_factory=list, max_length=20)
+    waiting_detail: str = Field(default="", max_length=500)
+    sensitive: list[str] = Field(default_factory=list, max_length=20)
+    evidence: str = Field(default="", max_length=500)
+    dependencies: list[str] = Field(default_factory=list, max_length=20)
+    adr: str = Field(default="n/a", max_length=300)
+    origin: str = Field(default="", max_length=160)
+    verification: str = Field(default="", max_length=10_000)
+    packs: list[str] = Field(default_factory=list, max_length=100)
+    risks: str = Field(default="", max_length=5_000)
+
+
+class IssueBodyRequest(BaseModel):
+    problem: str = Field(..., min_length=1, max_length=20_000)
+    type: str = Field(default="enhancement", max_length=40)
+    priority: str = Field(default="", max_length=16)
+    areas: list[str] = Field(default_factory=list, max_length=20)
+    status: str = Field(default="open", max_length=200)
+    blocked_by: list[str] = Field(default_factory=list, max_length=20)
+    linked: list[str] = Field(default_factory=list, max_length=50)
+    acceptance_criteria: list[str] = Field(default_factory=list, max_length=50)
+    references: list[str] = Field(default_factory=list, max_length=50)
+
+
+@app.post("/audit/pr-body")
+def post_pr_body(req: PrBodyRequest) -> JSONResponse:
+    """Render a v1 structured PR body with at-a-glance status card and derived labels (#1458). Read-only, no auth."""
+    from auditor import github_schema, trailers
+
+    packs_md = trailers.summary_markdown(_output_dir(), req.packs) if req.packs else ""
+    doc = github_schema.PrDocument(
+        summary=req.summary,
+        kind=req.kind,
+        draft=req.draft,
+        draft_reasons=tuple(req.draft_reasons),
+        waiting_on=tuple(req.waiting_on),
+        waiting_detail=req.waiting_detail,
+        sensitive=tuple(req.sensitive),
+        evidence=req.evidence,
+        dependencies=tuple(req.dependencies),
+        adr=req.adr,
+        origin=req.origin,
+        verification=req.verification,
+        audit_packs_markdown=packs_md,
+        risks=req.risks,
+    )
+    md = github_schema.render_pr_body(doc)
+    derived = list(github_schema.derive_labels(doc))
+    val = github_schema.validate_pr_body(md, is_draft=doc.draft, labels=derived)
+    return JSONResponse({
+        "markdown": md,
+        "labels": derived,
+        "validation": {"ok": val.ok, "errors": list(val.errors), "warnings": list(val.warnings)},
+    })
+
+
+@app.post("/audit/issue-body")
+def post_issue_body(req: IssueBodyRequest) -> JSONResponse:
+    """Render a v1 structured GitHub issue body (#1458). Read-only, no auth."""
+    from auditor import github_schema
+
+    doc = github_schema.IssueDocument(
+        problem=req.problem,
+        type=req.type,
+        priority=req.priority,
+        areas=tuple(req.areas),
+        status=req.status,
+        blocked_by=tuple(req.blocked_by),
+        linked=tuple(req.linked),
+        acceptance_criteria=tuple(req.acceptance_criteria),
+        references=tuple(req.references),
+    )
+    md = github_schema.render_issue_body(doc)
+    val = github_schema.validate_issue_body(md)
+    return JSONResponse({
+        "markdown": md,
+        "validation": {"ok": val.ok, "errors": list(val.errors), "warnings": list(val.warnings)},
+    })
+
+
 @app.get("/audit/packs/bundle")
 def get_agent_pack_bundle(
     repo: str = Query(..., min_length=1, description="Target repo name (e.g. argus-cortex)"),

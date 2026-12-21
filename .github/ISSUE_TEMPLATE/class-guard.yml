@@ -1,0 +1,40 @@
+name: Class guard rollout
+description: Track a cross-repo class guard (pack-class-*) rollout across suite repos
+labels: ["trust-upgrade", "area:packs"]
+body:
+  - type: input
+    id: pack
+    attributes:
+      label: Class pack id
+      placeholder: "pack-class-missing-timeout"
+    validations:
+      required: true
+  - type: dropdown
+    id: guard_type
+    attributes:
+      label: Guard type
+      options:
+        - ruff
+        - semgrep / suite-rules
+        - shared helper + forbidding rule
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope & remaining repos
+      description: What the guard covers, what is out of scope, and the per-repo checklist
+      placeholder: |
+        - [ ] `ai-code-auditor`
+        - [ ] `argus-cortex`
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Definition of done
+      value: |
+        - [ ] Guard merged with proof test + positive/negative fixtures in each repo (or exemption recorded)
+        - [ ] Guard commit recorded via `POST /audit/packs/<id>/guard` and proven by nightly run
+    validations:
+      required: true

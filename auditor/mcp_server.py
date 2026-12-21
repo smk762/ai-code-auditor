@@ -292,6 +292,72 @@ async def pr_summary(ctx: Context, packs: list[str], evidence: str = "", waiver:
         "packs": ",".join(packs), "evidence": evidence, "waiver": waiver, "agent": agent})).json()
 
 
+@_tool("read")
+async def render_pr_body(
+    ctx: Context,
+    summary: str,
+    kind: str = "feature",
+    draft: bool = False,
+    draft_reasons: list[str] | None = None,
+    waiting_on: list[str] | None = None,
+    waiting_detail: str = "",
+    sensitive: list[str] | None = None,
+    evidence: str = "",
+    dependencies: list[str] | None = None,
+    adr: str = "n/a",
+    origin: str = "",
+    verification: str = "",
+    packs: list[str] | None = None,
+    risks: str = "",
+) -> dict[str, Any]:
+    """Render a v1 structured PR body with top-of-body status card, draft callout, and derived labels (#1458)."""
+    body: dict[str, Any] = {
+        "summary": summary,
+        "kind": kind,
+        "draft": draft,
+        "draft_reasons": draft_reasons or [],
+        "waiting_on": waiting_on or [],
+        "waiting_detail": waiting_detail,
+        "sensitive": sensitive or [],
+        "evidence": evidence,
+        "dependencies": dependencies or [],
+        "adr": adr,
+        "origin": origin,
+        "verification": verification,
+        "packs": packs or [],
+        "risks": risks,
+    }
+    return (await _call(ctx, "POST", "/audit/pr-body", body=body)).json()
+
+
+@_tool("read")
+async def render_issue_body(
+    ctx: Context,
+    problem: str,
+    type: str = "enhancement",
+    priority: str = "",
+    areas: list[str] | None = None,
+    status: str = "open",
+    blocked_by: list[str] | None = None,
+    linked: list[str] | None = None,
+    acceptance_criteria: list[str] | None = None,
+    references: list[str] | None = None,
+) -> dict[str, Any]:
+    """Render a v1 structured GitHub issue body with top-of-body metadata table and acceptance criteria (#1458)."""
+    body: dict[str, Any] = {
+        "problem": problem,
+        "type": type,
+        "priority": priority,
+        "areas": areas or [],
+        "status": status,
+        "blocked_by": blocked_by or [],
+        "linked": linked or [],
+        "acceptance_criteria": acceptance_criteria or [],
+        "references": references or [],
+    }
+    return (await _call(ctx, "POST", "/audit/issue-body", body=body)).json()
+
+
 @_tool("write")
 async def pr_opened(ctx: Context, repo: str, pr: int) -> dict[str, Any]:
     """Register the PR you just opened, with your own agent token. The server takes the agent from the token,

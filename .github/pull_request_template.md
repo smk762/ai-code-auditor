@@ -1,3 +1,30 @@
+<!-- pr-schema:v1 -->
+<!-- If opening as a draft, uncomment the Draft line and callout below (reasons: evidence, sensitive, blocked):
+**Draft:** evidence
+
+> [!IMPORTANT]
+> **Draft — waiting on:** describe the exact blocker here
+-->
+
+| Field | Value |
+|---|---|
+| **Status** | `ready` |
+| **Kind** | `feature` |
+| **Waiting on** | `none` |
+| **Sensitive** | `no` |
+| **Evidence** | `tests` |
+| **Dependencies** | `none` |
+| **ADR** | `n/a` |
+| **Origin** | `human` |
+
+## Summary
+
+- 
+
+## Verification
+
+- 
+
 <!-- ai-audit:pr-template:start -->
 ### Audit packs
 
