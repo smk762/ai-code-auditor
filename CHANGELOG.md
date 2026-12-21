@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Fixer eval, hard tasks:** the report also compares fixers over the tasks whose pack a pack-loop session failed on
+  before it was fixed, apart from the rest. Report only; it changes no pack.
 - The README compares what the auditor catches with Bandit, Ruff and Skylos.
 - The hosted demo's content security policy allows the Cloudflare Web Analytics script.
 - **Time limits and spread-out retries:** a Grok or Gemini fix session ends after 90 minutes. Retried model calls wait up
@@ -89,6 +91,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Cost report and refused sessions:** a CI-fix session its provider turned away before it cost anything is no longer
+  a failed fix there, so a provider out of credit doesn't lower a model's success rate.
 - **CI-fix sessions see the failure:** the pack loop reads each failed job's own log, up to its last error. It used to
   ask for the run's log, which is empty for many runs, and paid for sessions that had nothing to go on. If no log can be
   read, no session starts.

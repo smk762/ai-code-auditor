@@ -3,6 +3,7 @@ repos, each arm from the same packs, held to the hash deal on load, worked each 
 from __future__ import annotations
 
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -417,3 +418,27 @@ def test_plan_never_marks_an_opus_tier_route_runnable_even_if_it_names_the_compa
     assert target not in pl["runnable"]
     assert target not in pl["arms"][HAIKU]["runnable"]
     assert any("Opus" in why for why in pl["arms"][HAIKU]["never"])
+
+
+def test_the_config_digest_covers_the_sample_and_survives_a_missing_file(tmp_path, monkeypatch, set_comparisons):
+    """#1139 reads a deal against the config that made it: a sample is part of that config, and a moment with no
+    config file doesn't leave the digest blank once the file is back."""
+    set_comparisons(OPEN)
+    _queue(tmp_path, monkeypatch, {"big": 30, "mid": 20, "small": 8})
+    doc = comparison_sample.draw(tmp_path, NAME, 5, now=NOW)
+    _write_sample(set_comparisons, doc)
+    first = comparisons.digest()
+    assert len(first) == 12
+    assert comparisons.walk(doc["arms"][HAIKU][0], "LOW", today=NOW.date()).config == first
+    doc["arms"][HAIKU] = doc["arms"][HAIKU][1:]  # one pack fewer: the same config text, another population
+    sample = comparisons.config_file().parent / "samples" / f"{NAME}.json"
+    sample.write_text(json.dumps(doc))
+    st = sample.stat()
+    os.utime(sample, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))  # a later edit, on a coarse clock too
+    second = comparisons.digest()
+    assert second not in ("", first)
+    path = comparisons.config_file()
+    monkeypatch.setenv(comparisons.ENV, str(tmp_path / "none.yaml"))
+    assert comparisons.digest() == "" and comparisons.walk("p", "LOW").config == ""
+    monkeypatch.setenv(comparisons.ENV, str(path))
+    assert comparisons.digest() == second

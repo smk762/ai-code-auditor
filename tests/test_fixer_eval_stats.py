@@ -198,3 +198,29 @@ def test_quality_is_its_own_axis_over_correct_runs_and_leaves_correctness_alone(
     few = st.analyze(r, min_tasks=st.MIN_TASKS + 5)["quality"]
     assert all(s["verdict"] == "insufficient" and "median_code_lines" not in s for s in few["sides"])
     assert few["comparisons"][0]["verdict"] == "insufficient"
+
+
+def test_a_pack_a_session_failed_on_first_is_the_hard_group_and_the_rest_are_not(tmp_path):
+    runs = [{"pick": {"id": "pack-r-0"}, "is_error": True, "status_after": "open"},
+            {"pick": {"id": "pack-r-1"}, "is_error": "False", "status_after": "unverified"},
+            {"pick": {"id": "pack-r-2"}, "is_error": "False", "status_after": "resolved"},
+            {"pick": {"id": "pack-r-3"}, "is_error": False, "status_after": "open"},
+            {"note": "no pick"}]
+    assert st.failed_first(runs) == {"pack-r-0", "pack-r-1", "pack-r-3"}
+    day = tmp_path / "2026-12-20.jsonl"
+    day.write_text("\n".join([*map(json.dumps, runs), "{torn", "[1]"]), encoding="utf-8")
+    (tmp_path / "ci-2026-12-20.jsonl").write_text(json.dumps(runs[2] | {"is_error": True}), encoding="utf-8")
+    assert st.failed_first_from(tmp_path) == {"pack-r-0", "pack-r-1", "pack-r-3"}
+
+
+def test_the_hard_tasks_get_their_own_comparison_and_floor():
+    # the tasks every fixer solves are the easy ones: only the 35 hard ones separate the arms
+    data = rows(60, a1=lambda i, r: i < 30 or i >= 55, a0=lambda i, r: i >= 55)
+    hard = {f"pack-r-{i}" for i in range(25, 60)}
+    out = st.analyze(data, hard=hard)
+    assert out["hard"]["tasks"] == 35 and out["hard"]["comparisons"][0]["n"] == 35
+    assert out["hard"]["comparisons"][0]["verdict"] != "insufficient" and out["hard"]["noise_floor"]
+    assert "hard" not in st.analyze(data)
+    few = st.analyze(data, hard={"pack-r-3"})["hard"]
+    assert few["tasks"] == 1 and few["comparisons"][0]["verdict"] == "insufficient"
+    assert st.analyze(data, hard=set())["hard"]["tasks"] == 0

@@ -363,32 +363,43 @@ class Route:
     tier: str  # opus | sonnet | haiku | compare | forced
     why: str
     comparison: str = ""
+    deal: dict[str, Any] = field(default_factory=dict, compare=False)  # what decided it, for the run log (#1139)
 
 
 def arm_hold(model: str, pick: Pick, *, runtime: bool = True) -> str:
-    """Why *pick* may not go to the comparison arm on *model*, or "": an outside model's session needs the repo's
-    opt-in (``auditor/model_scope.py``), the provider's key and night budget and a fix-loop endpoint, and gets one
+    """Why *pick* may not go to the comparison arm on *model*, or "": :func:`arm_hold_code`'s reason."""
+    return arm_hold_code(model, pick, runtime=runtime)[1]
+
+
+# arm_hold_code's codes, for a run log's per-arm holds (#1139): which are fixed by config (endpoint, opt_in, budget;
+# "stopped" comes from the comparison itself) and which only the running loop knows (failed, key)
+HOLD_CODES = ("failed", "endpoint", "opt_in", "key", "budget")
+
+
+def arm_hold_code(model: str, pick: Pick, *, runtime: bool = True) -> tuple[str, str]:
+    """Why *pick* may not go to the comparison arm on *model*, as a :data:`HOLD_CODES` code and the words, or
+    ("", ""): an outside model's session needs the repo's opt-in (``auditor/model_scope.py``), the provider's key and night budget and a fix-loop endpoint, and gets one
     session a pack, whether it ended on failed validations or without one (``Pick.outside_failed``). A held pick
     goes on to the next comparison of its tier, then the tier's model. A Claude arm is never held. *runtime* False
     leaves out what only the running loop knows (the key in its env, a session already had): the comparison report
     deals by the config alone."""
     if not is_outside(model):
-        return ""
+        return "", ""
     from auditor import fix_loop, model_scope
     from auditor.providers import key_set
 
     provider = provider_of(model)
     if runtime and pick.outside_failed:
-        return "a fix-loop session already failed to resolve it"
+        return "failed", "a fix-loop session already failed to resolve it"
     if provider not in fix_loop.ENDPOINTS:
-        return f"the fix loop has no endpoint for {provider}"
+        return "endpoint", f"the fix loop has no endpoint for {provider}"
     if not model_scope.opted_in(pick.repo):
-        return f"{pick.repo} hasn't set allow_outside_models"
+        return "opt_in", f"{pick.repo} hasn't set allow_outside_models"
     if runtime and not key_set(provider):
-        return f"{key_var(provider)} isn't set"
+        return "key", f"{key_var(provider)} isn't set"
     if not limits.pack_loop_night_usd().get(provider):
-        return f"no night budget for {provider}"
-    return ""
+        return "budget", f"no night budget for {provider}"
+    return "", ""
 
 
 def security_reason(pick: Pick, *, cfg: Any = None) -> str:
@@ -423,14 +434,22 @@ def route(pick: Pick) -> Route:
     tier = next((t for t in TIER_MODEL if pick.severity in comparisons.TIER_SEVERITIES[t]), "")
     if not tier:
         return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}")
-    got = comparisons.walk(pick.id, tier, hold=lambda arm: arm_hold(arm.model, pick))
-    held = "".join(f"; {s.comparison}: {s.why.split(': ', 1)[-1]}" for s in got.steps if s.outcome == "held")
+    seen: dict[str, tuple[str, str]] = {}  # each arm's model asked once: the hold and every arm's code agree
+
+    def held(arm: comparisons.Arm) -> tuple[str, str]:
+        if arm.model not in seen:
+            seen[arm.model] = arm_hold_code(arm.model, pick)
+        return seen[arm.model]
+
+    got = comparisons.walk(pick.id, tier, hold=lambda arm: held(arm)[1], codes=lambda arm: held(arm)[0])
+    deal = {"tier": tier, "config": got.config, "steps": [s.record() for s in got.steps]}
+    holds = "".join(f"; {s.comparison}: {s.why.split(': ', 1)[-1]}" for s in got.steps if s.outcome == "held")
     if got.arm is not None and got.comparison is not None:
         dealt = got.steps[-1].why
-        return Route(got.arm.model, "compare", f"{pick.severity}, {got.comparison.name}: {dealt}{held}",
-                     got.comparison.name)
+        return Route(got.arm.model, "compare", f"{pick.severity}, {got.comparison.name}: {dealt}{holds}",
+                     got.comparison.name, deal)
     model = TIER_MODEL[tier]
-    return Route(model, tier_label(tier), pick.severity + held)
+    return Route(model, tier_label(tier), pick.severity + holds, deal=deal)
 
 
 @dataclass
@@ -443,6 +462,9 @@ class Outcome:
     route_why: str = ""
     effort: str = ""  # the --effort a Claude session ran at; "" for an outside model, which is sent none
     comparison: str = ""  # the hash-split comparison that dealt the pick (auditor/comparisons.py), if one did
+    # how the route was decided (Route.deal): the tier, the comparisons config's digest and each comparison's step with
+    # the hash's position and the arm's share; {} for a route no comparison was asked about (Opus's, security, forced)
+    deal: dict[str, Any] = field(default_factory=dict)
     billing: str = "api"
     limited: bool = False  # a plan session refused for usage
     refused: bool = False  # its provider turned it away (provider_refused)
@@ -1446,7 +1468,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     outside = harness == OUTSIDE_TOOL
     o = Outcome(pick=pick, started_at=datetime.now(UTC).isoformat(timespec="seconds"), model=r.model,
                 agent=agent_for(r.model, harness), tier=r.tier,
-                route_why=r.why, effort="" if outside else EFFORT, comparison=r.comparison, billing="api" if outside else billing_for(pick.id))
+                route_why=r.why, effort="" if outside else EFFORT, comparison=r.comparison, deal=r.deal, billing="api" if outside else billing_for(pick.id))
     o.harness_commit = session_archive.harness_commit()
     t0 = time.monotonic()
     box: agent_box.Box | None = None
