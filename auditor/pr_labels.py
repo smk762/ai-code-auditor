@@ -38,7 +38,7 @@ class Label:
     name: str
     color: str
     description: str  # GitHub's limit is 100 characters
-    group: str        # "human" | "evidence"
+    group: str        # "human" | "evidence" | "override"
     primary: bool = False
 
 
@@ -301,7 +301,8 @@ def apply(hub: Any, slug: str, number: int, *, add: Sequence[str], remove: Seque
     Never removes ``needs-human``, ``hold-lifted`` or a human reason label, whatever *remove* says."""
     from urllib.parse import quote
 
-    remove = [r for r in remove if r not in (NEEDS_HUMAN, HOLD_LIFTED, *HUMAN_REASONS)]
+    protected = {NEEDS_HUMAN, HOLD_LIFTED, *HUMAN_REASONS}
+    remove = [r for r in remove if r.lower() not in protected]
     if add:
         ensure(hub, slug, add)
         hub._call("POST", f"/repos/{slug}/issues/{int(number)}/labels", {"labels": list(add)})

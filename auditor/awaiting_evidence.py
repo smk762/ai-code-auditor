@@ -158,28 +158,36 @@ _HANDOFF_REASON = {"failed": pr_labels.TEST_FAILING, "weak": pr_labels.TEST_MISS
 
 
 def verdict_labels(o: Outcome, current: list[str]) -> tuple[list[str], list[str]]:
-    """``(add, remove)`` for a verdict on a PR carrying *current*. Proven: every evidence label off. Otherwise the PR
-    goes to a person with both flags on (#1456): ``needs-human``, and ``needs-evidence`` with the reason now known,
-    in place of the reasons a re-run could have cleared."""
-    have = set(current)
+    """``(add, remove)`` for a verdict on a PR carrying *current*. Proven: every evidence label off, and respects
+    ``hold-lifted`` so a person's lifted hold is never re-added. Otherwise the PR goes to a person with both flags on
+    (#1456): ``needs-human``, and ``needs-evidence`` with the reason now known, in place of the reasons a re-run could
+    have cleared."""
+    have_lower = {str(c).lower() for c in current}
     if o.result == "proven":
-        # a sensitive diff the labels missed: proof clears the evidence flags, never the hold (#1456)
-        held = [x for x in ((NEEDS_HUMAN, *o.held) if o.held else ()) if x not in have]
-        return held, [x for x in (LABEL, LEGACY, *sorted(pr_labels.EVIDENCE_REASONS)) if x in have]
+        # a sensitive diff the labels missed: proof clears the evidence flags, never the hold (#1456),
+        # unless a person explicitly added hold-lifted.
+        lifted = pr_labels.HOLD_LIFTED in have_lower
+        held = [] if lifted else [x for x in ((NEEDS_HUMAN, *o.held) if o.held else ()) if x.lower() not in have_lower]
+        return held, [x for x in (LABEL, LEGACY, *sorted(pr_labels.EVIDENCE_REASONS)) if x.lower() in have_lower]
     reason = _HANDOFF_REASON.get(o.result) or (
         pr_labels.TEST_TIMEOUT if any(m in o.detail.lower() for m in ("timed out", "timeout", "in time"))
         else pr_labels.TEST_ENV_ERROR)
-    add = [x for x in (NEEDS_HUMAN, LABEL, reason) if x not in have]
-    remove = [x for x in (LEGACY, *sorted(pr_labels.REVALIDATE)) if x in have and x != reason]
+    add = [x for x in (NEEDS_HUMAN, LABEL, reason) if x.lower() not in have_lower]
+    remove = [x for x in (LEGACY, *sorted(pr_labels.REVALIDATE)) if x.lower() in have_lower and x != reason]
     return add, remove
 
 
-def _comment(o: Outcome) -> str:
+def _comment(o: Outcome, *, hold_lifted: bool = False) -> str:
     if o.result == "proven":
         rows = "\n".join(f"| `{p}` | {o.evidence.get(p, '')} |" for p in o.packs)
-        then = (f"it stays a draft for a person: {next(iter(o.held.values()))} (`{NEEDS_HUMAN}` added)" if o.held
-                else "it stays a draft: its `Draft:` line waits on more than evidence, or it has none" if o.kept_draft
-                else "marked ready for review")
+        if o.held:
+            note = (f"`{pr_labels.HOLD_LIFTED}` respected, `{NEEDS_HUMAN}` not re-added"
+                    if hold_lifted else f"`{NEEDS_HUMAN}` added")
+            then = f"it stays a draft for a person: {next(iter(o.held.values()))} ({note})"
+        elif o.kept_draft:
+            then = "it stays a draft: its `Draft:` line waits on more than evidence, or it has none"
+        else:
+            then = "marked ready for review"
         return (f"validate_patch passed on this PR's diff (head `{o.head[:12]}`), so it is no longer waiting for "
                 f"evidence: label `{LABEL}` removed, {then}.\n\n| Pack | Evidence |\n|---|---|\n{rows}\n\n"
                 "Merging still follows `/audit/autonomy/decide`.")
@@ -298,7 +306,8 @@ def process(pr: dict[str, Any], hub: Hub, post: Poster, state: dict[str, Any], *
         o.detail = f"{o.detail} (PR update failed: {exc})"[:500]
         return o
     try:
-        hub.comment(slug, n, _comment(o))
+        lifted = pr_labels.HOLD_LIFTED in {str(x).lower() for x in (pr.get("labels") or [])}
+        hub.comment(slug, n, _comment(o, hold_lifted=lifted))
     except Exception as exc:
         # The label change stuck and the comment did not. Put the selection back: what came off back on, and what
         # went on (needs-human) off, or the next night skips the PR (run ignores needs-human) and the verdict is never
@@ -340,6 +349,7 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
 
         post = api_poster(timeout_s=request_timeout_s(timeout_s), origin="awaiting-evidence")
     found: dict[str, dict[str, Any]] = {}
+    search_errors: dict[tuple[str, str], Outcome] = {}
     for name in (LABEL, LEGACY):
         batch = (
             hub.open_prs(owner, name, repos=repos, tolerate_errors=True)
@@ -347,7 +357,14 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
             else hub.open_prs(owner, name)
         )
         for p in batch:
-            if not p.get("error"):
+            if p.get("error"):
+                url = str(p.get("url") or "")
+                detail = str(p["error"])[:300]
+                search_errors.setdefault(
+                    (url, detail),
+                    Outcome(url=url, repo=str(p.get("repo") or ""), number=0, head="", result="error", detail=detail),
+                )
+            else:
                 found[p["url"]] = p
     prs = [p for p in found.values() if p.get("repo") in repos]
     prs = [p for p in prs if selected(p, saved)]
@@ -355,6 +372,7 @@ def run(output_dir: str | Path, *, hub: Hub | None = None, post: Poster | None =
         prs = prs[:limit]
     outcomes = [process(p, hub, post, saved.get(p["url"]) or {}, timeout_s=timeout_s, dry_run=dry_run, held=held)
                 for p in prs]
+    outcomes.extend(search_errors.values())
     now = datetime.now(UTC).isoformat()
     for o in outcomes:
         if o.result == "env":

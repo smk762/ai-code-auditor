@@ -737,3 +737,79 @@ def test_unblock_give_up_step_adds_fix_attempts_exhausted_with_needs_human() -> 
     }))
     assert pr_labels.NEEDS_HUMAN in text and pr_labels.FIX_ATTEMPTS_EXHAUSTED in text
     assert "gh api repos/" in text and "gh pr edit" not in text
+
+
+def test_awaiting_evidence_respects_hold_lifted_on_sensitive_diff(tmp_path: Path) -> None:
+    """When a person removes needs-human/touches-* and adds hold-lifted on a PR still waiting on evidence,
+    awaiting_evidence must not re-add needs-human or touches-*, and still must not auto-ready the draft."""
+    hub = EvidenceHub(
+        [_ev_pr((pr_labels.HOLD_LIFTED, pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT))],
+        diff=_diff("src/auth/session.py"),
+    )
+    rep = awaiting_evidence.run(tmp_path, hub=hub, post=_proven, repos={REPO}, held=pr_labeller.held_for)
+    assert rep["counts"] == {"proven": 1}
+    assert hub.ready == []
+    assert hub.label_calls == [(7, [], [pr_labels.NEEDS_EVIDENCE, pr_labels.TEST_TIMEOUT])]
+    assert "`hold-lifted` respected" in hub.comments[-1] and "`needs-human` added" not in hub.comments[-1]
+
+
+def test_awaiting_evidence_run_surfaces_open_prs_errors_while_processing_healthy_prs(tmp_path: Path) -> None:
+    """Search/commit errors under tolerate_errors=True must surface in counts['error'] and outcomes rather than
+    being silently discarded, while healthy PRs are still validated."""
+    class FlakyGitHubHub(awaiting_evidence.GitHubHub):
+        def __init__(self) -> None:
+            self.token = "tok"
+            self.api = "https://api.github.com"
+            self.ready: list[str] = []
+            self.comments: list[str] = []
+            self.label_ops: list[tuple[list[str], list[str]]] = []
+
+        def _graphql(self, query: str, variables: dict) -> dict:
+            if f'label:"{awaiting_evidence.LEGACY}"' in variables["q"]:
+                raise RuntimeError("503 Service Unavailable")
+            return {
+                "search": {
+                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                    "nodes": [
+                        {"id": "n1", "number": 1, "url": f"https://github.com/acme/{REPO}/pull/1",
+                         "isDraft": True, "body": f"Draft: evidence\n\nPack: {PACK}", "headRefOid": HEAD,
+                         "baseRefName": "dev", "repository": {"name": REPO, "nameWithOwner": f"acme/{REPO}"},
+                         "labels": {"nodes": [{"name": pr_labels.NEEDS_EVIDENCE}, {"name": pr_labels.TEST_TIMEOUT}]},
+                         "commits": {"pageInfo": {"hasPreviousPage": True}, "nodes": []}},
+                        {"id": "n2", "number": 2, "url": f"https://github.com/acme/{REPO}/pull/2",
+                         "isDraft": True, "body": f"Draft: evidence\n\nPack: {PACK}", "headRefOid": HEAD,
+                         "baseRefName": "dev", "repository": {"name": REPO, "nameWithOwner": f"acme/{REPO}"},
+                         "labels": {"nodes": [{"name": pr_labels.NEEDS_EVIDENCE}, {"name": pr_labels.TEST_TIMEOUT}]},
+                         "commits": {"pageInfo": {"hasPreviousPage": False},
+                                     "nodes": [{"commit": {"message": f"fix\n\nPack: {PACK}"}}]}},
+                    ],
+                }
+            }
+
+        def _pr_commits(self, slug: str, number: int) -> list[str]:
+            raise RuntimeError("502 Bad Gateway")
+
+        def compare(self, slug: str, base: str, head: str) -> tuple[str, str]:
+            return "b" * 40, "diff --git a/app/x.py b/app/x.py\n"
+
+        def labels(self, slug: str, number: int, *, add: list[str], remove: list[str]) -> None:
+            self.label_ops.append((list(add), list(remove)))
+
+        def mark_ready(self, node_id: str) -> None:
+            self.ready.append(node_id)
+
+        def comment(self, slug: str, number: int, body: str) -> None:
+            self.comments.append(body)
+
+    hub = FlakyGitHubHub()
+    rep = awaiting_evidence.run(
+        tmp_path,
+        hub=hub,
+        post=lambda _p: {"passed": True, "packs": [{"id": PACK, "status": "resolved", "evidence": "repro"}]},
+        owner="acme",
+        repos={REPO},
+        held=pr_labeller.held_for,
+    )
+    assert rep["counts"].get("proven") == 1
+    assert rep["counts"].get("error") == 2  # 1 failed LEGACY search batch + 1 unreadable commits PR
+    assert hub.ready == ["n2"]
