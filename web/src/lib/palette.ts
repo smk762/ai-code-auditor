@@ -22,11 +22,12 @@ export const series = (i: number): Token => (Number.isInteger(i) && i >= 0 && i 
 /** The grey for "other", "unknown" and "none". */
 export const neutral = (): Token => NEUTRAL;
 
-const SEVERITY: Record<string, Token> = {
-  critical: "--sev-critical", high: "--sev-high", medium: "--sev-medium", low: "--sev-low", info: "--sev-info",
-};
+// A Map, not an object literal: a lookup there would also find "constructor" and "__proto__" on Object.prototype.
+const SEVERITY: ReadonlyMap<string, Token> = new Map<string, Token>([
+  ["critical", "--sev-critical"], ["high", "--sev-high"], ["medium", "--sev-medium"], ["low", "--sev-low"], ["info", "--sev-info"],
+]);
 /** A severity's colour, any case; one it doesn't know is the "info" grey. */
-export const severity = (name: string | null | undefined): Token => SEVERITY[String(name ?? "").toLowerCase()] ?? "--sev-info";
+export const severity = (name: string | null | undefined): Token => SEVERITY.get(String(name ?? "").toLowerCase()) ?? "--sev-info";
 
 export type Status = "ok" | "warn" | "critical";
 /** A state's colour. Kept for states: never a series, and never the only sign (say the state in words too). */

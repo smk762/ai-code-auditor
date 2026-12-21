@@ -37,6 +37,8 @@ describe("the palette", () => {
     expect(severity("HIGH")).toBe("--sev-high");
     expect(severity(null)).toBe("--sev-info");
     expect(severity("toString")).toBe("--sev-info");
+    // Names an object literal inherits from Object.prototype, and that survive lowercasing.
+    expect(["constructor", "__proto__", "hasOwnProperty", "valueOf"].map(severity)).toEqual(Array(4).fill("--sev-info"));
   });
 
   it("steps the sequential ramp from faint to strong and gives nothing no colour", () => {
