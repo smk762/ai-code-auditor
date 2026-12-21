@@ -9,7 +9,7 @@ type Point = { x: number; y: number };
 
 const W = 380, PAD_X = 134, PAD_Y = 34, NODE = 7; // PAD_X: room beside the oval for a name of `short`'s full length
 const FEW = 4; // up to this many modules, a name sits above or below its dot; past it, beside the dot, where names can't collide
-const STEP = 20; // the least height between two neighbours down one side: a line for each name, and the dots apart
+const STEP = 28; // the least height between two neighbours down one side: a line for each name, and room for an arrow between the dots
 
 /** The last two parts of a module's path, which is what tells two modules of one repo apart; cut when still long. */
 export function short(path: string, max = 18): string {
@@ -44,13 +44,17 @@ export function oval(members: readonly string[], cx: number, cy: number, rx: num
 }
 
 /** An arrow from one module to another, bowed to its right so that a → b and b → a are two lines, not one. It stops
- *  short of both dots. `mid` is where a mark on it goes, and `angle` its direction there, in degrees. */
+ *  short of both dots. `mid` is where a mark on it goes, and `angle` its direction there, in degrees. Between two
+ *  dots that sit close, the gaps and the bow shrink with the distance, so the line still runs from the one to the
+ *  other: with fixed gaps it would start past its own end and its head would point the wrong way. */
 export function arrow(s: Point, t: Point, bow = 16): { d: string; mid: Point; angle: number } {
   const dx = t.x - s.x, dy = t.y - s.y, len = Math.hypot(dx, dy) || 1;
   const ux = dx / len, uy = dy / len;
-  const a = { x: s.x + ux * (NODE + 2), y: s.y + uy * (NODE + 2) };
-  const b = { x: t.x - ux * (NODE + 5), y: t.y - uy * (NODE + 5) };
-  const c = { x: (a.x + b.x) / 2 - uy * bow, y: (a.y + b.y) / 2 + ux * bow };
+  const lead = Math.min(NODE + 2, len * 0.3), tail = Math.min(NODE + 5, len * 0.4);
+  const bend = Math.min(bow, (len - lead - tail) / 4); // a short line bows little, or its head would point across it
+  const a = { x: s.x + ux * lead, y: s.y + uy * lead };
+  const b = { x: t.x - ux * tail, y: t.y - uy * tail };
+  const c = { x: (a.x + b.x) / 2 - uy * bend, y: (a.y + b.y) / 2 + ux * bend };
   const mid = { x: (a.x + 2 * c.x + b.x) / 4, y: (a.y + 2 * c.y + b.y) / 4 };
   return { d: `M${a.x.toFixed(1)},${a.y.toFixed(1)}Q${c.x.toFixed(1)},${c.y.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}`, mid, angle: (Math.atan2(dy, dx) * 180) / Math.PI };
 }

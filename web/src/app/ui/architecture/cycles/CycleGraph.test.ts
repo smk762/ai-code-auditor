@@ -16,8 +16,8 @@ describe("a cycle's drawing", () => {
       const at = oval(names, 190, 500, 56, rise(n));
       const ys = names.map((m) => at.get(m)?.y ?? NaN);
       const down = ys.slice(0, Math.floor(n / 2) + 1), up = ys.slice(Math.ceil(n / 2));
-      for (let i = 1; i < down.length; i++) expect((down[i] ?? 0) - (down[i - 1] ?? 0), `${n} modules, right side`).toBeGreaterThanOrEqual(14 - 1e-9);
-      for (let i = 1; i < up.length; i++) expect((up[i - 1] ?? 0) - (up[i] ?? 0), `${n} modules, left side`).toBeGreaterThanOrEqual(14 - 1e-9);
+      for (let i = 1; i < down.length; i++) expect((down[i] ?? 0) - (down[i - 1] ?? 0), `${n} modules, right side`).toBeGreaterThanOrEqual(28 - 1e-9);
+      for (let i = 1; i < up.length; i++) expect((up[i - 1] ?? 0) - (up[i] ?? 0), `${n} modules, left side`).toBeGreaterThanOrEqual(28 - 1e-9);
       expect(at.get("m0")).toEqual({ x: 190, y: 500 - rise(n) });
       for (const m of names) expect(Math.abs((at.get(m)?.x ?? 0) - 190)).toBeLessThanOrEqual(56);
     }
@@ -33,6 +33,17 @@ describe("a cycle's drawing", () => {
     expect(back.mid.y).toBeLessThan(0);
     expect(there.angle).toBe(0);
     expect(Math.abs(back.angle)).toBe(180);
+  });
+
+  it("still runs from the one dot to the other when they sit close", () => {
+    for (const gap of [12, 20, 28]) {
+      const [, ax, ay, bx, by] = /^M([-\d.]+),([-\d.]+)Q.* ([-\d.]+),([-\d.]+)$/.exec(arrow({ x: 0, y: 0 }, { x: 0, y: gap }).d)?.map(Number) ?? [];
+      expect(ax).toBe(0);
+      expect(bx).toBe(0);
+      expect(ay, `${gap} apart`).toBeGreaterThan(0);
+      expect(by, `${gap} apart`).toBeGreaterThan((ay ?? 0) + 3);
+      expect(by, `${gap} apart`).toBeLessThan(gap);
+    }
   });
 
   it("names a module by the end of its path, cut from the front when long", () => {
