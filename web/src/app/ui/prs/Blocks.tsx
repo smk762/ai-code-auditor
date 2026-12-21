@@ -8,7 +8,7 @@ import { AppLink, ExtLink } from "@/components/AppLink";
 import { prsUrl } from "@/lib/links";
 import { type Edge, place } from "./graph";
 
-const W = 132, H = 40, GAP_X = 56, GAP_Y = 22, PAD = 6;
+const W = 132, H = 40, GAP_X = 56, GAP_Y = 22, PAD = 6, OVER = 18;
 const curve = linkHorizontal<{ source: [number, number]; target: [number, number] }, [number, number]>();
 
 export type BlockNode = { title: string; kind: string; url?: string | null; p0: boolean; open: boolean };
@@ -19,8 +19,16 @@ export function Blocks({ edges, cut, about }: { edges: readonly Edge[]; cut: rea
   const here = Object.fromEntries(useSearchParams());
   const g = place(edges);
   if (!g.nodes.length) return null;
-  const x = (col: number) => PAD + col * (W + GAP_X), y = (row: number) => PAD + row * (H + GAP_Y);
   const where = new Map(g.nodes.map((n) => [n.ref, n]));
+  // A link along one row with a box between its ends would run behind that box and come out as if it were the
+  // box's own arrow. It goes over the row instead, from the top of one box to the top of the other.
+  const taken = new Set(g.nodes.map((n) => `${n.col},${n.row}`));
+  const hidden = (l: { holder: string; waiter: string; back: boolean }) => {
+    const a = where.get(l.holder), b = where.get(l.waiter);
+    return !l.back && !!a && !!b && a.row === b.row && Array.from({ length: Math.max(0, b.col - a.col - 1) }, (_, i) => a.col + 1 + i).some((c) => taken.has(`${c},${a.row}`));
+  };
+  const TOP = g.links.some(hidden) ? OVER : 0; // room above the first row for a link that goes over it
+  const x = (col: number) => PAD + col * (W + GAP_X), y = (row: number) => PAD + TOP + row * (H + GAP_Y);
   const isCut = (l: { holder: string; waiter: string }) => cut.some((c) => c.from === l.waiter && c.to === l.holder);
   const width = x(g.cols - 1) + W + PAD, height = y(g.rows - 1) + H + PAD + (g.links.some((l) => l.back) ? 14 : 0);
   const said = g.links.map((l) => `${l.holder} holds up ${l.waiter}${isCut(l) ? " (the suggested link to cut)" : ""}`).join("; ");
@@ -37,6 +45,7 @@ export function Blocks({ edges, cut, about }: { edges: readonly Edge[]; cut: rea
             // forward: from the holder's right edge to the waiter's left. A link that closes a circle runs back under both.
             const d = l.back
               ? `M${x(a.col) + W / 2},${y(a.row) + H} C${x(a.col) + W / 2},${y(a.row) + H + 26} ${x(b.col) + W / 2},${y(b.row) + H + 26} ${x(b.col) + W / 2},${y(b.row) + H + 2}`
+              : hidden(l) ? `M${x(a.col) + W / 2},${y(a.row)} C${x(a.col) + W / 2},${y(a.row) - OVER - 6} ${x(b.col) + W / 2},${y(b.row) - OVER - 6} ${x(b.col) + W / 2},${y(b.row) - 2}`
               : curve({ source: [x(a.col) + W, y(a.row) + H / 2], target: [x(b.col) - 2, y(b.row) + H / 2] }) ?? "";
             return <path key={`${l.holder}>${l.waiter}`} d={d} className={isCut(l) ? "cut" : undefined} markerEnd="url(#blocks-arrow)" />;
           })}

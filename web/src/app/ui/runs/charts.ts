@@ -21,7 +21,8 @@ const HOUR = 3_600_000, DAY = 24 * HOUR;
  *  around a single run it reaches years either way. So the ends sit just outside the runs (half a day either side of
  *  a single one), and the ticks fall on the reader's midnights, a whole number of days apart; over less than three
  *  days they fall on whole hours, each named by its time and a midnight by its day. */
-export function timeAxis(times: readonly number[], most = 6): { min: number; max: number; ticks: number[]; label: (ms: number) => string } {
+export function timeAxis(all: readonly number[], most = 6): { min: number; max: number; ticks: number[]; label: (ms: number) => string } {
+  const times = all.filter(Number.isFinite); // a start time that can't be read places no point
   if (!times.length) return { min: 0, max: DAY, ticks: [], label: dayOf };
   const lo = Math.min(...times), hi = Math.max(...times);
   const pad = hi > lo ? (hi - lo) * 0.04 : DAY / 2;

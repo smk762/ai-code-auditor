@@ -85,7 +85,8 @@ function PerWeek({ prs, partial }: { prs: Pr[]; partial: string }) {
           <h3>Of those, later reverted<InfoTip term="harm" /> or fixed forward<InfoTip term="fix_forward" /></h3>
           <Chart height={120} label="Merged agent PRs per week that were later reverted or fixed forward"
             spec={aligned(stackedBars({ labels, format: int, series: [
-              { label: "reverted", colour: status("critical"), values: by.map((w) => w.reverts) }, { label: "fixed forward", colour: status("warn"), values: by.map((w) => w.fixes) }] }))} />
+              // a PR that was reverted and also fixed forward is one PR: it is in the reverted part only
+              { label: "reverted", colour: status("critical"), values: by.map((w) => w.reverts) }, { label: "fixed forward only", colour: status("warn"), values: by.map((w) => w.fixes - w.both) }] }))} />
         </>
       )}
       <div className="chart-foot"><p>Weeks start on Monday (UTC), by merge date.{partial && ` ${partial}`}</p>

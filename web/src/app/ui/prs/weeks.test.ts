@@ -14,7 +14,13 @@ describe("merges per week", () => {
 
   it("counts by who is credited, with what was reverted, fixed forward or is still maturing", () => {
     const got = weeks([m("2026-01-06T10:00:00Z"), m("2026-01-07T10:00:00Z", "b", { reverted: true, mature: false }), m("2026-01-08T10:00:00Z", "a", { fixed: true })]);
-    expect(got).toEqual([{ week: "2026-01-05", merged: 3, by: { a: 2, b: 1 }, reverts: 1, fixes: 1, maturing: 1 }]);
+    expect(got).toEqual([{ week: "2026-01-05", merged: 3, by: { a: 2, b: 1 }, reverts: 1, fixes: 1, both: 0, maturing: 1 }]);
+  });
+
+  it("says how many were both reverted and fixed forward, so a stack of the two counts a PR once", () => {
+    const [w] = weeks([m("2026-01-06T10:00:00Z", "a", { reverted: true, fixed: true }), m("2026-01-07T10:00:00Z", "a", { fixed: true })]);
+    expect([w?.reverts, w?.fixes, w?.both]).toEqual([1, 2, 1]);
+    expect((w?.reverts ?? 0) + (w?.fixes ?? 0) - (w?.both ?? 0)).toBe(w?.merged);
   });
 
   it("keeps an empty week between two busy ones, and leaves out a PR with no merge time", () => {
