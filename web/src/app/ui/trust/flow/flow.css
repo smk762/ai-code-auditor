@@ -38,6 +38,7 @@
 .flow-graph .logo.xai { stroke: var(--text-primary); stroke-width: 2.6; }
 .flow-graph .logo.other { stroke: var(--text-muted); }
 .flow-key b.e-need { display: inline-block; width: 2px; height: 14px; background: var(--text-primary); margin-right: 6px; vertical-align: -2px; }
-.trust .ends { display: grid; grid-template-columns: 140px auto; gap: 10px; align-items: center; font-size: 12px; min-width: 250px; }
-.trust .ends .track { margin-top: 0; min-width: 4px; }
+/* a name of its own: this sheet stays loaded after an in-app move, where `.ends` is a gate's and a gap's scale labels */
+.trust .packs-ended { display: grid; grid-template-columns: 140px auto; gap: 10px; align-items: center; font-size: 12px; min-width: 250px; }
+.trust .packs-ended .track { margin-top: 0; min-width: 4px; }
 .trust .ends-key { margin: 0 0 8px; }

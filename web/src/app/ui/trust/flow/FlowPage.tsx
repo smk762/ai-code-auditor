@@ -205,7 +205,7 @@ function Numbers({ d, at, panel }: { d: Data; at: Map<string, Standing>; panel: 
                   <td><Code>{s?.rank ?? "—"}</Code>{s?.badges && <RankBadges of={s.badges} />}</td>
                   <td className="num">{int(to.reduce((n, f) => n + f.packs, 0))}</td>
                   <td>
-                    <div className="ends" title={resultWords(r)}>
+                    <div className="packs-ended" title={resultWords(r)}>
                       <div className="room"><div style={{ width: `${(total / most) * 100}%` }}><StackBar parts={ENDS} counts={Object.fromEntries(KEYS.map((k) => [k, r[k]]))} /></div></div>
                       <span className="muted nowrap">{total ? `${int(r.resolved)} of ${int(total)} resolved` : "nothing"}</span>
                     </div>

@@ -254,6 +254,7 @@ test.describe("gates", () => {
     await expect(page.locator("#exit")).toContainText("Epic done: not yet");
     await expect(page.locator("#exit")).toContainText("revert rate got worse: 1.2% to 3.1%");
     await expect(page.locator("#exit")).toContainText("pass 2fail 2need data 1not built 1");
+    await expect(page.locator("#exit")).toContainText("and 1 informational, not counted in the bar"); // the seventh gate: the four counts leave it out
   });
 
   test("each gate draws the server's value, bounds, threshold and status, and nothing of its own", async ({ page, api }) => {
@@ -277,6 +278,7 @@ test.describe("gates", () => {
     await page.keyboard.press("Escape");
     const data = await viewData(page, "Reliability gates");
     await expect(data.locator("tbody tr")).toHaveCount(7);
+    expect((await data.boundingBox())?.width).toBeGreaterThan(600); // the data window's own width, not the revoke box's
     await expect(data.locator("tbody tr").nth(1).locator("td")).toHaveText(["recurrence", /whose issue comes back/, "fail", "5.4%", "3.3%", "8.4%", "≤", "5%", "240", "20", "no", "no", "recurrence #61", /may still be under/]);
     await page.keyboard.press("Escape");
     await expect(data).toBeHidden();

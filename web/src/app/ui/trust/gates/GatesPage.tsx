@@ -81,7 +81,8 @@ function Headlines({ of: h, past }: { of: Headline; past: readonly Point[] | und
 
 const Met = ({ met }: { met: boolean }) => met ? <span className="status ok">yes</span> : <span className="muted">not yet</span>;
 
-// the server's count of each status; "informational" overlaps the others, so it is said beside the bar
+// the server's count of each status among the gates that count; an informational gate is in none of the four
+// (trust_eval's summary leaves it out of them), so those are said beside the bar as gates of their own
 const STATUSES = [
   { key: "pass", label: "pass", color: status("ok") }, { key: "fail", label: "fail", color: status("critical") },
   { key: "insufficient", label: "need data", color: neutral() }, { key: "pending", label: "not built", color: sequential(0.2) ?? neutral() },
@@ -94,7 +95,7 @@ function Exit({ of: d }: { of: Gates }) {
     <div id="exit">
       <div className="summary-bar">
         <StackBar parts={STATUSES} counts={s} legend />
-        {!!s.informational && <span className="muted">{int(s.informational)} of them informational</span>}
+        {!!s.informational && <span className="muted">and {int(s.informational)} informational, not counted in the bar</span>}
       </div>
       <div className="facts">
         <span>Gates green two weeks running: <Met met={two.met} /></span>

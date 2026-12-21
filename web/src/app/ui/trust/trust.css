@@ -44,7 +44,8 @@
   background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border);
 }
 .trust .act { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 13px; }
-.trust dialog { width: min(460px, calc(100vw - 32px)); }
+/* the revoke box only: the "View data" window (dialog.data-modal) keeps its own width */
+.trust dialog.ui-auth { width: min(460px, calc(100vw - 32px)); }
 .trust dialog label { margin: 10px 0; }
 .trust section[id], .trust div[id] { scroll-margin-top: 60px; }
 @media (max-width: 600px) { .trust .standing { grid-template-columns: minmax(0, 1fr); gap: 2px; } .trust .standing dd { margin-bottom: 8px; } }
