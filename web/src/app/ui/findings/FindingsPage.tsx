@@ -5,7 +5,7 @@ import { HandoffBox, useHandoff } from "@/components/Handoff";
 import { RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
 import { Pager } from "@/components/Pager";
 import { SearchBox } from "@/components/SearchBox";
-import { Empty, FoldCard, PageHead, Pick, Severity, StaleNote, Waiting } from "@/components/ui";
+import { Empty, FoldCard, Grid, Kpi, PageHead, Pick, Severity, StaleNote, Th, Waiting } from "@/components/ui";
 import { useApi } from "@/lib/api";
 import { ago, int, plural, SEVERITIES, words } from "@/lib/format";
 import { useKept } from "@/lib/kept";
@@ -13,7 +13,8 @@ import { findingUrl, packUrl, runUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
 import { PackStatus, STATUSES } from "../packs/parts";
 import { FindingDetail } from "./FindingDetail";
-import { type List, Matrix } from "./Matrix";
+import { type List, SeverityByRepo } from "./Matrix";
+import { PackBar } from "./parts";
 
 const LIMIT = 100;
 const FILTERS = { run_id: "", repo: "", severity: "", source: "", type: "", q: "", change: "all", pack_status: "", offset: "0" };
@@ -32,19 +33,29 @@ function oneBatch(pairs: ReturnType<typeof batches>) {
 }
 
 function RunLine({ data }: { data: List }) {
-  const { run, previous, delta } = data;
+  const { run, previous } = data;
   if (!run) return <>No finished run has findings stored yet.</>;
   return (
     <>
       <a href={runUrl(run.run_id)}>{run.pipeline} <span className="mono">{run.run_id}</span></a> · {ago(run.started_at)} ·{" "}
-      {delta && previous ? (
-        <>
-          {int(delta.new)} new{!!delta.first_scan_repos.length && ` (${int(delta.first_scan_new)} of them in ${plural(delta.first_scan_repos.length, "repo")} scanned for the first time)`}, {int(delta.fixed)} fixed
-          {!!delta.not_reviewed && `, ${int(delta.not_reviewed)} in files this run didn't review all of`}
-          {!!delta.reworded && ` (${int(delta.reworded)} reworded findings count as unchanged)`} vs <a className="mono" href={runUrl(previous.run_id)}>{previous.run_id}</a>
-        </>
-      ) : "no earlier run to compare"}
+      {data.delta && previous ? <>compared with <a className="mono" href={runUrl(previous.run_id)}>{previous.run_id}</a></> : "no earlier run to compare"}
     </>
+  );
+}
+
+/** What changed since the previous run, a tile each. Pressing New or Fixed lists them. */
+function Changes({ delta, change, show }: { delta: NonNullable<List["delta"]>; change: string; show: (change: string) => void }) {
+  const list = (key: string, what: string) => (
+    <button type="button" className="linkish" onClick={() => show(change === key ? "" : key)}>{change === key ? "show all" : `list the ${what}`}</button>
+  );
+  return (
+    <Grid label="Change since the previous run">
+      <Kpi label="New" value={int(delta.new)} info="Reported in this run and not in the previous one. A reworded finding is not new."
+        note={<>{!!delta.first_scan_repos.length && <span title={delta.first_scan_repos.join(", ")}>{int(delta.first_scan_new)} in {plural(delta.first_scan_repos.length, "repo")} scanned for the first time · </span>}{list("new", "new")}</>} />
+      <Kpi label="Fixed" value={int(delta.fixed)} info="Reported by the previous run and gone from this one, in files this run reviewed." note={list("fixed", "fixed")} />
+      <Kpi label="Not reviewed" value={int(delta.not_reviewed)} term="not_reviewed" note={delta.not_reviewed ? "findings gone from files this run didn't review all of: missing, not fixed" : "no finding is gone from a file this run didn't review all of"} />
+      <Kpi label="Reworded" value={int(delta.reworded)} term="reworded" note="count as unchanged" />
+    </Grid>
   );
 }
 
@@ -73,11 +84,9 @@ export function FindingsPage() {
   return (
     <div className="findings">
       <PageHead title="Findings" sub={<RunLine data={data} />} />
-      <FoldCard panel="matrix" title="Severity by repo" hint={<>
-        The whole run. Press a number to filter the list below to that repo and severity; press it again to clear.
-        {data.matrix_prev && " The small + and − are the change since the previous run, in raw counts, so a reworded finding nets out. A repo the previous run didn't scan is marked “first scan” and left out of the totals' change."}
-      </>}>
-        <Matrix data={data} repo={f.repo} severity={severity} pick={(repo, s) => filter({ repo, severity: s })} />
+      {data.delta && data.previous && <Changes delta={data.delta} change={change} show={(c) => filter({ change: c })} />}
+      <FoldCard panel="matrix" title="Severity by repo" term="severity">
+        <SeverityByRepo data={data} repo={f.repo} severity={severity} pick={(repo, s) => filter({ repo, severity: s })} />
       </FoldCard>
 
       <section className="card" aria-label="List">
@@ -99,16 +108,14 @@ export function FindingsPage() {
         <p className="hint" role="status">{plural(data.filtered_total, "finding")} {WHAT[change]} match, most severe first.</p>
         <StaleNote error={answer.error} />
 
+        <PackBar counts={packs.by_status} of="the findings that match" />
         <div className="hand">
           <button type="button" className="primary" disabled={!packs.open_total || answer.loading || handoff.busy} onClick={() => void handOff(packs.open_ids)}>
             {packs.open_total ? `Copy agent instruction (${plural(packs.open_total, "open pack")}${scope ? ` · ${scope}` : ""})`
               : data.pack_matrix && !openInRun ? "All packs in this run are handled: nothing open" : "No open packs match these filters"}
           </button>
           {pairs.length > 1 && <button type="button" className="secondary" title="Narrow the list to one repo and severity with open packs" onClick={() => filter(oneBatch(pairs) ?? {})}>Pick one batch</button>}
-          <span className="muted">
-            {PACK_STATUSES.filter((s) => packs.by_status[s]).map((s) => `${int(packs.by_status[s])} ${s === "none" ? "without a pack" : words(s)}`).join(" · ")}
-            {packs.open_total > packs.open_ids.length && ` · only the first ${int(packs.open_ids.length)} open packs can go in one copy: narrow the filters to reach the rest`}
-          </span>
+          {packs.open_total > packs.open_ids.length && <span className="muted">only the first {int(packs.open_ids.length)} open packs can go in one copy: narrow the filters to reach the rest</span>}
         </div>
         {handoff.open && <p className="hint">At most 25 packs per repo go in one hand-off, most severe first. The agent claims each pack and closes it with <span className="mono">validate_patch</span>; this page shows the progress.</p>}
         <HandoffBox state={handoff} close={closeHandoff} />
@@ -116,7 +123,7 @@ export function FindingsPage() {
         {!data.findings.length ? <Empty>No findings match these filters.</Empty> : (
           <div className="table-wrap" aria-busy={answer.loading}>
             <table className="rows">
-              <thead><tr><th>Severity</th><th>Finding</th><th className="wide">Location</th><th className="wide">Type</th><th className="wide">Source</th><th>Pack</th></tr></thead>
+              <thead><tr><Th term="severity">Severity</Th><Th>Finding</Th><Th className="wide">Location</Th><Th className="wide" term="finding_type">Type</Th><Th className="wide" term="source">Source</Th><Th term="pack">Pack</Th></tr></thead>
               <tbody>
                 {data.findings.map((x) => (
                   <tr key={x.id} {...rowProps(panel, String(x.id))}>

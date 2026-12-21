@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install this project from uv.lock: every dependency at its locked version, checked against its locked hash,
 # then the project itself with no dependency resolution of its own. CI and the image both install this way, so a
-# new release upstream can't change what runs until a PR moves the lock (Dependabot proposes those, a week old).
+# new release upstream can't change what runs unless a PR moves the lock (Dependabot proposes those, a week old).
 #
 #   scripts/install_locked.sh [--editable] [extra ...]     e.g. --editable dev   (CI)   or   image   (Dockerfile)
 #

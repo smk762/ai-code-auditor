@@ -249,9 +249,9 @@ def assign_catches(findings: list[dict[str, Any]], oracle: list[dict[str, Any]])
     return [pair != -1 for pair in paired]
 
 
-def _sh(*cmd: str, cwd: Path | None = None, env: dict[str, str] | None = None) -> str:
+def _sh(*cmd: str, cwd: Path | None = None, env: dict[str, str] | None = None, timeout: float = 120) -> str:
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, env=env,
-                          encoding="utf-8", errors="replace").stdout
+                          encoding="utf-8", errors="replace", timeout=timeout).stdout
 
 
 def _commit(ref: str, clone: Path) -> str | None:

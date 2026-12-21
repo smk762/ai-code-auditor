@@ -250,12 +250,18 @@ def sweep(output_dir: str | Path, *, hub: Any = None, owner: str = "smk762", rep
             continue
         if p.get("repo") not in repos or not _agent_pr(p, tracked):
             continue
+        url = str(p.get("url") or "")
+        if not url and p.get("repo") is not None and p.get("number") is not None:
+            try:
+                url = f"https://github.com/{owner}/{p['repo']}/pull/{int(p['number'])}"
+            except (TypeError, ValueError):
+                url = ""
         try:
             r = label_pr(p["repo"], int(p["number"]), out, hub=hub, current=p.get("labels") or [], dry_run=dry_run)
-            rows.append({"url": p["url"], **r})
+            rows.append({"url": url, **r})
         except Exception as exc:  # one PR's forge error leaves the rest labelled
-            logger.warning("pr labels: %s failed: %s", p.get("url"), exc, exc_info=True)
-            rows.append({"url": p["url"], "error": str(exc)[:300]})
+            logger.warning("pr labels: %s failed: %s", url, exc, exc_info=True)
+            rows.append({"url": url, "error": str(exc)[:300]})
     return {"dry_run": dry_run, "prs": rows,
             "changed": sum(1 for r in rows if r.get("added") or r.get("removed") or r.get("ready")),
             "errors": sum(1 for r in rows if r.get("error"))}

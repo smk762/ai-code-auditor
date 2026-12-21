@@ -2,13 +2,20 @@
 import "./night.css";
 import { Fragment, type MouseEvent } from "react";
 import { AppLink, ExtLink } from "@/components/AppLink";
-import { Card, Empty, Grid, Kpi, PageHead, Severity, StaleNote, Waiting } from "@/components/ui";
+import { Chart } from "@/components/Chart";
+import { type Part, StackBar } from "@/components/StackBar";
+import { Card, Empty, Grid, InfoTip, Kpi, PageHead, Severity, StaleNote, Th, Waiting } from "@/components/ui";
+import { ViewData } from "@/components/ViewData";
 import { useApi } from "@/lib/api";
+import { stackedBars } from "@/lib/charts";
 import { ago, int, money, plural } from "@/lib/format";
+import { neutral, series, status, type Token } from "@/lib/palette";
+import type { Column } from "@/lib/table";
 import { findingsUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
 import { olderThan } from "./age";
-import { byTrouble, countParts, type Night, type Session, statusLabel, statusTone, topFindings } from "./night";
+import { aligned } from "./aligned";
+import { byTrouble, countParts, missionCounts, type Night, type Session, statusLabel, statusTone, topFindings } from "./night";
 import { ClassCoverage } from "./ClassCoverage";
 
 const when = (iso: string | null) =>
@@ -20,20 +27,32 @@ function Counts({ of }: { of: Record<string, number> }) {
   return !parts.length ? "none" : parts.map((p, i) => <Fragment key={p.status}>{i > 0 && " · "}<span className={`status ${statusTone(p.status)}`}>{p.text}</span></Fragment>);
 }
 
+/** How a mission ended, in a fixed order and colour: a state's colour for the three states, and the purple this page
+ *  gives whatever waits on a person. Each is named in words wherever it is drawn. */
+const MISSION_PARTS: (Part & { color: Token })[] = [
+  { key: "COMPLETED", label: "completed", color: status("ok") }, { key: "PARTIAL", label: "partial", color: status("warn") },
+  { key: "ESCALATE", label: "escalated", color: series(6) }, { key: "FAILED", label: "failed", color: status("critical") },
+];
+/** A mission that ended as none of the four (one that left no result, say): grey, and drawn only where there is one,
+ *  so a bar's parts still add up to the night's missions. */
+const MISSION_OTHER: Part & { color: Token } = { key: "OTHER", label: "other", color: neutral() };
+const missionParts = (other: boolean) => (other ? [...MISSION_PARTS, MISSION_OTHER] : MISSION_PARTS);
+
 function Headline({ s }: { s: Session }) {
-  const ok = s.mission_counts.COMPLETED ?? 0;
+  const counts = missionCounts(s.mission_counts);
   return (
     <Grid label="Headline numbers">
-      <Kpi label="Missions completed" value={<>{int(ok)}<span className="muted"> / {int(s.missions_total)}</span></>} note={<Counts of={s.mission_counts} />} />
-      <Kpi label="Findings" value={int(s.confirmed ?? s.findings_reported)} note={
+      <Kpi label="Missions completed" term="mission" value={<>{int(counts.COMPLETED)}<span className="muted"> / {int(s.missions_total)}</span></>}
+        note={<><StackBar parts={missionParts(!!counts.OTHER)} counts={counts} /><Counts of={s.mission_counts} /></>} />
+      <Kpi label="Findings" term="night_checked" value={int(s.confirmed ?? s.findings_reported)} note={
         <>{s.confirmed != null ? `confirmed · ${int(s.dismissed)} dismissed · ${int(s.manual_review)} for manual review` : "reported by missions"}
           {!!s.scanner_errors.length && <> · <span className="status warn">{plural(s.scanner_errors.length, "scanner error")}: static scan incomplete</span></>}
           {!!s.scanner_repeated.length && <> · <span className="status warn">{s.scanner_repeated.join(", ")} failed two nights running</span></>}</>} />
-      <Kpi label="Draft PRs" value={int(s.draft_prs.length)} note={
+      <Kpi label="Draft PRs" info="Pull requests the session opened as drafts for confirmed fixes. A fix is held back when the agent's rank allows a report only, or when its worker could not finish checking it." value={int(s.draft_prs.length)} note={
         <>{s.decisions_needed ? <span className="status warn">{plural(s.decisions_needed, "decision")} needed</span> : "no decisions needed"}
           {!!s.autonomy_held.length && ` · ${int(s.autonomy_held.length)} held at rank report`}
           {!!s.unverified_held.length && ` · ${int(s.unverified_held.length)} unverified (pack only)`}</>} />
-      <Kpi label="Spend" value={s.spend ? money(s.spend.usd) : "—"}
+      <Kpi label="Spend" term="conductor" value={s.spend ? money(s.spend.usd) : "—"}
         note={s.spend ? `${int(s.spend.calls)} conductor calls · ${int(s.spend.input_tokens)} in / ${int(s.spend.output_tokens)} out` : "ledger unavailable"} />
     </Grid>
   );
@@ -72,9 +91,9 @@ function Outcomes({ s }: { s: Session }) {
   ];
   if (!rows.length) return null;
   return (
-    <Card title="Draft PRs and fixes held back" hint="A confirmed finding is always a pack. It gets a draft PR only when its worker finished checking it and the agent's rank allows one.">
+    <Card title="Draft PRs and fixes held back" term="held_at_report" hint="A confirmed finding is always a pack. It gets a draft PR only when its worker finished checking it and the agent's rank allows one.">
       <div className="table-wrap"><table>
-        <thead><tr><th>Repo</th><th>Fix</th><th>Outcome</th><th>Why</th></tr></thead>
+        <thead><tr><Th>Repo</Th><Th>Fix</Th><Th info="A draft pull request, or why there is none: held at rank report (the agent's rank allows a report only) or unverified (its worker could not finish checking it, so it stays a pack).">Outcome</Th><Th>Why</Th></tr></thead>
         <tbody>{rows.map((r, i) => <tr key={i}><td>{r.repo}</td><td className="fix">{r.title}</td><td>{r.state}</td><td className="why">{r.why ? cut(r.why, 400) : "—"}</td></tr>)}</tbody>
       </table></div>
     </Card>
@@ -85,7 +104,7 @@ function Missions({ s }: { s: Session }) {
   if (!s.missions.length) return <Empty>No mission files in this session.</Empty>;
   return (
     <div className="table-wrap"><table>
-      <thead><tr><th>Repo</th><th>Mission</th><th>Status</th><th className="num">Findings</th><th>Summary / reason</th></tr></thead>
+      <thead><tr><Th>Repo</Th><Th term="mission">Mission</Th><Th info="Completed, partial (it ran out of turns or time with some of the work done), escalated (handed back for a person to judge) or failed.">Status</Th><Th num>Findings</Th><Th>Summary / reason</Th></tr></thead>
       <tbody>
         {[...s.missions].sort(byTrouble).map((m) => {
           const why = m.escalate_reason || m.summary;
@@ -107,28 +126,67 @@ function Missions({ s }: { s: Session }) {
   );
 }
 
+type NightRow = Night["history"][number];
+const found = (h: NightRow) => h.confirmed ?? h.findings_reported;
+const NIGHT: Column<NightRow>[] = [
+  { key: "started_at", label: "Started", render: (h) => when(h.started_at) },
+  { key: "run_id", label: "Session" },
+  { key: "missions_total", label: "Missions", num: true, term: "mission" },
+  ...missionParts(true).map((p): Column<NightRow> => ({ key: p.key.toLowerCase(), label: p.label.charAt(0).toUpperCase() + p.label.slice(1), num: true, value: (h) => missionCounts(h.mission_counts)[p.key] ?? 0,
+    ...(p === MISSION_OTHER ? { info: "Missions that ended as none of the four: one that left no result, or a status this page has no name for." } : {}) })),
+  { key: "findings", label: "Findings", num: true, term: "night_checked", value: found },
+  { key: "scanner_errors", label: "Scanner errors", num: true, term: "scanner_error", value: (h) => h.scanner_errors.length },
+  { key: "draft_prs", label: "Draft PRs", num: true, value: (h) => h.draft_prs.length },
+  { key: "decisions_needed", label: "Decisions", num: true, info: "Questions the session left for a person." },
+  { key: "spend_usd", label: "Spend", num: true, value: (h) => h.spend?.usd ?? null, render: (h) => (h.spend ? money(h.spend.usd) : "—") },
+];
+
+/** The nights as a series, oldest on the left: how each night's missions ended, and what it spent, one chart under
+ *  the other on one time axis (two measures never share an axis). The list under them opens a night. */
 function History({ nights, shown, open }: { nights: Night["history"]; shown: string; open: (id: string) => void }) {
   const go = (id: string) => (e: MouseEvent) => {
     if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
     open(id);
   };
+  const byNight = [...nights].reverse();
+  const labels = byNight.map((h) => (h.started_at ? new Date(h.started_at).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }) : h.run_id));
+  const priced = byNight.some((h) => h.spend);
+  const ended = byNight.map((h) => missionCounts(h.mission_counts));
   return (
-    <div className="table-wrap"><table>
-      <thead><tr><th>Started</th><th>Missions</th><th className="num">Findings</th><th className="num">Scanner errors</th><th className="num">Draft PRs</th><th className="num">Decisions</th><th className="num">Spend</th><th>Session</th></tr></thead>
-      <tbody>
-        {nights.map((h) => (
-          <tr key={h.run_id} data-open={h.run_id === shown || undefined}>
-            <td>{when(h.started_at)}</td><td><Counts of={h.mission_counts} /></td><td className="num">{int(h.confirmed ?? h.findings_reported)}</td>
-            <td className="num">{h.scanner_errors.length ? <span className="status warn">{int(h.scanner_errors.length)}</span> : "0"}</td>
-            <td className="num">{int(h.draft_prs.length)}</td>
-            <td className="num">{h.decisions_needed ? <span className="status warn">{int(h.decisions_needed)}</span> : "0"}</td>
-            <td className="num">{h.spend ? money(h.spend.usd) : "—"}</td>
-            <td><a className="mono" href={`/ui/night?run=${encodeURIComponent(h.run_id)}`} aria-current={h.run_id === shown ? "true" : undefined} onClick={go(h.run_id)}>{h.run_id}</a></td>
-          </tr>
-        ))}
-      </tbody>
-    </table></div>
+    <>
+      {byNight.length > 1 && (
+        <div className="night-series">
+          <h3>Missions, by how they ended</h3>
+          <Chart height={170} label={`Missions per night, stacked by how they ended, for the last ${int(byNight.length)} nights. The same numbers are in the table behind “View data”.`}
+            spec={aligned(stackedBars({ labels, format: int, series: missionParts(ended.some((c) => c.OTHER)).map((p) => ({ label: p.label, colour: p.color, values: ended.map((c) => c[p.key] ?? 0) })) }))} />
+          {priced && (
+            <>
+              <h3>Conductor spend<InfoTip label="About conductor spend">The conductor lane of the spend ledger between one session&apos;s start and the next.</InfoTip></h3>
+              <Chart height={110} label="Conductor spend per night. The same numbers are in the table behind “View data”."
+                spec={aligned(stackedBars({ labels, format: money, series: [{ label: "Spend", colour: neutral(), values: byNight.map((h) => h.spend?.usd ?? null) }] }))} />
+            </>
+          )}
+          <div className="chart-foot"><p>{int(byNight.length)} nights, the oldest on the left.</p>
+            <ViewData id="nights" title="Recent nights" columns={NIGHT} rows={nights} keyOf={(h) => h.run_id} note="Newest first" /></div>
+        </div>
+      )}
+      <div className="table-wrap"><table>
+        <thead><tr><Th>Started</Th><Th num term="night_checked">Findings</Th><Th num term="scanner_error">Scanner errors</Th><Th num>Draft PRs</Th>
+          <Th num info="Questions the session left for a person.">Decisions</Th><Th>Session</Th></tr></thead>
+        <tbody>
+          {nights.map((h) => (
+            <tr key={h.run_id} data-open={h.run_id === shown || undefined}>
+              <td>{when(h.started_at)}</td><td className="num">{int(found(h))}</td>
+              <td className="num">{h.scanner_errors.length ? <span className="status warn">{int(h.scanner_errors.length)}</span> : "0"}</td>
+              <td className="num">{int(h.draft_prs.length)}</td>
+              <td className="num">{h.decisions_needed ? <span className="status warn">{int(h.decisions_needed)}</span> : "0"}</td>
+              <td><a className="mono" href={`/ui/night?run=${encodeURIComponent(h.run_id)}`} aria-current={h.run_id === shown ? "true" : undefined} onClick={go(h.run_id)}>{h.run_id}</a></td>
+            </tr>
+          ))}
+        </tbody>
+      </table></div>
+    </>
   );
 }
 
@@ -155,15 +213,15 @@ export function NightPage() {
               : olderThan(s.started_at, 36) && <p className="status warn" role="status">⚠ The latest night on record started {ago(s.started_at)}: no session has run since. See <AppLink href="/ui/timers?open=ai-audit-rest">its timer</AppLink>.</p>}
             <Headline s={s} />
             <Grid>
-              <Card span={6} title="Needs attention" hint="Mission failures grouped by reason, scanners that didn't run, repos the pack loop skipped, and decisions the session left for you.">
+              <Card span={6} title="Needs attention" info="Mission failures grouped by reason, scanners that didn't run, repos the pack loop skipped, and decisions the session left for you.">
                 {s.problems.length ? <ul className="problems">{s.problems.map((p, i) => <ProblemItem key={i} p={p} />)}</ul>
                   : <p className="muted">Nothing: every mission completed, every scanner ran and no decisions are pending.</p>}
               </Card>
               <Card span={6} title="Top findings" hint="Confirmed by the session, most severe first."><Top s={s} /></Card>
               <Outcomes s={s} />
-              <Card title="Missions" hint="One row per mission, from its own result file, what went wrong first."><Missions s={s} /></Card>
+              <Card title="Missions" term="mission" hint="One row per mission, from its own result file, what went wrong first."><Missions s={s} /></Card>
               <ClassCoverage />
-              <Card title="Recent nights" hint="Open a night to see it above. Spend is the conductor lane of the spend ledger between one session's start and the next.">
+              <Card title="Recent nights" term="conductor" hint="Open a night from the list to see it above.">
                 <History nights={data.history} shown={s.run_id} open={open} />
               </Card>
             </Grid>

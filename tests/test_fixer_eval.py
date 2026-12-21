@@ -535,3 +535,19 @@ def test_a_symlink_the_fixer_leaves_is_a_deletion_never_the_file_it_points_at(tm
     target = outside / "settings"
     assert target.exists() and target.read_text() == "SECRET=1\n"
     assert not (base / "conf").is_symlink() and (base / "conf").resolve() != outside.resolve()
+
+
+def test_admit_refuses_pack_id_outside_work_dir(setup, tmp_path):
+    """pack-ai-code-auditor-0fac218de7: admit() must validate task.pack_id before joining or calling rmtree()."""
+    from argus_cortex.fs import PathRefused
+
+    repo, task, _ = setup
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep.txt").write_text("safe\n")
+    work = tmp_path / "work"
+    work.mkdir()
+    bad = fe.Task("../victim", task.repo, task.base_sha, task.path, task.title, list(task.tests))
+    with pytest.raises(PathRefused):
+        fe.admit(bad, repo, work, tmp_path / "venvs", refs=("dev",))
+    assert (victim / "keep.txt").exists()

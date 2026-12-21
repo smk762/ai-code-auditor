@@ -1,12 +1,21 @@
 "use client";
 // The tasks worth a daytime session (GET /audit/work/triage, MCP triage_list), each picked up through the hand-off.
+import { useState } from "react";
+import { ChartCard } from "@/components/ChartCard";
 import { HandoffBox, useHandoff } from "@/components/Handoff";
+import { Dot } from "@/components/marks";
 import { Pager } from "@/components/Pager";
-import { Empty, PageHead, Severity, StaleNote, Waiting } from "@/components/ui";
+import { SEVERITY_PARTS, StackBar } from "@/components/StackBar";
+import { Empty, Grid, InfoTip, PageHead, Severity, StaleNote, Th, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
+import { stackedBars } from "@/lib/charts";
 import { int, plural } from "@/lib/format";
+import { define, type Term } from "@/lib/glossary";
 import { packUrl } from "@/lib/links";
 import { useUrlState } from "@/lib/location";
+import { series, type Token } from "@/lib/palette";
+import type { Column } from "@/lib/table";
+import { Defs } from "../marks";
 import "../work.css";
 
 type Triage = Json<"/audit/work/triage">;
@@ -20,6 +29,38 @@ const KINDS: readonly (readonly [Kind, string, string])[] = [
   ["person", "Needs a person", "the nightly loop may not change these, so they wait for you"],
 ];
 const NAME = Object.fromEntries(KINDS.map(([k, label]) => [k, label])) as Record<Kind, string>;
+// a kind's colour (the same in the chart and on its switch) and its glossary term
+const TOKEN: Record<Kind, Token> = { urgent: series(0), file: series(1), person: series(2) };
+const TERM: Record<Kind, Term> = { urgent: "task_urgent", file: "task_file", person: "task_person" };
+const KIND_DEFS = KINDS.map(([k, label]) => ({ name: label, token: TOKEN[k], text: define(TERM[k]) }));
+
+type RepoTasks = Triage["repos"][number];
+const tasksOf = (r: RepoTasks) => r.urgent + r.file + r.person;
+const REPO_COLUMNS: Column<RepoTasks>[] = [
+  { key: "repo", label: "Repo", render: (r) => <a href={`/ui/work/triage?repo=${encodeURIComponent(r.repo)}`}>{r.repo}</a> },
+  ...KINDS.map(([k, label]): Column<RepoTasks> => ({ key: k, label, num: true, term: TERM[k] })),
+  { key: "tasks", label: "Tasks", num: true, value: tasksOf },
+];
+
+const TOP_REPOS = 6; // drawn in the chart, as on the pack list; the table behind it has every repo
+
+/** Which repos hold the tasks, and of which kinds: one bar per repo, the one with the most first. Past TOP_REPOS the
+ *  rest are one last bar, so the chart never pushes the tasks under it off the screen. */
+function ByRepo({ repos }: { repos: Triage["repos"] }) {
+  const rows = [...repos].sort((a, b) => tasksOf(b) - tasksOf(a));
+  const rest = rows.length > TOP_REPOS ? rows.slice(TOP_REPOS) : [];
+  const sum = (k: Kind) => rest.reduce((a, r) => a + r[k], 0);
+  const drawn = rest.length ? [...rows.slice(0, TOP_REPOS), { repo: `Other (${rest.length})`, urgent: sum("urgent"), file: sum("file"), person: sum("person") }] : rows;
+  return (
+    <ChartCard title="Tasks by repo" info={<Defs rows={KIND_DEFS} />} hint="Where a daytime session is most worth it, by kind of task."
+      label={`Triage tasks per repo, by kind${rows[0] ? `; the most are in ${rows[0].repo}, ${int(tasksOf(rows[0]))}` : ""}`}
+      chart={stackedBars({ horizontal: true, labels: drawn.map((r) => r.repo), format: int, series: KINDS.map(([k, label]) => ({ label, colour: TOKEN[k], values: drawn.map((r) => r[k]) })) })}
+      data={{ id: "repos", columns: REPO_COLUMNS, rows, keyOf: (r) => r.repo, note: "Tasks per repo, whatever the filters below" }}>
+      {rest.length > 0 && `The ${TOP_REPOS} repos with the most tasks; the rest are added up.`}
+    </ChartCard>
+  );
+}
+
 // what agents reported on a pack that keeps the nightly loop off it (pack_feedback.CATEGORY_HINTS)
 const REPORTED: Record<string, string> = {
   false_positive: "the finding is wrong", too_big: "too big for one pull request", blocked_by_env: "can't be tested here",
@@ -33,11 +74,16 @@ export function TriagePage() {
   const { data, error } = useApi("/audit/work/triage", { query: { repo: f.repo, kind, limit: LIMIT, offset } });
   const { state: hand, handOff, close } = useHandoff();
   const go = (patch: { repo?: string; kind?: string; offset?: string }) => { close(); set({ offset: "", ...patch }); };
-  const repos = data?.repos ?? [];
+  // The repos are the same whatever the filters, so the last answer's stay while the next is on its way: the chart
+  // over the switches would otherwise leave the page at every click and move them from under the pointer.
+  const [last, setLast] = useState<Triage>();
+  if (data && data !== last) setLast(data);
+  const repos = (data ?? last)?.repos ?? [];
 
   return (
     <div className="work-page">
       <PageHead title="Triage" sub="The tasks most worth a daytime session, so the nightly loop has less to do." />
+      {repos.length > 1 && <Grid><ByRepo repos={repos} /></Grid>}
       <section className="card">
         <div className="toolbar" role="group" aria-label="Filters">
           <label>Repo{" "}
@@ -49,10 +95,10 @@ export function TriagePage() {
           </label>
         </div>
         <div className="filters show" role="group" aria-label="Kinds of task">
-          <span className="muted">Show</span>
-          {KINDS.map(([k, label, note]) => (
-            <button key={k} type="button" title={note} aria-pressed={kind === k} onClick={() => go({ kind: kind === k ? "" : k })}>
-              {label}{data && <span className="n"> {int(data.counts[k] ?? 0)}</span>}
+          <span className="muted">Show<InfoTip label="About the kinds of task"><Defs rows={KIND_DEFS} /></InfoTip></span>
+          {KINDS.map(([k, label]) => (
+            <button key={k} type="button" aria-pressed={kind === k} onClick={() => go({ kind: kind === k ? "" : k })}>
+              <Dot token={TOKEN[k]} />{label}{data && <span className="n"> {int(data.counts[k] ?? 0)}</span>}
             </button>
           ))}
         </div>
@@ -62,7 +108,12 @@ export function TriagePage() {
           <Empty>Nothing to triage here. <a href={`/ui/work${f.repo ? `?repo=${encodeURIComponent(f.repo)}` : ""}`}>The pack list</a> has any smaller packs.</Empty>
         ) : (
           <div className="table-wrap"><table className="rows">
-            <thead><tr><th>Severity</th><th>Task</th><th className="wide">Kind</th><th className="num">Packs</th><th aria-label="Pick up" /></tr></thead>
+            <thead><tr>
+              <Th info="The severity of the task's most severe pack.">Severity</Th><Th>Task</Th>
+              <Th className="wide" info={<Defs rows={KIND_DEFS} />}>Kind</Th>
+              <Th num info="How many open packs the task holds. For a task of several, the bar splits them by severity.">Packs</Th>
+              <th aria-label="Pick up" />
+            </tr></thead>
             <tbody>
               {data.tasks.map((t) => (
                 <tr key={`${t.kind}:${t.ids[0]}`}>
@@ -74,7 +125,7 @@ export function TriagePage() {
                       <div key={c} className="muted">An agent reported: {REPORTED[c] ?? c}{t.packs > 1 && ` (${plural(n, "pack")})`}</div>
                     ))}</td>
                   <td className="wide">{NAME[t.kind]}</td>
-                  <td className="num" title={Object.entries(t.by_severity).map(([s, n]) => `${n} ${s.toLowerCase()}`).join(", ")}>{int(t.packs)}</td>
+                  <td className="num packs">{int(t.packs)}{t.packs > 1 && <StackBar parts={SEVERITY_PARTS} counts={t.by_severity} />}</td>
                   <td className="nowrap"><button type="button" className="secondary" disabled={hand.busy}
                     aria-label={`Hand over ${t.packs === 1 ? t.ids[0] : t.path}`}
                     onClick={() => { void handOff(t.ids, t.repo); window.scrollTo(0, 0); }}>

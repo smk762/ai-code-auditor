@@ -216,3 +216,16 @@ def test_the_maturing_period_falls_back_to_the_policys_not_the_built_in_one(clie
     (tmp_path / au.STATE_NAME).write_text(json.dumps({"units": {}}))
     monkeypatch.setattr(au, "load_config", lambda *a, **k: au.Config(mature_days=14))
     assert client.get("/audit/trust/earned.json").json()["mature_days"] == 14
+
+
+def test_shared_token_claim_does_not_hide_settled_status_from_named_claimant(tmp_path: Path, merging: None) -> None:
+    """pack-ai-code-auditor-09d5cf8474: a later shared-token claim must not overwrite the named claimant's fallback."""
+    store(tmp_path, [
+        rec(1, "claim", "p1", agent=CC),
+        rec(2, "claim", "p1", agent="token"),
+    ], [{"id": "p1", "severity": "LOW", "repo": "a", "status": "resolved", "kind": "nightly",
+         "status_updated_at": (NOW - timedelta(days=1)).isoformat(timespec="seconds")}])
+    doc = trust_flow.build(tmp_path, cfg=cfg())
+    none = dict.fromkeys(trust_flow.RESULTS, 0)
+    assert doc["results"] == [{"agent": CC, "tier": "LOW", **none, "resolved": 1}]
+    assert doc["shared_token_packs"] == 1

@@ -81,3 +81,22 @@ def test_venv_copy_refuses_an_env_outside_the_cache(monkeypatch: pytest.MonkeyPa
     with pytest.raises(ValueError, match="outside"):
         fr.venv_copy(args, task, tmp_path / "out")
     assert copies == []
+
+
+def test_docker_commands_pass_a_subprocess_timeout(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """pack-ai-code-auditor-880625671d: docker calls in up(), wait_running() and image_id() must pass a timeout."""
+    seen: list[tuple[list[str], float | None]] = []
+
+    def fake_run(cmd, **kw):
+        seen.append((list(cmd), kw.get("timeout")))
+        out = "true\n" if cmd[:2] == ["docker", "inspect"] else "sha256:abc\n"
+        return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(fr.subprocess, "run", fake_run)
+    monkeypatch.setattr(fr.time, "sleep", lambda s: None)
+    monkeypatch.setattr(fr, "PROXY_KEY", tmp_path / "proxy.key")
+    clock = iter(range(100))
+    monkeypatch.setattr(fr.time, "monotonic", lambda: float(next(clock)))
+    fr.up(_args(tmp_path), "claude-opus-5-5")
+    assert fr.image_id() == "sha256:abc"
+    assert seen and all(t is not None and t > 0 for _, t in seen), seen

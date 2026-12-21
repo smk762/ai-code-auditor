@@ -70,3 +70,25 @@ def test_typed_and_augmented_all_count_as_defined(tmp_path: Path, monkeypatch) -
         (tmp_path / "src" / pkg / "__init__.py").write_text(body)
     pre = mod.prechecks(tmp_path)
     assert pre["package_init_without_all"] == ["src/none/__init__.py"]
+
+
+def test_snapshot_archive_passes_a_subprocess_timeout(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-ff1287002c: git archive in snapshot() must pass a timeout."""
+    import io
+    import tarfile
+
+    mod = _load(monkeypatch)
+    monkeypatch.setattr(mod, "resolve_repo_path", lambda repo: tmp_path / "src")
+    monkeypatch.setattr(mod, "sh", lambda args, cwd=None, check=True: "deadbeef")
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w"):
+        pass
+    seen: list[float | None] = []
+
+    def fake_run(cmd, **kw):
+        seen.append(kw.get("timeout"))
+        return subprocess.CompletedProcess(cmd, 0, stdout=buf.getvalue(), stderr=b"")
+
+    monkeypatch.setattr(mod.subprocess, "run", fake_run)
+    mod.snapshot(SimpleNamespace(name="r", branch="dev"), tmp_path / "snaps")
+    assert seen and all(t is not None and t > 0 for t in seen)

@@ -167,7 +167,10 @@ def _kill_group(proc: subprocess.Popen[Any]) -> None:
         os.killpg(proc.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
-    proc.wait()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        logger.warning("scanner process group %s did not exit within 5s after SIGKILL", proc.pid)
 
 
 def sarif_to_findings(path: Path, *, source: str, repo: str) -> list[Finding]:

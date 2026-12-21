@@ -105,3 +105,16 @@ def test_unknown_or_option_like_ref_is_a_usage_error(repo: Path) -> None:
     assert rules.main(["main-tree", "--repo", str(repo), "--dev", "dev", "--main", "nope"]) == 2
     assert rules.main(["main-tree", "--repo", str(repo), "--dev=--output=x", "--main", "main"]) == 2
 
+
+def test_git_helper_passes_a_subprocess_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """pack-ai-code-auditor-5c4c076abf: _git() must bound subprocess.run with a timeout."""
+    seen: list[float | None] = []
+
+    def fake_run(cmd, **kw):
+        seen.append(kw.get("timeout"))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(rules.subprocess, "run", fake_run)
+    rules._git(".", "status")
+    assert seen and all(t is not None and t > 0 for t in seen)
+

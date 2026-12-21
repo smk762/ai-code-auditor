@@ -164,3 +164,21 @@ def test_lsh_buckets_keyed_by_band_and_chunk_do_not_collide_on_hash() -> None:
     assert buckets[(0, chunk_b)] == ["u2"]
     assert buckets[(1, chunk_a)] == ["u4"]
     assert ecb._candidate_pairs_from_buckets(buckets) == {("u1", "u3")}
+
+
+def test_git_metric_helpers_pass_a_subprocess_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """pack-ai-code-auditor-4bc832bea5: _count_git_changes and _git_contributors must bound git calls."""
+    import subprocess
+
+    seen: list[float | None] = []
+
+    def fake_run(cmd, **kw):
+        seen.append(kw.get("timeout"))
+        if kw.get("timeout") is None:
+            raise AssertionError("subprocess.run called without timeout")
+        raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+    monkeypatch.setattr(ecb.subprocess, "run", fake_run)
+    assert ecb._count_git_changes(".", "a.py", "30 days") == 0
+    assert ecb._git_contributors(".", "a.py", "90 days") == set()
+    assert len(seen) == 2 and all(t is not None and t > 0 for t in seen)

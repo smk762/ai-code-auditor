@@ -39,7 +39,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from argus_cortex.fs import safe_join
+from argus_cortex.fs import safe_join, safe_name
 
 from auditor import fixer_quality, yamlio
 from auditor.evidence import _pytest, is_test_file, proves_a_bug
@@ -234,13 +234,15 @@ def admit(task: Task, mirror: Path, work: Path, venv_cache: Path, *, timeout_s: 
 
     *warm_only* builds the test envs and stops (``warmed``): installs need the package index, so that
     step runs with a network and the controls run after it in a container that has none."""
+    pack_dir: Path | None = None
     try:
         task.fix_sha = find_fix(task, mirror, refs)
         if not task.fix_sha:
             task.verdict = "no commit holds its tests"
             return task
-        tree = work / task.pack_id / TREE
-        shutil.rmtree(tree.parent, ignore_errors=True)
+        pack_dir = safe_join(work, safe_name(task.pack_id, label="pack id"), label="pack work")
+        tree = pack_dir / TREE
+        shutil.rmtree(pack_dir, ignore_errors=True)
         export(mirror, task.base_sha, tree)
         for f in test_files(task):
             put(mirror, task.fix_sha, f, tree)
@@ -267,7 +269,8 @@ def admit(task: Task, mirror: Path, work: Path, venv_cache: Path, *, timeout_s: 
         task.verdict = "could not be checked"
         task.notes = [str(exc)[:300]]
     finally:
-        shutil.rmtree(work / task.pack_id, ignore_errors=True)
+        if pack_dir is not None:
+            shutil.rmtree(pack_dir, ignore_errors=True)
     return task
 
 
@@ -369,8 +372,7 @@ def judge(task: Task, candidate: Path, mirror: Path, work: Path, venv_cache: Pat
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(after[c])
         else:
-            parent = safe_join(tree, Path(c).parent, allow_root=True, label="fixer path")
-            (parent / Path(c).name).unlink(missing_ok=True)
+            safe_join(tree, c, label="fixer path").unlink(missing_ok=True)
     run_suite = suite or (lambda t: _pytest(*python_for(t, task.path, venv_cache), [], timeout_s)[0])
     base_out, tree_out = run_suite(base), run_suite(tree)  # before the hidden tests go in: their bundle fails on base
     broke = sorted(k for k, v in base_out.items() if v == "passed" and tree_out.get(k) != "passed")

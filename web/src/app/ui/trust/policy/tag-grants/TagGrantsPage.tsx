@@ -83,7 +83,7 @@ function NextTag({ asked }: { asked: boolean }) {
       {data.repos.map((r) => (
         <div key={r.repo}>
           <h3>{r.repo}</h3>
-          <Table heads={["Level", "Would tag", "Or why not"]} rows={r.levels} keyOf={(x) => x.level} empty="no level" cells={(x) => [
+          <Table heads={[{ label: "Level", term: "tag_level" }, { label: "Would tag", term: "route_would" }, "Or why not"]} rows={r.levels} keyOf={(x) => x.level} empty="no level" cells={(x) => [
             <><Code>{x.level}</Code>{!r.granted.includes(x.level) && <span className="muted"> not granted</span>}</>,
             x.would_tag ? <><Code>{x.tag}</Code> on <Code>{sha(x.sha)}</Code></> : <span className="muted">no</span>,
             <WhyNot key="" of={x} />]} />
@@ -121,7 +121,7 @@ function LastTags({ of: t, error }: { of: State; error: string }) {
 function LevelsCard({ of: t }: { of: State }) {
   return (
     <Card title="Levels and what each requires" hint={<>A grant for a level includes the levels below it. The same answer without the page: <Code>ai-audit trust status</Code>; per level, <Code>GET /audit/autonomy/tag/decide?repo=&amp;level=</Code>.</>}>
-      <Table id="tag-levels" heads={["Level", "Tags", "Requires, at the moment of the tag"]} rows={t.levels} keyOf={(l) => l.level} empty="none"
+      <Table id="tag-levels" heads={[{ label: "Level", term: "tag_level" }, "Tags", "Requires, at the moment of the tag"]} rows={t.levels} keyOf={(l) => l.level} empty="none"
         cells={(l) => [<><Code>{l.level}</Code>{!!l.includes.length && <div className="muted">includes <List of={l.includes} /></div>}</>, l.tags, <Codes key="" codes={l.requires} />]} />
       <h3>Every level also needs</h3>
       <Codes codes={t.every_level} />
@@ -161,9 +161,9 @@ export function TagGrantsPage() {
           tagging state doesn't remount it and ask the tag route (which reads GitHub) a second time. */}
       <div className="grid">
         {p && t && (
-          <Card title="Live grants" hint={<>{p.tag_grants.rule} <Source>{p.tag_grants.source}</Source></>}>
+          <Card title="Live grants" term="tag_grant" hint={<>{p.tag_grants.rule} <Source>{p.tag_grants.source}</Source></>}>
             <StaleNote error={policy.error} />
-            <Table id="tag-grants" heads={["Repo", "Up to", "Reason", "By", "Expires", "The route would", ""]} rows={p.tag_grants.live} keyOf={(r) => r.id} empty="no live tag grant" cells={(r) => [
+            <Table id="tag-grants" heads={["Repo", { label: "Up to", term: "tag_level" }, "Reason", "By", "Expires", { label: "The route would", term: "route_would" }, ""]} rows={p.tag_grants.live} keyOf={(r) => r.id} empty="no live tag grant" cells={(r) => [
               <><Code>{r.repo}</Code><div className="muted mono">{r.id}</div></>, <Code key="">{r.level}</Code>, <div key="" className="long">{r.reason}</div>, r.by,
               <span key="" className="nowrap"><Expires iso={r.expires} /></span>, <div key="" className="long">{would(r.id)}</div>,
               <button key="" type="button" className="secondary" disabled={write.busy} aria-label={`Revoke ${r.id}`} onClick={() => setRevoking(r.id)}>Revoke</button>]} />
@@ -181,7 +181,7 @@ export function TagGrantsPage() {
               {t.rule} <Code>{t.route}</Code>; ahead of time <Code>{t.decide}</Code>. An rc waits {plural(t.rc_age_nights, "night")} after its nightly; next
               versions <List of={Object.entries(t.next_version).map(([r, v]) => `${r}: ${v}`)} />. <Source>{t.source}</Source>
             </>}>
-              <Table id="tag-conditions" heads={["Refusal code", "Level", "Must hold", "Source"]} rows={t.conditions} keyOf={(r) => r.code} empty="none"
+              <Table id="tag-conditions" heads={[{ label: "Refusal code", term: "refusal_code" }, "Level", "Must hold", "Source"]} rows={t.conditions} keyOf={(r) => r.code} empty="none"
                 cells={(r) => [<Code key="">{r.code}</Code>, <List key="" of={r.levels} />, r.rule, <Source key="">{r.source}</Source>]} />
             </Card>
           </>
