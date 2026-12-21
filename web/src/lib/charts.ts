@@ -129,17 +129,31 @@ export function timeSeries(o: { labels: readonly string[]; series: readonly Seri
 
 // ── bars ────────────────────────────────────────────────────────────────
 
+const MAX_STACK = 8; // series a stack shows before the rest are added up as one
+
+/** The series as drawn: the first MAX_STACK, and past them the tail added up per label as one grey "Other (n)". */
+export function foldSeries(series: readonly Series[], max = MAX_STACK): Series[] {
+  if (series.length <= max) return [...series];
+  const rest = series.slice(max);
+  const values = (rest[0]?.values ?? []).map((_, j) => {
+    const parts = rest.map((s) => s.values[j]).filter((v): v is number => v != null);
+    return parts.length ? parts.reduce((a, v) => a + v, 0) : null;
+  });
+  return [...series.slice(0, max), { label: `Other (${rest.length})`, values, colour: neutral() }];
+}
+
 /** Stacked bars: parts of a total per label. Upright for days and short names; `horizontal` for long names, one row
  *  each. The tooltip lists a bar's parts and their total. Past eight series fold the tail into one "Other". */
 export function stackedBars(o: { labels: readonly string[]; series: readonly Series[]; horizontal?: boolean } & Formats): ChartSpec {
   const format = o.format ?? plain;
   const flat = !!o.horizontal;
   const value = (c: Tip) => (flat ? c.parsed.x : c.parsed.y);
-  return spec("stack", [o.labels, o.series, flat], () => ({
+  const series = foldSeries(o.series);
+  return spec("stack", [o.labels, series, flat], () => ({
     type: "bar",
     data: {
       labels: [...o.labels],
-      datasets: o.series.map((s, i) => ({
+      datasets: series.map((s, i) => ({
         label: s.label, data: [...s.values], backgroundColor: colourOf(s, i), maxBarThickness: BAR, borderRadius: 2,
         // a thin line of the card's colour between the parts, so neighbours read apart without an outline
         borderColor: token("--surface-1"), borderWidth: flat ? { right: 2 } : { top: 2 }, borderSkipped: flat ? ("left" as const) : ("bottom" as const),
@@ -152,17 +166,17 @@ export function stackedBars(o: { labels: readonly string[]; series: readonly Ser
         ? { x: valueAxis(o.tick ?? format, { stacked: true }), y: rowAxis({ stacked: true }) }
         : { x: categoryAxis({ stacked: true }), y: valueAxis(o.tick ?? format, { stacked: true }) },
       plugins: {
-        legend: legend(o.series.length),
+        legend: legend(series.length),
         tooltip: {
           filter: (c: Tip) => !!value(c),
           callbacks: {
             label: (c: Tip) => ` ${c.dataset.label}: ${format(value(c) ?? 0)}`,
-            footer: (items: Tip[]) => (o.series.length > 1 ? `Total ${format(items.reduce((a, c) => a + (value(c) ?? 0), 0))}` : ""),
+            footer: (items: Tip[]) => (series.length > 1 ? `Total ${format(items.reduce((a, c) => a + (value(c) ?? 0), 0))}` : ""),
           },
         },
       },
     },
-  }), flat ? o.labels.length * ROW + (o.series.length > 1 ? 84 : 48) : undefined);
+  }), flat ? o.labels.length * ROW + (series.length > 1 ? 84 : 48) : undefined);
 }
 
 /** A bar's value printed past its end, in the text colour. */
