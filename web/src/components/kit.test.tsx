@@ -60,6 +60,18 @@ describe("marks", () => {
     expect(html.match(/<i/g)).toHaveLength(4);
     expect(html.match(/data-on/g)).toHaveLength(3);
   });
+  it("steps only when both ends are whole; a fraction is the continuous share", () => {
+    // 2.5 of 5 used to light 3 of 5 blocks (i < 2.5) instead of half.
+    const half = renderToStaticMarkup(<Meter value={2.5} of={5} steps label="2.5 of 5" />);
+    expect(half).not.toContain("steps");
+    expect(half).toContain("width:50%");
+    expect(half.match(/<i/g)).toHaveLength(1);
+    // 5 of 5.5 used to draw floor(5.5) blocks and light every one, so the bar looked full.
+    const odd = renderToStaticMarkup(<Meter value={5} of={5.5} steps label="5 of 5.5" />);
+    expect(odd).not.toContain("steps");
+    expect(odd).not.toContain("width:100%");
+    expect(odd.match(/<i/g)).toHaveLength(1);
+  });
   it("a sparkline reads its values, and draws nothing for one point", () => {
     expect(renderToStaticMarkup(<Sparkline values={[1, 2, 3]} />)).toContain('aria-label="Trend: 1, 2, 3"');
     expect(renderToStaticMarkup(<Sparkline values={[1]} />)).toBe("");

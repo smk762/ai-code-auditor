@@ -42,12 +42,16 @@ export function Sparkline({ values, label }: { values: readonly number[]; label?
 }
 
 /** How far along: `value` of `of`, as a filled track, or with `steps` as one block per step (a level, n of m checks)
- *  for a small whole `of`. `label` says it in words ("3 of 5 checks pass") for a screen reader: print the same words
- *  beside it, since a bar alone gives no number. `tone` colours it by state; left out it is the plain blue. */
+ *  for a small whole `of` and a whole `value`. A fraction in either falls back to the track, so a half step is half
+ *  the bar rather than one block too many, and a fractional total is not drawn short of its end. `label` says it in
+ *  words ("3 of 5 checks pass") for a screen reader: print the same words beside it, since a bar alone gives no
+ *  number. `tone` colours it by state; left out it is the plain blue. */
 export function Meter({ value, of, label, steps = false, tone }: { value: number; of: number; label: string; steps?: boolean; tone?: Status }) {
   const fill = tone ? css(status(tone)) : undefined;
   const whole = Math.max(0, Math.floor(of));
-  if (steps && whole > 0 && whole <= 12) {
+  // Steps count whole units only. A fractional value would light the next block (`i < 2.5`), and a fractional `of`
+  // would draw `floor(of)` blocks while the fill is still measured against the full total.
+  if (steps && Number.isInteger(of) && Number.isInteger(value) && whole > 0 && whole <= 12) {
     return (
       <span className="meter steps" role="img" aria-label={label}>
         {Array.from({ length: whole }, (_, i) => <i key={i} data-on={i < value ? "" : undefined} style={i < value ? { background: fill } : undefined} />)}
