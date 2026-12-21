@@ -1,7 +1,10 @@
 name: Commits in UTC
 
 # CLAUDE.md "Branches": commit with TZ=UTC. Logic lives in scripts/check_commit_utc.py (tests/test_commit_utc.py).
-# Only PRs into dev: the release PR into main carries commits that were already checked on their way into dev.
+# Advisory: a pushed commit can't be redated without rewriting the branch, which the house rules forbid, so a miss
+# is reported (a warning per commit and the job summary) and never fails the PR. Only a check that could not run
+# (a git or usage error) fails, so a broken check never reads as a clean one.
+# Only PRs into dev: the release PR into main carries commits that were already looked at on their way into dev.
 
 on:
   pull_request:
@@ -16,7 +19,7 @@ permissions:
 
 jobs:
   commit-utc:
-    name: Commits dated in UTC
+    name: Commits in UTC (advisory)
     if: github.base_ref == 'dev'
     runs-on: ubuntu-latest
     steps:
@@ -25,5 +28,24 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Check the dates of the PR's own commits
-        run: python3 scripts/check_commit_utc.py --base 'HEAD^1' --head 'HEAD^2'
+      - name: Report the PR's own commits that are not dated in UTC
+        shell: bash
+        run: |
+          code=0
+          out=$(python3 scripts/check_commit_utc.py --base 'HEAD^1' --head 'HEAD^2' 2>&1) || code=$?
+          printf '%s\n' "$out"
+          if [ "$code" -ne 1 ]; then exit "$code"; fi
+          # the script lists each miss as "  <sha> <which date and offset>: <subject>"
+          printf '%s\n' "$out" | grep -E '^  [0-9a-f]{12} ' | while IFS= read -r line; do
+            echo "::warning title=Commit not dated in UTC::${line#  }"
+          done
+          {
+            echo "### Commits in UTC (advisory)"
+            echo
+            echo '```'
+            printf '%s\n' "$out"
+            echo '```'
+            echo
+            echo 'Nothing on this branch needs to change, and nothing here blocks the merge.'
+            echo 'Next time: `TZ=UTC git commit`, and `TZ=UTC git merge` too (a merge is a commit).'
+          } >> "$GITHUB_STEP_SUMMARY"

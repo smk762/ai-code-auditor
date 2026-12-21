@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import importlib.util
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("check_commit_utc", ROOT / "scripts" / "check_commit_utc.py")
@@ -98,9 +101,66 @@ def test_a_ref_that_does_not_resolve_is_an_error_not_a_pass(repo: Path) -> None:
     assert utc.main(["--repo", str(repo), "--base", "dev", "--head=--all"]) == 2
 
 
+WORKFLOW = ROOT / ".github" / "workflows" / "commit-utc.yml"
+
+
 def test_the_workflow_checks_every_pr_into_dev_on_its_full_history() -> None:
-    text = (ROOT / ".github" / "workflows" / "commit-utc.yml").read_text(encoding="utf-8")
+    text = WORKFLOW.read_text(encoding="utf-8")
     assert "pull_request:" in text and "if: github.base_ref == 'dev'" in text
     assert "fetch-depth: 0" in text  # a shallow clone has no base..head to walk
     assert "scripts/check_commit_utc.py --base 'HEAD^1' --head 'HEAD^2'" in text
-    assert "continue-on-error" not in text
+    assert "continue-on-error" not in text  # that would also pass a check that could not run
+
+
+def run_step(repo: Path, tmp_path: Path) -> tuple[int, str, str]:
+    """Run the workflow's own step in *repo* as Actions does (``bash -eo pipefail``): exit code, output, summary."""
+    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["commit-utc"]
+    assert job["name"] == "Commits in UTC (advisory)"
+    step = job["steps"][-1]
+    (repo / "scripts").mkdir(exist_ok=True)
+    shutil.copy(ROOT / "scripts" / "check_commit_utc.py", repo / "scripts")
+    summary = tmp_path / "summary.md"
+    summary.write_text("")
+    env = {"PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin:/usr/local/bin", "GITHUB_STEP_SUMMARY": str(summary),
+           "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+    done = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]], cwd=repo, env=env,
+                          capture_output=True, text=True, check=False)
+    return done.returncode, done.stdout + done.stderr, summary.read_text()
+
+
+def merge_as_the_forge(repo: Path) -> None:
+    """Leave HEAD on the PR's merge commit, as the workflow's checkout does: dev's tip, then the PR's head."""
+    git(repo, "checkout", "-q", "dev")
+    git(repo, "merge", "-q", "--no-ff", "-m", "Merge feat into dev", "feat", author="+0800", committer="+0800",
+        email=utc.FORGE_COMMITTER)
+
+
+def test_the_workflow_reports_a_miss_and_still_passes(repo: Path, tmp_path: Path) -> None:
+    """A pushed commit can't be redated within the house rules, so a miss must never block the PR."""
+    commit(repo, "a.txt")
+    commit(repo, "b.txt", author="+0800", committer="+0800")
+    commit(repo, "c.txt", committer="-0500")
+    shas = {name: git(repo, "log", "-1", "--format=%H", "--", name).strip()[:12] for name in ("a.txt", "b.txt", "c.txt")}
+    merge_as_the_forge(repo)
+    code, out, summary = run_step(repo, tmp_path)
+    assert code == 0
+    warnings = [line for line in out.splitlines() if line.startswith("::warning ")]
+    assert len(warnings) == 2  # one per commit, none for the commit made in UTC
+    assert any(shas["b.txt"] in w and "author date +0800, committer date +0800: add b.txt" in w for w in warnings)
+    assert any(shas["c.txt"] in w and "committer date -0500: add c.txt" in w for w in warnings)
+    assert "Commits in UTC (advisory)" in summary and shas["b.txt"] in summary and shas["c.txt"] in summary
+    assert shas["a.txt"] not in summary and "TZ=UTC git commit" in summary
+
+
+def test_the_workflow_says_nothing_about_a_branch_in_utc(repo: Path, tmp_path: Path) -> None:
+    commit(repo, "a.txt")
+    merge_as_the_forge(repo)
+    code, out, summary = run_step(repo, tmp_path)
+    assert code == 0 and "::warning" not in out and summary == ""
+
+
+def test_a_check_that_could_not_run_fails_the_workflow(repo: Path, tmp_path: Path) -> None:
+    """Advisory is for a miss it found. Here HEAD is no merge commit, so there is no ``HEAD^2`` to walk to."""
+    commit(repo, "a.txt", author="+0800", committer="+0800")
+    code, out, summary = run_step(repo, tmp_path)
+    assert code == 2 and "cannot resolve 'HEAD^2'" in out and summary == ""

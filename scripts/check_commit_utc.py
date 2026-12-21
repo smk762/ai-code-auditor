@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Commits are dated in UTC (CLAUDE.md "Branches"), checked on every PR into dev
+"""Commits are dated in UTC (CLAUDE.md "Branches"), reported on every PR into dev
 (.github/workflows/commit-utc.yml) and by tests/test_commit_utc.py.
 
     check_commit_utc.py --base <ref> --head <ref> [--repo DIR]
@@ -12,8 +12,8 @@ Every commit in ``base..head`` must carry a UTC offset on both its author date a
 - a commit made before ``ENFORCED_FROM``: old history stays as it is, and a branch pushed before the check
   existed isn't asked to rewrite itself.
 
-A pushed commit can't be redated without rewriting the branch, which the house rules forbid, so the message says
-how to fix it before the push and to ask a person after it.
+A pushed commit can't be redated without rewriting the branch, which the house rules forbid, so the workflow is
+advisory: it reports exit 1 as warnings and still passes. The message says how to fix a commit before the push.
 
 Exit 0 when every commit is in UTC, 1 when one isn't, 2 on a usage or git error.
 """
@@ -79,7 +79,7 @@ def check(repo: str, base: str, head: str) -> str | None:
     lines = "\n".join(f"  {c.sha[:12]} {why}: {c.subject}" for c, why in bad)
     return (f"{len(bad)} commit(s) not dated in UTC:\n{lines}\n"
             "Commit and merge with TZ=UTC. Not pushed yet: `TZ=UTC git commit --amend --no-edit --reset-author` on "
-            "each. Already pushed: don't force the branch (house rules); label the PR needs-human with this output.")
+            "each. Already pushed: leave it, never force the branch (house rules).")
 
 
 def main(argv: list[str] | None = None) -> int:
