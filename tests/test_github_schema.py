@@ -508,3 +508,15 @@ def test_post_pr_body_and_issue_body_require_auth_when_token_configured(
     headers = {"X-API-Token": "secret-test-token"}
     assert client.post("/audit/pr-body", json={"summary": "x"}, headers=headers).status_code == 200
     assert client.post("/audit/issue-body", json={"problem": "x"}, headers=headers).status_code == 200
+
+
+def test_parse_sections_accumulates_duplicate_headings() -> None:
+    text = (
+        "## Summary\n\nFirst part of summary.\n\n"
+        "## Details\n\nSome details.\n\n"
+        "## Summary\n\nSecond part of summary.\n"
+    )
+    parsed = gs.parse_pr_body(text)
+    assert parsed.sections["Summary"] == ["First part of summary.", "Second part of summary."]
+    assert parsed.sections["Details"] == ["Some details."]
+
