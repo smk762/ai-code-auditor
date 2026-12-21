@@ -75,6 +75,9 @@ MAX_ENV_FAILURES = 3
 _RETRYABLE_CLIENT_ERRORS = frozenset({409, 429})
 PR_COMMITS_CAP = 250  # GitHub lists no more of a PR's commits than this
 PR_FILES_CAP = 3000  # nor more of its files than this
+# GitHub search returns at most 1000 hits. This query asks for 50 a page, so 20 pages is the whole answer.
+# hasNextPage after that, or with no cursor, is an incomplete list and must not be returned as finished.
+SEARCH_PAGE_CAP = 20
 # A pr-summary table row (trailers.summary_markdown) names its pack whatever the id's shape.
 _PACK_ROW_RE = re.compile(r"^\|\s*`(pack-[a-z0-9][a-z0-9-]*)`", re.MULTILINE)
 # What a retry can fix: the run ran out of time, or the validator host couldn't set up isolation this time. Any
@@ -479,7 +482,8 @@ class GitHubHub:
         """Open PRs under *owner* with *label* (none: any), narrowed by *query* and optionally to *repos*.
         Scoped to ``repo:<owner>/<name>`` batches when *repos* is set so non-suite repos are never queried.
         With *tolerate_errors*, errors reading one PR's commits or one batch are recorded on the returned rows
-        rather than aborting the rest."""
+        rather than aborting the rest. A search that still has another page is not returned as complete: it
+        raises, or records an error row when *tolerate_errors*."""
         found: list[dict[str, Any]] = []
         seen_urls: set[str] = set()
         base_parts = [x for x in ("is:pr is:open", f'label:"{label}"' if label else "", query) if x]
@@ -505,7 +509,9 @@ class GitHubHub:
         for scope in scopes:
             q = f"{scope} {base_q}".strip()
             cursor = None
-            for _ in range(10):
+            info: dict[str, Any] = {}
+            search_failed = False
+            for _ in range(SEARCH_PAGE_CAP):
                 try:
                     data = self._graphql(_SEARCH, {"q": q, "cursor": cursor})
                 except Exception as exc:
@@ -513,6 +519,7 @@ class GitHubHub:
                         raise
                     logger.warning("open_prs search failed for %r: %s", scope, exc, exc_info=True)
                     found.append({"url": scope, "repo": "", "error": f"search failed: {exc}"[:300]})
+                    search_failed = True
                     break
                 search = data.get("search") or {}
                 for n in search.get("nodes") or []:
@@ -546,6 +553,16 @@ class GitHubHub:
                 if not info.get("hasNextPage"):
                     break
                 cursor = info.get("endCursor")
+                if not cursor:  # hasNextPage with nothing to follow: the next page can never be read
+                    break
+            # Stopped while GitHub still has another page: do not hand back a cut-off list as the full one.
+            if info.get("hasNextPage") and not search_failed:
+                msg = (f"open_prs search for {scope!r} still has another page; "
+                       "refusing a truncated PR list")
+                if not tolerate_errors:
+                    raise RuntimeError(msg)
+                logger.warning("%s", msg)
+                found.append({"url": scope, "repo": "", "error": msg[:300]})
         return found
 
     def compare(self, slug: str, base: str, head: str) -> tuple[str, str]:
