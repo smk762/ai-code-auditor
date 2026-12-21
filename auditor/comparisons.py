@@ -283,6 +283,14 @@ def parse(raw: Any, source: str = CONFIG_PATH, base: Path | None = None) -> list
 
 
 _cache: tuple[str, int, tuple[int, ...], list[Comparison]] | None = None
+_digest = ""  # sha256 prefix of the text :func:`load` last parsed: which shares were in force
+
+
+def digest() -> str:
+    """Which config the deals come from: the sha256 prefix of the file :func:`load` read ("" with none). The shares
+    change by hand, so a deal is read against the config that made it, not today's."""
+    load()
+    return _digest
 
 
 def _sample_stamp(p: Path, comps: list[Comparison]) -> tuple[int, ...]:
@@ -300,18 +308,20 @@ def _sample_stamp(p: Path, comps: list[Comparison]) -> tuple[int, ...]:
 def load(path: str | Path | None = None) -> list[Comparison]:
     """Every comparison, in config order. A missing file is none (every pack goes to its tier's model, with a
     warning); a bad one, or a bad sample file, raises :class:`ComparisonsError`, as a bad limits file does."""
-    global _cache
+    global _cache, _digest
     p = Path(path) if path is not None else config_file()
     try:
         mtime = p.stat().st_mtime_ns
     except OSError:
         logger.warning("no %s: no comparison deals a pack, every one goes to its tier's model", p)
+        _digest = ""
         return []
     if (_cache is not None and _cache[0] == str(p) and _cache[1] == mtime
             and _cache[2] == _sample_stamp(p, _cache[3])):
         return _cache[3]
     try:
-        raw = yaml.safe_load(p.read_text(encoding="utf-8"))
+        text = p.read_text(encoding="utf-8")
+        raw = yaml.safe_load(text)
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise ComparisonsError(f"{p}: can't be read: {exc}") from exc
     try:
@@ -320,6 +330,7 @@ def load(path: str | Path | None = None) -> list[Comparison]:
         rel = str(p)
     got = parse(raw, rel, p.parent)
     _cache = (str(p), mtime, _sample_stamp(p, got), got)
+    _digest = hashlib.sha256(text.encode()).hexdigest()[:12]
     return got
 
 
@@ -345,6 +356,14 @@ class Step:
     outcome: str  # dealt | held | falls_through | not_started
     arm: Arm | None = None
     why: str = ""
+    # the hash's say, for analysis (#1139): the pack's point in 0-100 (a shares split) or its arm index (an even one),
+    # and the arm's share of the packs this comparison deals, 0-1
+    position: float | None = None
+    share: float | None = None
+
+    def record(self) -> dict[str, Any]:
+        """The step as a run log keeps it: what decided it, as numbers as well as words."""
+        return {**self.as_dict(), "position": self.position, "share": self.share}
 
     def as_dict(self) -> dict[str, Any]:
         return {"comparison": self.comparison, "outcome": self.outcome,
@@ -361,6 +380,10 @@ class Assignment:
     steps: list[Step] = field(default_factory=list)
 
 
+def _share(c: Comparison, arm: Arm) -> float:
+    return round(1 / len(c.arms) if c.deal_rule == "even" else float(arm.share_pct or 0) / 100, 6)
+
+
 def walk(pack_id: str, tier: str, *, hold: Any = None, today: date | None = None,
          comparisons: list[Comparison] | None = None) -> Assignment:
     """Walk *tier*'s comparisons for *pack_id*: the first that deals it an arm *hold* (``arm -> why, or ""``)
@@ -375,20 +398,23 @@ def walk(pack_id: str, tier: str, *, hold: Any = None, today: date | None = None
             got.steps.append(Step(c.name, "falls_through", why=f"not in the fixed sample {c.sample}"))
             continue
         arm = deal(c, pack_id)
+        position: float
         if c.deal_rule == "even":
             idx = hash_int(c.salt, pack_id) % len(c.arms)
-            how = f"sha256({c.salt}:{pack_id}) mod {len(c.arms)} = {idx}"
+            how, position = f"sha256({c.salt}:{pack_id}) mod {len(c.arms)} = {idx}", idx
         else:
-            how = f"point {point(c.salt, pack_id):.2f} of 100 ({c.salt})"
+            position = point(c.salt, pack_id)
+            how = f"point {position:.2f} of 100 ({c.salt})"
         if arm is None:
-            got.steps.append(Step(c.name, "falls_through", why=f"{how}: past the {c.covers_pct:g}% the arms share"))
+            got.steps.append(Step(c.name, "falls_through", why=f"{how}: past the {c.covers_pct:g}% the arms share",
+                                  position=position, share=round(1 - c.covers_pct / 100, 6)))
             continue
         held = f"the arm stopped on {arm.stop}" if arm.stopped(today) else (hold(arm) if hold else "")
         if held:
-            got.steps.append(Step(c.name, "held", arm, f"{how}: {arm.agent}'s, held: {held}"))
+            got.steps.append(Step(c.name, "held", arm, f"{how}: {arm.agent}'s, held: {held}", position, _share(c, arm)))
             continue
         share = f", a {arm.share_pct:g}% share" if arm.share_pct is not None else ""
-        got.steps.append(Step(c.name, "dealt", arm, f"{how}: {arm.agent}{share}"))
+        got.steps.append(Step(c.name, "dealt", arm, f"{how}: {arm.agent}{share}", position, _share(c, arm)))
         got.comparison, got.arm = c, arm
         return got
     return got

@@ -909,6 +909,27 @@ def test_a_session_runs_on_its_routed_model_and_records_it(tmp_path, monkeypatch
     assert seen["model"] == o.model == "claude-x-1-0" and o.tier == "forced"
 
 
+def test_a_sessions_line_keeps_how_its_model_was_dealt(tmp_path, monkeypatch, set_comparisons):
+    """#1139: an analysis of the deal needs the arm's share, the hash's position and which config dealt it, as numbers:
+    the shares change by hand, and the reason text alone can't be summed."""
+    from auditor import comparisons
+
+    set_comparisons(OUTSIDE_COMPARISONS)
+    pid = next(f"pack-r-{i:04x}" for i in range(500)
+               if comparisons.walk(f"pack-r-{i:04x}", "LOW").comparison.name == "low-haiku-vs-sonnet-1")
+    o, _ = _work_one(tmp_path, monkeypatch, _p(pid, severity="LOW", title="Typo in a log line"))
+    deal = json.loads(json.dumps(asdict(o)))["deal"]  # the line is the outcome's fields
+    assert deal["tier"] == "LOW" and deal["config"] == comparisons.digest() and len(deal["config"]) == 12
+    *passed, last = deal["steps"]
+    assert [s["outcome"] for s in passed] == ["held", "held"]  # repo r hasn't opted in: each outside arm says so
+    assert last["outcome"] == "dealt" and last["model"] == o.model and last["share"] == 0.5 and last["position"] in (0, 1)
+    assert all(s["share"] == 0.1 and 0 <= s["position"] < 100 for s in passed)
+    set_comparisons(OUTSIDE_COMPARISONS.replace("share_pct: 10}", "share_pct: 20}", 1))
+    assert comparisons.digest() != deal["config"]  # another config, another digest
+    o, _ = _work_one(tmp_path, monkeypatch, _p(pid, severity="LOW"), model="claude-x-1-0")
+    assert o.deal == {}  # a forced session was dealt by no one
+
+
 def test_a_ci_fix_runs_on_the_model_that_opened_the_pr(tmp_path):
     out = tmp_path / "out"
     _follow(out, {"u/h": {"model": pack_loop.HAIKU}, "u/old": {}})

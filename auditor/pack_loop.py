@@ -363,6 +363,7 @@ class Route:
     tier: str  # opus | sonnet | haiku | compare | forced
     why: str
     comparison: str = ""
+    deal: dict[str, Any] = field(default_factory=dict, compare=False)  # what decided it, for the run log (#1139)
 
 
 def arm_hold(model: str, pick: Pick, *, runtime: bool = True) -> str:
@@ -424,13 +425,14 @@ def route(pick: Pick) -> Route:
     if not tier:
         return Route(MODEL, "opus", f"severity {pick.severity or 'unknown'}")
     got = comparisons.walk(pick.id, tier, hold=lambda arm: arm_hold(arm.model, pick))
+    deal = {"tier": tier, "config": comparisons.digest(), "steps": [s.record() for s in got.steps]}
     held = "".join(f"; {s.comparison}: {s.why.split(': ', 1)[-1]}" for s in got.steps if s.outcome == "held")
     if got.arm is not None and got.comparison is not None:
         dealt = got.steps[-1].why
         return Route(got.arm.model, "compare", f"{pick.severity}, {got.comparison.name}: {dealt}{held}",
-                     got.comparison.name)
+                     got.comparison.name, deal)
     model = TIER_MODEL[tier]
-    return Route(model, tier_label(tier), pick.severity + held)
+    return Route(model, tier_label(tier), pick.severity + held, deal=deal)
 
 
 @dataclass
@@ -443,6 +445,9 @@ class Outcome:
     route_why: str = ""
     effort: str = ""  # the --effort a Claude session ran at; "" for an outside model, which is sent none
     comparison: str = ""  # the hash-split comparison that dealt the pick (auditor/comparisons.py), if one did
+    # how the route was decided (Route.deal): the tier, the comparisons config's digest and each comparison's step with
+    # the hash's position and the arm's share; {} for a route no comparison was asked about (Opus's, security, forced)
+    deal: dict[str, Any] = field(default_factory=dict)
     billing: str = "api"
     limited: bool = False  # a plan session refused for usage
     refused: bool = False  # its provider turned it away (provider_refused)
@@ -1446,7 +1451,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
     outside = harness == OUTSIDE_TOOL
     o = Outcome(pick=pick, started_at=datetime.now(UTC).isoformat(timespec="seconds"), model=r.model,
                 agent=agent_for(r.model, harness), tier=r.tier,
-                route_why=r.why, effort="" if outside else EFFORT, comparison=r.comparison, billing="api" if outside else billing_for(pick.id))
+                route_why=r.why, effort="" if outside else EFFORT, comparison=r.comparison, deal=r.deal, billing="api" if outside else billing_for(pick.id))
     o.harness_commit = session_archive.harness_commit()
     t0 = time.monotonic()
     box: agent_box.Box | None = None
