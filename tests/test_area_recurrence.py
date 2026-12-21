@@ -103,6 +103,20 @@ def test_the_brief_line_goes_to_the_note_arm_only_while_the_gate_passes_and_quot
     assert ar.brief_section(tmp_path, note) == ""
 
 
+def test_the_brief_returns_empty_when_a_hit_or_the_gate_has_an_unexpected_shape(tmp_path) -> None:
+    # GET /audit/packs/{pack_id}/brief calls brief_section, which used to format hits outside the try.
+    # A similar() row without pack_id, or a passing gate missing hits/n, raised KeyError into assembly.
+    note, _control = _arm_ids()
+    anchor = "2026-11-15T00:00:00+00:00"
+    no_id = _match()
+    del no_id["pack_id"]
+    passing = {"passes": True, "hits": 14, "n": 14}
+    assert ar.brief_section(tmp_path, note, similar_res={"query": {"before": anchor}, "matches": [no_id]},
+                            gate_res=passing) == ""
+    assert ar.brief_section(tmp_path, note, similar_res={"query": {"before": anchor}, "matches": [_match()]},
+                            gate_res={"passes": True}) == ""
+
+
 @pg
 def test_outcome_counts_areas_that_came_back_after_an_area_recurrence_was_resolved(pg_env) -> None:
     from auditor import finding_embeddings as fe
