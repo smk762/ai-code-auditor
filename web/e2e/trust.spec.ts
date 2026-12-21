@@ -12,6 +12,12 @@ const FILE: Record<string, string> = {
   "/audit/trust/tagging/state.json": "tagging-state", "/audit/trust/policy/rules.json": "policy-rules", "/audit/trust/policy/merge.json": "policy-merge",
 };
 const cells = (page: Page, table: string, row: number) => page.locator(`${table} tbody tr`).nth(row).locator("td");
+/** The table behind a card's "View data" link, opened. */
+const viewData = async (page: Page, title: string, link = "View data") => {
+  await card(page, title).getByRole("button", { name: link, exact: true }).click();
+  return page.getByRole("dialog");
+};
+const tip = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 
 test("no page scrolls sideways on a phone, and each has its data", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 800 });
@@ -224,16 +230,61 @@ test.describe("gates", () => {
     await page.goto("/ui/trust/gates");
     const kpi = page.locator("#kpis .kpi");
     await expect(kpi.locator(".value")).toHaveText(["3%", "5%", "3%", "66%"]);
-    await expect(kpi.nth(0)).toContainText("4 of 118 resolutions in the last 30 days ran no tests · waived 8% · since the bar 6% · all-time 22% (211 of 960) · 14 unverified now");
-    await expect(kpi.nth(2)).toContainText("3 of 96 merged fix PRs · 8 fixed forward · 71 past 7 days");
+    await expect(kpi.nth(0)).toContainText("4 of 118 resolutions in the last 30 days ran no tests");
+    // the rest of the report is one tap away, behind the tile's info icon
+    await expect(kpi.nth(0)).toContainText("Waived 8% in the same window · since the bar 6% · all-time 22% (211 of 960) · 14 unverified now");
+    await expect(kpi.nth(2)).toContainText("3 of 96 merged fix PRs");
+    await expect(kpi.nth(2)).toContainText("8 fixed forward · 71 past 7 days");
+    await expect(kpi.nth(0).getByRole("img", { name: "All-time rate over the last 10 measurements: 30% to 21%" })).toBeVisible();
+    await expect(kpi.nth(2).getByRole("img", { name: /^Agent PRs reverted over the last 8 measurements/ })).toBeVisible();
     await expect(page.locator("#exit")).toContainText("Epic done: not yet");
     await expect(page.locator("#exit")).toContainText("revert rate got worse: 1.2% to 3.1%");
-    await expect(cells(page, "#gates", 1)).toHaveText([/recurrence/, "fail", "5.4%3.3%–8.4%", "≤ 5%", "240min 20", "reported", "recurrence #61"]);
-    await expect(cells(page, "#gates", 2).nth(5)).toHaveText("suspends all");
-    await expect(cells(page, "#gates", 5)).toHaveText([/open_backlog/, "needs data info only", "12", "≤ 40", "12min 20", "reported", "work #71"]);
-    await page.getByText("Show as table").click();
-    await expect(page.locator("#history tbody tr")).toHaveCount(10);
-    await expect(cells(page, "#history", 0).first()).toContainText("10 Jan 2026");
+    await expect(page.locator("#exit")).toContainText("pass 2fail 2need data 1not built 1");
+  });
+
+  test("each gate draws the server's value, bounds, threshold and status, and nothing of its own", async ({ page, api }) => {
+    await page.goto("/ui/trust/gates");
+    const gate = (id: string) => page.locator(`#gates [data-gate="${id}"]`);
+    await expect(page.locator("#gates .gate")).toHaveCount(7);
+    await expect(gate("recurrence")).toHaveAttribute("data-status", "fail");
+    await expect(gate("recurrence").locator(".reading")).toHaveText("5.4% 3.3%–8.4% · needs ≤ 5%");
+    await expect(gate("recurrence").getByRole("img", { name: "5.4%, bounds 3.3%–8.4%; needs ≤ 5%; fail" })).toBeVisible();
+    await expect(gate("recurrence").locator(".state")).toHaveText(/^fail.*240 \/ min 20$/);
+    await expect(gate("recurrence")).toContainText("recurrence #61");
+    await expect(gate("reverted_prs").locator(".state")).toContainText("suspends all");
+    await expect(gate("lint_only_window").locator(".state")).not.toContainText("suspends all");
+    await expect(gate("open_backlog").locator(".reading")).toHaveText("12 · needs ≤ 40");
+    await expect(gate("open_backlog").locator(".state")).toHaveText(/^needs data info only.*12 \/ min 20$/);
+    await expect(gate("live_checks").locator(".bullet .value")).toHaveCount(0); // nothing measured: a threshold and no dot
+    await expect(gate("live_checks").getByRole("img", { name: "No value yet; needs ≥ 90%; not built" })).toBeVisible();
+    await expect(gate("repro_fidelity").getByRole("img", { name: "Sample 15, minimum 50" })).toBeVisible();
+    await tip(page, "About exact bounds").click();
+    await expect(page.getByRole("tooltip").filter({ hasText: "Exact bounds on the true rate" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    const data = await viewData(page, "Reliability gates");
+    await expect(data.locator("tbody tr")).toHaveCount(7);
+    await expect(data.locator("tbody tr").nth(1).locator("td")).toHaveText(["recurrence", /whose issue comes back/, "fail", "5.4%", "3.3%", "8.4%", "≤", "5%", "240", "20", "no", "no", "recurrence #61", /may still be under/]);
+    await page.keyboard.press("Escape");
+    // The colour and the word are the server's status, whatever the numbers say: a value past its threshold that the
+    // server calls a pass is drawn as a pass.
+    const gates = fixture<{ gates: { id: string }[] }>("trust/gates.json");
+    api.answer("/audit/trust/gates.json", { json: { ...gates, gates: gates.gates.map((g) => (g.id === "recurrence" ? { ...g, status: "pass" } : g)) } });
+    await page.reload();
+    await expect(gate("recurrence")).toHaveAttribute("data-status", "pass");
+    await expect(gate("recurrence").getByRole("img", { name: "5.4%, bounds 3.3%–8.4%; needs ≤ 5%; pass" })).toBeVisible();
+  });
+
+  test("the rates over time are a chart, with each measurement behind View data", async ({ page }) => {
+    await page.goto("/ui/trust/gates");
+    await expect(card(page, "Over time").getByRole("img", { name: /^Agent trust rates over time\. Latest: Resolved on lint alone 21%, Regressed after a fix 5%, Disputed 9%, Agent PRs reverted 3%/ })).toBeVisible();
+    await expect(card(page, "Open finding packs").getByRole("img", { name: /^Open finding packs over time, 228 to 210/ })).toBeVisible();
+    const data = await viewData(page, "Over time");
+    await expect(page).toHaveURL(/\?data=history$/);
+    await expect(data.locator("tbody tr")).toHaveCount(10);
+    await expect(data.locator("tbody tr").first().locator("td").first()).toContainText("10 Jan 2026");
+    await expect(data.locator("tbody tr").first().locator("td").last()).toHaveText("210");
+    await page.keyboard.press("Escape");
+    await expect(data).toBeHidden();
   });
 
   test("a failed history read leaves the report on the page", async ({ page, api }) => {
@@ -241,7 +292,7 @@ test.describe("gates", () => {
     await page.goto("/ui/trust/gates");
     await expect(card(page, "Over time")).toContainText("Could not load this: 500 disk");
     await expect(page.locator("#kpis .kpi")).toHaveCount(4);
-    await expect(page.locator("#gates tbody tr")).toHaveCount(7);
+    await expect(page.locator("#gates .gate")).toHaveCount(7);
   });
 
   test("with nothing measured yet the page says what to run", async ({ page, api }) => {
@@ -251,7 +302,8 @@ test.describe("gates", () => {
     await page.goto("/ui/trust/gates");
     await expect(page.locator("#kpis")).toHaveText("No trust metrics yet: run `ai-audit trust`.");
     await expect(page.locator("#exit")).toContainText("Not evaluated yet");
-    await expect(page.locator("#gates tbody tr").first()).toContainText("not evaluated");
+    await expect(page.locator("#gates .gate").first()).toContainText("not evaluated");
+    await expect(page.locator("#gates .gate").first().getByRole("img", { name: "No value yet; needs ≤ 5%; not evaluated" })).toBeVisible();
   });
 });
 
@@ -287,21 +339,38 @@ test.describe("harness changes", () => {
 
 test("the gates count each cause, and link the packs behind it", async ({ page, api }) => {
   await page.goto("/ui/trust/gates");
-  await expect(cells(page, "#causes", 0)).toHaveText(["validator environment", "8", "3", /\+3$/]);
-  await expect(page.locator("#causes a").first()).toHaveAttribute("href", /^\/ui\/packs\/pack-forge-/);
+  const title = "Why packs end unverified or waived";
+  await expect(card(page, title).getByRole("img", { name: /^Packs per cause, unverified against waived: validator environment 8 and 3; not testable by design 0 and 7/ })).toBeVisible();
+  let data = await viewData(page, title);
+  await expect(data.locator("tbody tr").first().locator("td")).toHaveText(["validator environment", "8", "3", "—", "—", /\+3$/]);
+  await expect(data.locator("tbody a").first()).toHaveAttribute("href", /^\/ui\/packs\/pack-forge-/);
+  await page.keyboard.press("Escape");
+  data = await viewData(page, title, "By repo");
+  await expect(data.locator("tbody tr")).toHaveCount(3);
+  await expect(data.locator("tbody tr").first().locator("td")).toHaveText(["forge", "6", "4", "0", "0"]);
+  await page.keyboard.press("Escape");
   await expect(page.getByText("Precision: insufficient (12 of 50 hand labels)")).toBeVisible();
+  await expect(page.locator("#fidelity")).toContainText("exercises the bug 12");
+  await expect(page.locator("#fidelity").getByRole("img", { name: "15 of 50 hand labels" })).toBeVisible();
   await expect(card(page, "Runtime-unchecked resolutions")).toContainText("Showing the newest 7.");
+  await expect(card(page, "Runtime-unchecked resolutions").locator(".bars")).toContainText("lantern6");
+  await expect(page.locator("#runtime tbody tr")).toHaveCount(7);
   await expect(cells(page, "#repos", 0)).toHaveText(["forge", "410", "18%", "120", "5", "9", "71%"]);
+  await tip(page, "About lint-only").hover();
+  await expect(page.getByRole("tooltip").filter({ hasText: "closed on a lint pass alone" }).last()).toBeVisible();
   // the report leaves the per-cause precision out until there are labels
   const ev = fixture<{ causes: object }>("trust/evidence.json");
   api.answer("/audit/trust/evidence.json", { json: { ...ev, causes: { ...ev.causes, precision: { n: 0, min_sample: 50, status: "insufficient" } } } });
   await page.reload();
-  await expect(cells(page, "#causes", 0).first()).toHaveText("validator environment");
+  data = await viewData(page, title);
+  await expect(data.locator("tbody tr").first().locator("td").first()).toHaveText("validator environment");
 });
 
 test("the gates list the packs that came back, a page at a time", async ({ page }) => {
   await page.goto("/ui/trust/gates");
   await expect(page.locator("#recur tbody tr")).toHaveCount(10);
+  await expect(page.locator("#recur-summary")).toContainText("regressed 12disputed 22"); // all 34 listed, not the page of 10
+  await expect(page.locator("#recur-summary .bars")).toContainText("forge17");
   await card(page, "Packs that came back").getByRole("button", { name: "Next page" }).click();
   await expect(page).toHaveURL(/\?back=10$/);
   await expect(card(page, "Packs that came back")).toContainText("11–20 of 34");
