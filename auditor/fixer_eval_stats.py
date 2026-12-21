@@ -25,6 +25,12 @@ a correct run, a side's summary is ``insufficient`` and gives no numbers. The pa
 code lines changed per task (the mean over its correct runs), over tasks both sides got right: ``fewer
 lines`` is the side with the interval below the other.
 
+**Failed first.** A task whose pack a pack-loop session ended in error, or left unresolved, before it was fixed is a
+harder one than the rest, and the ones every fixer solves can't tell fixers apart. ``analyze(..., hard=...)`` repeats
+the paired comparisons and the noise floor over those tasks alone, under ``"hard"``, with the same floor of
+:data:`MIN_TASKS`. A session can also fail on its turn or dollar cap or on its box rather than on the task, so the
+group is where to look for a difference, not a measure of difficulty.
+
 **Price.** Fixer runs are agentic sessions and can't use the Batch API, so every price is standard rate.
 A run's cost is estimated from the pilot's measured runs (ledger lane ``fixer_eval``), and for another
 model scaled by its list price against the pilot model's (same tokens assumed: a cheaper model that
@@ -117,7 +123,37 @@ def paired(a: dict[str, float], b: dict[str, float], *, label_a: str, label_b: s
     return {**res, "mean_diff": round(statistics.fmean(diffs), 3), "interval": [lo, hi], "verdict": verdict}
 
 
-def analyze(rows: list[dict[str, Any]], *, min_tasks: int = MIN_TASKS, baseline_arm: str = "A0") -> dict[str, Any]:
+UNRESOLVED = frozenset({"open", "claimed", "unverified"})
+
+
+def failed_first(runs: Iterable[dict[str, Any]]) -> set[str]:
+    """The pack ids that a pack-loop run row (``reports/pack_loop/<day>.jsonl``) shows ended in error or left the
+    pack ``open``, ``claimed`` or ``unverified``. Rows without a pick are no session."""
+    out: set[str] = set()
+    for r in runs:
+        pick = r.get("pick")
+        if isinstance(pick, dict) and pick.get("id") and (
+                str(r.get("is_error")).lower() == "true" or r.get("status_after") in UNRESOLVED):
+            out.add(str(pick["id"]))
+    return out
+
+
+def failed_first_from(directory: Path) -> set[str]:
+    """:func:`failed_first` over every day's log in *directory*; a line that doesn't parse is skipped."""
+    rows: list[dict[str, Any]] = []
+    for f in sorted(directory.glob("2*.jsonl")):
+        for line in f.read_text(encoding="utf-8", errors="replace").splitlines():
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(row, dict):
+                rows.append(row)
+    return failed_first(rows)
+
+
+def analyze(rows: list[dict[str, Any]], *, min_tasks: int = MIN_TASKS, baseline_arm: str = "A0",
+            hard: Iterable[str] | None = None) -> dict[str, Any]:
     got = outcomes(rows)
     rate = {k: sum(v.values()) / len(v) for k, v in got.items()}
     fixers = sorted({f for f, _, _ in got})
@@ -149,7 +185,13 @@ def analyze(rows: list[dict[str, Any]], *, min_tasks: int = MIN_TASKS, baseline_
     for (f, a, p), v in sorted(got.items()):
         tasks[p]["outcomes"].setdefault(f, {})[a] = [v[k] for k in sorted(v)]
     repo = {r["pack_id"]: r.get("repo") or _repo_of(r["pack_id"]) for r in rows}
-    return {"runs": len(rows), "unjudged": sum(r.get("correct") is None for r in rows), "min_tasks": min_tasks,
+    extra: dict[str, Any] = {}
+    if hard is not None:
+        ids = set(hard)
+        sub = analyze([r for r in rows if r["pack_id"] in ids], min_tasks=min_tasks, baseline_arm=baseline_arm)
+        extra["hard"] = {"tasks": len(sub["tasks"]), "comparisons": sub["comparisons"],
+                         "noise_floor": sub["noise_floor"]}
+    return {**extra, "runs": len(rows), "unjudged": sum(r.get("correct") is None for r in rows), "min_tasks": min_tasks,
             "tasks": [{"pack_id": p, "repo": repo.get(p), **t} for p, t in sorted(tasks.items())],
             "comparisons": comparisons, "noise_floor": noise,
             "quality": quality(rows, min_tasks=min_tasks, baseline_arm=baseline_arm)}
