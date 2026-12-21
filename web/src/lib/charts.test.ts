@@ -100,6 +100,25 @@ describe("rankedBars", () => {
     const c = made(rankedBars({ rows: [{ label: "a", value: 2 }, { label: "b", value: 1, colour: "--series-5" }] }));
     expect(c.data.datasets[0].backgroundColor).toEqual(["--series-1", "--series-5"]);
   });
+  it("cuts a row's name to the room its axis has, so a phone never clips the start of it", () => {
+    // every character 7px wide; the axis keeps 16px of its width for the tick mark and the padding
+    const width = (s: string) => s.length * 7;
+    const axis = (maxWidth: number | undefined, name: string) => ({
+      maxWidth, getLabelForValue: () => name,
+      chart: { options: {}, ctx: { font: "", save() {}, restore() {}, measureText: (s: string) => ({ width: width(s) }) } },
+    });
+    const name = "pack_loop · pack:lantern";
+    for (const preset of [rankedBars({ rows }), stackedBars({ labels: LABELS, series: TWO, horizontal: true }), dotInterval({ rows: [] }),
+      divergingBars({ labels: LABELS, positive: { label: "New", values: [1] }, negative: { label: "Gone", values: [1] }, horizontal: true })]) {
+      const { callback } = made(preset).options.scales.y.ticks;
+      const narrow = callback.call(axis(138, name), 0) as string; // half of a phone's chart
+      expect(width(narrow)).toBeLessThanOrEqual(138 - 16);
+      expect(narrow).toMatch(/^pack_loop · .*…$/);
+      expect(callback.call(axis(400, name), 0)).toBe(name);
+      expect(callback.call(axis(undefined, name), 0)).toBe(name); // not laid out yet
+      expect(callback.call(axis(900, "x".repeat(60)), 0)).toBe(`${"x".repeat(39)}…`); // never longer than 40
+    }
+  });
 });
 
 describe("divergingBars", () => {
