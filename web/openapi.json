@@ -11775,14 +11775,14 @@
           "category": {
             "title": "Category"
           },
-          "confidence": {
-            "title": "Confidence"
-          },
           "evidence": {
             "title": "Evidence"
           },
           "id": {
             "title": "Id"
+          },
+          "missing_evidence": {
+            "title": "Missing Evidence"
           },
           "recommendation": {
             "anyOf": [
@@ -11823,7 +11823,7 @@
           "title",
           "severity",
           "category",
-          "confidence",
+          "missing_evidence",
           "evidence",
           "recommendation"
         ],
