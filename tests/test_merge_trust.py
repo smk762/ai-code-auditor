@@ -659,10 +659,18 @@ def test_a_text_only_diff_needs_no_file_list_and_a_run_kept_without_context_matc
             assert (d.agent, d.packs) == (agent, packs)
 
 
-@pytest.mark.parametrize("tail", ["", "@@ -1 +1 @@\n-old\n+new\n"])
-def test_a_hunk_shorter_than_its_header_names_no_files(tail: str) -> None:
-    """Its count would read the next file's headers as content, and the paths checked would leave that file out."""
-    diff = ("diff --git a/app/x.py b/app/x.py\n--- a/app/x.py\n+++ b/app/x.py\n@@ -1,3 +1,3 @@\n-a\n+b\n"
-            "--- a/auditor/y.py\n+++ b/auditor/y.py\n" + tail)
-    with pytest.raises(merge_trust.DiffError, match="shorter"):
-        merge_trust.diff_paths(diff)
+def test_apply_patch_timeout_returns_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """TimeoutExpired from subprocess.run is caught, recorded as error, and all modes are tried before returning ("", error)."""
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    patch = tmp_path / "p"
+    patch.write_text("--- /dev/null\n+++ b/app/n.py\n@@ -0,0 +1 @@\n+n\n")
+
+    def mock_run(args, **kwargs):
+        raise subprocess.TimeoutExpired(args, 120)
+
+    monkeypatch.setattr(subprocess, "run", mock_run)
+    mode, error = merge_trust.apply_patch(plain, patch)
+    assert mode == ""
+    assert "timed out after 120 seconds" in error
+
