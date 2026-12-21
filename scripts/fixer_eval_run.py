@@ -268,6 +268,8 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--seed", default="2026-12-03")
     ap.add_argument("--tag", default="eval")
     ap.add_argument("--max-runs", type=int, default=0)
+    ap.add_argument("--runs-log", type=lambda s: Path(s).resolve(), default=SRC / "reports" / "pack_loop",
+                    help="the pack loop's daily run logs: tasks whose pack a session failed on first are reported apart")
     ap.add_argument("--up", action="store_true", help="start the proxy and its network first")
     ap.add_argument("--dry-run", action="store_true", help="print the price and exit: no docker, no model call")
     ap.add_argument("--yes", action="store_true", help="run (and pay) after printing the price")
@@ -309,7 +311,8 @@ def main(argv: list[str] | None = None) -> None:
         with log.open("a") as fh:
             fh.write(json.dumps(r) + "\n")
         print(run, r["exit"], r["seconds"], (r.get("usage") or {}).get("usd"), "correct:", r["correct"], flush=True)
-    print(json.dumps({k: v for k, v in stats.analyze(stats.load(log)).items() if k != "tasks"}, indent=1))
+    hard = stats.failed_first_from(args.runs_log)
+    print(json.dumps({k: v for k, v in stats.analyze(stats.load(log), hard=hard).items() if k != "tasks"}, indent=1))
 
 
 if __name__ == "__main__":
