@@ -197,7 +197,7 @@ test.describe("Repos", () => {
     await expect(panel.getByRole("img", { name: "30 of 30 merges in a row without harm" })).toBeVisible();
     await expect(panel).toContainText("1 later fix waits for a person's label");
     await expect(panel.getByRole("img", { name: /^To do 6, In flight 1, Unverified 2, Resolved 14/ })).toBeVisible();
-    await panel.getByRole("button", { name: "About fixes holding" }).click();
+    await panel.getByRole("button", { name: "About fixes coming back" }).click();
     await expect(page.getByRole("tooltip").filter({ hasText: "whether this agent's fixes stay fixed" })).toBeVisible();
   });
 

@@ -164,6 +164,11 @@ function TestEnv({ r }: { r: Repo }) {
 
 const AUTONOMY_INFO = "What each agent with a pull request here may do. The rank belongs to the agent and its risk tier, " +
   "the same in every repo, unless a person's override holds this repo at one.";
+/** The server's effectiveness verdict in words. It is about the rate of fixes coming back, so "above" is the bad
+ *  side: said bare beside "fixes holding" it would read the other way round. */
+const CAME_BACK: Record<string, string> = {
+  short: "too few packs to say", below: "below tolerance", above: "above tolerance", unclear: "unclear",
+};
 
 /** Trust ranks of the agents with a pull request here, each with the record behind it in plain words. The rank is
  *  the server's; nothing here works one out. */
@@ -189,11 +194,11 @@ function Autonomy({ r }: { r: Repo }) {
             {int(u.run)}{u.n !== null && ` of ${int(u.n)}`} merges in a row without harm<InfoTip term="harm" />
             {!!u.harms && <span className="hot"> · {plural(u.harms, "harm")}</span>}
           </div>
-          {!!u.waiting && <div>{plural(u.waiting, "later fix")} {u.waiting === 1 ? "waits" : "wait"} for a person&apos;s label<InfoTip term="fix_forward" /></div>}
+          {!!u.waiting && <div>{int(u.waiting)} later {u.waiting === 1 ? "fix waits" : "fixes wait"} for a person&apos;s label<InfoTip term="fix_forward" /></div>}
           <div>
-            Fixes holding: <b>{u.verdict ?? "—"}</b>
-            <InfoTip label="About fixes holding">Effectiveness: whether this agent&apos;s fixes stay fixed, judged from how often a pack it resolved comes back. The verdict is the server&apos;s.</InfoTip>
-            {u.eligible_for && <> · record would earn {u.eligible_for}<InfoTip label="About a rank the record would earn">The record meets the rule for this rank, but the configured ceiling caps every rank below it until a person raises it.</InfoTip></>}
+            Fixes coming back: <b>{u.verdict ? CAME_BACK[u.verdict] ?? u.verdict : "—"}</b>
+            <InfoTip label="About fixes coming back">Effectiveness: whether this agent&apos;s fixes stay fixed, judged from how often a pack it resolved comes back, set against the tolerance for its risk tier. Below is the good side. The verdict is the server&apos;s.</InfoTip>
+            {u.eligible_for && <> · record would earn {u.eligible_for}<InfoTip label="About a rank the record would earn">The record meets the rule for this rank, but the rank is held lower: by the configured ceiling, which caps every rank until a person raises it, or by a person&apos;s override. The line under this says which.</InfoTip></>}
           </div>
           {u.reason && <div className="muted">{u.reason}</div>}
           {u.prior && <div className="muted">{u.prior}</div>}

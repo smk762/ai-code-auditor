@@ -26,6 +26,9 @@ function Fleet({ repos }: { repos: readonly Repo[] }) {
   const unread = repos.filter((r) => !r.github?.prs).length;
   const unscanned = repos.filter((r) => !r.findings).length;
   const fresh = sum(repos, (r) => r.findings?.new);
+  // nothing read for any repo is unknown, not zero: a sum of nothing would print a confident 0
+  const noScan = repos.length > 0 && unscanned === repos.length;
+  const noRead = repos.length > 0 && unread === repos.length;
   return (
     <Grid label="Fleet totals">
       <Kpi label="Open packs" term="pack" value={<AppLink href={openPacksUrl({})}>{int(sum(repos, (r) => r.packs.open))}</AppLink>}
@@ -33,11 +36,11 @@ function Fleet({ repos }: { repos: readonly Repo[] }) {
       <Kpi label="High+ open packs" term="high_plus"
         value={<AppLink href={openPacksUrl({ severity: "CRITICAL,HIGH" })}>{int(sum(repos, (r) => r.packs.open_high))}</AppLink>}
         note={`in ${plural(repos.filter((r) => r.packs.open_high).length, "repo")}`} />
-      <Kpi label="Findings" term="finding" value={<AppLink href="/ui/findings">{int(sum(repos, (r) => r.findings?.total))}</AppLink>}
-        note={<>{!!fresh && <><AppLink href={findingsUrl({ change: "new" })}>{int(fresh)} new</AppLink> · </>}{int(sum(repos, highFindings))} high+{!!unscanned && ` · ${plural(unscanned, "repo")} never scanned`}</>}
+      <Kpi label="Findings" term="finding" value={noScan ? "—" : <AppLink href="/ui/findings">{int(sum(repos, (r) => r.findings?.total))}</AppLink>}
+        note={noScan ? "no scan on record" : <>{!!fresh && <><AppLink href={findingsUrl({ change: "new" })}>{int(fresh)} new</AppLink> · </>}{int(sum(repos, highFindings))} high+{!!unscanned && ` · ${plural(unscanned, "repo")} never scanned`}</>}
         info="Each repo's count from the newest run that scanned it, added up." />
-      <Kpi label="Blocked pull requests" value={<AppLink href={prsUrl({ state: "blocked" })}>{int(sum(repos, (r) => r.github?.prs?.blocked))}</AppLink>}
-        note={<>of {int(sum(repos, (r) => r.github?.prs?.open))} open{!!unread && ` · ${plural(unread, "repo")} not read`}</>}
+      <Kpi label="Blocked pull requests" value={noRead ? "—" : <AppLink href={prsUrl({ state: "blocked" })}>{int(sum(repos, (r) => r.github?.prs?.blocked))}</AppLink>}
+        note={noRead ? "not read from GitHub yet" : <>of {int(sum(repos, (r) => r.github?.prs?.open))} open{!!unread && ` · ${plural(unread, "repo")} not read`}</>}
         info="Open pull requests held up by conflicts, failing checks, a wait for review or another pull request. Why, and the order to clear them, is on the pull requests page." />
     </Grid>
   );

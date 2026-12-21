@@ -111,6 +111,7 @@ function Tiles({ d }: { d: Data }) {
               <span><Dot token={status("ok")} /><AppLink href={prsUrl({ state: "ready" })}>{int(prs.ready)} ready</AppLink></span>
               <span><Dot token={status("critical")} /><AppLink href={prsUrl({ state: "blocked" })}>{int(prs.blocked)} blocked</AppLink></span>
               {!!prs.p0 && <span>{int(prs.p0)} P0<InfoTip term="p0" /></span>}
+              {prs.generated_at && <span>read {ago(prs.generated_at)}</span>}
             </span>
           </>
         ) : "not read from GitHub yet"} />
@@ -147,6 +148,8 @@ function runsOf(history: Trends["history"]): Run[] {
 function Findings({ d, trends }: { d: Data; trends?: Trends }) {
   const f = d.findings;
   const runs = runsOf(trends?.history ?? []);
+  // repos a drawn run counts for the first time (the API names them): the line rises there because more was scanned
+  const joined = new Set((trends?.history ?? []).slice(-RUNS).slice(1).flatMap((h) => h.new_repos));
   return (
     <Card span={6} title="Findings by severity" term="severity" hint={f
       ? <>Newest audit with findings: <a className="mono" href={runUrl(f.run_id)}>{f.run_id}</a> ({plural(f.repos, "repo")}), {ago(f.started_at)}.</>
@@ -158,7 +161,10 @@ function Findings({ d, trends }: { d: Data; trends?: Trends }) {
           <Chart height={180} label={`Findings per run, over the last ${runs.length} runs: ${int(runs[0]?.total)} at the first, ${int(runs.at(-1)?.total)} at the newest. The same numbers are in the table behind “View data”.`}
             spec={timeSeries({ labels: runs.map((r) => (r.started_at ? day(r.started_at) : r.run_id)), series: [{ label: "Findings", values: runs.map((r) => r.total) }], area: true })} />
           <div className="chart-foot">
-            <div><AppLink href="/ui/findings/trends">Trends, per repo</AppLink></div>
+            <div>
+              <AppLink href="/ui/findings/trends">Trends, per repo</AppLink>
+              {joined.size > 0 && <> · {plural(joined.size, "repo")} first counted in these runs: a rise there is more scanned, not more found.</>}
+            </div>
             <ViewData id="findings" title="Findings per run" columns={RUN} rows={[...runs].reverse()} keyOf={(r) => r.run_id}
               note="Every repo's count at each run, the newest run first; a repo a run left out keeps its last count" />
           </div>
@@ -178,7 +184,11 @@ const NIGHT: Column<Night>[] = [
  *  history, a second request: without it the card is the bar alone). */
 function Packs({ d, nights }: { d: Data; nights?: Nights }) {
   const p = d.packs;
-  const trend = (nights ?? []).flatMap((n): Night[] => (n.open_finding_packs == null ? [] : [{ at: n.at, open: n.open_finding_packs }])).slice(-RUNS);
+  // The trust metrics can be built more than once in a day (a recompute by hand, a second batch): the history has a
+  // row per build, and a point per row would count some days twice as "nights". The last build of a day stands for it.
+  const byDay = new Map<string, Night>();
+  for (const n of nights ?? []) if (n.open_finding_packs != null) byDay.set(new Date(n.at).toDateString(), { at: n.at, open: n.open_finding_packs });
+  const trend = [...byDay.values()].slice(-RUNS);
   return (
     <Card span={6} title="Packs by status" term="pack" hint={p?.updated_at ? `Every pack, open and closed. Index updated ${ago(p.updated_at)}.` : "Every pack, open and closed."}>
       {p?.total ? <StackBar parts={PACK_PARTS} counts={p.status_counts} legend /> : <Empty>{p ? "No packs yet." : "The pack index could not be read."}</Empty>}

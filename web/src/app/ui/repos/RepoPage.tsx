@@ -21,6 +21,9 @@ type Night = History["backlog"][number];
 
 const MOST = 30; // the most runs or nights a trend draws: the newest
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+/** A night's date ("2026-12-21") names a calendar day, not a moment: read as a moment it is midnight UTC, which is
+ *  the day before anywhere west of it. It is shown as the day it says. */
+const night = (date: string) => new Date(date).toLocaleDateString(undefined, { day: "numeric", month: "short", timeZone: "UTC" });
 const title = (s: string) => s.charAt(0) + s.slice(1).toLowerCase();
 
 type Run = { run_id: string; started_at: string | null; scanned: boolean; sev: Record<string, number>; total: number };
@@ -35,9 +38,14 @@ const RUN: Column<Run>[] = [
 /** The repo's findings at each run, by severity. A second request: while it loads or when it fails the card says so
  *  and the rest of the page stands. */
 function FindingsTrend({ repo, trends, error }: { repo: string; trends?: Trends; error?: string }) {
-  const runs = (trends?.history ?? []).flatMap((h): Run[] => {
-    const sev = h.by_repo[repo];
-    return sev ? [{ run_id: h.run_id, started_at: h.started_at, scanned: h.scanned_repos.includes(repo), sev, total: Object.values(sev).reduce((a, b) => a + b, 0) }] : [];
+  const history = trends?.history ?? [];
+  // The API lists a repo at a run only while it has findings. From the first run that counts it, a run without it is
+  // the repo at zero (scanned clean, or still clean), not a run to leave out: left out, the trend would end on the
+  // last run that found something.
+  const first = history.findIndex((h) => h.scanned_repos.includes(repo) || Object.hasOwn(h.by_repo, repo));
+  const runs = (first < 0 ? [] : history.slice(first)).map((h): Run => {
+    const sev = h.by_repo[repo] ?? {};
+    return { run_id: h.run_id, started_at: h.started_at, scanned: h.scanned_repos.includes(repo), sev, total: Object.values(sev).reduce((a, b) => a + b, 0) };
   }).slice(-MOST);
   return (
     <ChartCard span={6} title="Findings per run" term="finding" hint={<>By severity, oldest run first · <AppLink href="/ui/findings/trends">trends</AppLink></>}
@@ -65,7 +73,7 @@ function Backlog({ repo, history, error }: { repo: string; history?: History; er
     <ChartCard span={6} title="Open packs per night" term="pack" hint={<>To do, in flight and unverified · <AppLink href={`/ui/work/history?repo=${encodeURIComponent(repo)}`}>closed per week</AppLink></>}
       label={`Open packs in ${repo} per night, over the last ${nights.length} nights: ${int(open(nights[0]))} at the first, ${int(open(nights.at(-1)))} at the newest`}
       height={220} empty={error ? `Could not load the trend: ${error}` : history ? "No night has counted this repo's packs yet." : "Loading…"}
-      chart={stackedBars({ labels: nights.map((n) => day(n.date)),
+      chart={stackedBars({ labels: nights.map((n) => night(n.date)),
         series: WORK_PARTS.map((p) => ({ label: p.label, colour: p.color as `--${string}`, values: nights.map((n) => n[p.key as "todo" | "in_flight" | "unverified"]) })) })}
       data={{ id: "nights", columns: NIGHT, rows: [...nights].reverse(), keyOf: (n) => n.date, note: "The newest night first" }} />
   );
