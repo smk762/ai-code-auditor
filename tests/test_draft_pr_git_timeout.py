@@ -65,6 +65,8 @@ def _reap(pidfile: Path) -> None:
         pid = int(pidfile.read_text())
     except (OSError, ValueError):
         return
+    if pid <= 1:  # 0 is the caller's process group; negatives are every process the user can signal
+        return
     try:
         os.kill(pid, signal.SIGKILL)
     except OSError:
@@ -112,3 +114,17 @@ def test_a_hung_git_config_cannot_stall_the_draft_pr(tmp_path: Path, monkeypatch
         _reap(hang_pid)
         _reap(grand_pid)
         thread.join(2)
+
+
+def test_reap_refuses_a_pid_that_would_signal_the_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    killed: list[int] = []
+    monkeypatch.setattr(os, "kill", lambda pid, sig: killed.append(pid))
+    for bad in ("0", "-1", "1"):
+        pidfile = tmp_path / "pid"
+        pidfile.write_text(bad)
+        _reap(pidfile)
+    assert killed == []
+    pidfile = tmp_path / "pid"
+    pidfile.write_text("4242")
+    _reap(pidfile)
+    assert killed == [4242]

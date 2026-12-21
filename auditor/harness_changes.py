@@ -441,7 +441,23 @@ def redefined(change: dict[str, Any]) -> str:
 def observe(output_dir: str | Path | None, change_id: str, *, after: dict[str, Any] | None = None,
             source: str = "manual", now: datetime | None = None, final: bool = False) -> dict[str, Any]:
     """Record the metric's value now: *after*, else the gate's reading for the change's window
-    (:func:`after_reading`; one not ready yet is recorded as ``insufficient``)."""
+    (:func:`after_reading`; one not ready yet is recorded as ``insufficient``).
+
+    A gate metric never takes *after* from a caller. ``source`` is a free-form label, so it cannot
+    authorise a typed-in value: the nightly records its own reading through :func:`_observe_from_nightly`.
+    """
+    return _observe(output_dir, change_id, after=after, source=source, now=now, final=final, gate_reading=False)
+
+
+def _observe_from_nightly(output_dir: str | Path | None, change_id: str, *, after: dict[str, Any],
+                          now: datetime | None = None, final: bool = False) -> dict[str, Any]:
+    """Nightly path: record the gate reading :func:`observe_due` already computed. Not a public entry."""
+    return _observe(output_dir, change_id, after=after, source="nightly", now=now, final=final, gate_reading=True)
+
+
+def _observe(output_dir: str | Path | None, change_id: str, *, after: dict[str, Any] | None = None,
+             source: str = "manual", now: datetime | None = None, final: bool = False,
+             gate_reading: bool = False) -> dict[str, Any]:
     out = _out(output_dir)
     change = next((c for c in load(out) if c["id"] == change_id), None)
     if change is None:
@@ -449,8 +465,8 @@ def observe(output_dir: str | Path | None, change_id: str, *, after: dict[str, A
     if why := redefined(change):
         raise HarnessChangeError(why)  # a verdict is permanent, and this one would compare two different quantities
     now = now or datetime.now(UTC)
-    if after is not None and not change["metric"].startswith(MANUAL) and source != "nightly":
-        # a gate metric's value is the gate's reading (the nightly passes it on): never one a caller types in
+    if after is not None and not change["metric"].startswith(MANUAL) and not gate_reading:
+        # a gate metric's value is the gate's reading: never one a caller types in, whatever source it names
         raise HarnessChangeError(f"{change['metric']} is a gate metric: it is read from the gate, not given a value")
     if after is None:
         if change["metric"].startswith(MANUAL):
@@ -593,7 +609,7 @@ def observe_due(output_dir: str | Path | None = None, *, now: datetime | None = 
                 if not ready and not past:
                     counts["accruing"] += 1
                     continue
-                observe(out, c["id"], after=reading, source="nightly", now=now, final=True)
+                _observe_from_nightly(out, c["id"], after=reading, now=now, final=True)
             counts["observed"] += 1
         except HarnessChangeError as exc:  # a gate that's gone: say so, try again next time
             logger.warning("harness change %s: %s", c["id"], exc)

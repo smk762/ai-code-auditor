@@ -460,6 +460,26 @@ def test_the_sweep_labels_agent_prs_only_and_one_failure_spares_the_rest(tmp_pat
     assert seen == [1, 2] and rep["changed"] == 1 and rep["errors"] == 1
 
 
+def test_the_sweep_records_a_pr_with_no_url_and_keeps_going(tmp_path: Path, monkeypatch) -> None:
+    """A forge row missing ``url`` must not abort the sweep: the success and error paths used to KeyError."""
+    seen: list[int] = []
+
+    def label_pr(repo, number, out, *, hub, current, dry_run):
+        seen.append(number)
+        if number == 1:
+            raise RuntimeError("GitHub 502")
+        return {"added": ["needs-evidence"], "removed": [], "want": {}, "evidence_known": True, "problem": ""}
+
+    monkeypatch.setattr(pr_labeller, "label_pr", label_pr)
+    missing = _open(1, body=f"Pack: {PACK}")
+    del missing["url"]
+    hub = SweepHub([missing, _open(2, body=f"Pack: {PACK}")])
+    rep = pr_labeller.sweep(tmp_path, hub=hub, owner="acme", repos={REPO})
+    assert seen == [1, 2] and rep["changed"] == 1 and rep["errors"] == 1
+    assert [r["url"] for r in rep["prs"]] == [
+        f"https://github.com/acme/{REPO}/pull/1", f"https://github.com/acme/{REPO}/pull/2"]
+
+
 def test_the_sweep_never_widens_to_every_repo(tmp_path: Path, monkeypatch) -> None:
     from auditor import repo_paths
 

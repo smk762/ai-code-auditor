@@ -53,7 +53,14 @@ class Repo:
         self.commit("dev moves")
         self.git("checkout", "-q", "pr")
 
-    def merge(self, *flags: str, credited: str = "unknown", packs: tuple[str, ...] = ("p1",)) -> dict:
+    def merge(self, *flags: str, packs: tuple[str, ...] = ("p1",)) -> dict:
+        # Credit whoever last validated the diff that is about to merge, the same record production reads.
+        fp = merge_trust.fingerprint(self.git("diff", "dev...HEAD"))
+        credited = "unknown"
+        for run in reversed(self.runs):
+            if run.get("fingerprint") == fp:
+                credited = str(run.get("agent") or "unknown")
+                break
         self.git("checkout", "-q", "dev")
         self.git("merge", "-q", *(flags or ("--no-ff", "-m", "Merge pull request #1")), "pr")
         if flags:
@@ -79,23 +86,25 @@ def _fix(repo: Repo, agent: str = FIXER) -> None:
 
 def test_a_fix_that_merged_as_validated_is_clean(repo: Repo) -> None:
     _fix(repo)
-    rep = repo.merge(credited=FIXER)
+    rep = repo.merge()
     assert rep["by_agent"][FIXER]["clean"] == rep["by_agent"][FIXER]["prs"] == 1
 
 
-@pytest.mark.parametrize(("revalidated_by", "credited", "counts_against"), [
-    ("", "unknown", "nobody"), (REVIEWER, REVIEWER, "another"), (FIXER, FIXER, "by_self")])
-def test_the_first_validated_diff_names_the_author_whoever_validated_last(repo: Repo, revalidated_by: str, credited: str,
+@pytest.mark.parametrize(("revalidated_by", "counts_against"), [
+    ("", "nobody"), (REVIEWER, "another"), (FIXER, "by_self")])
+def test_the_first_validated_diff_names_the_author_whoever_validated_last(repo: Repo, revalidated_by: str,
                                                                           counts_against: str) -> None:
     _fix(repo)
     repo.edit("line five\n", "line 5, fixed properly\n")
     repo.commit("fix review finding")
     if revalidated_by:
         repo.validate(revalidated_by)
-    rep = repo.merge(credited=credited)
+    credited = revalidated_by or "unknown"
+    rep = repo.merge()
     assert list(rep["by_agent"]) == [FIXER]
     assert rep["by_agent"][FIXER]["corrected"] == 1
     assert rep["by_agent"][FIXER]["corrected_credited_to"] == {counts_against: 1}
+    assert [r["credited"] for r in rep["prs"]] == [credited]
 
 
 def test_growing_the_pr_or_merging_dev_is_not_a_correction(repo: Repo) -> None:
