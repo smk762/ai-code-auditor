@@ -4,16 +4,15 @@ import { AppLink } from "@/components/AppLink";
 import { type ListPanel, RowLink, rowProps, SidePanel, useListPanel } from "@/components/ListPanel";
 import { Card, Empty, PageHead, Pick, StaleNote } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
-import { ago, int, plural, until } from "@/lib/format";
+import { ago, int, plural } from "@/lib/format";
 import { useUrlState } from "@/lib/location";
 import { Code, NotYet, RankBadges } from "../parts";
 import { UnitDetail } from "../UnitDetail";
-import { type Box, type Hot, layout, lit, TIERS, WIDTH } from "./layout-flow";
+import { BAR, type Bar, BOX, byModel, fold, harnessOf, type Hot, layout, lit, modelOf, OTHER, type Provider, providerOf, TIERS, WIDTH, X } from "./layout-flow";
 import "./flow.css";
 
 type Data = Json<"/audit/trust/flow.json">;
 type Units = Json<"/audit/trust/units.json">;
-type Grant = Data["grants"][number];
 type Standing = { rank: string; badges?: Units["units"][number]["badges"] };
 
 const unitOf = (agent: string, tier: string) => `${agent}/${tier}`;
@@ -27,94 +26,134 @@ const standings = (units: Units | undefined, ranks: Data["ranks"]) => new Map<st
   ...(units?.units ?? []).map((u) => [u.unit, { rank: u.rank, badges: u.badges }] as const),
 ]);
 
-const grantOf = (d: Data, merger: string) => d.grants.find((g) => `grant:${g.id}` === merger);
-const scope = (g: Grant) =>
-  `${g.agent === "*" ? "any agent" : g.agent}, ${g.tier_ceiling ? `up to ${g.tier_ceiling}` : "any tier"}, ${g.repos.length > 2 ? plural(g.repos.length, "repo") : g.repos.join(", ")}`;
-
-/** "expires in 6 d", or "expired" on a page left open past it. */
-const expiry = (iso: string) => { const u = until(iso); return u === "expired" ? u : `expires ${u}`; };
-
-function mergerWords(d: Data, merger: string): { name: string; note: string } {
-  if (merger === "earned") return { name: "Server merges", note: "on the agent's own rank" };
-  if (merger === "no_pr") return { name: "No PR", note: "suspended or pinned at report" };
-  if (merger === "person") return { name: "A person merges", note: "the agent opens the PR" };
-  const g = grantOf(d, merger);
-  return { name: "Server merges, by grant", note: g ? `${g.id}, ${expiry(g.expires)}` : merger.slice("grant:".length) };
+function mergerWords(merger: string): string {
+  return merger === "earned" ? "Server merges" : merger === "no_pr" ? "No PR" : merger === "person" ? "A person merges" : "Server merges, by grant";
 }
 
-/** The marks after a rank: a grant, a hold or a pin. Each is explained in the key and in full in the panel. */
-const marks = (b: Standing["badges"]) => !b ? "" : `${b.grants.length ? " ◆" : ""}${b.suspended.length ? " ‖" : ""}${b.pinned || b.repo_pins.length ? " •" : ""}`;
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+const share = (n: number, of: number) => `${Math.round((n / (of || 1)) * 100)}%`;
+const SHORT: Record<string, string> = { HIGH: "HIGH", MEDIUM: "MED", LOW: "LOW" };
+
+/** What sets an agent's tier apart from the rest: a rank other than the default, a grant, a suspension or a pin. */
+function exceptions(s: Standing | undefined, usual: string): string[] {
+  if (!s) return [];
+  const b = s.badges;
+  return [
+    ...(s.rank !== usual ? [s.rank] : []),
+    ...(b?.grants.length ? ["◆ grant"] : []),
+    ...(b?.suspended.length ? ["‖ suspended"] : []),
+    ...(b && (b.pinned || b.repo_pins.length) ? ["• pinned"] : []),
+  ];
+}
+
+/** Marks for who makes a model, drawn here (simplified, not the companies' own artwork) in their brand colours. */
+function Logo({ of, x, y, size = 28 }: { of: Provider; x: number; y: number; size?: number }) {
+  return (
+    <svg x={x} y={y} width={size} height={size} viewBox="0 0 24 24" className={`logo ${of}`} aria-hidden="true">
+      {of === "anthropic" && [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((i) => {
+        const a = (i * Math.PI) / 6, r = i % 2 ? 8 : 11;
+        return <line key={i} x1={12 + Math.cos(a) * 2.5} y1={12 + Math.sin(a) * 2.5} x2={12 + Math.cos(a) * r} y2={12 + Math.sin(a) * r} />;
+      })}
+      {of === "google" && <path d="M12 1.5C12.9 7.6 16.4 11.1 22.5 12C16.4 12.9 12.9 16.4 12 22.5C11.1 16.4 7.6 12.9 1.5 12C7.6 11.1 11.1 7.6 12 1.5Z" />}
+      {of === "xai" && <path d="M4 4L20 20M20 4L13.2 10.8M4 20L9.2 14.8" />}
+      {of === "other" && <><rect x="5" y="5" width="14" height="14" rx="3" /><rect x="9.5" y="9.5" width="5" height="5" rx="1" /></>}
+    </svg>
+  );
+}
 
 type Tip = { x: number; y: number; title: string; lines: string[] };
+const LINE = 15;
+const BOX_TEXT = 54; // a box's logo, and the text beside it
 
-function Graph({ d, at, panel }: { d: Data; at: Map<string, Standing>; panel: ListPanel }) {
+function Graph({ d, at, usual, panel }: { d: Data; at: Map<string, Standing>; usual: string; panel: ListPanel }) {
   const box = useRef<HTMLDivElement>(null);
   const [hot, setHot] = useState<Hot | null>(null);
   const [tip, setTip] = useState<Tip | null>(null);
-  const g = useMemo(() => layout(d.flows, d.grants.map((x) => `grant:${x.id}`)), [d]);
+  const { links, folded } = useMemo(() => fold(byModel(d.flows)), [d]);
 
-  const point = (to: Hot, title: string, lines: string[]) => {
-    const move = (e: MouseEvent) => {
+  /** The agents running a model: one model in two harnesses is drawn as one. */
+  const running = (model: string) => [...new Set(d.flows.filter((f) => modelOf(f.agent) === model).map((f) => f.agent))];
+  /** What sets a model apart in a tier, once for the agents that share it; the harnesses are named when not all do. */
+  const marked = (model: string) => {
+    const members = running(model), found = new Map<string, { t: string; x: string; who: string[] }>();
+    for (const a of members) for (const t of TIERS) for (const x of exceptions(at.get(unitOf(a, t)), usual)) {
+      const one = found.get(`${t} ${x}`) ?? { t, x, who: [] };
+      one.who.push(harnessOf(a));
+      found.set(`${t} ${x}`, one);
+    }
+    return [...found.values()].sort((a, b) => TIERS.indexOf(a.t as never) - TIERS.indexOf(b.t as never))
+      .map((m) => `${SHORT[m.t]} ${m.x}${m.who.length < members.length ? ` (${m.who.join(", ")})` : ""}`);
+  };
+  const lines = (model: string) => (model !== OTHER && marked(model).length ? 3 : 2);
+  const g = useMemo(() => layout(links, (m) => lines(m) * LINE + 24), [links, at, usual]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const point = (to: Hot, title: string, text: string[]) => ({
+    onMouseMove: (e: MouseEvent) => {
       const r = box.current?.getBoundingClientRect();
       setHot(to);
-      if (r) setTip({ x: Math.min(e.clientX - r.left + 14, Math.max(0, r.width - 290)), y: e.clientY - r.top + 16, title, lines });
-    };
-    return { onMouseMove: move, onMouseLeave: () => { setHot(null); setTip(null); } };
-  };
-  const tierLines = (agent: string) => TIERS.flatMap((t) => {
-    const r = d.results.find((x) => x.agent === agent && x.tier === t);
-    return r ? [`${t}: ${resultWords(r)}`] : [];
+      if (r) setTip({ x: Math.min(e.clientX - r.left + 14, Math.max(0, r.width - 300)), y: e.clientY - r.top + 16, title, lines: text });
+    },
+    onMouseLeave: () => { setHot(null); setTip(null); },
   });
-  const dim = (b: Box) => !!hot && !d.flows.some((f) => f[b.column] === b.id && lit(f, hot));
+  const ended = (model: string) => TIERS.flatMap((t) => {
+    const mine = d.results.filter((x) => modelOf(x.agent) === model && x.tier === t);
+    const sum = Object.fromEntries(KEYS.map((k) => [k, mine.reduce((n, r) => n + r[k], 0)])) as Record<(typeof KEYS)[number], number>;
+    return mine.length ? [`${t}: ${resultWords({ agent: model, tier: t, ...sum })}`] : [];
+  });
+  /** The unit a model's name opens: its busiest agent's busiest tier. */
+  const busiest = (model: string) => {
+    const units = running(model).flatMap((a) => TIERS.map((t) => ({ unit: unitOf(a, t),
+      n: d.flows.filter((f) => f.agent === a && f.tier === t).reduce((n, f) => n + f.packs, 0) })));
+    return units.sort((a, b) => b.n - a.n)[0]!.unit;
+  };
+  const dim = (b: Bar) => !!hot && !links.some((f) => f[b.column] === b.id && lit(f, hot));
 
   return (
     <div className="flow-graph" ref={box}>
       <div className="table-wrap">
-        <svg viewBox={`0 -26 ${WIDTH} ${g.height + 30}`} role="group" aria-label="Packs by tier, to the agents that claimed them, to who merges their fixes. The table below has the same numbers.">
+        <svg viewBox={`0 -30 ${WIDTH} ${g.height + 40}`} role="group" aria-label="Packs by risk tier, to the models that claimed them. The table below has the same numbers.">
+          <defs>
+            <linearGradient id="gemini-mark" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stopColor="#1a73e8" /><stop offset=".55" stopColor="#8e6bd8" /><stop offset="1" stopColor="#d9658b" /></linearGradient>
+          </defs>
           <g className="heads">
-            <text x={0} y={-10}>Packs, by risk tier</text><text x={340} y={-10}>Agent, and its rank per tier</text><text x={850} y={-10}>Who would merge the fix now</text>
+            <text x={X.tier + BAR} y={-14} textAnchor="end">Risk tier</text>
+            <text x={X.agent} y={-14}>Model</text>
           </g>
-          {g.ribbons.map((r) => (
-            <path key={r.key} d={r.d} strokeWidth={r.width} className={`ribbon tier-${r.tier}${hot && !lit(r.hot as Required<Hot> as Data["flows"][number], hot) ? " dim" : ""}`}
-              {...point(r.hot, `${plural(r.packs, "pack")}`, [`${r.tier} → ${r.hot.agent}`, `→ ${mergerWords(d, r.hot.merger ?? "").name}`])} />
-          ))}
-          {g.boxes.map((b) => {
+          <g className="ribbons">
+            {g.ribbons.map((r) => (
+              <path key={r.key} d={r.d} strokeWidth={r.width} className={`ribbon tier-${r.tier}${hot ? lit(r.hot, hot) ? " lit" : " dim" : ""}`}
+                {...point(r.hot, `${plural(r.packs, "pack")} · ${share(r.packs, g.total)}`, [`${r.tier} → ${r.hot.agent === OTHER ? "other models" : r.hot.agent}`])} />
+            ))}
+          </g>
+          {g.bars.map((b) => {
             const mid = b.y + b.h / 2;
-            const on = { className: `box ${b.column}${dim(b) ? " dim" : ""}`, "data-node": `${b.column}:${b.id}` };
+            const on = { className: `node ${b.column}${dim(b) ? " dim" : ""}`, "data-node": `${b.column}:${b.id}` };
             if (b.column === "tier") return (
               <g key={b.id} {...on} {...point({ tier: b.id }, b.id, [`${plural(b.packs, "pack")} claimed in the window`, `${int(d.open[b.id])} open now`])}>
-                <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={6} /><rect className={`edge tier-${b.id}`} x={b.x + b.w - 5} y={b.y} width={5} height={b.h} />
-                <text x={b.x + 12} y={mid - 8} className="name">{b.id}</text>
-                <text x={b.x + 12} y={mid + 8}>{int(b.packs)} claimed</text><text x={b.x + 12} y={mid + 22} className="faint">{int(d.open[b.id])} open now</text>
+                <rect x={b.x} y={b.y} width={BAR} height={b.h} rx={2} className={`bar tier-${b.id}`} />
+                <text x={b.x - 10} y={mid - 4} textAnchor="end" className="name">{b.id}</text>
+                <text x={b.x - 10} y={mid + 12} textAnchor="end">{int(b.packs)} · {share(b.packs, g.total)}</text>
+                <text x={b.x - 10} y={mid + 26} textAnchor="end" className="faint">{int(d.open[b.id])} open now</text>
               </g>
             );
-            if (b.column === "merger") {
-              const w = mergerWords(d, b.id), grant = grantOf(d, b.id);
-              const why = Object.entries(d.reasons[b.id] ?? {}).map(([k, n]) => `${int(n)}: ${k}`);
-              return (
-                <g key={b.id} {...on} {...point({ merger: b.id }, w.name, grant ? [scope(grant), `given by ${grant.by ?? "—"}: ${grant.reason ?? "no reason"}`] : why)}>
-                  <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={6} /><rect className={`edge ${b.id.split(":")[0]}`} x={b.x} y={b.y} width={5} height={b.h} />
-                  <text x={b.x + 16} y={mid - 10} className="name">{w.name}</text>
-                  <text x={b.x + 16} y={mid + 6}>{clip(w.note, 34)}</text><text x={b.x + 16} y={mid + 21} className="faint">{plural(b.packs, "pack")}</text>
-                </g>
-              );
-            }
+            const other = b.id === OTHER, n = lines(b.id), first = mid - (n * LINE) / 2 + 11, tx = b.x + BOX_TEXT;
+            const name = other ? plural(folded.length, "other model") : b.id;
+            const marks = other ? [] : marked(b.id);
             return (
-              <g key={b.id} {...on} {...point({ agent: b.id }, b.id, tierLines(b.id))}>
-                <rect x={b.x} y={b.y} width={b.w} height={b.h} rx={6} />
-                <text x={b.x + 12} y={mid - 7} className="name mono">{clip(b.id, 34)}</text>
-                <text x={b.x + b.w - 12} y={mid - 7} textAnchor="end">{int(b.packs)}</text>
-                {TIERS.map((t, i) => {
-                  const unit = unitOf(b.id, t), s = at.get(unit);
-                  return (
-                    <RowLink key={t} panel={panel} id={unit} className="chip">
-                      <title>{`${t}: ${s ? `rank ${s.rank}` : "no rank recorded"}`}</title>
-                      <rect x={b.x + 10 + i * 101} y={mid + 1} width={97} height={18} rx={9} className={s?.rank === "merge" ? "merge" : s?.rank === "report" ? "report" : ""} />
-                      <text x={b.x + 58.5 + i * 101} y={mid + 13.5} textAnchor="middle">{t === "MEDIUM" ? "MED" : t} {s?.rank ?? "—"}{marks(s?.badges)}</text>
-                    </RowLink>
-                  );
-                })}
+              <g key={b.id} {...on} {...point({ agent: b.id }, name, other ? folded.map((f) => `${f.agent}: ${int(f.packs)}`)
+                : [...running(b.id).map((a) => `run as ${a}`), ...ended(b.id)])}>
+                <rect x={b.x} y={b.y} width={BOX} height={b.h} rx={8} className="card-box" />
+                <Logo of={other ? "other" : providerOf(b.id)} x={b.x + 14} y={mid - 14} />
+                {other ? <text x={tx} y={first} className="name">{name}</text> : (
+                  <RowLink panel={panel} id={busiest(b.id)} className="name-link"><text x={tx} y={first} className="name mono">{clip(b.id, 30)}</text></RowLink>
+                )}
+                <text x={tx} y={first + LINE}>{int(b.packs)} packs · {share(b.packs, g.total)}{other && " · listed in the table"}</text>
+                {!!marks.length && (
+                  <text x={tx} y={first + 2 * LINE} className="marks">
+                    {clip(marks.join("  ·  "), 54).split(/(merge|grant|report|suspended|pinned)/).map((part, i) =>
+                      /^(merge|grant|report|suspended|pinned)$/.test(part) ? <tspan key={i} className={`mark ${part}`}>{part}</tspan> : part)}
+                  </text>
+                )}
               </g>
             );
           })}
@@ -145,7 +184,7 @@ function Numbers({ d, at, panel }: { d: Data; at: Map<string, Standing>; panel: 
                 <td><Code>{s?.rank ?? "—"}</Code>{s?.badges && <RankBadges of={s.badges} />}</td>
                 <td className="num">{int(to.reduce((n, f) => n + f.packs, 0))}</td>
                 <td>{resultWords(r)}</td>
-                <td>{to.map((f) => <div key={f.merger}>{int(f.packs)}: {mergerWords(d, f.merger).name}{f.merger.startsWith("grant:") && <> <Code>{f.merger.slice(6)}</Code></>}</div>)}</td>
+                <td>{to.map((f) => <div key={f.merger}>{int(f.packs)}: {mergerWords(f.merger)}{f.merger.startsWith("grant:") && <> <Code>{f.merger.slice(6)}</Code></>}</div>)}</td>
               </tr>
             );
           })}
@@ -159,9 +198,10 @@ export function FlowPage() {
   const { state, set } = useUrlState(FILTERS);
   const { data: d, error } = useApi("/audit/trust/flow.json", { query: { repo: state.repo } });
   const units = useApi("/audit/trust/units.json");
+  const usual = units.data?.policy.default ?? "pr";
   const at = useMemo(() => standings(units.data, d?.ranks ?? []), [units.data, d]);
   const panel = useListPanel("trust-flow", d?.results.map((r) => unitOf(r.agent, r.tier)), (u) => `/ui/trust?open=${encodeURIComponent(u)}`);
-  const idle = d && units.data ? [...new Set([...units.data.units, ...units.data.no_history].map((u) => u.agent))].filter((a) => !d.flows.some((f) => f.agent === a)) : [];
+  const idle = d && units.data ? [...new Set([...units.data.units, ...units.data.no_history].map((u) => u.agent))].filter((a) => a !== "unknown" && !d.flows.some((f) => f.agent === a)) : [];
   return (
     <div className="trust">
       <PageHead title="Trust flow" sub={d && (
@@ -173,25 +213,25 @@ export function FlowPage() {
         {d && <Pick label="Repo" value={state.repo} onChange={(repo) => set({ repo })} options={d.repos} names={Object.fromEntries(Object.keys(d.repos).map((r) => [r, r]))} />}
       </PageHead>
       <div className="grid">
-        <Card title="Which packs go to which agents, and who merges" hint="A ribbon is as thick as its packs. Point at anything to follow it; open a rank for its reason and what is left. A pack two agents claimed counts for each.">
+        <Card title="Which packs go to which models" hint="A ribbon is as thick as its packs, in its tier&apos;s colour all the way across. Point at anything to follow it; a model&apos;s name opens its busiest agent&apos;s rank. A pack two agents claimed counts for each.">
           {d && <StaleNote error={error} />}
           {units.error && <p className="err" role="alert">Could not load the ranks: {units.error}</p>}
           {!d ? <NotYet error={error} /> : !d.flows.length ? <Empty>No agent claimed a pack{d.repo ? ` in ${d.repo}` : ""} in this window.</Empty> : (
             <>
-              <Graph d={d} at={at} panel={panel} />
+              <Graph d={d} at={at} usual={usual} panel={panel} />
               <p className="hint flow-key">
                 {TIERS.map((t) => <span key={t}><i className={`tier-${t}`} />{t}</span>)}
-                <span><b>pr</b> opens PRs</span><span><b>merge</b> the server merges</span><span><b>report</b> no PR</span>
-                <span>◆ a live grant</span><span>‖ a suspension</span><span>• a pin</span>
+                <span>One model run by two harnesses (say Claude Code and the fix loop) is drawn once; the table splits them.</span>
+                <span>Every agent is at <Code>{usual}</Code> in every tier unless marked: <b>merge</b> the server merges its PRs,
+                  {" "}<b>report</b> it opens none, ◆ a live grant, ‖ a suspension, • a pin</span>
               </p>
-              <p className="hint">{d.note}</p>
             </>
           )}
           {d && !!d.shared_token_packs && <p className="hint">Not drawn: {plural(d.shared_token_packs, "pack")} claimed with the shared token (people and the CLI).</p>}
           {!!idle.length && <p className="hint">Claimed nothing here in this window: {idle.map((a, i) => <span key={a}>{i > 0 && ", "}<Code>{a}</Code></span>)}.</p>}
         </Card>
         {d && !!d.flows.length && (
-          <Card title="The same numbers" hint={<>Grants are given and revoked on <AppLink href="/ui/trust/policy/merge-grants">Merge grants</AppLink>; the rules are <AppLink href="/ui/trust/policy">the trust policy</AppLink>.</>}>
+          <Card title="The same numbers, and who would merge" hint={<>{d.note} Grants are given and revoked on <AppLink href="/ui/trust/policy/merge-grants">Merge grants</AppLink>; the rules are <AppLink href="/ui/trust/policy">the trust policy</AppLink>.</>}>
             <Numbers d={d} at={at} panel={panel} />
           </Card>
         )}

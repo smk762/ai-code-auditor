@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from dataclasses import fields
+from dataclasses import asdict, fields
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -350,6 +350,19 @@ def test_a_ci_fix_session_is_logged_and_the_daily_tallies_dont_change(tmp_path) 
     (ci,) = recs
     assert (ci.action_type, ci.outcome, ci.success, ci.usd, ci.cost_basis, ci.session_id, ci.source) == (
         "ci_fix", "pushed", True, 0.3, "run_log", "ci-s", "ci_log")
+
+
+def test_a_ci_session_its_provider_turned_away_is_no_action_unless_it_cost_money(tmp_path) -> None:
+    """Retried every half hour while a provider refuses: counted, each would be a failed fix in the cost report."""
+    out = tmp_path / "out"
+    base = {"action": "fix", "model": pack_loop.SONNET, "started_at": _iso(NOW - timedelta(hours=1)), "duration_s": 3}
+    rows = [pack_loop.CiResult(url=f"u/{i}", pack_id=PACK, repo="r", state="red", session_id=f"s{i}", **base, **kw)
+            for i, kw in enumerate([{"refused": True}, {"limited": True}, {"refused": True, "cost_usd": 0.2}, {}])]
+    (out / "pack_loop").mkdir(parents=True)
+    (out / "pack_loop" / f"ci-{NOW.date()}.jsonl").write_text("".join(json.dumps(asdict(r)) + "\n" for r in rows))
+    recs, _ = build(actions=[], packs=[], loop_runs=[], ci_runs=action_record.load_ci_runs(out), ledger=[],
+                    index=INDEX, since=SINCE, until=UNTIL)
+    assert sorted(r.session_id for r in recs) == ["s2", "s3"]
 
 
 def test_the_real_loader_reads_the_ledger_read_only_for_this_profile(tmp_path, monkeypatch) -> None:

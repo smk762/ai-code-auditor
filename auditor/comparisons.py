@@ -282,7 +282,32 @@ def parse(raw: Any, source: str = CONFIG_PATH, base: Path | None = None) -> list
     return out
 
 
-_cache: tuple[str, int, tuple[int, ...], list[Comparison]] | None = None
+# path, mtime, the samples' mtimes, the comparisons, and their digest: one tuple, so a reader never pairs one
+# config's comparisons with another's digest
+_cache: tuple[str, int, tuple[int, ...], list[Comparison], str] | None = None
+
+
+def digest() -> str:
+    """Which config the deals come from: the sha256 prefix of the file :func:`load` read and of every fixed sample
+    it names ("" with none). The shares change by hand, so a deal is read against the config that made it, not
+    today's. A deal's own digest is :attr:`Assignment.config`, taken with the comparisons that made it."""
+    return _loaded()[1]
+
+
+def _sample_path(p: Path, sample: str) -> Path:
+    return Path(sample) if Path(sample).is_absolute() else p.parent / sample
+
+
+def _digest_of(text: str, p: Path, comps: list[Comparison]) -> str:
+    h = hashlib.sha256(text.encode())
+    for c in comps:
+        if c.sample:
+            h.update(b"\0" + c.sample.encode() + b"\0")
+            try:
+                h.update(_sample_path(p, c.sample).read_bytes())
+            except OSError:
+                h.update(b"\0missing")
+    return h.hexdigest()[:12]
 
 
 def _sample_stamp(p: Path, comps: list[Comparison]) -> tuple[int, ...]:
@@ -291,7 +316,7 @@ def _sample_stamp(p: Path, comps: list[Comparison]) -> tuple[int, ...]:
     for c in comps:
         if c.sample:
             try:
-                out.append((Path(c.sample) if Path(c.sample).is_absolute() else p.parent / c.sample).stat().st_mtime_ns)
+                out.append(_sample_path(p, c.sample).stat().st_mtime_ns)
             except OSError:
                 out.append(-1)
     return tuple(out)
@@ -300,18 +325,25 @@ def _sample_stamp(p: Path, comps: list[Comparison]) -> tuple[int, ...]:
 def load(path: str | Path | None = None) -> list[Comparison]:
     """Every comparison, in config order. A missing file is none (every pack goes to its tier's model, with a
     warning); a bad one, or a bad sample file, raises :class:`ComparisonsError`, as a bad limits file does."""
+    return _loaded(path)[0]
+
+
+def _loaded(path: str | Path | None = None) -> tuple[list[Comparison], str]:
+    """:func:`load`'s comparisons with the digest of the files they came from."""
     global _cache
     p = Path(path) if path is not None else config_file()
     try:
         mtime = p.stat().st_mtime_ns
     except OSError:
         logger.warning("no %s: no comparison deals a pack, every one goes to its tier's model", p)
-        return []
-    if (_cache is not None and _cache[0] == str(p) and _cache[1] == mtime
-            and _cache[2] == _sample_stamp(p, _cache[3])):
-        return _cache[3]
+        return [], ""
+    cached = _cache
+    if (cached is not None and cached[0] == str(p) and cached[1] == mtime
+            and cached[2] == _sample_stamp(p, cached[3])):
+        return cached[3], cached[4]
     try:
-        raw = yaml.safe_load(p.read_text(encoding="utf-8"))
+        text = p.read_text(encoding="utf-8")
+        raw = yaml.safe_load(text)
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise ComparisonsError(f"{p}: can't be read: {exc}") from exc
     try:
@@ -319,8 +351,9 @@ def load(path: str | Path | None = None) -> list[Comparison]:
     except ValueError:
         rel = str(p)
     got = parse(raw, rel, p.parent)
-    _cache = (str(p), mtime, _sample_stamp(p, got), got)
-    return got
+    dig = _digest_of(text, p, got)
+    _cache = (str(p), mtime, _sample_stamp(p, got), got, dig)
+    return got, dig
 
 
 def for_tier(tier: str, comparisons: list[Comparison] | None = None) -> list[Comparison]:
@@ -345,6 +378,20 @@ class Step:
     outcome: str  # dealt | held | falls_through | not_started
     arm: Arm | None = None
     why: str = ""
+    # the hash's say, for analysis (#1139): the deal rule (even | shares), the pack's arm index (even) or point in
+    # 0-100 (shares), and the configured chance a pack reaching this comparison lands where this one did, 0-1 (the
+    # arm's share, or for falls_through the part no arm covers). None where no hash ran (not started, not sampled).
+    rule: str | None = None
+    position: float | None = None
+    share: float | None = None
+    # every arm's hold code at this pack, by agent ("" free; see the caller's codes), where a hash ran and codes
+    # were asked for: which arms this pack could have reached, whichever one the hash picked
+    holds: dict[str, str] | None = None
+
+    def record(self) -> dict[str, Any]:
+        """The step as a run log keeps it: what decided it, as numbers as well as words."""
+        return {**self.as_dict(), "rule": self.rule, "position": self.position, "share": self.share,
+                "holds": self.holds}
 
     def as_dict(self) -> dict[str, Any]:
         return {"comparison": self.comparison, "outcome": self.outcome,
@@ -359,14 +406,25 @@ class Assignment:
     comparison: Comparison | None = None
     arm: Arm | None = None
     steps: list[Step] = field(default_factory=list)
+    config: str = ""  # :func:`digest` of the config these steps came from ("" when the caller passed the list)
 
 
-def walk(pack_id: str, tier: str, *, hold: Any = None, today: date | None = None,
+def _share(c: Comparison, arm: Arm) -> float:
+    return round(1 / len(c.arms) if c.deal_rule == "even" else float(arm.share_pct or 0) / 100, 6)
+
+
+def walk(pack_id: str, tier: str, *, hold: Any = None, codes: Any = None, today: date | None = None,
          comparisons: list[Comparison] | None = None) -> Assignment:
     """Walk *tier*'s comparisons for *pack_id*: the first that deals it an arm *hold* (``arm -> why, or ""``)
-    doesn't hold back takes it. *today* decides only whether a comparison has started."""
+    doesn't hold back takes it. *today* decides only whether a comparison has started. *codes* (``arm -> a short
+    hold code, or ""``), if given, is asked of every arm of each comparison the hash runs on, a stopped arm being
+    ``stopped``: :attr:`Step.holds`."""
     today = today or datetime.now(UTC).date()
-    got = Assignment(tier=tier)
+    if comparisons is None:
+        comparisons, dig = _loaded()
+    else:
+        dig = ""
+    got = Assignment(tier=tier, config=dig)
     for c in for_tier(tier, comparisons):
         if not c.started(today):
             got.steps.append(Step(c.name, "not_started", why=f"starts {c.start}"))
@@ -375,20 +433,28 @@ def walk(pack_id: str, tier: str, *, hold: Any = None, today: date | None = None
             got.steps.append(Step(c.name, "falls_through", why=f"not in the fixed sample {c.sample}"))
             continue
         arm = deal(c, pack_id)
+        position: float
         if c.deal_rule == "even":
             idx = hash_int(c.salt, pack_id) % len(c.arms)
-            how = f"sha256({c.salt}:{pack_id}) mod {len(c.arms)} = {idx}"
+            how, position = f"sha256({c.salt}:{pack_id}) mod {len(c.arms)} = {idx}", idx
         else:
-            how = f"point {point(c.salt, pack_id):.2f} of 100 ({c.salt})"
+            position = point(c.salt, pack_id)
+            how = f"point {position:.2f} of 100 ({c.salt})"
+        holds = ({a.agent: "stopped" if a.stopped(today) else codes(a) for a in c.arms} if codes is not None
+                 else None)
         if arm is None:
-            got.steps.append(Step(c.name, "falls_through", why=f"{how}: past the {c.covers_pct:g}% the arms share"))
+            got.steps.append(Step(c.name, "falls_through", why=f"{how}: past the {c.covers_pct:g}% the arms share",
+                                  rule=c.deal_rule, position=position, share=round(1 - c.covers_pct / 100, 6),
+                                  holds=holds))
             continue
         held = f"the arm stopped on {arm.stop}" if arm.stopped(today) else (hold(arm) if hold else "")
         if held:
-            got.steps.append(Step(c.name, "held", arm, f"{how}: {arm.agent}'s, held: {held}"))
+            got.steps.append(Step(c.name, "held", arm, f"{how}: {arm.agent}'s, held: {held}", c.deal_rule, position,
+                                  _share(c, arm), holds))
             continue
         share = f", a {arm.share_pct:g}% share" if arm.share_pct is not None else ""
-        got.steps.append(Step(c.name, "dealt", arm, f"{how}: {arm.agent}{share}"))
+        got.steps.append(Step(c.name, "dealt", arm, f"{how}: {arm.agent}{share}", c.deal_rule, position,
+                              _share(c, arm), holds))
         got.comparison, got.arm = c, arm
         return got
     return got
