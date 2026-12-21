@@ -53,7 +53,8 @@ class FakeTagHub:
         self.prs: dict[int, dict] = {50: {"number": 50, "merged": True, "base": "main", "head_ref": "dev",
                                           "head_sha": AGED, "head_repo": "owner/demo", "merge_commit_sha": MAIN_TIP,
                                           "merged_by": "smk762", "merged_by_type": "User"}}
-        self.dates: dict[str, str] = {}
+        # when each commit was committed: the release heads (harm_in_release judges from the head's date)
+        self.dates: dict[str, str] = {AGED: "2026-12-05T02:00:00Z", DEV_TIP: _iso(NOW - timedelta(hours=1))}
         self.created: list[dict] = []
         self.calls: list[str] = []
         self.create_error: Exception | None = None
@@ -587,6 +588,61 @@ def test_the_newest_contained_rc_is_named_and_another_versions_rc_never_counts(w
     hub.history |= {(DEV_TIP, AGED), (DEV_TIP, YOUNG)}
     o = _tag(world, "release")
     assert o.tagged and o.facts["rc"] == "v0.4.0-rc.2", o.as_dict()
+
+
+@pytest.mark.parametrize("kind", ["harmful", "revert"])
+def test_harm_in_release_found_after_the_head_on_a_pr_it_holds(world, kind: str) -> None:
+    """A head past its rc holds PRs no rc judged: confirmed harm found after the head on one it holds refuses."""
+    from auditor import harm_labels
+
+    _grant(world)
+    hub = world["hub"]
+    hub.prs[50]["head_sha"] = DEV_TIP  # committed NOW - 1h, past rc.1 (AGED)
+    hub.refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    hub.history.add((DEV_TIP, AGED))
+    rev, fix = "e" * 40, {"sha": "9" * 40, "at": _iso(NOW - timedelta(minutes=30))}
+    hub.dates[rev] = _iso(NOW - timedelta(minutes=30))
+    harm = {"fix_commits": [fix]} if kind == "harmful" else {"reverts": [rev]}
+    after_rc = _iso(NOW - timedelta(days=2))  # merged after the rc's nightly, before the head
+    _trust(world["out"], [_pr(1, after_rc, **harm)])
+    if kind == "harmful":
+        harm_labels.add(harm_labels.candidate_id(_pr(1, "")["url"], fix["sha"]), "harmful", by="owner",
+                        output_dir=world["out"])
+    o = _refused(world, "release", "harm_in_release")
+    assert "confirmed" in o.reasons[-1] and DEV_TIP[:12] in o.reasons[-1]
+    _trust(world["out"], [_pr(1, "", **harm)])  # a merge time that can't be read counts as in the head
+    _refused(world, "release", "harm_in_release")
+    # merged after the head: not in the release
+    _trust(world["out"], [_pr(1, _iso(NOW - timedelta(minutes=45)), **harm)])
+    assert _tag(world, "release").tagged
+
+
+def test_harm_found_before_the_head_is_in_it_already(world) -> None:
+    """A revert committed before the release head is in the release: the harm it undid doesn't ship."""
+    _grant(world)
+    hub = world["hub"]
+    hub.prs[50]["head_sha"] = DEV_TIP
+    hub.refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    hub.history.add((DEV_TIP, AGED))
+    rev = "e" * 40
+    hub.dates[rev] = _iso(NOW - timedelta(hours=5))
+    _trust(world["out"], [_pr(1, _iso(NOW - timedelta(days=2)), reverts=[rev])])
+    assert _tag(world, "release").tagged
+
+
+def test_the_release_harm_check_needs_the_heads_date_and_a_fresh_trust_report(world) -> None:
+    _grant(world)
+    hub = world["hub"]
+    hub.prs[50]["head_sha"] = DEV_TIP
+    hub.refs["v0.4.0-rc.1"] = {"commit": AGED, "at": "2026-12-06T03:00:00Z"}
+    hub.history.add((DEV_TIP, AGED))
+    hub.dates[DEV_TIP] = ""
+    _refused(world, "release", "forge_unreadable")
+    hub.dates[DEV_TIP] = _iso(NOW - timedelta(hours=1))
+    _trust(world["out"], [_pr(1, "2026-12-01T10:00:00Z")], at=NOW - timedelta(hours=3))
+    _refused(world, "release", "harm_record_stale")
+    (world["out"] / autonomy.TRUST_REPORT_NAME).unlink()
+    _refused(world, "release", "no_harm_record")
 
 
 def test_an_unreadable_compare_refuses_the_release(world) -> None:

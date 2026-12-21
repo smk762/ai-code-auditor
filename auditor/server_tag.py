@@ -16,7 +16,8 @@ rc         an aged nightly-tagged commit          a live grant at rc or above; t
 release    ``vX.Y.Z`` on ``main``'s tip           a live grant at release; ``main``'s tip is the merge commit of a
                                                   merged dev → main PR, merged by a person (not the server's merge
                                                   identity); its head is, or contains, an rc-tagged commit of
-                                                  ``X.Y.Z``; no ``vX.Y.Z`` tag yet
+                                                  ``X.Y.Z``; no confirmed harm found since that head, on a PR
+                                                  merged at or before it; no ``vX.Y.Z`` tag yet
 =========  =====================================  =================================================================
 
 Every level also needs the forge to restrict ``nightly-*`` and ``v*`` tags (``merge_enforcement.check_tags``: a tag
@@ -46,6 +47,8 @@ in the same window and shown in the answer (``facts.harm`` and the text), with w
 - ``rc``: confirmed harm found after the nightly was tagged, on a PR merged at or before it: the nightly holds a
   change found harmful since. (Harm found before the nightly was tagged is in it already: the revert or fix-forward
   is on dev too.)
+- ``release``: the same rule at the release PR's head, which may be past its rc and so hold PRs no rc judged:
+  confirmed harm found after the head was committed, on a PR merged at or before it.
 
 **The credential** is the merge route's (``github_auth.merge_credential``): the static token, or the GitHub App's
 installation token minted for the one repo, whose ``contents: write`` (``merge_app.PERMISSIONS``) is what creating a
@@ -127,6 +130,10 @@ CONDITIONS: dict[str, str] = {
     "harm_in_nightly": "rc: no confirmed harm (a revert, or a fix-forward a person labelled harmful) found after that "
                        "nightly was tagged, on a PR merged at or before it. Packs that came back and fix-forwards "
                        "waiting for a label are counted and shown, and don't block.",
+    "harm_in_release": "release: no confirmed harm (a revert, or a fix-forward a person labelled harmful) found after "
+                       "the release PR's head was committed, on a PR merged at or before it: the head may be past its "
+                       "rc, so it can hold PRs no rc judged. Packs that came back and fix-forwards waiting for a label "
+                       "are counted and shown, and don't block.",
     "main_not_release_merge": "release: main's tip is the merge commit of a merged PR from dev into main.",
     "merged_by_server": "release: a person merged that PR (GitHub names who), not the server's merge identity or "
                         "another bot.",
@@ -147,7 +154,8 @@ LEVEL_CODES: dict[str, tuple[str, ...]] = {
     "rc": ("no_next_version", "version_not_next", "no_aged_nightly", "already_tagged", "tags_not_restricted",
            "no_harm_record", "harm_record_stale", "harm_in_nightly"),
     "release": ("no_next_version", "version_not_next", "already_tagged", "main_not_release_merge",
-                "merged_by_server", "head_not_rc", "tags_not_restricted"),
+                "merged_by_server", "head_not_rc", "tags_not_restricted", "no_harm_record", "harm_record_stale",
+                "harm_in_release"),
 }
 
 # What each level tags, in words (the trust page and the nightly step show these beside LEVEL_CODES' conditions).
@@ -680,7 +688,7 @@ def _rc(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Path | N
                                     "holds: " + "; ".join(_describe(e) for e in hits[:3]))
 
 
-def _release(o: Outcome, hub: TagHub, slug: str, cfg: Any) -> None:
+def _release(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Path | None, now: datetime) -> None:
     from auditor import github_auth
 
     rel = _releases(o, hub, slug, cfg)
@@ -724,6 +732,7 @@ def _release(o: Outcome, hub: TagHub, slug: str, cfg: Any) -> None:
     head = pr["head_sha"]
     if head in rcs:
         o.facts["rc"] = rcs[head]
+        _release_harm(o, hub, slug, cfg, output_dir, now, head)
         return
     # dev keeps merging while an rc ages: the head may be past the rc. The newest rc it contains is the one it ships.
     newest = sorted(rcs.items(), key=lambda kv: _rc_number(kv[1]), reverse=True)
@@ -734,10 +743,35 @@ def _release(o: Outcome, hub: TagHub, slug: str, cfg: Any) -> None:
             return
         if has:
             o.facts["rc"], o.facts["past_rc"] = name, True
+            _release_harm(o, hub, slug, cfg, output_dir, now, head)
             return
     o.refuse("head_not_rc", f"PR #{pr['number']}'s head {head[:12] or 'unknown'} is not, and doesn't contain, an rc "
                             f"of v{version}" + (f" (rc tags: {', '.join(sorted(rcs.values()))})" if rcs else
                                                 " (it has no rc yet)"))
+
+
+def _release_harm(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Path | None, now: datetime,
+                  head: str) -> None:
+    """``harm_in_release``: the rc level's harm rule at the release PR's head. A head past its rc holds PRs no rc
+    judged, and a revert merged before the head is in it already, so what blocks is confirmed harm found after the
+    head was committed on a PR merged at or before it."""
+    made = _read(o, f"when the release head {head[:12]} was committed", lambda: hub.commit_date(slug, head))
+    if made is None:
+        return
+    events = _harms(o, o.repo, output_dir, cfg, hub, slug, now)
+    if events is None:
+        return
+    at = _when(made)
+    if at is None:
+        o.refuse("forge_unreadable", f"when the release head {head[:12]} was committed couldn't be read")
+        return
+    # as at rc: a merge time that can't be read counts as in the head, an event time as after it
+    found = [e for e in events if (_when(e["merged_at"]) or at) <= at and (_when(e["at"]) or now) > at]
+    _shown(o, found, f"found since the release head {head[:12]} on PRs it holds")
+    hits = [e for e in found if e["kind"] in BLOCKING_HARM]
+    if hits:
+        o.refuse("harm_in_release", f"{len(hits)} confirmed harm event(s) found since the release head "
+                                    f"{head[:12]} on PRs it holds: " + "; ".join(_describe(e) for e in hits[:3]))
 
 
 def _rc_number(name: str) -> int:
@@ -768,7 +802,7 @@ def _evaluate(o: Outcome, hub: TagHub, slug: str, cfg: Any, output_dir: str | Pa
     elif o.level == "rc":
         _rc(o, hub, slug, cfg, output_dir, now)
     else:
-        _release(o, hub, slug, cfg)
+        _release(o, hub, slug, cfg, output_dir, now)
     _tags_restricted(o, slug, enforce_hub)
 
 
