@@ -477,6 +477,10 @@ def submit_queue(llm: LLMClient, queue: BatchQueue) -> str | None:
                              "(batch_review._harvest) or its spend goes unrecorded", bid, exc)
             else:
                 time.sleep(1)
+        except Exception as exc:  # the batch is sent; a non-sqlite failure must not escape as "not sent"
+            logger.error("audit batch %s was sent but could not be recorded (%s): harvest it by hand "
+                         "(batch_review._harvest) or its spend goes unrecorded", bid, exc, exc_info=True)
+            break
     try:  # the holds move atomically to the batch's own keys, which its harvest releases
         ledger.reserve(AUDIT_LANE, {_hold_key(bid, k): v for k, v in usd.items()}, model=llm.model,
                        ttl_s=BATCH_STALE_S + 3600, replace=list(held))
