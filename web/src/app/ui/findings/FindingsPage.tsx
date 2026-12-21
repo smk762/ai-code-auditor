@@ -53,7 +53,7 @@ function Changes({ delta, change, show }: { delta: NonNullable<List["delta"]>; c
       <Kpi label="New" value={int(delta.new)} info="Reported in this run and not in the previous one. A reworded finding is not new."
         note={<>{!!delta.first_scan_repos.length && <span title={delta.first_scan_repos.join(", ")}>{int(delta.first_scan_new)} in {plural(delta.first_scan_repos.length, "repo")} scanned for the first time · </span>}{list("new", "new")}</>} />
       <Kpi label="Fixed" value={int(delta.fixed)} info="Reported by the previous run and gone from this one, in files this run reviewed." note={list("fixed", "fixed")} />
-      <Kpi label="Not reviewed" value={int(delta.not_reviewed)} term="not_reviewed" note={delta.not_reviewed ? "gone, but missing rather than fixed" : "every gone finding's file was reviewed"} />
+      <Kpi label="Not reviewed" value={int(delta.not_reviewed)} term="not_reviewed" note={delta.not_reviewed ? "findings gone from files this run didn't review all of: missing, not fixed" : "no finding is gone from a file this run didn't review all of"} />
       <Kpi label="Reworded" value={int(delta.reworded)} term="reworded" note="count as unchanged" />
     </Grid>
   );

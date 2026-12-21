@@ -5,7 +5,7 @@ export const FINDINGS = {
   // auditor/finding_match.py
   reworded: "The same issue reported again in the same file under a differently worded title. It is matched to the earlier report, so it counts as unchanged: neither new nor fixed.",
   // auditor/api_models/findings.py (ListDelta), auditor/routes: the list's change since the previous run
-  first_scan: "A repo the previous run did not scan. Its findings have nothing to compare with, so they are left out of the change since that run.",
+  first_scan: "A repo the previous run did not scan. With nothing to compare against, its findings all count as new, and the change in a total leaves them out.",
   // auditor/llm_client.py (the reviewer names it), auditor/static_tools.py
   finding_type: "What sort of problem a finding is, such as a bug, a security hole or a broken contract. Whatever reports the finding names its type.",
   // auditor/trust_metrics.py (flow_metric)

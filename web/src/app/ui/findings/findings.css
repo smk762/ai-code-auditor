@@ -34,7 +34,8 @@
 .sevrepo .name:hover { text-decoration: underline; }
 .sevrepo .name[aria-pressed="true"] { font-weight: 650; }
 .sevrepo .bar { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.sevrepo .segs { display: flex; gap: 2px; height: 16px; min-width: 0; }
+/* never narrower than its parts' least widths: a small repo's bar would run under its total */
+.sevrepo .segs { display: flex; gap: 2px; height: 16px; min-width: min-content; }
 .sevrepo .segs button { flex: 1 0 8px; min-width: 8px; height: 100%; padding: 0; border: 0; border-radius: 2px; cursor: pointer; }
 .sevrepo .segs button:last-child { border-radius: 2px 4px 4px 2px; }
 .sevrepo .segs button:hover { filter: brightness(1.12); }
