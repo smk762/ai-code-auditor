@@ -19,6 +19,7 @@ The download cache the builds share (``<cache_dir>/.pip-cache-cpu``) is no entry
 every other install has a pip cache of its own, removed with its build's scratch directory."""
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import hashlib
 import logging
@@ -214,19 +215,32 @@ def scratch_dir(cache_dir: Path, entry_name: str) -> Path:
     return cache_dir / f".{hashlib.sha256(entry_name.encode()).hexdigest()[:12]}.tmp"
 
 
+def _open_up(name: str | Path, dir_fd: int | None = None) -> None:
+    """Give the owner every right on the directory *name*, whatever its mode; ``OSError`` for a link."""
+    fd = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)  # O_PATH: needs no read right
+    try:
+        os.chmod(f"/proc/self/fd/{fd}", 0o700)  # fchmod refuses an O_PATH descriptor
+    finally:
+        os.close(fd)
+
+
 def remove_scratch(scratch: Path) -> bool:
     """Delete a build's scratch directory (or, for eviction, an env). True when nothing is left there.
 
-    It holds that build's HOME, and what build code leaves in one can be read-only (Go's module cache is), which
-    ``rmtree`` can't empty. So what is left is made writable and removed again: through descriptors, never a link."""
+    It holds that build's HOME, and what build code leaves in one can be read-only (Go's module cache is) or
+    unreadable, which ``rmtree`` can't empty. So what is left is made readable and writable and removed again:
+    through descriptors, never a link."""
     if not os.path.lexists(scratch):
         return True
     shutil.rmtree(scratch, ignore_errors=True)
     if not os.path.lexists(scratch):
         return True
     try:
-        for _dir, _dirs, _files, fd in os.fwalk(scratch):
-            os.fchmod(fd, 0o700)
+        _open_up(scratch)
+        for _dir, dirs, _files, fd in os.fwalk(scratch):
+            for name in dirs:  # before fwalk enters them: it skips a directory it can't read
+                with contextlib.suppress(OSError):  # a link to a directory is listed here too
+                    _open_up(name, dir_fd=fd)
     except OSError as exc:
         logger.warning("could not make %s writable to remove it: %s", scratch, exc)
     shutil.rmtree(scratch, ignore_errors=True)

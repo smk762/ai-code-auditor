@@ -516,6 +516,27 @@ def test_a_build_that_did_not_finish_is_never_handed_out(tmp_path, fs_isolate, m
     (installs[0] / "lib").chmod(0o700)
 
 
+def test_an_env_whose_removal_was_killed_is_never_handed_out(tmp_path, fs_isolate, monkeypatch):
+    """A rebuild removes the env first. Killed part way, it leaves .ready beside half an env, whose interpreter may
+    start again by the next call."""
+    installs: list[Path] = []
+    svc = _svc_with_install(tmp_path, monkeypatch, lambda venv: (installs.append(venv), (venv / "pkg").write_text("x")))
+    assert validator.ensure_test_venv(svc, tmp_path / "cache")[1] == ""
+
+    def killed_part_way(path, ignore_errors=False):
+        (Path(path) / "pkg").unlink()
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(validator, "_interpreter_starts", lambda python: False)
+        m.setattr(validator.shutil, "rmtree", killed_part_way)
+        with pytest.raises(KeyboardInterrupt):
+            validator.ensure_test_venv(svc, tmp_path / "cache")
+    assert (installs[0] / ".ready").exists()
+    python, err = validator.ensure_test_venv(svc, tmp_path / "cache")
+    assert err == "" and (python.parent.parent / "pkg").exists() and len(installs) == 2
+
+
 def test_a_killed_builds_scratch_goes_when_its_env_is_evicted(tmp_path):
     """A build that is killed leaves its scratch directory, which holds its pip cache, beside the unfinished env.
     Nothing else trims it, so eviction takes it with the env; the scratch of an env in use stays."""

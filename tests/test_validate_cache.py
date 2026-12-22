@@ -399,8 +399,18 @@ def test_an_env_a_build_is_on_record_for_is_not_ready(tmp_path: Path) -> None:
 
 
 def test_what_an_env_holds_never_keeps_it_from_eviction(tmp_path: Path) -> None:
-    """A read-only directory, something at the name its marker was moved to, or a last use in the future."""
+    """A read-only or unreadable directory, something at the name its marker was moved to, or a last use in the
+    future. A link to a directory outside is removed as a link: what it leads to keeps its mode."""
     now = time.time()
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
+    outside.mkdir()
+    outside.chmod(0o555)
+    unreadable = _entry(tmp_path, "unreadable", used_days_ago=10, now=now)
+    (unreadable / "a" / "b").mkdir(parents=True)
+    (unreadable / "a" / "b" / "f").write_text("x")
+    (unreadable / "a" / "link").symlink_to(outside)
+    (unreadable / "a" / "b").chmod(0)
+    (unreadable / "a").chmod(0)
     read_only = _entry(tmp_path, "read-only", used_days_ago=10, now=now)
     (read_only / "lib").chmod(0o555)
     read_only.chmod(0o555)
@@ -409,8 +419,9 @@ def test_what_an_env_holds_never_keeps_it_from_eviction(tmp_path: Path) -> None:
     future = _entry(tmp_path, "future", used_days_ago=-1000, now=now)
     validate_cache.begin_build(future)
     r = validate_cache.evict(tmp_path, now=now + 10 * DAY, force=True, age_days=7, limit_bytes=10 ** 9)
-    assert sorted(r["removed"]) == ["future", "read-only", "taken"]
-    assert not any(e.exists() for e in (read_only, taken, future))
+    assert sorted(r["removed"]) == ["future", "read-only", "taken", "unreadable"]
+    assert not any(e.exists() for e in (read_only, taken, future, unreadable))
+    assert outside.stat().st_mode & 0o777 == 0o555
     assert not (tmp_path / ".future.building").exists()
 
 

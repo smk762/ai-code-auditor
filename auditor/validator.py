@@ -1388,6 +1388,7 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                 return None, (f"the cached test env {venv.name} could not be checked on this host just now, so it was "
                               "neither used nor removed; try again")
             logger.warning("cached test env %s has an interpreter that doesn't start here; building it again", venv.name)
+        validate_cache.begin_build(venv)  # before the removal: one killed part way can leave .ready beside half an env
         shutil.rmtree(venv, ignore_errors=True)
         if os.path.lexists(venv):
             # What is left is what an earlier install's build code kept from being removed (a directory it made
@@ -1427,7 +1428,6 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
 
         wire_token = tripwire.set_active(build_wire)
         try:
-            validate_cache.begin_build(venv)
             new_venv()
             # pip runs a package's build code (an sdist's setup.py) and the patch picks the packages: confined
             # to the venv and temp, it can't read the tree or the host to send them anywhere.
