@@ -189,6 +189,13 @@ def test_two_causes_that_differ_by_a_status_or_a_type_stay_two(one: str, other: 
      "validate_patch refused the request (409): pack a81b03cc9e is held by fl-9c54e93a01d2b4f6"),
     ("KeyError: 'path'\nTraceback (most recent call last):", "KeyError: 'path'"),
     ("  read timed out after 300.5 s  ", "read timed out after 12 s"),
+    # a place in a text, or a count of something, that happens to read like an HTTP status
+    ("arguments are not JSON: Expecting ',' delimiter: line 1 column 30 (char 29)",
+     "arguments are not JSON: Expecting ',' delimiter: line 1 column 412 (char 411)"),
+    ("session ended on error: JSONDecodeError: Extra data: line 2 column 1 (char 97)",
+     "session ended on error: JSONDecodeError: Extra data: line 404 column 500 (char 512)"),
+    ("ChunkedEncodingError: IncompleteRead(118 bytes read, 906 more expected)",
+     "ChunkedEncodingError: IncompleteRead(512 bytes read, 512 more expected)"),
 ])
 def test_one_cause_with_another_number_id_or_tail_is_one_signature(one: str, other: str) -> None:
     assert es.signature(one) == es.signature(other) != ""
@@ -523,16 +530,24 @@ def test_an_argument_in_another_form_is_a_call_the_loop_could_not_read(out: Path
     row = _session(tree, Provider(_good("read_file", path="pkg/m.py", start="first"), _good("give_up", **GIVE_UP)))
     es.observe(out, row, notify=told.append)
     assert [(s["kind"], s["signature"]) for s in told[0]["signatures"]] == [("call", "start and end are line numbers")]
-    diff = object.__new__(fix_loop._Diff)
-    diff.files = ["pkg/m.py"]
-    refused = []
-    for call in (lambda: fix_loop._findings("[]"), lambda: diff.read("pkg/m.py", "3")):
-        with pytest.raises(fix_loop.ToolError) as exc:
-            call()
-        refused.append({"turn": 1, "tool": "reviewed", "error": str(exc.value)[:200]})
-    assert es.session_signatures({}, refused) == [
-        ("call", "findings must be a list of objects ([] when there are none)", 1),
-        ("call", "start must be a line number from <n>", 1)]
+    # a review session (fix_loop.run_review) of a PR on the branch: its diff's line as text, its findings as text
+    origin = tree.parent / "origin.git"
+    (tree / "pkg" / "m.py").write_text("def pages(n, size):\n    return n // size + 1\n")
+    for cmd in (["init", "-q", "--bare", str(origin)], ["remote", "add", "origin", str(origin)],
+                ["push", "-q", "origin", "HEAD:refs/heads/dev"],
+                ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-am", "the PR"]):
+        subprocess.run(["git", "-C", str(tree), *cmd], check=True, capture_output=True)
+    res = fix_loop.run_review(
+        repo="r", pack_id="p1", worktree=tree, branch="fix/pack-loop-p1", pr_url="https://example.invalid/o/r/pull/1",
+        model=GROK, agent=AGENT, lane="pack_loop", budget_usd=5.0, output_dir=out, comment=lambda *_a: None,
+        post=Provider(_good("read_diff", path="pkg/m.py", start="3"), _good("read_diff", path="pkg/m.py"),
+                      _good("reviewed", summary="", findings="[]"), _good("cant_fix", reason="it takes no findings")))
+    assert res["result"].startswith("RESULT: cant_fix") and not res["is_error"]
+    es.observe(out, {"started_at": "2026-12-22T19:30:00+00:00", "model": GROK, "agent": AGENT, "action": "review",
+                     "session_id": res["session_id"], "error": ""}, notify=told.append)
+    assert [(s["kind"], s["signature"]) for s in told[1]["signatures"]] == [
+        ("call", "findings must be a list of objects ([] when there are none)"),
+        ("call", "start must be a line number from <n>")]
 
 
 def test_a_session_from_the_night_before_that_ends_later_is_not_told_again(tmp_path: Path) -> None:

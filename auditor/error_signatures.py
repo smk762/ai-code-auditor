@@ -74,6 +74,10 @@ _MASKS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<!\w)'[^']*'(?!\w)|\"[^\"]*\""), "'…'"),
     (re.compile(r"(?<![\w:/.])~?/(?:[\w.@+-]+/)+[\w.@+-]*"), "<path>"),
     (re.compile(r"\b(?=[\w-]*\d)[A-Za-z0-9_-]{20,}\b|\b(?=[0-9a-f]*\d)[0-9a-f]{8,}\b"), "<id>"),
+    # never an HTTP status, whatever the number (_STATUS would keep 400 to 599): a place in a text (a JSON error's
+    # ``line 1 column 412 (char 411)``), a count of something
+    (re.compile(r"\b(line|column|char) \d+\b"), r"\1 <n>"),
+    (re.compile(r"(?<![\w.<-])\d[\d,]*(?= (?:bytes|lines|more|seconds|minutes|times|turns)\b)"), "<n>"),
 )
 _NUMBER = re.compile(r"(?<![\w.<-])\d[\d,]*(?:\.\d+)?(?=(?:ms|s|k|M)?\b)(?!-)")
 _STATUS = re.compile(r"[45]\d\d")
