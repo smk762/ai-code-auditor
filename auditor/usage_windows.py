@@ -51,6 +51,7 @@ from auditor.decisions import locked
 from auditor.fsutil import append_line, atomic_write_text
 from auditor.provider_usage import iso
 from auditor.spend_ledger import DEFAULT_PATH
+from auditor.textio import read_text_lenient
 
 logger = logging.getLogger(__name__)
 
@@ -109,9 +110,7 @@ def history_path(ledger_path: str | Path | None = None) -> Path:
     return Path(ledger_path or os.getenv("AI_AUDIT_SPEND_DB") or DEFAULT_PATH).with_name(HISTORY_NAME)
 
 
-def _num(v: Any, *, optional: bool = False) -> float | None:
-    if v is None and optional:
-        return None
+def _num(v: Any) -> float:
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
         raise ValueError("not a number")
     return float(v)
@@ -120,11 +119,11 @@ def _num(v: Any, *, optional: bool = False) -> float | None:
 def load(path: str | Path | None = None) -> list[Reading]:
     """Every stored reading, oldest first. A line that can't be read is skipped (and logged), never guessed."""
     p = Path(path) if path else history_path()
-    try:
-        text = p.read_text(encoding="utf-8")
+    try:  # lenient: a bad byte spoils its own line (skipped below), not the whole history
+        text = read_text_lenient(p)
     except FileNotFoundError:
         return []
-    except (OSError, UnicodeDecodeError) as exc:
+    except OSError as exc:
         logger.warning("plan window readings %s unreadable: %s", p, exc)
         return []
     out, bad = [], 0
@@ -134,8 +133,8 @@ def load(path: str | Path | None = None) -> list[Reading]:
         try:
             d = json.loads(line)
             out.append(Reading(at=_num(d["at"]), provider=str(d["provider"]), group=str(d["group"]),
-                               window=str(d["window"]), used_pct=_num(d["used_pct"], optional=True),
-                               resets_at=_num(d["resets_at"], optional=True),
+                               window=str(d["window"]), used_pct=None if d["used_pct"] is None else _num(d["used_pct"]),
+                               resets_at=None if d["resets_at"] is None else _num(d["resets_at"]),
                                source=str(d.get("source") or "collector"), note=str(d.get("note") or "")))
         except (ValueError, KeyError, TypeError):
             bad += 1
@@ -217,27 +216,28 @@ def _pct(v: float) -> str:
     return f"{v:.0f}%" if abs(v - round(v)) < 0.05 else f"{v:.1f}%"
 
 
-def _current(known: list[Reading]) -> list[Reading]:
-    """The readings of the window the last of *known* (oldest first, each with a used share) is in."""
+def _current(known: list[tuple[Reading, float]]) -> list[tuple[Reading, float]]:
+    """The readings of the window the last of *known* (oldest first, each with its used share) is in."""
     out = [known[-1]]
-    for r in reversed(known[:-1]):
-        after = out[-1]
-        if (r.resets_at is not None and r.resets_at <= after.at) or r.used_pct > after.used_pct + RESET_DROP_PCT:
+    for r, used in reversed(known[:-1]):
+        after, after_used = out[-1]
+        if (r.resets_at is not None and r.resets_at <= after.at) or used > after_used + RESET_DROP_PCT:
             break
-        out.append(r)
+        out.append((r, used))
     return out[::-1]
 
 
-def _recent(chain: list[Reading], length: float | None) -> tuple[dict[str, Any], str | None]:
+def _recent(chain: list[tuple[Reading, float]], length: float | None) -> tuple[dict[str, Any], str | None]:
     """The recent rate of *chain* (one window's readings, oldest first), and the code of why there is none."""
-    last = chain[-1]
+    last, used = chain[-1]
     whole = last.source == "person"
     period = (length or RECENT_HOURS) if whole else min(RECENT_HOURS, length or RECENT_HOURS)
-    picked = chain if whole else [r for r in chain if r.at >= last.at - period * HOUR]
+    picked = chain if whole else [c for c in chain if c[0].at >= last.at - period * HOUR]
+    first, used_first = picked[0]
     need = max(MIN_SPAN_HOURS, MIN_SPAN_SHARE * period)
-    span = (picked[-1].at - picked[0].at) / HOUR
-    out = {"pct_per_hour": None, "readings": len(picked), "span_hours": _r(span), "since": iso(picked[0].at),
-           "until": iso(last.at), "used_from_pct": picked[0].used_pct, "used_to_pct": last.used_pct,
+    span = (last.at - first.at) / HOUR
+    out = {"pct_per_hour": None, "readings": len(picked), "span_hours": _r(span), "since": iso(first.at),
+           "until": iso(last.at), "used_from_pct": used_first, "used_to_pct": used,
            "period_hours": period, "min_readings": MIN_READINGS, "min_span_hours": _r(need), "reason": None}
     code = "too_few_readings" if len(picked) < MIN_READINGS else "span_too_short" if span < need else None
     if code == "too_few_readings":
@@ -245,7 +245,7 @@ def _recent(chain: list[Reading], length: float | None) -> tuple[dict[str, Any],
     elif code:
         out["reason"] = f"the readings cover {_span(span)}, {_span(need)} needed"
     else:
-        out["pct_per_hour"] = _r(max(last.used_pct - picked[0].used_pct, 0.0) / span, 4)
+        out["pct_per_hour"] = _r(max(used - used_first, 0.0) / span, 4)
     return out, code
 
 
@@ -293,7 +293,7 @@ def _row(key: tuple[str, str, str], readings: list[Reading], now: float) -> dict
         row["so_far"] = {"pct_per_hour": _r(last.used_pct / elapsed, 4) if ok else None,
                          "started_at": iso(started), "elapsed_hours": _r(elapsed),
                          "reason": None if ok else "the reset time and the window's length don't place its start"}
-    row["recent"], why = _recent(_current([r for r in readings if r.used_pct is not None]), length)
+    row["recent"], why = _recent(_current([(r, r.used_pct) for r in readings if r.used_pct is not None]), length)
 
     if last.used_pct >= 100:
         row["verdict"] = "spent"
