@@ -55,6 +55,13 @@ def test_everything_wrong_is_listed_worst_first(out: Path, monkeypatch) -> None:
     assert texts["prs_p0"] == "1 pull request or issue is P0: other work waits on it"
 
 
+def test_a_last_run_the_cap_stopped_is_listed_as_timed_out(out: Path, monkeypatch) -> None:
+    d = {**QUIET, "last_run": {**QUIET["last_run"], "status": "timed_out"}}
+    monkeypatch.setattr(ui, "summary_data", lambda _: d)
+    (said,) = ui_overview.overview_data(out)["attention"]
+    assert (said["kind"], said["level"], said["text"]) == ("run", "critical", "The last run (repo-audit) timed out")
+
+
 def test_a_source_that_cannot_be_read_is_an_error_not_all_clear(out: Path) -> None:
     (out / "pr_intel.json").write_text("{half", encoding="utf-8")
     _write(out, "timers.json", ["not", "an", "object"])

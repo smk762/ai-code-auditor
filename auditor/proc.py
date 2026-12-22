@@ -12,6 +12,7 @@ import logging
 import os
 import signal
 import subprocess
+import sys
 from typing import Any
 
 from auditor import tripwire
@@ -89,6 +90,25 @@ def release(proc: subprocess.Popen) -> None:
     except subprocess.TimeoutExpired:
         logger.warning("child %s is still running %ss after its pipes were closed: left unreaped", proc.pid,
                        DRAIN_TIMEOUT_S)
+
+
+_PR_SET_PDEATHSIG = 1  # prctl(2)
+
+
+def end_with_parent(parent_pid: int) -> None:
+    """Called from the main thread of a child in its own process group: have the kernel interrupt it (SIGINT) when *parent_pid*, the
+    process that started it, ends in any way, a SIGKILL included. The parent's thread that started it must live as
+    long as the wait on it does: the kernel watches that thread. Linux only; elsewhere this does nothing."""
+    if sys.platform != "linux":
+        return
+    import ctypes
+
+    # a parent started in the background (``nohup ... &``) hands down an ignored SIGINT
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    if ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_PDEATHSIG, signal.SIGINT, 0, 0, 0) != 0:
+        logger.warning("not tied to process %s: %s", parent_pid, os.strerror(ctypes.get_errno()))
+    if os.getppid() != parent_pid:  # it ended before the call above
+        raise KeyboardInterrupt(f"process {parent_pid}, which started this one, has ended")
 
 
 # What a child running code under audit may see of the host env. Everything else (API keys, the

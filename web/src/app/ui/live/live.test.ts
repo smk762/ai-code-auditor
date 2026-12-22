@@ -114,6 +114,10 @@ describe("pre-merge review fixes", () => {
     const items = finished([], [run({ run_id: "f", status: "failed", findings: 0 }), run({ run_id: "s", finished_at: iso(-2) })], [], NOW);
     expect(items.map((i) => i.note)).toEqual(["failed · repo-audit", "success · repo-audit · 3 findings"]);
   });
+  it("marks a run its time cap stopped like a failed one, under its own name", () => {
+    const [i] = finished([], [run({ run_id: "t", status: "timed_out", findings: 0 })], [], NOW);
+    expect([i?.note, i?.tone]).toEqual(["timed_out · repo-audit", "critical"]);
+  });
   it("asks for every finished status the facets name, and no filter when there is none", () => {
     expect(finishedStatuses({ running: 3, success: 9, failed: 1 })).toBe("failed,success");
     expect(finishedStatuses({ running: 3 })).toBe("");

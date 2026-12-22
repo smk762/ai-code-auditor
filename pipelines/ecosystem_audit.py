@@ -22,6 +22,7 @@ from auditor.persistence import (
     upsert_repo_run,
     write_checkpoint,
 )
+from auditor.proc import end_with_parent
 from auditor.repo_scanner import scan_repo
 from auditor.chunker import extract_code_units
 from auditor.reporter import (
@@ -151,6 +152,9 @@ def run() -> None:
     # settings) still records the run as finished.
     graph: GraphBuilder | None = None
     try:
+        if api_pid := os.getenv("AI_AUDIT_API_PID", ""):
+            # Started by the audit API, whose cap and cancel are all that stop this run: don't outlive it.
+            end_with_parent(int(api_pid))
         all_units: list[CodeUnit] = []
         repo_roots: dict[str, str] = {}
         repo_files: dict[str, list] = {}
@@ -166,7 +170,8 @@ def run() -> None:
             "Acquiring distributed pipeline lock (set REDIS_URL to a reachable host; "
             "or rely on no-lock fallback if REDIS_LOCK_REQUIRED is not set) …"
         )
-        with pipeline_lock("ecosystem-audit", ttl_s=7200) as lock:
+        # The API's run id is the lock's token, so the API can free the lock of a run it had to kill.
+        with pipeline_lock("ecosystem-audit", ttl_s=7200, token=forced_run_id) as lock:
             logger.info("Pipeline lock step complete — starting scan of %d repo(s) …", len(cfg.repos))
             resume_run_id = os.getenv("AI_AUDIT_RESUME_RUN_ID", "")
             completed = completed_repos_for_run("ecosystem-audit", resume_run_id) if resume_run_id else set()

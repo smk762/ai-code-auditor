@@ -137,7 +137,7 @@ class _FakeProc:
         self.waits = [*getattr(self, "waits", []), timeout]
         return self.returncode
 
-    def communicate(self):
+    def communicate(self, timeout=None):
         if self._exc is not None:
             raise self._exc
         self.returncode = -15 if self.terminated else 0
@@ -162,7 +162,7 @@ def test_cancel_arriving_at_spawn_terminates_the_pipeline(monkeypatch: pytest.Mo
     audit_api._cancel_event.clear()
     procs = _spawn_with(monkeypatch, on_init=audit_api._cancel_event.set)
     try:
-        audit_api._run_pipeline(run_id)
+        audit_api._run_pipeline(run_id, 8.0)
     finally:
         audit_api._cancel_event.clear()
     assert procs and procs[0].terminated
@@ -173,7 +173,7 @@ def test_pipeline_stdout_is_not_buffered(monkeypatch: pytest.MonkeyPatch) -> Non
     _insert_run(run_id)
     audit_api._cancel_event.clear()
     procs = _spawn_with(monkeypatch)
-    audit_api._run_pipeline(run_id)
+    audit_api._run_pipeline(run_id, 8.0)
     assert procs[0].kwargs["stdout"] is audit_api.subprocess.DEVNULL
     assert _status(run_id) == "completed"
 
@@ -184,7 +184,7 @@ def test_child_is_killed_when_communicate_raises(monkeypatch: pytest.MonkeyPatch
     audit_api._cancel_event.clear()
     procs = _spawn_with(monkeypatch, communicate_exc=MemoryError())
     try:
-        audit_api._run_pipeline(run_id)
+        audit_api._run_pipeline(run_id, 8.0)
     except MemoryError:
         pass
     assert procs[0].killed

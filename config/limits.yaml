@@ -201,6 +201,10 @@ scan:
   max_unit_chars: 60000
   # Seconds the nightly batch review waits for its Message Batch before leaving it for the next run.
   batch_max_wait_s: 21600
+  # Hours an audit run started through the API (POST /audit/run) may take. At the cap its pipeline and every process
+  # it started are killed, and the run is recorded as timed_out. More than 0, at most 168; there is no "no limit".
+  # Read as a run starts, so an edit applies to the next one. Default 8.
+  api_run_max_hours: 8
 
 pre_merge_review:
   # Added lines from which a feature PR into dev needs a pre-merge review (auditor/pre_merge_review.py). In the
