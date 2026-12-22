@@ -19,10 +19,13 @@ Signals are patterns over code with comments removed (strings too, for every key
 (Python by ``ast``, the brace languages by matching the braces after each definition):
 
 =================  ==========================================================================================
-``state_machine``  a ``match``/``switch`` on a state, status, phase or stage field; a transition table the
-                   function reads; two or more distinct enum or literal values written to a state field; a
-                   ``switch`` on an event or action beside such writes. An enum named ``*State``/``*Status``
-                   in the file adds one
+``state_machine``  a ``match``/``switch`` on a state, status, phase or stage field, in a function that also
+                   moves the state: it writes a state field, reads a transition table, or returns a state
+                   (its return type, or the enum member it returns, is a state type). A ``switch`` that only
+                   reads the state (a label, a colour, a dispatch) weighs one and is no target by itself.
+                   A transition table the function reads; two or more distinct enum or literal values
+                   written to a state field; a ``switch`` on an event or action beside a state that moves.
+                   An enum named ``*State``/``*Status`` in the file adds one
 ``retry``          a loop with a retry or attempt counter, and a sleep or backoff in it
 ``concurrency``    leases, fencing tokens, idempotency keys, compare-and-swap, advisory locks, ``FOR UPDATE``
 ``round_trip``     a file (and owner: class, impl or receiver) defining both halves of encode/decode,
@@ -429,6 +432,12 @@ _ASSIGN = re.compile(rf"(?<![=!<>+\-*/%&|^.\w])(?P<ref>{_REF})[ \t]*(?::[ \t]*[\
                      r"(?P<val>[^\n;,)}]+)")
 _STATE_VALUE = re.compile(r"""^(?:(['"])[\w][\w\- ]*\1|(?:[A-Za-z_]\w*(?:\.|::))+[A-Z]\w*|[A-Z][A-Za-z0-9_]*)$""")
 _NON_VALUES = frozenset({"None", "True", "False", "Null", "NULL", "Nil"})
+# A state given a value where no assignment statement is: a field of an object or struct literal
+# (``{...job, status: "done"}``, ``Peer { state: State::Open }``) or a keyword argument (``replace(o, status="paid")``).
+_FIELD = re.compile(r"(?<![\w.>:])(?P<ref>[A-Za-z_]\w*)[ \t]*[:=](?![=>:])[ \t]*(?P<val>[^\n;,)}]+)")
+_STATE_TYPE = re.compile(r"(?:State|Status|Phase|Stage)$|_(?:state|status|phase|stage)(?:_t)?$")
+_PY_RETURNS = re.compile(r"\)\s*->\s*(?P<t>[^:\n]+):")
+_RETURN_MEMBER = re.compile(r"\breturn\s+(?P<q>(?:[A-Za-z_]\w*(?:\.|::))*[A-Za-z_]\w*)(?:\.|::)[A-Z]\w*")
 _TABLE = re.compile(r"^[ \t]*(?:(?:export|pub(?:\([^)]*\))?|const|let|var|static|final|private|public|readonly|"
                     r"lazy_static!\s*\{\s*static\s+ref)\s+)*(?P<name>\w*(?:transitions?|next_states?|nextstates?|"
                     r"allowed_next\w*|state_machine|statemachine|state_table|statetable)\w*)\s*(?::[^=\n]+)?"
@@ -508,20 +517,58 @@ def _line_at(text: str, off: int, base: int) -> int:
     return base + text.count("\n", 0, off)
 
 
+def _return_type(u: Unit, lang: str) -> str:
+    """The text of *u*'s declared return type ("" when it has none, or the signature can't be read)."""
+    b = u.bare
+    if lang == "python":
+        head = re.search(r":[ \t]*$", b, re.MULTILINE)
+        m = _PY_RETURNS.search(b, 0, head.end()) if head else None
+        return m.group("t") if m else ""
+    go = _DEFS["go"][0].match(b) if lang == "go" else None
+    paren = go.start("paren") if go else b.find("(")
+    if paren < 0 or "{" in b[:paren]:
+        return ""
+    if lang in ("c", "cpp"):  # the type comes before the name
+        return re.sub(rf"(?:\w+::)?~?{re.escape(u.name)}\s*$", "", b[:paren])
+    after, body = _skip_group(b, paren), _body_open(b, paren)
+    return b[after:body] if after is not None and body is not None else ""
+
+
+def _is_state_type(name: str, enums: dict[str, int]) -> bool:
+    return name in enums or bool(_STATE_TYPE.search(name))
+
+
+def _returns_state(u: Unit, lang: str, enums: dict[str, int]) -> bool:
+    """Whether *u* hands back a state: its return type names a state type, or it returns a state enum's member."""
+    if any(_is_state_type(m.group(0), enums) for m in _IDENT.finditer(_return_type(u, lang))):
+        return True
+    return any(_is_state_type(re.split(r"\.|::", m.group("q"))[-1], enums) for m in _RETURN_MEMBER.finditer(u.bare))
+
+
+def _field_write(code: str, *, after_line: int) -> bool:
+    """Whether a state is given a state value as a literal's field or a keyword argument, below the unit's line
+    *after_line* (0-based: the first switch's, so a parameter's type or default is never one)."""
+    for i, ln in enumerate(code.split("\n")):
+        if i > after_line and any(is_state_ref(m.group("ref")) and m.group("val").strip() not in _NON_VALUES
+                                  and _STATE_VALUE.match(m.group("val").strip()) for m in _FIELD.finditer(ln)):
+            return True
+    return False
+
+
 def unit_signals(u: Unit, lang: str, *, tables: dict[str, int], enums: dict[str, int]) -> list[Signal]:
     """Every signal in *u*. *tables* and *enums* are the file's transition tables and state enums by name."""
     out: list[Signal] = []
     b, c, base = u.bare, u.code, u.start
     switch_pats = [_SWITCH[lang]] if lang in _SWITCH else [_C_SWITCH]
     state_refs: set[str] = set()
+    switches: list[tuple[int, str]] = []
     event_switch: Signal | None = None
     for pat in switch_pats:
         for m in pat.finditer(b):
             ref = m.group("ref")
             if is_state_ref(ref):
                 state_refs.add(ref)
-                out.append(Signal("switch_on_state", STATE_MACHINE, 3, _line_at(b, m.start(), base),
-                                  f"{'match' if lang in ('python', 'rust') else 'switch'} on `{ref}`"))
+                switches.append((_line_at(b, m.start(), base), ref))
             elif event_switch is None and _is_event_ref(ref):
                 event_switch = Signal("switch_on_event", STATE_MACHINE, 2, _line_at(b, m.start(), base),
                                       f"switch on the event `{ref}`")
@@ -532,10 +579,14 @@ def unit_signals(u: Unit, lang: str, *, tables: dict[str, int], enums: dict[str,
                               f"{len(ifs)} branches on `{ifs[0].group('ref')}`"))
     values: dict[str, set[str]] = {}
     first: dict[str, int] = {}
+    attr_write = False  # a state attribute given any value (``self.state = nxt``): a write, though it names no state
     for m in _ASSIGN.finditer(c):
         ref, val = m.group("ref"), m.group("val").strip()
         before = c[:m.start()].rstrip()[-1:]
-        if before in ("(", ",") or not is_state_ref(ref) or val in _NON_VALUES or not _STATE_VALUE.match(val):
+        if before in ("(", ",") or not is_state_ref(ref) or val in _NON_VALUES:
+            continue
+        attr_write = attr_write or bool(re.search(r"\.|->|::", ref))
+        if not _STATE_VALUE.match(val):
             continue
         values.setdefault(ref, set()).add(val)
         first.setdefault(ref, _line_at(c, m.start(), base))
@@ -543,11 +594,20 @@ def unit_signals(u: Unit, lang: str, *, tables: dict[str, int], enums: dict[str,
         if len(vals) >= 2:
             out.append(Signal("state_writes", STATE_MACHINE, 3 if len(vals) >= 3 else 2, first[ref],
                               f"`{ref}` set to {len(vals)} states"))
-    if event_switch is not None and (values or state_refs):
+    table_reads = [(name, line) for name, line in tables.items() if re.search(rf"\b{re.escape(name)}\b", b)]
+    # A switch on a state is a state machine only where the state also moves. One that only reads it (a label, a
+    # colour, a dispatch to handlers) has no transition a property could break, so it weighs too little to be a
+    # target by itself, state enum or not.
+    moves = bool(switches) and (bool(values) or attr_write or bool(table_reads) or _returns_state(u, lang, enums)
+                                or _field_write(c, after_line=switches[0][0] - base))
+    word = "match" if lang in ("python", "rust") else "switch"
+    for line, ref in switches:
+        out.append(Signal("switch_on_state", STATE_MACHINE, 3 if moves else 1, line,
+                          f"{word} on `{ref}`" + ("" if moves else ", which only reads it")))
+    if event_switch is not None and (values or moves):
         out.append(event_switch)
-    for name, line in tables.items():
-        if re.search(rf"\b{re.escape(name)}\b", b):
-            out.append(Signal("transition_table", STATE_MACHINE, 3, line, f"reads the transition table `{name}`"))
+    for name, line in table_reads:
+        out.append(Signal("transition_table", STATE_MACHINE, 3, line, f"reads the transition table `{name}`"))
     if any(s.kind == STATE_MACHINE for s in out):
         used = [n for n in enums if re.search(rf"\b{re.escape(n)}\b", b)]
         if used:
