@@ -205,7 +205,7 @@ def test_a_diff_audit_never_scans_an_excluded_file(tmp_path: Path, monkeypatch) 
     root = _tree(tmp_path)
     ran: list[list[str]] = []
     monkeypatch.setattr(static_tools, "_run_bandit", lambda name, files, **_: ran.append(list(files)) or [])
-    monkeypatch.setattr(static_tools, "_run_semgrep", lambda name, files: [])
+    monkeypatch.setattr(static_tools, "_run_semgrep", lambda name, files, **kw: [])
     import auditor.suite_rules as sr
     import auditor.workaround as wa
     monkeypatch.setattr(sr, "scan", lambda *a, **k: [])

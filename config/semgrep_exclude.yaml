@@ -1,5 +1,6 @@
 # Semgrep rules and paths the scans leave out of p/default (auditor/static_tools.semgrep_excludes), passed as
-# `--exclude-rule` / `--exclude`. Every entry needs a one-line `reason` (test_semgrep_exclude checks it).
+# `--exclude-rule` / `--exclude`, and the rules scoped by path (`rule_paths`, at the end). Every entry needs a
+# one-line `reason` (test_semgrep_exclude checks it).
 #
 # A rule goes in only when its packs were closed as false positives or noise across rounds, and none was a real
 # fix. Measured 2026-12-07 on the 599 semgrep packs under reports/agent_packs and the 2026-12-05/06 nightlies;
@@ -24,6 +25,16 @@ rules:
     reason: "9 of 9 packs wontfix: a Django rule firing on Jinja2/Starlette templates that carry their own CSRF field"
   - id: javascript.lang.security.detect-insecure-websocket.detect-insecure-websocket
     reason: "8 of 8 packs wontfix: ws:// in docs and changelog prose, or derived from the configured http/https scheme"
+  - id: python.lang.security.audit.non-literal-import.non-literal-import
+    reason: "0 of 23 packs across 7 repos was an import of a name from outside (16 wontfix, 4 resolved by rewording or an assert, 3 open; 2026-12-22): every name is a literal tuple, a test parameter or the developer's own argument"
 # Paths (semgrep --exclude globs) left out for every repo. A repo's own `exclude` in config/ecosystem.yaml already
 # drops its fixture trees (e.g. argus-ci's suite-rules/fixtures), so nothing needs listing here yet.
 paths: []
+# Rules kept, but not reported in the files their globs name (static_tools.semgrep_rule_paths). A glob is matched
+# against the repo-relative path and `*` crosses `/`. A rule goes in when its false positives sit in one kind of
+# path and its real class lives elsewhere. Semgrep has no per-rule path exclude, so the scan drops these findings
+# after the run.
+rule_paths:
+  - id: javascript.lang.security.audit.unknown-value-with-script-tag.unknown-value-with-script-tag
+    globs: ["*.test.*"]
+    reason: "0 of 16 sites across 8 repos was real and 14 were in *.test.* files: a test asserting on, or writing to a temp dir, an HTML string it defines itself (2026-12-22)"
