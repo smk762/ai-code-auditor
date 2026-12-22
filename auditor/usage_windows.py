@@ -28,7 +28,8 @@ A reading is dropped a day after its window reset (it can't be compared with any
 - ``projection``: the recent rate carried from the last reading to the reset: use at the reset, what would be left
   unused, the rate that would use it all, and when it runs out if that is before the reset. None, with
   ``no_projection`` saying why, when there is no recent rate, no reset time, a stale reading (older than
-  :data:`STALE_AFTER_S` for its source) or a reset since the reading.
+  :data:`STALE_AFTER_S` for its source) or a reset since the reading. ``at_so_far_rate`` is the check on it: the same
+  reading carried on at the ``so_far`` rate instead, and whether that gives the same verdict. None when that rate is.
 - ``verdict``: ``spare`` (projected to reset at or under :data:`SPARE_BELOW_PCT`), ``running_out`` (projected to
   reach 100% before the reset), ``on_track`` between them, ``spent`` at 100% already; None without a projection.
   Spare capacity is information, not a fault: nothing here raises an alert.
@@ -271,6 +272,15 @@ def _recent(chain: list[tuple[Reading, float]], length: float | None) -> tuple[d
     return out, code
 
 
+def _carry(last: Reading, used: float, rate: float, resets_at: float) -> tuple[float, float | None, str]:
+    """*rate* carried from the last reading to the reset: the use at the reset, when it runs out if that comes first,
+    and the verdict."""
+    projected = used + rate * (resets_at - last.at) / HOUR
+    if rate > 0 and projected >= 100:
+        return projected, last.at + (100 - used) / rate * HOUR, "running_out"
+    return projected, None, "spare" if projected <= SPARE_BELOW_PCT else "on_track"
+
+
 def _row(key: tuple[str, str, str], readings: list[Reading], now: float) -> dict[str, Any]:
     provider, group, window = key
     length = WINDOW_HOURS.get(window)
@@ -308,11 +318,13 @@ def _row(key: tuple[str, str, str], readings: list[Reading], now: float) -> dict
         return without("not_reported")
     row["used_pct"], row["left_pct"] = last.used_pct, _r(100 - last.used_pct)
 
+    so_far = None  # unrounded, for the projection
     if length and last.resets_at is not None:
         started = last.resets_at - length * HOUR
         elapsed = (last.at - started) / HOUR
         ok = 0.1 <= elapsed <= length
-        row["so_far"] = {"pct_per_hour": _r(last.used_pct / elapsed, 4) if ok else None,
+        so_far = last.used_pct / elapsed if ok else None
+        row["so_far"] = {"pct_per_hour": None if so_far is None else _r(so_far, 4),
                          "started_at": iso(started), "elapsed_hours": _r(elapsed),
                          "reason": None if ok else "the reset time and the window's length don't place its start"}
     row["recent"], why = _recent(_current([(r, r.used_pct) for r in readings if r.used_pct is not None]), length)
@@ -329,24 +341,26 @@ def _row(key: tuple[str, str, str], readings: list[Reading], now: float) -> dict
 
     rate = row["recent"]["pct_per_hour"]
     to_reset = (last.resets_at - last.at) / HOUR
-    projected = last.used_pct + rate * to_reset
-    runs_out = last.at + (100 - last.used_pct) / rate * HOUR if rate > 0 and projected >= 100 else None
+    projected, runs_out, row["verdict"] = _carry(last, last.used_pct, rate, last.resets_at)
+    other = None
+    if so_far is not None:
+        p, out, verdict = _carry(last, last.used_pct, so_far, last.resets_at)
+        other = {"projected_used_pct": _r(p), "runs_out_at": iso(out), "verdict": verdict,
+                 "agrees": verdict == row["verdict"]}
     row["projection"] = {
         "basis": "recent", "hours_to_reset": _r(to_reset), "projected_used_pct": _r(projected),
         "spare_pct": _r(max(100 - projected, 0.0)), "use_all_pct_per_hour": _r((100 - last.used_pct) / to_reset, 4),
         "runs_out_at": iso(runs_out),
-        "runs_out_hours_before_reset": None if runs_out is None else _r((last.resets_at - runs_out) / HOUR)}
+        "runs_out_hours_before_reset": None if runs_out is None else _r((last.resets_at - runs_out) / HOUR),
+        "at_so_far_rate": other}
     basis = f"({row['recent']['readings']} readings over {_span(row['recent']['span_hours'])})"
     if runs_out is not None:
-        row["verdict"] = "running_out"
         row["summary"] = (f"At the recent rate this window runs out "
                           f"{_span(row['projection']['runs_out_hours_before_reset'])} before it resets {basis}.")
-    elif projected <= SPARE_BELOW_PCT:
-        row["verdict"] = "spare"
+    elif row["verdict"] == "spare":
         row["summary"] = (f"At the recent rate {_pct(100 - projected)} is left unused at the reset; "
                           f"{row['projection']['use_all_pct_per_hour']:.2f}% an hour would use it all {basis}.")
     else:
-        row["verdict"] = "on_track"
         row["summary"] = f"At the recent rate it reaches {_pct(projected)} by the reset {basis}."
     return row
 
