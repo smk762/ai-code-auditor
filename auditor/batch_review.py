@@ -146,6 +146,7 @@ class ArmStats:
     estimated_usd: float = 0.0
     dealt_usd: float = 0.0  # the estimate for every unit dealt, whatever the budget sent
     cost_usd: float = 0.0
+    asked_again: int = 0  # Grok's units whose first reply held no findings array (outside_models.ASK_AGAIN)
     why: str = ""  # why units were deferred or handed over, or what failed
 
 
@@ -820,9 +821,9 @@ def _send_mix(chosen: list[_Candidate], night: _Night, client: Any,
                             raise
                     submitted(client, batch.id, part, LANE)
         except Exception as exc:
-            why = f"could not be sent its units: {type(exc).__name__}: {str(exc)[:200]}"
+            why = f"could not be sent its units: {model_outage.key_refused(exc) or f'{type(exc).__name__}: {str(exc)[:200]}'}"
             rest = [c for c in mine if night.ends[c.key][0] != "sent"]
-            reason = model_outage.out(exc)
+            reason = "" if _unanswered(exc) else model_outage.out(exc)
             night.purse.out[mine[0].arm.provider if model_outage.refused(exc) else model] = (reason, why)
             night.arms[model].why = why
             if reason:
@@ -929,9 +930,9 @@ def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
         logger.warning("batch prefetch: %s is %s, others take over its units: %s", arm.model, reason, why)
         lock.notify_all()
 
-    def call(c: _Candidate) -> tuple[str, float] | None:
-        """The answer, or None when the model is out before *c* was sent. Each call holds its worst case while it runs, many
-        times what it costs, so a budget is spent only once it refuses a call with no other under way."""
+    def call(c: _Candidate) -> outside_models.XaiReview | None:
+        """The answer, or None when the model is out before *c* was sent. Each call holds a high estimate while it runs, many
+        times what most cost, so a budget is spent only once it refuses a call with no other under way."""
         nonlocal active, ended
         while True:
             with lock:
@@ -949,7 +950,8 @@ def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
             refusal: BudgetExceeded | None = None
             try:
                 return outside_models.xai_review(c.arm.model, c.arm.effort, c.unit.repo, c.prompt, lane=LANE,
-                                                 note=c.unit.repo, review_key=c.key)
+                                                 note=c.unit.repo, review_key=c.key,
+                                                 readable=lambda text: _parse_findings_json(text, c.unit) is not None)
             except BudgetExceeded as exc:  # refused here, before it was sent
                 refusal = exc
             finally:
@@ -972,10 +974,9 @@ def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
                 with lock:
                     left.append(c)
                 return
-            text, usd = got
         except Exception as exc:
             logger.warning("batch prefetch: %s failed on one unit", c.arm.model, exc_info=True)
-            why = f"{type(exc).__name__}: {str(exc)[:200]}"
+            why = model_outage.key_refused(exc) or f"{type(exc).__name__}: {str(exc)[:200]}"
             with lock:
                 arm.failed += 1
                 stats.errored += 1
@@ -990,16 +991,18 @@ def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
                 if reason and not stop:
                     out(c.arm, reason, why)
             return
-        ok = _parse_findings_json(text, c.unit) is not None
+        ok = _parse_findings_json(got.text, c.unit) is not None
         if ok:
-            night.cache.put(c.key, c.arm.model, text)
+            night.cache.put(c.key, c.arm.model, got.text)
         with lock:
             if not stop:
                 failures = 0
                 turned_away.clear()
-            arm.cost_usd += usd
-            stats.cost_usd += usd
-            night.ends[c.key] = ("reviewed", "") if ok else ("failed", UNREADABLE)
+            arm.cost_usd += got.usd
+            stats.cost_usd += got.usd
+            arm.asked_again += got.asked_again
+            again = "asked again" if got.asked_again else ""
+            night.ends[c.key] = ("reviewed", again) if ok else ("failed", UNREADABLE + (f", {again}" if again else ""))
             if ok:
                 arm.reviewed += 1
                 stats.cached_new += 1

@@ -81,7 +81,9 @@ LIMITS = (
     "The model that wrote a finding also set its severity, and severity decides which model fixes the pack. So who judges "
     "a finding is not independent of who found it. judged_by shows the split; own is what a model judged itself.",
     "A wrong finding is an agent's judgement, not a proof. A confirmed one is proven by a test.",
-    "A call that timed out is charged at its worst case, so a model that times out often looks a little dearer than it is.",
+    "A call that timed out is charged at an estimate, so the cost of a model that times out often is less certain.",
+    "Grok alone is asked a second time when its first reply holds no findings list (asked_again), because it sometimes "
+    "stops early. Its numbers are for that treatment, both calls charged; no other model gets a second try the same night.",
     "A model that ran out during a night is compared only within the risk groups it reviewed. Units another model took on "
     "for it are in no comparison.",
 )
@@ -388,6 +390,7 @@ def arm(model: str, share_pct: float, units: Sequence[Unit], packs: Sequence[Pac
                   "reviewed_share": _share(n, len(open_) + len(over)),
                   "not_reviewed": dict(Counter(u.state for u in open_ if u.reviewed_at is None).most_common()),
                   "deferred_ever": len({u.key for u in open_ if any(s == "deferred" for _, s, _ in u.nights)}),
+                  "asked_again": sum(any("asked again" in why for *_, why in u.nights) for u in open_),
                   "nights_deferred": len(waited), "why": dict(Counter(w for *_, w in waited).most_common())},
         "delegated": {"handed_over": len(over), "why": dict(Counter(u.reason for u in over.values()).most_common()),
                       "taken_on": len(taken), "taken_reviewed": sum(u.reviewed_at is not None for u in taken),
@@ -643,7 +646,8 @@ def render(rep: dict[str, Any]) -> str:
         lines += ["", f"{a['model']} ({a['share_pct']:g}%)",
                   f"  units: {u['reviewed']} reviewed of {u['dealt']} dealt; {u['closed_left_out']} of closed repos left out",
                   "  not reviewed: " + (", ".join(f"{n} {s}" for s, n in u["not_reviewed"].items()) or "none")
-                  + f"; {u['deferred_ever']} units deferred over {u['nights_deferred']} unit-nights"]
+                  + f"; {u['deferred_ever']} units deferred over {u['nights_deferred']} unit-nights"
+                  + (f"; {u['asked_again']} asked a second time" if u["asked_again"] else "")]
         lines += [f"    {n} x {why or 'no reason recorded'}" for why, n in u["why"].items()]
         if (d := a["delegated"])["handed_over"] or d["taken_on"]:
             lines.append(f"  handed over {d['handed_over']} units ("

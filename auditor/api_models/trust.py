@@ -1035,6 +1035,7 @@ class FinderUnits(Shape):
     reviewed_share: CountedShare
     not_reviewed: dict[str, int]
     deferred_ever: int
+    asked_again: int
     nights_deferred: int
     why: dict[str, int]
 

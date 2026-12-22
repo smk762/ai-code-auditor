@@ -4500,6 +4500,8 @@ export interface components {
         };
         /** FinderUnits */
         FinderUnits: {
+            /** Asked Again */
+            asked_again: number;
             /** Closed Left Out */
             closed_left_out: number;
             /** Dealt */

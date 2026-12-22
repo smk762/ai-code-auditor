@@ -264,6 +264,23 @@ def test_units_reviewed_for_a_model_that_was_out_are_shown_apart_and_compared_wi
     assert "handed over 350 units" in finder_report.render(rep)
 
 
+def test_units_asked_twice_are_counted_and_both_calls_charged(nights: Nights) -> None:
+    nights.deal(GROK, 10, usd=0.01)
+    again = nights.deal(GROK, 3, why="asked again", usd=0.01)
+    nights.deal(GROK, 2, state="failed", why="its answer couldn't be read, asked again")
+    llm_cache.time = SimpleNamespace(time=lambda: NIGHT)
+    ledger = get_ledger()
+    ledger._conn.execute("INSERT INTO spend (ts, lane, model, input_tokens, output_tokens, cost_usd, note, profile, "
+                         "request_key) VALUES (?,?,?,0,0,?,'',?,?)", (NIGHT + 90, "audit_batch", GROK, 0.04, ledger.scope(),
+                                                                     f"xai:cd34:{again[0]}"))
+    ledger._conn.commit()
+    rep = nights.report()
+    g = _arm(rep, GROK)
+    assert (g["units"]["asked_again"], g["units"]["reviewed"], g["units"]["not_reviewed"]) == (5, 13, {"failed": 2})
+    assert g["cost"]["usd"] == pytest.approx(0.17)
+    assert "5 asked a second time" in finder_report.render(rep)
+
+
 def test_a_unit_its_first_model_reviewed_later_is_its_own(nights: Nights) -> None:
     """Grok was out and so was the model that took the unit on; the next night Grok reviewed it itself."""
     nights.deal(OPUS6, 5, first=GROK, reason="offline", state="delegated", why="exhausted: no money")

@@ -64,6 +64,7 @@ class _World:
         self.lose: set[str] = set()  # Gemini models whose next batch is taken, and the answer lost
         self.replies: Any = lambda out: out  # what a Gemini batch gives back of its replies
         self.claude_running = False
+        self.grok: Any = lambda req: (REPLY, "stop")  # Grok's text for a request, and why it ended
         self.gemini_running = False
         self.says = "unavailable"  # the text of a refusal
         self.down: dict[str, Any] = {}  # model: what every request to it gets, a status or an exception
@@ -114,7 +115,8 @@ class _World:
             if status := self._refusal(json["model"]):
                 return _Resp({"error": self.says}, status)
             self.sent.append((json["model"], json["messages"][0]["content"], json))
-            return _Resp({"id": f"r{len(self.sent)}", "choices": [{"message": {"content": REPLY}}],
+            text, ended = self.grok(json)
+            return _Resp({"id": f"r{len(self.sent)}", "choices": [{"message": {"content": text}, "finish_reason": ended}],
                           "usage": {"prompt_tokens": 1000, "completion_tokens": 50, "total_tokens": 1500}})
         model = url.rsplit("/", 1)[-1].removesuffix(":batchGenerateContent")
         if status := self._refusal(model):
@@ -227,7 +229,7 @@ def test_a_repo_that_has_not_opted_in_sends_nothing_outside(world) -> None:
     with pytest.raises(model_scope.OutsideModelRefused):
         outside_models.GeminiBatches.request("closed", NEON, "k", "p", "medium")
     with pytest.raises(model_scope.OutsideModelRefused):
-        outside_models.xai_review(GROK, "medium", "closed", "p", lane=br.LANE, note="n", review_key="k")
+        outside_models.xai_review(GROK, "medium", "closed", "p", lane=br.LANE, note="n", review_key="k", readable=bool)
 
 
 def test_the_cache_only_pass_reads_every_models_review_and_names_it(world) -> None:
@@ -836,7 +838,7 @@ def test_a_timed_out_xai_call_is_charged_and_not_repeated(world, monkeypatch) ->
     monkeypatch.setattr(outside_models, "with_retries", with_retries)
     with pytest.raises(requests.ReadTimeout):
         outside_models.xai_review(GROK, "medium", "open", "p" * 350, lane=br.LANE, note="n", post=slow,
-                                  review_key="the-unit")
+                                  review_key="the-unit", readable=bool)
     assert len(calls) == 1
     assert get_ledger().rows_since(0)[0][7] == pytest.approx((100 * 2 + outside_models.MAX_OUTPUT_TOKENS * 6) / 1e6)
     assert _keys()[0].startswith("xai:") and _keys()[0].endswith(":the-unit")
@@ -845,6 +847,102 @@ def test_a_timed_out_xai_call_is_charged_and_not_repeated(world, monkeypatch) ->
 def _keys() -> list[str]:
     with get_ledger()._conn as conn:
         return [r[0] for r in conn.execute("SELECT request_key FROM spend ORDER BY rowid")]
+
+
+EARLY = "I'll inspect the helper and this test so I can judge whether the change is safe."
+
+
+def _early_stop(req: dict[str, Any]) -> tuple[str, str]:
+    return (EARLY if len(req["messages"]) == 1 else REPLY), "stop"
+
+
+def _grok_ends(world: SimpleNamespace) -> list[tuple[str, str]]:
+    mine = {d["key"] for d in _rows("deals") if d["model"] == GROK}
+    return [(r["state"], r["why"]) for r in _rows("deal_nights") if r["key"] in mine]
+
+
+def test_a_grok_reply_without_findings_is_asked_for_once_more(world) -> None:
+    """It ends about one review in three with a sentence on what it would open next, as if it had tools."""
+    world.w.grok = _early_stop
+    stats = world.night()
+    a = stats.arms[GROK]
+    asked = [req["messages"] for m, _, req in world.w.sent if m == GROK]
+    assert (a["reviewed"], a["failed"], a["asked_again"], a["sent"]) == (a["dealt"], 0, a["dealt"], a["dealt"]) and a["dealt"]
+    assert [len(m) for m in asked].count(1) == [len(m) for m in asked].count(3) == a["dealt"]
+    prompts = {m[0]["content"] for m in asked if len(m) == 1}
+    for m in asked:
+        if len(m) == 3:
+            assert m[0]["content"] in prompts and m[1:] == [{"role": "assistant", "content": EARLY},
+                                                            {"role": "user", "content": outside_models.ASK_AGAIN}]
+    assert not any("response_format" in req for m, _, req in world.w.sent if m == GROK)
+    assert set(_grok_ends(world)) == {("reviewed", "asked again")} and stats.arms[NEON]["asked_again"] == 0
+    # both calls are charged to the unit, each on its own row
+    keys = [k.split(":") for k in _keys() if k and k.startswith("xai:")]
+    units = [k for _, _, k in keys]
+    assert len({u for _, u, _ in keys}) == len(keys) == 2 * a["dealt"] and all(units.count(k) == 2 for k in units)
+    assert a["cost_usd"] == pytest.approx(get_ledger().spent_by_provider()["xai"], abs=1e-3)
+    assert world.night().already_cached == 120
+
+
+@pytest.mark.parametrize(("grok", "calls", "why"), [
+    (lambda req: (EARLY, "stop"), 2, "its answer couldn't be read, asked again"),
+    (lambda req: (EARLY, "length"), 1, "its answer couldn't be read"),
+])
+def test_a_unit_is_asked_twice_at_most_and_never_after_a_reply_cut_off_by_length(
+        world, grok: Any, calls: int, why: str) -> None:
+    world.w.grok = grok
+    stats = world.night()
+    a = stats.arms[GROK]
+    assert a["failed"] == a["dealt"] > 0 == a["delegated"] and set(_grok_ends(world)) == {("failed", why)}
+    assert sum(m == GROK for m, _, _ in world.w.sent) == calls * a["dealt"]
+
+
+@pytest.mark.parametrize("second", [401, 503, 500, requests.ReadTimeout("slow"), requests.ConnectTimeout("no"), "budget"])
+def test_a_second_ask_that_fails_leaves_the_unit_failed_and_hands_nothing_over(world, monkeypatch, second: Any) -> None:
+    """Its first call was sent and paid for."""
+    monkeypatch.setattr(br, "XAI_WORKERS", 1)
+    n = world.night(dry_run=True).arms[GROK]["dealt"]
+    asked = [0]
+
+    def grok(req: dict[str, Any]) -> tuple[str, str]:
+        asked[0] += 1
+        if asked[0] > 1:
+            return REPLY, "stop"
+        if second == "budget":
+            world.limits({"spend.providers.xai_usd": 0})
+        else:
+            world.w.once = {GROK: [second]}
+        return EARLY, "stop"
+
+    world.w.grok = grok
+    stats = world.night()
+    a = stats.arms[GROK]
+    ends = _grok_ends(world)
+    assert sum(s == "failed" for s, _ in ends) == a["failed"] == 1 and n > 1
+    if second == "budget":  # and the budget then stops the others, which were never sent
+        assert a["delegated"] == n - 1
+    else:
+        assert a["reviewed"] == n - 1 and a["delegated"] == 0
+    assert a["asked_again"] == (second in (500,) or isinstance(second, requests.ReadTimeout))
+    _adds_up(stats)
+    tried = next(d for d in _rows("deals") for r in _rows("deal_nights")
+                 if r["key"] == d["key"] and d["model"] == GROK and r["state"] == "failed")
+    assert [d["model"] for d in _rows("deals") if d["unit"] == tried["unit"]] == [GROK]
+
+
+def test_what_grok_said_is_screened_before_it_is_sent_back(world) -> None:
+    secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    world.w.grok = lambda req: ((f"I'll check {secret} first", "stop") if len(req["messages"]) == 1 else (REPLY, "stop"))
+    assert world.night().arms[GROK]["asked_again"] > 0
+    assert not any(secret in json.dumps(req) for _, _, req in world.w.sent)
+
+
+def test_a_dead_key_is_named_in_the_record_without_the_key(world) -> None:
+    world.w.down, world.w.says = {GROK: 400, NEON: 400}, "Incorrect API key provided: xai-ab***yz"
+    stats = world.night()
+    whys = {r["why"] for r in _rows("deal_nights") if r["state"] == "delegated"}
+    assert len(whys) == 2 and all("the provider refused its API key (HTTP 400)" in w for w in whys)
+    assert "refused its API key" in stats.arms[GROK]["why"] and "xai-ab" not in json.dumps([*whys, stats.arms])
 
 
 def test_every_xai_charge_names_its_unit_and_a_unit_asked_twice_is_charged_twice(world) -> None:
@@ -857,7 +955,7 @@ def test_every_xai_charge_names_its_unit_and_a_unit_asked_twice_is_charged_twice
     assert len({u for _, u, _ in charged}) == len(charged) == stats.arms[GROK]["sent"]
     before = get_ledger().spent(br.LANE)
     for _ in range(2):
-        outside_models.xai_review(GROK, "medium", "open", "p", lane=br.LANE, note="n", review_key="same")
+        outside_models.xai_review(GROK, "medium", "open", "p", lane=br.LANE, note="n", review_key="same", readable=bool)
     each = (1000 * 2 + 500 * 6) / 1e6
     assert get_ledger().spent(br.LANE) - before == pytest.approx(2 * each)
 

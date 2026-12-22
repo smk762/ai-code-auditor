@@ -7148,6 +7148,10 @@
       "FinderUnits": {
         "additionalProperties": false,
         "properties": {
+          "asked_again": {
+            "title": "Asked Again",
+            "type": "integer"
+          },
           "closed_left_out": {
             "title": "Closed Left Out",
             "type": "integer"
@@ -7198,6 +7202,7 @@
           "reviewed_share",
           "not_reviewed",
           "deferred_ever",
+          "asked_again",
           "nights_deferred",
           "why"
         ],
