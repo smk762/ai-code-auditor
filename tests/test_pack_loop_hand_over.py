@@ -819,11 +819,15 @@ def test_sessions_side_by_side_never_pass_the_room(night):
 
     night.says["xai"] = NO_CREDIT
     lock, now, most = threading.Lock(), [0], [0]
+    ready = threading.Event()
 
     def worker(pick: pack_loop.Pick, **kw: Any) -> pack_loop.Outcome:
         with lock:
             now[0] += 1
             most[0] = max(most[0], now[0])
+            if now[0] >= 3:
+                ready.set()
+        ready.wait(1.0)
         threading.Event().wait(0.02)
         o = pack_loop.work_one(pick, **kw)
         with lock:
