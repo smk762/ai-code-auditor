@@ -29,8 +29,9 @@ set on the pack-loop host too) by every ID GitHub knows the agent App by, numeri
 What the box doesn't change: the session's JSON result and transcript are read back from what the box wrote, as
 from a host session today. The CI pass's fix and review sessions on a PR run in a box too, cloned from the PR's
 branch (``prepare(start=...)``, #954); a PR a box opened never gets a host session: the fix loop (Grok, Gemini) and
-plan billing can't run boxed, so such a PR goes to a person. Turn it on with ``enabled: true`` in
-``config/agent_box.yaml`` or ``AI_AUDIT_AGENT_BOX=1`` (``ai-audit pack-loop --box``).
+plan billing can't run boxed, so such a PR goes to a person. With the box on, a plan-billed session doesn't run at all:
+not on a pack, nor on a PR a host session opened (:data:`pack_loop.PLAN_NEEDS_HOST`, #1143). Turn it on with
+``enabled: true`` in ``config/agent_box.yaml`` or ``AI_AUDIT_AGENT_BOX=1`` (``ai-audit pack-loop --box``).
 """
 from __future__ import annotations
 
