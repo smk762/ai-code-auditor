@@ -142,8 +142,11 @@ def test_the_script_tag_rule_is_reported_in_page_code_and_not_in_a_test_file(mon
     want = [(SCRIPT_TAG, f"{root}/web/src/components/Embed.tsx"), (SCRIPT_TAG, f"{root}/web/scripts/build.mjs"),
             (OTHER_RULE, f"{root}/web/src/lib/csp.test.ts")]
     assert _semgrep_paths(static_tools.run_static_checks("demo", root)) == want
+    # a named scan reports the rule for the file it was given, not hits semgrep's output also carried for other files
     named = static_tools.run_static_checks_on_files("demo", [f"{root}/web/scripts/build.mjs"], root=root)
-    assert _semgrep_paths(named) == want
+    assert _semgrep_paths(named) == [(SCRIPT_TAG, f"{root}/web/scripts/build.mjs")]
+    named_test = static_tools.run_static_checks_on_files("demo", [f"{root}/web/src/lib/csp.test.ts"], root=root)
+    assert _semgrep_paths(named_test) == [(OTHER_RULE, f"{root}/web/src/lib/csp.test.ts")]
 
 
 def test_a_path_scope_reads_the_path_inside_the_repo_and_never_drops_what_it_cannot_place(
@@ -166,7 +169,9 @@ def test_a_path_scope_reads_the_path_inside_the_repo_and_never_drops_what_it_can
     _semgrep_reports(monkeypatch, hits)
 
     def scan(with_root: bool) -> list[str]:
-        found = static_tools.run_static_checks_on_files("demo", [f"{root}/src/app.py"],
+        # path scope reads whatever semgrep returned; name every hit so a named scan still
+        # places a path inside or outside the repo instead of dropping it as unrequested
+        found = static_tools.run_static_checks_on_files("demo", [path for _, path in hits],
                                                         root=str(root) if with_root else None)
         return [f.file_path for f in found if f.source == "semgrep"]
 
