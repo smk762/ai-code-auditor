@@ -161,6 +161,7 @@ def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, r
     chosen = pick(live, changes, rotation.load(out, ROTATION), repos)
     tasks: list[WorkerTask] = [bughunt_task(repo=r.name, repo_path=Path(r.path)) for r in chosen]
     blocks: dict[str, Any] = {}
+    deals: list[dict[str, Any]] = []
     if runs.mix:
         blocks = {t.id: job_models.repo_block(t.repo) for t in tasks}
         dealt = job_models.deal_in_turn(runs.mix, [(f"{run_id}:{t.id}", blocks[t.id]) for t in tasks],
@@ -169,7 +170,7 @@ def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, r
         deals = [{"task": t.id, "repo": t.repo, "first": model_of[t.id], "model": model_of[t.id], "reason": "",
                   "opted_in": not any(blocks[t.id](m) for m in runs.models)} for t in tasks]
     else:
-        model_of, deals = {t.id: runs.model for t in tasks}, []
+        model_of = {t.id: runs.model for t in tasks}
     summary: dict[str, Any] = {"run_id": run_id, "model": runs.model.split("/", 1)[-1], "effort": runs.effort,
                                "source": runs.source, "pinned_by": runs.pinned_by,
                                "mix": runs.mix.name if runs.mix else "", "deals": deals,

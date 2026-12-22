@@ -35,6 +35,7 @@ import re
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -291,7 +292,7 @@ class GeminiBatches:
         token = ""
         for _ in range(20):
             url = f"{GEMINI}/batches?pageSize=100{f'&pageToken={token}' if token else ''}"
-            page = _answer(lambda url=url: (self._get or requests.get)(url, headers=self._headers(), timeout=300),
+            page = _answer(partial(self._get or requests.get, url, headers=self._headers(), timeout=300),
                            "gemini batches")
             for op in page.get("operations") or []:
                 if (op.get("metadata") or {}).get("displayName") == name:
