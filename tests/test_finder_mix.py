@@ -884,6 +884,19 @@ def test_a_grok_reply_without_findings_is_asked_for_once_more(world) -> None:
     assert world.night().already_cached == 120
 
 
+@pytest.mark.parametrize(("reply", "answered"), [
+    ("I'll open items[0] first", False), ("I'd return [] unless the helper checks it.", False),
+    ("[]", True), ("```json\n[]\n```", True), (f"Here is what I found: {REPLY}", True)])
+def test_brackets_in_a_sentence_are_no_answer_from_grok(world, reply: str, answered: bool) -> None:
+    """The parser reads them as an array with no findings, and the unit would pass for clean."""
+    world.w.grok = lambda req: (reply, "stop")
+    a = world.night().arms[GROK]
+    assert (a["reviewed"], a["failed"], a["asked_again"]) == ((a["dealt"], 0, 0) if answered else (0, a["dealt"], a["dealt"]))
+    assert a["dealt"] > 0
+    world.w.grok = lambda req: ((reply, "stop") if len(req["messages"]) == 1 else ("[]", "stop"))
+    assert world.night().arms[GROK]["reviewed"] == (0 if answered else a["dealt"])  # a second ask that answers counts
+
+
 @pytest.mark.parametrize(("grok", "calls", "why"), [
     (lambda req: (EARLY, "stop"), 2, "its answer couldn't be read, asked again"),
     (lambda req: (EARLY, "length"), 1, "its answer couldn't be read"),
