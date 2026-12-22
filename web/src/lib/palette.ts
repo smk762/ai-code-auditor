@@ -22,13 +22,14 @@ export const series = (i: number): Token => (Number.isInteger(i) && i >= 0 && i 
 /** The grey for "other", "unknown" and "none". */
 export const neutral = (): Token => NEUTRAL;
 
-const SEVERITY: Record<string, Token> = {
-  critical: "--sev-critical", high: "--sev-high", medium: "--sev-medium", low: "--sev-low", info: "--sev-info",
-};
+// A Map, not an object literal: a lookup there would also find "constructor" and "__proto__" on Object.prototype.
+const SEVERITY: ReadonlyMap<string, Token> = new Map<string, Token>([
+  ["critical", "--sev-critical"], ["high", "--sev-high"], ["medium", "--sev-medium"], ["low", "--sev-low"], ["info", "--sev-info"],
+]);
 /** The line round a part that stands for the absence of a thing ("no pack"): StackBar's `outline`, never a fill. */
 export const outline = (): Token => "--text-muted";
 /** A severity's colour, any case; one it doesn't know is the "info" grey. */
-export const severity = (name: string | null | undefined): Token => SEVERITY[String(name ?? "").toLowerCase()] ?? "--sev-info";
+export const severity = (name: string | null | undefined): Token => SEVERITY.get(String(name ?? "").toLowerCase()) ?? "--sev-info";
 
 /** Where a pack stands, in the order they are drawn in: the open ones, then the ways a pack closes. */
 export const PACK_STATES = ["todo", "in_flight", "unverified", "resolved", "wontfix", "duplicate", "obsolete"] as const;
