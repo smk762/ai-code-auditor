@@ -38,6 +38,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from argus_cortex.fs import PathRefused, safe_join
+
 logger = logging.getLogger(__name__)
 
 HOOK_MODULE = "auditor.stranded"
@@ -393,9 +395,9 @@ def _marks(item: Item, heads: dict[str, str]) -> list[str]:
         marks = []
         for rel in _files_in(item, heads):
             try:
-                st = (Path(item.path) / rel).lstat()
+                st = safe_join(item.path, rel, label="uncommitted file").lstat()
                 marks.append(f"{rel}\0{st.st_mtime_ns}\0{st.st_size}")
-            except OSError:  # deleted
+            except (OSError, PathRefused):  # deleted, or a link out of the worktree (a shared .venv): known by name
                 marks.append(rel)
     work = f"{item.path}\0{item.branch}\0{item.kind}\0"
     return [hashlib.sha256((work + m).encode("utf-8", "surrogateescape")).hexdigest() for m in marks]

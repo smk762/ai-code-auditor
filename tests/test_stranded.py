@@ -177,6 +177,17 @@ def test_an_interrupted_or_failed_turn_is_not_held_or_counted(repo: Path, tmp_pa
     assert st.hook({**cursor, "status": "completed"}, pr_lookup=no_pr)
 
 
+def test_a_link_out_of_the_worktree_is_held_once(repo: Path, tmp_path: Path) -> None:
+    """A worktree's ``.venv`` is often a link to the main checkout's: held once by its name, whatever its target does."""
+    wt = _wt(repo, "venv")
+    (tmp_path / "shared").mkdir()
+    (wt / ".venv").symlink_to(tmp_path / "shared")
+    payload = _stop(tmp_path, repo, {"command": f"cd {wt} && ls"}, session_id="s", loop_count=0)
+    assert st.hook(payload, pr_lookup=no_pr)
+    (tmp_path / "shared" / "new.py").write_text("x")
+    assert st.hook(payload, pr_lookup=no_pr) is None
+
+
 @pytest.mark.parametrize("fields", [{}, {"stop_hook_active": False}, {"loop_count": 0}, {"loop_count": None}])
 def test_holds_are_capped_whatever_the_editor_sends(repo: Path, tmp_path: Path, fields: dict) -> None:
     """An editor that never says a stop follows a hold, and an agent that leaves something new each time."""
