@@ -425,6 +425,29 @@ def test_what_an_env_holds_never_keeps_it_from_eviction(tmp_path: Path) -> None:
     assert not (tmp_path / ".future.building").exists()
 
 
+def test_an_env_gone_since_the_listing_counts_as_removed(tmp_path: Path, monkeypatch) -> None:
+    """A rebuild that fails removes its env while eviction is still measuring. Counted as still there, it would cost
+    the next env in line its place."""
+    import shutil
+
+    now = time.time()
+    gone, kept, last = (_entry(tmp_path, name, used_days_ago=days, now=now)
+                        for name, days in (("gone", 5), ("kept", 4), ("last", 3)))
+    validate_cache.begin_build(gone)
+    size = sum(p.stat().st_size for p in kept.rglob("*") if p.is_file())
+    walk = os.walk
+
+    def walk_then_gone(path, *a, **k):   # how eviction measures an env; the last one listed is measured last
+        if path == last:
+            shutil.rmtree(gone)
+        return walk(path, *a, **k)
+
+    monkeypatch.setattr(validate_cache.os, "walk", walk_then_gone)
+    r = validate_cache.evict(tmp_path, now=now, force=True, age_days=30, limit_bytes=2 * size)
+    assert r["removed"] == ["gone"] and kept.exists() and last.exists()
+    assert not (tmp_path / ".gone.building").exists()
+
+
 def test_an_envs_config_is_read_only_from_a_plain_file_of_its_own(tmp_path: Path) -> None:
     from auditor import validate_base_cache, validator
 

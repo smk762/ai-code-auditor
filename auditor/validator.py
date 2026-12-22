@@ -1332,7 +1332,7 @@ def ephemeral_venv_cache() -> Iterator[Path]:
         yield tmp
     finally:
         _EPHEMERAL_CACHES.discard(tmp)
-        shutil.rmtree(tmp, ignore_errors=True)
+        validate_cache.remove_scratch(tmp)  # whatever modes build code left: nothing evicts it later
 
 
 def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None) -> tuple[Path | None, str]:

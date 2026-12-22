@@ -268,9 +268,10 @@ def _remove(cache_dir: Path, entry: Path, *, idle_before: float) -> bool:
             # before the rename (seen here, so the entry is kept) or after it (touch() finds no
             # .ready and the run doesn't use the entry), never in a gap between check and delete.
             # Its new name is one nothing in the env can already have.
-            mode = stat.S_IMODE(entry.stat().st_mode)
-            if mode & 0o700 != 0o700:
-                os.chmod(entry, mode | 0o700)  # the install left it read-only
+            with contextlib.suppress(FileNotFoundError):  # a failed rebuild removed it since the listing
+                mode = stat.S_IMODE(entry.stat().st_mode)
+                if mode & 0o700 != 0o700:
+                    os.chmod(entry, mode | 0o700)  # the install left it read-only
             ready, gone = entry / ".ready", entry / f".ready.evicting-{secrets.token_hex(8)}"
             try:
                 os.rename(ready, gone)
