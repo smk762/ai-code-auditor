@@ -22,7 +22,8 @@ CI (``.github/workflows/pre-merge-review.yml``) sets the ``pre-merge review`` co
 post the marker (INVARIANTS.md). A marker quoted, fenced or buried in the comment is not that author's review
 and does not count.
 
-The review tool reports at most a set number of findings. A review whose list is as long as that cap (or whose report
+Every site that tells a session to review gives one command (:func:`review_command`), with its cap on findings
+(:data:`REVIEW_CAP`). A review whose list is as long as that cap (or whose report
 says it left some out) says how many it left out, or ``unknown``, in
 the marker comment's summary (:data:`CAP_RE`), and the status repeats it (:func:`cap_dropped`), so a capped review
 isn't read as a clean one (#1451). The count is the reviewer's word, like the marker: it changes the status's text,
@@ -51,11 +52,32 @@ MARKER = "<!-- pre-merge-review head={sha} level={level} -->"
 MARKER_RE = re.compile(
     r"\A[ \t]*<!-- pre-merge-review head=([0-9a-f]{40}) level=(high|xhigh|max) -->[ \t]*(?:\r?\n|\Z)"
 )
-# What the marker comment's summary says the review's cap on findings left out: a count, or ``unknown`` when the
-# review said it cut findings without saying how many (house rules §2, ``pack_loop.REVIEW``, ``unblock.steps``).
-# A reviewer is a model: a capital letter, a typographic apostrophe or markdown around the number is still its
-# count, and one the status didn't read would show a capped review as a clean one.
-CAP_RE = re.compile(r"dropped by the review['\u2019]s cap:[ \t]*[*_`~]*[ \t]*([0-9]+|unknown)\b", re.IGNORECASE)
+# The most findings a review reports, and that it reports minor ones too (a person's choice, 2026-12-22). The same at
+# every site that tells a session to review: ``pack_loop.REVIEW``, ``unblock.steps`` and house rules §2.
+REVIEW_CAP = 20
+
+
+def review_command(pr: str) -> str:
+    """The review skill's command line for *pr* (its URL, or a placeholder for one).
+
+    ``--include-nits`` comes last: a Claude Code too old to know it reads it as part of the target, and before the URL it
+    hides that the target is a PR. Run through the Skill tool, the cap holds for this run only; the skill keeps it for
+    later runs only when a person types the command."""
+    return f"/code-review high --fix --max-findings {REVIEW_CAP} {pr} --include-nits"
+
+
+# Said in these words at the same three sites.
+CAP_RULE = (f"If the review lists {REVIEW_CAP} findings (its cap) or says it left some out, end the comment's last line "
+            "with `; dropped by the review's cap: <n>.`, where <n> is the number it gives, else the word unknown. Put no "
+            "backticks in the comment: the shell would run them.")
+NIT_RULE = ("A nit counts as LOW: undo any edit `--fix` made for one. Nits never hold back the marker and need no issue "
+            "each: one follow-up issue per PR is enough.")
+# What the marker comment's summary says the review's cap on findings left out: the rest of the line after the phrase.
+# A reviewer is a model: a capital letter, a typographic apostrophe or markdown around the number is still its count
+# (:func:`_cap_value`), and a value that can't be read is ``unknown``, never a clean review.
+CAP_RE = re.compile(r"dropped by the review['\u2019]s cap:([^\n]*)", re.IGNORECASE)
+_CAP_COUNT_RE = re.compile(r"([0-9]+)[*_`~]*(?=$|[\s.;,:()])")
+_CAP_NONE_RE = re.compile(r"(?:0+|none)[*_`~]*(?:$|[.;,)]| findings?\b)", re.IGNORECASE)
 # A count longer than this is no count: the status says ``unknown``, so no number can fill the description.
 CAP_MAX_DIGITS = 6
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
@@ -215,20 +237,25 @@ def review_marker(head: str, comments: Iterable[Mapping[str, Any]]) -> str:
 
 def cap_dropped(head: str, comments: Iterable[Mapping[str, Any]]) -> str:
     """How many findings the review of *head* left out at its cap, as the comment that marks it says: a count,
-    ``unknown``, or "" when it names none (or 0). Lines the comment quotes (``>``) are someone else's words."""
+    ``unknown`` (also for a value that can't be read, unless a later line gives one that can), or "" when it names none
+    (or 0). Lines the comment quotes (``>``) are someone else's words."""
     # markdown's line endings only: ``splitlines`` also breaks at a form feed or U+2028, which would take the rest of
     # a quoted line out of its quote
     lines = re.split(r"\r\n|\r|\n", _marking_comment(head, comments)[1])
     own = "\n".join(ln for ln in lines if not ln.lstrip().startswith(">"))
-    m = CAP_RE.search(own)
-    if not m:
+    said = [_cap_value(m.group(1)) for m in CAP_RE.finditer(own)]
+    return next((n for n in said if n != "unknown"), "unknown") if said else ""
+
+
+def _cap_value(text: str) -> str:
+    """What follows the cap phrase, as a count: "" for none, ``unknown`` for anything that isn't clearly a number."""
+    value = text.strip(" \t*_`~")
+    if _CAP_NONE_RE.match(value):
         return ""
-    said = m.group(1).lower()
-    if said == "unknown":
-        return said
+    m = _CAP_COUNT_RE.match(value)
     # as text, never ``int()``: it refuses a number of thousands of digits, and the check would end without a status
-    n = said.lstrip("0")
-    return "unknown" if len(n) > CAP_MAX_DIGITS else n
+    n = m.group(1).lstrip("0") if m else ""
+    return n if 0 < len(n) <= CAP_MAX_DIGITS else "unknown"
 
 
 def check(pr: Mapping[str, Any], paths: Sequence[str], comments: Iterable[Mapping[str, Any]], *,

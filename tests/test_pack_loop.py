@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import limits, pack_feedback, pack_loop
+from auditor import limits, pack_feedback, pack_loop, pre_merge_review
 
 NOW = datetime(2026, 12, 5, 3, 0, tzinfo=UTC)
 
@@ -692,7 +692,7 @@ def test_the_review_session_is_claude_with_the_review_prompt(tmp_path, monkeypat
                          {"headRefName": "fix/pack-loop-r-p"}, binary="claude", budget_usd=2.0,
                          model=pack_loop.MODEL, max_fixes=3)
     assert r.action == "review" and r.result_line.startswith("RESULT: reviewed")
-    assert "/code-review high --fix https://github.com/o/r/pull/7" in seen["prompt"]  # the PR as its target
+    assert pre_merge_review.review_command("https://github.com/o/r/pull/7") in seen["prompt"]  # the PR as its target
     # the reviewed worktree's commit, not whatever the PR's head is by the time the comment is posted
     assert "pre-merge-review head=$(git rev-parse HEAD) " in seen["prompt"]
     assert "https://github.com/o/r/pull/7" in seen["prompt"] and seen["note"] == "review:p"
