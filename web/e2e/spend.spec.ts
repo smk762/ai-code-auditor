@@ -449,6 +449,22 @@ test.describe("by agent", () => {
 });
 
 test.describe("cost efficiency", () => {
+  test("splits cost by the PR's own size, and shows each tier's spread", async ({ page }) => {
+    await page.goto("/ui/cost");
+    const bySize = page.locator("section", { has: page.getByRole("heading", { name: "Cost per success by PR size" }) });
+    await expect(bySize.getByRole("row").filter({ hasText: "100-249" })).toContainText("$1.15");
+    const byTier = page.locator("section", { has: page.getByRole("heading", { name: "Sessions per tier by PR size" }) });
+    await expect(byTier.getByRole("row").filter({ hasText: "LOW" })).toContainText("96 of 100 with a PR");
+  });
+
+  test("a report built before the size bands shows no size cards", async ({ page, api }) => {
+    const c = fixture<Record<string, unknown>>("spend/cost.json");
+    api.answer("/audit/cost/efficiency.json", { json: { ...c, size_bands: [], efficiency_by_size: [], size_by_tier: [] } });
+    await page.goto("/ui/cost");
+    await expect(page.getByRole("heading", { name: "Cost efficiency" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Cost per success by PR size" })).toHaveCount(0);
+  });
+
   test("keeps estimates apart from backed money", async ({ page }) => {
     await page.goto("/ui/cost");
     const title = "Cost per successful outcome";

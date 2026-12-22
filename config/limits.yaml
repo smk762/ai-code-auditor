@@ -190,6 +190,8 @@ scan:
 pre_merge_review:
   # Added lines from which a feature PR into dev needs a pre-merge review (auditor/pre_merge_review.py). In the
   # 2026-11-26..12-09 sample, PRs at 400+ carried 82% of the MEDIUM+ findings their lines later drew; under 100, 1%.
+  # Counted since 2026-12-22 as the PR's own hand-written lines (auditor/diff_size.py): generated files and an open
+  # stack parent's lines left out. The sample counted every line, so the floor now catches somewhat fewer PRs.
   min_added_lines: 400
 
 class_packs:

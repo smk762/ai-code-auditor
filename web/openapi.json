@@ -4208,6 +4208,14 @@
             "title": "Efficiency By Agent",
             "type": "array"
           },
+          "efficiency_by_size": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SizeEfficiency"
+            },
+            "title": "Efficiency By Size",
+            "type": "array"
+          },
           "estimates": {
             "$ref": "#/components/schemas/Estimates"
           },
@@ -4232,6 +4240,22 @@
           "since": {
             "title": "Since",
             "type": "string"
+          },
+          "size_bands": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Size Bands",
+            "type": "array"
+          },
+          "size_by_tier": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SizeTier"
+            },
+            "title": "Size By Tier",
+            "type": "array"
           },
           "unmapped": {
             "additionalProperties": {
@@ -20730,6 +20754,329 @@
           "k"
         ],
         "title": "SimilarQuery",
+        "type": "object"
+      },
+      "SizeEfficiency": {
+        "additionalProperties": false,
+        "description": "Tiers pooled (``tier`` is None): one row per action type, model and the PR's size band.",
+        "properties": {
+          "action_type": {
+            "title": "Action Type",
+            "type": "string"
+          },
+          "correct_verdict": {
+            "title": "Correct Verdict",
+            "type": "integer"
+          },
+          "estimate_per_success": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate Per Success"
+          },
+          "estimated": {
+            "title": "Estimated",
+            "type": "integer"
+          },
+          "mean_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mean Usd"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "nothing": {
+            "title": "Nothing",
+            "type": "integer"
+          },
+          "priced": {
+            "title": "Priced",
+            "type": "integer"
+          },
+          "priced_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Priced Share"
+          },
+          "resolved": {
+            "title": "Resolved",
+            "type": "integer"
+          },
+          "resolved_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Share"
+          },
+          "size_band": {
+            "title": "Size Band",
+            "type": "string"
+          },
+          "success_interval": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Interval"
+          },
+          "success_share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Success Share"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "tokens_in": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens In"
+          },
+          "tokens_out": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens Out"
+          },
+          "tokens_per_success": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tokens Per Success"
+          },
+          "usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd"
+          },
+          "usd_estimate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd Estimate"
+          },
+          "usd_per_success": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd Per Success"
+          },
+          "usd_per_success_interval": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd Per Success Interval"
+          }
+        },
+        "required": [
+          "action_type",
+          "model",
+          "tier",
+          "n",
+          "resolved",
+          "correct_verdict",
+          "nothing",
+          "success_share",
+          "success_interval",
+          "resolved_share",
+          "priced",
+          "priced_share",
+          "usd",
+          "mean_usd",
+          "usd_per_success",
+          "usd_per_success_interval",
+          "tokens_in",
+          "tokens_out",
+          "tokens_per_success",
+          "usd_estimate",
+          "estimated",
+          "estimate_per_success",
+          "size_band"
+        ],
+        "title": "SizeEfficiency",
+        "type": "object"
+      },
+      "SizeTier": {
+        "additionalProperties": false,
+        "properties": {
+          "action_type": {
+            "title": "Action Type",
+            "type": "string"
+          },
+          "bands": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Bands",
+            "type": "object"
+          },
+          "median_added": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Added"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "p90_added": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P90 Added"
+          },
+          "sized": {
+            "title": "Sized",
+            "type": "integer"
+          },
+          "tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tier"
+          },
+          "with_pr": {
+            "title": "With Pr",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "action_type",
+          "tier",
+          "n",
+          "with_pr",
+          "sized",
+          "bands",
+          "median_added",
+          "p90_added"
+        ],
+        "title": "SizeTier",
         "type": "object"
       },
       "Skipped": {

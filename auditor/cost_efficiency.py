@@ -45,6 +45,15 @@ accuracy`` (the whole interval above -10 points), ``cheaper model loses accuracy
 share) it is always ``insufficient``. Two arms of one hash-split comparison (``config/comparisons.yaml``, each pack
 dealt by a hash of its id) are the randomised case, compared on that comparison's sessions only; every other pair is
 observational. The paired report per comparison is ``auditor/comparison_report.py``.
+
+**Size bands.** A session that names a PR (a pack-loop session's ``pr_url``, a CI run's ``url``) carries that PR's
+size from the cache :mod:`auditor.pr_sizes` fills nightly: its own hand-written added lines, generated files and a
+stack parent's lines left out (:mod:`auditor.diff_size`). ``efficiency_by_size`` is cost per success per action
+type, model and band, tiers pooled; ``size_by_tier`` is how each tier's sessions spread over the bands. Tier is the
+finding's severity, not the fix's size (in December 2026 the two barely moved together), and cost follows size
+within a model, so a model handed smaller diffs within a tier looks cheaper for that alone. A PR's size is partly
+the work's outcome too (a model that writes a smaller fix makes a smaller PR), so a band compares like with like but
+is no verdict of its own. A session with no PR, or one not sized yet, has no band.
 """
 from __future__ import annotations
 
@@ -61,7 +70,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from auditor import action_record, binomial
+from auditor import action_record, binomial, diff_size
 from auditor.action_record import ActionRecord
 from auditor.fsutil import atomic_write_text
 
@@ -206,6 +215,9 @@ class Work:
     comparison: str = ""  # the hash-split comparison that dealt the session's pack (auditor/comparisons.py)
     title: str = ""
     requests: list[str] = field(default_factory=list)
+    pr_url: str = ""  # the PR the session worked on, when it names one
+    added: int | None = None  # that PR's own hand-written added lines (auditor/pr_sizes.py), when sized
+    size_band: str | None = None
 
     @property
     def success(self) -> bool:
@@ -320,9 +332,11 @@ def _session_feedback(feedback: list[dict[str, Any]], start: datetime | None,
 
 def collect(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index: dict[str, dict[str, Any]],
             feedback: dict[str, list[dict[str, Any]]], packs: Iterable[dict[str, Any]] = (),
-            pr_outcomes: dict[str, str] | None = None) -> tuple[list[Work], list[dict[str, Any]]]:
+            pr_outcomes: dict[str, str] | None = None, ci_urls: dict[str, str] | None = None,
+            sizes: dict[str, dict[str, Any]] | None = None) -> tuple[list[Work], list[dict[str, Any]]]:
     """Every session and unit of interactive work in *recs*, classified, with backed cost (run log preferred over
-    the ledger); and the sessions whose ledger figure the run log corrected."""
+    the ledger); and the sessions whose ledger figure the run log corrected. *ci_urls* is each CI run's PR by
+    session id, *sizes* the :mod:`auditor.pr_sizes` cache."""
     by_sid: dict[str, dict[str, Any]] = {}
     by_start: dict[tuple[str, str], dict[str, Any]] = {}
     for row in loop_runs:
@@ -377,7 +391,11 @@ def collect(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index:
                  pack_id=r.pack_id, bucket=bucket, cause=cause, billing=r.billing, usd=usd, cost_basis=basis,
                  tokens_in=r.tokens_in, tokens_out=r.tokens_out, route_tier=str(row.get("tier") or ""),
                  comparison=str(row.get("comparison") or ""),
-                 title=str((index.get(r.pack_id or "") or {}).get("title") or ""))
+                 title=str((index.get(r.pack_id or "") or {}).get("title") or ""),
+                 pr_url=str(row.get("pr_url") or "") if r.action_type == "session"
+                 else (ci_urls or {}).get(r.session_id or "", ""))
+        if (sz := (sizes or {}).get(w.pr_url)) and isinstance(sz.get("added"), int):
+            w.added, w.size_band = sz["added"], diff_size.band(sz["added"])
         if r.action_type == "session" and r.billing == "plan" and run_usd > 0:
             w.usd_estimate, w.estimate_basis, w.estimate_n = round(run_usd, 6), "run log (Claude Code's figure)", 1
         out.append(w)
@@ -490,15 +508,19 @@ def _sum(xs: Iterable[float | int | None]) -> float | None:
     return round(sum(vals), 4) if vals else None
 
 
-def efficiency_rows(work: list[Work], *, by_agent: bool = False) -> list[dict[str, Any]]:
+def efficiency_rows(work: list[Work], *, by_agent: bool = False, by_size: bool = False) -> list[dict[str, Any]]:
     """Table 1: per action type × model × tier, outcomes, backed cost and cost per success, beside the estimate.
     *by_agent*: per action type × agent × model × tier instead (each row also names its ``agent``), the cost the
-    trust page shows beside each unit (``auditor/trust_status.py``)."""
+    trust page shows beside each unit (``auditor/trust_status.py``). *by_size*: per action type × model × size
+    band, tiers pooled (``tier`` None, each row names its ``size_band``), of the work with a band only."""
     groups: dict[tuple[str, str | None, str | None, str | None], list[Work]] = defaultdict(list)
     for w in work:
-        groups[(w.kind, w.agent if by_agent else None, w.model, w.tier)].append(w)
+        if by_size and w.size_band is None:
+            continue
+        groups[(w.kind, w.agent if by_agent else None, w.model, w.size_band if by_size else w.tier)].append(w)
     rows: list[dict[str, Any]] = []
-    for (kind, agent, model, tier), ws in groups.items():
+    for (kind, agent, model, cell), ws in groups.items():
+        tier = None if by_size else cell
         n = len(ws)
         k = sum(w.success for w in ws)
         priced = [w for w in ws if w.usd is not None]
@@ -508,7 +530,8 @@ def efficiency_rows(work: list[Work], *, by_agent: bool = False) -> list[dict[st
         tok_k = sum(w.success for w in tok)
         est = [w for w in ws if w.usd_estimate is not None]
         rows.append({
-            "action_type": kind, **({"agent": agent} if by_agent else {}), "model": model, "tier": tier, "n": n,
+            "action_type": kind, **({"agent": agent} if by_agent else {}), "model": model, "tier": tier,
+            **({"size_band": cell} if by_size else {}), "n": n,
             **{b: sum(w.bucket == b for w in ws) for b in BUCKETS},
             "success_share": round(k / n, 4) if n else None, "success_interval": share_interval(k, n),
             "resolved_share": round(sum(w.bucket == "resolved" for w in ws) / n, 4) if n else None,
@@ -524,7 +547,29 @@ def efficiency_rows(work: list[Work], *, by_agent: bool = False) -> list[dict[st
         })
     order = {t: i for i, t in enumerate((*SESSION_TYPES, INTERACTIVE))}
     tiers = {t: i for i, t in enumerate(("HIGH", "MEDIUM", "LOW"))}
-    rows.sort(key=lambda r: (order.get(r["action_type"], 9), tiers.get(r["tier"] or "", 9), -r["n"]))
+    bands = {b: i for i, b in enumerate(diff_size.BANDS)}
+    rows.sort(key=lambda r: (order.get(r["action_type"], 9), tiers.get(r["tier"] or "", 9),
+                             str(r["model"] or "") if by_size else "", bands.get(r.get("size_band") or "", 9),
+                             -r["n"]))
+    return rows
+
+
+def size_by_tier(work: list[Work]) -> list[dict[str, Any]]:
+    """Per action type and tier: how many sessions name a PR, how many of those are sized, the sized ones per
+    band, and the median and 90th percentile of their own added lines. Interactive units name no PR."""
+    groups: dict[tuple[str, str | None], list[Work]] = defaultdict(list)
+    for w in work:
+        if w.kind in SESSION_TYPES:
+            groups[(w.kind, w.tier)].append(w)
+    rows = []
+    tiers = {t: i for i, t in enumerate(("HIGH", "MEDIUM", "LOW"))}
+    for (kind, tier), ws in sorted(groups.items(), key=lambda kv: (SESSION_TYPES.index(kv[0][0]),
+                                                                  tiers.get(kv[0][1] or "", 9))):
+        sized = sorted(w.added for w in ws if w.added is not None)
+        rows.append({"action_type": kind, "tier": tier, "n": len(ws), "with_pr": sum(bool(w.pr_url) for w in ws),
+                     "sized": len(sized), "bands": {b: sum(w.size_band == b for w in ws) for b in diff_size.BANDS},
+                     "median_added": statistics.median(sized) if sized else None,
+                     "p90_added": sized[min(len(sized) - 1, int(0.9 * len(sized)))] if sized else None})
     return rows
 
 
@@ -837,10 +882,12 @@ def unpriced_models(work: list[Work]) -> list[dict[str, Any]]:
 def build(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index: dict[str, dict[str, Any]],
           feedback: dict[str, list[dict[str, Any]]], excluded_rules: list[str], since: datetime,
           until: datetime, packs: Iterable[dict[str, Any]] = (),
-          pr_outcomes: dict[str, str] | None = None) -> dict[str, Any]:
-    """The report from already-loaded sources. *pr_outcomes* is :func:`auditor.pr_fixes.outcomes`."""
+          pr_outcomes: dict[str, str] | None = None, ci_urls: dict[str, str] | None = None,
+          sizes: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The report from already-loaded sources. *pr_outcomes* is :func:`auditor.pr_fixes.outcomes`, *ci_urls*
+    each CI run's PR by session id, *sizes* the :mod:`auditor.pr_sizes` cache."""
     work, corrections = collect(recs, loop_runs=loop_runs, index=index, feedback=feedback, packs=packs,
-                                pr_outcomes=pr_outcomes)
+                                pr_outcomes=pr_outcomes, ci_urls=ci_urls, sizes=sizes)
     comp = apply_estimates(work)
     led = sum(c["ledger_usd"] or 0 for c in corrections)
     run = sum(c["run_log_usd"] for c in corrections)
@@ -849,6 +896,9 @@ def build(recs: list[ActionRecord], *, loop_runs: list[dict[str, Any]], index: d
         "definitions": SUCCESS_DEFINITIONS, "buckets": list(BUCKETS),
         "efficiency": efficiency_rows(work),
         "efficiency_by_agent": efficiency_rows(work, by_agent=True),
+        "size_bands": list(diff_size.BANDS),
+        "efficiency_by_size": efficiency_rows(work, by_size=True),
+        "size_by_tier": size_by_tier(work),
         "waste": {**waste(work), "repeat_offenders": repeat_offenders(work, index, excluded_rules),
                   "rule_outcomes": rule_outcomes(index, excluded_rules),
                   "preflight_skips": preflight_skips(loop_runs, since, until)},
@@ -889,7 +939,7 @@ def report(output_dir: str | Path | None = None, *, since: datetime | None = Non
            ledger_path: str | Path | None = None) -> dict[str, Any]:
     """The cost efficiency report over ``[since, until)`` (default: the last :data:`DEFAULT_DAYS` days) from the
     real sources under *output_dir*. Read-only."""
-    from auditor import action_log, agent_usage, pack_feedback, pr_fixes
+    from auditor import action_log, agent_usage, pack_feedback, pr_fixes, pr_sizes
     from auditor.static_tools import semgrep_excludes
 
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
@@ -909,7 +959,9 @@ def report(output_dir: str | Path | None = None, *, since: datetime | None = Non
     worked = {r.pack_id for r in recs if r.pack_id and r.action_type in (*SESSION_TYPES, "claim", "validate")}
     feedback = {pid: pack_feedback.for_pack(out, pid) for pid in worked}
     rep = build(recs, loop_runs=loop, index=index, feedback=feedback, excluded_rules=semgrep_excludes()[0],
-                since=since, until=until, packs=packs, pr_outcomes=pr_fixes.outcomes(out))
+                since=since, until=until, packs=packs, pr_outcomes=pr_fixes.outcomes(out),
+                ci_urls={str(r.get("session_id")): str(r.get("url") or "") for r in ci if r.get("session_id")},
+                sizes=pr_sizes.load(out))
     return {**rep, "ledger_readable": led is not None, "unmapped": unmapped}
 
 
@@ -1023,6 +1075,22 @@ def render(rep: dict[str, Any]) -> str:
                       _usd(r["usd"]), _usd(r["usd_per_success"]) + _ci(r["usd_per_success_interval"]),
                       f"{r['tokens_per_success']:,}" if r["tokens_per_success"] else "-", _usd(r["usd_estimate"])]
                      for r in rep["efficiency"]])
+    if rep.get("efficiency_by_size"):
+        lines += ["", ("Cost per successful outcome by the PR's own hand-written added lines (tiers pooled; generated "
+                       "files and a stack parent's lines left out)")]
+        lines += _table(["type", "model", "lines", "n", "ok%", "priced", "mean usd", "$/success"],
+                        [[r["action_type"], r["model"] or "-", r["size_band"], str(r["n"]),
+                          _pct(r["success_share"]), f"{r['priced']}/{r['n']}", _usd(r["mean_usd"]),
+                          _usd(r["usd_per_success"]) + _ci(r["usd_per_success_interval"])]
+                         for r in rep["efficiency_by_size"]])
+    if rep.get("size_by_tier"):
+        bands = rep.get("size_bands") or list(diff_size.BANDS)
+        lines += ["", "Sessions per tier by the size of their PR"]
+        lines += _table(["type", "tier", "n", "with PR", "sized", *bands, "median", "p90"],
+                        [[r["action_type"], r["tier"] or "-", str(r["n"]), str(r["with_pr"]), str(r["sized"]),
+                          *(str(r["bands"].get(b, 0)) for b in bands),
+                          "-" if r["median_added"] is None else f"{r['median_added']:g}",
+                          "-" if r["p90_added"] is None else str(r["p90_added"])] for r in rep["size_by_tier"]])
     w = rep["waste"]
     lines += ["", (f"Waste: {w['wasted_sessions']} of {w['sessions']} sessions resolved nothing, "
               f"{_usd(w['wasted_usd'])} of {_usd(w['session_usd'])} backed ({_pct(w['wasted_share'])})")]

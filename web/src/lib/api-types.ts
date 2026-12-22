@@ -3528,6 +3528,11 @@ export interface components {
             efficiency: components["schemas"]["Efficiency"][];
             /** Efficiency By Agent */
             efficiency_by_agent: components["schemas"]["AgentEfficiency"][];
+            /**
+             * Efficiency By Size
+             * @default []
+             */
+            efficiency_by_size: components["schemas"]["SizeEfficiency"][];
             estimates: components["schemas"]["Estimates"];
             /** Generated At */
             generated_at: string;
@@ -3538,6 +3543,16 @@ export interface components {
             method: components["schemas"]["CostMethod"];
             /** Since */
             since: string;
+            /**
+             * Size Bands
+             * @default []
+             */
+            size_bands: string[];
+            /**
+             * Size By Tier
+             * @default []
+             */
+            size_by_tier: components["schemas"]["SizeTier"][];
             /** Unmapped */
             unmapped: {
                 [key: string]: number;
@@ -8590,6 +8605,79 @@ export interface components {
             repo: string | null;
             /** Statuses */
             statuses: string[];
+        };
+        /**
+         * SizeEfficiency
+         * @description Tiers pooled (``tier`` is None): one row per action type, model and the PR's size band.
+         */
+        SizeEfficiency: {
+            /** Action Type */
+            action_type: string;
+            /** Correct Verdict */
+            correct_verdict: number;
+            /** Estimate Per Success */
+            estimate_per_success: number | null;
+            /** Estimated */
+            estimated: number;
+            /** Mean Usd */
+            mean_usd: number | null;
+            /** Model */
+            model: string | null;
+            /** N */
+            n: number;
+            /** Nothing */
+            nothing: number;
+            /** Priced */
+            priced: number;
+            /** Priced Share */
+            priced_share: number | null;
+            /** Resolved */
+            resolved: number;
+            /** Resolved Share */
+            resolved_share: number | null;
+            /** Size Band */
+            size_band: string;
+            /** Success Interval */
+            success_interval: (number | null)[] | null;
+            /** Success Share */
+            success_share: number | null;
+            /** Tier */
+            tier: string | null;
+            /** Tokens In */
+            tokens_in: number | null;
+            /** Tokens Out */
+            tokens_out: number | null;
+            /** Tokens Per Success */
+            tokens_per_success: number | null;
+            /** Usd */
+            usd: number | null;
+            /** Usd Estimate */
+            usd_estimate: number | null;
+            /** Usd Per Success */
+            usd_per_success: number | null;
+            /** Usd Per Success Interval */
+            usd_per_success_interval: (number | null)[] | null;
+        };
+        /** SizeTier */
+        SizeTier: {
+            /** Action Type */
+            action_type: string;
+            /** Bands */
+            bands: {
+                [key: string]: number;
+            };
+            /** Median Added */
+            median_added: number | null;
+            /** N */
+            n: number;
+            /** P90 Added */
+            p90_added: number | null;
+            /** Sized */
+            sized: number;
+            /** Tier */
+            tier: string | null;
+            /** With Pr */
+            with_pr: number;
         };
         /** Skipped */
         Skipped: {

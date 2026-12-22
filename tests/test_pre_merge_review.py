@@ -246,3 +246,57 @@ def test_an_ignored_app_marker_is_named(monkeypatch):
     assert pmr.ignored_markers(HEAD, [app, other, _marker(level="high")]) == ["argusauditagent[bot]"]
     monkeypatch.setenv(pmr.MARKER_BOTS_ENV, "argusauditagent[bot]")
     assert pmr.ignored_markers(HEAD, [app]) == []
+
+
+def test_generated_lines_and_a_stack_parents_lines_dont_make_a_pr_big(monkeypatch):
+    """The size floor counts the PR's own hand-written lines (auditor/diff_size.py): a regenerated lockfile or API
+    contract doesn't need a review, and a PR cut from another open PR is sized over that PR's head."""
+    from auditor import diff_size
+
+    big_but_generated = diff_size.Size(added=12, raw_added=40_000, spurious_added=39_988)
+    assert pmr.check(_pr(additions=40_000), ["web/openapi.json"], [], min_lines=400, size=big_but_generated).ok
+    small_over_parent = diff_size.Size(added=90, raw_added=9_000, spurious_added=0, parent=976, method="compare")
+    assert pmr.check(_pr(additions=9_000), ["web/x.tsx"], [], min_lines=400, size=small_over_parent).ok
+    own_big = diff_size.Size(added=600, raw_added=9_000, spurious_added=0, parent=976, method="compare")
+    r = pmr.check(_pr(additions=9_000), ["web/x.tsx"], [], min_lines=400, size=own_big)
+    assert not r.ok and "600 added lines over #976" in r.description
+
+
+def test_a_stack_that_cant_be_read_counts_the_whole_hand_written_diff(monkeypatch):
+    """A read failure never waives a review: the count falls back to every hand-written line of the diff."""
+    import subprocess
+
+    def boom(*a):
+        raise subprocess.CalledProcessError(1, "gh")
+
+    monkeypatch.setattr(pmr, "_gh", boom)
+    files = [{"filename": "auditor/x.py", "additions": 450}, {"filename": "uv.lock", "additions": 900}]
+    size = pmr.own_size("o/r", 9, _pr(additions=1350), files)
+    assert (size.added, size.parent) == (450, None)
+    assert not pmr.check(_pr(additions=1350), ["auditor/x.py"], [], min_lines=400, size=size).ok
+
+
+def test_main_sizes_the_pr_from_its_files_and_open_prs(monkeypatch):
+    calls = []
+    routes = {"repos/o/r/pulls/9": {**_pr(additions=5000), "state": "open", "number": 9},
+              "repos/o/r/pulls/9/files?per_page=100": [{"filename": "web/package-lock.json", "additions": 4990},
+                                                       {"filename": "auditor/x.py", "additions": 10}],
+              "repos/o/r/issues/9/comments?per_page=100": []}
+
+    def gh(*args):
+        path = args[-1] if not args[0].startswith("repos/") else args[0]
+        calls.append(args)
+        if args[0].startswith("repos/") and "statuses" in args[0]:
+            return {}
+        if path.startswith("/repos/o/r/pulls?state=open"):
+            return [] if "page=1" not in path else [{"number": 9, "head": {"sha": HEAD}}]
+        if path.startswith("/repos/o/r/pulls/9/commits"):
+            return [{"sha": HEAD}] if "page=1" in path else []
+        return routes[path]
+
+    monkeypatch.setattr(pmr, "_gh", gh)
+    monkeypatch.setattr(pmr, "_pages", lambda path: routes[path])
+    monkeypatch.setattr(pmr, "min_added_lines", lambda: 400)
+    assert pmr.main(["--repo", "o/r", "--pr", "9"]) == 0
+    status = next(c for c in calls if "statuses" in c[0])
+    assert "state=success" in status

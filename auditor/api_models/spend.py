@@ -346,6 +346,23 @@ class AgentEfficiency(Efficiency):
     agent: str | None
 
 
+class SizeEfficiency(Efficiency):
+    """Tiers pooled (``tier`` is None): one row per action type, model and the PR's size band."""
+
+    size_band: str
+
+
+class SizeTier(Shape):
+    action_type: str
+    tier: str | None
+    n: int
+    with_pr: int
+    sized: int
+    bands: dict[str, int]
+    median_added: float | None
+    p90_added: int | None
+
+
 class WasteCause(Shape):
     cause: str
     sessions: int
@@ -508,6 +525,10 @@ class CostReport(Shape):
     buckets: list[str]
     efficiency: list[Efficiency]
     efficiency_by_agent: list[AgentEfficiency]
+    # a report stored before the size bands has none of these until its next refresh
+    size_bands: list[str] = []
+    efficiency_by_size: list[SizeEfficiency] = []
+    size_by_tier: list[SizeTier] = []
     waste: Waste
     cheaper_model: list[CheaperModel]
     lanes_without_outcome: list[LaneWithoutOutcome]
