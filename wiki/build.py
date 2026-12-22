@@ -97,10 +97,18 @@ def _write_top_index(output_dir: str | Path) -> None:
             idx = json.loads(idx_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if not isinstance(idx, dict) or not idx.get("repo"):
-            continue  # an older-format or foreign file must not stop every other repo's entry
-        repos[idx["repo"]] = {"built_at": idx.get("built_at"), "source_sha": idx.get("source_sha"),
-                              "branch": idx.get("branch"), "pages": len(idx.get("pages") or [])}
+        # an older-format or foreign file must not stop every other repo's entry: a truthy
+        # non-string repo (a list or dict) is unhashable and would abort before the write
+        if not isinstance(idx, dict):
+            continue
+        repo, pages = idx.get("repo"), idx.get("pages")
+        built_at, source_sha, branch = idx.get("built_at"), idx.get("source_sha"), idx.get("branch")
+        if (not isinstance(repo, str) or not repo
+                or (pages is not None and not isinstance(pages, list))
+                or any(v is not None and not isinstance(v, str) for v in (built_at, source_sha, branch))):
+            continue
+        repos[repo] = {"built_at": built_at, "source_sha": source_sha,
+                       "branch": branch, "pages": len(pages or [])}
     atomic_write_text(root / "INDEX.json", json.dumps({"updated_at": utc_now_iso(), "repos": repos}, indent=2))
 
 
