@@ -2073,7 +2073,13 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                         if dev_blocked.park(url, Path(str(p.get("checkout"))),
                                             r.result_line.removeprefix("RESULT: blocked_by_dev").strip()[:500],
                                             label=_gh_labels):
-                            _give_back(out, url, p, counter)  # nothing in the PR was tried
+                            # nothing in the PR was tried, so the attempt is given back, once a head: a PR let go and
+                            # parked again with nothing pushed would otherwise get paid sessions without end
+                            head = str(v.get("headRefOid") or "")
+                            if not head or p.get("parked_head") != head:
+                                _give_back(out, url, p, counter)
+                                p["parked_head"] = head
+                                _update_pr(out, url, p, fields=("parked_head",))
                     if r.result_line.startswith("RESULT: cant_fix"):
                         needs_human(url, Path(str(p.get("checkout"))), r.result_line.removeprefix("RESULT: ")[:500])
                         p["needs_human"] = True

@@ -29,6 +29,8 @@ def _api(pr: list[dict], dev: list[dict], behind: int = 27):
     def api(path: str, _jq: str) -> list[dict]:
         if "/compare/" in path:
             return [{"behind_by": behind}]
+        if "/statuses" in path:
+            return []
         return dev if "/commits/dev/" in path else pr
     return api
 
@@ -45,12 +47,28 @@ FAILED = [_run("bake", "failure", "06:46"), _run("web", "success", "06:46")]
     (FAILED, [_run("web", "success", "07:57")], 27, "wait"),  # dev never ran the red check
     (FAILED, [_run("bake", "success", "07:57"), _run("bake", "failure", "08:30")], 27, "wait"),  # its newest run counts
     ([*FAILED, _run("lint", "failure", "06:46")], [_run("bake", "success", "07:57")], 27, "wait"),  # one of two
-    (FAILED, [_run("bake", "success", "07:57")], 0, "clear"),  # it holds all of dev and is red: its own failure
+    (FAILED, [_run("bake", "success", "07:57")], 0, "clear"),  # it holds all of a fixed dev and is red: its own failure
+    (FAILED, [_run("bake", "failure", "07:57")], 0, "wait"),  # it holds all of dev, and dev is broken too
+    (FAILED, [_run("bake", "success", "05:00")], 0, "wait"),
+    (FAILED, [_run("bake", "skipped", "07:57")], 27, "wait"),  # a skipped run tested nothing
+    (FAILED, [{**_run("bake", "success", "06:40"), "completed_at": "2026-12-22T06:50:00Z"}], 27, "wait"),  # began before
+    ([*FAILED, _run("bake", "failure", "08:10")], [_run("bake", "success", "07:57")], 27, "merge"),  # rerun, same failure
+    ([*FAILED, _run("bake", "success", "07:00"), _run("bake", "failure", "08:10")],
+     [_run("bake", "success", "07:57")], 27, "wait"),  # it passed between: a new failure
     ([*FAILED, _run("bake", "success", "07:00")], [], 27, "clear"),  # a re-run passed
     ([*FAILED, _run("bake", "", "07:00", "in_progress")], [], 27, "wait"),
 ])
 def test_when_a_parked_pr_is_let_go(pr, dev, behind, want) -> None:
     assert dev_blocked.verdict(SLUG, "h1", _api(pr, dev, behind), NOW)[0] == want
+
+
+def test_a_red_commit_status_counts_and_the_pre_merge_review_never_does() -> None:
+    def api(statuses: list[dict]):
+        checks = _api([_run("bake", "success", "06:46")], [])
+        return lambda path, jq: (statuses if "/h1/statuses" in path else checks(path, jq))
+
+    assert dev_blocked.verdict(SLUG, "h1", api([_run("ext/ci", "error", "06:46")]), NOW)[0] == "wait"
+    assert dev_blocked.verdict(SLUG, "h1", api([_run("pre-merge review", "failure", "06:46")]), NOW)[0] == "clear"
 
 
 def test_one_still_blocked_after_the_wait_goes_to_a_person() -> None:
@@ -160,6 +178,22 @@ def test_a_session_that_finds_the_cause_outside_parks_the_pr(out: Path, monkeypa
     assert entry["fixes"] == fixes and not entry["needs_human"]
 
 
+def test_a_pr_parked_again_at_the_same_head_spends_its_attempts(out: Path, monkeypatch) -> None:
+    """Let go and found blocked again with nothing pushed: given back each time, the paid sessions would never end."""
+    monkeypatch.setattr(dev_blocked, "park", lambda *_a, **_k: True)
+
+    def fixer(r, p, v, **_kw):
+        r.action, r.result_line = "fix", "RESULT: blocked_by_dev bake"
+        return r
+
+    def fixes(head: str) -> int:
+        pack_loop.ci_pass(out, binary="claude", per_pack_usd=3, budget_left=lambda *_a: 10.0,
+                          view=lambda _u: {**RED, "headRefOid": head}, fixer=fixer, sync=lambda _r: "")
+        return json.loads((out / "pack_loop" / "prs.json").read_text())[URL]["fixes"]
+
+    assert [fixes("h1"), fixes("h1"), fixes("h2")] == [0, 1, 1]
+
+
 def test_parking_labels_and_comments_and_never_hands_over(tmp_path: Path, monkeypatch) -> None:
     ran: list[list[str]] = []
     monkeypatch.setattr(subprocess, "run", lambda cmd, **_k: ran.append(cmd))
@@ -167,6 +201,12 @@ def test_parking_labels_and_comments_and_never_hands_over(tmp_path: Path, monkey
     assert dev_blocked.park(URL, tmp_path, "bake fails on dev", label=lambda *a: put.append(a)) is True
     assert put == [(tmp_path, SLUG, 1, ["blocked-by-dev"])]
     assert ran[-1][:3] == ["gh", "pr", "comment"] and not any(pr_labels.NEEDS_HUMAN in " ".join(c) for c in ran)
+
+    def slow(cmd, **_k):
+        raise subprocess.TimeoutExpired(cmd, 60)
+
+    monkeypatch.setattr(subprocess, "run", slow)  # the label is on: a comment that hangs must not end the CI pass
+    assert dev_blocked.park(URL, tmp_path, "x", label=lambda *_a: None) is True
 
     def fails(*_a):
         raise subprocess.CalledProcessError(1, "gh")

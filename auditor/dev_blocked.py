@@ -9,11 +9,12 @@ off. ``dev`` was fixed 70 minutes later and the five stayed where they were.
 (``RESULT: blocked_by_dev``), or an agent puts it on by the house rules (§3). While it is on, no session is paid for
 (:func:`auditor.unblock.state_of` shows the PR as :data:`STATE`). Each pass of the conflict bot asks :func:`verdict`:
 
-* ``merge``: every check that is red on the PR has since passed on ``dev``'s head, in a run that ended after the PR's
-  failure. A pass from before it proves nothing: ``dev`` was green on 2026-12-22 too, on a run from before the
-  release. The PR is marked for the conflict bot to merge dev in (:mod:`auditor.dev_moved`) and the label comes off.
-* ``clear``: nothing is red any more, or the branch already holds all of ``dev``, so what is red is its own. The label
-  comes off and the PR is worked like any other.
+* ``merge``: every check that is red on the PR has since passed on ``dev``'s head, in a run that started after the
+  check first failed on the PR (a rerun that fails again doesn't move that). A run from before it proves nothing:
+  ``dev`` was green on 2026-12-22 too, on a run from before the release. Nor does a skipped one. The PR is marked for
+  the conflict bot to merge dev in (:mod:`auditor.dev_moved`) and the label comes off.
+* ``clear``: nothing is red any more, or dev has passed the red checks since and the branch already holds all of
+  ``dev``, so what is red is its own. The label comes off and the PR is worked like any other.
 * ``person``: still blocked :data:`WAIT` after its failure. Somebody has to fix ``dev``, so a person is told.
 * ``wait``: anything else, an unreadable forge included.
 
@@ -42,8 +43,10 @@ Api = Callable[[str, str], list[dict[str, Any]]]  # (path, jq filter) -> the obj
 
 _PR = re.compile(r"^https://github\.com/([^/]+/[^/]+)/pull/(\d+)$")
 _RUNS = ".check_runs[] | {name, status, conclusion, started_at, completed_at}"
-_FAILED = frozenset({"failure", "timed_out", "startup_failure", "action_required", "cancelled"})
-_PASSED = frozenset({"success", "neutral", "skipped"})
+# A commit status in a check run's shape: CI reads as red on one too (pack_loop.ci_state)
+_STATUSES = ('.[] | {name: .context, status: (if .state == "pending" then "in_progress" else "completed" end), '
+             'conclusion: .state, started_at: .created_at, completed_at: .updated_at}')
+_FAILED = frozenset({"failure", "error", "timed_out", "startup_failure", "action_required", "cancelled"})
 
 
 def gh_api(path: str, jq: str) -> list[dict[str, Any]]:
@@ -69,30 +72,54 @@ def _newest(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return got
 
 
+def _checks(slug: str, ref: str, api: Api) -> list[dict[str, Any]]:
+    """Every check run and commit status of *ref*, reruns and what they replaced included. Not the pre-merge review:
+    it waits on a review of this PR, never on dev."""
+    from auditor.pre_merge_review import STATUS_CONTEXT
+
+    rows = [*api(f"repos/{slug}/commits/{ref}/check-runs?per_page=100&filter=all", _RUNS),
+            *api(f"repos/{slug}/commits/{ref}/statuses?per_page=100", _STATUSES)]
+    # GitHub lists the newest first; oldest first here, so that of two started in one second the later one stands
+    return [r for r in reversed(rows) if r.get("name") != STATUS_CONTEXT]
+
+
+def _failing_since(runs: list[dict[str, Any]], name: str) -> datetime | None:
+    """When check *name* first failed with no pass since: a rerun that fails again is the same failure."""
+    since: datetime | None = None
+    for r in sorted((r for r in runs if r.get("name") == name), key=lambda r: str(r.get("started_at") or "")):
+        if r.get("conclusion") == "success":
+            since = None
+        elif r.get("conclusion") in _FAILED:
+            since = since or _at(r.get("completed_at"))
+    return since
+
+
 def verdict(slug: str, head: str, api: Api, now: datetime) -> tuple[str, str]:
     """``(merge | clear | person | wait, why)`` for the PR of *slug* at commit *head*."""
-    mine = _newest(api(f"repos/{slug}/commits/{head}/check-runs?per_page=100", _RUNS))
+    runs = _checks(slug, head, api)
+    mine = _newest(runs)
     if any(r.get("status") != "completed" for r in mine.values()):
         return "wait", "its checks are still running"
-    red = {n: r for n, r in mine.items() if r.get("conclusion") in _FAILED}
+    red = sorted(n for n, r in mine.items() if r.get("conclusion") in _FAILED)
     if not red:
         return "clear", "none of its checks is red any more"
-    ended = {n: _at(r.get("completed_at")) for n, r in red.items()}
-    behind = api(f"repos/{slug}/compare/dev...{head}", "{behind_by}")
-    if behind and behind[0].get("behind_by") == 0:
-        return "clear", f"the branch already holds all of dev, so what is red is its own: {', '.join(sorted(red))}"
-    devs = _newest(api(f"repos/{slug}/commits/dev/check-runs?per_page=100", _RUNS))
+    failed = {n: _failing_since(runs, n) for n in red}
+    devs = _newest(_checks(slug, "dev", api))
     unmet = []
-    for name in sorted(red):
-        run, failed_at = devs.get(name) or {}, ended[name]
-        passed_at = _at(run.get("completed_at"))
-        if not (run.get("status") == "completed" and run.get("conclusion") in _PASSED and passed_at and failed_at
-                and passed_at > failed_at):
+    for name in red:
+        run, failed_at = devs.get(name) or {}, failed[name]
+        began = _at(run.get("started_at"))  # not when it ended: a run under way at the failure tested the old world
+        if not (run.get("status") == "completed" and run.get("conclusion") == "success" and began and failed_at
+                and began > failed_at):
             unmet.append(name)
     if not unmet:
-        return "merge", f"dev has passed {', '.join(sorted(red))} since"
+        # only now: while dev itself is still broken, a branch that holds all of it is red for dev's reason
+        behind = api(f"repos/{slug}/compare/dev...{head}", "{behind_by}")
+        if behind and behind[0].get("behind_by") == 0:
+            return "clear", f"the branch already holds all of dev, so what is red is its own: {', '.join(red)}"
+        return "merge", f"dev has passed {', '.join(red)} since"
     why = f"{', '.join(unmet)} hasn't passed on dev since it failed here"
-    since = min((t for t in ended.values() if t), default=None)
+    since = min((t for t in failed.values() if t), default=None)
     if since is not None and now - since >= WAIT:
         return "person", f"{why}, {int(WAIT.total_seconds() // 3600)} hours on: dev has to be fixed"
     return "wait", why
@@ -115,8 +142,11 @@ def park(url: str, cwd: Path, why: str, *, label: Callable[[Path, str, int, list
     body = (f"**{pr_labels.BLOCKED_BY_DEV}**: {why}\n\nNo fix session runs here while the label is on. Once the same "
             "checks pass on `dev`, the conflict bot takes it off and merges `dev` in. After "
             f"{int(WAIT.total_seconds() // 3600)} hours a person is asked instead.")
-    subprocess.run(["gh", "pr", "comment", url, "--body", secret_screen.redact(body, where=f"dev-blocked {url}")],
-                   cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=60, check=False)
+    try:
+        subprocess.run(["gh", "pr", "comment", url, "--body", secret_screen.redact(body, where=f"dev-blocked {url}")],
+                       cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=60, check=False)
+    except (subprocess.SubprocessError, OSError):  # the label is on, which is what parks it
+        logger.warning("dev-blocked: couldn't comment on %s", url, exc_info=True)
     return True
 
 
