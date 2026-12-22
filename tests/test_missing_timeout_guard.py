@@ -10,8 +10,9 @@ This file holds the repo's side:
 
 * the baseline was written with both rules and grandfathers no hit, so a new unbounded wait fails CI;
 * the stricter stdlib half (:func:`findings`), which also reports what those rules can't see: ``timeout=None``
-  written out, and ``urlopen`` with no timeout (``S113`` doesn't read ``urllib``; this repo fetches through
-  ``auditor.http_open.urlopen``, whose ``timeout`` is required).
+  written out, a child annotated ``Popen | None`` or waited on in the expression that builds it, and ``urlopen``
+  with no timeout (``S113`` doesn't read ``urllib``; this repo fetches through ``auditor.http_open.urlopen``, whose
+  ``timeout`` is required).
 
 A comment waives nothing here (the waiver ratchet lets no file gain one). A wait that is meant to last as long
 as its child is listed in ``ALLOWED`` with its count and the reason; the list only shrinks.
@@ -59,8 +60,14 @@ def _no_timeout(call: ast.Call, *, positional: int | None = None) -> bool:
 
 
 def _is_popen(node: ast.AST | None, modules: set[str], names: dict[str, str]) -> bool:
-    if isinstance(node, ast.Subscript):  # an annotation: subprocess.Popen[str]
-        node = node.value
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):  # an annotation: subprocess.Popen | None
+        return _is_popen(node.left, modules, names) or _is_popen(node.right, modules, names)
+    if isinstance(node, ast.Subscript):  # an annotation: subprocess.Popen[str], Optional[subprocess.Popen]
+        of = node.value
+        if (of.attr if isinstance(of, ast.Attribute) else getattr(of, "id", "")) in ("Optional", "Union"):
+            inner = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
+            return any(_is_popen(n, modules, names) for n in inner)
+        node = of
     if isinstance(node, ast.Call):
         node = node.func
     if isinstance(node, ast.Attribute):
@@ -129,7 +136,9 @@ def findings(path: Path) -> list[tuple[int, str]]:
                 continue
             elif isinstance(func.value, ast.Name) and func.value.id in modules:
                 code = CHILD if name in _ONE_CALL and _no_timeout(node) else ""
-            elif ast.unparse(func.value) in children and id(node) not in awaited:
+            elif id(node) not in awaited and (ast.unparse(func.value) in children or (
+                    isinstance(func.value, ast.Call) and _is_popen(func.value, modules, names))):
+                # a child by its name, or built and waited on in one expression: subprocess.Popen(cmd).wait()
                 # communicate(input, timeout), wait(timeout)
                 if name in ("communicate", "wait") and _no_timeout(node, positional=2 if name == "communicate" else 1):
                     code = CHILD
@@ -157,7 +166,7 @@ def test_fires_on_the_positive_fixture() -> None:
     got = findings(FIXTURES / "unguarded.py")
     assert [n for n, code in got if code == CHILD] == _expected("unguarded.py", CHILD)
     assert [n for n, code in got if code == FETCH] == _expected("unguarded.py", FETCH)
-    assert len(got) == 14, got
+    assert len(got) == 18, got
 
 
 def test_silent_on_the_negative_fixture() -> None:

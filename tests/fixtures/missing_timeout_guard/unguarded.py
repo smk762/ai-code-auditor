@@ -6,6 +6,7 @@ name reports it too, and ``ruff`` that ruff's S113 does.
 import subprocess
 import urllib.request
 from subprocess import Popen, check_output
+from typing import Optional
 from urllib.request import urlopen
 
 import requests
@@ -48,6 +49,18 @@ def a_bare_wait_after_the_kill(cmd: list[str]) -> None:
 
 def a_child_handed_in(proc: subprocess.Popen) -> None:
     proc.wait()  # expect: subprocess-timeout suite
+
+
+def a_child_that_may_be_none(proc: subprocess.Popen | None, other: Optional[Popen]) -> None:
+    if proc is not None:
+        proc.wait()  # expect: subprocess-timeout
+    if other is not None:
+        other.communicate()  # expect: subprocess-timeout
+
+
+def built_and_waited_on_in_one_expression(cmd: list[str]) -> bytes:
+    subprocess.Popen(cmd).wait()  # expect: subprocess-timeout
+    return Popen(cmd, stdout=subprocess.PIPE).communicate()[0]  # expect: subprocess-timeout
 
 
 def bound_in_one_block_and_waited_on_in_another(cmd: list[str], lock) -> int:

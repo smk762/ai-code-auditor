@@ -26,6 +26,15 @@ def popen_bounded(cmd: list[str]) -> bytes:
     return out
 
 
+def a_child_that_may_be_none(proc: subprocess.Popen | None) -> None:
+    if proc is not None:
+        proc.wait(timeout=5)
+
+
+def built_and_waited_on_in_one_expression(cmd: list[str]) -> int:
+    return subprocess.Popen(cmd).wait(timeout=5)
+
+
 def not_a_child(done: threading.Event, worker: threading.Thread) -> None:
     done.wait()
     worker.join()
