@@ -1144,10 +1144,13 @@ def torch_cpu_pins(lines: list[str], minor: str) -> list[str]:
     ``validate.torch_cpu`` is off, or when a line names an index of its own.
 
     Only an exact pin: the version installed is then the one the project asked for, in its CPU build, and the
-    install that follows keeps it. A range, a URL, extras, a local version (``+cu124``), a marker that is false
-    for Python *minor*, or two different pins of one name leave that name to the usual install, and torch with it:
-    torch takes its CPU build only when every torch package the project names does. What is returned is built
-    from the parsed name and version, never the line itself."""
+    install that follows keeps it. A range, a URL, a local version (``+cu124``), a marker that is false for
+    Python *minor*, or two different pins of one name leave that name to the usual install, and torch with it:
+    torch takes its CPU build only when every torch package the project names does. Extras are not part of that
+    identity. ``torchaudio[opt]==2.9.1`` installs the same wheel as ``torchaudio==2.9.1``, so torchaudio is
+    returned in both; it is not returned when the torchaudio line itself is not one exact pin (a range, or two
+    versions of that name). The extra's dependencies are what the install that follows adds. What is returned
+    is built from the parsed name and version, never the line itself, so the brackets never reach the CPU step."""
     from packaging.requirements import InvalidRequirement, Requirement
 
     from auditor import limits
@@ -1171,7 +1174,8 @@ def torch_cpu_pins(lines: list[str], minor: str) -> list[str]:
         if not applies:
             continue
         specs = list(req.specifier)
-        exact = (not req.url and not req.extras and len(specs) == 1 and specs[0].operator == "=="
+        # an extra names dependencies, not another wheel: torchaudio[opt]==2.9.1 is torchaudio==2.9.1
+        exact = (not req.url and len(specs) == 1 and specs[0].operator == "=="
                  and _PLAIN_VERSION_RE.fullmatch(specs[0].version))
         pins.setdefault(name, set()).add(specs[0].version if exact else "")
     pinned = {name: next(iter(vs)) for name, vs in pins.items() if len(vs) == 1 and "" not in vs}
