@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Interactive usage is kept (#1611):** `ai-audit session-usage collect` records each interactive Claude Code
+  session's tokens and list-price estimate, its repo and the PRs it created, before Claude Code deletes the transcript.
+  A daily host timer runs it, and the watchdog fails when it hasn't run in full for 3 days. The estimate has its own
+  store and never counts toward a spend cap.
 - **A live isolation probe of the agent box (#1158):** once a day, and when the box image, proxy or network changed,
   the watchdog's new `box` check starts a real box as a session is started, with a probe script in place of the
   session and dummy tokens, and tries from inside what the box must refuse: the host's environment and files (a
