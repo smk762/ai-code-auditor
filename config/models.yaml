@@ -1,9 +1,10 @@
-# Models (#1599): what each one costs, and which one works each tier of the pack loop. auditor/model_registry.py reads
+# Models (#1599): what each one costs, which one works each tier of the pack loop, and which one, or which mix of
+# them, runs each job. auditor/model_registry.py reads
 # this file once, when a process starts, so an edit applies at the next start (the API: a rebuild). A missing file, an
 # unknown or repeated key, a missing or impossible value stops the load with an error naming the entry: nothing falls back to a
 # default, because a wrong price here mischarges every later ledger row. It is one file for every audit profile.
 #
-# Changing pack_loop_tiers changes which model works which pack: record it with `ai-audit harness-change add`.
+# Changing pack_loop_tiers, mixes or jobs changes which model does which work: record it with `ai-audit harness-change add`.
 
 # $ per 1M tokens, the provider's standard list price. A model used but not listed is charged the dearest rate here,
 # with a warning. Cache writes bill at 1.25x input (5-minute TTL) or 2x (1-hour TTL).
@@ -71,3 +72,27 @@ pack_loop_tiers:
   HIGH: claude-opus-5-6
   MEDIUM: claude-sonnet-5-6
   LOW: claude-haiku-5-5
+
+# A mix shares one job's work between models, to compare them on like work (#1636). Each item goes to one model by a
+# hash of the salt and the item (auditor/hash_deal.py), so it goes to the same model on every retry and every night.
+# Shares total 100. Changing the salt, a share or the order of the models deals some items differently from then on;
+# reviews already made are kept. An item an outside model may not see is dealt again between the mix's Claude models.
+# `ai-audit mix assign` shows where a file's units fall and why.
+mixes:
+  finders:
+    salt: finders-2026-12
+    arms:
+      - {model: claude-opus-5-5, share_pct: 30}
+      - {model: claude-opus-5-6, share_pct: 15}
+      - {model: grok-4.7, share_pct: 15}
+      - {model: gemini-4-neon, share_pct: 15}
+      - {model: gemini-helium, share_pct: 15}
+      - {model: claude-sonnet-5-5, share_pct: 5}
+      - {model: claude-sonnet-5-6, share_pct: 5}
+
+# What runs each job: `model: <one model>` or `mix: <a name above>`, and the reasoning effort every model of it uses.
+# An env var (auditor/job_models.py) goes before this file and gives the job one model, which switches its mix off.
+jobs:
+  # The nightly batch review. Its timer still passes --model, which goes before this entry.
+  batch_review: {model: claude-opus-5-5, effort: medium}
+  weekly_hunt: {model: claude-opus-5-6, effort: medium}

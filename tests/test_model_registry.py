@@ -146,6 +146,8 @@ FLASH = ("prices", "gemini-3.8-flash", "changes")
     (_drop("prices"), "'prices' is missing"),
     (_drop("cache_read"), "'cache_read' is missing"),
     (_drop("pack_loop_tiers"), "'pack_loop_tiers' is missing"),
+    (_drop("mixes"), "'mixes' is missing"),
+    (_drop("jobs"), "'jobs' is missing"),
     (_set("job", to={}), "unknown key 'job'"),
     (_set("prices", to={}), "prices: must be a mapping"),
     (_set("prices", 5, to={"input": 1, "output": 1}), "prices: 5 is not a name"),

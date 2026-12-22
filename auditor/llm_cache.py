@@ -88,6 +88,11 @@ def review_key(*, provider: str, model: str, effort: str, instructions: str, uni
                  normalise_code(unit.raw_text, unit.language)])
 
 
+def unit_key(unit: CodeUnit) -> str:
+    """The unit alone, whichever model and prompt review it: what a mix deals on (``auditor/job_models.py``)."""
+    return _key(["unit", unit.repo, unit.file_path, unit.symbol, normalise_code(unit.raw_text, unit.language)])
+
+
 def legacy_review_key(*, provider: str, model: str, effort: str, instructions: str,
                       unit: CodeUnit) -> str:
     """The key before normalisation: exact code. Read-only fallback, see the module docstring."""

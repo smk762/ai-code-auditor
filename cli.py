@@ -746,6 +746,18 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="Required: this command only prices; the pack loop runs the sample")
     cs.add_argument("--json", action="store_true", help="Print it as JSON")
 
+    mix_ = sub.add_parser("mix", help="The models that share a job's work (config/models.yaml): what each job runs, and "
+                          "which model a unit falls to")
+    mix_sub = mix_.add_subparsers(dest="mix_cmd", required=True)
+    ms = mix_sub.add_parser("show", help="Each job's model or mix, its effort and where that is set; each mix's shares")
+    ms.add_argument("--json", action="store_true", help="Print it as JSON")
+    ma = mix_sub.add_parser("assign", help="Which model of a mix each unit of a file falls to, and why; calls no model")
+    ma.add_argument("mix", help="Mix name")
+    ma.add_argument("repo", help="Repo name, as in config/ecosystem.yaml")
+    ma.add_argument("path", help="File path within the repo")
+    ma.add_argument("--symbol", default="", help="Only this symbol's units")
+    ma.add_argument("--json", action="store_true", help="Print it as JSON")
+
     cd_ = cmp_sub.add_parser("draw", help="Draw a comparison's fixed sample from the packs the loop would pick, "
                              "balanced over repos, each arm from the same packs (auditor/comparison_sample.py)")
     cd_.add_argument("comparison", help="Comparison name")
@@ -2275,6 +2287,32 @@ def _run_compare(args: argparse.Namespace) -> None:
             print(json.dumps(got, indent=2) if args.json else comparison_report.render_sample(got))
     except ComparisonsError as exc:
         sys.exit(f"ai-audit compare: {exc}")
+
+
+def _run_mix(args: argparse.Namespace) -> None:
+    """``ai-audit mix``: a job's model or mix, and where a unit falls (auditor/job_models.py). Read-only."""
+    from auditor import job_models
+    from auditor.chunker import extract_code_units
+    from auditor.repo_resolver import resolve_scan_root
+
+    if args.mix_cmd == "show":
+        got = job_models.show()
+        print(json.dumps(got, indent=2) if args.json else job_models.render_show(got))
+        return
+    repo = next((r for r in load_ecosystem_config().repos if r.name == args.repo), None)
+    if repo is None:
+        sys.exit(f"ai-audit mix assign: no repo {args.repo!r} in the repo config")
+    root = Path(resolve_scan_root(repo)).resolve()
+    path = (root / args.path).resolve()
+    if not path.is_relative_to(root) or not path.is_file():
+        sys.exit(f"ai-audit mix assign: no file {args.path!r} in {args.repo}")
+    # the path as the scan spells it: it is part of the unit's id
+    units = extract_code_units(repo.name, Path(resolve_scan_root(repo)) / args.path)
+    try:
+        rows = job_models.assign(args.mix, [u for u in units if args.symbol in ("", u.symbol)])
+    except KeyError:
+        sys.exit(f"ai-audit mix assign: no mix {args.mix!r} in config/models.yaml")
+    print(json.dumps(rows, indent=2) if args.json else job_models.render_assign(rows))
 
 
 def _compare_deadline(args: argparse.Namespace, now=None):
@@ -4262,6 +4300,8 @@ def main() -> None:
         print(json.dumps(pr_sizes.refresh(out, **({"limit": args.limit} if args.limit else {})), indent=2))
     elif args.command == "compare":
         _run_compare(args)
+    elif args.command == "mix":
+        _run_mix(args)
     elif args.command == "actions":
         from auditor import action_record
 

@@ -438,7 +438,7 @@ def check_spend(*, ledger_path: str | Path | None = None, now: float | None = No
 def configured_models(root: Path | None = None) -> list[tuple[str, str, bool]]:
     """(where, model, in_use) for every paid model the config names: the scan provider map in generator.yaml
     (``in_use`` only for the selected one), the conductor's lanes, the hunter loop, the outside models
-    (``AI_AUDIT_OUTSIDE_MODELS``, whether or not their key is set) and the pack-loop tiers. Local models
+    (``AI_AUDIT_OUTSIDE_MODELS``, whether or not their key is set), the pack-loop tiers and each job's model or mix. Local models
     (Ollama, a localhost endpoint) are left out: they have no price."""
     import yaml
 
@@ -472,8 +472,10 @@ def configured_models(root: Path | None = None) -> list[tuple[str, str, bool]]:
             out.append(("outside models", m.strip(), True))
     for tier, model in (("opus", pack_loop.MODEL), ("sonnet", pack_loop.SONNET), ("haiku", pack_loop.HAIKU)):
         out.append((f"pack loop {tier}", model, True))
-    from auditor import comparisons
+    from auditor import comparisons, job_models, model_registry
 
+    for job in model_registry.REGISTRY.jobs:
+        out += [(f"job {job}", model, True) for model in job_models.plan(job).models]
     for model in comparisons.models():  # every arm; an unpriced one is charged the dearest rate: its budget buys less
         out.append(("pack loop comparison arm", model, True))
     from auditor.spend_ledger import LOCAL_PROVIDERS
