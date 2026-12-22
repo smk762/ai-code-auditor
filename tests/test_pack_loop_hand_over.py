@@ -815,20 +815,29 @@ def test_the_night_budget_stops_the_room_too(night):
 
 
 def test_sessions_side_by_side_never_pass_the_room(night):
+    """Side by side, the room still binds: three in flight at once, and gemini stops at its cap plus the room."""
     import threading
 
     night.says["xai"] = NO_CREDIT
     lock, now, most = threading.Lock(), [0], [0]
+    together = threading.Condition(lock)
 
     def worker(pick: pack_loop.Pick, **kw: Any) -> pack_loop.Outcome:
-        with lock:
+        with together:
             now[0] += 1
             most[0] = max(most[0], now[0])
-        threading.Event().wait(0.02)
-        o = pack_loop.work_one(pick, **kw)
-        with lock:
-            now[0] -= 1
-        return o
+            if now[0] >= 3:
+                together.notify_all()
+            elif most[0] < 3:
+                # A fixed sleep loses the others on a loaded runner: the pool has started them, but this one
+                # can finish before the third thread is in. Hold until three are in, or give up.
+                together.wait_for(lambda: now[0] >= 3 or most[0] >= 3, timeout=5)
+        try:
+            return pack_loop.work_one(pick, **kw)
+        finally:
+            with together:
+                now[0] -= 1
+                together.notify_all()
 
     rep = night.run(_packs(_dealt(GROK, 25)), parallel=4, per_provider=4, per_severity=CAPS, hand_over_room=5, worker=worker)
     assert most[0] >= 3 and len(night.by("gemini")) == 2 + 5
