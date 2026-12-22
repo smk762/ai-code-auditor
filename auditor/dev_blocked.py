@@ -24,8 +24,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,7 @@ STATE = "dev_blocked"  # what unblock.state_of calls a PR that carries the label
 WAIT = timedelta(hours=48)
 Api = Callable[[str, str], list[dict[str, Any]]]  # (path, jq filter) -> the objects it printed, every page
 
+_PR = re.compile(r"^https://github\.com/([^/]+/[^/]+)/pull/(\d+)$")
 _RUNS = ".check_runs[] | {name, status, conclusion, started_at, completed_at}"
 _FAILED = frozenset({"failure", "timed_out", "startup_failure", "action_required", "cancelled"})
 _PASSED = frozenset({"success", "neutral", "skipped"})
@@ -96,17 +98,17 @@ def verdict(slug: str, head: str, api: Api, now: datetime) -> tuple[str, str]:
     return "wait", why
 
 
-def park(url: str, cwd: Path, why: str) -> bool:
+def park(url: str, cwd: Path, why: str, *, label: Callable[[Path, str, int, list[str]], None]) -> bool:
     """Put ``blocked-by-dev`` on *url* and say why in a comment. Whether the label went on: without it the PR stays red
-    and gets another session, so the caller must let this one count as an attempt."""
-    from auditor import pack_loop, secret_screen
+    and gets another session, so the caller must let this one count as an attempt. *label* is the loop's REST add."""
+    from auditor import secret_screen
 
-    m = pack_loop._PR_SLUG.match(url)
+    m = _PR.match(url)
     if not m:
         logger.warning("dev-blocked: %s is not a GitHub PR URL; not labelled", url)
         return False
     try:
-        pack_loop._gh_labels(cwd, m.group(1), int(m.group(2)), [pr_labels.BLOCKED_BY_DEV])
+        label(cwd, m.group(1), int(m.group(2)), [pr_labels.BLOCKED_BY_DEV])
     except (subprocess.SubprocessError, OSError):
         logger.warning("dev-blocked: couldn't label %s", url, exc_info=True)
         return False
@@ -119,36 +121,27 @@ def park(url: str, cwd: Path, why: str) -> bool:
 
 
 def _unlabel(url: str) -> None:
-    from auditor import pack_loop
-
-    m = pack_loop._PR_SLUG.match(url)
+    m = _PR.match(url)
     if m:
         subprocess.run(["gh", "api", "--method", "DELETE",
                         f"repos/{m.group(1)}/issues/{int(m.group(2))}/labels/{quote(pr_labels.BLOCKED_BY_DEV, safe='')}"],
                        capture_output=True, timeout=60, check=True)
 
 
-def _hand_over(url: str, why: str) -> None:
-    from auditor import pack_loop
-
-    pack_loop.needs_human(url, Path.home(), why)
-
-
-def release(output_dir: Path, *, view: Callable[[str], Mapping[str, Any]] | None, now: datetime, api: Api = gh_api,
-            unlabel: Callable[[str], None] = _unlabel, hand_over: Callable[[str, str], None] = _hand_over,
-            ) -> dict[str, str]:
-    """Ask :func:`verdict` about every parked agent PR and act on it: ``{url: what came of it}``. One PR's failure
-    leaves it parked and the rest go on. The caller's next read of the forge sees the PR without its label."""
-    from auditor import pack_loop, unblock
-
+def release(output_dir: Path, items: Iterable[Mapping[str, Any]], *, now: datetime,
+            hand_over: Callable[[str, str], None], api: Api | None = None,
+            unlabel: Callable[[str], None] = _unlabel) -> dict[str, str]:
+    """Ask :func:`verdict` about each parked agent PR in *items* (``unblock.selection`` in :data:`STATE`, with heads)
+    and act on it: ``{url: what came of it}``. One PR's failure leaves it parked and the rest go on. The caller's next
+    read of the forge sees the PR without its label. *hand_over* gives one to a person, with the reason."""
     done: dict[str, str] = {}
-    for item in unblock.selection(output_dir, view=view, now=now, states=(STATE,), with_head=True):
+    for item in items:
         url, head = item["url"], item["head"]
-        m = pack_loop._PR_SLUG.match(url)
+        m = _PR.match(url)
         if item.get("lease") or not (m and head):
             continue
         try:
-            what, why = verdict(m.group(1), head, api, now)
+            what, why = verdict(m.group(1), head, api or gh_api, now)
             if what == "merge":  # the mark first: were the label off without it, a red_ci_bot session would be paid for
                 dev_moved.mark(output_dir, url, head, dev_moved.DEV_FIXED, now=now)
             elif what == "person":  # and here: were the label off alone, the PR would be nobody's

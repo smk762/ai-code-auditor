@@ -2071,7 +2071,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                     paid[spent_on] = paid.get(spent_on, 0.0) + float(r.cost_usd or 0)
                     if r.result_line.startswith("RESULT: blocked_by_dev"):
                         if dev_blocked.park(url, Path(str(p.get("checkout"))),
-                                            r.result_line.removeprefix("RESULT: blocked_by_dev").strip()[:500]):
+                                            r.result_line.removeprefix("RESULT: blocked_by_dev").strip()[:500],
+                                            label=_gh_labels):
                             _give_back(out, url, p, counter)  # nothing in the PR was tried
                     if r.result_line.startswith("RESULT: cant_fix"):
                         needs_human(url, Path(str(p.get("checkout"))), r.result_line.removeprefix("RESULT: ")[:500])

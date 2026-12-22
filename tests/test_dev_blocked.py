@@ -77,7 +77,8 @@ def _release(out: Path, api) -> tuple[dict[str, str], list[str]]:
         assert did or dev_moved.blocks(out, url, "h1"), "the label came off before anyone had the PR"
         did.append("unlabel")
 
-    got = dev_blocked.release(out, view=lambda _u: PARKED, now=NOW, api=api, unlabel=unlabel,
+    got = dev_blocked.release(out, unblock.selection(
+        out, view=lambda _u: PARKED, max_age_s=0, now=NOW, states=(dev_blocked.STATE,), with_head=True), now=NOW, api=api, unlabel=unlabel,
                               hand_over=lambda _u, _w: did.append("person"))
     return got, did
 
@@ -133,7 +134,7 @@ def test_no_session_runs_on_a_parked_pr(out: Path, monkeypatch) -> None:
 
 def test_the_conflict_bots_pass_asks_about_parked_prs_and_a_dry_run_does_not(out: Path, monkeypatch) -> None:
     asked: list[Path] = []
-    monkeypatch.setattr(dev_blocked, "release", lambda o, **_k: asked.append(o) or {URL: "wait: x"})
+    monkeypatch.setattr(dev_blocked, "release", lambda o, _items, **_k: asked.append(o) or {URL: "wait: x"})
     bot = pr_scanner.Bot("conflict_resolution_bot", "conflict")
     scan = functools.partial(pr_scanner.scan, out, bot, binary="claude", day_usd=10, per_session_usd=3,
                              view=lambda _u: PARKED, ci=_never, spent=_never, now=NOW)
@@ -145,7 +146,7 @@ def test_the_conflict_bots_pass_asks_about_parked_prs_and_a_dry_run_does_not(out
 def test_a_session_that_finds_the_cause_outside_parks_the_pr(out: Path, monkeypatch, labelled, fixes) -> None:
     """The attempt is given back only when the label went on: without it the next pass would pay again, for ever."""
     parked: list[str] = []
-    monkeypatch.setattr(dev_blocked, "park", lambda _u, _c, why: parked.append(why) or labelled)
+    monkeypatch.setattr(dev_blocked, "park", lambda _u, _c, why, **_k: parked.append(why) or labelled)
     monkeypatch.setattr(pack_loop, "needs_human", _never)
 
     def fixer(r, p, v, **_kw):
@@ -159,15 +160,15 @@ def test_a_session_that_finds_the_cause_outside_parks_the_pr(out: Path, monkeypa
     assert entry["fixes"] == fixes and not entry["needs_human"]
 
 
-def test_parking_labels_through_rest_and_never_hands_over(tmp_path: Path, monkeypatch) -> None:
+def test_parking_labels_and_comments_and_never_hands_over(tmp_path: Path, monkeypatch) -> None:
     ran: list[list[str]] = []
     monkeypatch.setattr(subprocess, "run", lambda cmd, **_k: ran.append(cmd))
-    assert dev_blocked.park(URL, tmp_path, "bake fails on dev") is True
-    assert ["gh", "api", "--method", "POST", f"repos/{SLUG}/issues/1/labels", "-f", "labels[]=blocked-by-dev"] in ran
+    put: list[tuple] = []
+    assert dev_blocked.park(URL, tmp_path, "bake fails on dev", label=lambda *a: put.append(a)) is True
+    assert put == [(tmp_path, SLUG, 1, ["blocked-by-dev"])]
     assert ran[-1][:3] == ["gh", "pr", "comment"] and not any(pr_labels.NEEDS_HUMAN in " ".join(c) for c in ran)
 
-    def fails(cmd, **_k):
-        raise subprocess.CalledProcessError(1, cmd)
+    def fails(*_a):
+        raise subprocess.CalledProcessError(1, "gh")
 
-    monkeypatch.setattr(subprocess, "run", fails)
-    assert dev_blocked.park(URL, tmp_path, "x") is False
+    assert dev_blocked.park(URL, tmp_path, "x", label=fails) is False

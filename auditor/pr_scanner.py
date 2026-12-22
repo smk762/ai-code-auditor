@@ -317,7 +317,9 @@ def _scan(out: Path, rep: Pass, who: Bot, *, binary: str, day_usd: float, per_se
         rep.requested_by = take_request(out, who.name)
 
     if who.state == "conflict" and not dry_run:  # free: PRs parked until dev is fixed. One let go is worked next pass
-        for url, came in dev_blocked.release(out, view=view, now=now).items():
+        parked = unblock.selection(out, view=view, now=now, states=(dev_blocked.STATE,), with_head=True)
+        for url, came in dev_blocked.release(
+                out, parked, now=now, hand_over=lambda u, why: pack_loop.needs_human(u, Path.home(), why)).items():
             rep.left[url] = f"blocked-by-dev: {came}"
     label_only: list[str] = []  # PRs the CI pass hands to a person, with no session and no spend
     sessions: list[str] = []
