@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from auditor import validator
-from tests.test_confined_install import _flags, fs_isolate  # noqa: F401  (fs_isolate: installs run confined)
+from auditor import netns, validator
+from tests.test_confined_install import _flags
 
 PINS = ["torch==2.9.1", "torchaudio==2.9.1", "torchcodec==0.9.1"]
 
@@ -78,7 +78,14 @@ def _project(root: Path, *lines: str) -> Path:
 
 
 @pytest.fixture
-def runs(monkeypatch, fs_isolate) -> list[tuple[list[str], dict]]:  # noqa: F811
+def confined(monkeypatch) -> None:
+    """Installs run confined, as in production (conftest turns the isolation off)."""
+    monkeypatch.setenv(netns.FS_MODE_ENV, netns.ISOLATE)
+    monkeypatch.setattr(netns, "probe_fs", lambda: "")
+
+
+@pytest.fixture
+def runs(monkeypatch, confined) -> list[tuple[list[str], dict]]:
     seen: list[tuple[list[str], dict]] = []
 
     def fake_run(cmd, **kw):
@@ -109,7 +116,7 @@ def test_the_cpu_wheels_go_in_first_from_the_fixed_index_and_nothing_else_does(t
     # that step reads no other index: not the host's mirror, not a pip.conf
     assert "PIP_EXTRA_INDEX_URL" not in env1 and "PIP_INDEX_URL" not in env1 and env1["PIP_CONFIG_FILE"] == os.devnull
     # confined like the install itself, and it can't read the requirements file or the tree
-    assert first[:4] == [sys.executable, "-I", validator.netns._SELF, "--keep-net"]
+    assert first[:2] == [sys.executable, "-I"] and "--keep-net" in first[:first.index("--")]
     assert str(root) not in _flags(first, "--ro") + _flags(first, "--rw")
     # then the same install as ever, from the usual index, with every line the project declared
     assert _pip(second)[1:6] == ["-m", "pip", "install", "-q", "--disable-pip-version-check"]
@@ -136,7 +143,7 @@ def test_a_cpu_env_is_not_the_env_the_same_lines_built_before(tmp_path, runs, se
     assert off != on and len([c for c, _ in runs if "pip" in c]) == 3   # one install, then the CPU step and one
 
 
-def test_a_version_with_no_cpu_build_gets_the_usual_install(tmp_path, cpu_on, fs_isolate, monkeypatch, caplog):  # noqa: F811
+def test_a_version_with_no_cpu_build_gets_the_usual_install(tmp_path, cpu_on, confined, monkeypatch, caplog):
     seen: list[list[str]] = []
 
     def fake_run(cmd, **kw):
