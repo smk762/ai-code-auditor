@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { asRange, builtAt, day, hourSpan, laneToken, left, modelToken, ofCap, share } from "./format";
+import { asRange, builtAt, day, hourSpan, laneToken, left, modelToken, ofCap, share, winPct } from "./format";
 
 test("what is left below zero reads as over, with the amount rounded like any other", () => {
   expect(left(5.731)).toBe("$5.73");
@@ -38,4 +38,8 @@ test("each provider's models have a colour of their own, and an unknown name is 
   expect(new Set(used).size).toBe(used.length);
   expect(modelToken("manual")).toBe("--neutral");
   expect(laneToken("made-up")).toBe("--neutral");
+});
+
+test("a plan window's share is never rounded to none or to all of it", () => {
+  expect([0, 0.04, 54.84, 99.97, 100, 158.73].map(winPct)).toEqual(["0%", "<0.1%", "54.8%", ">99.9%", "100%", "158.7%"]);
 });
