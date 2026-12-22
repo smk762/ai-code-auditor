@@ -1980,9 +1980,9 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             r.action, r.error = "left", f"it is now {state}: another bot's"
         elif state in ("red", "conflict", "review") and stopping():
             r.action, r.error = "left", "the run was asked to stop"
-        elif state in ("red", "conflict", "review") and (unread := _lease_problem(out)):
-            r.error = unread  # nobody can say who holds the PR, so no session; the pass keeps what it has paid for
-        elif state in ("red", "conflict", "review") and (held := pr_lease.leases(out).get(url)):
+        elif state in ("red", "conflict", "review") and (read := _read_leases(out))[1]:
+            r.error = read[1]  # nobody can say who holds the PR, so no session; the pass keeps what it has paid for
+        elif state in ("red", "conflict", "review") and (held := read[0].get(url)):
             # an interactive session (or another run) holds it: no session, and nothing written to the forge under it
             r.action, r.error = "leased", f"lease held: {held.get('agent')} holds it until {held.get('until')}"[:500]
         elif state in ("red", "conflict", "review"):
@@ -2067,14 +2067,13 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     return results
 
 
-def _lease_problem(out: Path) -> str:
-    """Why the PR leases can't be read (:func:`pr_lease.read_map` raises on a corrupt file), or ""."""
+def _read_leases(out: Path) -> tuple[dict[str, dict[str, Any]], str]:
+    """The live PR leases, and why they can't be read (:func:`pr_lease.read_map` raises on a corrupt file) or ""."""
     try:
-        pr_lease.leases(out)
+        return pr_lease.leases(out), ""
     except (OSError, ValueError) as exc:
         logger.exception("pack-loop: couldn't read the PR leases")
-        return f"lease: {type(exc).__name__}: {exc}"[:500]
-    return ""
+        return {}, f"lease: {type(exc).__name__}: {exc}"[:500]
 
 
 def pr_author(p: dict[str, Any]) -> str:
