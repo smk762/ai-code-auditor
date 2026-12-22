@@ -911,18 +911,18 @@ def _gemini_parts(mine: list[_Candidate]) -> list[list[dict[str, Any]]]:
     return [p for p in parts if p]
 
 
-_FENCED_NOTHING = re.compile(r"```\w*\s*\[\s*\]\s*```\Z")
+_FENCED = re.compile(r"\A```\w*\s(.*)```\Z", re.DOTALL)
 
 
 def _grok_answered(text: str, unit: CodeUnit) -> bool:
-    """Whether a Grok reply is a review: it holds a finding, or it is an empty array: nothing else, or in the one
-    code block, which ends the reply. The parser also takes the brackets in "I'll open items[0] first" for an array, and
-    an early stop would pass for a clean unit."""
-    if found := _parse_findings_json(text, unit):
+    """Whether a Grok reply is a review: it holds a finding, or it is an empty array and nothing else. The parser also
+    takes the brackets in "I'll open items[0] first" for an array, and an early stop would pass for a clean unit."""
+    if _parse_findings_json(text, unit):
         return True
     whole = text.strip()
-    return found is not None and ("".join(whole.split()) == "[]" or (
-        whole.count("```") == 2 and bool(_FENCED_NOTHING.search(whole))))
+    if fenced := _FENCED.match(whole):
+        whole = fenced[1]
+    return "".join(whole.split()) == "[]"
 
 
 def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
