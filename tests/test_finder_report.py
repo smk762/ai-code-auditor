@@ -610,3 +610,16 @@ def test_a_real_night_of_the_mix_reads_back_unit_by_unit(world: SimpleNamespace,
         if not mine["closed"]:
             assert a["cost"]["usd"] == pytest.approx(mine["cost_usd"], abs=1e-3)
     assert sum(a["units"]["dealt"] for a in rep["arms"]) == 60 and {p["verdict"] for p in rep["pairs"]} == {"not_enough_data"}
+
+
+def test_standardised_weights_validation() -> None:
+    items = [(("g1",), True), (("g1",), False)]
+    # Group absent from items raises ValueError instead of ZeroDivisionError
+    with pytest.raises(ValueError, match="every key in weights must appear in items"):
+        finder_report.standardised(items, {("g1",): 1.0, ("g2",): 1.0}, 0.95)
+
+    # Weights summing to zero or empty raises ValueError instead of ZeroDivisionError
+    with pytest.raises(ValueError, match="weights must sum to greater than zero"):
+        finder_report.standardised(items, {("g1",): 0.0}, 0.95)
+    with pytest.raises(ValueError, match="weights must sum to greater than zero"):
+        finder_report.standardised(items, {}, 0.95)
