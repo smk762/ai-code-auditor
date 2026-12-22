@@ -58,8 +58,8 @@ from typing import Any
 
 from argus_cortex.fs import PathRefused, safe_name
 
-from auditor import (action_log, agent_tokens, http_open, model_scope, pack_feedback, secret_screen, session_archive,
-                     trailers, untrusted)
+from auditor import (action_log, agent_tokens, http_open, model_scope, pack_feedback, review_findings, secret_screen,
+                     session_archive, trailers, untrusted)
 from auditor.fsutil import atomic_write_text
 from auditor.outside_models import ENDPOINTS
 from auditor.providers import BY_ID, api_key, billed_tokens, cached_tokens, key_var, provider_of
@@ -216,6 +216,8 @@ REVIEW_TOOLS = [*READ_TOOLS, DIFF_TOOL, *WRITE_TOOLS,
                                 "exploit detail; empty when you changed nothing"},
                     "findings": {"type": "array", "items": {"type": "object", "properties": {
                         "file": _PATH, "severity": {"type": "string", "enum": list(SEVERITIES)},
+                        "lines": {"type": "string", "description": "its lines in the file as it is now, as 12 or "
+                                  "12-30"},
                         "status": {"type": "string", "enum": ["fixed", "left"]},
                         "what": {"type": "string", "description": "the bug, and the input that triggers it"}},
                         "required": ["file", "severity", "status", "what"]}}}, ["summary", "findings"]),
@@ -1283,7 +1285,7 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
     end = converse(chat, REVIEW_TOOLS, {**_read_handlers(wt), "reviewed": reviewed,
                                         "read_diff": read_diff,
                                         "cant_fix": lambda a: End("cant_fix", _one_line(str(a.get("reason") or ""), 300))})
-    line, error, pushed = "", "", False
+    line, error, pushed, marked, fix_head = "", "", False, False, ""
     if end.outcome == "reviewed":
         n = {s: sum(f["status"] == s for f in got["findings"]) for s in ("fixed", "left")}
         counts = f"{len(got['findings'])} findings: {n['fixed']} fixed, {n['left']} LOW left"
@@ -1295,6 +1297,7 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
                      f"fix review findings [{trailers.pack_suffix(pack_id)}]\n\n{what}\n\nAgent: {agent}\n",
                      env=_commit_env())
                 _git(wt.root, "push", "-q", "origin", f"HEAD:refs/heads/{branch}", env=_commit_env())
+                fix_head = _git(wt.root, "rev-parse", "HEAD").strip()
             pushed = True
             if n["fixed"]:
                 # this session wrote that commit: a second reviewer records it, never the one that made it
@@ -1305,9 +1308,14 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
                 head = _git(wt.root, "rev-parse", "HEAD").strip()
                 comment(wt.root, pr_url, f"{MARKER.format(sha=head, level='high')}\nPre-merge review by {agent} through "
                                          f"the fix loop: {counts}.")
+                marked = True
                 line = f"RESULT: reviewed {counts}"
         except (subprocess.SubprocessError, OSError) as exc:
             error = f"the review {'was not recorded' if pushed else 'did not push'}: {type(exc).__name__}: {exc}"[:500]
+        if pushed:  # what it found on the commit it read, for a review of a later head (information only, #1451)
+            review_findings.record(output_dir, repo=repo, pr_url=pr_url, head=diff.head, reviewer=agent,
+                                   source="fix-loop", findings=got["findings"], fix_head=fix_head, marked=marked,
+                                   session=session)
     elif end.outcome == "cant_fix":
         # this line goes in a comment on the PR (pack_loop.needs_human), which may be public, and the bug is still
         # there: the model's words for it stay in the trace

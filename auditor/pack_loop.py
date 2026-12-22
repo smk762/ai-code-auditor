@@ -135,6 +135,7 @@ from auditor import (
     pack_preflight,
     pr_labels,
     pr_lease,
+    review_findings,
     risk,
     rule_hold,
     session_archive,
@@ -335,6 +336,10 @@ head before it merges (it touches a sensitive path, the merge policy or the work
 - If a MEDIUM+ finding can't be fixed safely here, don't record the review: end with cant_fix and the finding.
 - Never make anything pass by skipping, xfailing or deleting a test, loosening a guard or lint rule, editing a guard
   seed, or --no-verify. Don't watch CI: the loop checks it again.
+- Before the last line, one line with every finding as JSON, for the loop's own record (it stays on the audit host,
+  never on the PR): FINDINGS: [{{"file": "<path>", "lines": "<12 or 12-30>", "severity": "<LOW|MEDIUM|HIGH|CRITICAL,
+  after your re-check>", "status": "<fixed|open|not_real>", "what": "<the bug in a few words>"}}] (FINDINGS: [] when
+  there are none), all on that one line.
 - End with one line: RESULT: reviewed|cant_fix, then the counts or the reason in one sentence."""
 
 
@@ -2085,8 +2090,14 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
                 {"detached": True} if p.get("source") == "registered" else {}))
             detached = wt if p.get("source") == "registered" else None
         logs_cwd = Path(str(p.get("checkout"))) if box is not None else wt  # gh on the host, never in the clone
+        reviewed_head = ""
         if r.state == "review":
             r.action = "review"
+            # the commit the reviewer starts on, read before the session: afterwards a boxed clone is the session's
+            try:
+                reviewed_head = _git(wt, "rev-parse", "HEAD").strip()
+            except (subprocess.SubprocessError, OSError):
+                reviewed_head = ""  # no row is recorded without it
             prompt = REVIEW.format(repo=r.repo, branch=branch, pr_url=r.url, pack_id=r.pack_id,
                                    attempt=p["reviews"], max_reviews=MAX_REVIEWS)
             detail = ""
@@ -2132,6 +2143,11 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         r.turns = int(res.get("num_turns") or 0)
         r.result_line = _result_line(res.get("result") or "")
         r.session_id = str(res.get("session_id") or "")
+        if r.state == "review" and not outside and r.result_line.startswith("RESULT: reviewed"):
+            # the fix loop records its own (fix_loop.run_review); information only, and it never raises
+            review_findings.record(output_dir, repo=r.repo, pr_url=r.url, head=reviewed_head, reviewer=r.agent,
+                                   source="pack-loop", findings=review_findings.parse(str(res.get("result") or "")),
+                                   session=r.session_id)
         r.token_sha = str(res.get("token_sha") or "")
         if outside:
             r.tokens, r.tools = dict(res.get("tokens") or {}), dict(res.get("tools") or {})
