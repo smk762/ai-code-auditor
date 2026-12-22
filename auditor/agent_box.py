@@ -307,10 +307,12 @@ def _ensure_infra(cfg: BoxConfig, hosts: list[str], *, run: Runner, unattended: 
             _docker(["build", "-q", "--label", f"{LABEL}.src={src}", "-t", image, "-f", str(DOCKER_DIR / dockerfile),
                      str(DOCKER_DIR)], run=run, timeout=1800)
     want = egress_digest(hosts, subnet, src)
-    # A proxy in docker's restart loop reads Running true: only a running one that isn't restarting is kept.
+    # A proxy in docker's restart loop reads Running true: only a running one that isn't restarting is kept. Nor is one
+    # whose ``network connect`` below failed: it runs, and no box can reach it.
     got = _docker(["inspect", "-f", "{{.State.Running}} {{.State.Restarting}} {{index .Config.Labels \"" + LABEL
-                   + ".egress\"}}", cfg.proxy], run=run, check=False)
-    if got.returncode == 0 and got.stdout.split() == ["true", "false", want]:
+                   + ".egress\"}} {{if index .NetworkSettings.Networks " + json.dumps(cfg.network)
+                   + "}}connected{{end}}", cfg.proxy], run=run, check=False)
+    if got.returncode == 0 and got.stdout.split() == ["true", "false", want, "connected"]:
         return
     _docker(["rm", "-f", cfg.proxy], run=run, check=False)
     _docker(["run", "-d", "--name", cfg.proxy, "--restart", "unless-stopped", "--network", "bridge",

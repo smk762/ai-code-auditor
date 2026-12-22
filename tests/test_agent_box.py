@@ -203,8 +203,8 @@ NET = {"Internal": True, "Options": dict(agent_box.ISOLATED), "IPAM": {"Config":
 
 
 class FakeDocker:
-    def __init__(self, network=None, proxy="", src=None, sessions="", api="1.48"):
-        self.api = api
+    def __init__(self, network=None, proxy="", src=None, sessions="", api="1.48", connected=True):
+        self.api, self.connected = api, connected  # connected: the proxy is on the box network
         self.calls: list[list[str]] = []
         self.network, self.proxy, self.sessions = network, proxy, sessions
         self.src = agent_box.image_source() if src is None else src  # the images' source label; "" = none
@@ -229,6 +229,8 @@ class FakeDocker:
             out = self.sessions
         elif a[0] == "inspect":
             out, code = (self.proxy, 0) if self.proxy else ("", 1)
+            if self.proxy and self.connected and f'.NetworkSettings.Networks "{CFG.network}"' in a[2]:
+                out += " connected"
         return subprocess.CompletedProcess(argv, code, stdout=out, stderr="")
 
 
@@ -299,6 +301,15 @@ def test_a_network_without_a_subnet_is_refused(tmp_path, network):
         agent_box.ensure_infra(cfg, ["github.com"], run=d)
     assert all(f"-o {k}={v}" in str(exc.value) for k, v in agent_box.ISOLATED.items())  # else the next run refuses it
     assert not [c for c in d.calls if c[0] == "run"]
+
+
+def test_a_proxy_that_never_joined_the_box_network_is_replaced(tmp_path):
+    """pack-ai-code-auditor-9b76520358: its `network connect` failed once, and every later run took it as current."""
+    cfg = dataclasses.replace(CFG, root=str(tmp_path))
+    digest = agent_box.egress_digest(["github.com"], "10.9.0.0/24", agent_box.image_source())
+    d = FakeDocker(network=NET, proxy="true false " + digest, connected=False)
+    agent_box.ensure_infra(cfg, ["github.com"], run=d)
+    assert ["rm", "-f", CFG.proxy] in d.calls and ["network", "connect", CFG.network, CFG.proxy] in d.calls
 
 
 def test_a_proxy_in_a_restart_loop_is_replaced_with_a_tmpfs_that_survives_a_restart(tmp_path):
