@@ -52,7 +52,9 @@ MAX_REQUESTS_PER_BATCH = 5000  # API allows 100k / 256 MB; smaller batches finis
 # Output tokens per review (incl. thinking) when the ledger has too few calls to measure them. The Opus figure is
 # the nightly scan's mean over 2026-11-13..12-03 (38,650 calls); the 11-13 eval's 700 made every prefetch estimate
 # about twice its real cost, so units were deferred "for budget" with money left.
-EST_OUTPUT_TOKENS = {"claude-haiku-5-5": 1100, "claude-sonnet-5-5": 800, "claude-opus-5-5": 240}
+# The 5.6 figures are their predecessors', until the ledger has measured calls of their own.
+EST_OUTPUT_TOKENS = {"claude-haiku-5-5": 1100, "claude-sonnet-5-5": 800, "claude-sonnet-5-6": 800,
+                     "claude-opus-5-5": 240, "claude-opus-5-6": 240}
 CHARS_PER_TOKEN = 3.5
 CHURN_WINDOW_H = 72
 CHURN_RECENT_H = 24
