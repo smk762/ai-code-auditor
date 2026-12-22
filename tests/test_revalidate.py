@@ -1,6 +1,7 @@
 """ai-audit revalidate: finding a merged fix's patch and base, and which packs it re-checks."""
 from __future__ import annotations
 
+import json
 import subprocess
 import urllib.error
 from pathlib import Path
@@ -102,6 +103,71 @@ def test_run_picks_waived_and_unverified_packs_and_reports_each(tmp_path) -> Non
     assert body["pack_id"] == "pack-a" and body["revalidate"] and body["base_ref"] == base
     assert (out / rv.REPORT_NAME).exists()
     assert rv.run(out, post=post, git_dirs={"r": repo / ".git"}, dry_run=True)["counts"] == {"unchanged": 1, "no_pr": 1}
+
+
+def _tree(root: Path) -> dict[str, tuple[int, bytes]]:
+    return {str(p.relative_to(root)): (p.stat().st_mtime_ns, p.read_bytes()) for p in root.rglob("*") if p.is_file()}
+
+
+def test_run_with_ids_rechecks_only_those_and_names_the_ones_it_cannot(tmp_path) -> None:
+    repo, pr, _ = _repo(tmp_path)
+    out = tmp_path / "reports"
+    _pack(out, "pack-a", "resolved", "waiver")
+    _pack(out, "pack-b", "resolved", "waiver")
+    _pack(out, "pack-c", "resolved", "repro")
+    (out / "trust_prs.json").write_text(json.dumps({"prs": [{**pr, "pack_ids": ["pack-a", "pack-b", "pack-c"]}]}))
+    sent = []
+
+    def post(body):
+        sent.append(body["pack_id"])
+        return {"passed": True, "tool": "pytest", "pack": {"updated": True, "evidence": "repro"}}
+
+    kw = {"post": post, "git_dirs": {"r": repo / ".git"}}
+    rep = rv.run(out, ids=["pack-b", "pack-c", "pack-typo"], **kw)
+    assert sent == ["pack-b"] and rep["not_candidates"] == ["pack-c", "pack-typo"]
+    assert rv.run(out, repo="other", ids=["pack-a"], **kw)["not_candidates"] == ["pack-a"] and sent == ["pack-b"]
+    assert rv.run(out, **kw)["not_candidates"] == [] and sorted(sent[1:]) == ["pack-a", "pack-b"]
+
+
+def test_the_command_passes_its_packs_and_says_which_it_did_not_recheck(tmp_path, monkeypatch, capsys) -> None:
+    import cli
+
+    got = {}
+    monkeypatch.setattr(rv, "run", lambda out, **kw: got.update(kw) or {
+        "candidates": 0, "counts": {}, "outcomes": [], "not_candidates": ["pack-x"]})
+    cli._run_revalidate(cli._build_parser().parse_args(["revalidate", "--pack", "pack-x", "--pack", "pack-y"]))
+    assert got["ids"] == ["pack-x", "pack-y"] and "pack-x" in capsys.readouterr().out
+    cli._run_revalidate(cli._build_parser().parse_args(["revalidate"]))
+    assert got["ids"] is None  # no --pack: every candidate, as before
+
+
+@pytest.mark.parametrize("cached", [True, False])
+def test_a_dry_run_writes_nothing_and_fetches_no_git_objects(tmp_path, monkeypatch, cached) -> None:
+    """It used to fetch into the cache repository, and with --refresh-prs replace the saved PR list."""
+    from auditor import trust_metrics, validate_base
+
+    origin, pr, base = _repo(tmp_path)
+    mirror = tmp_path / "mirrors" / "r"
+    mirror.parent.mkdir()
+    _git(tmp_path, "clone", "-q", str(origin), str(mirror))
+    out = tmp_path / "reports"
+    _pack(out, "pack-a", "resolved", "waiver")
+    (out / "trust_prs.json").write_text(json.dumps({"prs": []}))
+    monkeypatch.setattr(rv, "mirror_paths", lambda p=None: {"r": mirror})
+    monkeypatch.setattr(trust_metrics, "suite_repos", lambda p=None: {"r"})
+    monkeypatch.setattr(trust_metrics, "fetch_agent_prs", lambda *a, **k: [pr])
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.delenv("AI_AUDIT_PUBLIC_BASE_URL", raising=False)
+    monkeypatch.delenv("AI_AUDIT_VALIDATE_GIT_DIR", raising=False)
+    monkeypatch.setenv("AI_AUDIT_VALIDATE_FETCH_TTL_S", "0")
+    if cached:
+        assert validate_base.resolve_base(mirror, output_dir=out).source == "fetched"
+    before = _tree(tmp_path)
+
+    rep = rv.run(out, dry_run=True, refresh_prs=True)
+    assert _tree(tmp_path) == before
+    [o] = rep["outcomes"]  # the PR came from the fresh list, its fix from the git objects already here
+    assert (o["result"], o["base"], o["files"]) == ("unchanged", base, ["app/calc.py", "tests/test_calc.py"])
 
 
 def test_a_pr_without_pack_ids_matches_by_file_when_it_merged_after_the_work_began(tmp_path) -> None:

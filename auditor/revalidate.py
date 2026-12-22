@@ -18,7 +18,8 @@ The patch can carry other packs' fixes to the same files. The evidence then says
 change to these files makes a test go from failing to passing", which is what it is.
 
 Git objects come from validate_base's fetch cache, never the mirror. ``run()`` writes
-``revalidate.json`` with each pack's outcome.
+``revalidate.json`` with each pack's outcome. A dry run writes nothing and fetches no git objects: it reads the
+cache as the last run left it (else the mirror), so a fix merged since then shows as ``no_patch``.
 """
 from __future__ import annotations
 
@@ -80,11 +81,15 @@ def _map(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def candidates(output_dir: str | Path, *, repo: str = "") -> list[Candidate]:
-    """Finding packs resolved on a waiver, or unverified. A pack that can't be read or isn't a
+def candidates(output_dir: str | Path, *, repo: str = "", ids: list[str] | None = None) -> list[Candidate]:
+    """Finding packs resolved on a waiver, or unverified; with *ids*, only those, reading no other pack's file (each
+    is named for its id). A pack that can't be read or isn't a
     mapping (not UTF-8, bad YAML, a list or scalar at the top) is skipped, not fatal to the scan."""
     out = []
+    wanted = None if ids is None else set(ids)
     for f in sorted(Path(output_dir, "agent_packs").glob("pack-*.yaml")):
+        if wanted is not None and f.stem not in wanted:
+            continue
         try:
             d = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
         except (OSError, UnicodeDecodeError, yaml.YAMLError):
@@ -335,6 +340,10 @@ def revalidate_one(c: Candidate, prs: list[tuple[str, dict[str, Any]]], git_dir:
     return Outcome(c.pack_id, c.repo, "no_patch", f"none of {len(prs)} PR(s) changed {c.path}")
 
 
+def _never_sent(body: dict[str, Any]) -> dict[str, Any]:
+    raise RuntimeError("a dry run sends nothing")
+
+
 def _attempts(out: Path) -> dict[str, str]:
     try:
         return dict(json.loads((out / REPORT_NAME).read_text(encoding="utf-8")).get("attempts") or {})
@@ -347,9 +356,7 @@ def batch(output_dir: str | Path, *, repo: str = "", limit: int = 0, retry_days:
     """The candidates a run re-checks, and how many it skips as sent too recently (*retry_days*). *ids*: only
     these packs (the batch :func:`reserve` set aside)."""
     out = Path(output_dir)
-    cands = candidates(out, repo=repo)
-    if ids is not None:
-        cands = [c for c in cands if c.pack_id in set(ids)]
+    cands = candidates(out, repo=repo, ids=ids)
     skipped = 0
     if retry_days:
         attempts = _attempts(out)
@@ -422,7 +429,8 @@ def run(output_dir: str | Path, *, repo: str = "", limit: int = 0, dry_run: bool
         ids: list[str] | None = None) -> dict[str, Any]:
     """Re-check every candidate (or *limit*; *ids*: only those). With *retry_days*, skip packs whose PR was sent
     less than that many days ago and nothing came of it: re-running the same tests on the same code only changes
-    once the repo's test env does."""
+    once the repo's test env does. The report's ``not_candidates`` names the *ids* that are no candidate (unknown,
+    another repo's, or resolved on more than a waiver). A dry run writes nothing (see the module docstring)."""
     return _run(output_dir, repo=repo, limit=limit, dry_run=dry_run, refresh_prs=refresh_prs, post=post,
                 timeout_s=timeout_s, mirrors_path=mirrors_path, git_dirs=git_dirs, retry_days=retry_days, ids=ids)
 
@@ -437,21 +445,26 @@ def _run(output_dir: str | Path, *, repo: str, limit: int, dry_run: bool, refres
     prs = tm.load_prs_cache(out) or []
     if refresh_prs:
         try:
-            prs = tm.refresh_prs(out, mirrors_path=mirrors_path)
+            prs = tm.refresh_prs(out, mirrors_path=mirrors_path, save=not dry_run)
         except Exception as exc:  # fall back to the cache, say why
             logger.warning("agent PR refresh failed, using cache: %s", exc, exc_info=True)
     by_pack = prs_by_pack(prs)
     cands, skipped = batch(out, repo=repo, limit=limit, retry_days=retry_days, ids=ids)
-    post = post or api_poster(timeout_s=request_timeout_s(timeout_s))
+    known = {c.pack_id for c in candidates(out, repo=repo, ids=ids)} if ids else set()
+    if post is None:  # a dry run never sends, so it needs no API base and reads no token
+        post = _never_sent if dry_run else api_poster(timeout_s=request_timeout_s(timeout_s))
     dirs = git_dirs if git_dirs is not None else {}
     if git_dirs is None:
         paths = mirror_paths(mirrors_path)
-        from auditor.validate_base import resolve_base
+        from auditor.validate_base import existing_git_dir, resolve_base
 
         for r in sorted({c.repo for c in cands}):
             p = paths.get(r)
             try:
-                dirs[r] = resolve_base(p, output_dir=out).git_dir if p else None
+                if p is None:
+                    dirs[r] = None
+                else:  # a dry run fetches nothing: resolve_base writes the cache repo
+                    dirs[r] = existing_git_dir(p, out) if dry_run else resolve_base(p, output_dir=out).git_dir
             except Exception as exc:  # that repo's packs report an error
                 logger.warning("revalidate: no git cache for %s: %s", r, exc, exc_info=True)
                 dirs[r] = None
@@ -467,6 +480,7 @@ def _run(output_dir: str | Path, *, repo: str, limit: int, dry_run: bool, refres
         else:
             attempts.pop(o.pack_id, None)
     report = {"at": now, "dry_run": dry_run, "repo": repo, "candidates": len(cands), "skipped_recent": skipped,
+              "not_candidates": [i for i in dict.fromkeys(ids or []) if i not in known],
               "counts": counts, "outcomes": [asdict(o) for o in outcomes], "attempts": attempts}
     if not dry_run:
         atomic_write_text(out / REPORT_NAME, json.dumps(report, indent=1))
