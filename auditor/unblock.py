@@ -405,7 +405,10 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
     marker = (f"if you changed nothing, record the review on the head you reviewed, from its worktree: "
               f"`gh pr comment {url} --body \"<!-- pre-merge-review head=$(git rev-parse HEAD) level=high -->\n"
               "<one line: the findings, which you left and why>\"`, with the marker alone on the first line (the check "
-              "ignores it otherwise) and no exploit detail in the second (the PR may be public). If you pushed fix commits, do not record the marker on that new head: a "
+              "ignores it otherwise) and no exploit detail in the second (the PR may be public). If the review's report says "
+              "its cap on findings left some out, end that second line with `; dropped by the review's cap: <n>.` "
+              "(`unknown` for a number it doesn't give), so a capped review isn't read as a clean one. "
+              "If you pushed fix commits, do not record the marker on that new head: a "
               "second reviewer, not the session that wrote the fixes, reviews those commits and records it. Hand it "
               "to a subagent with a fresh context, or leave it to a later session: if this PR comes back on your "
               "list, pass over it.")

@@ -48,8 +48,12 @@ MARKER_RE = re.compile(
     r"\A[ \t]*<!-- pre-merge-review head=([0-9a-f]{40}) level=(high|xhigh|max) -->[ \t]*(?:\r?\n|\Z)"
 )
 # What the marker comment's summary says the review's cap on findings left out: a count, or ``unknown`` when the
-# review said it cut findings without saying how many (house rules §2, ``pack_loop.REVIEW``).
-CAP_RE = re.compile(r"dropped by the review's cap:[ \t]*(\d+|unknown)\b")
+# review said it cut findings without saying how many (house rules §2, ``pack_loop.REVIEW``, ``unblock.steps``).
+# A reviewer is a model: a capital letter, a typographic apostrophe or markdown around the number is still its
+# count, and one the status didn't read would show a capped review as a clean one.
+CAP_RE = re.compile(r"dropped by the review['\u2019]s cap:[ \t]*[*_`~]*[ \t]*([0-9]+|unknown)\b", re.IGNORECASE)
+# A count longer than this is no count: the status says ``unknown``, so no number can fill the description.
+CAP_MAX_DIGITS = 6
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 # The App logins (``<app-slug>[bot]``, comma-separated) whose markers count, beside the merge identity (#1049). CI
 # sets it from the repo variable of the same name, since it has no merge credential to read the identity from.
@@ -206,9 +210,19 @@ def review_marker(head: str, comments: Iterable[Mapping[str, Any]]) -> str:
 def cap_dropped(head: str, comments: Iterable[Mapping[str, Any]]) -> str:
     """How many findings the review of *head* left out at its cap, as the comment that marks it says: a count,
     ``unknown``, or "" when it names none (or 0). Lines the comment quotes (``>``) are someone else's words."""
-    own = "\n".join(ln for ln in _marking_comment(head, comments)[1].splitlines() if not ln.lstrip().startswith(">"))
+    # markdown's line endings only: ``splitlines`` also breaks at a form feed or U+2028, which would take the rest of
+    # a quoted line out of its quote
+    lines = re.split(r"\r\n|\r|\n", _marking_comment(head, comments)[1])
+    own = "\n".join(ln for ln in lines if not ln.lstrip().startswith(">"))
     m = CAP_RE.search(own)
-    return "" if not m or (m.group(1).isdigit() and int(m.group(1)) == 0) else m.group(1)
+    if not m:
+        return ""
+    said = m.group(1).lower()
+    if said == "unknown":
+        return said
+    # as text, never ``int()``: it refuses a number of thousands of digits, and the check would end without a status
+    n = said.lstrip("0")
+    return "unknown" if len(n) > CAP_MAX_DIGITS else n
 
 
 def check(pr: Mapping[str, Any], paths: Sequence[str], comments: Iterable[Mapping[str, Any]], *,

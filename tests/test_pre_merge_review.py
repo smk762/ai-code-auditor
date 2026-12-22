@@ -258,7 +258,16 @@ def _capped(tail, sha=HEAD, assoc="OWNER"):
 @pytest.mark.parametrize("tail,said", [
     ("; dropped by the review's cap: 7.", "its cap dropped 7 finding(s)"),
     ("; dropped by the review's cap: unknown.", "its cap dropped unknown finding(s)"),
+    # a model's own spelling of the line is still its count: a sentence of its own, markdown, a typographic apostrophe
+    (". Dropped by the review's cap: **7**.", "its cap dropped 7 finding(s)"),
+    ("; dropped by the review\u2019s cap: `7`.", "its cap dropped 7 finding(s)"),
+    ("; dropped by the review's cap: Unknown.", "its cap dropped unknown finding(s)"),
     ("; dropped by the review's cap: 0.", ""),
+    ("; dropped by the review's cap: 000.", ""),
+    ("; dropped by the review's cap: 007.", "its cap dropped 7 finding(s)"),
+    # a number too long to be a count can't end the check without a status, or fill the description
+    pytest.param("; dropped by the review's cap: " + "9" * 5000 + ".", "its cap dropped unknown finding(s)", id="5000-digits"),
+    ("; dropped by the review's cap: 1234567.", "its cap dropped unknown finding(s)"),
     (".", ""),
 ])
 def test_the_status_says_what_the_reviews_cap_dropped(tail, said):
@@ -280,14 +289,21 @@ def test_the_caps_count_survives_the_description_cut_and_comes_only_from_the_mar
               + "\nPre-merge review: 1 findings.\n> dropped by the review's cap: 9"}
     assert "cap dropped" not in pmr.check(pr, ["a.py"], [*others, _capped(".")], min_lines=400).description
     assert "cap dropped" not in pmr.check(pr, ["a.py"], [quoted], min_lines=400).description
+    # a separator that markdown doesn't end a line at leaves the words in the quote
+    for sep in ("\u2028", "\x0c", "\x85"):
+        split = {**quoted, "body": quoted["body"].replace("\n> ", f"\n> someone wrote{sep}")}
+        assert "cap dropped" not in pmr.check(pr, ["a.py"], [split], min_lines=400).description
     # and it marks nothing: a count with no marker for this head leaves the PR red
     assert not pmr.check(pr, ["a.py"], others, min_lines=400).ok
 
 
 def test_the_reviewers_instructions_ask_for_the_caps_count_in_the_form_the_status_reads():
-    from auditor import pack_loop
+    from auditor import pack_loop, unblock
 
     line = "; dropped by the review's cap: <n>."
     assert line in " ".join((ROOT / "auditor/house_rules.md").read_text().split())
     assert line in " ".join(pack_loop.REVIEW.split())
+    # the unblock hand-off words the marker comment itself, so it asks too
+    item = {"repo": "demo", "number": 3, "url": "https://github.com/o/demo/pull/3", "branch": "fix/x", "state": "review"}
+    assert line in " ".join(unblock.steps("https://a", item))
     assert pmr.CAP_RE.search(line.replace("<n>", "3")).group(1) == "3"
