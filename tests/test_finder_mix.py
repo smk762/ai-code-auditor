@@ -30,12 +30,25 @@ class _Resp:
     def __init__(self, body: dict[str, Any], status: int = 200) -> None:
         self.body, self.status_code = body, status
 
+    @property
+    def text(self) -> str:
+        return json.dumps(self.body)
+
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
-            raise requests.HTTPError(f"HTTP {self.status_code}")
+            raise requests.HTTPError(f"HTTP {self.status_code}", response=self)
 
     def json(self) -> dict[str, Any]:
         return self.body
+
+
+def _status_error(status: int, text: str = "no") -> Exception:
+    """The Anthropic SDK's error for *status*."""
+    import anthropic
+    import httpx
+
+    resp = httpx.Response(status, request=httpx.Request("POST", "https://api.anthropic.com"))
+    return anthropic.APIStatusError(text, response=resp, body=None)
 
 
 class _World:
@@ -45,18 +58,32 @@ class _World:
         self.sent: list[tuple[str, str, dict[str, Any]]] = []
         self.claude: dict[str, list[dict[str, Any]]] = {}
         self.gemini: dict[str, list[dict[str, Any]]] = {}
+        self.names: dict[str, str] = {}  # a Gemini batch's id: the name it was sent under
+        self.listed = True  # Google answers a list of its batches
+        self.lose: set[str] = set()  # Gemini models whose next batch is taken, and the answer lost
+        self.replies: Any = lambda out: out  # what a Gemini batch gives back of its replies
+        self.claude_running = False
         self.gemini_running = False
-        self.down: set[str] = set()  # models that refuse every request
+        self.says = "unavailable"  # the text of a refusal
+        self.down: dict[str, Any] = {}  # model: what every request to it gets, a status or an exception
+        self.once: dict[str, list[Any]] = {}  # model: what its next requests get
         self.messages = SimpleNamespace(batches=self, create=self._no_sync)
 
     def _no_sync(self, **kw: Any) -> Any:
         raise AssertionError("a sync Claude call")
 
+    def _refusal(self, model: str) -> Any:
+        """What stands in the way of a request to *model*: a status, None for nothing. Raises when it is an exception."""
+        got = self.once[model].pop(0) if self.once.get(model) else self.down.get(model)
+        if isinstance(got, Exception):
+            raise got
+        return got
+
     # Anthropic
     def create(self, *, requests: list[dict[str, Any]]) -> Any:
         model = requests[0]["params"]["model"]
-        if model in self.down:
-            raise RuntimeError("overloaded")
+        if status := self._refusal(model):
+            raise _status_error(status)
         for r in requests:
             text = "".join(b["text"] for b in r["params"]["messages"][0]["content"])
             self.sent.append((r["params"]["model"], text, r["params"]))
@@ -66,6 +93,8 @@ class _World:
 
     def retrieve(self, bid: str) -> Any:
         assert bid in self.claude, f"{bid} asked of the wrong provider"
+        if self.claude_running:
+            return SimpleNamespace(processing_status="in_progress", request_counts=SimpleNamespace(processing=1))
         return SimpleNamespace(processing_status="ended", request_counts=SimpleNamespace(processing=0))
 
     def results(self, bid: str) -> Any:
@@ -78,22 +107,29 @@ class _World:
     # xAI and Google
     def post(self, url: str, *, json: dict[str, Any], headers: dict[str, str], timeout: float) -> _Resp:
         if "x.ai" in url:
-            if json["model"] in self.down:
-                return _Resp({}, 400)
+            if status := self._refusal(json["model"]):
+                return _Resp({"error": self.says}, status)
             self.sent.append((json["model"], json["messages"][0]["content"], json))
             return _Resp({"id": f"r{len(self.sent)}", "choices": [{"message": {"content": REPLY}}],
                           "usage": {"prompt_tokens": 1000, "completion_tokens": 50, "total_tokens": 1500}})
         model = url.rsplit("/", 1)[-1].removesuffix(":batchGenerateContent")
-        if model in self.down:
-            return _Resp({}, 400)
+        if status := self._refusal(model):
+            return _Resp({"error": self.says}, status)
         reqs = json["batch"]["inputConfig"]["requests"]["requests"]
         for r in reqs:
             self.sent.append((model, r["request"]["contents"][0]["parts"][0]["text"], r["request"]))
         bid = f"batches/{len(self.gemini)}"
-        self.gemini[bid] = reqs
+        self.gemini[bid], self.names[bid] = reqs, json["batch"]["displayName"]
+        if model in self.lose:
+            self.lose.discard(model)
+            raise requests.ReadTimeout("read timed out")
         return _Resp({"name": bid, "metadata": {"state": "BATCH_STATE_PENDING"}})
 
     def get(self, url: str, *, headers: dict[str, str], timeout: float) -> _Resp:
+        if "/batches?" in url:
+            if not self.listed:
+                return _Resp({}, 503)
+            return _Resp({"operations": [{"name": b, "metadata": {"displayName": n}} for b, n in self.names.items()]})
         bid = "batches/" + url.rsplit("/", 1)[-1]
         if self.gemini_running:
             return _Resp({"name": bid, "metadata": {"state": "BATCH_STATE_RUNNING",
@@ -103,7 +139,7 @@ class _World:
             "usageMetadata": {"promptTokenCount": 1000, "candidatesTokenCount": 50, "thoughtsTokenCount": 450,
                               "totalTokenCount": 1500}}} for r in self.gemini[bid]]
         return _Resp({"name": bid, "done": True, "metadata": {"state": "BATCH_STATE_SUCCEEDED"},
-                      "response": {"inlinedResponses": {"inlinedResponses": out}}})
+                      "response": {"inlinedResponses": {"inlinedResponses": self.replies(out)}}})
 
     def models(self) -> set[str]:
         return {m for m, _, _ in self.sent}
@@ -187,7 +223,7 @@ def test_a_repo_that_has_not_opted_in_sends_nothing_outside(world) -> None:
     with pytest.raises(model_scope.OutsideModelRefused):
         outside_models.GeminiBatches.request("closed", NEON, "k", "p", "medium")
     with pytest.raises(model_scope.OutsideModelRefused):
-        outside_models.xai_review(GROK, "medium", "closed", "p", lane=br.LANE, note="n")
+        outside_models.xai_review(GROK, "medium", "closed", "p", lane=br.LANE, note="n", review_key="k")
 
 
 def test_the_cache_only_pass_reads_every_models_review_and_names_it(world) -> None:
@@ -227,41 +263,411 @@ def test_an_unchanged_unit_is_not_sent_again_whoever_reviewed_it_before(world, m
     assert world.night().candidates == 0
 
 
-def test_a_second_run_the_same_night_deals_a_failed_unit_the_same_way(world) -> None:
-    world.w.down = {GROK, NEON, CLAUDE[1]}
-    stats = world.night()
-    want = _dealt(world)
-    lost = {t for t, m in want.items() if m in world.w.down}
-    assert set(_got(world)) == set(want) - lost  # nobody else was handed them
-    for m in world.w.down:
-        a = stats.arms[m]
-        assert a["dealt"] > 0 and a["reviewed"] == 0 and a["why"], m
-        assert a["deferred"] + a["failed"] == a["dealt"], m
-    assert stats.arms[GROK]["failed"] < stats.arms[GROK]["dealt"] or stats.arms[GROK]["dealt"] <= br.XAI_WORKERS + br.XAI_MAX_FAILURES
-    world.w.down, before = set(), len(world.w.sent)
-    world.night()
-    again = {p.rsplit("```\n", 1)[-1].removesuffix("\n```").strip(): m for m, p, _ in world.w.sent[before:]}
-    assert again == {t: want[t] for t in lost}
+def _by_text(world: SimpleNamespace) -> dict[str, list[dict[str, Any]]]:
+    """{the unit's text: its rows of ``deals``, the first model's first}, each with its nights' ``ends``."""
+    texts = {br.unit_key(u, r.path): u.raw_text.strip() for r in world.repos for f in br.scan_repo(r)
+             for u in br.extract_code_units(r.name, f)}
+    ends: dict[str, list[tuple[str, str]]] = {}
+    for row in _rows("deal_nights"):
+        ends.setdefault(row["key"], []).append((row["state"], row["why"]))
+    out: dict[str, list[dict[str, Any]]] = {}
+    for d in _rows("deals"):
+        out.setdefault(texts[d["unit"]], []).append({**d, "ends": ends.get(d["key"], [])})
+    return out
+
+
+def _adds_up(stats: Any) -> None:
+    for m, a in stats.arms.items():
+        assert a["dealt"] + a["taken"] == a["sent"] + a["deferred"] + a["delegated"], (m, a)
+        assert a["sent"] == a["reviewed"] + a["failed"] + a["running"], (m, a)
+    assert sum(a["taken"] for a in stats.arms.values()) == sum(a["delegated"] for a in stats.arms.values())
 
 
 @pytest.mark.parametrize(("limit", "models"), [
-    ({"spend.finder_night_usd.gemini": 0.06}, {NEON, HELIUM}),
+    ({"spend.finder_night_usd.gemini": 0.2}, {NEON, HELIUM}),
     ({"spend.finder_night_usd.xai": None}, {GROK}),
     ({"spend.providers.xai_usd": 0}, {GROK}),
 ])
-def test_a_model_out_of_budget_leaves_its_units_for_another_night(world, limit: dict[str, Any], models: set[str]) -> None:
+def test_a_model_out_of_budget_hands_what_it_cannot_pay_for_to_the_others(world, limit: dict[str, Any],
+                                                                           models: set[str]) -> None:
     world.limits(limit)
+    dry = world.night(dry_run=True)
     stats = world.night()
     want, got = _dealt(world), _got(world)
-    assert all(got[t] == want[t] for t in got)
-    missing = set(want) - set(got)
-    assert missing and {want[t] for t in missing} <= models
-    for m in models:
-        assert stats.arms[m]["deferred"] > 0 and "used up" in stats.arms[m]["why"]
-    assert all(stats.arms[m]["deferred"] == 0 for m in MODELS - models)
-    world.limits(dict.fromkeys(limit, 50))
+    moved = {t for t in want if got[t] != want[t]}
+    assert set(got) == set(want) and len(world.w.sent) == 120 == stats.cached_new  # all of it, once, the same night
+    assert moved and {want[t] for t in moved} <= models and not {got[t] for t in moved} & models
+    assert not any(t.startswith("closed_") for t in moved)
+    _adds_up(stats)
+    for m, a in stats.arms.items():
+        assert a["deferred"] == 0 and a["delegated"] == sum(want[t] == m for t in moved)
+        assert a["taken"] == sum(got[t] == m for t in moved)
+        assert ("used up" in a["why"]) == (m in models)
+        assert {k: dry.arms[m][k] for k in ("dealt", "delegated", "taken", "deferred")} == {
+            k: a[k] for k in ("dealt", "delegated", "taken", "deferred")}  # a dry run says so beforehand
+    if limit == {"spend.finder_night_usd.gemini": 0.2}:  # a little money: it keeps what that pays for
+        assert 0 < sum(stats.arms[m]["sent"] for m in models) < sum(stats.arms[m]["dealt"] for m in models)
+        spent = sum(dry.arms[m]["estimated_usd"] for m in models)
+        assert 0.15 < spent <= 0.2
+    rows = _by_text(world)
+    for t, rs in rows.items():
+        assert {r["unit"] for r in rs} == {rs[0]["unit"]} and {r["first"] for r in rs} == {rs[0]["first"]}
+        if t not in moved:
+            assert [(r["model"], [e[0] for e in r["ends"]]) for r in rs] == [(want[t], ["reviewed"])], t
+            continue
+        own, taker = rs
+        assert (own["model"], own["first"], own["reason"], own["ends"][0][0]) == (want[t], want[t], "", "delegated")
+        assert own["ends"][0][1].startswith("exhausted: ") and "used up" in own["ends"][0][1]
+        assert (taker["model"], taker["reason"], taker["ends"]) == (got[t], "exhausted", [("reviewed", "")])
+
+
+def test_a_handed_over_units_finding_says_so(world) -> None:
+    world.limits({"spend.finder_night_usd.xai": None})
+    stats = world.night()
+    llm = LLMClient()
+    llm.cache_only, llm.reviewers = True, stats.reviewers
+    found = [f for r in world.repos for f in run_repo_audit(r, llm=llm)[1]]
+    want, got = _dealt(world), _got(world)
+    assert len(found) == 120 and sum(m == GROK for m in want.values()) > 0
+    for f in found:
+        t = Path(f.file_path).read_text(encoding="utf-8").strip()
+        assert f.found_by["model"] == got[t]
+        assert (f.found_by["reason"] == "exhausted") == (want[t] == GROK)
+        if want[t] == GROK:
+            assert f.found_by["first"] == GROK
+
+
+def test_which_units_are_handed_over_has_nothing_to_do_with_their_risk(world) -> None:
+    """Risky first would leave a model that runs out the risky ones, and the others its harmless ones."""
+    def handed() -> list[int]:
+        world.night(dry_run=True)
+        mix, root = job_models.plan(PLAN).mix, world.repos[0].path
+        units = sorted((br.unit_key(u, root), u.raw_text) for f in br.scan_repo(world.repos[0])
+                       for u in br.extract_code_units("open", f)
+                       if job_models.deal(mix, br.unit_key(u, root), lambda m: "").model == GROK)
+        world.night()
+        got = _got(world)
+        return [got[t.strip()] != GROK for _, t in units], ["password" in t for _, t in units]
+
+    for i in range(0, 60, 2):
+        (world.root / "open" / f"m{i}.py").write_text(f"password_{i} = {i}\n", encoding="utf-8")
+    arm = world.night(dry_run=True).arms[GROK]
+    keep = arm["dealt"] // 2
+    world.limits({"spend.finder_night_usd.xai": arm["dealt_usd"] / arm["dealt"] * (keep + 0.5)})
+    moved, risky = handed()
+    assert moved == [False] * keep + [True] * (len(moved) - keep)  # in the order of the hash
+    assert any(risky[keep:]) and not all(risky[:keep])  # risky ones among those handed over, harmless ones kept
+
+
+@pytest.mark.parametrize(("model", "status", "says", "reason"), [
+    (GROK, 401, "", "offline"), (GROK, 429, "Your team has used all available credits", "exhausted"),
+    (GROK, 503, "", "offline"), (GROK, requests.ConnectTimeout("no route"), "", "offline"),
+    (NEON, 503, "", "offline"), (HELIUM, 403, "You exceeded your current quota", "exhausted"),
+    (CLAUDE[0], 529, "", "offline"), ])
+def test_a_model_found_out_while_sending_hands_its_units_over_the_same_night(
+        world, model: str, status: Any, says: str, reason: str) -> None:
+    world.w.down, world.w.says = {model: status}, says
+    stats = world.night()
+    want, got = _dealt(world), _got(world)
+    lost = {t for t, m in want.items() if m == model}
+    assert lost and set(got) == set(want) and stats.cached_new == 120 and len(world.w.sent) == 120
+    # a refused key or credit is the provider's, so none of its models takes or keeps anything
+    provider = {m for m in MODELS if br.Reviewer(m, "").provider == br.Reviewer(model, "").provider}
+    refused = reason == "exhausted" or status == 401
+    assert not {got[t] for t in lost} & (provider if refused else {model})
+    assert all(got[t] in CLAUDE for t in got if t.startswith("closed_"))
+    _adds_up(stats)
+    assert stats.arms[model]["sent"] == stats.arms[model]["failed"] == 0 == stats.errored
+    for t in lost:
+        own, *_, taker = _by_text(world)[t]
+        assert own["ends"][0][0] == "delegated" and own["ends"][0][1].startswith(f"{reason}: ")
+        assert (taker["reason"], taker["model"]) == (reason, got[t])
+    before = len(world.w.sent)
+    world.w.down = {}
+    assert world.night().candidates == 0 and len(world.w.sent) == before
+
+
+def test_one_failed_reply_is_not_an_outage_and_waits_for_its_own_model(world) -> None:
+    n = br.model_outage.FAILURES_IN_A_ROW - 1
+    world.w.once = {GROK: [503] * n}
+    want = _dealt(world)
+    assert sum(m == GROK for m in want.values()) > n
+    stats = world.night()
+    assert stats.arms[GROK]["failed"] == n and all(a["delegated"] == 0 for a in stats.arms.values())
+    assert all(want[t] == m for t, m in _got(world).items()) and stats.cached_new == 120 - n
     world.night()
     assert _got(world) == want
+
+
+@pytest.mark.parametrize(("model", "exc"), [
+    (GROK, requests.ReadTimeout("slow")), (NEON, 500), (CLAUDE[1], 500)])
+def test_a_unit_that_may_have_been_sent_is_never_handed_over(world, model: str, exc: Any) -> None:
+    """The provider may have taken it, and then it would be paid for twice."""
+    world.w.down = {model: exc}
+    stats = world.night()
+    rows = _by_text(world)
+    want, got = _dealt(world), _got(world)
+    states = {t: rs[0]["ends"][0][0] for t, rs in rows.items() if want[t] == model}
+    if model == GROK:  # the ones it was asked wait; five in a row are an outage, so the rest go to others
+        tried = {t for t, s in states.items() if s == "failed"}
+        assert br.model_outage.FAILURES_IN_A_ROW <= len(tried) == stats.arms[GROK]["failed"]
+        assert not tried & set(got) and set(states.values()) <= {"failed", "delegated"}
+        assert get_ledger().spent(br.LANE) > 0.09 * len(tried)  # each charged at its worst case
+    else:
+        # Google's batch may exist, and is looked for by its name; Anthropic's list is asked at once, and has none
+        assert set(states.values()) == {"sent" if model == NEON else "deferred"} and not set(states) & set(got)
+    _adds_up(stats)
+
+
+def test_a_running_batch_is_not_handed_over_when_its_model_goes_down(world) -> None:
+    world.w.gemini_running = True
+    world.limits({"scan.outside_batch_max_wait_s": 1})
+    first = world.night()
+    waiting = sum(first.arms[m]["running"] for m in (NEON, HELIUM))
+    n = len(world.w.sent)
+    world.w.down = {NEON: 503, HELIUM: 503}
+    stats = world.night()
+    assert (stats.in_flight, stats.candidates, len(world.w.sent)) == (waiting, 0, n) and waiting > 0
+
+
+@pytest.fixture
+def later(world, monkeypatch) -> Any:
+    """Move the clock on by hours."""
+    import time
+
+    real, ahead = time.time, [0.0]
+    monkeypatch.setattr(time, "time", lambda: real() + ahead[0])
+
+    def move(hours: float) -> None:
+        ahead[0] += hours * 3600
+
+    return move
+
+
+def _change(world: SimpleNamespace, n: int) -> None:
+    for i in range(60):
+        (world.root / "open" / f"m{i}.py").write_text(f"open_{i} = {i + n}\n", encoding="utf-8")
+
+
+def test_last_nights_running_batch_does_not_use_up_tonights_share(world, later) -> None:
+    """M1 of #1643's review."""
+    dry = world.night(dry_run=True)
+    need = sum(dry.arms[m]["dealt_usd"] for m in (NEON, HELIUM))
+    world.limits({"spend.finder_night_usd.gemini": need * 1.6, "scan.outside_batch_max_wait_s": 1})
+    world.w.gemini_running = True
+    first = world.night()
+    assert get_ledger().reserved(br.LANE, provider="gemini") == pytest.approx(need, abs=1e-3)
+    later(24)
+    _change(world, 1000)
+    stats = world.night()
+    for m in (NEON, HELIUM):
+        assert first.arms[m]["sent"] > 0
+        assert stats.arms[m]["sent"] == stats.arms[m]["dealt"] > 0 == stats.arms[m]["delegated"], m
+    # the same night's own holds do count: a third run now has only what is left of tonight's share
+    _change(world, 2000)
+    left = need * 1.6 - sum(stats.arms[m]["estimated_usd"] for m in (NEON, HELIUM))
+    third = world.night(dry_run=True)
+    assert 0 < sum(third.arms[m]["estimated_usd"] for m in (NEON, HELIUM)) <= left + 1e-3
+    assert third.arms[NEON]["delegated"] + third.arms[HELIUM]["delegated"] > 0
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_batch_whose_send_got_no_answer_is_found_by_its_name_and_never_sent_again(world, later, listed: bool) -> None:
+    """M2: Google took it, and it will be billed."""
+    world.w.lose, world.w.listed = {NEON, HELIUM}, listed
+    stats = world.night()
+    ours = [(m, p) for m, p, _ in world.w.sent if m in (NEON, HELIUM)]
+    held = get_ledger().reserved(br.LANE, provider="gemini")
+    if not listed:
+        assert held == pytest.approx(sum(stats.arms[m]["estimated_usd"] for m in (NEON, HELIUM)), abs=1e-3)
+        assert all(stats.arms[m]["running"] == stats.arms[m]["sent"] == stats.arms[m]["dealt"] > 0 for m in (NEON, HELIUM))
+        assert {r["state"] for r in _rows("deal_nights")} == {"reviewed", "sent"}
+        world.w.listed = True
+        later(24)
+        assert world.night().candidates == 0
+    assert [(m, p) for m, p, _ in world.w.sent if m in (NEON, HELIUM)] == ours and len(world.w.gemini) == 2
+    assert _got(world) == _dealt(world) and world.night().already_cached == 120
+    assert get_ledger().reserved(br.LANE, provider="gemini") == 0
+    assert get_ledger().spent_by_provider()["gemini"] == pytest.approx(sum(
+        r[7] for r in get_ledger().rows_since(0) if r[2] in (NEON, HELIUM))) and get_ledger().spent_by_provider()["gemini"] > 0
+
+
+def test_a_batch_that_was_never_made_is_forgotten_and_its_units_sent_once_that_is_certain(world, later) -> None:
+    world.w.down = {NEON: 500}  # no clear answer, and Google lists no such batch
+    n = world.night().arms[NEON]["sent"]
+    assert n > 0 and world.night().in_flight == n  # it might still turn up
+    world.w.down = {}
+    later(24)
+    stats = world.night()
+    assert stats.arms[NEON]["dealt"] == stats.arms[NEON]["reviewed"] == n and _got(world) == _dealt(world)
+    assert get_ledger().reserved(br.LANE, provider="gemini") == 0
+
+
+def test_a_run_that_dies_between_the_send_and_its_answer_loses_no_batch(world, later, monkeypatch) -> None:
+    from auditor.llm_cache import ReviewCache
+
+    with monkeypatch.context() as m:
+        def die(*a: Any) -> None:
+            raise KeyboardInterrupt
+
+        m.setattr(ReviewCache, "rename_batch", die)
+        with pytest.raises(KeyboardInterrupt):
+            world.night()
+    taken = len(world.w.gemini)
+    assert taken == 1 and get_ledger().reserved(br.LANE, provider="gemini") > 0
+    ours = {p for m, p, _ in world.w.sent if m in (NEON, HELIUM)}
+    later(24)
+    world.night()
+    texts = [p for m, p, _ in world.w.sent if m in (NEON, HELIUM)]
+    assert ours and len(texts) == len(set(texts)) and set(_got(world)) == set(_dealt(world))
+
+
+def _no_reply(out: list[Any]) -> list[Any]:
+    return []
+
+
+def _nonsense(out: list[Any]) -> list[Any]:
+    for r in out:
+        r["response"]["candidates"][0]["content"]["parts"] = [{"text": "sorry"}]
+    return out
+
+
+def _unmetered(out: list[Any]) -> list[Any]:
+    for r in out:
+        del r["response"]["usageMetadata"]
+    return out
+
+
+@pytest.mark.parametrize("replies", [_no_reply, _nonsense])
+def test_a_batch_with_nothing_readable_is_charged_and_stops_its_provider_for_the_night(
+        world, later, caplog, replies: Any) -> None:
+    """M3: it cost $0 and was sent again every night."""
+    world.w.gemini_running = True
+    world.limits({"scan.outside_batch_max_wait_s": 1})
+    first = world.night()
+    world.w.gemini_running, world.w.replies = False, replies
+    n = len(world.w.gemini)
+    later(24)
+    (world.root / "open" / "new.py").write_text("\n\n".join(f"def new_{i}():\n    return {i}" for i in range(40)),
+                                                encoding="utf-8")
+    stats = world.night()
+    gemini = get_ledger().spent_by_provider()["gemini"]
+    estimate = sum(first.arms[m]["estimated_usd"] for m in (NEON, HELIUM))
+    assert gemini == pytest.approx(estimate, rel=0.01) if replies is _no_reply else gemini > 0
+    assert any(r.levelname == "ERROR" and "gets nothing tonight" in r.getMessage() for r in caplog.records)
+    assert len(world.w.gemini) == n and get_ledger().reserved(br.LANE, provider="gemini") == 0
+    # the units it was paid for wait for it; the ones never sent go to the others
+    paid = {r["key"] for r in _rows("deal_nights") if r["state"] == "running"}
+    last = {r["key"]: r for r in _rows("deal_nights")}
+    assert paid and {last[k]["state"] for k in paid} == {"deferred"}
+    new = [d for d in _rows("deals") if d["first"] in (NEON, HELIUM) and d["opted_in"] and d["key"] not in paid]
+    assert {d["reason"] for d in new} == {"", "offline"} and all(d["model"] not in (NEON, HELIUM) for d in new if d["reason"])
+    _adds_up(stats)
+
+
+def test_a_reply_without_its_usage_is_kept_and_charged_at_its_estimate(world, caplog) -> None:
+    world.w.replies = lambda out: _unmetered(out[:-1])  # and one reply missing
+    stats = world.night()
+    assert stats.cached_new == 118 and sum(stats.arms[m]["failed"] for m in (NEON, HELIUM)) == 2
+    assert get_ledger().spent_by_provider()["gemini"] == pytest.approx(
+        sum(stats.arms[m]["estimated_usd"] for m in (NEON, HELIUM)), rel=0.01)
+    assert any(r.levelname == "ERROR" and "are missing" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("one_model", [False, True])
+def test_all_the_batches_share_one_deadline(world, monkeypatch, one_model: bool) -> None:
+    """M4: six hours each, one after another, is longer than the run's service may take."""
+    import time
+
+    clock = [0.0]
+    monkeypatch.setattr(br, "time", SimpleNamespace(
+        time=time.time, monotonic=lambda: clock[0], sleep=lambda s: clock.__setitem__(0, clock[0] + 60)))
+    monkeypatch.setattr(br, "MAX_REQUESTS_PER_BATCH", 10)
+    world.w.claude_running = world.w.gemini_running = True
+    world.limits({"scan.batch_max_wait_s": 3600, "scan.outside_batch_max_wait_s": 600})
+    run = (lambda: br.prefetch_reviews(world.repos, poll_s=0)) if one_model else world.night
+    stats = run()
+    assert len(stats.batch_ids) >= 5 and 3600 <= clock[0] <= 3600 + 120
+    clock[0] = 0.0
+    run()  # the next run waits for the same batches first, inside its own deadline
+    assert clock[0] <= 3600 + 120
+
+
+def test_units_left_when_the_runs_time_is_up_wait_and_a_second_send_stays_inside_it(world, monkeypatch) -> None:
+    import time
+
+    clock = [0.0]
+    monkeypatch.setattr(br, "time", SimpleNamespace(
+        time=time.time, monotonic=lambda: clock[0], sleep=lambda s: clock.__setitem__(0, clock[0] + 60)))
+    world.limits({"scan.batch_max_wait_s": 3600})
+    post = world.w.post
+
+    def slow(url: str, **kw: Any) -> Any:
+        if "x.ai" in url:
+            clock[0] = 7200.0
+        return post(url, **kw)
+
+    monkeypatch.setattr(requests, "post", slow)
+    world.w.down = {GROK: 401}
+    stats = world.night()
+    assert stats.arms[GROK]["deferred"] == stats.arms[GROK]["dealt"] > 0 and stats.arms[GROK]["why"] == "the run's time is up"
+    _adds_up(stats)
+
+
+@pytest.mark.parametrize("tight", ["spend.providers.xai_usd", "spend.finder_night_usd.xai"])
+def test_groks_parallel_holds_do_not_end_its_night_early(world, monkeypatch, tight: str) -> None:
+    """Each call holds its worst case, many times its cost. A budget is spent when it refuses a call on its own."""
+    import time
+
+    dealt = world.night(dry_run=True).arms[GROK]
+    worst = outside_models.MAX_OUTPUT_TOKENS * 6 / 1e6
+    # room for the worst case of two or three calls beside what they all cost, not of eight
+    room = max(dealt["dealt_usd"], dealt["dealt"] * 0.005 + 2.5 * worst)
+    assert room < 5 * worst and dealt["dealt"] > 5
+    world.limits({tight: room})
+    post = world.w.post
+
+    def slow(url: str, **kw: Any) -> Any:
+        if "x.ai" in url:
+            time.sleep(0.1)  # so that calls overlap
+        return post(url, **kw)
+
+    monkeypatch.setattr(requests, "post", slow)
+    stats = world.night()
+    a = stats.arms[GROK]
+    assert (a["reviewed"], a["delegated"], a["failed"], a["why"]) == (a["dealt"], 0, 0, "") and stats.errored == 0
+
+
+def test_with_no_model_left_the_units_wait(world) -> None:
+    world.w.down = dict.fromkeys(CLAUDE, 529)
+    stats = world.night()
+    want, got = _dealt(world), _got(world)
+    assert set(got) == {t for t in want if t.startswith("open_")} and set(got.values()) <= {GROK, NEON, HELIUM}
+    closed = [rs[0]["ends"] for t, rs in _by_text(world).items() if t.startswith("closed_")]
+    assert len(closed) == 60 and all(e[0][0] == "deferred" and e[0][1] for e in closed)
+    assert stats.deferred_for_budget == 60
+    _adds_up(stats)
+    world.w.down = {}
+    world.night()
+    assert {t: m for t, m in _got(world).items() if t.startswith("closed_")} == {
+        t: m for t, m in want.items() if t.startswith("closed_")}  # each its own model, as if nothing had happened
+
+
+def test_a_night_stays_inside_the_lanes_budget_with_the_units_handed_over(world) -> None:
+    for i in range(0, 60, 4):
+        (world.root / "open" / f"m{i}.py").write_text(f"password_{i} = {i}\n", encoding="utf-8")
+    world.limits({"spend.finder_night_usd.xai": None})
+    whole = world.night(dry_run=True)
+    cap = whole.estimated_usd / 2
+    world.limits({"spend.lanes.audit_batch_usd": cap})
+    dry = world.night(dry_run=True)
+    assert 0 < dry.estimated_usd <= cap and dry.deferred_for_budget > 0
+    stats = world.night()
+    got = _got(world)
+    assert sum("password" in t for t in got) == 15 and len(got) == 120 - stats.deferred_for_budget  # risky ones first
+    _adds_up(stats)
+    states = [e[0][0] for rs in _by_text(world).values() for e in [rs[0]["ends"]]]
+    assert states.count("deferred") == stats.deferred_for_budget  # not "delegated": nobody did them
 
 
 def _rows(table: str) -> list[dict[str, Any]]:
@@ -273,37 +679,46 @@ def _rows(table: str) -> list[dict[str, Any]]:
 
 
 def test_every_unit_dealt_is_recorded_with_how_each_night_ended_for_it(world) -> None:
-    """What the models' comparison is read from. An arm that runs out reviews the risky units first, so without the
-    units it left, and which were risky, it would be judged on a different set than the others."""
+    """What the models' comparison is read from. Without the units a model left, and who did them instead, it would be
+    judged on a different set than the others."""
     for i in range(0, 60, 4):
         (world.root / "open" / f"m{i}.py").write_text(f"password_{i} = {i}\n", encoding="utf-8")
     world.night(dry_run=True)
     assert _rows("deals") == _rows("deal_nights") == []
-    world.w.down, world.w.gemini_running = {GROK, CLAUDE[1]}, True
+    world.w.down, world.w.gemini_running = {GROK: 400, CLAUDE[1]: 500}, True  # requests it won't take; maybe sent
     world.limits({"scan.outside_batch_max_wait_s": 1, "spend.finder_night_usd.gemini": 0.2})
     stats = world.night()
     deals, first = {d["key"]: d for d in _rows("deals")}, _rows("deal_nights")
+    own = {k: d for k, d in deals.items() if d["reason"] in ("", "not_opted_in")}
     texts = {t: m for t, m in _dealt(world).items()}
-    assert len(deals) == len(first) == len({r["key"] for r in first}) == 120  # sent or not, one row each
-    assert sorted(d["model"] for d in deals.values()) == sorted(texts.values())
-    assert sum(d["risky"] for d in deals.values()) == 15 == sum(t.startswith("password") for t in texts)
-    assert sorted(d["chars"] for d in deals.values()) == sorted(
+    assert len(own) == 120 and len(deals) == len(first) == len({r["key"] for r in first}) > 120  # sent or not
+    assert sorted(d["model"] for d in own.values()) == sorted(texts.values())
+    assert sum(d["risky"] for d in own.values()) == 15 == sum(t.startswith("password") for t in texts)
+    assert sorted(d["chars"] for d in own.values()) == sorted(
         len(u.raw_text) for r in world.repos for f in br.scan_repo(r) for u in br.extract_code_units(r.name, f))
+    _adds_up(stats)
     for m, a in stats.arms.items():
         ends = [r for r in first if deals[r["key"]]["model"] == m]
-        for state in ("deferred", "reviewed", "failed", "running"):
+        for state in ("deferred", "delegated", "reviewed", "failed", "running"):
             assert sum(r["state"] == state for r in ends) == a[state], (m, state)
-        assert all(r["why"] for r in ends if r["state"] in ("deferred", "failed")), m
-    assert {r["state"] for r in first} == {"deferred", "reviewed", "failed", "running"}
+        assert all(r["why"] for r in ends if r["state"] in ("deferred", "delegated", "failed")), m
+    assert {r["state"] for r in first} == {"deferred", "delegated", "reviewed", "failed", "running"}
+    handed = {d["unit"] for k, d in deals.items() if k not in own}
+    assert handed == {deals[r["key"]]["unit"] for r in first if r["state"] == "delegated"}
 
-    world.w.down, world.w.gemini_running = set(), False
+    world.w.down, world.w.gemini_running = {}, False
     world.limits({"spend.finder_night_usd.gemini": 50})
     world.night()
     rows = _rows("deal_nights")
-    assert rows[:120] == first  # append-only
-    owed = {r["key"] for r in first if r["state"] != "reviewed"}
-    assert {r["key"] for r in rows[120:]} == owed and len(rows) == 120 + len(owed)
-    assert {r["state"] for r in rows[120:]} == {"reviewed"}
+    n = len(first)
+    assert rows[:n] == first  # append-only
+    done = {deals[r["key"]]["unit"] for r in first if r["state"] == "reviewed"}
+    later = {r["key"]: r["state"] for r in rows[n:]}
+    assert len(later) == len(rows) - n and set(later.values()) == {"reviewed"}
+    assert {deals[k]["unit"] for k in later} == {d["unit"] for d in own.values()} - done
+    # what was still running is read under the model that has it; the rest go to their own
+    running = {r["key"] for r in first if r["state"] == "running"}
+    assert set(later) - running <= set(own)
     again = {d["key"]: d for d in _rows("deals")}
     assert {k: d["dealt_at"] for k, d in again.items()} == {k: d["dealt_at"] for k, d in deals.items()}
 
@@ -334,7 +749,7 @@ def test_a_budget_is_cut_at_the_first_unit_that_does_not_fit(world) -> None:
     # what is left at the big one would pay for a small one, and not for it
     world.limits({"spend.finder_night_usd.xai": small * (big + 1.2)})
     arm = world.night(dry_run=True).arms[GROK]
-    assert arm["dealt"] == len(order) and arm["dealt"] - arm["deferred"] == big
+    assert arm["dealt"] == len(order) and arm["dealt"] - arm["delegated"] == big
 
 
 def test_a_gemini_batch_still_running_is_read_the_next_night_and_not_sent_twice(world) -> None:
@@ -402,9 +817,31 @@ def test_a_timed_out_xai_call_is_charged_and_not_repeated(world, monkeypatch) ->
 
     monkeypatch.setattr(outside_models, "with_retries", with_retries)
     with pytest.raises(requests.ReadTimeout):
-        outside_models.xai_review(GROK, "medium", "open", "p" * 350, lane=br.LANE, note="n", post=slow)
+        outside_models.xai_review(GROK, "medium", "open", "p" * 350, lane=br.LANE, note="n", post=slow,
+                                  review_key="the-unit")
     assert len(calls) == 1
     assert get_ledger().rows_since(0)[0][7] == pytest.approx((100 * 2 + outside_models.MAX_OUTPUT_TOKENS * 6) / 1e6)
+    assert _keys()[0].startswith("xai:") and _keys()[0].endswith(":the-unit")
+
+
+def _keys() -> list[str]:
+    with get_ledger()._conn as conn:
+        return [r[0] for r in conn.execute("SELECT request_key FROM spend ORDER BY rowid")]
+
+
+def test_every_xai_charge_names_its_unit_and_a_unit_asked_twice_is_charged_twice(world) -> None:
+    """What splits Grok's cost between its own units and the ones it took over."""
+    world.w.down = {NEON: 503, HELIUM: 503}
+    stats = world.night()
+    assert stats.arms[GROK]["taken"] > 0
+    charged = [k.split(":") for k in _keys() if k and k.startswith("xai:")]
+    assert sorted(k for _, _, k in charged) == sorted(d["key"] for d in _rows("deals") if d["model"] == GROK)
+    assert len({u for _, u, _ in charged}) == len(charged) == stats.arms[GROK]["sent"]
+    before = get_ledger().spent(br.LANE)
+    for _ in range(2):
+        outside_models.xai_review(GROK, "medium", "open", "p", lane=br.LANE, note="n", review_key="same")
+    each = (1000 * 2 + 500 * 6) / 1e6
+    assert get_ledger().spent(br.LANE) - before == pytest.approx(2 * each)
 
 
 class _Recorded(Exception):

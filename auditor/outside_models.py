@@ -33,6 +33,7 @@ import logging
 import os
 import re
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,8 +41,9 @@ from typing import Any
 
 import requests
 
-from auditor import model_scope, secret_screen
+from auditor import model_outage, model_scope, secret_screen
 from auditor.fsutil import atomic_write_text
+from auditor.model_outage import NoKey
 from auditor.providers import api_key, billed_tokens, cached_tokens, free_tier, key_var, provider_of
 from auditor.retry import with_retries
 from auditor.spend_ledger import cost_usd, get_ledger
@@ -229,7 +231,7 @@ def post_chat(model: str, body: dict[str, Any], *, post: Callable[..., Any] | No
     ``conductor.llm.tool_turn``)."""
     provider = provider_of(model)
     if not (key := api_key(provider)):
-        raise RuntimeError(f"{key_var(provider)} is not set")
+        raise NoKey(f"{key_var(provider)} is not set")
     return _answer(lambda: (post or requests.post)(
         ENDPOINTS[provider], json=body, timeout=600,
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"}), model)
@@ -257,7 +259,7 @@ class GeminiBatches:
 
     def _headers(self) -> dict[str, str]:
         if not (key := api_key("gemini")):
-            raise RuntimeError(f"{key_var('gemini')} is not set")
+            raise NoKey(f"{key_var('gemini')} is not set")
         return {"x-goog-api-key": key, "Content-Type": "application/json"}
 
     @staticmethod
@@ -271,12 +273,32 @@ class GeminiBatches:
                                  "thinkingConfig": {"thinkingLevel": effort.upper()}}}}
 
     def create(self, model: str, requests_: list[dict[str, Any]], name: str) -> str:
-        """Send one batch and return its id (``batches/…``). Sent once: a retry after a lost answer could pay twice."""
+        """Send one batch and return its id (``batches/…``). Sent again only when the first send proves it was not
+        taken (``model_outage.never_sent``): a retry after a lost answer could pay twice."""
         body = {"batch": {"displayName": name, "inputConfig": {"requests": {"requests": requests_}}}}
-        resp = (self._post or requests.post)(f"{GEMINI}/models/{model}:batchGenerateContent", json=body,
-                                             headers=self._headers(), timeout=300)
-        resp.raise_for_status()
-        return str(resp.json()["name"])
+
+        def once() -> str:
+            resp = (self._post or requests.post)(f"{GEMINI}/models/{model}:batchGenerateContent", json=body,
+                                                 headers=self._headers(), timeout=300)
+            resp.raise_for_status()
+            return str(resp.json()["name"])
+
+        return with_retries(once, retries=4, base_delay_s=5.0, what=f"{model} batch",
+                            retry_if=lambda exc: model_outage.never_sent(exc) and not model_outage.refused(exc))
+
+    def find(self, name: str) -> str:
+        """The id of the batch sent as *name*, or "" when the API lists none. Raises when it can't be listed."""
+        token = ""
+        for _ in range(20):
+            url = f"{GEMINI}/batches?pageSize=100{f'&pageToken={token}' if token else ''}"
+            page = _answer(lambda url=url: (self._get or requests.get)(url, headers=self._headers(), timeout=300),
+                           "gemini batches")
+            for op in page.get("operations") or []:
+                if (op.get("metadata") or {}).get("displayName") == name:
+                    return str(op["name"])
+            if not (token := str(page.get("nextPageToken") or "")):
+                return ""
+        raise RuntimeError(f"more than 20 pages of gemini batches, and {name} not among them")
 
     def _operation(self, batch_id: str) -> dict[str, Any]:
         return _answer(lambda: (self._get or requests.get)(f"{GEMINI}/{batch_id}", headers=self._headers(), timeout=300),
@@ -287,7 +309,8 @@ class GeminiBatches:
         meta = op.get("metadata") or {}
         ended = bool(op.get("done")) or meta.get("state") in GEMINI_ENDED
         waiting = int((meta.get("batchStats") or {}).get("pendingRequestCount") or 0)
-        return SimpleNamespace(processing_status="ended" if ended else "in_progress",
+        failed = bool(op.get("error")) or meta.get("state") in GEMINI_ENDED - {"BATCH_STATE_SUCCEEDED"}
+        return SimpleNamespace(processing_status="ended" if ended else "in_progress", billed=ended and not failed,
                                request_counts=SimpleNamespace(processing=waiting))
 
     def results(self, batch_id: str) -> Iterator[Any]:
@@ -319,26 +342,28 @@ class GeminiBatches:
 
 # ── xAI: one call per unit ───────────────────────────────────────────────────
 
-def xai_review(model: str, effort: str, repo: str, prompt: str, *, lane: str, note: str,
+def xai_review(model: str, effort: str, repo: str, prompt: str, *, lane: str, note: str, review_key: str,
                post: Callable[..., Any] | None = None) -> tuple[str, float]:
-    """One review by an xAI model: (its text, USD). Checked and held against the caps first, recorded after."""
+    """One review by an xAI model: (its text, USD). Checked and held against the caps first, recorded after, under
+    ``xai:<a fresh id>:<review_key>``: the cost of each unit can be told apart, and a unit sent again is charged again."""
     model_scope.check(repo, model)
     ledger = get_ledger()
     ledger.check(lane, model)
     body = {"model": model, "max_tokens": MAX_OUTPUT_TOKENS, "reasoning_effort": effort,
             "messages": [{"role": "user", "content": secret_screen.screen_request(prompt, where=note)}]}
     guess = int(len(prompt) / 3.5)
+    key = f"xai:{uuid.uuid4().hex}:{review_key}"
     with ledger.hold(lane, cost_usd(model, guess, MAX_OUTPUT_TOKENS), model=model):
         try:
             data = post_chat(model, body, post=post)
         except requests.ReadTimeout:  # sent, so it may be billed: charged in full, and not sent again tonight
             ledger.record_usage_or_refuse(lane, model, {"input_tokens": guess, "output_tokens": MAX_OUTPUT_TOKENS},
-                                          note=f"{note} (timed out, worst case)")
+                                          note=f"{note} (timed out, worst case)", key=key)
             raise
         usage = data.get("usage") or {}
         tin, tout = billed_tokens(usage)
         cached = cached_tokens(usage)
         usd = ledger.record_usage_or_refuse(lane, model, {
-            "input_tokens": tin - cached, "cache_read_input_tokens": cached, "output_tokens": tout}, note=note)
+            "input_tokens": tin - cached, "cache_read_input_tokens": cached, "output_tokens": tout}, note=note, key=key)
     choice = (data.get("choices") or [{}])[0]
     return str((choice.get("message") or {}).get("content") or ""), usd

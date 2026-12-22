@@ -36,7 +36,7 @@ from typing import Any
 
 import yaml
 
-from auditor import model_scope
+from auditor import model_outage, model_scope
 from auditor.providers import is_outside
 from auditor.spend_ledger import BudgetExceeded
 from conductor.chat_messages import ChatMessages
@@ -133,7 +133,8 @@ def run_tool_loop(
     lane: str = LANE,
     note: str = "",
 ) -> WorkerResult:
-    """Run *task* as a tool-use loop on *model*; returns its WorkerResult with ``trace`` set."""
+    """Run *task* as a tool-use loop on *model*; returns its WorkerResult with ``trace`` set. ``trace["out"]`` says why
+    the model is out (``auditor/model_outage.py``) when that kept it from answering at all, else it is empty or absent."""
     budget = budget or load_budget()
     note = note or f"{task.mission}:{task.id}"
     trace: dict[str, Any] = {"model": model.split("/", 1)[-1], "effort": effort or "", "calls": [], "turns": [],
@@ -244,6 +245,7 @@ def run_tool_loop(
         # same PARTIAL path as a turn or tool-byte cap: FAILED here drops every finding already gathered.
         trace["budget_hit"] = "cost"
         if last is None:
+            trace["out"] = model_outage.out(exc)
             return done(WorkerResult(task_id=task.id, status="FAILED", summary=str(exc), escalate_reason=str(exc)))
         return finish(last, partial=True)
     except Exception as exc:  # an API or tool failure is this task's FAILED result
@@ -251,4 +253,6 @@ def run_tool_loop(
         # The wrap-up turn itself failed after a budget was already spent: keep what the loop gathered.
         if trace["budget_hit"] and last is not None:
             return finish(last, partial=True)
+        if last is None:  # nothing was answered, so another model may take the task (conductor/weekly_hunt.py)
+            trace["out"] = model_outage.out(exc)
         return done(WorkerResult(task_id=task.id, status="FAILED", summary=str(exc), escalate_reason=str(exc)))

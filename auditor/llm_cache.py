@@ -109,7 +109,8 @@ def legacy_review_key(*, provider: str, model: str, effort: str, instructions: s
 
 # How a night ended for a unit a mix dealt. deferred: not sent (out of budget, no key, a send that failed). sent: sent, but
 # what came of it wasn't read. running: its batch had not ended. A unit read back on a later night gets a row then.
-DEAL_STATES = ("deferred", "sent", "reviewed", "failed", "running")
+# delegated: its model was out, so another took it the same night; how that ended is under the other model's key.
+DEAL_STATES = ("deferred", "sent", "reviewed", "failed", "running", "delegated")
 DEAL_NIGHTS_DAYS = 90  # longer than any comparison runs
 
 
@@ -250,9 +251,10 @@ class ReviewCache:
     def add_deals(self, rows: Iterable[dict[str, Any]]) -> None:
         """Record each unit a night dealt, sent or not, under the review key it has with its model: ``key``, ``unit``,
         ``repo``, ``mix``, ``model``, ``effort``, ``first`` (the model the hash gave it), ``reason`` (why that isn't
-        ``model``, or ""), ``opted_in`` (every model of the mix may see the repo: a comparison between them counts only
+        ``model``: ``not_opted_in``, or ``exhausted`` or ``offline`` when it was handed over, or ""), ``opted_in`` (every model of the mix may see the repo: a comparison between them counts only
         these), ``risky`` (security-relevant units go first, so a model that runs out reviews more of them) and
-        ``chars``. A unit dealt again keeps the time it was first dealt."""
+        ``chars``. A unit dealt again keeps the time it was first dealt. A unit handed over has a row under each
+        model's key, with the same ``unit`` and ``first``."""
         cols = ("key", "unit", "repo", "mix", "model", "effort", "first", "reason", "opted_in", "risky", "chars")
         now = time.time()
         with self._lock, self._conn:
@@ -305,6 +307,18 @@ class ReviewCache:
                                    [(batch_id, k, notes.get(k, "")) for k in keys])
             self._conn.commit()
 
+    def rename_batch(self, old: str, new: str) -> None:
+        """Give a batch recorded before it was sent the id the provider gave it."""
+        with self._lock, self._conn:
+            for table in ("batches", "batch_keys"):
+                self._conn.execute(f"UPDATE {table} SET batch_id = ? WHERE batch_id = ?", (new, old))
+
+    def drop_batch(self, batch_id: str) -> None:
+        """Forget a batch that was recorded and never made."""
+        with self._lock, self._conn:
+            for table in ("batches", "batch_keys"):
+                self._conn.execute(f"DELETE FROM {table} WHERE batch_id = ?", (batch_id,))
+
     def batch_request_keys(self, batch_id: str) -> list[str]:
         with self._lock:
             rows = self._conn.execute("SELECT custom_id FROM batch_keys WHERE batch_id = ?", (batch_id,)).fetchall()
@@ -316,12 +330,14 @@ class ReviewCache:
                                       (batch_id,)).fetchall()
         return {r[0]: r[1] for r in rows if r[1]}
 
-    def pending_batches(self, lane: str | None = None) -> list[str]:
-        """Batches not harvested yet, oldest first; with *lane*, only that lane's."""
+    def pending_batches(self, lane: str | None = None, *, before: float | None = None) -> list[str]:
+        """Batches not harvested yet, oldest first; with *lane*, only that lane's; with *before*, only those recorded
+        before that time."""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT batch_id FROM batches WHERE harvested = 0 AND (? IS NULL OR lane = ?) ORDER BY created_at",
-                (lane, lane),
+                "SELECT batch_id FROM batches WHERE harvested = 0 AND (? IS NULL OR lane = ?) "
+                "AND (? IS NULL OR created_at < ?) ORDER BY created_at",
+                (lane, lane, before, before),
             ).fetchall()
         return [r[0] for r in rows]
 

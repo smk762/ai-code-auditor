@@ -1810,7 +1810,7 @@ def emit_packs_from_worker_results(
             continue
         handoff = str(Path(output_dir) / "conductor" / run_id / f"{task.id}.json")
         trace = getattr(result, "trace", None) or {}
-        found_by = {k: trace[k] for k in ("model", "effort", "mix", "opted_in") if k in trace}
+        found_by = {k: trace[k] for k in ("model", "effort", "mix", "first", "reason", "opted_in") if k in trace}
         for finding in findings:
             pack = build_pack_from_worker_finding(
                 finding,
