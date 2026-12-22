@@ -196,6 +196,16 @@ test.describe("what is down", () => {
     await expect(page.locator(".alert-bar")).toHaveCount(0);
   });
 
+  test("the tab's token goes with the read when there is one, and is never asked for", async ({ page }) => {
+    const alerts = () => page.waitForRequest((r) => new URL(r.url()).pathname === "/audit/alerts.json");
+    const [without] = await Promise.all([alerts(), page.goto("/ui/timers")]);
+    expect(without.headers()["x-api-token"]).toBeUndefined();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await page.evaluate(() => sessionStorage.setItem("ai-audit-token", "mine"));
+    const [withIt] = await Promise.all([alerts(), page.reload()]);
+    expect(withIt.headers()["x-api-token"]).toBe("mine");
+  });
+
   test("an API that can't answer is never all clear", async ({ page, api }) => {
     api.answer("/audit/alerts.json", { status: 502, json: { detail: "bad gateway" } });
     await page.goto("/ui/timers");

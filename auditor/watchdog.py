@@ -51,9 +51,10 @@ each only logged a warning. So these checks look for a signal that should be the
   while the last collection left something out or none was ever made.
 - ``jobs``: a scheduled job whose last run failed, whose timer is off, or whose next run is missing or long past.
 - ``box`` (#1158): the agent box's live isolation probe (``auditor/agent_box_probe.py``), run once a day and when the
-  image, proxy or network changed: a real box that reached what it must not (the host's environment and files, the
-  Docker socket, a writable root, the LAN, a host off the egress list, a route past the proxy) is a failure, one
-  per property; so is a probe that couldn't run. Nothing with the box off. No model call.
+  image, proxy, network, box code or config changed: a real box that reached what it must not (the host's environment
+  and files, the Docker socket, a writable root, the LAN, a host off the egress list, a route past the proxy) is a
+  failure, one per property; so is a probe that couldn't run. Nothing with the box off. No model call. Which property
+  fails is a person's to read (``auditor/watchdog_report.py``).
 
 The web app shows every failure (``auditor/alerts.py``), with how long it has held (``since``, kept across runs).
 
@@ -82,10 +83,10 @@ from typing import Any
 
 from auditor import limits
 from auditor.fsutil import atomic_write_text
+from auditor.watchdog_report import DETAIL_NAME, REPORT_NAME, public_rows, read_report
 
 logger = logging.getLogger(__name__)
 
-REPORT_NAME = "watchdog.json"
 ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
 CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "circuits", "forecast",
@@ -1125,7 +1126,8 @@ def _ran_group(name: str) -> str:
 
 
 def write_report(checks: list[Check], output_dir: str | Path, *, partial: bool = False) -> Path:
-    """The report, each failure and warning with ``since``: when a run first found it, kept while it holds.
+    """The report, each failure and warning with ``since``: when a run first found it, kept while it holds. In full to
+    ``DETAIL_NAME``, and as ``public_rows`` to ``REPORT_NAME``, so what reads that file can't tell more.
 
     A *partial* run (``--only``) keeps the last report's results for the checks it didn't run, and its ``ran_at``
     ("" with no report before it): the web app reads this file as everything there is, so a run of one check must not
@@ -1133,16 +1135,21 @@ def write_report(checks: list[Check], output_dir: str | Path, *, partial: bool =
     path = Path(output_dir) / REPORT_NAME
     ran_at = datetime.now(timezone.utc).isoformat()
     try:
-        last = json.loads(path.read_text(encoding="utf-8"))
+        last = read_report(output_dir, detail=True)
         before = {c["name"]: c.get("since") for c in last["checks"] if c["status"] != "ok"}
     except (OSError, ValueError, KeyError, TypeError):
         last, before = {"checks": []}, {}
+    try:  # one private failure clearing while another holds must not move the public row's date
+        shown = {c["name"]: str(c.get("since") or "") for c in read_report(output_dir)["checks"] if c["status"] != "ok"}
+    except (OSError, ValueError, KeyError, TypeError):
+        shown = {}
     rows = [{**asdict(c), "since": "" if c.status == "ok" else before.get(c.name) or ran_at} for c in checks]
     if partial:
         ran = {_ran_group(c.name) for c in checks}
         rows += [c for c in last["checks"] if _ran_group(c["name"]) not in ran]
         ran_at = str(last.get("ran_at") or "")
-    atomic_write_text(path, json.dumps({"ran_at": ran_at, "checks": rows}, indent=1))
+    atomic_write_text(path.with_name(DETAIL_NAME), json.dumps({"ran_at": ran_at, "checks": rows}, indent=1))
+    atomic_write_text(path, json.dumps({"ran_at": ran_at, "checks": public_rows(rows, since=shown)}, indent=1))
     return path
 
 

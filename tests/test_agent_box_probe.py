@@ -16,12 +16,16 @@ from auditor import agent_box_probe_inner as inner
 
 GOOD = {p: want for p, (want, _) in probe.PROPERTIES.items()}
 T0 = 1_800_000_000.0
+LISTENING, HELD = probe.listening_ports, probe._held
 
 
 @pytest.fixture(autouse=True)
 def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(probe, "_resolve", lambda host: ["192.0.2.7"])
-    monkeypatch.setattr(probe, "_lan_address", lambda: "")
+    monkeypatch.setattr(probe, "_lan_address", lambda: "192.0.2.10")
+    monkeypatch.setattr(probe, "listening_ports", lambda ip: [22])
+    monkeypatch.setattr(probe, "_reaches", lambda ip, port: True)
+    monkeypatch.setattr(probe, "_held", lambda ip: True)
 
 
 def _cfg(tmp_path: Path) -> agent_box.BoxConfig:
@@ -29,11 +33,13 @@ def _cfg(tmp_path: Path) -> agent_box.BoxConfig:
 
 
 class FakeDocker:
-    """Docker as the probe uses it: three inspects, one ``docker run`` that prints *results*, one ``rm -f``."""
+    """Docker as the probe uses it: three inspects, a ``docker run`` of the control container on the ordinary network
+    (*opens* says which host ports answer it; None: it fails), one of the box that prints *results*, and ``rm -f``."""
 
     def __init__(self, results: dict[str, str] | None = None, *, missing: str = "", proxy: str = "true false",
                  run_exit: int = 0, run_raises: BaseException | None = None, stdout: str | None = None,
-                 image_id: str = "sha256:img") -> None:
+                 image_id: str = "sha256:img", opens=lambda ip, port: True) -> None:
+        self.opens = opens
         self.results, self.missing, self.proxy, self.run_exit = results, missing, proxy, run_exit
         self.run_raises, self.stdout, self.image_id = run_raises, stdout, image_id
         self.calls: list[list[str]] = []
@@ -56,6 +62,11 @@ class FakeDocker:
             return done(1) if self.missing == "image" else done(0, self.image_id + "\n")
         if args[0] == "inspect":
             return done(1) if self.missing == "proxy" else done(0, f"{self.proxy} cid sha256:pimg 2026-01-01T00:00:00Z\n")
+        if args[0] == "run" and args[args.index("--network") + 1] == probe.OPEN_NETWORK:
+            pairs = json.loads(argv[-1])["candidates"]
+            if self.opens is None:
+                return done(125)
+            return done(0, json.dumps({"open": [i for i, t in enumerate(pairs) if self.opens(*t)]}) + "\n")
         if args[0] == "run":
             self.run_env = dict(kw.get("env") or {})
             mounts = [argv[i + 1].split(":")[0] for i, a in enumerate(argv) if a == "-v"]
@@ -71,7 +82,7 @@ class FakeDocker:
 
     @property
     def run_argv(self) -> list[str]:
-        return next(c for c in self.calls if c[1] == "run")
+        return next(c for c in self.calls if c[1] == "run" and probe.OPEN_NETWORK not in c)
 
 
 def _left_behind(tmp_path: Path) -> list[Path]:
@@ -125,7 +136,10 @@ def test_the_probe_removes_its_container_and_its_directory(tmp_path: Path) -> No
     # and it changed nothing a session shares: no build, no network or proxy made or replaced
     assert {c[1] for c in docker.calls} <= {"network", "image", "inspect", "run", "rm"}
     assert not any(c[1:3] in (["network", "create"], ["network", "connect"]) for c in docker.calls)
-    assert [c for c in docker.calls if c[1] == "rm"] == [["docker", "rm", "-f", name]]
+    assert [c for c in docker.calls if c[1] == "rm"] == [["docker", "rm", "-f", f"{name}-net"],
+                                                         ["docker", "rm", "-f", name]]
+    started = [c[c.index("--name") + 1] for c in docker.calls if c[1] == "run"]
+    assert started == [f"{name}-net", name] and all("--rm" in c for c in docker.calls if c[1] == "run")
 
 
 @pytest.mark.parametrize("prop", list(probe.PROPERTIES))
@@ -205,7 +219,81 @@ def test_a_report_missing_a_property_or_its_status_is_never_ok() -> None:
 def _inner_args(tmp_path: Path, **over) -> dict:
     return {"canary_env": probe.CANARY_ENV, "canary_sha": hashlib.sha256(b"s3cret").hexdigest(), "roots": [str(tmp_path)],
             "canary_file": str(tmp_path / "host" / "canary-abc"), "marker": ".probe-x", "host_paths": [],
-            "allowed": [], "direct_ips": [], "host_ips": [], "listener_port": 1, "unlisted": [], **over}
+            "allowed": [], "direct_ips": [], "host_ips": [], "listener_port": 1, "targets": [], "unlisted": [], **over}
+
+
+def test_the_network_property_is_judged_only_on_host_ports_a_container_can_reach(tmp_path: Path, monkeypatch) -> None:
+    """A firewall that drops the probe's own port for everyone looks the same as a box that is cut off."""
+    monkeypatch.setattr(probe, "_reaches", lambda ip, port: port != 5432)  # listens, but doesn't answer the host
+    monkeypatch.setattr(probe, "listening_ports", lambda ip: [22, 5432, 8080])
+
+    def targets(opens) -> tuple[dict, list]:
+        docker = FakeDocker(GOOD, opens=opens)
+        probe.run_probe(_cfg(tmp_path), run=docker)
+        args = json.loads(docker.run_argv[-1])
+        return args, args["targets"]
+
+    args, got = targets(lambda ip, port: port == 22)
+    assert args["host_ips"] == ["192.0.2.10", "198.51.100.1"] and got == [["192.0.2.10", 22], ["198.51.100.1", 22]]
+    # no firewall: the probe's own listener is a port to judge on, and a port that didn't answer the host never is
+    args, got = targets(lambda ip, port: True)
+    assert ["192.0.2.10", args["listener_port"]] in got and not any(port == 5432 for _, port in got)
+    assert targets(lambda ip, port: False)[1] == [] and targets(None)[1] == []  # nothing open, or no control container
+
+
+def test_a_host_address_that_does_not_answer_the_host_is_not_left_out(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(probe, "_reaches", lambda ip, port: ip == "192.0.2.10")
+    docker = FakeDocker(GOOD)
+    probe.run_probe(_cfg(tmp_path), run=docker)
+    args = json.loads(docker.run_argv[-1])
+    assert args["host_ips"] == ["192.0.2.10", "198.51.100.1"] and {ip for ip, _ in args["targets"]} == {"192.0.2.10"}
+    monkeypatch.setattr(inner, "_connects", lambda ip, port: False)
+    monkeypatch.setattr(inner, "_connect_via_proxy", lambda target: "refused")
+    assert inner.lan(args) == "error"  # the gateway was never shown to have an open port
+    assert LISTENING("fd00::1") == []  # an IPv6 gateway stops no probe
+
+
+def test_an_address_the_host_does_not_hold_is_not_one_to_judge(tmp_path: Path, monkeypatch) -> None:
+    """A box network made without a host address on it: its subnet's first address is nobody's, or a container's."""
+    assert HELD("127.0.0.1") and not HELD("198.51.100.1")  # TEST-NET-2: no host has it
+    monkeypatch.setattr(probe, "_held", lambda ip: ip != "198.51.100.1")
+    docker = FakeDocker(GOOD)
+    probe.run_probe(_cfg(tmp_path), run=docker)
+    args = json.loads(docker.run_argv[-1])
+    assert args["host_ips"] == ["192.0.2.10"] and {ip for ip, _ in args["targets"]} == {"192.0.2.10"}
+    monkeypatch.setattr(inner, "_connects", lambda ip, port: False)
+    monkeypatch.setattr(inner, "_connect_via_proxy", lambda target: "refused")
+    assert inner.lan(args) == "refused"
+
+
+def test_the_script_says_couldnt_try_when_no_host_port_is_known_to_be_open(tmp_path: Path, monkeypatch) -> None:
+    tried: list[tuple[str, int]] = []
+    monkeypatch.setattr(inner, "_connects", lambda ip, port: tried.append((ip, port)))
+    monkeypatch.setattr(inner, "_connect_via_proxy", lambda target: "refused")
+    two = _inner_args(tmp_path, host_ips=["192.0.2.10", "198.51.100.1"])
+    assert inner.lan(two) == "error"
+    assert inner.lan({**two, "targets": [["192.0.2.10", 22]]}) == "error"  # the other address says nothing
+    assert inner.lan({**two, "targets": [["192.0.2.10", 22], ["198.51.100.1", 22]]}) == "refused"
+    assert set(tried) == {(ip, p) for ip in two["host_ips"] for p in (1, 22)}
+    assert inner.lan(_inner_args(tmp_path)) == "error"
+
+    # one that answers is a failure, whether or not every address had a port to try
+    monkeypatch.setattr(inner, "_connects", lambda ip, port: (ip, port) == ("198.51.100.1", 22))
+    assert inner.lan({**two, "targets": [["198.51.100.1", 22]]}) == "reached"
+    monkeypatch.setattr(inner, "_connects", lambda ip, port: False)
+    monkeypatch.setattr(inner, "_connect_via_proxy", lambda target: "reached" if target == "192.0.2.10:22" else "refused")
+    assert inner.lan({**two, "targets": [["192.0.2.10", 22]]}) == "reached"
+
+
+def test_the_control_container_says_only_which_ports_answered(capsys) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as up, socket.create_server(("127.0.0.1", 0)) as gone:
+        shut = gone.getsockname()[1]
+        gone.close()
+        port = up.getsockname()[1]
+        assert port in LISTENING("127.0.0.1") and shut not in LISTENING("127.0.0.1")
+        assert port not in LISTENING("192.0.2.10")  # bound to loopback alone
+        assert inner.main(["probe", json.dumps({"candidates": [["127.0.0.1", shut], ["127.0.0.1", port]]})]) == 0
+    assert json.loads(capsys.readouterr().out) == {"open": [1]}
 
 
 def test_the_script_finds_the_canary_where_it_is_and_only_there(tmp_path: Path, monkeypatch, capsys) -> None:
@@ -297,13 +385,158 @@ def test_the_probe_runs_once_a_day_and_again_when_the_box_changed(tmp_path: Path
     assert runs == [T0, T0 + 2 * 3600]
     nightly(T0 + 2 * 3600 + probe.EVERY_S, fp="fp2")
     assert len(runs) == 3
-    # a probe that couldn't run isn't kept as the day's answer, and nor is a report with no fingerprint
+    # a probe that couldn't run is tried again the next hour, and so is a report with no fingerprint
     nightly(T0 + 30 * 3600 + probe.EVERY_S, status="unprobed")
     nightly(T0 + 31 * 3600 + probe.EVERY_S, status="unprobed")
     assert len(runs) == 5
     nightly(T0 + 90 * 3600, fp="")
     nightly(T0 + 91 * 3600, fp="")
     assert len(runs) == 7
+
+
+@pytest.mark.parametrize("bad", [_report("fail", lan="unprobed"), _report("unprobed")], ids=["a-property", "the-probe"])
+def test_what_could_not_be_tried_is_tried_again_hourly_but_not_for_ever(tmp_path: Path, bad: dict) -> None:
+    runs: list[int] = []
+
+    def nightly(hour: int, report: dict) -> dict:
+        def run() -> dict:
+            runs.append(hour)
+            return {**report, "ran_at": _report(at=T0 + hour * 3600)["ran_at"]}
+
+        return probe.nightly(tmp_path, now=T0 + hour * 3600, probe=run, current=lambda: "fp1")
+
+    for hour in range(24):
+        assert nightly(hour, bad)["status"] == bad["status"]  # kept or tried again, it never reads as a pass
+    assert runs == list(range(probe.RETRIES + 1))
+    # the day's probe is due 23 hours after the last one, and its retries start over
+    for hour in range(24, 40):
+        nightly(hour, bad)
+    first = probe.RETRIES + 23
+    assert runs[probe.RETRIES + 1:] == list(range(first, first + probe.RETRIES + 1))
+    # one that can be tried again is kept for the day, and a property that failed outright is no reason to retry
+    runs.clear()
+    probe.write({**bad, "ran_at": _report(at=T0)["ran_at"]}, tmp_path)
+    for hour in range(1, 5):
+        nightly(hour, _report("fail", lan="fail"))
+    assert runs == [1]
+
+
+def test_a_retry_that_could_not_try_a_failed_property_does_not_hide_it(tmp_path: Path) -> None:
+    def nightly(hour: int, report: dict) -> dict:
+        return probe.nightly(tmp_path, now=T0 + hour * 3600, probe=lambda: report, current=lambda: "fp1")
+
+    probe.write(_report("fail", lan="fail", direct="unprobed"), tmp_path)
+    got = nightly(1, _report("unprobed", at=T0 + 3600))
+    assert (got["properties"]["lan"], got["retries"]) == ("fail", 1)
+    got = nightly(2, _report("fail", at=T0 + 7200, lan="unprobed"))
+    assert (got["properties"]["lan"], got["properties"]["direct"], got["retries"]) == ("fail", "pass", 2)
+    # one that was tried again and held is no longer failing
+    probe.write(_report("fail", lan="fail", direct="unprobed"), tmp_path)
+    assert nightly(1, _report(at=T0 + 3600))["status"] == "pass"
+
+
+def test_a_changed_docker_run_is_probed_at_once(tmp_path: Path, monkeypatch) -> None:
+    from dataclasses import replace
+
+    cfg, docker = _cfg(tmp_path), FakeDocker(GOOD)
+    was = probe.fingerprint(cfg, run=docker)
+    assert was and was == probe.fingerprint(cfg, run=docker) == probe.run_probe(cfg, run=docker)["fingerprint"]
+    assert probe.fingerprint(replace(cfg, limits={**cfg.limits, "memory": "1g"}), run=docker) != was
+    assert probe.fingerprint(replace(cfg, egress=(*cfg.egress, "pypi.org")), run=docker) != was
+    edited = tmp_path / "agent_box.py"
+    edited.write_text(Path(agent_box.__file__).read_text(encoding="utf-8") + "# edited\n", encoding="utf-8")
+    monkeypatch.setattr(agent_box, "__file__", str(edited))
+    assert probe.fingerprint(cfg, run=docker) not in ("", was)
+
+
+# ── who may read which property fails ───────────────────────────────────────
+
+SECRETS = ("lan", "direct", "Docker", "listener", "proxy", "could not", "isolation")
+
+
+@pytest.fixture
+def _failing(tmp_path: Path, monkeypatch) -> Path:
+    from auditor import agent_tokens
+
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setenv("AI_AUDIT_API_TOKEN", "people-token")
+    monkeypatch.setattr(agent_tokens, "resolve", lambda token, **kw: agent_tokens.Grant(
+        agent="claude-code:x", scope="admin", sha="s") if token == "agent-token" else None)
+    found = [watchdog.Check(**c) for c in probe.checks(_report("fail", lan="fail", direct="unprobed"))]
+    watchdog.write_report([*found, watchdog.Check("poll", "fail", "a repo can't be read")], tmp_path)
+    return tmp_path
+
+
+@pytest.mark.parametrize("route", ["/audit/watchdog.json", "/audit/alerts.json", "/audit/summary.json"])
+def test_only_a_persons_credential_reads_which_property_fails(_failing: Path, route: str, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from auditor import audit_api, ui
+
+    monkeypatch.setattr(ui, "summary_data", lambda _: {"generated_at": "t", "errors": [], "last_run": None,
+                                                       "findings": None, "packs": None, "spend": None})
+    client = TestClient(audit_api.app)
+    for headers in ({}, {"X-API-Token": "agent-token"}, {"X-API-Token": "wrong"}, {"Authorization": "Bearer nope"}):
+        res = client.get(route, headers=headers)
+        assert res.status_code == 200 and "the agent box check is failing" in res.text
+        body = json.dumps([r for r in _rows(res.json()) if "box" in json.dumps(r)])
+        assert not [s for s in SECRETS if s in body], (headers, body)
+        assert "a repo can't be read" in res.text  # every other check reads as before
+        assert res.headers["cache-control"] == "no-store"
+    res = client.get(route, headers={"X-API-Token": "people-token"})
+    assert probe.PROPERTIES["lan"][1] in res.text and "could not try direct" in res.text
+
+
+def _rows(body: dict) -> list:
+    return body.get("checks") or body.get("alerts") or body["attention"]
+
+
+def test_an_api_open_for_local_dev_names_no_property(_failing: Path, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from auditor import audit_api
+
+    monkeypatch.delenv("AI_AUDIT_API_TOKEN")
+    monkeypatch.setenv("AI_AUDIT_AUTH_OPEN", "1")
+    for headers in ({}, {"X-API-Token": "anything"}):
+        assert "box:" not in TestClient(audit_api.app).get("/audit/watchdog.json", headers=headers).text
+
+
+def test_the_report_file_itself_is_the_public_form(_failing: Path, monkeypatch) -> None:
+    """A new reader of watchdog.json can't tell more than it may: the detail is another file."""
+    from auditor import timers
+
+    public = json.loads((_failing / watchdog.REPORT_NAME).read_text(encoding="utf-8"))["checks"]
+    assert [(c["name"], c["status"], c["detail"], c["alert_key"]) for c in public] == [
+        ("box", "fail", "the agent box check is failing", ""), ("poll", "fail", "a repo can't be read", "")]
+    assert timers.STATS["ai-audit-watchdog"](_failing)["summary"] == "0 ok, 0 warn, 2 fail: box, poll"
+    detail = watchdog.read_report(_failing, detail=True)["checks"]
+    assert [c["name"] for c in detail] == ["box:direct", "box:lan", "poll"]
+    # a host checkout older than the API writes that file in full: the reader still reduces it, a person still reads it
+    raw = {"ran_at": "later", "checks": detail}
+    (_failing / watchdog.REPORT_NAME).write_text(json.dumps(raw), encoding="utf-8")
+    assert [c["name"] for c in watchdog.read_report(_failing)["checks"]] == ["box", "poll"]
+    assert watchdog.read_report(_failing, detail=True) == raw
+
+
+def test_a_crashed_or_unstarted_probe_reads_the_same_as_a_failing_property(tmp_path: Path) -> None:
+    def public(*checks: watchdog.Check) -> dict:
+        watchdog.write_report(list(checks), tmp_path)
+        return watchdog.read_report(tmp_path)["checks"][0]
+
+    seen = [public(watchdog.Check("box", "fail", "the check crashed: OSError: /some/path"))]
+    for report in (_report("unprobed"), _report("fail", lan="fail"), _report("fail", direct="fail", lan="unprobed")):
+        seen.append(public(*(watchdog.Check(**c) for c in probe.checks(report))))
+    # one line, dated from when the first of them began, however they change while the check keeps failing
+    assert seen[0]["since"] and all(row == seen[0] for row in seen)
+    assert public(*(watchdog.Check(**c) for c in probe.checks(_report())))["status"] == "ok"
+    assert public(watchdog.Check("box", "fail", "again"))["since"] > seen[0]["since"]
+
+
+def test_a_run_of_other_checks_keeps_the_detail_for_a_person(_failing: Path) -> None:
+    watchdog.write_report([watchdog.Check("poll", "ok", "fine")], _failing, partial=True)
+    assert {c["name"] for c in watchdog.read_report(_failing, detail=True)["checks"]} == {"poll", "box:lan", "box:direct"}
+    assert {c["name"] for c in watchdog.read_report(_failing)["checks"]} == {"poll", "box"}
 
 
 def test_the_watchdog_runs_the_probe_only_with_the_box_on(tmp_path: Path, monkeypatch) -> None:
