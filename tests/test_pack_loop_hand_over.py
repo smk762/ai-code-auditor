@@ -816,6 +816,7 @@ def test_the_night_budget_stops_the_room_too(night):
 
 def test_sessions_side_by_side_never_pass_the_room(night):
     import threading
+    import time
 
     night.says["xai"] = NO_CREDIT
     lock, now, most = threading.Lock(), [0], [0]
@@ -824,7 +825,15 @@ def test_sessions_side_by_side_never_pass_the_room(night):
         with lock:
             now[0] += 1
             most[0] = max(most[0], now[0])
-        threading.Event().wait(0.02)
+        # A short sleep is not enough on a busy runner: the pool is slow to spawn a thread, and a finished session's
+        # thread takes the next pack before another starts, so three never overlap. Hold until three are inside (the
+        # loop starts the next while these have not returned).
+        until = time.monotonic() + 2
+        while time.monotonic() < until:
+            with lock:
+                if now[0] >= 3:
+                    break
+            threading.Event().wait(0.01)
         o = pack_loop.work_one(pick, **kw)
         with lock:
             now[0] -= 1
