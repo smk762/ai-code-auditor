@@ -16,6 +16,8 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit provider-usage` | What Google says was billed and used, and Antigravity's quotas (auditor/google_collectors.py): read them now, or show them |
 | `ai-audit provider-usage sync` | Read each configured source that is due; exits 1 when one fails |
 | `ai-audit provider-usage show` | The bill, balance left, live usage and quotas last read |
+| `ai-audit provider-usage reading` | Record what a provider's own page says of a plan window, taken now: its used share and reset time (auditor/usage_windows.py) |
+| `ai-audit provider-usage windows` | Each plan window's burn rate against its time to reset: spare, or running out before it |
 | `ai-audit ecosystem-run` | Run ecosystem audit pipeline |
 | `ai-audit rest-run` | Night conductor rest session (scanners → Opus workers → packs → status report) |
 | `ai-audit hunt-weekly` | Weekly Opus bughunt pass (conductor/weekly_hunt.py): the bughunt tool loop on the repos that changed most, in the hunter_weekly lane; findings become packs, counted new or already known |
