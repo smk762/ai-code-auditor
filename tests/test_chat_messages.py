@@ -119,6 +119,7 @@ def test_a_turn_that_times_out_after_it_was_sent_is_charged_as_held(tmp_path: Pa
     [row] = get_ledger().rows_since(0)
     assert res.status == "FAILED" and row[1:3] == ("hunter_weekly", "grok-4.7") and row[4] > 0
     assert row[7] > row[5] * 6 / 1e6 > 0.05 and get_ledger().reserved("hunter_weekly") == 0
+    assert res.trace["cost_usd"] == pytest.approx(row[7], abs=1e-6)  # and the hunt's own figure has it
 
 
 @pytest.mark.parametrize(("answers", "exc", "out"), [
