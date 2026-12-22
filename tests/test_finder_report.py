@@ -1,0 +1,424 @@
+"""The finder models' report (#1636) on made-up nights with a known answer: a real review cache, ledger and pack files,
+no model call."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from datetime import UTC, date, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import yaml
+
+from auditor import finder_paired, finder_report, job_models, llm_cache
+from auditor.config import RepoConfig
+from auditor.llm_cache import ReviewCache
+from auditor.model_registry import REGISTRY
+from auditor.spend_ledger import get_ledger
+from tests.test_comparisons import _imports
+from tests.test_finder_mix import world  # noqa: F401 - a fixture
+
+OPUS, OPUS6, GROK, NEON = "claude-opus-5-5", "claude-opus-5-6", "grok-4.7", "gemini-4-neon"
+DAY = 86400.0
+NIGHT = datetime(2027, 1, 2, 3, tzinfo=UTC).timestamp()
+NOW = datetime(2027, 1, 12, tzinfo=UTC)
+
+
+def _iso(at: float) -> str:
+    return datetime.fromtimestamp(at, UTC).isoformat()
+
+
+class Nights:
+    """Made-up nights. ``deal`` adds units of one model; ``packs`` turns the first of them into findings."""
+
+    def __init__(self, root: Path) -> None:
+        self.out, self.path = root / "reports", root / "cache.db"
+        (self.out / "agent_packs").mkdir(parents=True)
+        self.cache = ReviewCache(self.path)
+        self.index: list[dict[str, Any]] = []
+        self.n = 0
+
+    def deal(self, model: str, n: int, *, state: str = "reviewed", why: str = "", at: float = NIGHT, opted_in: bool = True,
+             risky: Any = None, nights: int = 1, usd: float = 0.0,
+             first: str = "", reason: str = "") -> list[str]:
+        keys = [f"k{self.n + i}" for i in range(n)]
+        self.n += n
+        for night in range(nights):
+            llm_cache.time = SimpleNamespace(time=lambda night=night: at + night * DAY)
+            self.cache.add_deals({"key": key, "unit": f"u{key}", "repo": f"repo{i % 3}" if opted_in else "closed",
+                                  "mix": "finders", "model": model, "effort": "medium", "first": first or model, "reason": reason,
+                                  "opted_in": int(opted_in), "risky": int(i % 4 == 0 if risky is None else risky),
+                                  "chars": 100 + i % 50} for i, key in enumerate(keys))
+            self.cache.add_deal_nights({key: (state, why) for key in keys})
+        if state == "reviewed":
+            for key in keys:
+                self.cache.put(key, model, "[]")
+        if usd:
+            for key in keys:
+                get_ledger()._conn.execute(
+                    "INSERT INTO spend (ts, lane, model, input_tokens, output_tokens, cost_usd, note, profile, request_key) "
+                    "VALUES (?,?,?,0,0,?,'',?,?)", (at + 60, "audit_batch", model, usd, get_ledger().scope(),
+                                                    None if model == GROK else f"batch:b1:{key}"))
+            get_ledger()._conn.commit()
+        return keys
+
+    def packs(self, keys: list[str], what: str, *, days: float = 1.0, agent: str = "claude-code:claude-fable-5.2",
+              found_by: dict[str, Any] | None = None, duplicate_of: str = "", severity: str = "MEDIUM") -> None:
+        status, kind = {"confirmed": ("resolved", "repro"), "fixed": ("resolved", "tests"), "wrong": ("wontfix", ""),
+                        "obsolete": ("obsolete", ""), "undecided": ("open", "")}[what]
+        with sqlite3.connect(self.path) as db:
+            for key in keys:
+                pid = f"pack-r-{len(self.index):010d}"
+                at = _iso(NIGHT + days * DAY)
+                doc = {"work_item_id": pid, "status": status, "status_updated_at": at,
+                       "provenance": {"detected_at": _iso(NIGHT), "source": "llm",
+                                      "found_by": {"key": key, "mix": "finders"} if found_by is None else found_by},
+                       "verification": {"evidence": {"kind": kind}} if kind else {},
+                       "status_history": [] if status == "open" else [{"status": status, "at": at, "agent": agent}]}
+                (self.out / "agent_packs" / f"{pid}.yaml").write_text(yaml.safe_dump(doc), encoding="utf-8")
+                self.index.append({"id": pid, "status": status, "severity": severity, "detected_at": _iso(NIGHT),
+                                   "duplicate_of": duplicate_of, "path": f"agent_packs/{pid}.yaml"})
+                db.execute("UPDATE reviews SET response = ? WHERE key = ?", (json.dumps(
+                    [{"title": "t", "severity": severity, "description": "d", "line": 1}]), key))
+        (self.out / "agent_packs" / "INDEX.json").write_text(json.dumps({"packs": self.index}), encoding="utf-8")
+
+    def model(self, model: str, n: int, confirmed: int, wrong: int, **kw: Any) -> list[str]:
+        keys = self.deal(model, n, **kw)
+        self.packs(keys[:confirmed], "confirmed")
+        self.packs(keys[confirmed:confirmed + wrong], "wrong")
+        return keys
+
+    def report(self, **kw: Any) -> dict[str, Any]:
+        return finder_report.build(self.out, now=NOW, cache_path=self.path, **kw)
+
+
+@pytest.fixture
+def nights(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Nights:
+    monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "spend.db"))
+    monkeypatch.setattr(llm_cache, "time", llm_cache.time)  # put the clock back after a made-up night
+    return Nights(tmp_path)
+
+
+def _arm(rep: dict[str, Any], model: str) -> dict[str, Any]:
+    return next(a for a in rep["arms"] if a["model"] == model)
+
+
+def _pair(rep: dict[str, Any], a: str, b: str) -> dict[str, Any]:
+    return next(p for p in rep["pairs"] if (p["a"], p["b"]) == (a, b))
+
+
+def test_a_planted_better_model_is_found_with_its_numbers(nights: Nights) -> None:
+    nights.model(OPUS, 1000, confirmed=80, wrong=20, usd=0.01)
+    nights.model(OPUS6, 1000, confirmed=20, wrong=60, usd=0.02)
+    rep = nights.report()
+    p = _pair(rep, OPUS, OPUS6)
+    assert rep["missing"] == [] and p["verdict"] == "better" and p["adjusted_for"] == []
+    assert {k: m["state"] for k, m in p["measures"].items()} == {
+        "confirmed_units": "better", "wrong_share": "better", "usd_per_confirmed": "better"}
+    m = p["measures"]
+    assert (m["confirmed_units"]["a"], m["confirmed_units"]["b"], m["confirmed_units"]["gap"]) == (0.08, 0.02, 0.06)
+    assert (m["wrong_share"]["a"], m["wrong_share"]["b"]) == (0.2, 0.75)
+    # $10 for 80 and $20 for 20: a dollar in eight
+    assert (m["usd_per_confirmed"]["a"], m["usd_per_confirmed"]["b"], m["usd_per_confirmed"]["gap"]) == (0.125, 1.0, 0.125)
+    a = _arm(rep, OPUS)
+    assert a["packs"]["confirmed_per_100_units"]["rate"] == 8.0 and a["findings"]["per_100_units"]["rate"] == 10.0
+    assert a["findings"]["by_severity"]["MEDIUM"] == 100 and a["packs"]["confirmed_medium_up"] == 80
+    assert a["cost"]["usd"] == pytest.approx(10) and a["cost"]["per_unit"] == 0.01
+    assert a["cost"]["per_finding"]["usd"] == 0.1 and a["cost"]["per_confirmed"]["usd"] == 0.125
+    lo, hi = a["packs"]["confirmed_share"]["interval"]  # exact, 95%: 80 of 100
+    assert (a["packs"]["confirmed_share"]["share"], round(lo, 3), round(hi, 3)) == (0.8, 0.708, 0.873)
+
+
+def test_the_worse_model_first_reads_worse(nights: Nights) -> None:
+    nights.model(OPUS, 1000, confirmed=20, wrong=60, usd=0.02)
+    nights.model(OPUS6, 1000, confirmed=80, wrong=20, usd=0.01)
+    assert {m["state"] for m in _pair(nights.report(), OPUS, OPUS6)["measures"].values()} == {"worse"}
+
+
+def test_two_equal_models_get_no_verdict(nights: Nights) -> None:
+    for m in (OPUS, OPUS6):
+        nights.model(m, 1000, confirmed=40, wrong=20, usd=0.01)
+    p = _pair(nights.report(), OPUS, OPUS6)
+    assert {m["state"] for m in p["measures"].values()} == {"not_enough_data"}
+    c = p["measures"]["confirmed_units"]
+    assert c["gap"] == 0 and c["interval"][0] < 0 < c["interval"][1] and "no difference" in c["why"]
+
+
+def test_a_gap_that_one_pair_alone_would_show_is_not_a_verdict_among_all_pairs(nights: Nights) -> None:
+    nights.model(OPUS, 1000, confirmed=40, wrong=10)
+    nights.model(OPUS6, 1000, confirmed=20, wrong=10)
+    c = _pair(nights.report(), OPUS, OPUS6)["measures"]["confirmed_units"]
+    assert c["interval"][0] > 0 and c["state"] == "not_enough_data"
+
+
+def test_too_few_units_get_no_verdict_whatever_the_gap(nights: Nights) -> None:
+    nights.model(OPUS, 1000, confirmed=20, wrong=20)
+    nights.model(OPUS6, 90, confirmed=45, wrong=0)
+    p = _pair(nights.report(), OPUS, OPUS6)
+    assert p["verdict"] == "not_enough_data" and "under 100" in p["measures"]["confirmed_units"]["why"]
+    assert p["measures"]["confirmed_units"]["interval"][1] < 0  # the numbers would have said worse
+
+
+def test_a_mostly_deferred_model_is_shown_and_gets_no_verdict(nights: Nights) -> None:
+    nights.model(OPUS, 1000, confirmed=20, wrong=20)
+    nights.model(GROK, 200, confirmed=60, wrong=5)
+    nights.deal(GROK, 700, state="deferred", why="xai's share is used up", nights=3)
+    nights.deal(GROK, 10, state="failed", why="timed out")
+    rep = nights.report()
+    u = _arm(rep, GROK)["units"]
+    assert (u["dealt"], u["reviewed"], u["not_reviewed"]) == (910, 200, {"deferred": 700, "failed": 10})
+    assert (u["deferred_ever"], u["nights_deferred"], u["why"]) == (700, 2100, {"xai's share is used up": 2100})
+    p = _pair(rep, OPUS, GROK)
+    assert p["verdict"] == "not_enough_data" and "200 of its 910 units" in p["measures"]["confirmed_units"]["why"]
+
+
+def test_undecided_findings_are_never_wrong_and_uneven_decision_speed_holds_the_verdict(nights: Nights) -> None:
+    nights.model(OPUS, 1000, confirmed=80, wrong=20)
+    keys = nights.deal(OPUS6, 1000)
+    nights.packs(keys[:20], "confirmed")
+    nights.packs(keys[20:100], "undecided")
+    nights.packs(keys[100:105], "obsolete")
+    nights.packs(keys[105:108], "wrong", duplicate_of="pack-r-1")
+    rep = nights.report()
+    packs = _arm(rep, OPUS6)["packs"]
+    assert (packs["wrong_share"]["k"], packs["wrong_share"]["n"], packs["undecided"], packs["no_verdict"]) == (0, 20, 80, 8)
+    assert packs["decided_share"]["share"] == round(28 / 108, 4)
+    p = _pair(rep, OPUS, OPUS6)
+    assert p["verdict"] == "not_enough_data" and "equally fast" in p["measures"]["confirmed_units"]["why"]
+
+
+def test_closed_repos_the_model_before_the_mix_and_the_hunt_stay_out(nights: Nights) -> None:
+    keys = nights.deal(OPUS, 100, usd=0.01)
+    nights.packs(keys[:5], "confirmed")
+    shut = nights.deal(OPUS, 40, opted_in=False, usd=1.0)
+    nights.packs(shut[:30], "wrong")
+    nights.packs(["old"] * 3, "wrong", found_by={"model": OPUS, "effort": "medium"})  # before the mix: no key
+    nights.packs(["hunt"], "wrong", found_by={"model": OPUS, "mix": "finders", "opted_in": True})
+    a = _arm(nights.report(), OPUS)
+    assert (a["units"]["dealt"], a["units"]["closed_left_out"]) == (100, 40)
+    assert (a["packs"]["new"], a["packs"]["confirmed"], a["findings"]["total"]) == (5, 5, 5)
+    assert a["cost"]["usd"] == pytest.approx(1.0)
+
+
+def test_a_model_that_got_only_risky_units_is_compared_on_risky_units(nights: Nights) -> None:
+    """Both models confirm a bug in 12% of risky units and 1% of the others. Grok's budget reached only the risky ones."""
+    nights.model(OPUS, 500, confirmed=60, wrong=10, risky=True)
+    nights.model(OPUS, 1500, confirmed=15, wrong=10, risky=False)
+    nights.model(GROK, 500, confirmed=60, wrong=10, risky=True)
+    nights.deal(GROK, 400, state="deferred", why="budget", risky=False)
+    rep = nights.report()
+    assert _arm(rep, GROK)["balance"]["risk"]["off"] is True
+    p = _pair(rep, OPUS, GROK)
+    c = p["measures"]["confirmed_units"]
+    assert "risk" in p["adjusted_for"] and c["gap"] == 0 and c["state"] == "not_enough_data" and c["n_a"] == 500
+
+    # the same units without the adjustment: Grok would look three times as good
+    units, _ = finder_report.read_units(nights.path, "finders")
+    done = {u.key: u for u in units if u.reviewed_at is not None}
+    packs = finder_report.read_packs(nights.out, done)
+    sides = [finder_report.Side({**_arm(rep, m), "balance": {}}, [u for u in done.values() if u.model == m],
+                                [k for k in packs if done[k.unit].model == m]) for m in (OPUS, GROK)]
+    raw = finder_report.pair(*sides, pairs=21, factors={}, missing=[], now=NOW.timestamp())
+    assert raw["verdict"] == "worse"
+
+
+def test_an_uneven_deal_is_adjusted_for_though_nothing_waits(nights: Nights) -> None:
+    nights.model(OPUS, 500, confirmed=60, wrong=10, risky=True)
+    nights.model(OPUS, 1500, confirmed=15, wrong=10, risky=False)
+    nights.model(OPUS6, 500, confirmed=60, wrong=10, risky=True)
+    p = _pair(nights.report(), OPUS, OPUS6)
+    assert "risk" in p["adjusted_for"] and p["measures"]["confirmed_units"]["gap"] == 0
+
+
+def test_units_reviewed_for_a_model_that_was_out_are_shown_apart_and_compared_with_nothing(nights: Nights) -> None:
+    for m in (OPUS, OPUS6):
+        nights.model(m, 1000, confirmed=40, wrong=20, usd=0.01)
+    nights.model(GROK, 600, confirmed=24, wrong=12, usd=0.01)
+    before = nights.report()
+    taken = nights.deal(OPUS, 300, first=GROK, reason="exhausted", usd=0.05)  # Opus is lucky on Grok's units
+    nights.packs(taken[:200], "confirmed")
+    nights.deal(OPUS6, 50, first=GROK, reason="offline")
+    rep = nights.report()
+    for key in ("findings", "packs", "cost", "speed", "judged_by"):
+        assert _arm(rep, OPUS)[key] == _arm(before, OPUS)[key], key
+    assert _pair(rep, OPUS, OPUS6)["measures"] == _pair(before, OPUS, OPUS6)["measures"]
+    assert _arm(rep, OPUS)["delegated"] == {"handed_over": 0, "why": {}, "taken_on": 300, "taken_reviewed": 300,
+                                            "taken_new_packs": 200, "taken_confirmed": 200}
+    g = _arm(rep, GROK)
+    assert (g["delegated"]["handed_over"], g["delegated"]["why"]) == (350, {"exhausted": 300, "offline": 50})
+    assert (g["units"]["dealt"], g["units"]["reviewed"], g["units"]["not_reviewed"]) == (950, 600, {})
+    assert "risk" in _pair(rep, OPUS, GROK)["adjusted_for"] and "risk" not in _pair(rep, OPUS, OPUS6)["adjusted_for"]
+    assert "handed over 350 units" in finder_report.render(rep)
+
+
+def test_an_outside_model_that_took_units_on_has_a_cost_only_where_the_ledger_names_them(nights: Nights) -> None:
+    nights.deal(GROK, 10, usd=0.01)  # rows without a review key
+    assert _arm(nights.report(), GROK)["cost"]["usd"] == pytest.approx(0.1)
+    nights.deal(GROK, 10, first=OPUS, reason="offline", usd=0.01)
+    assert _arm(nights.report(), GROK)["cost"]["usd"] is None
+
+
+def test_a_pair_is_compared_over_the_nights_both_reviewed(nights: Nights) -> None:
+    """Both confirm a bug in 5% of units on the first night. Grok is out on the second, when 15% hold one."""
+    nights.model(OPUS, 1000, confirmed=50, wrong=20)
+    nights.model(GROK, 1000, confirmed=50, wrong=20)
+    nights.model(OPUS, 1000, confirmed=150, wrong=20, at=NIGHT + DAY)
+    nights.model(OPUS6, 1000, confirmed=150, wrong=20, at=NIGHT + DAY)
+    nights.deal(NEON, 900, first=GROK, reason="offline", at=NIGHT + DAY)
+    rep = nights.report()
+    p = _pair(rep, OPUS, GROK)
+    c = p["measures"]["confirmed_units"]
+    assert p["nights"] == {"a": 2, "b": 1, "shared": 1}
+    assert (c["n_a"], c["n_b"], c["gap"], c["state"]) == (1000, 1000, 0, "not_enough_data") and "no difference" in c["why"]
+    assert _pair(rep, OPUS6, GROK)["nights"]["shared"] == 0
+    assert _pair(rep, OPUS6, GROK)["measures"]["confirmed_units"]["state"] == "not_enough_data"
+
+
+def test_who_judged_is_shown_and_a_models_own_verdicts_apart(nights: Nights) -> None:
+    keys = nights.deal(OPUS, 100)
+    nights.packs(keys[:4], "wrong", agent="claude-code:claude-opus-5.5")
+    nights.packs(keys[4:7], "confirmed", agent="cursor:grok-4.7")
+    nights.packs(keys[7:8], "fixed", agent="")
+    a = _arm(nights.report(), OPUS)
+    assert a["judged_by"] == {"claude-code:claude-opus-5.5": 4, "cursor:grok-4.7": 3, "not recorded": 1}
+    assert a["own"] == {"confirmed": 0, "fixed": 0, "wrong": 4} and a["others"] == {"confirmed": 3, "fixed": 1, "wrong": 0}
+
+
+def test_the_window_comes_from_the_data_or_the_options(nights: Nights) -> None:
+    nights.deal(OPUS, 10)
+    nights.deal(OPUS, 7, at=NIGHT + 5 * DAY)
+    assert (nights.report()["from"], _arm(nights.report(), OPUS)["units"]["reviewed"]) == ("2027-01-02T03:00:00+00:00", 17)
+    assert _arm(nights.report(end=date(2027, 1, 2)), OPUS)["units"]["reviewed"] == 10
+    assert _arm(nights.report(start=date(2027, 1, 7)), OPUS)["units"]["reviewed"] == 7
+    assert _arm(nights.report(start=date(2027, 1, 8)), OPUS)["units"]["dealt"] == 0
+    late = nights.deal(OPUS6, 1, state="running")  # dealt on the first day, read back three days later
+    llm_cache.time = SimpleNamespace(time=lambda: NIGHT + 3 * DAY)
+    nights.cache.put(late[0], OPUS6, "[]")
+    nights.cache.add_deal_nights({late[0]: ("reviewed", "")})
+    assert _arm(nights.report(), OPUS6)["units"]["reviewed"] == 1
+    assert _arm(nights.report(end=date(2027, 1, 2)), OPUS6)["units"]["not_reviewed"] == {"running": 1}
+
+
+def test_a_cache_without_the_nightly_records_says_so_and_gives_no_verdict(nights: Nights) -> None:
+    nights.model(OPUS, 1000, confirmed=80, wrong=20)
+    nights.model(OPUS6, 1000, confirmed=20, wrong=60)
+    with sqlite3.connect(nights.path) as db:
+        db.execute("DROP TABLE deal_nights")
+        db.execute("ALTER TABLE deals DROP COLUMN risky")
+    rep = nights.report()
+    assert "deals.risky" in rep["missing"] and "deal_nights.state" in rep["missing"]
+    assert _pair(rep, OPUS, OPUS6)["verdict"] == "not_enough_data"
+    assert "Not recorded" in finder_report.render(rep)
+
+
+def test_the_report_lists_models_in_the_mixs_order_and_says_what_it_cannot_see(nights: Nights) -> None:
+    nights.model(OPUS, 200, confirmed=1, wrong=20)
+    nights.model(NEON, 200, confirmed=60, wrong=0)
+    rep = nights.report()
+    order = [a.model for a in REGISTRY.mixes["finders"].arms]
+    assert [a["model"] for a in rep["arms"]] == order and len(rep["pairs"]) == 21
+    text = finder_report.render(rep)
+    assert "not a ranking" in text and "timid model" in text and "what a model missed" in text
+    assert "not enough data to compare models" in rep["hunt"]["text"]
+
+
+def test_the_route_serves_the_stored_report_in_its_shape(nights: Nights, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+
+    import auditor.audit_api as api
+    from auditor.api_models.trust import Finders
+
+    monkeypatch.setattr(api, "_output_dir", lambda: str(nights.out))
+    monkeypatch.setenv("AI_AUDIT_OUTPUT_DIR", str(nights.out))
+    monkeypatch.setenv("AI_AUDIT_LLM_CACHE_PATH", str(nights.path))
+    client = TestClient(api.app)
+    assert client.get("/audit/trust/finders.json").status_code == 404
+    nights.model(OPUS, 200, confirmed=20, wrong=5, usd=0.01)
+    nights.model(GROK, 200, confirmed=20, wrong=5, usd=0.02)
+    finder_report.refresh(nights.out, now=NOW)
+    got = client.get("/audit/trust/finders.json")
+    assert got.status_code == 200 and Finders.model_validate(got.json())
+    assert _arm(got.json(), GROK)["units"]["reviewed"] == 200
+    assert _arm(got.json(), GROK)["cost"]["usd"] == pytest.approx(4.0)  # single calls: no review key in the ledger
+
+
+def test_nothing_that_ranks_gates_or_routes_reads_it() -> None:
+    root = Path(finder_report.__file__).resolve().parent
+    readers = {p.stem for p in root.glob("*.py") if _imports(p) & {"finder_report", "finder_paired"}}
+    assert readers == set()
+
+
+# ── the paired sample's price ────────────────────────────────────────────────
+
+def test_the_paired_sample_is_priced_without_a_call_on_open_repos_only(tmp_path: Path,
+                                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    import requests
+
+    def no_call(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a model call")
+
+    monkeypatch.setattr(requests, "post", no_call)
+    monkeypatch.setattr("auditor.llm_client.LLMClient.generate", no_call)
+    monkeypatch.setattr(job_models, "repo_block",
+                        lambda repo: lambda m: "" if repo == "open" or m.startswith("claude") else "not_opted_in")
+    repos = []
+    for name in ("open", "closed"):
+        (tmp_path / name).mkdir()
+        for i in range(12):
+            body = "password = 1" if i % 2 else "return 1"
+            (tmp_path / name / f"m{i}.py").write_text(f"def f{i}():\n    {body}\n", encoding="utf-8")
+        repos.append(RepoConfig(name=name, path=str(tmp_path / name)))
+    models = REGISTRY.mixes["finders"].models
+    picked = finder_paired.draw(repos, models, 8)
+    assert {r.name for _, r in picked} == {"open"} and len({u.symbol for u, _ in picked}) == 8
+    assert sum("password" in u.raw_text for u, _ in picked) == 4
+    assert [u.symbol for u, _ in finder_paired.draw(repos, models, 8)] == [u.symbol for u, _ in picked]
+
+    monkeypatch.setattr("auditor.batch_review.estimate_usd", lambda *_: 0.01)
+    est = finder_paired.price(repos, units=8)
+    assert set(est["usd"]) == set(models) and est["reviews"] == 56
+    assert est["usd"][OPUS] == pytest.approx(0.08) and est["usd"][GROK] == pytest.approx(0.16)  # xAI: full price
+    assert est["total_usd"] == pytest.approx(0.64)
+    assert "no model was called" in finder_paired.render(est)
+    assert finder_paired.price(repos, units=500)["units"] < 500
+
+
+def test_the_cli_only_prices_the_sample(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    import cli
+
+    monkeypatch.setattr(cli, "load_ecosystem_config", lambda: SimpleNamespace(repos=[], output_dir="unused"))
+    parser = cli._build_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["mix", "paired"])
+    cli._run_mix(parser.parse_args(["mix", "paired", "--dry-run"]))
+    assert "no model was called" in capsys.readouterr().out
+
+
+# ── on what the batch review itself records ──────────────────────────────────
+
+def test_a_real_night_of_the_mix_reads_back_unit_by_unit(world: SimpleNamespace, tmp_path: Path) -> None:  # noqa: F811
+    """The real prefetch, cache-only pass and pack writer; only the providers are fakes. Every unit gets one LOW finding."""
+    from auditor.agent_pack import emit_packs_from_findings
+    from auditor.llm_client import LLMClient
+    from auditor.repo_auditor import run_repo_audit
+
+    stats = world.night()
+    client = LLMClient()
+    client.cache_only, client.reviewers = True, stats.reviewers
+    out = tmp_path / "out"
+    for repo in world.repos:
+        found = run_repo_audit(repo, llm=client)[1]
+        emit_packs_from_findings(found, output_dir=out, repo_paths={repo.name: repo.path})
+    rep = finder_report.build(out)
+    assert rep["missing"] == []
+    for a in rep["arms"]:
+        mine = stats.arms[a["model"]]
+        n = mine["dealt"] - mine["closed"]
+        assert a["delegated"]["taken_on"] == a["delegated"]["handed_over"] == 0
+        assert (a["units"]["reviewed"], a["units"]["closed_left_out"]) == (n, mine["closed"])
+        assert (a["findings"]["by_severity"]["LOW"], a["packs"]["new"], a["packs"]["undecided"]) == (n, n, n)
+        if not mine["closed"]:
+            assert a["cost"]["usd"] == pytest.approx(mine["cost_usd"], abs=1e-3)
+    assert sum(a["units"]["dealt"] for a in rep["arms"]) == 60 and {p["verdict"] for p in rep["pairs"]} == {"not_enough_data"}

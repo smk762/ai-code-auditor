@@ -528,6 +528,13 @@ class SpendLedger:
                 (ts, every_profile, self.scope()),
             ).fetchall()
 
+    def lane_rows(self, lane: str, since: float, until: float) -> list[tuple[str, str, float]]:
+        """(request key or "", model, USD) of *lane*'s rows in [since, until), this profile's."""
+        with self._lock:
+            return self._conn.execute(
+                "SELECT COALESCE(request_key,''), model, cost_usd FROM spend WHERE lane = ? AND ts >= ? AND ts < ? "
+                "AND profile = ?", (lane, since, until, self.scope())).fetchall()
+
     def summary(self) -> dict[str, Any]:
         with self._lock:
             rows = self._conn.execute(

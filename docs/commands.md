@@ -89,6 +89,8 @@ Every `ai-audit` command, generated from `cli.py`; a test fails when they differ
 | `ai-audit mix` | The models that share a job's work (config/models.yaml): what each job runs, and which model a unit falls to |
 | `ai-audit mix show` | Each job's model or mix, its effort and where that is set; each mix's shares |
 | `ai-audit mix assign` | Which model of a mix each unit of a file falls to, and why; calls no model |
+| `ai-audit mix report` | Per model of a mix: units, findings, what became of them and cost, with intervals; per pair better, worse or not enough data. Calls no model |
+| `ai-audit mix paired` | Price the paired sample: the same units reviewed by every model of a mix. Only a dry run exists; calls no model |
 | `ai-audit test-env` | Can validate_patch run each project's tests? Collects tests in the validator's own envs, per repo (no tests run); reports missing test deps |
 | `ai-audit structure` | Module cycles and private imports inside each repo's dev (report-only, no LLM) |
 | `ai-audit stranded` | Agent work outside a PR, and open PRs that are red, conflicting or labelled needs-human, across the suite checkouts (house rules) |

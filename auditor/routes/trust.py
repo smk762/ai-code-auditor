@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 
 from auditor.api_models import answers
-from auditor.api_models.trust import (Comparisons, HarnessChanges, PackArm, TagForecast, Tagging, TrustActivity,
+from auditor.api_models.trust import (Comparisons, Finders, HarnessChanges, PackArm, TagForecast, Tagging, TrustActivity,
                                       TrustEarned, TrustEvidence, TrustFlow, TrustGates, TrustHeadline, TrustHistory,
                                       TrustRanks, TrustUnits, WriteRequests)
 from auditor.api_models.trust_policy import PolicyMerge, PolicyRules, PolicyTag
@@ -225,6 +225,20 @@ def get_trust_comparisons_json(out_dir: str = Depends(output_dir)) -> JSONRespon
         raise HTTPException(status_code=404, detail=(
             "No comparisons report yet: it is written after each nightly audit and pack-loop run, or POST "
             "/audit/trust/comparisons/refresh, or `ai-audit compare report` on the host."))
+    return JSONResponse(rep)
+
+
+@router.get("/audit/trust/finders.json", responses=answers(Finders))
+def get_trust_finders_json(out_dir: str = Depends(output_dir)) -> JSONResponse:
+    """What each model of the finders mix found in the batch review (#1636, ``auditor/finder_report.py``): units
+    reviewed and deferred, findings, what became of them and cost, each rate with its n and 95% interval; per pair of
+    models better, worse or not_enough_data. The report the nightly audit or ``ai-audit mix report`` stored."""
+    from auditor import finder_report
+
+    rep = finder_report.load_report(out_dir)
+    if rep is None:
+        raise HTTPException(status_code=404, detail="No finder report yet: the nightly audit writes it, or run "
+                                                    "`ai-audit mix report` on the host.")
     return JSONResponse(rep)
 
 

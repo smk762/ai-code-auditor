@@ -59,6 +59,7 @@ GET  /audit/trust/ranks.json          Where each agent stands per tier (#546): r
                                      broke the last, unlocks, prior, cost beside it, recent merges (?agent=&tier=)
 GET  /audit/trust/tagging.json        What the tag route would do next per granted repo and level, or why not (#608; cached)
 GET  /audit/trust/comparisons.json    The hash-split comparisons' paired report (#546 task 6); informs a person, moves no rank
+GET  /audit/trust/finders.json        What each model of the finders mix found, per model and per pair (#1636); moves no rank
 GET  /audit/trust/comparisons/assign  Which comparison and arm a pack falls in, and why (?pack=)
 POST /audit/trust/comparisons/refresh  Rebuild the stored comparisons report in a child process (auth; 409 while one runs)
 GET  /audit/trust/{units,headline,history,evidence,activity,gates}.json  Parts of trust.json, ranks.json and eval.json, as the
