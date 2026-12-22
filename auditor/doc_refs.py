@@ -562,6 +562,11 @@ def _example_route(idx: Index, segs: list[str], cut: int) -> bool:
             return True
 
 
+def _example_route_any(idx: Index, segs: list[str]) -> bool:
+    """Whether any segment of *segs* is an example value for a parameter in a route template."""
+    return any(_example_route(idx, segs, cut) for cut in range(2, len(segs)))
+
+
 def _resolve_route(ref: Ref, idx: Index, ctx: Run) -> bool | None:
     lit = _route_literal(ref.text)
     head = "/" + lit.strip("/").split("/", 1)[0]
@@ -569,13 +574,13 @@ def _resolve_route(ref: Ref, idx: Index, ctx: Run) -> bool | None:
         return None  # too short to tell, or a service this repo doesn't hold
     if idx.contains(lit) or _mounted(idx, lit):
         return True
-    # An example value where the route has a parameter (``/audit/packs/pack-123/guard``): replace that
-    # segment with a wildcard and match the whole path against a route template.
+    # An example value where the route has a parameter (``/audit/packs/pack-123/guard``,
+    # ``/audit/runs/latest``): try each segment as the parameter and match the whole path
+    # against a route template. Digits are not required: example values can be words.
     segs = lit.strip("/").split("/")
-    cut = next((i for i, seg in enumerate(segs) if any(c.isdigit() for c in seg)), len(segs))
-    if _example_route(idx, segs, cut):
+    if _example_route_any(idx, segs):
         return True
-    return _in_others(ctx, lambda o: o.contains(lit) or _mounted(o, lit) or _example_route(o, segs, cut))
+    return _in_others(ctx, lambda o: o.contains(lit) or _mounted(o, lit) or _example_route_any(o, segs))
 
 
 def _mounted(idx: Index, lit: str) -> bool:

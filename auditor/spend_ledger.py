@@ -493,10 +493,10 @@ class SpendLedger:
                                       "GROUP BY profile", (self._since(),)).fetchall()
         return {(p or "default"): round(float(usd), 4) for p, usd in rows}
 
-    def remaining(self, lane: str, model: str | None = None, *, exclude_keys: Sequence[str] = ()) -> float:
+    def remaining(self, lane: str | None, model: str | None = None, *, exclude_keys: Sequence[str] = ()) -> float:
         """USD left for a call in *lane*, after live reservations: the tighter of the lane's cap (this profile's spend in it) and, for an
         outside provider's *model*, that provider's cap, else the total cap; in an audit profile, also its own cap.
-        No model means Anthropic."""
+        No model means Anthropic; no lane, that no lane's cap counts."""
         caps = self.caps()
         scope = self.scope()
         provider = provider_of(model) if model else "anthropic"
@@ -509,7 +509,7 @@ class SpendLedger:
         elif (total := caps.get("total")) is not None:
             left.append(total - self.spent_toward_total()
                         - self.reserved(anthropic_only=True, exclude_keys=exclude_keys))
-        if (lane_cap := caps.get(lane)) is not None:
+        if lane is not None and (lane_cap := caps.get(lane)) is not None:
             left.append(lane_cap - self.spent(lane, profile=scope)
                         - self.reserved(lane, profile=scope, exclude_keys=exclude_keys))
         pcap = self.profile_cap()

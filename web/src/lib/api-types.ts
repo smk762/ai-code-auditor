@@ -144,7 +144,8 @@ export interface paths {
         /**
          * Get Alerts
          * @description Services, jobs and checks the hourly watchdog last found down or failing, worst first, each with what it affects
-         *     and the next step (``auditor/alerts.py``). Read-only, no auth.
+         *     and the next step (``auditor/alerts.py``). Read-only, no auth; the agent box's failing check is named in full only
+         *     to a person's credential.
          */
         get: operations["get_alerts_audit_alerts_json_get"];
         put?: never;
@@ -4283,6 +4284,11 @@ export interface components {
             reason: string;
             /** Repro */
             repro: string[];
+            /**
+             * Tests From
+             * @enum {string}
+             */
+            tests_from: "named" | "matched" | "whole_run" | "not_recorded" | "";
             /** Tool */
             tool: string;
             /** Waiver */

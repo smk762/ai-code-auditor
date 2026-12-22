@@ -6,7 +6,7 @@ import { ago } from "@/lib/format";
 
 /** Everything the hourly watchdog last found down or failing, each with what it stops and the next step. */
 export function Down() {
-  const { data, error } = useApi("/audit/alerts.json", undefined, { poll: 60_000 });
+  const { data, error } = useApi("/audit/alerts.json", undefined, { poll: 60_000, mine: true });
   return (
     <div id="down"><Grid>
       <Card title="Down or failing" hint={<>Services the jobs need, the jobs themselves, and every other failing check.{data?.ran_at && <> Checked {ago(data.ran_at)}, hourly; after a fix, run <code>ai-audit watchdog</code> on the host to check again now.</>}</>}>

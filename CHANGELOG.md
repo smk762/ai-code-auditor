@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   random canary), the Docker socket, a write to the root filesystem, the host and the LAN, a host off the egress
   list, a route past the proxy. An allowed host must still answer. Each property that fails is one alert; a probe
   that couldn't run is a failure too, never a pass. `ai-audit agent-box probe` runs it now. No model call.
+  Which property fails is told only to a person's credential, the CLI and the alert: `GET /audit/watchdog.json`,
+  `/audit/alerts.json` and `/audit/summary.json` say without one only that the check is failing and since when.
+  The host is tried on ports an ordinary container was seen to reach, a property that couldn't be tried is tried
+  again the next hour (three times), and a change to `agent_box.py` or its config is probed at once.
 - **Pre-merge reviews report up to 20 findings, minor ones included (#1597):** the pack loop, the unblock steps and the
   house rules give one review command, from one constant (`pre_merge_review.REVIEW_CAP`). Nits never hold back the
   marker. A cap count the status can't read shows as `unknown`, not as no cap. A reviewer that isn't the pack loop's
@@ -129,6 +133,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An agent box that refuses a session no longer uses up a PR's attempt (#1647):** a CI-fix or review session the box
+  wouldn't start gives its attempt back, and the pass starts no other boxed session. The watchdog's `refusals` check
+  tells a person once, for PRs and packs together.
 - **Cost report and refused sessions:** a CI-fix session its provider turned away before it cost anything is no longer
   a failed fix there, so a provider out of credit doesn't lower a model's success rate.
 - **CI-fix sessions see the failure:** the pack loop reads each failed job's own log, up to its last error. It used to

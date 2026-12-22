@@ -583,13 +583,13 @@ class _Purse:
     def __init__(self, models: Sequence[str], night_left: dict[str, float]) -> None:
         ledger = get_ledger()
         self.lane = self._lane_left()
-        self.left: dict[str, float] = {}  # by provider
+        self.left: dict[str, float] = {}  # by provider, the lane's budget aside: that cut is place()'s, risky units last
         self.out: dict[str, tuple[str, str]] = {}  # model or provider: (why it is out, "" if only unsure; the detail)
         self._names: dict[str, str] = {}
         for model in models:
             if (p := Reviewer(model, "").provider) in self.left:
                 continue
-            self.left[p], self._names[p] = ledger.remaining(LANE, model), f"{p}'s monthly budget"
+            self.left[p], self._names[p] = ledger.remaining(None, model), f"{p}'s monthly budget"
             if p == "anthropic":
                 continue
             if night_left[p] < self.left[p]:

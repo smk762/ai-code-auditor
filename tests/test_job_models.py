@@ -240,3 +240,21 @@ def test_a_model_that_is_out_hands_over_by_the_others_shares_and_by_the_hash_alo
     opus = [p for p, m in zip(first, got, strict=True) if m == "claude-opus-5-5"]
     assert min(opus) < 5 and max(opus) > 95
     assert job_models.delegate(mix, "u1", lambda m: False) is None
+
+
+def test_turns_stay_even_with_closed_repos_whatever_the_run_ids() -> None:
+    """A closed repo dealt last could find every Claude model a turn ahead already."""
+    mix = model_registry.REGISTRY.jobs["weekly_hunt"].mix
+
+    def shut(m: str) -> str:
+        return "" if m.startswith("claude") else "not_opted_in"
+
+    for seed in range(300):
+        turns: Counter[str] = Counter()
+        for week in range(7):
+            closed = {(seed + week * 5 + j) % 6 for j in range(seed % 3 + 1)}
+            keys = [(f"{seed}:{week}:{i}", shut if i in closed else lambda m: "") for i in range(6)]
+            dealt = job_models.deal_in_turn(mix, keys, turns)
+            assert all(dealt[i].model.startswith("claude") for i in closed)  # the answer is in the tasks' order
+            turns.update(d.model for d in dealt)
+            assert max(turns[m] for m in mix.models) - min(turns[m] for m in mix.models) <= 1, (seed, week, turns)

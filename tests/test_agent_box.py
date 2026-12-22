@@ -598,7 +598,7 @@ def test_a_pack_that_meets_an_old_network_is_released_and_never_worked_on_the_ho
     o = pack_loop.work_one(pick, api=FakeApi(), output_dir=tmp_path, binary="claude", budget_usd=1, stale_days=7,
                            model=pack_loop.SONNET)
     assert "gives the host an address" in o.error and "agent-box setup" in o.error
-    assert released == ["pack-r-x"] and (o.box, o.worktree, o.cost_usd) == ("", "", 0)
+    assert o.box_refused and released == ["pack-r-x"] and (o.box, o.worktree, o.cost_usd) == ("", "", 0)
 
 
 def test_a_pr_that_meets_an_old_network_gets_no_session_on_the_host(tmp_path, monkeypatch):
@@ -606,7 +606,7 @@ def test_a_pr_that_meets_an_old_network_gets_no_session_on_the_host(tmp_path, mo
     monkeypatch.setenv(pack_loop.BILLING_VAR, "api")
     r, p = _red(tmp_path)
     r = pack_loop.fix_pr(r, p, {}, binary="claude", budget_usd=1.0, model=pack_loop.SONNET, max_fixes=3)
-    assert "gives the host an address" in r.error and r.cost_usd == 0
+    assert "gives the host an address" in r.error and r.box_refused and r.untried
 
 
 def test_a_boxed_session_that_opened_no_pr_keeps_its_clone(tmp_path, monkeypatch):
@@ -784,12 +784,13 @@ def test_a_failed_box_session_keeps_its_box_and_a_refused_one_does_not(tmp_path,
     # a refused session gives its attempt back, so it is retried without end: kept, its boxes would fill the disk
     no_credit = {"is_error": True, "result": "no credit", "api_error_status": 402}
     for res, want in (({"is_error": True, "result": "push failed"}, "keep"),
-                      ({"is_error": True, "result": "agent box: no key", "box_refused": True}, "discard"),
+                      ({"is_error": True, "result": "agent box: no key", "box_refused": True, "box_fault": True}, "discard"),
                       (no_credit, "discard"), ({**no_credit, "total_cost_usd": 0.2}, "keep")):
         monkeypatch.setattr(pack_loop, "run_session", lambda *_a, res=res, **_k: res)
         r, p = _red(tmp_path)
         pack_loop.fix_pr(r, p, {}, binary="claude", budget_usd=1.0, model=pack_loop.SONNET, max_fixes=3)
         assert fate.pop() == want
+        assert r.box_refused is bool(res.get("box_fault"))
 
 
 def test_a_ci_box_session_that_raises_keeps_its_clone(tmp_path, monkeypatch):
@@ -846,7 +847,7 @@ def test_a_box_session_that_fails_before_it_starts_is_refused(tmp_path, monkeypa
 
     monkeypatch.setattr(pack_loop, "box_command", no)
     res = pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, box=box)
-    assert res["box_refused"] and res["is_error"] and "disk full" in res["result"]
+    assert res["box_refused"] and res["box_fault"] and res["is_error"] and "disk full" in res["result"]
     monkeypatch.setattr(pack_loop, "session_settings", no)
     assert pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, box=box)["box_refused"]
 

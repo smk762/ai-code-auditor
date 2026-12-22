@@ -27,3 +27,8 @@ endpoint off the local network (`auditor/llm_client.py`): each is checked agains
 it is sent, and recorded after. Local models are free and not recorded; a provider in `AI_AUDIT_FREE_TIER_PROVIDERS` is
 recorded at $0 and not capped. A cap is checked before each call, so calls
 already running can take a lane slightly over it. Set a limit in the provider's console too.
+
+How far over depends on the call. Batches, scan reviews by an outside model and API-billed work-pack sessions reserve
+their estimate first, in one step that every process sees, so parallel ones can't fit into the same money. Every other
+call, the conductor's included, only checks that the cap isn't reached yet: calls sent at the same time can all pass, so
+a lane can go over by up to the number of calls running at once times the cost of the dearest one.

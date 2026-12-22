@@ -25,10 +25,17 @@ from auditor.spend_ledger import BudgetExceeded
 EXHAUSTED, OFFLINE = "exhausted", "offline"
 FAILURES_IN_A_ROW = 5
 _CREDIT = re.compile(r"credit|billing|spending limit|quota|insufficient", re.IGNORECASE)
+# Google and xAI answer a dead key with 400, the status of a malformed request too: only the body tells them apart.
+_DEAD_KEY = re.compile(r"(?i)\b(?:incorrect|invalid|valid) API key\b|\bAPI key (?:not valid|expired)\b")
 
 
 class NoKey(RuntimeError):
     """The provider's key is not set."""
+
+
+def dead_key(body: str) -> bool:
+    """Whether the *body* of a 400 says the key is dead."""
+    return bool(_DEAD_KEY.search(body[:2000]))
 
 
 def _status(exc: BaseException) -> int:
@@ -40,15 +47,23 @@ def refused(exc: BaseException) -> str:
     if isinstance(exc, BudgetExceeded):
         return EXHAUSTED
     status = _status(exc)
-    if status == 402 or status in (400, 403, 429) and _CREDIT.search(
-            f"{exc} {getattr(getattr(exc, 'response', None), 'text', '')}"):
+    body = str(getattr(getattr(exc, "response", None), "text", ""))
+    if status == 400 and dead_key(body):  # before the credit check: a dead key's answer may point at the billing page
+        return OFFLINE
+    if status == 402 or status in (400, 403, 429) and _CREDIT.search(f"{exc} {body}"):
         return EXHAUSTED
     return OFFLINE if status == 401 or isinstance(exc, NoKey) else ""
 
 
 def never_sent(exc: BaseException) -> bool:
-    """Whether *exc* proves the provider did not take the request: no connection, or an answer that turned it away."""
+    """Whether *exc* proves the provider did not take the request: no connection, or an answer that turned it away.
+    Anthropic's 503 doesn't: a batch may have been made all the same (``batch_review._unanswered``)."""
+    import anthropic
+    import httpx
+
     if status := _status(exc):
+        if status == 503 and isinstance(exc, anthropic.APIStatusError):
+            return False
         return status in (401, 402, 403, 404, 429, 503, 529) or bool(refused(exc))
     if isinstance(exc, requests.exceptions.SSLError | requests.ConnectTimeout | NoKey | BudgetExceeded):
         return True
@@ -57,9 +72,6 @@ def never_sent(exc: BaseException) -> bool:
 
         cause: Any = exc.args[0] if exc.args else None
         return isinstance(getattr(cause, "reason", cause), NewConnectionError)
-    import anthropic
-    import httpx
-
     return isinstance(exc, anthropic.APIConnectionError) and isinstance(
         exc.__cause__, httpx.ConnectError | httpx.ConnectTimeout | httpx.PoolTimeout)
 

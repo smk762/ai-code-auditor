@@ -132,18 +132,20 @@ def delegate(mix: Mix, key: str, usable: Callable[[str], bool]) -> str | None:
 def deal_in_turn(mix: Mix, keys: list[tuple[str, Callable[[str], str]]], turns: dict[str, int]) -> list[Dealt]:
     """Deal a job of few items, where a deal by hash alone would give one model three of six and most none. Each
     ``(id, blocked)`` goes to a model that has had the fewest *turns* of those that may see it, picked between them by
-    the item's hash in proportion to their shares. *turns* counts the ones before; it is not changed."""
+    the item's hash in proportion to their shares. The items that the fewest models may see are dealt first: a model given
+    an open one could have been the only one left behind for a closed one. The answer is in the order of *keys*. *turns*
+    counts the ones before; it is not changed."""
     had = {m: turns.get(m, 0) for m in mix.models}
-    out = []
-    for key, blocked in keys:
+    out: dict[int, Dealt] = {}
+    for i, (key, blocked) in sorted(enumerate(keys), key=lambda k: sum(not k[1][1](m) for m in mix.models)):
         least = min((had[m] for m in mix.models if not blocked(m)), default=0)
         got = _among(mix, key, mix.salt, lambda m: had[m] == least and not blocked(m))
         if got is None:
             raise ValueError(f"no model of the {mix.name} mix may see {key}")
         model, p = got
         had[model] += 1
-        out.append(Dealt(model, model, p))
-    return out
+        out[i] = Dealt(model, model, p)
+    return [out[i] for i in range(len(keys))]
 
 
 def repo_block(repo: str) -> Callable[[str], str]:

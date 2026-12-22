@@ -2031,6 +2031,8 @@ def _run_trust(*, as_json: bool, cached: bool, history: bool, github: bool) -> N
     prs = report.get("agent_prs") or {}
     print(f"false-resolve   {_pct(fr['rate'])}  {fr['lint_only']} of {fr['validator']} validator resolutions ran no tests "
           f"({fr['manual']} manual)")
+    for kind, c in (fr.get("tests_from") or {}).items():
+        print(f"  {kind:<14}tests " + ", ".join(f"{k.replace('_', ' ')} {n}" for k, n in sorted(c.items())))
     print(f"reopen          {_pct(ro['rate'])}  {ro['reopened']} of {ro['ever_resolved']} resolved packs reopened")
     print(f"recurrence      {_pct(rc['rate'])}  {rc['regressed']} regressed, {rc['disputed']} disputed, of "
           f"{rc['observed']} observed ({rc['pending']} pending a rescan)")

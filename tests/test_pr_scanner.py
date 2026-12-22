@@ -573,15 +573,17 @@ def test_every_change_of_state_the_scanner_sees_is_logged_once(out: Path) -> Non
     assert [s for _, s in pr_fixes.timelines(out)[_url(1)]] == ["red", "green"]
 
 
+@pytest.mark.parametrize("why", ["refused", "box_refused"])
 @pytest.mark.parametrize("refused, cost, failed", [(True, 0.0, False), (True, 0.2, True), (False, 0.0, True)])
-def test_a_provider_turning_sessions_away_never_stops_the_bot(grok: Path, refused, cost, failed, monkeypatch) -> None:
-    """A session its provider turned away before it cost anything is not a failed pass, so it never stops the bot:
+def test_a_provider_turning_sessions_away_never_stops_the_bot(grok: Path, why, refused, cost, failed, monkeypatch) -> None:
+    """A session its provider (or the agent box) turned away before it cost anything is not a failed pass, so it never stops the bot:
     the standing agent stays runnable for every other provider's PRs. A pass that really failed counts, and only
     three of those in a row stop the bot for every provider's PRs, until a person restarts it."""
     _follow(grok, {2: "claude-opus-5-5"})
 
     def fixer(r, p, v, **kw):
-        r.action, r.refused, r.cost_usd, r.error = "fix", refused, cost, "session ended on error: HTTPError: 402"
+        r.action, r.cost_usd, r.error = "fix", cost, "session ended on error: HTTPError: 402"
+        setattr(r, why, refused)
         return r
 
     agent = standing_agents.get(RED_CI.agent_id)

@@ -304,7 +304,8 @@ def pin_base(tip: BaseRef, base_ref: str, repo_path: Path) -> BaseRef:
                    fetch_error=tip.fetch_error)
 
 
-def already_on_dev(tip: BaseRef, patch: str, when: str) -> dict[str, str] | None:
+def already_on_dev(tip: BaseRef, patch: str, when: str,
+                   sources: frozenset[str] = frozenset()) -> dict[str, str] | None:
     """Whether dev already held *patch* at *when* (an ISO time): the last first-parent commit of *tip* at or before
     then, with the whole patch applying to it in reverse. ``{"commit", "at"}`` when it did, else None.
 
@@ -312,7 +313,8 @@ def already_on_dev(tip: BaseRef, patch: str, when: str) -> dict[str, str] | None
     before the pack's finding was first reported, the finding was wrong when it was made, and the pack is not
     a bug the agent fixed. Test files are left out of the check (the agent may add its own), and a patch with
     nothing else claims nothing. A fix that differs from what merged doesn't reverse-apply, so it reads as not
-    there: the check can only miss, never claim a fix the code doesn't hold. Never raises."""
+    there: the check can only miss, never claim a fix the code doesn't hold. *sources* as in ``is_test_file``.
+    Never raises."""
     if tip.git_dir is None or not tip.sha or not when or not patch.strip():
         return None
     import tempfile
@@ -322,7 +324,7 @@ def already_on_dev(tip: BaseRef, patch: str, when: str) -> dict[str, str] | None
 
     # Only the fix has to have been there: a test the agent adds to prove it is new, wherever the fix came from.
     paths = {f.new_path or f.old_path for f in parse_diff(patch)} - {""}
-    tests = sorted(p for p in paths if is_test_file(p))
+    tests = sorted(p for p in paths if is_test_file(p, sources))
     if not paths - set(tests):
         return None  # a test-only patch claims no fix
     from datetime import datetime, timedelta

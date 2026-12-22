@@ -6,18 +6,18 @@ from fastapi.responses import JSONResponse
 
 from auditor.api_models import answers
 from auditor.api_models.review import McpPage, Overview, PrReport, RepoPage, ReportView, ReposSummary
-from auditor.routes import UI_TAG, output_dir
+from auditor.routes import UI_TAG, output_dir, person
 
 router = APIRouter(tags=[UI_TAG])
 
 
 @router.get("/audit/summary.json", responses=answers(Overview))
-def get_summary_json(out_dir: str = Depends(output_dir)) -> JSONResponse:
+def get_summary_json(out_dir: str = Depends(output_dir), detail: bool = Depends(person)) -> JSONResponse:
     """Headline numbers for the landing page and what needs attention; sections that fail to load are listed in
     ``errors``."""
     from auditor.ui_overview import overview_data
 
-    return JSONResponse(overview_data(out_dir))
+    return JSONResponse(overview_data(out_dir, detail=detail), headers={"Cache-Control": "no-store"})
 
 
 @router.get("/audit/repos/summary.json", responses=answers(ReposSummary))
