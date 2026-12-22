@@ -164,11 +164,14 @@ from auditor.validate_client import request_timeout_s
 
 logger = logging.getLogger(__name__)
 
-# the most capable: CRITICAL, security packs, a HIGH pack no comparison deals, and a PR whose model isn't recorded
+# the most capable: CRITICAL, security packs, and a HIGH pack no comparison deals
 MODEL = "claude-opus-5-6"
 SONNET = "claude-sonnet-5-6"
 HAIKU = "claude-haiku-5-5"
 AGENT = "claude-code:claude-opus-5.6"
+# What a run line or a PR with no model recorded ran on: every session before the tiers (2026-12-06) was this one.
+# It stays when MODEL moves on, so a new model is never credited the old one's sessions or handed its PRs.
+UNRECORDED_MODEL = "claude-opus-5-5"
 # Billing trial (2026-12): a session bills the API key from .env ("api") or the Claude Code login's plan ("plan",
 # the key dropped from its env). "trial" splits packs 50/50 by BILLING_TRIAL_SALT until BILLING_UNTIL_VAR's date,
 # then falls back to "api". Only API sessions are money, so only they go in the ledger.
@@ -1071,8 +1074,9 @@ def provider_refused(res: dict[str, Any]) -> bool:
 
 def session_env(base: dict[str, str] | None = None, *, billing: str = "api", agent_token: str = "") -> dict[str, str]:
     """The environment a session runs in: the loop's own, with a 1-hour prompt cache unless the host set one,
-    without the shared API secrets (people and the CLI only) or the outside providers' keys (a Claude session never
-    calls Gemini or Grok), and with *agent_token* as ``AI_AUDIT_AGENT_TOKEN``.
+    without the shared API secrets (people and the CLI only), the suite file's agent token lines (other agents'
+    tokens: the loop's env holds them once the suite file is loaded) or the outside providers' keys (a Claude
+    session never calls Gemini or Grok), and with *agent_token* as ``AI_AUDIT_AGENT_TOKEN``.
 
     A session waits on ``validate_patch`` (an isolated full-suite run, often 10+ minutes) in one tool call. With a
     5-minute cache, the default on API-key billing, every turn after that wait re-writes the whole prompt (#417).
@@ -1081,6 +1085,8 @@ def session_env(base: dict[str, str] | None = None, *, billing: str = "api", age
     env.setdefault(CACHE_TTL_VAR, CACHE_TTL)
     for var in (*SHARED_SECRET_VARS, *sorted(outside_key_vars()), EFFORT_VAR):  # effort: --effort's, not the host's
         env.pop(var, None)
+    for var in [v for v in env if agent_tokens.is_suite_token_var(v)]:  # a session holds its own token, no other's
+        env.pop(var)
     if agent_token:
         env[agent_tokens.ENV_VAR] = agent_token
     if billing == "plan":  # with a key in its env, a headless session bills the key, not the login's plan
@@ -1900,7 +1906,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     packs are skipped.
 
     Like works on like (owner, 2026-12-17; :mod:`auditor.unblock`): every session, fix or review, runs as the agent
-    that opened the PR, on its recorded model (else :data:`MODEL`), never another. Where the loop has no unattended
+    that opened the PR, on its recorded model (else :data:`UNRECORDED_MODEL`), never another. Where the loop has no unattended
     harness for a fix-loop agent, no interactive agent can take its PR
     either, so it goes to a person (``needs-human``); any other agent without one is left (``action`` ``left``) for
     its author to take through ``GET /audit/work/unblock``. *model* (``pack-loop --model``) picks the packs' sessions
@@ -1964,7 +1970,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             # reviews, conflicts and CI fixes count apart; both run as the PR's author (auditor/unblock.py)
             counter = COUNTERS[state]
             most = {"reviews": MAX_REVIEWS, "conflicts": MAX_CONFLICTS}.get(counter, max_fixes)
-            recorded = str(p.get("model") or "") or MODEL
+            recorded = str(p.get("model") or "") or UNRECORDED_MODEL
             # a registered PR the scanner took on names its author; the loop's own PRs are their model's agent
             author = str(p.get("author") or "") or session_agent(recorded)
             want, left = pr_lease.unattended_model({"author": author, "model": recorded, "state": state})
@@ -2728,8 +2734,8 @@ def status(output_dir: str | Path, *, days: int = 14, now: datetime | None = Non
                 rows.append(row)
         ran = [r for r in rows if r.get("cost_usd")]
         per_day.append({**_tally(ran), "date": day, "preflight_skipped": preflight,
-                        "by_model": {m: _tally([r for r in ran if (r.get("model") or MODEL) == m])
-                                     for m in sorted({r.get("model") or MODEL for r in ran})},
+                        "by_model": {m: _tally([r for r in ran if (r.get("model") or UNRECORDED_MODEL) == m])
+                                     for m in sorted({r.get("model") or UNRECORDED_MODEL for r in ran})},
                         "by_billing": {b: _billing_tally([r for r in rows if (r.get("billing") or "api") == b])
                                        for b in sorted({r.get("billing") or "api" for r in rows})}})
     return {"last": last, "days": per_day}

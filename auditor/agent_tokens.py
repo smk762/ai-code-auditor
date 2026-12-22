@@ -137,6 +137,15 @@ LISTED_MODELS: tuple[tuple[str, str, str], ...] = (
     ("Gemini Helium in Antigravity", "antigravity:gemini-helium", "AUDIT_WORK_ANTIGRAVITY_GEMINI_HELIUM"),
 )
 SUITE_TOKEN_VARS: tuple[str, ...] = tuple(var for _, _, var in LISTED_MODELS)
+
+
+def is_suite_token_var(name: str) -> bool:
+    """Whether env var *name* is a suite file line that holds an agent token (:func:`suite_var`): a listed model's,
+    or any other ``AUDIT_<SCOPE>_…`` line. The suite file is loaded into every entry point's env
+    (``env_loader.load_env_file``), so a session this host launches must not inherit them."""
+    return name in SUITE_TOKEN_VARS or name.startswith(tuple(f"AUDIT_{s.upper()}_" for s in SCOPES))
+
+
 SUITE_OTHER_EXAMPLE = "AUDIT_WORK_CURSOR_GROK_4_7"  # a non-Claude line, so a Grok session finds its own name
 SUITE_OTHER_NOTE = ("the listed models, each with its agent id and line: "
                     + "; ".join(f"{name} ({aid}): {var}" for name, aid, var in LISTED_MODELS))
@@ -604,11 +613,17 @@ def suite_var(agent: str, scope: str) -> str:
         return JOB_ENV_VAR
     tool, _, model = agent.partition(":")
     if tool == "claude-code" and scope == "work":
+        from auditor.trailers import parse_agent
+
+        own = parse_agent(agent) or agent  # claude-sonnet-5-6 and claude-sonnet-5.6 are one agent
         for _, aid, var in LISTED_MODELS:  # a listed model's own line first: two Opus versions hold two lines
-            if aid == agent:
+            if aid == own:
                 return var
         for _, aid, var in LISTED_MODELS:
-            if aid.startswith("claude-code:") and var.rsplit("_", 1)[1].lower() in model:
+            # an unlisted model falls to its family's line (OPUS), never a version's (OPUS_5_6, whose last word "6"
+            # is in every model id with a 6 in it)
+            family = var.removeprefix("AUDIT_WORK_").lower()
+            if aid.startswith("claude-code:") and family.isalpha() and family in model:
                 return var
     words = [scope, tool, model] if model else [scope, tool]
     return "AUDIT_" + re.sub(r"[^A-Z0-9]+", "_", "_".join(words).upper()).strip("_")
