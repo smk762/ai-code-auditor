@@ -1,6 +1,7 @@
 """ai-audit revalidate: finding a merged fix's patch and base, and which packs it re-checks."""
 from __future__ import annotations
 
+import json
 import subprocess
 import urllib.error
 from pathlib import Path
@@ -102,6 +103,72 @@ def test_run_picks_waived_and_unverified_packs_and_reports_each(tmp_path) -> Non
     assert body["pack_id"] == "pack-a" and body["revalidate"] and body["base_ref"] == base
     assert (out / rv.REPORT_NAME).exists()
     assert rv.run(out, post=post, git_dirs={"r": repo / ".git"}, dry_run=True)["counts"] == {"unchanged": 1, "no_pr": 1}
+
+
+def _tree(root: Path) -> dict[str, tuple[int, bytes]]:
+    return {str(p.relative_to(root)): (p.stat().st_mtime_ns, p.read_bytes()) for p in root.rglob("*") if p.is_file()}
+
+
+def test_run_with_ids_rechecks_only_those_and_names_the_ones_it_cannot(tmp_path) -> None:
+    repo, pr, _ = _repo(tmp_path)
+    out = tmp_path / "reports"
+    _pack(out, "pack-a", "resolved", "waiver")
+    _pack(out, "pack-b", "resolved", "waiver")
+    _pack(out, "pack-c", "resolved", "repro")
+    (out / "trust_prs.json").write_text(json.dumps({"prs": [{**pr, "pack_ids": ["pack-a", "pack-b", "pack-c"]}]}))
+    sent = []
+
+    def post(body):
+        sent.append(body["pack_id"])
+        return {"passed": True, "tool": "pytest", "pack": {"updated": True, "evidence": "repro"}}
+
+    kw = {"post": post, "git_dirs": {"r": repo / ".git"}}
+    rep = rv.run(out, ids=["pack-b", "pack-c", "pack-typo"], **kw)
+    assert sent == ["pack-b"] and rep["not_candidates"] == ["pack-c", "pack-typo"]
+    assert rv.run(out, repo="other", ids=["pack-a"], **kw)["not_candidates"] == ["pack-a"] and sent == ["pack-b"]
+    assert rv.run(out, **kw)["not_candidates"] == [] and sorted(sent[1:]) == ["pack-a", "pack-b"]
+
+
+def test_the_command_passes_its_packs_and_says_which_it_did_not_recheck(tmp_path, monkeypatch, capsys) -> None:
+    import cli
+
+    got = {}
+    monkeypatch.setattr(rv, "run", lambda out, **kw: got.update(kw) or {
+        "candidates": 0, "counts": {}, "outcomes": [], "not_candidates": ["pack-x"]})
+    cli._run_revalidate(cli._build_parser().parse_args(["revalidate", "--pack", "pack-x", "--pack", "pack-y"]))
+    assert got["ids"] == ["pack-x", "pack-y"] and "pack-x" in capsys.readouterr().out
+    cli._run_revalidate(cli._build_parser().parse_args(["revalidate"]))
+    assert got["ids"] is None  # no --pack: every candidate, as before
+
+
+@pytest.mark.parametrize("cached", [True, False])
+def test_a_dry_run_writes_nothing_and_fetches_nothing(tmp_path, monkeypatch, cached) -> None:
+    """It used to fetch into the cache repository, and with --refresh-prs replace the saved PR list."""
+    from auditor import trust_metrics as tm, validate_base
+
+    origin, pr, base = _repo(tmp_path)
+    mirror = tmp_path / "mirrors" / "r"
+    mirror.parent.mkdir()
+    _git(tmp_path, "clone", "-q", str(origin), str(mirror))
+    out = tmp_path / "reports"
+    _pack(out, "pack-a", "resolved", "waiver")
+    (out / "trust_prs.json").write_text(json.dumps({"prs": [pr]}))
+    monkeypatch.setattr(rv, "mirror_paths", lambda p=None: {"r": mirror})
+    asked = []
+    monkeypatch.setattr(tm, "suite_repos", lambda p=None: {"r"})
+    monkeypatch.setattr(tm, "fetch_agent_prs", lambda *a, **k: asked.append(a) or [])
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    monkeypatch.delenv("AI_AUDIT_PUBLIC_BASE_URL", raising=False)
+    monkeypatch.delenv("AI_AUDIT_VALIDATE_GIT_DIR", raising=False)
+    monkeypatch.setenv("AI_AUDIT_VALIDATE_FETCH_TTL_S", "0")
+    if cached:
+        assert validate_base.resolve_base(mirror, output_dir=out).source == "fetched"
+    before = _tree(tmp_path)
+
+    rep = rv.run(out, dry_run=True, refresh_prs=True)
+    assert _tree(tmp_path) == before and asked == []
+    [o] = rep["outcomes"]  # found from the saved PR list and the git objects already here
+    assert (o["result"], o["base"], o["files"]) == ("unchanged", base, ["app/calc.py", "tests/test_calc.py"])
 
 
 def test_a_pr_without_pack_ids_matches_by_file_when_it_merged_after_the_work_began(tmp_path) -> None:
@@ -285,6 +352,42 @@ def test_fix_patch_rejects_rebased_chain_whose_code_differs_despite_an_empty_com
     d2 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a * b\n"}, "fix add")
     pr = {"merge_sha": d2, "commit_shas": [c1, c2], "number": 7, "url": "u", "pack_ids": ["pack-a"]}
     assert rv.fix_patch(repo / ".git", pr, "app/calc.py") == ("", "", [])
+
+
+def test_a_hung_patch_id_is_unidentifiable_and_does_not_abort(tmp_path, monkeypatch) -> None:
+    """A git patch-id that exceeds its timeout must mark that commit unidentifiable, not abort the pass.
+
+    Nightly revalidate reaches ``_patch_id`` from ``revalidate_one`` while matching a rebase merge.
+    ``subprocess.run(..., timeout=120)`` raises ``TimeoutExpired``; that used to propagate out of the
+    pass. The empty string is the same sentinel as an empty or binary diff, so message fallback still runs.
+    """
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "dev")
+    _commit(repo, {"app/calc.py": "def add(a, b):\n    return a - b\n"}, "init")
+    _git(repo, "checkout", "-qb", "pr")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "empty marker")
+    c1 = _git(repo, "rev-parse", "HEAD")
+    c2 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    _git(repo, "checkout", "-q", "dev")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "empty marker")
+    d2 = _commit(repo, {"app/calc.py": "def add(a, b):\n    return a + b\n"}, "fix add")
+    pr = {"merge_sha": d2, "commit_shas": [c1, c2], "number": 7, "url": "u", "pack_ids": ["pack-a"]}
+
+    real = subprocess.run
+    hung: list[list[str]] = []
+
+    def run(cmd, *args, **kwargs):
+        if isinstance(cmd, (list, tuple)) and "patch-id" in cmd:
+            hung.append(list(cmd))
+            raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout", 120))
+        return real(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(rv.subprocess, "run", run)
+    c = rv.Candidate("pack-a", "r", "app/calc.py", "resolved", "waiver")
+    o = rv.revalidate_one(c, [("named", pr)], repo / ".git",
+                          lambda body: {"passed": True, "tool": "pytest", "pack": {}}, dry_run=True)
+    assert hung and o.result == "unchanged" and o.files == ["app/calc.py"]
 
 
 def test_fix_patch_distinguishes_binary_commits_even_with_the_same_message(tmp_path) -> None:

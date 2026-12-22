@@ -172,10 +172,32 @@ def test_an_opt_in_job_left_off_reads_paused_and_once_enabled_is_checked_like_an
 
 
 def test_a_cleanup_crew_never_installed_reads_paused_and_one_switched_off_is_a_fault(tmp_path: Path) -> None:
+    # The checkout ships the timer files; "never installed" is systemd knowing no such unit (empty UnitFileState),
+    # which reads paused. Installed and switched off (disabled) is a fault: health warn, not an opt-out.
+    d = tmp_path / "units"
+    d.mkdir()
+    svc = {"ActiveState": "inactive", "Result": "success"}
+    shown: dict[str, dict[str, str]] = {}
     for bot in timers.CREW:
-        assert not (tmp_path / f"{bot}.timer").is_file()
-        assert "--cleanup-crew" in timers.opted_out(bot, {"UnitFileState": ""})
-        assert timers.opted_out(bot, {"UnitFileState": "disabled"}) is None
+        (d / f"{bot}.service").write_text("[Unit]\n")
+        (d / f"{bot}.timer").write_text("")
+        shown[f"{bot}.service"] = svc
+
+    def units(timer: dict[str, str]) -> dict[str, dict]:
+        for bot in timers.CREW:
+            shown[f"{bot}.timer"] = timer
+        run = _runner(shown, {})
+        got = timers.collect(tmp_path, runner=lambda c: "" if c[:3] == ["systemctl", "--user", "list-units"] else run(c),
+                             unit_dir=d)["units"]
+        return {u["unit"]: u for u in got}
+
+    for missing in ({}, {"UnitFileState": ""}):
+        got = units(missing)
+        for bot in timers.CREW:
+            assert got[bot]["health"] == "paused" and "--cleanup-crew" in got[bot]["paused"]
+    off = units({"UnitFileState": "disabled"})
+    for bot in timers.CREW:
+        assert off[bot]["health"] == "warn" and off[bot]["paused"] == ""
 
 
 def test_a_job_that_ended_while_the_snapshot_was_read_still_has_its_next_run(tmp_path: Path) -> None:

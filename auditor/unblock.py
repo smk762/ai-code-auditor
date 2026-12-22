@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import shlex
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -40,7 +41,7 @@ from typing import Any
 from urllib.parse import quote
 
 
-from auditor import pr_fixes, pr_labels, untrusted, work
+from auditor import pr_fixes, pr_labels, pre_merge_review, untrusted, work
 from auditor.pr_lease import leases, locked, read_map
 from auditor.fsutil import atomic_write_text
 
@@ -398,24 +399,27 @@ def steps(base: str, item: Mapping[str, Any] | None = None) -> list[str]:
     conflict = ("Conflict with dev: `git fetch origin && git merge origin/dev` (never rebase, never merge main), and "
                 "resolve it keeping both sides' intent (house rules §4).")
     review = ("Review: review the PR's diff against dev as its reviewer, not its author: don't take its description's "
-              "word for what it does (in Claude Code, the code-review skill does this: `/code-review high --fix " + url +
-              "`; elsewhere read `gh pr diff " + url + "` file by file for bugs, missed cases and broken house rules). "
+              "word for what it does (in Claude Code, run the code-review skill through the Skill tool: `" +
+              pre_merge_review.review_command(url) + "`; elsewhere read `gh pr diff " + url + "` file by file for "
+              "bugs, missed cases and broken house rules). "
               "Re-check each finding's severity against the code, fix what stays MEDIUM or above on the branch, and "
-              "leave LOWs to the nightly scan. The marker, below, covers only a head you did not write.")
+              "leave LOWs to the nightly scan. " + pre_merge_review.NIT_RULE + " The marker, below, covers only a head "
+              "you did not write.")
+    # a placeholder number stays a bare slot, as it is in the claim path; a real one is a JSON number
+    reviewed = shlex.quote(json.dumps({"repo": repo, "pr": number, "head": "<the commit you read>", "level": "high"})
+                           .replace('"<number>"', "<number>"))
     marker = (f"if you changed nothing, record the review on the head you reviewed, from its worktree: "
               f"`gh pr comment {url} --body \"<!-- pre-merge-review head=$(git rev-parse HEAD) level=high -->\n"
               "<one line: the findings, which you left and why>\"`, with the marker alone on the first line (the check "
-              "ignores it otherwise) and no exploit detail in the second (the PR may be public). A review tool reports at most a set number of "
-              "findings: its cap (the `--max-findings` you passed, else the limit the skill or its report states for "
-              "the level you ran). If its list of findings is as long as that cap, or the report says it left some "
-              "out, end that second line with `; dropped by the review's cap: <n>.`, where `<n>` is the number the "
-              "report gives, else `unknown`. A list exactly as long as the cap counts as capped, even when nothing "
-              "was left out. If you can't tell the cap and the review listed any finding, count it as capped. A "
-              "capped review must not read as a clean one. "
+              "ignores it otherwise) and no exploit detail in the second (the PR may be public). "
+              + pre_merge_review.CAP_RULE + " "
               "If you pushed fix commits, do not record the marker on that new head: a "
               "second reviewer, not the session that wrote the fixes, reviews those commits and records it. Hand it "
               "to a subagent with a fresh context, or leave it to a later session: if this PR comes back on your "
-              "list, pass over it.")
+              "list, pass over it. Last, marker or not, record who reviewed: "
+              f"`curl -s -X POST {base}/audit/prs/reviewed {auth} -H 'Content-Type: application/json' -d {reviewed}` (add "
+              "\"fix_head\" if you pushed fixes). If that fails, carry on: the marker decides. Never use the shared API "
+              "token for it.")
     work_step = {"red": fix, "conflict": conflict, "review": review}.get(state, " ".join(
         [f"Do what its state asks. {fix}", conflict, review]))
     # the marker names the head it reviewed, so it comes after the push: a push after it would leave it stale.

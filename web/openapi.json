@@ -26288,10 +26288,62 @@
         "title": "WikiSearch",
         "type": "object"
       },
+      "WindowCheck": {
+        "additionalProperties": false,
+        "description": "The same reading carried on at the ``so_far`` rate: a second forecast to hold the first against.",
+        "properties": {
+          "agrees": {
+            "title": "Agrees",
+            "type": "boolean"
+          },
+          "projected_used_pct": {
+            "title": "Projected Used Pct",
+            "type": "number"
+          },
+          "runs_out_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runs Out At"
+          },
+          "verdict": {
+            "enum": [
+              "spare",
+              "on_track",
+              "running_out"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "projected_used_pct",
+          "runs_out_at",
+          "verdict",
+          "agrees"
+        ],
+        "title": "WindowCheck",
+        "type": "object"
+      },
       "WindowProjection": {
         "additionalProperties": false,
         "description": "The recent rate carried from the last reading to the reset.",
         "properties": {
+          "at_so_far_rate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WindowCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "basis": {
             "const": "recent",
             "title": "Basis",
@@ -26343,7 +26395,8 @@
           "spare_pct",
           "use_all_pct_per_hour",
           "runs_out_at",
-          "runs_out_hours_before_reset"
+          "runs_out_hours_before_reset",
+          "at_so_far_rate"
         ],
         "title": "WindowProjection",
         "type": "object"

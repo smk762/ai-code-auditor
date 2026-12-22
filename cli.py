@@ -103,6 +103,14 @@ def _build_parser() -> argparse.ArgumentParser:
                                                  "running out before it")
     pwin.add_argument("--json", action="store_true", help="Machine-readable output")
 
+    susage = sub.add_parser("session-usage", help="Interactive Claude Code sessions' tokens, kept before their "
+                                                  "transcripts are deleted (auditor/session_usage.py)")
+    susage_sub = susage.add_subparsers(dest="session_usage_command", required=True)
+    scollect = susage_sub.add_parser("collect", help="Read every transcript on this host into the store; exits 1 when "
+                                                     "one can't be read")
+    scollect.add_argument("--dry-run", action="store_true", help="Write nothing; print what the store would hold")
+    scollect.add_argument("--json", action="store_true", help="Machine-readable output")
+
     eco = sub.add_parser("ecosystem-run", help="Run ecosystem audit pipeline")
     eco.add_argument("--auth-code", default="", help="Auth code when auth mode is enabled")
     eco.add_argument("--auth-token", default="", help="JWT token with admin role")
@@ -454,8 +462,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Re-check merged fixes resolved on a waiver or left unverified; records stronger evidence, never demotes",
     )
     rv.add_argument("--repo", default="", help="Only this repo's packs")
+    rv.add_argument("--pack", action="append", default=None, metavar="PACK_ID",
+                    help="Only this pack, by its full id (repeat for more); with --repo, only if it is that repo's")
     rv.add_argument("--limit", type=int, default=0, help="At most this many packs (0: all)")
-    rv.add_argument("--dry-run", action="store_true", help="Find each pack's fix and base, send nothing")
+    rv.add_argument("--dry-run", action="store_true",
+                    help="Find each pack's fix and base; send, fetch and write nothing. Reads the PR list and git "
+                         "objects as the last run left them, so --refresh-prs has no effect")
     rv.add_argument("--refresh-prs", action="store_true", help="Re-list agent PRs from GitHub first")
     rv.add_argument("--timeout", type=int, default=None,
                     help="validate_patch timeout per test run, seconds (default: validate.test_timeout_s)")
@@ -2124,10 +2136,13 @@ def _run_revalidate(args: argparse.Namespace) -> None:
 
     out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
     rep = revalidate.run(out, repo=args.repo, limit=args.limit, dry_run=args.dry_run,
-                         refresh_prs=args.refresh_prs, timeout_s=args.timeout)
+                         refresh_prs=args.refresh_prs, timeout_s=args.timeout, ids=args.pack)
     if args.json:
         print(json.dumps(rep, indent=2))
         return
+    if rep["not_candidates"]:
+        print("not re-checked, no such pack resolved on a waiver or unverified"
+              f"{' in ' + args.repo if args.repo else ''}: {', '.join(rep['not_candidates'])}")
     print(f"{rep['candidates']} candidate packs: " + ", ".join(f"{n} {k}" for k, n in sorted(rep["counts"].items())))
     for o in rep["outcomes"]:
         print(f"  {o['result']:9s} {o['pack_id']}  {o['detail'][:140]}")
@@ -3566,6 +3581,18 @@ def _provider_usage(args: argparse.Namespace) -> None:
         raise SystemExit(1)
 
 
+def _session_usage(args: argparse.Namespace, output_dir: str) -> None:
+    from auditor import session_usage
+
+    try:
+        rep = session_usage.collect(output_dir, dry_run=args.dry_run)
+    except session_usage.CollectError as exc:
+        raise SystemExit(f"session-usage collect: {exc}") from exc
+    print(json.dumps(rep, indent=2) if args.json else "\n".join(session_usage.lines(rep)))
+    if not rep["ok"]:
+        raise SystemExit(1)
+
+
 def _pct(rate: float | None) -> str:
     return "   -" if rate is None else f"{rate:4.0%}"
 
@@ -3646,6 +3673,9 @@ def main() -> None:
         return
     if args.command == "provider-usage":
         _provider_usage(args)
+        return
+    if args.command == "session-usage":
+        _session_usage(args, cfg.output_dir)
         return
     if args.command in {"repo-run", "ecosystem-run"}:
         # The pipeline re-checks auth from the env: hand it the code and JWT accepted above (flags included)

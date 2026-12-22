@@ -15,6 +15,13 @@ export function ofCap(spent: number, cap: number): string {
   return `${Math.min(Math.round((spent / cap) * 100), 99)}%`;
 }
 
+/** A share of a plan window, given as 0 to 100: "54.8%". Rounding never makes a little use none, or nearly all of it all. */
+export function winPct(x: number): string {
+  if (x > 0 && x < 0.1) return "<0.1%";
+  if (x > 99.9 && x < 100) return ">99.9%";
+  return `${Number(x.toFixed(1))}%`;
+}
+
 /** "Fri 20 Nov" for "2026-11-20": a calendar day, so never moved by the reader's time zone. Another year's day names
  *  its year: credit can last for years. */
 export function day(iso: string, weekday = false, now = new Date()): string {

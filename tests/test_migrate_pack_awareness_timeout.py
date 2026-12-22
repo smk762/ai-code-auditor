@@ -175,3 +175,79 @@ def test_unreaped_child_keeps_none_returncode_warns_and_is_reaped_later(monkeypa
         thread = getattr(m, "_REAPER_THREAD", None)
         if thread is not None:
             thread.join(timeout=1.0)
+
+
+def test_reap_does_not_killpg_after_child_already_reaped(monkeypatch) -> None:
+    """If ``communicate`` raises after the child exited and was waited on (e.g. a decode error on
+    ``text=True`` output), ``proc.pid`` may already be recycled; ``_reap`` must not call ``killpg``."""
+    import signal
+
+    import pytest
+
+    m = _script()
+    killpg_calls: list[tuple[int, int]] = []
+    monkeypatch.setattr(m.os, "killpg", lambda pid, sig: killpg_calls.append((pid, sig)))
+
+    class _ExitedThenFailed:
+        def __init__(self) -> None:
+            self.pid = 424242
+            self.returncode: int | None = None
+            self.killed = False
+            self.stdout = None
+            self.stderr = None
+
+        def communicate(self, timeout: float | None = None):
+            self.returncode = 0
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+        def kill(self) -> None:
+            self.killed = True
+
+        def wait(self, timeout: float | None = None) -> int:
+            return self.returncode if self.returncode is not None else 0
+
+    proc = _ExitedThenFailed()
+    monkeypatch.setattr(m.subprocess, "Popen", lambda *a, **kw: proc)
+    with pytest.raises(UnicodeDecodeError):
+        m._run_bounded(["gh", "pr", "list"], text=True)
+
+    assert killpg_calls == []
+    assert not proc.killed
+
+    # Direct call on a reaped proc must also not call killpg.
+    m._reap(proc, timeout=1.0, own_group=True)
+    assert killpg_calls == []
+    assert not proc.killed
+
+    # Verify killpg IS still called for an unreaped child started in its own group/session.
+    proc.returncode = None
+    m._reap(proc, timeout=1.0, own_group=True)
+    assert killpg_calls == [(424242, signal.SIGKILL)]
+    assert proc.killed
+
+
+def test_reap_only_kills_child_when_not_group_leader(monkeypatch) -> None:
+    """When ``_reap`` is called for a child not started as a session/group leader, it must only
+    call ``proc.kill()`` and not ``os.killpg``."""
+    m = _script()
+    killpg_calls: list[tuple[int, int]] = []
+    monkeypatch.setattr(m.os, "killpg", lambda pid, sig: killpg_calls.append((pid, sig)))
+
+    class _NotLeader:
+        def __init__(self) -> None:
+            self.pid = 515151
+            self.returncode: int | None = None
+            self.killed = False
+
+        def kill(self) -> None:
+            self.killed = True
+
+        def wait(self, timeout: float | None = None) -> int:
+            self.returncode = -9
+            return self.returncode
+
+    proc = _NotLeader()
+    m._reap(proc, timeout=1.0)
+    assert killpg_calls == []
+    assert proc.killed
+    assert proc.returncode == -9

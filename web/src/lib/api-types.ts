@@ -10391,10 +10391,28 @@ export interface components {
             query: string;
         };
         /**
+         * WindowCheck
+         * @description The same reading carried on at the ``so_far`` rate: a second forecast to hold the first against.
+         */
+        WindowCheck: {
+            /** Agrees */
+            agrees: boolean;
+            /** Projected Used Pct */
+            projected_used_pct: number;
+            /** Runs Out At */
+            runs_out_at: string | null;
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "spare" | "on_track" | "running_out";
+        };
+        /**
          * WindowProjection
          * @description The recent rate carried from the last reading to the reset.
          */
         WindowProjection: {
+            at_so_far_rate: components["schemas"]["WindowCheck"] | null;
             /**
              * Basis
              * @constant

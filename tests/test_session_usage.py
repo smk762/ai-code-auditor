@@ -1,0 +1,425 @@
+"""Interactive Claude Code usage kept before its transcripts are deleted (#1611)."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import sys
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from auditor import session_usage as su
+from auditor import spend_ledger, watchdog
+from auditor.spend_ledger import SpendLedger
+
+NOW = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
+A, B, LOOP = (f"{c * 8}-0000-4000-8000-000000000000" for c in "abc")
+OPUS = "claude-opus-5-6"  # $4 in, $20 out, cache write $5 (5 min) or $8 (1 h), read $0.20 per 1M
+M = 1_000_000
+
+
+def said(mid: str, at: str = "2026-12-20T10:00:00.000Z", *, model: str = OPUS, i: int = 0, o: int = 0, w: int = 0,
+         h: int = 0, r: int = 0, text: str = "") -> dict[str, Any]:
+    return {"type": "assistant", "timestamp": at, "message": {
+        "id": mid, "model": model, "content": [{"type": "text", "text": text}],
+        "usage": {"input_tokens": i, "output_tokens": o, "cache_creation_input_tokens": w, "cache_read_input_tokens": r,
+                  "cache_creation": {"ephemeral_1h_input_tokens": h, "ephemeral_5m_input_tokens": w - h}}}}
+
+
+def ran(call: str, command: str, output: str, *, tool: str = "Bash", at: str = "2026-12-20T10:00:00.000Z") -> list[dict]:
+    return [{"type": "assistant", "timestamp": at, "message": {**said("m-" + call, at)["message"], "content": [
+                {"type": "tool_use", "id": call, "name": tool, "input": {"command": command}}]}},
+            {"type": "user", "timestamp": at, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": call, "content": output}]}}]
+
+
+class Host:
+    """A home's transcripts, the loop's records and the store."""
+
+    def __init__(self, tmp: Path):
+        self.root, self.out, self.db, self.ledger = tmp / "projects", tmp / "reports", tmp / "u.db", tmp / "spend.db"
+
+    def write(self, session: str, *rows: dict[str, Any], project: str = "-home-me-demo", agent: str = "",
+              tail: str = "") -> Path:
+        d = self.root / project
+        path = d / session / "subagents" / f"agent-{agent}.jsonl" if agent else d / f"{session}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows) + tail, encoding="utf-8")
+        return path
+
+    def collect(self, **kw: Any) -> dict[str, Any]:
+        return su.collect(self.out, root=self.root, path=self.db, ledger=self.ledger, now=kw.pop("now", NOW), **kw)
+
+    def sql(self, q: str) -> list[tuple]:
+        with sqlite3.connect(self.db) as c:
+            return c.execute(q).fetchall()
+
+    def usage(self, cols: str = "session, day, side, messages, output") -> list[tuple]:
+        return self.sql(f"SELECT {cols} FROM usage ORDER BY session, day, side, model")
+
+    def health(self, now: datetime = NOW) -> dict[str, str]:
+        return su.health(path=self.db, root=self.root, now=now)
+
+
+@pytest.fixture()
+def host(tmp_path: Path) -> Host:
+    return Host(tmp_path)
+
+
+def test_a_message_on_repeated_lines_counts_once_at_its_largest(host: Host) -> None:
+    host.write(A, said("m1", i=5, o=1, w=30, h=10, r=7), said("m1", i=5, o=90, w=30, h=10, r=7),
+               said("s", model=su.SYNTHETIC, o=9))
+    host.collect()
+    assert host.usage("model, messages, input, output, cache_write, cache_write_1h, cache_read") == [
+        (OPUS, 1, 5, 90, 30, 10, 7)]
+
+
+def test_the_estimate_is_the_ledgers_price(host: Host) -> None:
+    host.write(A, said("m1", i=M, o=M, w=2 * M, h=M, r=M))
+    rep = host.collect()
+    want = spend_ledger.cost_usd(OPUS, M, M, cache_write=2 * M, cache_write_1h=M, cache_read=M)
+    assert host.usage("est_usd") == [(pytest.approx(want),)] and want == pytest.approx(4 + 20 + 5 + 8 + 0.2)
+    assert rep["totals"]["est_usd"] == pytest.approx(want)
+
+
+def test_subagents_are_credited_to_their_session(host: Host) -> None:
+    host.write(A, said("m1", o=10))
+    host.write(A, said("s1", o=5), agent="one")
+    host.write(A, said("s2", o=7), agent="two")
+    host.collect()
+    assert host.usage() == [(A, "2026-12-20", "main", 1, 10), (A, "2026-12-20", "subagent", 2, 12)]
+
+
+def test_a_copied_message_counts_once_even_after_the_original_is_deleted(host: Host) -> None:
+    old, copied = said("m1", o=10), said("m1", "2026-12-21T09:00:00.000Z", o=10)
+    first = host.write(B, old)
+    host.write(A, copied, said("m2", "2026-12-21T09:05:00.000Z", o=3))  # a fork: sorts first, was written second
+    host.write(B, copied, agent="fork")
+    host.collect()
+    want = [(A, "2026-12-21", "main", 1, 3), (B, "2026-12-20", "main", 1, 10)]
+    assert host.usage() == want
+    first.unlink()
+    (host.root / "-home-me-demo" / B / "subagents" / "agent-fork.jsonl").unlink()
+    assert host.collect()["rows"] == {"unchanged": 2}  # the copy still belongs to the original's session and day
+    assert host.usage() == want
+
+
+def test_a_fork_with_the_originals_times_takes_nothing_from_it(host: Host) -> None:
+    rows = [said("m1", o=10), *ran("t", "gh pr create", "https://github.com/me/demo/pull/7")]
+    copies = [{**r, "forkedFrom": {"sessionId": B, "messageUuid": "u"}} for r in rows]
+    new = said("m2", "2026-12-21T09:00:00.000Z", o=3)
+    want = [(A, "2026-12-21", "main", 1, 3), (B, "2026-12-20", "main", 2, 10)]
+    host.write(B, *rows)
+    host.collect()
+    host.write(A, *copies, new)  # sorts first, and B's messages are already in the store
+    host.collect()
+    assert host.usage() == want
+    host.db.unlink()
+    host.collect()  # both met for the first time
+    assert host.usage() == want
+    assert host.sql("SELECT session, created FROM session_pr ORDER BY session") == [(A, 0), (B, 1)]
+
+
+def test_a_fork_whose_original_is_gone_counts_only_its_own(host: Host) -> None:
+    old = host.write(B, said("m1", o=10), said("m3", o=4))
+    host.collect()
+    old.unlink()  # before any collection saw both
+    fork = {"forkedFrom": {"sessionId": B, "messageUuid": "u"}}
+    host.write(A, {**said("m1", o=10), **fork}, said("m2", "2026-12-21T09:00:00.000Z", o=3))
+    _log(host, LOOP)
+    host.write(LOOP.replace("c", "d"), {**said("l1", o=9), "forkedFrom": {"sessionId": LOOP}}, said("d1", o=1))
+    want = [(A, "2026-12-21", "main", 1, 3), (B, "2026-12-20", "main", 2, 14),
+            (LOOP.replace("c", "d"), "2026-12-20", "main", 1, 1)]
+    host.collect()
+    assert host.usage() == want
+    assert host.collect()["rows"] == {"unchanged": 3} and host.usage() == want
+
+
+def test_a_fork_read_before_its_original_is_not_counted_again(host: Host) -> None:
+    copy = {**said("m1", o=10), "forkedFrom": {"sessionId": A, "messageUuid": "u"}}
+    host.write(B, copy, said("m2", "2026-12-21T09:00:00.000Z", o=1))
+    host.collect()  # the original couldn't be read this time
+    host.write(A, said("m1", o=10), said("m3", o=4))
+    host.collect()
+    assert sum(o for *_, o in host.usage()) == 15
+
+
+def test_a_working_directory_that_cannot_be_looked_at_has_no_repo(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = Path.is_dir
+
+    def closed(self: Path, **k: Any) -> bool:  # what Python 3.12 does below a directory it may not enter
+        if self == Path("/closed/work"):
+            raise PermissionError(13, "denied")
+        return real(self, **k)
+    host.write(A, {**said("m1", o=1), "cwd": "/closed/work"})
+    monkeypatch.setattr(Path, "is_dir", closed)
+    host.collect()
+    assert host.sql("SELECT repo FROM session") == [("",)]
+
+
+def test_collecting_twice_changes_nothing(host: Host) -> None:
+    host.write(A, said("m1", o=10), *ran("t", "gh pr create", "https://github.com/me/demo/pull/7\n"))
+    host.collect()
+    tables = [host.sql(f"SELECT * FROM {t}") for t in ("usage", "session", "session_pr", "shared_message")]
+    rep = host.collect(now=NOW + timedelta(days=1))
+    assert rep["rows"] == {"unchanged": 1}
+    assert tables == [host.sql(f"SELECT * FROM {t}") for t in ("usage", "session", "session_pr", "shared_message")]
+
+
+def test_a_grown_session_updates_its_rows_and_a_deleted_transcript_keeps_them(host: Host) -> None:
+    host.write(A, said("m1", o=10))
+    host.write(A, said("s1", o=4), agent="x")
+    host.collect()
+    host.write(A, said("m1", o=12), said("m2", o=5))
+    (host.root / "-home-me-demo" / A / "subagents" / "agent-x.jsonl").unlink()
+    host.write(B, said("b1", o=1))
+    host.collect()
+    want = [(A, "2026-12-20", "main", 2, 17), (A, "2026-12-20", "subagent", 1, 4), (B, "2026-12-20", "main", 1, 1)]
+    assert host.usage() == want
+    (host.root / "-home-me-demo" / f"{A}.jsonl").unlink()
+    host.collect()
+    assert host.usage() == want
+
+
+def test_a_session_across_midnight_is_split_by_utc_day(host: Host) -> None:
+    host.write(A, said("m1", "2026-12-20T23:59:59.000Z", o=1), said("m1", "2026-12-21T00:00:01.000Z", o=2),
+               said("m2", "2026-12-21T07:30:00.000+08:00", o=4), said("m3", "2026-12-21T00:00:00.000Z", o=8))
+    host.collect()
+    assert host.usage() == [(A, "2026-12-20", "main", 2, 6), (A, "2026-12-21", "main", 1, 8)]
+
+
+def _log(host: Host, session: str) -> None:
+    (host.out / "pack_loop").mkdir(parents=True, exist_ok=True)
+    (host.out / "pack_loop" / "2026-12-20.jsonl").write_text(json.dumps({"session_id": session}) + '\n{"session_id": "cu',
+                                                             encoding="utf-8")
+
+
+def test_a_loop_session_is_left_out_by_each_record_and_by_name(host: Host) -> None:
+    by_log, by_ledger, by_name = (LOOP.replace("0000-4000", f"000{n}-4000") for n in (1, 2, 3))
+    host.write(A, said("m1", o=1))
+    host.write(by_log, said("l1", o=1))  # in an ordinary checkout: a CI fix works there
+    host.write(by_ledger, said("l2", o=1))
+    host.write(by_name, said("l3", o=1), project="-home-me-demo-pl-demo-0123456789")
+    host.write(by_name, said("l4", o=1), project="-home-me-demo-pl-demo-0123456789", agent="x")
+    _log(host, by_log)
+    SpendLedger(host.ledger).record("pack_loop", OPUS, 1, 1, key=f"pack_loop:{by_ledger}:{OPUS}")
+    rep = host.collect()
+    assert [s for s, *_ in host.usage()] == [A]
+    assert (rep["loop_sessions"], rep["loop_by_name"]) == (2, 1)
+
+
+def test_a_loop_sessions_copied_message_stays_left_out_after_its_transcript_goes(host: Host) -> None:
+    loop = host.write(LOOP, said("m1", o=100), project="-home-me-demo-pl-demo-0123456789")
+    host.write(A, said("m1", "2026-12-21T09:00:00Z", o=100), said("m2", "2026-12-21T09:01:00Z", o=1))
+    host.collect()
+    loop.unlink()
+    host.collect()
+    assert host.usage("session, output") == [(A, 1)]
+
+
+def test_a_folder_named_pl_is_not_the_loops(host: Host) -> None:
+    host.write(A, {**said("m1", o=1), "cwd": "/home/me/pl/demo"}, project="-home-me-pl-demo")
+    host.write(LOOP, {**said("l1", o=1), "cwd": "/home/me/demo-pl-x-0123456789/web"},
+               project="-home-me-demo-pl-x-0123456789-web")
+    host.collect()
+    assert [s for s, *_ in host.usage()] == [A]
+
+
+def test_a_session_the_loop_names_later_is_removed(host: Host) -> None:
+    host.write(A, said("m1", o=1))
+    host.write(LOOP, said("l1", o=1), *ran("t", "gh pr create", "https://github.com/me/demo/pull/7"))
+    host.collect()
+    assert {s for s, *_ in host.usage()} == {A, LOOP}
+    _log(host, LOOP)
+    assert host.collect()["dropped"] == 1
+    assert {s for s, *_ in host.usage()} == {A} and host.sql("SELECT * FROM session_pr") == []
+
+
+def test_unreadable_loop_records_stop_the_collection(host: Host) -> None:
+    host.write(A, said("m1", o=1))
+    host.ledger.write_text("not a database, and long enough to be read as one" * 40, encoding="utf-8")
+    with pytest.raises(su.CollectError, match="pack loop"):
+        host.collect()
+    assert host.usage() == [] and "pack loop" in host.health()["detail"]
+
+
+def test_created_prs_come_from_gh_pr_create_only(host: Host) -> None:
+    url = "https://github.com/me/demo/pull/"
+    made = ran("t1", "git push && gh pr create --fill", f"{url}1\n")
+    host.write(A, *made, *ran("t2", "gh pr view 2", f"{url}2"), *ran("t3", "gh pr create", f"{url}3#issuecomment-1"),
+               *ran("t4", "gh pr create", f"a pull request for branch x already exists:\n{url}4"),
+               *ran("t5", "gh pr create", f"{url}5", tool="Agent"),
+               *({"type": "pr-link", "prRepository": "me/demo", "prNumber": n} for n in (1, 2)))
+    later = json.loads(json.dumps(made).replace("2026-12-20", "2026-12-21"))
+    host.write(B, *later, said("b1", "2026-12-21T10:00:00.000Z", o=1))  # a fork's copy of the call
+    host.collect()
+    assert host.sql("SELECT session, number, created FROM session_pr ORDER BY session, number") == [
+        (A, 1, 1), (A, 2, 0), (B, 1, 0)]
+
+
+def test_a_price_change_restates_nothing_and_a_new_price_fills_in(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    host.write(A, said("m1", o=M), said("m2", o=M, model="claude-new-9"))
+    assert host.collect()["unpriced"] == ["claude-new-9"]
+    assert host.usage("model, est_usd") == [("claude-new-9", None), (OPUS, 20.0)]
+    monkeypatch.setitem(spend_ledger.PRICES, OPUS, (40.0, 200.0))
+    monkeypatch.setitem(spend_ledger.PRICES, "claude-new-9", (1.0, 3.0))
+    host.write(A, said("m1", o=2 * M))  # the day grew after the change; m2's transcript is gone
+    host.collect()
+    assert host.usage("model, est_usd, rate_output") == [("claude-new-9", 3.0, 3.0), (OPUS, 40.0, 20.0)]
+
+
+def test_a_price_change_holds_from_its_day(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(spend_ledger.PRICE_CHANGES, OPUS, [(date(2026, 12, 21), (8.0, 40.0))])
+    host.write(A, said("m1", o=M), said("m2", "2026-12-21T01:00:00Z", o=M))
+    host.collect()
+    assert host.usage("est_usd") == [(20.0,), (40.0,)]
+
+
+def test_the_ledger_is_never_written(host: Host) -> None:
+    ledger = SpendLedger(host.ledger)
+    ledger.record("audit", OPUS, 1, 1)
+    before = ledger.all_rows_since(0)
+    host.write(A, said("m1", o=M))
+    host.collect()
+    assert ledger.all_rows_since(0) == before
+    assert su.store_path().name != Path(spend_ledger.DEFAULT_PATH).name
+
+
+def test_no_text_reaches_the_store(host: Host) -> None:
+    host.write(A, said("m1", o=1, text="SECRET-REPLY"), *ran("t", "SECRET-COMMAND gh pr create", "SECRET-OUTPUT"),
+               {"type": "user", "cwd": "/nowhere/SECRET-DIR", "message": {"content": "SECRET-PROMPT"}})
+    host.collect()
+    assert b"SECRET" not in host.db.read_bytes() and host.db.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_line_with_text_or_a_huge_number_for_an_identifier_is_not_stored(host: Host) -> None:
+    host.write(A, said("m1", o=1), said("m2", o=1, model="SECRET PROMPT"), said("SECRET REPLY", o=1), said("m3", o=10**30),
+               {"type": "pr-link", "prRepository": "SECRET words", "prNumber": 3},
+               {"type": "pr-link", "prRepository": "me/demo", "prNumber": 10**30})
+    rep = host.collect()
+    assert rep["malformed"] == {f"-home-me-demo/{A}.jsonl": 5} and host.usage("messages, output") == [(1, 1)]
+    assert b"SECRET" not in host.db.read_bytes()
+
+
+def test_a_dry_run_writes_nothing(host: Host) -> None:
+    host.write(A, said("m1", o=1))
+    assert host.collect(dry_run=True)["totals"]["sessions"] == 1 and not host.db.exists()
+    host.collect()
+    before = host.db.read_bytes()
+    host.write(A, said("m1", o=5))
+    assert host.collect(dry_run=True)["rows"] == {"updated": 1}
+    assert host.db.read_bytes() == before
+
+
+def test_an_unreadable_transcript_is_named_and_the_rest_is_kept(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    host.write(A, said("m1", o=1))
+    bad = host.write(B, said("m2", o=1))
+    real = Path.open
+
+    def refuse(self: Path, *a: Any, **k: Any) -> Any:
+        if self == bad:
+            raise PermissionError(13, "denied")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "open", refuse)
+    rep = host.collect()
+    assert not rep["ok"] and rep["unreadable"] == [f"-home-me-demo/{B}.jsonl: PermissionError"]
+    assert [s for s, *_ in host.usage()] == [A]
+    assert host.sql("SELECT ok_at FROM collection") == [(None,)] and "1 transcript(s) unreadable" in host.health()["detail"]
+
+
+def test_a_malformed_line_is_reported_and_a_half_written_last_line_is_not(host: Host) -> None:
+    host.write(A, said("m1", o=1), {"type": "assistant", "timestamp": "2026-12-20T10:00:00Z", "message": {"model": OPUS}},
+               tail='{"type": "assist')
+    path = host.write(B, said("m2", o=1), tail="{broken\n")
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(said("m3", o=1)) + "\n")
+    rep = host.collect()
+    assert rep["ok"] and rep["malformed"] == {f"-home-me-demo/{A}.jsonl": 1, f"-home-me-demo/{B}.jsonl": 1}
+    assert [(s, n) for s, _, _, n, _ in host.usage()] == [(A, 1), (B, 2)]
+    h = host.health()
+    assert h["status"] == "warn" and "2 line(s) not counted" in h["detail"] and h["alert_key"]
+
+
+def test_transcripts_without_usage_are_a_failed_collection(host: Host) -> None:
+    host.write(A, said("m1", o=1))
+    host.collect()
+    host.write(A, {"type": "reply", "timestamp": "2026-12-20T10:00:00Z", "tokens": 5})
+    with pytest.raises(su.CollectError, match="format changed"):
+        host.collect(now=NOW + timedelta(days=1))
+    assert host.health()["status"] == "warn" and len(host.usage()) == 1
+    assert host.health(NOW + timedelta(days=su.STALE_DAYS, hours=1))["status"] == "fail"
+
+
+def test_a_format_change_is_a_failure_while_old_transcripts_remain(host: Host) -> None:
+    host.write(A, said("m1", o=1))
+    host.collect()
+    host.write(B, *({"type": "turn", "timestamp": f"2026-12-{d}T11:00:00Z"} for d in (21, 22, 23, 24)))
+    later = NOW + timedelta(days=2)
+    rep = host.collect(now=later)
+    assert not rep["ok"] and "SILENT" in "\n".join(su.lines(rep))
+    assert "format changed" in host.health(later)["detail"]
+    assert host.health(NOW + timedelta(days=su.STALE_DAYS, hours=1))["status"] == "fail"
+    host.write(B, said("s", "2026-12-24T11:00:00Z", model=su.SYNTHETIC))  # still an answer line, though no model's
+    assert host.collect(now=later)["ok"]
+
+
+def test_a_host_without_claude_code_is_no_failure(host: Host) -> None:
+    rep = host.collect()  # the default install enables the timer there too
+    assert rep["ok"] and "0 sessions" in "\n".join(su.lines(rep)) and host.health()["status"] == "ok"
+    assert host.collect()["ok"]
+    path = host.write(A, said("m1", o=1))
+    host.collect()
+    path.unlink()
+    with pytest.raises(su.CollectError, match="none are there"):  # they were there before
+        host.collect()
+
+
+def test_a_gap_to_claude_codes_own_total_is_reported(host: Host) -> None:
+    start = datetime(2026, 12, 20, 9, tzinfo=UTC).timestamp() * 1000
+
+    def total(usd: float) -> dict[str, Any]:
+        return {"type": "cost-state", "totalCostUSD": usd, "startTime": start, "totalDuration": 2 * 3600 * 1000}
+    after = said("m2", "2026-12-20T15:00:00Z", o=5 * M)  # said after the total was written: not in it
+    host.write(A, said("m1", o=M), total(20.5), after)
+    host.write(B, said("b1", o=M), total(30.0))
+    rep = host.collect()
+    assert rep["gaps"] == [{"session": B, "claude_usd": 30.0, "est_usd": 20.0}]
+    assert "1 session(s) far from" in host.health()["detail"]
+    assert host.collect(now=NOW + timedelta(days=30))["gaps"] == []
+
+
+def test_the_watchdog_fails_when_the_last_full_collection_is_old(host: Host, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert host.health()["status"] == "ok"  # no Claude Code on this host
+    host.write(A, said("m1", o=1))
+    assert host.health()["status"] == "warn" and "never collected" in host.health()["detail"]
+    host.collect()
+    assert host.health()["status"] == "ok"
+    assert host.health(NOW + timedelta(days=su.STALE_DAYS))["status"] == "ok"
+    old = host.health(NOW + timedelta(days=su.STALE_DAYS, minutes=1))
+    assert old["status"] == "fail" and old["alert_key"] == "stale" and su.STALE_DAYS <= 7
+    host.db.write_text("not a database, and long enough to be read as one" * 40, encoding="utf-8")
+    assert host.health()["status"] == "fail"
+    monkeypatch.setattr(su, "health", lambda: old)
+    assert "interactive" in watchdog.CHECKS
+    assert [(c.name, c.status) for c in watchdog.RUNNERS["interactive"]()] == [("interactive", "fail")]
+
+
+def test_the_command_collects_and_exits_1_on_an_unreadable_transcript(
+        host: Host, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    import cli
+
+    host.write(A, said("m1", o=M))
+    monkeypatch.setattr(su, "transcripts_root", lambda: host.root)
+    monkeypatch.setenv("AI_AUDIT_SESSION_USAGE_DB", str(host.db))
+    monkeypatch.setattr(sys, "argv", ["ai-audit", "session-usage", "collect", "--dry-run"])
+    cli.main()
+    out = capsys.readouterr().out
+    assert "Dry run" in out and "$20.00" in out and not host.db.exists()
+    rep = {**host.collect(), "ok": False}
+    monkeypatch.setattr(su, "collect", lambda *_a, **_k: rep)
+    monkeypatch.setattr(sys, "argv", ["ai-audit", "session-usage", "collect"])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 1

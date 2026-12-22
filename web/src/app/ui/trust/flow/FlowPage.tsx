@@ -126,8 +126,10 @@ function Graph({ d, at, usual, panel }: { d: Data; at: Map<string, Standing>; us
           </g>
           <g className="ribbons">
             {g.ribbons.map((r) => (
-              <path key={r.key} d={r.d} strokeWidth={r.width} className={`ribbon tier-${r.tier}${hot ? lit(r.hot, hot) ? " lit" : " dim" : ""}`}
-                {...point(r.hot, `${plural(r.packs, "pack")} · ${share(r.packs, g.total)}`, [`${r.tier} → ${r.hot.agent === OTHER ? "other models" : r.hot.agent}`])} />
+              <g key={r.key} className={hot ? lit(r.hot, hot) ? "lit" : "dim" : undefined}>
+                <path d={r.d} strokeWidth={r.width + 2} className="ring" />
+                <path d={r.d} strokeWidth={r.width} className={`ribbon tier-${r.tier}`} {...point(r.hot, `${plural(r.packs, "pack")} · ${share(r.packs, g.total)}`, [`${r.tier} → ${r.hot.agent === OTHER ? "other models" : r.hot.agent}`])} />
+              </g>
             ))}
           </g>
           {g.bars.map((b) => {
@@ -169,18 +171,16 @@ function Graph({ d, at, usual, panel }: { d: Data; at: Map<string, Standing>; us
   );
 }
 
-const RESULT = { resolved: "resolved", unverified: "unverified", wontfix: "closed without a fix", returned: "given back", none: "no result yet" } as const;
-const KEYS = Object.keys(RESULT) as (keyof typeof RESULT)[];
-const resultWords = (r: Data["results"][number]) => KEYS.filter((k) => r[k]).map((k) => `${int(r[k])} ${RESULT[k]}`).join(", ") || "nothing";
-
-// An end that is a pack state takes that state's colour (lib/palette.ts), as on every page. A pack given back is to
-// do again, so it takes that blue; it also sits between unverified and wontfix, whose amber and orange are too close
-// to stand side by side.
+// How a claimed pack ended, in the one order the key, the bars, their labels and the hover text all use. An end that is
+// a pack state takes that state's colour (lib/palette.ts), as on every page. A pack given back is to do again, so it
+// takes that blue; it also sits between unverified and wontfix, whose amber and orange are too close to stand side by side.
 const ENDS = [
-  { key: "resolved", label: RESULT.resolved, color: packStatus("resolved") }, { key: "unverified", label: RESULT.unverified, color: packStatus("unverified") },
-  { key: "returned", label: RESULT.returned, color: packStatus("todo") }, { key: "wontfix", label: RESULT.wontfix, color: packStatus("wontfix") },
-  { key: "none", label: RESULT.none, color: neutral() },
-];
+  { key: "resolved", label: "resolved", color: packStatus("resolved") }, { key: "unverified", label: "unverified", color: packStatus("unverified") },
+  { key: "returned", label: "given back", color: packStatus("todo") }, { key: "wontfix", label: "closed without a fix", color: packStatus("wontfix") },
+  { key: "none", label: "no result yet", color: neutral() },
+] as const;
+const KEYS = ENDS.map((e) => e.key);
+const resultWords = (r: Data["results"][number]) => ENDS.filter((e) => r[e.key]).map((e) => `${int(r[e.key])} ${e.label}`).join(", ") || "nothing";
 
 function Numbers({ d, at, panel }: { d: Data; at: Map<string, Standing>; panel: ListPanel }) {
   const most = Math.max(1, ...d.results.map((r) => KEYS.reduce((n, k) => n + r[k], 0)));

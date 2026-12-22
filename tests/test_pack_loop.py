@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import limits, pack_feedback, pack_loop
+from auditor import limits, pack_feedback, pack_loop, pre_merge_review
 
 NOW = datetime(2026, 12, 5, 3, 0, tzinfo=UTC)
 
@@ -692,7 +692,7 @@ def test_the_review_session_is_claude_with_the_review_prompt(tmp_path, monkeypat
                          {"headRefName": "fix/pack-loop-r-p"}, binary="claude", budget_usd=2.0,
                          model=pack_loop.MODEL, max_fixes=3)
     assert r.action == "review" and r.result_line.startswith("RESULT: reviewed")
-    assert "/code-review high --fix https://github.com/o/r/pull/7" in seen["prompt"]  # the PR as its target
+    assert pre_merge_review.review_command("https://github.com/o/r/pull/7") in seen["prompt"]  # the PR as its target
     # the reviewed worktree's commit, not whatever the PR's head is by the time the comment is posted
     assert "pre-merge-review head=$(git rev-parse HEAD) " in seen["prompt"]
     assert "https://github.com/o/r/pull/7" in seen["prompt"] and seen["note"] == "review:p"
@@ -912,13 +912,16 @@ def test_security_packs_go_to_the_most_capable_model_whatever_their_severity():
             assert (r.model, r.tier) == (pack_loop.MODEL, "opus") and r.why.startswith("security"), (sev, kw, r)
 
 
-def test_low_packs_claude_works_go_to_haiku_since_sonnets_arm_stopped():
+def test_low_packs_claude_works_go_to_haiku_past_opus_5_6s_share():
     routes = {pid: pack_loop.route(_p(pid, severity="LOW", title="Typo in a log line")) for pid in
               (f"pack-r-{i:04x}" for i in range(200))}
-    assert {r.model for r in routes.values()} == {pack_loop.HAIKU}
+    opus = {pid for pid, r in routes.items() if r.comparison == "low-opus-5-6-1"}
+    assert 20 < len(opus) < 60 and {routes[pid].model for pid in opus} == {"claude-opus-5-6"}  # its 20%
+    rest = [r for pid, r in routes.items() if pid not in opus]
+    assert {r.model for r in rest} == {pack_loop.HAIKU}
     # the trial still deals Haiku its own half; what it dealt Sonnet goes on to the tier's model
-    assert {(r.tier, r.comparison) for r in routes.values()} == {("compare", "low-haiku-vs-sonnet-1"), ("haiku", "")}
-    assert 70 < sum(r.tier == "compare" for r in routes.values()) < 130
+    assert {(r.tier, r.comparison) for r in rest} == {("compare", "low-haiku-vs-sonnet-1"), ("haiku", "")}
+    assert 0.35 < sum(r.tier == "compare" for r in rest) / len(rest) < 0.65
     assert all(pack_loop.route(_p(pid, severity="LOW", title="Typo in a log line")) == r for pid, r in routes.items())
 
 

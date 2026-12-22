@@ -419,6 +419,8 @@ def test_invalid_pack_ids_rejected_by_api_and_cli(tmp_path: Path, monkeypatch: p
         timeout=30,
     )
     assert proc.returncode != 0
+    assert "not pack ids" in proc.stderr
+    assert "Traceback" not in proc.stderr
 
 
 def test_draft_detail_filters_legacy_prose_and_caps_length() -> None:

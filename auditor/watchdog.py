@@ -46,6 +46,9 @@ each only logged a warning. So these checks look for a signal that should be the
 - ``services``: a service a scheduled job needs (the database, the API at its public address, GitHub, Redis, the report
   archive, search, the embedder, the outside models' APIs, the status webhooks) that doesn't answer, with the jobs that
   need it (``auditor/service_checks.py``). A failure, or a warning for one the jobs can go on without.
+- ``interactive`` (#1611): interactive Claude Code usage (``auditor/session_usage.py``) not collected in full for
+  ``session_usage.STALE_DAYS`` days, long before the transcripts it reads are deleted. A failure; a warning, sent once,
+  while the last collection left something out or none was ever made.
 - ``jobs``: a scheduled job whose last run failed, whose timer is off, or whose next run is missing or long past.
 - ``box`` (#1158): the agent box's live isolation probe (``auditor/agent_box_probe.py``), run once a day and when the
   image, proxy, network, box code or config changed: a real box that reached what it must not (the host's environment
@@ -88,7 +91,7 @@ ALERT_STATE_NAME = "watchdog_alerts.json"
 ALERT_EVERY_S = 24 * 3600
 CHECKS = ("model", "lanes", "retries", "poll", "canary", "spend", "prices", "tokens", "circuits", "forecast",
           "merges", "night", "keys", "standing", "suspensions", "services", "jobs",
-          "refusals", "box")
+          "refusals", "interactive", "box")
 CONTAINER_CHECKS = ("model", "canary")
 DAY = 86400.0
 CLOCK_SKEW_S = 300.0  # a stamp further ahead of now than this is a bad one, not a fast clock
@@ -1061,6 +1064,12 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
     return out or [Check("refusals", "ok", "no provider is refusing its sessions")]
 
 
+def check_interactive() -> list[Check]:
+    from auditor import session_usage
+
+    return [Check(**session_usage.health())]
+
+
 def check_box(*, output_dir: str | Path | None = None, **kw: Any) -> list[Check]:
     """The agent box's isolation, probed live once a day (``auditor/agent_box_probe.py``). Off: nothing to probe."""
     from auditor import agent_box, agent_box_probe
@@ -1090,6 +1099,7 @@ RUNNERS: dict[str, Callable[[], list[Check]]] = {
     "services": check_services,
     "jobs": check_jobs,
     "refusals": check_refusals,
+    "interactive": check_interactive,
     "box": check_box,
 }
 

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from auditor import agent_box, merge_app, pack_loop
+from auditor import agent_box, error_signatures, merge_app, pack_loop
 
 CFG = agent_box.BoxConfig(egress=("github.com", "api.anthropic.com"), root="")
 
@@ -199,8 +199,12 @@ def test_egress_is_the_config_and_the_audit_apis_https_host_only():
         agent_box.egress_hosts(bad, {agent_box.BASE_URL_VAR: "https://h.dev"})
 
 
+NET = {"Internal": True, "Options": dict(agent_box.ISOLATED), "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
+
+
 class FakeDocker:
-    def __init__(self, network=None, proxy="", src=None, sessions=""):
+    def __init__(self, network=None, proxy="", src=None, sessions="", api="1.48"):
+        self.api = api
         self.calls: list[list[str]] = []
         self.network, self.proxy, self.sessions = network, proxy, sessions
         self.src = agent_box.image_source() if src is None else src  # the images' source label; "" = none
@@ -215,7 +219,10 @@ class FakeDocker:
             else:
                 out = json.dumps([self.network])
         elif a[:2] == ["network", "create"]:
-            self.network = {"Internal": "--internal" in a, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
+            self.network = {"Internal": "--internal" in a, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]},
+                            "Options": dict(a[i + 1].split("=", 1) for i, o in enumerate(a) if o == "-o")}
+        elif a[0] == "version":
+            out = self.api + "\n"
         elif a[:2] == ["image", "inspect"]:
             out = self.src
         elif a[0] == "ps":
@@ -229,7 +236,9 @@ def test_the_box_network_is_internal_and_the_proxy_gets_its_allowlist(tmp_path):
     cfg = dataclasses.replace(CFG, root=str(tmp_path))
     d = FakeDocker()
     agent_box.ensure_infra(cfg, ["github.com"], run=d)
-    assert ["network", "create", "--internal", "--label", f"{agent_box.LABEL}=1", CFG.network] in d.calls
+    mode = "com.docker.network.bridge.gateway_mode_"
+    assert ["network", "create", "--internal", "-o", f"{mode}ipv4=isolated", "-o", f"{mode}ipv6=isolated",
+            "--label", f"{agent_box.LABEL}=1", CFG.network] in d.calls
     (run,) = [c for c in d.calls if c[0] == "run"]
     assert "BOX_EGRESS=github.com" in run and "BOX_ALLOW=10.9.0.0/24" in run
     assert ["network", "connect", CFG.network, CFG.proxy] in d.calls
@@ -238,16 +247,40 @@ def test_the_box_network_is_internal_and_the_proxy_gets_its_allowlist(tmp_path):
 def test_a_network_with_a_route_out_is_refused_and_a_current_proxy_is_kept(tmp_path):
     cfg = dataclasses.replace(CFG, root=str(tmp_path))
     with pytest.raises(agent_box.BoxRefused, match="internal"):
-        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network={"Internal": False, "IPAM": {
-            "Config": [{"Subnet": "10.9.0.0/24"}]}}))
-    net = {"Internal": True, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
-    d = FakeDocker(network=net, proxy="true false " + agent_box.egress_digest(["github.com"], "10.9.0.0/24",
+        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network={**NET, "Internal": False}))
+    d = FakeDocker(network=NET, proxy="true false " + agent_box.egress_digest(["github.com"], "10.9.0.0/24",
                                                                         agent_box.image_source()))
     agent_box.ensure_infra(cfg, ["github.com"], run=d)
     assert not [c for c in d.calls if c[0] in ("run", "rm", "build")]
-    d = FakeDocker(network=net, proxy="true false stale")  # the allowlist changed: the proxy is replaced
+    d = FakeDocker(network=NET, proxy="true false stale")  # the allowlist changed: the proxy is replaced
     agent_box.ensure_infra(cfg, ["github.com"], run=d)
     assert ["rm", "-f", CFG.proxy] in d.calls and [c for c in d.calls if c[0] == "run"]
+
+
+@pytest.mark.parametrize("options", [None, {}, *({k: v} for k, v in agent_box.ISOLATED.items()),
+                                     {**agent_box.ISOLATED, "com.docker.network.bridge.gateway_mode_ipv6": "nat"}])
+def test_a_network_with_a_host_address_is_refused_and_a_session_on_it_is_left_alone(tmp_path, options):
+    """Either IP version without the mode is refused, with how to recreate it, before anything on it is touched."""
+    cfg = dataclasses.replace(CFG, root=str(tmp_path))
+    d = FakeDocker(network={**NET, "Options": options}, proxy="true false stale", src="old", sessions="c1\n")
+    with pytest.raises(agent_box.BoxRefused, match="gives the host an address") as exc:
+        agent_box.ensure_infra(cfg, ["github.com"], run=d)
+    for step in (f"label={agent_box.LABEL}.session", f"docker rm -f {CFG.proxy}", f"docker network rm {CFG.network}",
+                 "ai-audit agent-box setup"):
+        assert step in str(exc.value)
+    assert "`ai-audit agent-box setup`" in error_signatures.signature(f"BoxRefused: {exc.value}")  # a notice is cut
+    assert [c[:2] for c in d.calls] == [["version", "-f"], ["network", "inspect"], ["network", "inspect"]]
+
+
+@pytest.mark.parametrize("api", ["1.47", "1.9"])
+@pytest.mark.parametrize("network", [None, NET])
+def test_an_engine_too_old_to_keep_the_host_off_the_network_is_refused(tmp_path, api, network):
+    """An engine older than the mode can ignore the option and still show it, so NET's options prove nothing there."""
+    cfg = dataclasses.replace(CFG, root=str(tmp_path))
+    d = FakeDocker(network=network, api=api)
+    with pytest.raises(agent_box.BoxRefused, match="Docker Engine 28.0 or newer"):
+        agent_box.ensure_infra(cfg, ["github.com"], run=d)
+    assert [c[0] for c in d.calls] == ["version"]
 
 
 @pytest.mark.parametrize("network", [
@@ -261,9 +294,10 @@ def test_a_network_without_a_subnet_is_refused(tmp_path, network):
     """Docker network inspect can omit the subnet. ensure_infra must refuse that cleanly, not crash on
     Config[0], and must not hand an empty subnet to the proxy's BOX_ALLOW rule."""
     cfg = dataclasses.replace(CFG, root=str(tmp_path))
-    d = FakeDocker(network=network)
-    with pytest.raises(agent_box.BoxRefused, match="recreate it with an explicit subnet"):
+    d = FakeDocker(network={"Options": NET["Options"], **network})
+    with pytest.raises(agent_box.BoxRefused, match="recreate it with an explicit subnet") as exc:
         agent_box.ensure_infra(cfg, ["github.com"], run=d)
+    assert all(f"-o {k}={v}" in str(exc.value) for k, v in agent_box.ISOLATED.items())  # else the next run refuses it
     assert not [c for c in d.calls if c[0] == "run"]
 
 
@@ -271,9 +305,8 @@ def test_a_proxy_in_a_restart_loop_is_replaced_with_a_tmpfs_that_survives_a_rest
     """After a reboot docker restarted the proxy with its tmpfs 755 root: it failed to start every time and still
     read Running true. ensure_infra replaces it, and the new one's tmpfs mode is said outright."""
     cfg = dataclasses.replace(CFG, root=str(tmp_path))
-    net = {"Internal": True, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
     digest = agent_box.egress_digest(["github.com"], "10.9.0.0/24", agent_box.image_source())
-    d = FakeDocker(network=net, proxy="true true " + digest)
+    d = FakeDocker(network=NET, proxy="true true " + digest)
     agent_box.ensure_infra(cfg, ["github.com"], run=d)
     assert ["rm", "-f", CFG.proxy] in d.calls
     (run,) = [c for c in d.calls if c[0] == "run"]
@@ -283,11 +316,10 @@ def test_a_proxy_in_a_restart_loop_is_replaced_with_a_tmpfs_that_survives_a_rest
 @pytest.mark.parametrize("unattended", [True, False])
 def test_an_image_built_from_older_box_files_is_rebuilt_unless_that_cuts_off_a_session(tmp_path, unattended):
     cfg = dataclasses.replace(CFG, root=str(tmp_path))
-    net = {"Internal": True, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
     with pytest.raises(agent_box.BoxRefused, match="older docker/agent-box files"):
-        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network=net, src="old", sessions="c1\n"),
+        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network=NET, src="old", sessions="c1\n"),
                                unattended=True)
-    d = FakeDocker(network=net, src="old")
+    d = FakeDocker(network=NET, src="old")
     agent_box.ensure_infra(cfg, ["github.com"], run=d, unattended=unattended)
     builds = [c for c in d.calls if c[0] == "build"]
     assert len(builds) == 2 and all(f"{agent_box.LABEL}.src={agent_box.image_source()}" in b for b in builds)
@@ -308,11 +340,10 @@ def test_editing_a_nested_box_file_marks_images_stale(tmp_path, monkeypatch):
     assert after != before
 
     cfg = dataclasses.replace(CFG, root=str(tmp_path / "box"))
-    net = {"Internal": True, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
     with pytest.raises(agent_box.BoxRefused, match="older docker/agent-box files"):
-        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network=net, src=before, sessions="c1\n"),
+        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network=NET, src=before, sessions="c1\n"),
                                unattended=True)
-    d = FakeDocker(network=net, src=before)
+    d = FakeDocker(network=NET, src=before)
     agent_box.ensure_infra(cfg, ["github.com"], run=d)
     builds = [c for c in d.calls if c[0] == "build"]
     assert len(builds) == 2 and all(f"{agent_box.LABEL}.src={after}" in b for b in builds)
@@ -344,9 +375,8 @@ def test_nul_in_box_file_content_cannot_hash_as_another_file_set(tmp_path, monke
     assert agent_box.image_source() != labelled
 
     cfg = dataclasses.replace(CFG, root=str(tmp_path / "box"))
-    net = {"Internal": True, "IPAM": {"Config": [{"Subnet": "10.9.0.0/24"}]}}
     with pytest.raises(agent_box.BoxRefused, match="older docker/agent-box files"):
-        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network=net, src=labelled, sessions="c1\n"),
+        agent_box.ensure_infra(cfg, ["github.com"], run=FakeDocker(network=NET, src=labelled, sessions="c1\n"),
                                unattended=True)
 
 
@@ -530,6 +560,53 @@ def _boxed_pick(tmp_path, monkeypatch, *, pr_url="", billing="api", session=None
                           title="Off-by-one in the page count")
     o = pack_loop.work_one(pick, api=FakeApi(), output_dir=tmp_path, binary="claude", budget_usd=1, stale_days=7)
     return o, box, calls
+
+
+def _old_network(tmp_path, monkeypatch):
+    """The real ensure_infra, over a docker whose box network gives the host an address."""
+    real, docker = agent_box.ensure_infra, FakeDocker(network={**NET, "Options": {}})
+    monkeypatch.setattr(agent_box, "load_config", lambda: dataclasses.replace(CFG, root=str(tmp_path / "boxes")))
+    monkeypatch.setattr(agent_box, "ensure_infra", lambda *a, **k: real(*a, **{**k, "run": docker}))
+    monkeypatch.setenv(agent_box.BASE_URL_VAR, "https://audit.example.dev")
+    monkeypatch.setenv(agent_box.ENV_VAR, "1")
+
+    def no(*_a, **_k):
+        raise AssertionError("a session or a host worktree")
+
+    for name in ("run_session", "make_worktree", "branch_worktree"):
+        monkeypatch.setattr(pack_loop, name, no)
+
+
+def test_a_pack_that_meets_an_old_network_is_released_and_never_worked_on_the_host(tmp_path, monkeypatch):
+    _old_network(tmp_path, monkeypatch)
+    released = []
+
+    class FakeApi:
+        base = "http://x"
+
+        def handoff(self, _repo, pid):
+            return {"ids": [pid], "prompt": "do it"}
+
+        def release(self, pid, *_a, **_k):
+            released.append(pid)
+
+    monkeypatch.setattr(pack_loop, "billing_for", lambda _pid: "api")
+    import auditor.agent_pack as ap
+    monkeypatch.setattr(ap, "load_pack", lambda _o, _pid: {"status": "claimed"})
+    pick = pack_loop.Pick(id="pack-r-x", repo="r", severity="MEDIUM", score=1, status="open", checkout="/x/r",
+                          title="Off-by-one in the page count")
+    o = pack_loop.work_one(pick, api=FakeApi(), output_dir=tmp_path, binary="claude", budget_usd=1, stale_days=7,
+                           model=pack_loop.SONNET)
+    assert "gives the host an address" in o.error and "agent-box setup" in o.error
+    assert released == ["pack-r-x"] and (o.box, o.worktree, o.cost_usd) == ("", "", 0)
+
+
+def test_a_pr_that_meets_an_old_network_gets_no_session_on_the_host(tmp_path, monkeypatch):
+    _old_network(tmp_path, monkeypatch)
+    monkeypatch.setenv(pack_loop.BILLING_VAR, "api")
+    r, p = _red(tmp_path)
+    r = pack_loop.fix_pr(r, p, {}, binary="claude", budget_usd=1.0, model=pack_loop.SONNET, max_fixes=3)
+    assert "gives the host an address" in r.error and r.cost_usd == 0
 
 
 def test_a_boxed_session_that_opened_no_pr_keeps_its_clone(tmp_path, monkeypatch):
