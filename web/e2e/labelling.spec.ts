@@ -364,6 +364,15 @@ test("harm: waiting ones first, labelled ones on request, and a PR link only whe
   await expect(answer(page)).toContainText("Labelled false match by a person");
 });
 
+test("a skipped item is not counted as still needing a label", async ({ page, api }) => {
+  const queue = { id: "outcome", total: 80, answered: 30, counted: 24, needed: 80, generated_at: null, missing: "" };
+  api.answer("/audit/labelling.json", { json: { queues: [queue] } });
+  await page.goto("/ui/labelling");
+  const tile = (name: string) => page.locator(".kpi").filter({ hasText: name });
+  await expect(tile("Labels still needed").locator(".value, strong, b").first()).toHaveText("50"); // 80 − 30 with a label; the 6 skips wait for nobody
+  await expect(tile("Labels given")).toContainText("6 of them skips");
+});
+
 test("the queues page puts what waits first and links every round", async ({ page }) => {
   await page.goto("/ui/labelling");
   const card = (name: string) => page.locator("section.card").filter({ has: page.getByRole("heading", { name }) });

@@ -9,6 +9,7 @@ type Point = { x: number; y: number };
 
 const W = 380, PAD_X = 134, PAD_Y = 34, NODE = 7; // PAD_X: room beside the oval for a name of `short`'s full length
 const FEW = 4; // up to this many modules, a name sits above or below its dot; past it, beside the dot, where names can't collide
+export const MOST = 24; // past this many modules no drawing: arrows across so tall an oval can't all keep clear of the dots
 const STEP = 28; // the least height between two neighbours down one side: a line for each name, and room for an arrow between the dots
 
 /** The last two parts of a module's path, which is what tells two modules of one repo apart; cut when still long. */
@@ -43,20 +44,99 @@ export function oval(members: readonly string[], cx: number, cy: number, rx: num
   }));
 }
 
+type Curve = { d: string; mid: Point; angle: number; a: Point; c: Point; b: Point };
+
+/** The line itself: from `a` round `c` to `b`, with its middle and its direction there. */
+function curve(a: Point, c: Point, b: Point): Curve {
+  const mid = { x: (a.x + 2 * c.x + b.x) / 4, y: (a.y + 2 * c.y + b.y) / 4 };
+  return { d: `M${a.x.toFixed(1)},${a.y.toFixed(1)}Q${c.x.toFixed(1)},${c.y.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}`, mid, angle: (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI, a, c, b };
+}
+
 /** An arrow from one module to another, bowed to its right so that a → b and b → a are two lines, not one. It stops
  *  short of both dots. `mid` is where a mark on it goes, and `angle` its direction there, in degrees. Between two
  *  dots that sit close, the gaps and the bow shrink with the distance, so the line still runs from the one to the
  *  other: with fixed gaps it would start past its own end and its head would point the wrong way. */
-export function arrow(s: Point, t: Point, bow = 16): { d: string; mid: Point; angle: number } {
+export function arrow(s: Point, t: Point, bow = 16): Curve {
   const dx = t.x - s.x, dy = t.y - s.y, len = Math.hypot(dx, dy) || 1;
   const ux = dx / len, uy = dy / len;
   const lead = Math.min(NODE + 2, len * 0.3), tail = Math.min(NODE + 5, len * 0.4);
   const bend = Math.min(bow, (len - lead - tail) / 4); // a short line bows little, or its head would point across it
   const a = { x: s.x + ux * lead, y: s.y + uy * lead };
   const b = { x: t.x - ux * tail, y: t.y - uy * tail };
-  const c = { x: (a.x + b.x) / 2 - uy * bend, y: (a.y + b.y) / 2 + ux * bend };
-  const mid = { x: (a.x + 2 * c.x + b.x) / 4, y: (a.y + 2 * c.y + b.y) / 4 };
-  return { d: `M${a.x.toFixed(1)},${a.y.toFixed(1)}Q${c.x.toFixed(1)},${c.y.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}`, mid, angle: (Math.atan2(dy, dx) * 180) / Math.PI };
+  return curve(a, { x: (a.x + b.x) / 2 - uy * bend, y: (a.y + b.y) / 2 + ux * bend }, b);
+}
+
+/** An arc from one module to another whose middle stands `bend` to the right of the straight line (to the left when
+ *  negative). It leaves and arrives along the arc, not along the straight line, so a deep arc still meets its dots. */
+function arc(s: Point, t: Point, bend: number): Curve {
+  const dx = t.x - s.x, dy = t.y - s.y, len = Math.hypot(dx, dy) || 1;
+  const c = { x: (s.x + t.x) / 2 - (dy / len) * 2 * bend, y: (s.y + t.y) / 2 + (dx / len) * 2 * bend };
+  const out = Math.hypot(c.x - s.x, c.y - s.y) || 1, back = Math.hypot(t.x - c.x, t.y - c.y) || 1;
+  const lead = Math.min(NODE + 2, len * 0.3), tail = Math.min(NODE + 5, len * 0.4);
+  return curve({ x: s.x + ((c.x - s.x) / out) * lead, y: s.y + ((c.y - s.y) / out) * lead }, c, { x: t.x - ((t.x - c.x) / back) * tail, y: t.y - ((t.y - c.y) / back) * tail });
+}
+
+export const CLEAR = NODE + 3; // the nearest an arrow may come to the middle of a dot that is not one of its ends
+
+/** The least distance from a line to any of the points, taken along the whole line. */
+export function nearest(line: Curve, points: readonly Point[]): number {
+  let least = Infinity;
+  for (let k = 0; k <= 48; k++) {
+    const u = k / 48, v = 1 - u;
+    const x = v * v * line.a.x + 2 * v * u * line.c.x + u * u * line.b.x, y = v * v * line.a.y + 2 * v * u * line.c.y + u * u * line.b.y;
+    for (const p of points) least = Math.min(least, Math.hypot(p.x - x, p.y - y));
+  }
+  return least;
+}
+
+const BAR = 6; // half the length of the bar across an import in the fewest cuts
+const DEEPER = 12; // how much further in the second arrow of a pair runs, so that a → b and b → a stay two lines
+
+/** The arrow between two of the modules in `at`, kept clear of every other one. Most arrows are `arrow`'s own. Round
+ *  a tall oval the dots down one side stand nearly in a line, and an arrow between two of them would run through the
+ *  dots between: that one arcs into the oval instead, as deep as it takes. Of a pair, the one that runs against the
+ *  order of the dots arcs deeper than the other, so the two never share a line. */
+export function route(at: ReadonlyMap<string, Point>, from: string, to: string, centre: Point, bow = 16): Curve | null {
+  const s = at.get(from), t = at.get(to);
+  if (!s || !t) return null;
+  const others = [...at].filter(([m]) => m !== from && m !== to).map(([, p]) => p);
+  const dots = [...at.values()];
+  // how much room a line has to spare: from the other dots along it, and from every dot at the two ends of a cut's bar
+  const spare = (line: Curve) => {
+    const turn = ((line.angle + 90) * Math.PI) / 180, x = BAR * Math.cos(turn), y = BAR * Math.sin(turn);
+    const bar = nearest({ ...line, a: { x: line.mid.x - x, y: line.mid.y - y }, c: line.mid, b: { x: line.mid.x + x, y: line.mid.y + y } }, dots);
+    return Math.min(nearest(line, others) - CLEAR, bar - NODE - 2);
+  };
+  const plain = arrow(s, t, bow);
+  if (spare(plain) >= 0) return plain;
+  // which side of the straight line the middle of the drawing is on: 1 to its right, −1 to its left
+  const inward = (t.x - s.x) * (centre.y - s.y) - (t.y - s.y) * (centre.x - s.x) >= 0 ? 1 : -1;
+  const least = (start: number) => {
+    let best = arc(s, t, inward * start), room = spare(best);
+    for (let bend = start; room < 0 && bend <= start + 120; bend += 2) {
+      const next = arc(s, t, inward * bend), r = spare(next);
+      if (r > room) [best, room] = [next, r];
+    }
+    return best;
+  };
+  if (inward > 0) return least(8);
+  // against the order: start deeper than the arrow that comes back, wherever that one ended up
+  const back = route(at, to, from, centre, bow);
+  const depth = back ? Math.abs((back.mid.x - (s.x + t.x) / 2) * (t.y - s.y) - (back.mid.y - (s.y + t.y) / 2) * (t.x - s.x)) / (Math.hypot(t.x - s.x, t.y - s.y) || 1) : 0;
+  return least(depth + DEEPER);
+}
+
+/** Where everything in the drawing goes for these modules: two face each other, a few sit on a ring, many on an oval. */
+export function layout(members: readonly string[]): { at: Map<string, Point>; h: number; cx: number; cy: number; few: boolean } {
+  const n = members.length;
+  const few = n <= FEW;
+  const ry = rise(n);
+  const h = 2 * ry + 2 * PAD_Y + (n <= 2 ? 44 : 0);
+  const cx = W / 2, cy = h / 2;
+  const rx = few ? 118 : W / 2 - PAD_X;
+  const at = n === 2 ? new Map([[members[0] ?? "", { x: cx - rx, y: cy }], [members[1] ?? "", { x: cx + rx, y: cy }]])
+    : few ? ring(members, cx, cy, rx, ry) : oval(members, cx, cy, rx, ry);
+  return { at, h, cx, cy, few };
 }
 
 const key = (e: { from: string; to: string }) => `${e.from}>${e.to}`;
@@ -67,15 +147,10 @@ const said = (e: GraphEdge, cut: boolean) =>
 /** The drawing and its key. `cuts` are the imports the hint would remove. */
 export function CycleGraph({ members, edges, cuts }: { members: readonly string[]; edges: readonly GraphEdge[]; cuts: readonly { from: string; to: string }[] }) {
   const n = members.length;
-  const few = n <= FEW;
-  const ry = rise(n);
-  const h = 2 * ry + 2 * PAD_Y + (n <= 2 ? 44 : 0);
-  const cx = W / 2, cy = h / 2;
-  const rx = few ? 118 : W / 2 - PAD_X;
-  const at = n === 2 ? new Map([[members[0] ?? "", { x: cx - rx, y: cy }], [members[1] ?? "", { x: cx + rx, y: cy }]])
-    : few ? ring(members, cx, cy, rx, ry) : oval(members, cx, cy, rx, ry);
+  const { at, h, cx, cy, few } = layout(members);
   const cut = new Set(cuts.map(key));
   const has = (kind: (e: GraphEdge) => boolean) => edges.some(kind);
+  if (n > MOST) return <p className="hint cycle-many">This cycle has {n} modules, too many to draw clearly (a drawing has {MOST} at most). Its imports are listed below.</p>;
   return (
     <figure className="cycle-graph">
       <svg viewBox={`0 0 ${W} ${h}`} role="img"
@@ -88,16 +163,16 @@ export function CycleGraph({ members, edges, cuts }: { members: readonly string[
           ))}
         </defs>
         {edges.map((e) => {
-          const s = at.get(e.from), t = at.get(e.to);
-          if (!s || !t) return null;
+          const line = route(at, e.from, e.to, { x: cx, y: cy }, n === 2 ? 30 : 16);
+          if (!line) return null;
           const isCut = cut.has(key(e));
-          const { d, mid, angle } = arrow(s, t, n === 2 ? 30 : 16);
+          const { d, mid, angle } = line;
           return (
             <g key={key(e)} className={`edge ${kindOf(e, isCut)}`}>
               <title>{said(e, isCut)}</title>
               <path className="hit" d={d} />
               <path className="line" d={d} markerEnd={`url(#cycle-arrow${isCut ? "-cut" : ""})`} />
-              {isCut && <line className="bar" x1={0} y1={-6} x2={0} y2={6} transform={`translate(${mid.x.toFixed(1)},${mid.y.toFixed(1)}) rotate(${angle.toFixed(0)})`} />}
+              {isCut && <line className="bar" x1={0} y1={-BAR} x2={0} y2={BAR} transform={`translate(${mid.x.toFixed(1)},${mid.y.toFixed(1)}) rotate(${angle.toFixed(0)})`} />}
             </g>
           );
         })}

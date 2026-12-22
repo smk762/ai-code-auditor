@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { arrow, oval, ring, rise, short } from "./CycleGraph";
+import { arrow, CLEAR, layout, MOST, nearest, oval, ring, rise, route, short } from "./CycleGraph";
 
 describe("a cycle's drawing", () => {
   it("puts the modules evenly round a ring, the first at the top", () => {
@@ -43,6 +43,36 @@ describe("a cycle's drawing", () => {
       expect(ay, `${gap} apart`).toBeGreaterThan(0);
       expect(by, `${gap} apart`).toBeGreaterThan((ay ?? 0) + 3);
       expect(by, `${gap} apart`).toBeLessThan(gap);
+    }
+  });
+
+  it("keeps every arrow clear of the dots that are not its ends, and a cut's bar off every dot", () => {
+    expect(MOST).toBeGreaterThanOrEqual(24);
+    for (let n = 2; n <= MOST + 4; n++) {
+      const names = Array.from({ length: n }, (_, i) => `m${i}`);
+      const { at, cx, cy } = layout(names);
+      const dots = [...at.values()];
+      let close = 0;
+      for (const from of names) for (const to of names) {
+        if (from === to) continue;
+        const line = route(at, from, to, { x: cx, y: cy }, n === 2 ? 30 : 16);
+        if (!line) throw new Error("no line");
+        const others = names.filter((m) => m !== from && m !== to).map((m) => at.get(m) ?? { x: 0, y: 0 });
+        if (nearest(line, others) < CLEAR) close++;
+        // the bar is 6 either side of the line's middle, across it: both of its ends stay outside every dot, the line's own two as well
+        const turn = ((line.angle + 90) * Math.PI) / 180;
+        for (const side of [-6, -3, 0, 3, 6]) {
+          const p = { x: line.mid.x + side * Math.cos(turn), y: line.mid.y + side * Math.sin(turn) };
+          for (const dot of dots) expect(Math.hypot(dot.x - p.x, dot.y - p.y), `${n} modules, ${from} → ${to}: the bar`).toBeGreaterThan(7 + 1);
+        }
+        // the head points at the module the arrow goes to
+        const end = at.get(to) ?? { x: 0, y: 0 };
+        expect(Math.hypot(end.x - line.b.x, end.y - line.b.y), `${n} modules, ${from} → ${to}: the head`).toBeLessThan(Math.hypot(end.x - line.a.x, end.y - line.a.y));
+        // and a → b is not the line b → a
+        const back = route(at, to, from, { x: cx, y: cy }, n === 2 ? 30 : 16);
+        expect(Math.hypot((back?.mid.x ?? 0) - line.mid.x, (back?.mid.y ?? 0) - line.mid.y), `${n} modules, ${from} ⇄ ${to}`).toBeGreaterThan(3);
+      }
+      expect(close, `${n} modules: arrows within ${CLEAR}px of another module's dot`).toBe(0);
     }
   });
 

@@ -237,7 +237,7 @@ test.describe("cycles", () => {
 
   test("a cycle of many modules is drawn with every name clear of the others and inside the drawing", async ({ page, api }) => {
     type Cycle = { members: string[]; edges: object[]; cuts: object[] };
-    for (const n of [8, 40]) {
+    for (const n of [8, 24]) {
       const members = Array.from({ length: n }, (_, i) => `src/argus_lens/reconcile_${i}/openai_compat_${i}.py`);
       const edges = members.map((from, i) => ({ from, to: members[(i + 1) % n], names: ["load"], lazy: false, implicit: false, sites: [`${from}:${i + 1}`] }));
       api.answer("/audit/cycles/cyc-0005/proposal", { json: { ...fixture<Cycle>("structure/cycle-cyc-0005.json"), members, edges, cuts: [] } });
@@ -253,6 +253,17 @@ test.describe("cycles", () => {
       const over = names.flatMap((a, i) => names.slice(i + 1).filter((b) => a.left < b.right && b.left < a.right && a.top < b.bottom - 1 && b.top < a.bottom - 1));
       expect(over, `${n} modules`).toEqual([]);
     }
+  });
+
+  test("a cycle of more modules than a drawing can keep clear says so, and still lists its imports", async ({ page, api }) => {
+    type Cycle = { members: string[]; edges: object[]; cuts: object[] };
+    const members = Array.from({ length: 25 }, (_, i) => `pkg/part_${i}.py`);
+    const edges = members.map((from, i) => ({ from, to: members[(i + 1) % 25], names: ["load"], lazy: false, implicit: false, sites: [`${from}:${i + 1}`] }));
+    api.answer("/audit/cycles/cyc-0005/proposal", { json: { ...fixture<Cycle>("structure/cycle-cyc-0005.json"), members, edges, cuts: [] } });
+    await page.goto("/ui/architecture/cycles/cyc-0005");
+    await expect(page.getByText("This cycle has 25 modules, too many to draw clearly")).toBeVisible();
+    await expect(page.locator(".cycle-graph")).toHaveCount(0);
+    await expect(page.locator(".imports").getByRole("listitem")).toHaveCount(25);
   });
 
   test("the list charts cycles by repo and where the agents' proposals stand", async ({ page }) => {

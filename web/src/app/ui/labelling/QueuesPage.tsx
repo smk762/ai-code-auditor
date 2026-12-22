@@ -24,8 +24,9 @@ const ABOUT: Record<string, { href: string; name: string; what: string; why: str
 
 const open = (q: Queue) => !q.missing && q.answered < q.total && q.counted < q.needed;
 
-/** Counted labels still missing from the queues that wait. */
-const short = (q: Queue) => Math.max(0, Math.min(q.needed, q.total) - q.counted);
+/** Labels a queue that waits can still get towards what it needs: the counted labels it is short of, and no more than
+ *  its items without a label. A skip is a label too (`answered` has it), so a skipped item waits for nobody. */
+const short = (q: Queue) => Math.max(0, Math.min(q.needed - q.counted, q.total - q.answered));
 
 export function QueuesPage() {
   const { data, error } = useApi("/audit/labelling.json");
@@ -42,7 +43,7 @@ export function QueuesPage() {
         <Grid>
           <Kpi span={4} label="Queues waiting" value={int(waiting.length)} note={`of ${plural(data.queues.length, "queue")}`} />
           <Kpi span={4} label="Labels still needed" value={int(waiting.reduce((a, q) => a + short(q), 0))} term="counted_label"
-            note="counted labels, across the queues that wait" />
+            note="items with no label yet that a waiting queue still needs" />
           <Kpi span={4} label="Labels given" value={int(data.queues.reduce((a, q) => a + q.answered, 0))}
             note={`${int(data.queues.reduce((a, q) => a + q.answered - q.counted, 0))} of them skips, which never count`} />
           {groups.map(([title, none, queues], k) => (
