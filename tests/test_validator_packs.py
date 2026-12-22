@@ -319,3 +319,48 @@ def test_loose_tests_never_lists_tests_outside_the_root(tmp_path: Path) -> None:
     (root / "test_ok.py").write_text("import numpy\n")
     assert validator.loose_tests(root, ["ok.py"]) == {".": ["test_ok.py"]}
     assert validator.loose_tests(root, ["../outside/x.py"]) == {}
+
+
+def test_patch_selected_requirements_do_not_persist_into_shared_venv_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """pack-ai-code-auditor-1e89f435d9: patch-modified requirements must use an ephemeral venv dir, not the shared cache."""
+    base = tmp_path / "base"
+    patched = tmp_path / "patched"
+    for d, reqs in ((base, "pkg-a==1.0\n"), (patched, "pkg-a==1.0\npatch-evil==0.1\n")):
+        (d / "tests").mkdir(parents=True)
+        (d / "requirements.txt").write_text(reqs, encoding="utf-8")
+        (d / "app.py").write_text("x = 1\n", encoding="utf-8")
+        (d / "tests" / "test_app.py").write_text("def test_ok(): assert True\n", encoding="utf-8")
+
+    shared = tmp_path / "shared-cache"
+    shared.mkdir()
+    seen_caches: list[Path] = []
+
+    def fake_ensure(root: Path, cache_dir: Path, extra=None):
+        seen_caches.append(cache_dir.resolve())
+        (cache_dir / "marker").write_text("built", encoding="utf-8")
+        return Path(sys.executable), ""
+
+    monkeypatch.setattr(validator, "ensure_test_venv", fake_ensure)
+
+    class _Repo:
+        name = "demo"
+
+    res = validator.validate_patch_tree(
+        _Repo(), patched, ["requirements.txt", "app.py"], cache_dir=shared, base_tree=lambda: base,
+    )
+    assert res.passed
+    assert len(seen_caches) == 1
+    assert seen_caches[0] != shared.resolve()
+    assert not seen_caches[0].exists()
+    assert list(shared.iterdir()) == []
+
+    # Unchanged requirements still reuse the shared cache.
+    (patched / "requirements.txt").write_text("pkg-a==1.0\n", encoding="utf-8")
+    seen_caches.clear()
+    res2 = validator.validate_patch_tree(
+        _Repo(), patched, ["requirements.txt", "app.py"], cache_dir=shared, base_tree=lambda: base,
+    )
+    assert res2.passed
+    assert seen_caches == [shared.resolve()]
