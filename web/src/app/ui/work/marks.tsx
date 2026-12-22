@@ -59,14 +59,11 @@ export function repoWork(repos: readonly RepoWork[], o: { top?: number; href?: (
   chart: ChartSpec; label: string; columns: Column<RepoWork>[]; rows: RepoWork[];
 } {
   const rows = [...repos].sort((a, b) => openOf(b) - openOf(a));
-  const rest = o.top && rows.length > o.top ? rows.slice(o.top) : [];
-  const sum = (k: "todo" | "in_flight" | "unverified") => rest.reduce((a, r) => a + r[k], 0);
-  const drawn = rest.length ? [...rows.slice(0, o.top), { repo: `Other (${rest.length})`, todo: sum("todo"), in_flight: sum("in_flight"), unverified: sum("unverified") }] : rows;
   const href = o.href;
   return {
     chart: stackedBars({
-      horizontal: true, labels: drawn.map((r) => r.repo), format: int,
-      series: OPEN_WORK.map((g) => ({ label: GROUP_LABEL[g], colour: GROUP_TOKEN[g], values: drawn.map((r) => r[g as "todo"]) })),
+      horizontal: true, top: o.top, labels: rows.map((r) => r.repo), format: int,
+      series: OPEN_WORK.map((g) => ({ label: GROUP_LABEL[g], colour: GROUP_TOKEN[g], values: rows.map((r) => r[g as "todo"]) })),
     }),
     label: `Open packs per repo, split into to do, in flight and unverified${rows[0] ? `; the most are in ${rows[0].repo}, ${int(openOf(rows[0]))}` : ""}`,
     columns: [

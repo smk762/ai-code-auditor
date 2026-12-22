@@ -1,9 +1,9 @@
 "use client";
 // Every shared piece of the UI kit on one page, over invented numbers: what each looks like, light and dark, and
 // the code to copy. The how-to is "Patterns to reuse" in web/README.md; e2e/kit.spec.ts draws them all.
-import { ChartCard } from "@/components/ChartCard";
+import { ChartCard, ChartRows } from "@/components/ChartCard";
 import { DataTable } from "@/components/DataTable";
-import { Bars, Dot, Meter, Sparkline } from "@/components/marks";
+import { Axis, Bars, Dot, IntervalMark, Meter, MeterRow, Sparkline } from "@/components/marks";
 import { Card, FoldCard, Grid, InfoTip, Kpi, PageHead, Severity } from "@/components/ui";
 import { ViewData } from "@/components/ViewData";
 import { divergingBars, dotInterval, rankedBars, stackedBars, timeSeries } from "@/lib/charts";
@@ -101,6 +101,33 @@ export function KitPage() {
         <ChartCard title="A rate with its interval" hint="dotInterval: the dot is the rate, the bar its interval, n the sample; a dashed line is a value the API names."
           label="Resolved share per repo with its interval" chart={dotInterval({ rows: REPOS.map((r) => ({ label: r.repo, rate: r.rate, lower: r.lower, upper: r.upper, n: r.n })), max: 1, reference: { value: 0.7, label: "Target" } })}
           data={{ id: "rates", columns: REPO, rows: REPOS, keyOf: (r) => r.repo }} />
+        <Card span={6} title="Charts in rows" hint="ChartRows: two measures over the same weeks, each on its own axis, one table behind both.">
+          <ChartRows
+            rows={[
+              { title: "Found, by severity", height: 150, label: "Findings per week, stacked by severity",
+                chart: stackedBars({ labels: WEEKS.map((w) => w.week), format: int, series: [{ label: "Critical", colour: severity("CRITICAL"), values: WEEKS.map((w) => w.critical) }, { label: "High", colour: severity("HIGH"), values: WEEKS.map((w) => w.high) }, { label: "Medium", colour: severity("MEDIUM"), values: WEEKS.map((w) => w.medium) }] }) },
+              { title: <>Spend<InfoTip label="About spend in rows">A second measure gets a second chart, never a second axis.</InfoTip></>, height: 100, label: "Spend per week",
+                chart: stackedBars({ labels: WEEKS.map((w) => w.week), format: money, series: [{ label: "Spend", colour: neutral(), values: WEEKS.map((w) => w.spend) }] }) },
+            ]}
+            data={{ id: "rows", title: "Found and spent per week", columns: WEEK, rows: WEEKS, keyOf: (w) => w.week }}>
+            <p>Six weeks, the oldest on the left.</p>
+          </ChartRows>
+        </Card>
+        <Card span={6} title="Marks in a list" hint="IntervalMark under an Axis, a MeterRow (hatched when nothing was read), and a key with a tip in it.">
+          <div className="kit-intervals">
+            <span /><Axis ticks={[0, 0.5, 1]} max={1} format={(n) => pct(n)} />
+            {REPOS.filter((r) => r.rate != null).map((r) => [
+              <span key={r.repo}>{r.repo}</span>,
+              <IntervalMark key={`${r.repo}:m`} value={r.rate} lower={r.lower} upper={r.upper} max={1} label={`${r.repo}: ${pct(r.rate)} resolved, ${pct(r.lower)} to ${pct(r.upper)}`} />,
+            ])}
+          </div>
+          <MeterRow name="Requests today" value={640} of={1000} said="640 of 1,000" label="640 of 1,000 requests used" more="Resets at midnight." />
+          <MeterRow name="Tokens today" value={null} of={null} said="not read yet" label="Token use was not read" />
+          <div className="legend" id="kit-key">
+            <span><i style={{ background: css(series(0)) }} />To do</span>
+            <span><i style={{ background: css(series(1)) }} />In flight<InfoTip term="in_flight" /></span>
+          </div>
+        </Card>
         <Card title="A table with its downloads" hint="DataTable on the page, and the same columns behind a link.">
           <DataTable columns={REPO} rows={REPOS} keyOf={(r) => r.repo} label="Repos" />
           <div className="chart-foot"><div /><ViewData id="table" title="Repos" columns={REPO} rows={REPOS} keyOf={(r) => r.repo} label="Open as a window, with CSV and JSON" /></div>

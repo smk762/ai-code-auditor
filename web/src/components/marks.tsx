@@ -26,11 +26,11 @@ export function Bars({ rows }: { rows: readonly BarRow[] }) {
 }
 
 /** A trend in a table cell: the shape of the last few values, the newest marked. Nothing for fewer than two. It
- *  spans at least a fifth of the highest value, so a small wobble doesn't fill the whole height. `label` says it in
+ *  spans at least a fifth of the highest value (whatever its size: a share between 0 and 1 draws like a count), so a small wobble doesn't fill the whole height. `label` says it in
  *  words; left out, it reads the values. */
 export function Sparkline({ values, label }: { values: readonly number[]; label?: string }) {
   if (values.length < 2) return null;
-  const w = 80, h = 20, max = Math.max(...values), min = Math.min(...values), span = Math.max(max - min, max * 0.2, 1);
+  const w = 80, h = 20, max = Math.max(...values), min = Math.min(...values), span = Math.max(max - min, Math.abs(max) * 0.2) || 1; // a flat line of zeros still needs a height to sit in
   const xy = values.map((v, i) => [i * w / (values.length - 1), h - 3 - (v - min) / span * (h - 6)] as const);
   const last = xy[xy.length - 1];
   return (
