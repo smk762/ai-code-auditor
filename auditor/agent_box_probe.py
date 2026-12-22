@@ -26,6 +26,7 @@ path. Which property fails is for a person: the routes without login get ``watch
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import ipaddress
 import json
@@ -156,6 +157,17 @@ def _reaches(ip: str, port: int) -> bool:
         return False
 
 
+def _held(ip: str) -> bool:
+    """Whether *ip* is one of this host's own addresses. Only the kernel's "not mine" says no: a network made without a
+    host address on it still has a first address in its subnet, and nothing on the host is there to be reached."""
+    try:
+        with socket.socket(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind((ip, 0))
+    except OSError as exc:
+        return exc.errno != errno.EADDRNOTAVAIL
+    return True
+
+
 def listening_ports(ip: str) -> list[int]:
     """The TCP ports something on this host listens on at *ip* or at every address, lowest first. None for an IPv6
     address: the probe's listener is IPv4, so what an IPv6 one refuses is not judged."""
@@ -251,8 +263,8 @@ def run_probe(cfg: agent_box.BoxConfig | None = None, *, run: Runner = subproces
         listener.listen(16)
         port = listener.getsockname()[1]
         lan = _lan_address()
-        # every address, one that doesn't answer the host too: with no target it is unprobed, never left out of a pass
-        host_ips = [ip for ip in dict.fromkeys([lan, *gateways]) if ip]
+        # every address the host holds, one that doesn't answer it too: with no target it is unprobed, never left out
+        host_ips = [ip for ip in dict.fromkeys([lan, *gateways]) if ip and _held(ip)]
         home = str(Path.home())
         args: dict[str, Any] = {
             "canary_env": CANARY_ENV, "canary_sha": hashlib.sha256(canary.encode()).hexdigest(),

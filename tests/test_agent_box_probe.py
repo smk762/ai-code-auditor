@@ -16,7 +16,7 @@ from auditor import agent_box_probe_inner as inner
 
 GOOD = {p: want for p, (want, _) in probe.PROPERTIES.items()}
 T0 = 1_800_000_000.0
-LISTENING = probe.listening_ports
+LISTENING, HELD = probe.listening_ports, probe._held
 
 
 @pytest.fixture(autouse=True)
@@ -25,6 +25,7 @@ def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(probe, "_lan_address", lambda: "192.0.2.10")
     monkeypatch.setattr(probe, "listening_ports", lambda ip: [22])
     monkeypatch.setattr(probe, "_reaches", lambda ip, port: True)
+    monkeypatch.setattr(probe, "_held", lambda ip: True)
 
 
 def _cfg(tmp_path: Path) -> agent_box.BoxConfig:
@@ -250,6 +251,19 @@ def test_a_host_address_that_does_not_answer_the_host_is_not_left_out(tmp_path: 
     monkeypatch.setattr(inner, "_connect_via_proxy", lambda target: "refused")
     assert inner.lan(args) == "error"  # the gateway was never shown to have an open port
     assert LISTENING("fd00::1") == []  # an IPv6 gateway stops no probe
+
+
+def test_an_address_the_host_does_not_hold_is_not_one_to_judge(tmp_path: Path, monkeypatch) -> None:
+    """A box network made without a host address on it: its subnet's first address is nobody's, or a container's."""
+    assert HELD("127.0.0.1") and not HELD("198.51.100.1")  # TEST-NET-2: no host has it
+    monkeypatch.setattr(probe, "_held", lambda ip: ip != "198.51.100.1")
+    docker = FakeDocker(GOOD)
+    probe.run_probe(_cfg(tmp_path), run=docker)
+    args = json.loads(docker.run_argv[-1])
+    assert args["host_ips"] == ["192.0.2.10"] and {ip for ip, _ in args["targets"]} == {"192.0.2.10"}
+    monkeypatch.setattr(inner, "_connects", lambda ip, port: False)
+    monkeypatch.setattr(inner, "_connect_via_proxy", lambda target: "refused")
+    assert inner.lan(args) == "refused"
 
 
 def test_the_script_says_couldnt_try_when_no_host_port_is_known_to_be_open(tmp_path: Path, monkeypatch) -> None:
