@@ -358,7 +358,7 @@ def tool_turn(
     }
     if effort:
         kwargs["output_config"] = {"effort": effort}
-    if outside:  # its worst case is held while it runs, as for every outside call (auditor/outside_models.py)
+    if outside:  # its whole max_tokens is held while it runs, as for every outside call (auditor/outside_models.py)
         chars = len(json.dumps([kwargs["system"], kwargs["messages"], tools], default=str))
         with ledger.hold(lane, cost_usd(name, int(chars / 3.5), max_tokens), model=name):
             resp = client.messages.create(**kwargs)

@@ -35,6 +35,7 @@ import re
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -343,23 +344,38 @@ class GeminiBatches:
 
 # ── xAI: one call per unit ───────────────────────────────────────────────────
 
-def xai_review(model: str, effort: str, repo: str, prompt: str, *, lane: str, note: str, review_key: str,
-               post: Callable[..., Any] | None = None) -> tuple[str, float]:
-    """One review by an xAI model: (its text, USD). Checked and held against the caps first, recorded after, under
-    ``xai:<a fresh id>:<review_key>``: the cost of each unit can be told apart, and a unit sent again is charged again."""
-    model_scope.check(repo, model)
+# Told nothing about tools, Grok ended 12 of 31 reviews early (2026-12-22) with a sentence on what it would open next and
+# no findings. Asked once more in the same conversation, all 8 of the measured ones answered. A JSON schema on the reply
+# also got an answer every time, but several took only 116 to 146 output tokens: the early stop came back as "no
+# findings", which nobody could tell from a clean unit.
+ASK_AGAIN = ("You have no tools and can't open other files: everything you can see is in the message above. "
+             "Finish the review from that, and reply with only the JSON array.")
+
+
+@dataclass(frozen=True)
+class XaiReview:
+    text: str
+    usd: float
+    asked_again: bool = False
+
+
+def _xai_turn(model: str, effort: str, messages: list[dict[str, Any]], *, lane: str, note: str, review_key: str,
+              post: Callable[..., Any] | None) -> tuple[str, float, str]:
+    """One call: (its text, USD, why it ended). Checked and held against the caps first, recorded after, under
+    ``xai:<a fresh id>:<review_key>``. The hold is a high estimate, not a bound: xAI doesn't count reasoning toward
+    ``max_tokens`` but bills it as output (``billed_tokens``), and one reply was billed 23,998 tokens at 16,000."""
     ledger = get_ledger()
     ledger.check(lane, model)
-    body = {"model": model, "max_tokens": MAX_OUTPUT_TOKENS, "reasoning_effort": effort,
-            "messages": [{"role": "user", "content": secret_screen.screen_request(prompt, where=note)}]}
-    guess = int(len(prompt) / 3.5)
+    messages = secret_screen.screen_request(messages, where=note)
+    guess = int(sum(len(m["content"]) for m in messages) / 3.5)
     key = f"xai:{uuid.uuid4().hex}:{review_key}"
+    body = {"model": model, "max_tokens": MAX_OUTPUT_TOKENS, "reasoning_effort": effort, "messages": messages}
     with ledger.hold(lane, cost_usd(model, guess, MAX_OUTPUT_TOKENS), model=model):
         try:
             data = post_chat(model, body, post=post)
-        except requests.ReadTimeout:  # sent, so it may be billed: charged in full, and not sent again tonight
+        except requests.ReadTimeout:  # sent, so it may be billed: charged as held, and not sent again tonight
             ledger.record_usage_or_refuse(lane, model, {"input_tokens": guess, "output_tokens": MAX_OUTPUT_TOKENS},
-                                          note=f"{note} (timed out, worst case)", key=key)
+                                          note=f"{note} (timed out, estimate)", key=key)
             raise
         usage = data.get("usage") or {}
         tin, tout = billed_tokens(usage)
@@ -367,4 +383,28 @@ def xai_review(model: str, effort: str, repo: str, prompt: str, *, lane: str, no
         usd = ledger.record_usage_or_refuse(lane, model, {
             "input_tokens": tin - cached, "cache_read_input_tokens": cached, "output_tokens": tout}, note=note, key=key)
     choice = (data.get("choices") or [{}])[0]
-    return str((choice.get("message") or {}).get("content") or ""), usd
+    return str((choice.get("message") or {}).get("content") or ""), usd, str(choice.get("finish_reason") or "")
+
+
+def xai_review(model: str, effort: str, repo: str, prompt: str, *, lane: str, note: str, review_key: str,
+               readable: Callable[[str], bool], post: Callable[..., Any] | None = None) -> XaiReview:
+    """One review by an xAI model. A reply that isn't *readable* and wasn't cut off by length is asked for once more
+    (:data:`ASK_AGAIN`). Each call is charged under *review_key*, so a unit's cost adds up. Raises only for the first
+    call: from then on the unit was sent and paid for, so a second one that fails leaves the first reply."""
+    model_scope.check(repo, model)
+    messages = [{"role": "user", "content": prompt}]
+
+    def turn() -> tuple[str, float, str]:
+        return _xai_turn(model, effort, messages, lane=lane, note=note, review_key=review_key, post=post)
+
+    text, usd, ended = turn()
+    if ended == "length" or readable(text):
+        return XaiReview(text, usd)
+    messages += [{"role": "assistant", "content": text}, {"role": "user", "content": ASK_AGAIN}]
+    try:
+        again, more, _ = turn()
+    except Exception as exc:
+        logger.warning("%s gave no findings array and could not be asked again (%s)", model,
+                       model_outage.key_refused(exc) or type(exc).__name__, exc_info=True)
+        return XaiReview(text, usd, asked_again=not model_outage.never_sent(exc))
+    return XaiReview(again, usd + more, asked_again=True)

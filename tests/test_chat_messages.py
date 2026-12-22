@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -12,7 +13,7 @@ from auditor.spend_ledger import get_ledger
 from conductor import hunter_loop
 from conductor.chat_messages import ChatMessages
 from conductor.hunter_loop import LoopBudget, run_tool_loop
-from tests.test_model_outage import DEAD, _http
+from tests.test_model_outage import DEAD, _http, _sdk
 from tests.test_hunter_loop import CALC, _task, make_repo
 
 ANSWER = json.dumps({"task_id": "demo-bughunt-001", "status": "COMPLETED", "summary": "one bug",
@@ -137,3 +138,19 @@ def test_an_outside_model_never_goes_to_the_anthropic_client(tmp_path: Path, mon
         tool_turn(object(), model="grok-4.7", system="s", messages=[], tools=[], lane="hunter_weekly")
     with pytest.raises(ValueError, match="no chat endpoint"):
         ChatMessages("claude-opus-5-5")
+
+
+@pytest.mark.parametrize(("status", "body", "out", "summary"), [
+    (503, "", "offline", ""), (529, "", "offline", ""), (500, "", "", ""),
+    (401, "sk-ant-secret", "offline", "the provider refused its API key (HTTP 401)")])
+def test_a_claude_that_turns_a_hunts_first_turn_away_passes_it_on(tmp_path: Path, status: int, body: str, out: str,
+                                                                  summary: str) -> None:
+    """A message has no batch behind it that a 503 could hide."""
+    def create(**kw: Any) -> Any:
+        raise _sdk(status, body)
+
+    client = SimpleNamespace(messages=SimpleNamespace(create=create))
+    res = run_tool_loop(_task(make_repo(tmp_path, {"calc.py": CALC})), model="claude-opus-5-6", client=client,
+                        lane="hunter_weekly")
+    assert res.status == "FAILED" and res.trace["out"] == out
+    assert summary in res.summary and (not summary or body not in res.summary)

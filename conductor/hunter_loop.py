@@ -255,4 +255,5 @@ def run_tool_loop(
             return finish(last, partial=True)
         if last is None:  # nothing was answered, so another model may take the task (conductor/weekly_hunt.py)
             trace["out"] = model_outage.out(exc)
-        return done(WorkerResult(task_id=task.id, status="FAILED", summary=str(exc), escalate_reason=str(exc)))
+        why = model_outage.key_refused(exc) or str(exc)
+        return done(WorkerResult(task_id=task.id, status="FAILED", summary=why, escalate_reason=why))

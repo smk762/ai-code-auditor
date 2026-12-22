@@ -42,28 +42,34 @@ def _status(exc: BaseException) -> int:
     return int(getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None) or 0)
 
 
+def key_refused(exc: BaseException) -> str:
+    """The reason to record when *exc* says the key is dead, or "". Never the body: a provider may quote the key in it."""
+    status = _status(exc)
+    if status == 401 or status == 400 and dead_key(str(getattr(getattr(exc, "response", None), "text", ""))):
+        return f"the provider refused its API key (HTTP {status})"
+    return ""
+
+
 def refused(exc: BaseException) -> str:
     """:data:`EXHAUSTED` or :data:`OFFLINE` when *exc* says outright that the model won't answer tonight, or ""."""
     if isinstance(exc, BudgetExceeded):
         return EXHAUSTED
     status = _status(exc)
     body = str(getattr(getattr(exc, "response", None), "text", ""))
-    if status == 400 and dead_key(body):  # before the credit check: a dead key's answer may point at the billing page
+    if key_refused(exc):  # before the credit check: a dead key's answer may point at the billing page
         return OFFLINE
     if status == 402 or status in (400, 403, 429) and _CREDIT.search(f"{exc} {body}"):
         return EXHAUSTED
-    return OFFLINE if status == 401 or isinstance(exc, NoKey) else ""
+    return OFFLINE if isinstance(exc, NoKey) else ""
 
 
 def never_sent(exc: BaseException) -> bool:
     """Whether *exc* proves the provider did not take the request: no connection, or an answer that turned it away.
-    Anthropic's 503 doesn't: a batch may have been made all the same (``batch_review._unanswered``)."""
+    Not for a Message Batch, which a 503 may have made all the same: see ``batch_review._unanswered``."""
     import anthropic
     import httpx
 
     if status := _status(exc):
-        if status == 503 and isinstance(exc, anthropic.APIStatusError):
-            return False
         return status in (401, 402, 403, 404, 429, 503, 529) or bool(refused(exc))
     if isinstance(exc, requests.exceptions.SSLError | requests.ConnectTimeout | NoKey | BudgetExceeded):
         return True

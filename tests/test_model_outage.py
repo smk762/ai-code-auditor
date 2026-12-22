@@ -45,12 +45,12 @@ def _unreached(cause: Exception) -> Exception:
     (_http(403, "monthly spending limit reached"), "exhausted", True),
     (_sdk(400, "Your credit balance is too low"), "exhausted", True),
     (_http(429, "slow down"), "offline", True),  # after its retries
-    (_http(503), "offline", True), (_sdk(529), "offline", True),
+    (_http(503), "offline", True), (_sdk(503), "offline", True), (_sdk(529), "offline", True),
     (requests.ConnectTimeout(), "offline", True),
     (requests.ConnectionError(MaxRetryError(None, "/", NewConnectionError(None, "refused"))), "offline", True),
     (_unreached(httpx.ConnectError("no route")), "offline", True),
     # it may have been taken, or it is about this one request: nobody else gets it
-    (_http(400, '{"error": "Messages cannot be empty"}'), "", False), (_sdk(503), "", False),
+    (_http(400, '{"error": "Messages cannot be empty"}'), "", False), (_http(408), "", False),
     (_http(400, "bad request"), "", False), (_sdk(400, "too long"), "", False),
     (_http(500), "", False), (_sdk(500), "", False), (_http(500, "credit service failed"), "", False),
     (requests.ReadTimeout(), "", False),
