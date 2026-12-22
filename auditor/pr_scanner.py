@@ -72,7 +72,7 @@ QUIET_EVERY = timedelta(minutes=50)  # a pass that did nothing is recorded at mo
 @dataclass(frozen=True)
 class Bot:
     """One of the crew. *retry* spaces its sessions on one PR: a PR's attempts were sized for one look a night, and a
-    session that ends without changing the PR (a usage limit, a refused box, a crash) would spend them all in fifteen
+    session that ends without changing the PR (a usage limit, a crash) would spend them all in fifteen
     minutes. *max_sessions* is what one pass starts, at up to 90 minutes each, so it ends inside the unit's timeout."""
     name: str
     state: str  # what it works: a block (unblock.STATES), or green
@@ -174,8 +174,8 @@ def _failure_reason(rep: Pass) -> str:
         return rep.stopped
     if rep.stopped == HOLDS_UNREADABLE:  # nothing repairs the file, so a quiet record would hide it from the watchdog
         return rep.stopped
-    # a session its provider turned away isn't the bot's failure: one provider out of credit must not stop the bot for
-    # every other's PRs (watchdog.check_refusals says so instead)
+    # a session its provider or the agent box turned away isn't the bot's failure: one provider out of credit must not
+    # stop the bot for every other's PRs (watchdog.check_refusals says so instead)
     attempted = [r for r in rep.ci if r.action in ("fix", "review") and not r.untried]
     if attempted and all(r.error for r in attempted):
         return f"all {len(attempted)} session(s) failed: {attempted[-1].error}"[:500]

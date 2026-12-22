@@ -74,7 +74,7 @@ def test_sessions_a_provider_refused_never_count_against_the_agents_clear_rate(o
     error = {"line": "", "error": "session ended on error: HTTPError: 402", "url": URL.format(2)}
     with (out / "pack_loop" / "ci-2026-12-20.jsonl").open("a") as fh:
         for i in range(10):
-            kind = "limited" if i % 2 else "refused"
+            kind = ("limited", "refused", "box_refused")[i % 3]
             fh.write(json.dumps(_run(_m(120 + 30 * i), session_id=f"r{i}", cost_usd=0.0, **{kind: True}, **error)) + "\n")
     got = pr_fixes.trust(out, now=NOW)
     assert (got["judged"], got["cleared_rate"]) == (before["judged"], before["cleared_rate"])
