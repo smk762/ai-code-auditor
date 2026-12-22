@@ -753,7 +753,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ms.add_argument("--json", action="store_true", help="Print it as JSON")
     ma = mix_sub.add_parser("assign", help="Which model of a mix each unit of a file falls to, and why; calls no model")
     ma.add_argument("mix", help="Mix name")
-    ma.add_argument("repo", help="Repo name, as in config/ecosystem.yaml")
+    ma.add_argument("repo", help="Repo name, as the repo config lists it")
     ma.add_argument("path", help="File path within the repo")
     ma.add_argument("--symbol", default="", help="Only this symbol's units")
     ma.add_argument("--json", action="store_true", help="Print it as JSON")
