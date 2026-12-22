@@ -28561,7 +28561,7 @@
     },
     "/audit/alerts.json": {
       "get": {
-        "description": "Services, jobs and checks the hourly watchdog last found down or failing, worst first, each with what it affects\nand the next step (``auditor/alerts.py``). Read-only, no auth.",
+        "description": "Services, jobs and checks the hourly watchdog last found down or failing, worst first, each with what it affects\nand the next step (``auditor/alerts.py``). Read-only, no auth; the agent box's failing check is named in full only\nto a person's credential.",
         "operationId": "get_alerts_audit_alerts_json_get",
         "responses": {
           "200": {

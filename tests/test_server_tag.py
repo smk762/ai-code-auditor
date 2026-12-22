@@ -139,7 +139,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(autonomy, "load_config", lambda *a, **k: w["cfg"])
     _trust(tmp_path, [_pr(1, "2026-12-01T10:00:00Z")])
     w["token"] = agent_tokens.add("claude-code:claude-opus-5.5", "work", note="test")
-    w["client"] = TestClient(audit_api.app, raise_server_exceptions=False)
+    w["client"] = TestClient(audit_api.app)
     return w
 
 

@@ -1631,6 +1631,34 @@ def test_an_attempt_the_provider_refused_is_given_back_unless_money_was_spent(tm
     assert saved["attempts_at"]["conflicts"]  # the next one still waits its retry_minutes
 
 
+def test_one_box_refusal_ends_the_passs_boxed_sessions_and_takes_no_attempt(tmp_path, monkeypatch):
+    """The box refuses on the host's account: the next PR would be refused too. A session that can't run boxed (here
+    the fix loop's) still runs, and one that ran and failed keeps its attempt."""
+    out = tmp_path / "out"
+    _follow(out, {"u/1": {"conflicts": pack_loop.MAX_CONFLICTS - 1}, "u/2": {}, "u/3": {"model": GROK}})
+    monkeypatch.setenv(pack_loop.BILLING_VAR, "api")
+    tried = []
+
+    def fixer(r, p, v, **_kw):
+        tried.append(r.url)
+        r.action, r.box_refused, r.error = "fix", r.url == "u/1", "BoxRefused: no network" if r.url == "u/1" else "failed"
+        return r
+
+    def one_pass():
+        return {r.url: r for r in pack_loop.ci_pass(
+            out, binary="c", per_pack_usd=1, budget_left=lambda *_p: 10, fixer=fixer,
+            view=lambda _u: {"state": "OPEN", "mergeable": "CONFLICTING"})}
+
+    monkeypatch.setattr(pack_loop, "needs_human", lambda *_a, **_k: pytest.fail("handed to a person"))
+    res = one_pass()
+    saved = json.loads((out / "pack_loop" / "prs.json").read_text())
+    assert tried == ["u/1", "u/3"] and res["u/2"].action == "left" and "no network" in res["u/2"].error
+    assert [saved[u].get("conflicts") or 0 for u in ("u/1", "u/2", "u/3")] == [pack_loop.MAX_CONFLICTS - 1, 0, 1]
+    assert saved["u/1"]["attempts_at"]["conflicts"]  # the next one still waits its retry_minutes
+    one_pass()  # the next pass tries the box again
+    assert tried[2:] == ["u/1", "u/3"]
+
+
 @pytest.mark.parametrize("res, refused", [
     ({"is_error": True, "api_error_status": 402, "result": "no credit"}, True),
     ({"is_error": True, "api_error_status": 401, "result": "bad key"}, True),

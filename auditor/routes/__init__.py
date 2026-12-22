@@ -15,3 +15,9 @@ def output_dir(request: Request) -> str:
     """The reports directory, for ``Depends``. The app resolves it (``audit_api._output_dir``), so every route reads
     one place and the routers don't import the module that includes them."""
     return request.app.state.output_dir()
+
+
+def person(request: Request) -> bool:
+    """Whether the request carries a person's credential, for ``Depends`` on a route that answers everyone but tells a
+    person more. It never refuses: no credential, an agent's or a bad one is False (``audit_api._is_person``)."""
+    return request.app.state.is_person(request)

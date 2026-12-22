@@ -71,8 +71,12 @@ const token = () => { try { return sessionStorage.getItem(TOKEN_KEY) || memToken
 export function forgetToken() { memToken = null; try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* blocked */ } }
 function keepToken(t: string) { memToken = t; try { sessionStorage.setItem(TOKEN_KEY, t); } catch { /* blocked */ } }
 
-/** The token goes in both headers; the server accepts whichever matches. */
-const authHeaders = (): Record<string, string> => { const t = token(); return t ? { "X-API-Token": t, "X-Auth-Code": t } : {}; };
+/** The token goes in both headers; the server accepts whichever matches. One a header can't carry (a zero-width space
+ *  pasted with it) is not sent: fetch would throw, which would fail even the reads that need no token. */
+const authHeaders = (): Record<string, string> => {
+  const t = token();
+  return t && /^[\x20-\x7e\xa0-\xff]+$/.test(t) ? { "X-API-Token": t, "X-Auth-Code": t } : {};
+};
 
 /** A request that needs a person's token. On a 401 it asks once and tries again; cancelling throws. */
 export async function authed<T>(url: string, init: RequestInit = {}): Promise<T> {
@@ -111,9 +115,10 @@ const cache = new Map<string, unknown>();
 export type Loaded<T> = { data: T | undefined; error: string; loading: boolean; reload: () => Promise<void> };
 
 /** Read a route and keep it fresh: refetched when the URL changes and every `poll` ms. An answer for a URL the page
- *  has left is dropped. A failed refetch keeps the data already shown and says so in `error`. */
+ *  has left is dropped. A failed refetch keeps the data already shown and says so in `error`. `mine` sends the tab's
+ *  token when it has one, without asking for it: for a route that answers everyone and tells a person more. */
 export function useApi<P extends PathsWith<"get">>(
-  path: P, params?: Params<P>, opts: { poll?: number; skip?: boolean; auth?: boolean } = {},
+  path: P, params?: Params<P>, opts: { poll?: number; skip?: boolean; auth?: boolean; mine?: boolean } = {},
 ): Loaded<Json<P>> {
   const url = opts.skip ? "" : apiUrl(path, params);
   const [got, setGot] = useState<{ url: string; data?: Json<P>; error: string }>({ url: "", error: "" });
@@ -124,14 +129,14 @@ export function useApi<P extends PathsWith<"get">>(
     if (!url) return;
     try {
       const data = opts.auth ? await authed<Json<P>>(url, { signal })
-        : await fetchJson<Json<P>>(url, { signal, headers: { Accept: "application/json" } });
+        : await fetchJson<Json<P>>(url, { signal, headers: { Accept: "application/json", ...(opts.mine ? authHeaders() : {}) } });
       cache.set(url, data);
       if (current.current === url) setGot({ url, data, error: "" });
     } catch (e) {
       if (signal?.aborted || current.current !== url) return;
       setGot((was) => ({ url, data: was.url === url ? was.data : undefined, error: e instanceof Error ? e.message : String(e) }));
     }
-  }, [url, opts.auth]);
+  }, [url, opts.auth, opts.mine]);
 
   useEffect(() => {
     const stop = new AbortController();

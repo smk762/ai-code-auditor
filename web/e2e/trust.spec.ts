@@ -160,12 +160,13 @@ test.describe("flow", () => {
     await expect(page.getByRole("option", { name: /All time/ })).toBeDisabled();
   });
 
-  test("with no ranks the flow still shows, and says so", async ({ page, api }) => {
+  test("when the units ranks fail the flow still shows its own ranks, and says so", async ({ page, api }) => {
     api.answer("/audit/trust/units.json", { status: 500, json: { detail: "bad file" } });
     await page.goto("/ui/trust/flow");
     await expect(page.getByText("Could not load the ranks: 500 bad file")).toBeVisible();
     await expect(node(page, "agent:opus-demo")).toContainText("128 packs · 51%");
-    await expect(node(page, "agent:opus-demo")).not.toContainText("merge");
+    // units.json failed, so the flow's own ranks still mark the agent.
+    await expect(node(page, "agent:opus-demo")).toContainText("merge");
   });
 });
 

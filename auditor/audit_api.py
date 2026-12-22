@@ -202,7 +202,7 @@ from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_
 from auditor.locks import release_lock
 from auditor.proc import release, stop
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
-from auditor.routes import UI_TAG
+from auditor.routes import UI_TAG, person
 from auditor.routes import agents as agents_routes
 from auditor.routes import findings as findings_routes
 from auditor.routes import labelling as labelling_routes
@@ -429,6 +429,34 @@ def _require_person_auth(
         raise HTTPException(status_code=403, detail=f"{who}'s token can't call {request.method} "
                                                     f"{_route_template(request)}: only a person does (the shared "
                                                     "token or an admin login)")
+
+
+def _is_person(request: Request) -> bool:
+    """Whether *request* carries a credential :func:`_require_person_auth` would take. For the open reads that tell a
+    person more; nothing is refused or logged, so anything else, an unreadable token store included, is False. An API
+    left open for local dev (``AI_AUDIT_AUTH_OPEN``) takes writes from anyone, which names no person."""
+    from auditor import agent_tokens
+    from auditor.auth import verify_jwt_token
+
+    given = request.headers.get("x-api-token", "").strip()
+    shared = os.getenv("AI_AUDIT_API_TOKEN", "").strip()
+    if shared and _secret_equal(given, shared):
+        return True
+    try:
+        if agent_tokens.resolve(given) is not None:
+            return False
+        cfg = load_ecosystem_config()
+        code = os.getenv(cfg.auth_code_env or "AI_AUDIT_AUTH_CODE", "") if cfg.auth_mode else ""
+        if code and _secret_equal(request.headers.get("x-auth-code", ""), code):
+            return True
+        scheme, _, bearer = request.headers.get("authorization", "").strip().partition(" ")
+        return scheme.lower() == "bearer" and "admin" in verify_jwt_token(bearer.strip()).roles
+    except Exception:  # a refused or bad credential, or a store that can't be read: the public answer, not an error
+        logger.debug("a read's credential was not taken for a person's", exc_info=True)
+        return False
+
+
+app.state.is_person = _is_person  # what auditor.routes.person reads it through
 
 
 # Routes only a person calls: every agent token is refused, admin scope included (_require_person_auth; the grant
@@ -4178,14 +4206,14 @@ def get_agent_flow(repo: str = Query(..., min_length=1, max_length=200)) -> Plai
 
 
 @app.get("/audit/watchdog.json")
-def get_watchdog() -> JSONResponse:
-    """The last ``ai-audit watchdog`` run (#364), as the host timer wrote it. Read-only, no auth."""
-    from auditor.watchdog import REPORT_NAME
+def get_watchdog(detail: bool = Depends(person)) -> JSONResponse:
+    """The last ``ai-audit watchdog`` run (#364), as the host timer wrote it. Read-only, no auth; the agent box's
+    failing check is named in full only to a person's credential."""
+    from auditor.watchdog_report import read_report
 
-    path = Path(_output_dir()) / REPORT_NAME
     try:
-        return JSONResponse(json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError):
+        return JSONResponse(read_report(_output_dir(), detail=detail), headers=_NO_STORE)
+    except (OSError, ValueError, KeyError, TypeError):
         raise HTTPException(status_code=404, detail="no watchdog run yet (ai-audit watchdog writes it)") from None
 
 
