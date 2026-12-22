@@ -127,11 +127,11 @@ LANE_MEASURES: dict[str, tuple[str, str]] = {
 
 # ── statistics ───────────────────────────────────────────────────────────────
 
-def share_interval(k: int, n: int) -> list[float] | None:
-    """The 90% interval on k of n (each bound one-sided at 95%), or None for n = 0."""
+def share_interval(k: int, n: int, conf: float = binomial.CONF) -> list[float] | None:
+    """The interval on k of n, each bound one-sided at *conf* (90% two-sided by default), or None for n = 0."""
     if n <= 0:
         return None
-    lo, hi = binomial.interval(k, n)
+    lo, hi = binomial.interval(k, n, conf)
     return [round(lo, 4), round(hi, 4)]
 
 
@@ -159,12 +159,15 @@ def n_needed(p: float | None, delta: float = MARGIN, alpha: float = ALPHA, power
 
 def diff_interval(k1: int, n1: int, k2: int, n2: int) -> list[float]:
     """Newcombe's interval for share1 - share2 from each share's own interval (90% two-sided)."""
-    p1, p2 = k1 / n1, k2 / n2
-    l1, u1 = binomial.interval(k1, n1)
-    l2, u2 = binomial.interval(k2, n2)
+    lo, hi = diff_bounds((k1 / n1, *binomial.interval(k1, n1)), (k2 / n2, *binomial.interval(k2, n2)))
+    return [round(lo, 4), round(hi, 4)]
+
+
+def diff_bounds(a: tuple[float, float, float], b: tuple[float, float, float]) -> tuple[float, float]:
+    """The interval on a - b from each estimate's own (value, low, high)."""
+    (p1, l1, u1), (p2, l2, u2) = a, b
     d = p1 - p2
-    return [round(d - math.sqrt((p1 - l1) ** 2 + (u2 - p2) ** 2), 4),
-            round(d + math.sqrt((u1 - p1) ** 2 + (p2 - l2) ** 2), 4)]
+    return d - math.sqrt((p1 - l1) ** 2 + (u2 - p2) ** 2), d + math.sqrt((u1 - p1) ** 2 + (p2 - l2) ** 2)
 
 
 def mean_interval(xs: list[float]) -> tuple[float, list[float] | None]:

@@ -772,6 +772,21 @@ def _build_parser() -> argparse.ArgumentParser:
     ma.add_argument("--symbol", default="", help="Only this symbol's units")
     ma.add_argument("--json", action="store_true", help="Print it as JSON")
 
+    from datetime import date
+
+    mr = mix_sub.add_parser("report", help="Per model of a mix: units, findings, what became of them and cost, with "
+                            "intervals; per pair better, worse or not enough data. Calls no model")
+    mr.add_argument("--mix", default="finders", help="Mix name (default finders)")
+    mr.add_argument("--start", type=date.fromisoformat, help="First UTC day (default: the mix's first night)")
+    mr.add_argument("--end", type=date.fromisoformat, help="Last UTC day (default: today)")
+    mr.add_argument("--json", action="store_true", help="Print it as JSON")
+    mp = mix_sub.add_parser("paired", help="Price the paired sample: the same units reviewed by every model of a mix. "
+                            "Only a dry run exists; calls no model")
+    mp.add_argument("--mix", default="finders", help="Mix name (default finders)")
+    mp.add_argument("--units", type=_positive_int, default=200, help="Units in the sample (default 200)")
+    mp.add_argument("--dry-run", action="store_true", required=True, help="Required: this command only prices")
+    mp.add_argument("--json", action="store_true", help="Print it as JSON")
+
     cd_ = cmp_sub.add_parser("draw", help="Draw a comparison's fixed sample from the packs the loop would pick, "
                              "balanced over repos, each arm from the same packs (auditor/comparison_sample.py)")
     cd_.add_argument("comparison", help="Comparison name")
@@ -2318,6 +2333,22 @@ def _run_mix(args: argparse.Namespace) -> None:
     if args.mix_cmd == "show":
         got = job_models.show()
         print(json.dumps(got, indent=2) if args.json else job_models.render_show(got))
+        return
+    if args.mix_cmd in ("report", "paired"):
+        from auditor import finder_paired, finder_report
+
+        cfg = load_ecosystem_config()
+        try:
+            if args.mix_cmd == "report":
+                whole = args.mix == "finders" and not args.start and not args.end  # what the API serves
+                rep = (finder_report.refresh if whole else finder_report.build)(
+                    cfg.output_dir, mix=args.mix, start=args.start, end=args.end)
+                print(json.dumps(rep, indent=2) if args.json else finder_report.render(rep))
+            else:
+                est = finder_paired.price(cfg.repos, mix=args.mix, units=args.units)
+                print(json.dumps(est, indent=2) if args.json else finder_paired.render(est))
+        except KeyError:
+            sys.exit(f"ai-audit mix {args.mix_cmd}: no mix {args.mix!r} in config/models.yaml")
         return
     repo = next((r for r in load_ecosystem_config().repos if r.name == args.repo), None)
     if repo is None:
