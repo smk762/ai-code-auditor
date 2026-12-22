@@ -606,7 +606,7 @@ def test_an_agent_box_refusing_sessions_is_one_alert_until_one_runs_there(tmp_pa
     assert got.name == "refusals:box" and "2 session(s)" in got.detail and "1 PR(s) wait" in got.detail
     assert "agent-box check" in got.next_step and "secret-name" not in got.detail + got.next_step
     [again] = add("04:00", "b", url="u/1", **no)
-    assert watchdog._reason(again) == watchdog._reason(got)  # the same reason: not sent again for a higher count
+    assert again.alert_key == got.alert_key != ""  # the same reason: not sent again for a higher count
     assert add("05:00", "a", cost_usd=0.2) != []  # a session on the host says nothing of the box
     assert add("06:00", "a", box="n", cost_usd=0.2) != []  # b's are refused still
     assert add("07:00", "b", box="n", refused=True) == []  # the provider turned it away, so the box had started it
