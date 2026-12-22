@@ -40,9 +40,11 @@ def test_a_window_used_slowly_is_spare_with_what_it_was_worked_out_from(path) ->
     record([_read(12, 20.0), _read(6, 23.0), _read(0, 26.0)], path=path, now=AT)
     row = _row(path)
     assert row["used_pct"] == 26.0 and row["left_pct"] == 74.0 and row["resets_in_hours"] == 72.0
-    assert row["recent"] | {"since": None, "until": None, "reason": None} == {
-        "pct_per_hour": 0.5, "readings": 3, "span_hours": 12.0, "since": None, "until": None, "used_from_pct": 20.0,
-        "used_to_pct": 26.0, "period_hours": 24.0, "min_readings": 3, "min_span_hours": 6.0, "reason": None}
+    # since/until are the first and last reading of the recent span (12 h before NOW, and NOW), not ignored
+    assert row["recent"] == {
+        "pct_per_hour": 0.5, "readings": 3, "span_hours": 12.0, "since": "2026-12-16T00:00:00Z",
+        "until": "2026-12-16T12:00:00Z", "used_from_pct": 20.0, "used_to_pct": 26.0, "period_hours": 24.0,
+        "min_readings": 3, "min_span_hours": 6.0, "reason": None}
     assert row["projection"] == {
         "basis": "recent", "hours_to_reset": 72.0, "projected_used_pct": 62.0, "spare_pct": 38.0,
         "use_all_pct_per_hour": round(74 / 72, 4), "runs_out_at": None, "runs_out_hours_before_reset": None,
