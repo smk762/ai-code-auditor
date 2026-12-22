@@ -7,7 +7,7 @@ import { AppLink } from "./AppLink";
 /** Across the top of every page while something that stops scheduled work is down. This site is served apart from the
  *  API, so an API that doesn't answer is said here too; a 404 is an API older than this page. */
 export function AlertBar() {
-  const { data, error } = useApi("/audit/alerts.json", undefined, { poll: 60_000 });
+  const { data, error } = useApi("/audit/alerts.json", undefined, { poll: 60_000, mine: true });
   const text = error && !error.startsWith("404") ? `The audit API can't say what is down: ${error}` : barText(data?.alerts ?? []);
   if (!text) return null;
   return (

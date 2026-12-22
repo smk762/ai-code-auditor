@@ -430,6 +430,14 @@ def test_a_models_slip_with_a_working_tool_is_counted_and_never_told(out: Path, 
     assert told == []
 
 
+def test_a_session_the_agent_box_refused_is_no_providers_error(tmp_path: Path) -> None:
+    """The watchdog tells it once, as the host's fault: a notice here would name the provider."""
+    told: list[dict[str, Any]] = []
+    row = _row("", "BoxRefused: docker network missing")
+    assert es.observe(tmp_path, {**row, "box_refused": True}, notify=told.append) == [] and not told
+    assert es.observe(tmp_path, row, notify=told.append)  # any other error of a session is logged
+
+
 def test_a_first_run_with_logs_on_disk_takes_them_as_known(tmp_path: Path) -> None:
     d = tmp_path / "pack_loop"
     d.mkdir()

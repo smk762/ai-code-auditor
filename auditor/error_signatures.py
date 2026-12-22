@@ -193,8 +193,10 @@ def read(output_dir: str | Path) -> list[dict[str, Any]]:
 
 
 def _ran(row: dict[str, Any]) -> bool:
-    """A run-log row of a session that ran: not a pick the pre-flight skipped, not a PR the CI pass only looked at."""
-    return bool(row.get("started_at")) and not row.get("preflight") and row.get("action", "fix") != "none"
+    """A run-log row of a session that ran: not a pick the pre-flight skipped, not a PR the CI pass only looked at, not
+    a session the agent box refused to start (no provider's error, and ``watchdog.check_refusals`` alerts on it)."""
+    return (bool(row.get("started_at")) and not row.get("preflight") and not row.get("box_refused")
+            and row.get("action", "fix") != "none")
 
 
 def _rows(output_dir: Path, row: dict[str, Any]) -> list[dict[str, Any]]:

@@ -483,9 +483,9 @@ def build(*, actions: Iterable[dict[str, Any]], packs: Iterable[dict[str, Any]],
     sessions: list[_Session] = []
     for row, kind in [*((r, "session") for r in loop_runs if not r.get("preflight")),
                       *((r, "ci_fix") for r in ci_runs
-                        # a session its provider turned away before it cost anything did nothing to the PR, and is
-                        # retried for as long as the provider refuses (pack_loop.CiResult.untried): not an action
-                        if not ((r.get("refused") or r.get("limited")) and not r.get("cost_usd")))]:
+                        # a session its provider or the agent box turned away before it cost anything did nothing to
+                        # the PR, and is retried for as long as it is refused (pack_loop.CiResult.untried): not an action
+                        if not ((r.get("refused") or r.get("limited") or r.get("box_refused")) and not r.get("cost_usd")))]:
         # a pick the pre-flight skipped ran no session and spent nothing (pack_preflight): not an action
         pick: dict[str, Any] = row["pick"] if isinstance(row.get("pick"), dict) else {}
         # a line from before the tiers names no model: the one that ran it, never the loop's model of today

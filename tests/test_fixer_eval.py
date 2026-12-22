@@ -1,6 +1,7 @@
 """The fixer eval's task checker and judge (#167): git and pytest only, no model calls."""
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -262,6 +263,15 @@ def test_prompts_differ_only_by_the_brief(setup):
     assert a1.startswith(a0) and "use plus" in a1 and "check-it" in a1 and "use plus" not in a0
     assert "cd sub && PYTHONPATH=src:. /py -m pytest" in a0
     assert "tests/test_calc.py" not in a1  # the hidden test is never named
+
+
+def test_the_prompts_command_is_quoted_for_the_shell(setup):
+    """A scanned repo names its own directories, and the fixer runs this line as given."""
+    _, task, _ = setup
+    task.project = "my app; touch pwned $(id)"
+    line = next(x for x in fe.prompt(task, "A0", python="/my envs/py").splitlines() if "-m pytest" in x)
+    argv = shlex.split(line)
+    assert argv[:3] == ["cd", task.project, "&&"] and argv[4:7] == ["/my envs/py", "-m", "pytest"]
 
 
 def test_warming_builds_the_env_and_runs_no_control(setup, monkeypatch):

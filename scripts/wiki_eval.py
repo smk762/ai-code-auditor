@@ -232,7 +232,10 @@ def repos_by_name() -> dict[str, Any]:
 
 
 def numbered(text: str) -> str:
-    return "\n".join(f"{i:>5}| {line}" for i, line in enumerate(text.splitlines(), 1))
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return "\n".join(f"{i:>5}| {line}" for i, line in enumerate(lines, 1))
 
 
 def rel(path: Path, root: Path) -> str:

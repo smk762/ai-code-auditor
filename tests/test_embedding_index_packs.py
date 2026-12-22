@@ -139,3 +139,34 @@ def test_two_writes_to_one_path_in_one_process_never_share_a_temp_file(tmp_path:
     ei._replace_atomically(target, outer)
     assert target.read_text(encoding="utf-8") == "outer"
     assert [p.name for p in tmp_path.iterdir()] == ["records.json"]
+
+
+def test_remote_embedder_does_not_retry_non_transport_errors(tmp_path: Path, monkeypatch) -> None:
+    import requests
+
+    from auditor.config import EmbedderProviderConfig
+    from auditor.contracts import CodeUnit
+
+    calls: list[int] = []
+
+    def bad_post(*args, **kwargs):
+        calls.append(1)
+        raise requests.exceptions.InvalidURL("malformed endpoint")
+
+    monkeypatch.setattr(ei.requests, "post", bad_post)
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    cfg = EmbedderProviderConfig(
+        provider="openai-compatible",
+        endpoint="http://127.0.0.1:9/v1/embeddings",
+        model="m",
+        dim=4,
+        api_key_env="",
+    )
+    idx = ei.EmbeddingIndex(path=str(tmp_path / "idx.faiss"), provider_config=cfg)
+    unit = CodeUnit(
+        id="u1", repo="demo", file_path="a.py", symbol="f",
+        kind="function", language="python", start_line=1, end_line=2, raw_text="def f(): pass",
+    )
+    with pytest.raises(RuntimeError, match="returned no vector"):
+        idx.rebuild([unit])
+    assert len(calls) == 1

@@ -365,7 +365,8 @@ def test_a_ci_session_its_provider_turned_away_is_no_action_unless_it_cost_money
     out = tmp_path / "out"
     base = {"action": "fix", "model": pack_loop.SONNET, "started_at": _iso(NOW - timedelta(hours=1)), "duration_s": 3}
     rows = [pack_loop.CiResult(url=f"u/{i}", pack_id=PACK, repo="r", state="red", session_id=f"s{i}", **base, **kw)
-            for i, kw in enumerate([{"refused": True}, {"limited": True}, {"refused": True, "cost_usd": 0.2}, {}])]
+            for i, kw in enumerate([{"refused": True}, {"limited": True}, {"refused": True, "cost_usd": 0.2}, {},
+                                  {"box_refused": True}])]
     (out / "pack_loop").mkdir(parents=True)
     (out / "pack_loop" / f"ci-{NOW.date()}.jsonl").write_text("".join(json.dumps(asdict(r)) + "\n" for r in rows))
     recs, _ = build(actions=[], packs=[], loop_runs=[], ci_runs=action_record.load_ci_runs(out), ledger=[],

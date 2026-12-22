@@ -482,6 +482,7 @@ class Outcome:
     billing: str = "api"
     limited: bool = False  # a plan session refused for usage
     refused: bool = False  # its provider turned it away (provider_refused)
+    box_refused: bool = False  # the agent box refused to start it: a fault of the host, not of the work
     ended_at: str = ""
     released_stale: bool = False
     cost_usd: float = 0.0
@@ -551,6 +552,7 @@ class CiResult:
     box: str = ""  # the agent box the session ran in (auditor/agent_box.py), "" on the host
     limited: bool = False
     refused: bool = False  # its provider turned it away (provider_refused)
+    box_refused: bool = False  # the agent box refused to start it: a fault of the host, not of the work
     cost_usd: float = 0.0
     turns: int = 0
     duration_s: float = 0.0
@@ -569,8 +571,9 @@ class CiResult:
 
     @property
     def untried(self) -> bool:
-        """The provider turned the session away before it cost anything, so nobody worked on the PR."""
-        return (self.refused or self.limited) and not self.cost_usd
+        """The provider, or the agent box, turned the session away before it cost anything, so nobody worked on the
+        PR."""
+        return (self.refused or self.limited or self.box_refused) and not self.cost_usd
 
 
 # ── selection: free, from the index, feedback and attempts ───────────────────
@@ -1237,7 +1240,7 @@ def run_session(binary: str, prompt: str, cwd: Path, *, budget_usd: float, model
             # nothing has started yet, whatever went wrong: the caller may discard the clone
             why = str(exc) if isinstance(exc, agent_box.BoxRefused) else f"{type(exc).__name__}: {exc}"
             return {**_unpriced(f"agent box: {why}"[:500], ran=False, budget_usd=budget_usd, model=model, note=note,
-                                billing=billing, agent=agent), **sha, "box_refused": True}
+                                billing=billing, agent=agent), **sha, "box_refused": True, "box_fault": True}
     try:
         proc = _run_group(cmd, cwd=box.dir if box else cwd, timeout_s=timeout_s, env=env)
     except subprocess.TimeoutExpired:
@@ -1528,6 +1531,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
                               billing=o.billing, **({"box": box} if box is not None else {}))
             if res.get("box_refused"):
                 box_ran = False
+            o.box_refused = bool(res.get("box_fault"))
         o.pr_url = (agent_box.pr_for(box.slug, branch, since=datetime.fromisoformat(o.started_at))
                     if box is not None else pr_for(wt, branch))
         o.limited = o.billing == "plan" and usage_limited(res)
@@ -1553,6 +1557,7 @@ def work_one(pick: Pick, *, api: Api, output_dir: Path, binary: str, budget_usd:
             o.error = str(res.get("result") or "")[:500]
     except (urllib.error.URLError, subprocess.SubprocessError, OSError, ValueError, agent_box.BoxRefused) as exc:
         o.error = f"{type(exc).__name__}: {exc}"[:500]
+        o.box_refused = isinstance(exc, agent_box.BoxRefused)
     finally:
         freed = True
         if handed and not o.pr_url:
@@ -1776,7 +1781,7 @@ def _update_pr(out: Path, url: str, entry: dict[str, Any], *, bump: str = "", mo
 
 
 def _give_back(out: Path, url: str, entry: dict[str, Any], counter: str) -> None:
-    """Take back the attempt *entry*'s session took: the provider refused it, so nobody tried. When it was taken stays
+    """Take back the attempt *entry*'s session took: the provider or the agent box refused it, so nobody tried. When it was taken stays
     (``attempts_at``), so the next one still waits its turn."""
     with _prs_locked(out):
         prs = _load_prs(out)
@@ -1922,6 +1927,9 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     agents take, so a PR another session holds is passed over (``action`` ``leased``) before anything is written to
     it. A ``needs-human`` label on the forge stops sessions while it stays on the PR.
 
+    A session the agent box refuses to start takes no attempt, and no other boxed session is tried in this pass
+    (``action`` ``left``): what refuses one is nearly always the host. ``watchdog.check_refusals`` tells a person.
+
     Once *stopping* answers True (the run was asked to stop) it waits for no check and starts no session."""
     del model  # a PR's sessions run as its author, whatever model the run's packs were forced onto
     out = Path(output_dir)
@@ -1954,6 +1962,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
     classes = {str(e.get("id")): str(e.get("finding_class") or "") for e in work._index_entries(out)}
     paid: dict[str, float] = {}  # provider → this pass's own fix sessions, which budget_left can't see yet
     synced = sync if sync is not None else MirrorSync()
+    box_down = ""  # why the agent box refused a session in this pass
 
     def room(*provider: str) -> float:
         return budget_left(*provider) - paid.get(provider[0] if provider else ANTHROPIC, 0.0)
@@ -2001,6 +2010,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                     s := suspension.covering(r.repo, classes.get(r.pack_id) or UNCLASSIFIED, a, output_dir=out))), None):
                 # the agent fix_pr would run as, in its repo and its pack's class: a suspension there starts nothing
                 r.action, r.error = "suspended", f"autonomy suspended ({sus['id']}): {sus['reason']}"[:500]
+            elif box_down and _boxable(want, r.pack_id):
+                r.action, r.error = "left", f"the agent box refused a session earlier in this pass: {box_down}"[:500]
             elif (cap := _fix_cap(want, per_pack_usd, room)) is None:
                 r.error = f"budget: no {'review' if state == 'review' else 'fix'} session"
             else:
@@ -2041,6 +2052,8 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
                                    f"another pass took its last {counter} attempt ({p.get(counter)} of {most})")
                     elif r.untried:
                         _give_back(out, url, p, counter)
+                    if r.box_refused:
+                        box_down = r.error or "no reason given"
                     spent_on = provider_of(r.model or MODEL)
                     paid[spent_on] = paid.get(spent_on, 0.0) + float(r.cost_usd or 0)
                     if r.result_line.startswith("RESULT: cant_fix"):
@@ -2081,6 +2094,11 @@ def _fix_cap(model: str, per_pack_usd: float, budget_left: Callable[..., float])
     return left if left >= floor else None
 
 
+def _boxable(model: str, pack_id: str) -> bool:
+    """Whether a session on *model* for *pack_id* can run in the agent box: the fix loop and plan billing can't."""
+    return harness_for(model) != OUTSIDE_TOOL and billing_for(pack_id) == "api"
+
+
 def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, budget_usd: float, model: str,
            max_fixes: int, output_dir: Path | None = None) -> CiResult:
     """One session on the PR's branch to clear its red CI or conflict, or to review it: Claude Code for a Claude model,
@@ -2099,7 +2117,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         harness = harness_for(model)
         outside = harness == OUTSIDE_TOOL
         r.billing = "api" if outside else billing_for(r.pack_id)  # the billing of the session that opened the PR
-        boxable = not outside and r.billing == "api"
+        boxable = _boxable(model, r.pack_id)
         if p.get("box") and not (boxable and agent_box.wanted()):
             # a box opened it: its next session runs in a box too, or not at all (#954). cant_fix sends it to a
             # person (ci_pass labels it needs-human) and costs nothing.
@@ -2161,6 +2179,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
                               **({"box": box} if box is not None else {}))
             if res.get("box_refused"):
                 ran = False
+            r.box_refused = bool(res.get("box_fault"))
         r.limited = r.billing == "plan" and usage_limited(res)
         r.refused = provider_refused(res)
         r.cost_usd = float(res.get("total_cost_usd") or 0)
@@ -2190,6 +2209,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
         finished = True
     except (subprocess.SubprocessError, OSError, ValueError, agent_box.BoxRefused) as exc:
         r.error = f"{type(exc).__name__}: {exc}"[:500]
+        r.box_refused = isinstance(exc, agent_box.BoxRefused)
         finished = True
     finally:
         if box is not None and ran and not finished and not r.error:

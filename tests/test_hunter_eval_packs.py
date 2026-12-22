@@ -46,3 +46,12 @@ def test_cited_code_does_not_read_a_finding_path_outside_the_repo(bad: str) -> N
     assert f"HOSTFILE:{bad}" not in out
     assert "HOSTFILE:src/pkg/mod.py" in out
     assert "not readable" in out
+
+
+def test_scanner_hits_raises_when_expected_sarif_files_are_missing(tmp_path: Path) -> None:
+    sys.path.insert(0, str(SRC / "scripts"))
+    import hunter_eval as he
+
+    (tmp_path / "demo").mkdir()
+    with pytest.raises(FileNotFoundError, match="semgrep"):
+        he.scanner_hits("demo", tmp_path)

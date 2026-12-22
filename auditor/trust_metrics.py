@@ -93,6 +93,7 @@ from typing import Any
 import yaml
 
 from auditor import yamlio
+from auditor.evidence import tests_from
 from auditor.finding_match import came_back_score, is_rule_id, reworded_score
 from auditor.fsutil import atomic_write_text
 from auditor.repo_paths import anchored, mirror_paths, rel_path, suite_repos
@@ -372,10 +373,12 @@ def resolution_events(packs: Iterable[PackView]) -> list[dict[str, Any]]:
     ``method`` is ``validator:<tool>`` when validate_patch closed it (tool from its note), ``override`` when a
     person resolved it with a reason (#268), otherwise ``manual``. Repeated ``resolved`` entries without a status in between are one
     resolution, dated by the first. A later validator entry in that run (``ai-audit revalidate``
-    recording stronger evidence for a waived fix) replaces how it was justified."""
+    recording stronger evidence for a waived fix) replaces how it was justified. ``tests_from``
+    (``evidence.tests_from``) is read from the pack, which keeps only its last decision: an earlier resolution of
+    a pack resolved again reads as not recorded."""
     events = []
     for p in packs:
-        prev = None
+        prev, first = None, len(events)
         for h in p.history:
             st = h.get("status")
             if st == "resolved":
@@ -392,6 +395,9 @@ def resolution_events(packs: Iterable[PackView]) -> list[dict[str, Any]]:
                     events[-1].update(how)
             if st is not None:  # a note-only entry is not a status change
                 prev = st
+        for e in events[first:]:
+            last = e is events[-1] and p.evidence.get("kind") == e["evidence"]
+            e["tests_from"] = tests_from(p.evidence if last else {"kind": e["evidence"]})
     return events
 
 
@@ -448,6 +454,9 @@ def false_resolve_metric(events: list[dict[str, Any]], *, now: datetime | None =
         "methods": dict(Counter(e["method"] for e in events)),
         # resolutions under the evidence bar (#58), by evidence kind; a rising waiver share is a smell
         "by_evidence": dict(Counter(e["evidence"] for e in events if e["evidence"])),
+        # of those resting on tests, whether the caller named the pack's tests or the validator picked them (#1649)
+        "tests_from": {k: dict(Counter(e["tests_from"] for e in events if e["evidence"] == k))
+                       for k in sorted({e["evidence"] for e in events if e.get("tests_from")})},
         "since_bar": len(bar),
         "lint_only_since_bar": bar_lint,
         # the share the evidence.lint_only gate judges; ``rate`` keeps every resolution, so
