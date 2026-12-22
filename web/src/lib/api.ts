@@ -71,8 +71,12 @@ const token = () => { try { return sessionStorage.getItem(TOKEN_KEY) || memToken
 export function forgetToken() { memToken = null; try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* blocked */ } }
 function keepToken(t: string) { memToken = t; try { sessionStorage.setItem(TOKEN_KEY, t); } catch { /* blocked */ } }
 
-/** The token goes in both headers; the server accepts whichever matches. */
-const authHeaders = (): Record<string, string> => { const t = token(); return t ? { "X-API-Token": t, "X-Auth-Code": t } : {}; };
+/** The token goes in both headers; the server accepts whichever matches. One a header can't carry (a zero-width space
+ *  pasted with it) is not sent: fetch would throw, which would fail even the reads that need no token. */
+const authHeaders = (): Record<string, string> => {
+  const t = token();
+  return t && /^[\x20-\x7e\xa0-\xff]+$/.test(t) ? { "X-API-Token": t, "X-Auth-Code": t } : {};
+};
 
 /** A request that needs a person's token. On a 401 it asks once and tries again; cancelling throws. */
 export async function authed<T>(url: string, init: RequestInit = {}): Promise<T> {
