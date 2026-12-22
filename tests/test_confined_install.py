@@ -187,3 +187,40 @@ def test_go_and_cargo_network_opt_out_keeps_the_file_sandbox(tmp_path, monkeypat
     monkeypatch.setattr(validator, "_exec", lambda cmd, **k: plans.append(k["net"]) or "result")
     assert runner(tmp_path, 30) == "result"
     assert plans and plans[0].fs and not plans[0].isolate and not plans[0].skip
+
+
+def test_nothing_an_install_step_leaves_behind_reaches_a_later_install(tmp_path, fs_isolate, monkeypatch, set_limits):
+    """An env's install runs build code. Whatever that step can write, bar the env itself, is this build's alone:
+    no later install step, of this project or another, is given a directory holding any of it."""
+    set_limits({"validate.torch_cpu": True})
+    found: list[list[Path]] = []
+    shared: set[Path] = set()
+
+    def fake_run(cmd, **kw):
+        if cmd[1:3] == ["-m", "venv"]:
+            (Path(cmd[3]) / "bin").mkdir(parents=True)
+        elif "pip" in cmd:
+            cache = Path(kw["env"]["PIP_CACHE_DIR"])
+            given = [Path(p) for p in _flags(cmd, "--rw") + _flags(cmd, "--ro")]
+            assert cache in given or any(g in cache.parents for g in given)
+            mine = [d for d in given if tmp_path in d.parents and d.is_dir()]
+            found.append([m for d in mine for m in d.rglob("left-behind")])
+            if "-r" in cmd:  # the step that runs build code: it writes wherever it may
+                for d in (*(Path(p) for p in _flags(cmd, "--rw") if tmp_path in Path(p).parents), cache):
+                    d.mkdir(parents=True, exist_ok=True)
+                    (d / "left-behind").write_text("x")
+            else:  # the CPU step runs none, and may use a cache that outlives the build
+                shared.add(cache)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(validator.subprocess, "run", fake_run)
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+    for name, lines in (("one", "torch==2.9.1\nsix\n"), ("two", "torch==2.9.1\nhttpx\n"), ("three", "six\n")):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "requirements.txt").write_text(lines)
+        python, err = validator.ensure_test_venv(tmp_path / name, tmp_path / "cache")
+        assert err == "" and python is not None
+    assert len(found) == 5 and found == [[]] * 5   # two CPU steps and three installs, none handed a leftover
+    # and the cache that does outlive a build holds nothing a build-code step wrote
+    assert len(shared) == 1 and not list(shared.pop().rglob("left-behind"))
+    assert not list((tmp_path / "cache").glob(".*.tmp"))

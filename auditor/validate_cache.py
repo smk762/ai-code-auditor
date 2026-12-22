@@ -12,8 +12,10 @@ another process holds, rechecking the last use under that lock (a run reuses an 
 without the lock), and it runs at most once an hour per cache. An entry loses its ``.ready``
 before anything else is deleted, so an interrupted removal is never reused as a built env.
 
-pip's download cache (``<cache_dir>/.pip-cache``) is no entry and has its own limit, ``validate.pip_cache_max_gb``:
-the same pass deletes its oldest files until it is under it (:func:`trim_downloads`)."""
+The download cache the builds share (``<cache_dir>/.pip-cache-cpu``) is no entry and has its own limit,
+``validate.pip_cache_max_gb``: the same pass deletes its oldest files until it is under it
+(:func:`trim_downloads`). Only an install step that runs no build code writes or reads it (the CPU torch step);
+every other install has a pip cache of its own, removed with its build's scratch directory."""
 from __future__ import annotations
 
 import fcntl
@@ -52,7 +54,9 @@ def pip_cache_max_bytes() -> int:
     return int(limits.number("validate.pip_cache_max_gb") * 1024 ** 3)
 
 
-PIP_CACHE = ".pip-cache"  # in the venv cache dir: validator.ensure_test_venv points every install at it
+# In the venv cache dir, for validator.ensure_test_venv's CPU torch step alone. Not ".pip-cache", which every
+# install wrote before: nothing left there is read again.
+PIP_CACHE = ".pip-cache-cpu"
 ENV_GONE = "the cached test env was evicted while this run was using it, so its tests did not run; validate again"
 
 
@@ -220,7 +224,7 @@ def trim_downloads(cache: Path, *, limit_bytes: int, now: float | None = None) -
     written this hour stay: an install that is running wrote them. Directories stay, and nothing is followed
     through a link, *cache* itself included.
 
-    Build code writes here while this runs, and this is not confined. So every directory is entered by descriptor,
+    A confined install may write here while this runs, and this is not confined. So every directory is entered by descriptor,
     for the listing and again for each unlink: one that has become a link since it was listed is not entered, and
     its files are left."""
     now = time.time() if now is None else now

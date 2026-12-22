@@ -1269,18 +1269,20 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
         try:
             new_venv()
             # pip runs a package's build code (an sdist's setup.py) and the patch picks the packages: confined
-            # to the venv, the pip cache and temp, it can't read the tree or the host to send them anywhere.
+            # to the venv and temp, it can't read the tree or the host to send them anywhere.
             # Its config is off: a pip.conf under the (unreadable) HOME would fail the run, and one there
             # mustn't redirect the index either.
-            pip_cache = cache_dir / ".pip-cache"
-            pip_cache.mkdir(exist_ok=True)
+            # Its pip cache is this build's own, in scratch and removed with it: nothing an install that ran
+            # build code wrote is there for another build to install from. Only the CPU step below, which runs
+            # no build code and reads one fixed index, uses the cache the builds share.
+            pip_cache = scratch / "pip-cache"
+            shared_cache = cache_dir / validate_cache.PIP_CACHE
             # Its own HOME and TMPDIR unless a tripwire gives the run decoy ones: never the system temp dir,
             # where the trees under test are exported.
             own = {} if tripwire.active() else {"HOME": str(scratch), "TMPDIR": str(scratch), "TMP": str(scratch),
                                                 "TEMP": str(scratch)}
             pip = [str(python), "-m", "pip", "install", "-q", "--disable-pip-version-check"]
-            install, why = netns.install_wrap([*pip, "-r", str(reqs)], rw=[venv, pip_cache, scratch],
-                                              ro=[reqs, uv_pythons])
+            install, why = netns.install_wrap([*pip, "-r", str(reqs)], rw=[venv, scratch], ro=[reqs, uv_pythons])
             if not install:
                 shutil.rmtree(venv, ignore_errors=True)
                 return None, why
@@ -1292,8 +1294,10 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                 # the pinned version already there and adds its dependencies from the usual index.
                 first, _ = netns.install_wrap(
                     [*pip, "--no-deps", "--only-binary", ":all:", "--index-url", TORCH_CPU_INDEX, *cpu_pins],
-                    rw=[venv, pip_cache, scratch], ro=[uv_pythons])
+                    rw=[venv, shared_cache, scratch], ro=[uv_pythons])
+                shared_cache.mkdir(exist_ok=True)
                 only_cpu = {k: v for k, v in pip_env.items() if k not in ("PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL")}
+                only_cpu["PIP_CACHE_DIR"] = str(shared_cache)
                 try:
                     proc_run(first, check=True, capture_output=True, text=True, timeout=VENV_BUILD_TIMEOUT_S,
                              env=only_cpu)

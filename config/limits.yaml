@@ -130,6 +130,8 @@ validate:
   # Default 6. On 2026-12-22 it held 20.5 GB with no limit: 16.6 GB in 48 files of 100 MB or more (CUDA wheels),
   # 3.9 GB in everything else from 60 days. 6 holds that and the CPU wheels (0.5 GB for one torch, torchaudio and
   # torchcodec set with their dependencies).
+  # Since then only the CPU torch step uses this cache (auditor/validate_cache.py PIP_CACHE): every other install
+  # has a pip cache of its own for one build.
   pip_cache_max_gb: 6
   # Install the CPU builds of torch, torchaudio, torchvision and torchcodec, from PyTorch's own CPU index, where a
   # project pins one exact version (auditor/validator.py torch_cpu_pins). Default off. PyPI's Linux wheels bring the
