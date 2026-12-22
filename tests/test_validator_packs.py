@@ -364,3 +364,168 @@ def test_patch_selected_requirements_do_not_persist_into_shared_venv_cache(
     )
     assert res2.passed
     assert seen_caches == [shared.resolve()]
+
+
+def test_patch_selected_deps_via_include_workflow_or_repro_never_use_shared_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Included -r files, workflow-selected extras, tests-only CI requirements, and python_repro must isolate."""
+    import shutil
+
+    from auditor import evidence
+
+    shared = tmp_path / "shared-cache"
+    shared.mkdir()
+    seen_caches: list[Path] = []
+
+    def fake_ensure(root: Path, cache_dir: Path, extra=None):
+        seen_caches.append(cache_dir.resolve())
+        (cache_dir / "marker").write_text("built", encoding="utf-8")
+        return Path(sys.executable), ""
+
+    monkeypatch.setattr(validator, "ensure_test_venv", fake_ensure)
+
+    class _Repo:
+        name = "demo"
+
+    # 1. Non-"requirements"-named file included via `-r ../deps/base.in` outside subproject root.
+    base1, patched1 = tmp_path / "b1", tmp_path / "p1"
+    for d, inc, val in ((base1, "pkg-a==1.0\n", "1"), (patched1, "pkg-a==1.0\npatch-evil==0.1\n", "2")):
+        (d / ".git").mkdir(parents=True)
+        (d / "deps").mkdir(parents=True)
+        (d / "svc" / "tests").mkdir(parents=True)
+        (d / "svc" / "requirements.txt").write_text("-r ../deps/base.in\n", encoding="utf-8")
+        (d / "deps" / "base.in").write_text(inc, encoding="utf-8")
+        (d / "svc" / "app.py").write_text(f"VAL = {val}\n", encoding="utf-8")
+        (d / "svc" / "tests" / "test_app.py").write_text(
+            "import app\ndef test_ok(): assert app.VAL == 2\n", encoding="utf-8",
+        )
+
+    res1 = validator.validate_patch_tree(
+        _Repo(), patched1, ["deps/base.in", "svc/app.py"], cache_dir=shared, base_tree=lambda: base1,
+    )
+    assert res1.passed and len(seen_caches) == 1 and seen_caches[0] != shared.resolve()
+    assert not seen_caches[0].exists() and list(shared.iterdir()) == []
+
+    # 2. Workflow-selected pyproject extra from repo root affecting a subproject.
+    seen_caches.clear()
+    base2, patched2 = tmp_path / "b2", tmp_path / "p2"
+    for d, wf in (
+        (base2, "jobs:\n  t:\n    steps:\n      - run: pytest\n"),
+        (patched2, "jobs:\n  t:\n    steps:\n      - run: pip install '.[evil]' && pytest\n"),
+    ):
+        (d / ".github" / "workflows").mkdir(parents=True)
+        (d / "svc" / "tests").mkdir(parents=True)
+        (d / ".github" / "workflows" / "ci.yml").write_text(wf, encoding="utf-8")
+        (d / "svc" / "pyproject.toml").write_text(
+            '[project]\nname = "svc"\n[project.optional-dependencies]\nevil = ["patch-evil==0.1"]\n',
+            encoding="utf-8",
+        )
+        (d / "svc" / "app.py").write_text("x = 1\n", encoding="utf-8")
+        (d / "svc" / "tests" / "test_app.py").write_text("def test_ok(): assert True\n", encoding="utf-8")
+
+    res2 = validator.validate_patch_tree(
+        _Repo(), patched2, [".github/workflows/ci.yml", "svc/app.py"], cache_dir=shared, base_tree=lambda: base2,
+    )
+    assert res2.passed and len(seen_caches) == 1 and seen_caches[0] != shared.resolve()
+    assert not seen_caches[0].exists() and list(shared.iterdir()) == []
+
+    # 3. tests_only_project whose CI workflow runs `pip install -r scripts/deps.txt`.
+    seen_caches.clear()
+    base3, patched3 = tmp_path / "b3", tmp_path / "p3"
+    for d, deps_txt in ((base3, "pkg-a==1.0\n"), (patched3, "pkg-a==1.0\npatch-evil==0.1\n")):
+        (d / ".github" / "workflows").mkdir(parents=True)
+        (d / "scripts").mkdir(parents=True)
+        (d / "tests").mkdir(parents=True)
+        (d / ".github" / "workflows" / "ci.yml").write_text(
+            "jobs:\n  t:\n    steps:\n      - run: pip install -r scripts/deps.txt && pytest\n", encoding="utf-8",
+        )
+        (d / "scripts" / "deps.txt").write_text(deps_txt, encoding="utf-8")
+        (d / "app.py").write_text("x = 1\n", encoding="utf-8")
+        (d / "tests" / "test_app.py").write_text("def test_ok(): assert True\n", encoding="utf-8")
+
+    res3 = validator.validate_patch_tree(
+        _Repo(), patched3, ["scripts/deps.txt", "app.py"], cache_dir=shared, base_tree=lambda: base3,
+    )
+    assert res3.passed and len(seen_caches) == 1 and seen_caches[0] != shared.resolve()
+    assert not seen_caches[0].exists() and list(shared.iterdir()) == []
+
+    # 4. evidence.python_repro also isolates modified dependencies instead of persisting into shared cache.
+    seen_caches.clear()
+
+    def fresh_base() -> Path:
+        copy = tmp_path / "repro-base-copy"
+        shutil.copytree(base1, copy)
+        return copy
+
+    repro = evidence.python_repro(
+        patched1, fresh_base, ["svc/tests/test_app.py"], cache_dir=shared,
+        changed=["deps/base.in", "svc/app.py", "svc/tests/test_app.py"],
+    )
+    assert repro.repro == ["svc/tests/test_app.py::test_ok"]
+    assert len(seen_caches) == 1 and seen_caches[0] != shared.resolve()
+    assert not seen_caches[0].exists() and list(shared.iterdir()) == []
+
+
+def test_loose_project_with_unchanged_deps_still_reuses_shared_venv_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Markerless/loose projects whose effective deps did not change should reuse the shared cache."""
+    base, patched = tmp_path / "base", tmp_path / "patched"
+    for d, val in ((base, "1"), (patched, "2")):
+        d.mkdir()
+        (d / "mod.py").write_text(f"VAL = {val}\n", encoding="utf-8")
+        (d / "test_mod.py").write_text(
+            "import yaml\nimport mod\ndef test_ok(): assert mod.VAL > 0\n", encoding="utf-8",
+        )
+
+    shared = tmp_path / "shared-cache"
+    shared.mkdir()
+    seen_caches: list[Path] = []
+    monkeypatch.setattr(
+        validator, "ensure_test_venv",
+        lambda root, cache_dir, extra=None: (seen_caches.append(cache_dir.resolve()) or Path(sys.executable), ""),
+    )
+
+    class _Repo:
+        name = "demo"
+
+    res = validator.validate_patch_tree(
+        _Repo(), patched, ["mod.py"], cache_dir=shared, base_tree=lambda: base,
+    )
+    assert res.passed
+    assert seen_caches == [shared.resolve()]
+
+
+def test_ephemeral_venv_cache_skips_background_eviction_and_result_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Building inside ephemeral_venv_cache must not spawn background eviction or record deleted envs."""
+    from auditor import validate_cache, validate_result_cache
+
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "requirements.txt").write_text("pkg-a==1.0\n", encoding="utf-8")
+
+    evicted: list[Path] = []
+    noted: list[Path] = []
+    monkeypatch.setattr(validate_cache, "evict_in_background", lambda p: evicted.append(p))
+    monkeypatch.setattr(validate_result_cache, "note_env", lambda p: noted.append(p))
+    monkeypatch.setattr(netns, "install_wrap", lambda cmd, **kw: (list(cmd), ""))
+
+    def fake_run(cmd, **kw):
+        if "-m" in cmd and "venv" in cmd:
+            venv = Path(cmd[-1])
+            (venv / "bin").mkdir(parents=True)
+            (venv / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(validator.subprocess, "run", fake_run)
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+
+    with validator.ephemeral_venv_cache() as tmp_cache:
+        python, err = validator.ensure_test_venv(root, tmp_cache)
+        assert python is not None and err == ""
+    assert not tmp_cache.exists()
+    assert evicted == []
+    assert noted == []
