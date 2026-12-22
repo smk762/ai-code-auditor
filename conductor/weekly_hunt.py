@@ -198,8 +198,15 @@ def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, r
                                         lambda m: m not in is_out and not blocks[task.id](m)) if runs.mix else None
             if taker is None:
                 model_of[task.id] = first
-                return res or WorkerResult(task_id=task.id, status="FAILED", summary=f"{model} is {is_out[model]}, and no "
-                                           "other model is left that may see this repo")
+                msg = f"{model} is {is_out[model]}, and no other model is left that may see this repo"
+                if res is None or res.status != "FAILED":
+                    return WorkerResult(
+                        task_id=task.id,
+                        status="FAILED",
+                        summary=f"{res.summary}; {msg}" if res and res.summary else msg,
+                        trace=res.trace if res is not None else None,
+                    )
+                return res
             model_of[task.id] = taker
 
     index = _index(out)
@@ -230,7 +237,7 @@ def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, r
             if isinstance(f, dict):
                 counts["findings"] += 1
                 counts[known_or_new(f, task.repo, index)] += 1
-        if res.status in ("COMPLETED", "PARTIAL"):
+        if res.status in ("COMPLETED", "PARTIAL") and model_of[task.id] not in is_out:
             hunted[task.repo] = rotation.head_sha(task.repo_path)
     (emit or emit_packs_from_worker_results)(output_dir=out, run_id=run_id, tasks=tasks, results_by_id=results,
                                              public_base_url=public_base_url())

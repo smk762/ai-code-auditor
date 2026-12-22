@@ -221,6 +221,28 @@ def test_with_no_model_left_a_hunt_fails_and_keeps_its_place(monkeypatch: pytest
     assert all((d["model"], d["reason"]) == (d["first"], "") for d in w["deals"])
 
 
+@pytest.mark.parametrize("fallback_status", ["COMPLETED", "PARTIAL"])
+def test_an_out_fallback_result_is_failed_and_not_marked_hunted(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fallback_status: str):
+    out = _env(monkeypatch, tmp_path, _repos(tmp_path, "closed"))
+    monkeypatch.setattr(weekly_hunt, "commits_since", lambda p, d: 1)
+
+    def loop(task: Any, *, model: str, effort: str, **kw: Any) -> WorkerResult:
+        r = WorkerResult(task_id=task.id, status=fallback_status, summary="partial output",
+                         findings=[{"file": "b.py", "line": 5, "title": f"t {model}", "severity": "LOW"}])
+        r.trace = {"cost_usd": 0.5, "model": model, "effort": effort, "out": "exhausted"}
+        return r
+
+    monkeypatch.setattr(hunter_loop, "run_tool_loop", loop)
+    emitted: list[Any] = []
+    s = weekly_hunt.run_weekly(repos=1, emit=lambda **kw: emitted.append(kw))
+    assert set(s["statuses"].values()) == {"FAILED"}
+    assert s["findings"] == 0
+    assert rotation.load(out, weekly_hunt.ROTATION) == {}
+    assert all((d["model"], d["reason"]) == (d["first"], "") for d in s["deals"])
+    assert len(emitted) == 1 and emitted[0]["results_by_id"][s["deals"][0]["task"]].status == "FAILED"
+
+
 def test_a_hunts_pack_names_the_model_that_found_it(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     from auditor.agent_pack import emit_packs_from_worker_results
 
