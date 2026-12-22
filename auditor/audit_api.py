@@ -167,6 +167,7 @@ from urllib.parse import urlsplit
 
 from dataclasses import asdict
 
+from argus_cortex import limits as cortex_limits
 from argus_cortex.server import env_flag
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
@@ -2286,6 +2287,10 @@ def schedule_merge_refresh(request: _MergeRefreshRequest) -> JSONResponse:
     return JSONResponse(result, status_code=202)
 
 
+# GitHub sends no webhook payload over 25 MB, so nothing it delivers is refused by this.
+GITHUB_WEBHOOK_MAX_BYTES = 25 * 1024 * 1024
+
+
 @app.post("/audit/hooks/github")
 async def github_merge_webhook(
     request: Request,
@@ -2297,7 +2302,8 @@ async def github_merge_webhook(
     Auth: ``AI_AUDIT_MERGE_WEBHOOK_SECRET`` via ``X-Hub-Signature-256``, checked before the body is
     parsed. With the secret unset the route refuses every request (401), ``AI_AUDIT_AUTH_OPEN`` included:
     it is the one route meant to face the internet, and GitHub can't send the API token anyway
-    (``POST /audit/merge`` is the token-authenticated way to schedule a refresh).
+    (``POST /audit/merge`` is the token-authenticated way to schedule a refresh). The body is read only
+    once the secret is known to be set, and never past ``GITHUB_WEBHOOK_MAX_BYTES`` (413).
     """
     from auditor.merge_hook import (
         merge_hook_enabled,
@@ -2306,11 +2312,16 @@ async def github_merge_webhook(
         verify_github_signature,
     )
 
-    body = await request.body()
     secret = merge_webhook_secret()
     if not secret:
         raise HTTPException(status_code=401, detail="GitHub webhook disabled: set AI_AUDIT_MERGE_WEBHOOK_SECRET "
                                                     "(POST /audit/merge schedules a refresh with the API token)")
+    try:
+        body = await cortex_limits.read_body(request, GITHUB_WEBHOOK_MAX_BYTES, what="webhook body")
+    except cortex_limits.TooLarge as exc:
+        raise HTTPException(status_code=413, detail=str(exc), headers={"Connection": "close"}) from exc
+    except cortex_limits.BadInput as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not verify_github_signature(body, x_hub_signature_256, secret):
         raise HTTPException(status_code=401, detail="Invalid GitHub webhook signature")
 

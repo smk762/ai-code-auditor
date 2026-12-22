@@ -362,12 +362,6 @@
   },
   {
    "rule": "unbounded-read",
-   "path": "auditor/audit_api.py",
-   "text": "body = await request.body()",
-   "count": 1
-  },
-  {
-   "rule": "unbounded-read",
    "path": "auditor/awaiting_evidence.py",
    "text": "raw = resp.read().decode(\"utf-8\", errors=\"replace\")",
    "count": 1
