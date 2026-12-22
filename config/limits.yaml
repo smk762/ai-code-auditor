@@ -16,14 +16,16 @@ spend:
   # USD a budget month for Anthropic (and manual ledger entries) across every lane. Mirrors the Console workspace
   # limit, so a spent Claude budget doesn't stop an outside model. Anthropic has no entry under providers:
   # this is its cap. Default 190.
-  total_usd: 600   # matches the Console limit (2026-12-17); was 400, 305 before 2026-12-10; re-evaluated in January (#501)
+  total_usd: 700   # raised 2026-12-22 for the rest of December, with the Console limit; was 600 from 2026-12-17,
+                   # 400, 305 before 2026-12-10; to be scaled back in January (#501)
   # USD a budget month per outside provider (auditor/providers.py), each counted on its own, not in total_usd.
   providers:
-    gemini_usd: 100  # Google Gemini; was 30, raised 2026-12-16 for Carbon/Hydrogen/Flash comparison arms
+    gemini_usd: 150  # Google Gemini; was 30, 100 from 2026-12-16 for Carbon/Hydrogen/Flash comparison arms, 150 from
+                     # 2026-12-22 for the finders mix; to be scaled back in January (#501)
     xai_usd: 750     # xAI (Grok), at list price: the API draws on the Grok plan's weekly limit first, so this bounds
                      # usage, not the bill; was 110 from 2026-12-10, 250 from 2026-12-19,
                      # 400 from 2026-12-20 so one-off bursts leave the nightly loop its share,
-                     # 750 from 2026-12-22 for the finders mix beside the fix loop; re-evaluated in January (#501)
+                     # 750 from 2026-12-22 for the finders mix beside the fix loop; to be scaled back in January (#501)
     openai_usd: 10   # OpenAI
     # Hosted platforms (#571): a model they serve is their spend, whoever made it (vertex_ai/claude-… is Vertex's,
     # not Anthropic's). 0 refuses every call: none is used today. Default 0.
@@ -38,7 +40,8 @@ spend:
                             # moved to Ultra, 450 from 2026-12-19 with three sessions at once, 650 from
                             # 2026-12-20 so one-off Grok bursts leave the nightly its share; re-evaluated in January (#501)
     audit_usd: 30           # merge/sync audits, and the PR-time diff audit (#617). Default 15
-    audit_batch_usd: 200    # the nightly Opus batch review. Default 100
+    audit_batch_usd: 375    # the nightly batch review. Default 100; was 200, raised 2026-12-22 for the finders mix;
+                            # to be scaled back in January (#501)
     conductor_usd: 80       # the night conductor's tasks
     wiki_usd: 150           # the generated repo wiki. Default 30
     classes_usd: 25         # the LLM finding classifier (#53); was 15,
