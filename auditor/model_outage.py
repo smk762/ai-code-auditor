@@ -23,11 +23,6 @@ import requests
 from auditor.spend_ledger import BudgetExceeded
 
 EXHAUSTED, OFFLINE = "exhausted", "offline"
-UNCLEAR = "unclear"  # a server error or no answer: one says nothing, several in a row are an outage
-# What an outage stops: every model of the provider (its credit, its key), this model, or only our own budget said no.
-PROVIDER, MODEL, BUDGET = "provider", "model", "budget"
-# Answers that turned the request away, so nothing was done for it.
-TURNED_AWAY = frozenset({401, 402, 403, 404, 429, 503, 529})
 FAILURES_IN_A_ROW = 5
 _CREDIT = re.compile(r"credit|billing|spending limit|quota|insufficient", re.IGNORECASE)
 # Google and xAI answer a dead key with 400, the status of a malformed request too: only the body tells them apart.
@@ -55,20 +50,17 @@ def key_refused(exc: BaseException) -> str:
     return ""
 
 
-def refused_answer(status: int, body: str, words: str = "") -> str:
-    """:func:`refused` for an answer known only by its HTTP *status* and *body* (*words*: what else was said of it)."""
-    if status == 401 or status == 400 and dead_key(body):  # first: a dead key's answer may point at the billing page
-        return OFFLINE
-    return EXHAUSTED if status == 402 or status in (400, 403, 429) and _CREDIT.search(f"{words} {body}") else ""
-
-
 def refused(exc: BaseException) -> str:
     """:data:`EXHAUSTED` or :data:`OFFLINE` when *exc* says outright that the model won't answer tonight, or ""."""
     if isinstance(exc, BudgetExceeded):
         return EXHAUSTED
-    if isinstance(exc, NoKey):
+    status = _status(exc)
+    body = str(getattr(getattr(exc, "response", None), "text", ""))
+    if key_refused(exc):  # before the credit check: a dead key's answer may point at the billing page
         return OFFLINE
-    return refused_answer(_status(exc), str(getattr(getattr(exc, "response", None), "text", "")), str(exc))
+    if status == 402 or status in (400, 403, 429) and _CREDIT.search(f"{exc} {body}"):
+        return EXHAUSTED
+    return OFFLINE if isinstance(exc, NoKey) else ""
 
 
 def never_sent(exc: BaseException) -> bool:
@@ -78,7 +70,7 @@ def never_sent(exc: BaseException) -> bool:
     import httpx
 
     if status := _status(exc):
-        return status in TURNED_AWAY or bool(refused(exc))
+        return status in (401, 402, 403, 404, 429, 503, 529) or bool(refused(exc))
     if isinstance(exc, requests.exceptions.SSLError | requests.ConnectTimeout | NoKey | BudgetExceeded):
         return True
     if isinstance(exc, requests.ConnectionError):  # one that broke after it was made may have carried the request
@@ -101,25 +93,45 @@ def out(exc: BaseException) -> str:
     return refused(exc) or (OFFLINE if never_sent(exc) else "")
 
 
-def _said(reason: str, scope: str) -> dict[str, str]:
-    return {"reason": reason, "scope": scope}
+# ── what ended a pack-loop session (auditor/pack_loop.py) ────────────────────
+#
+# Its own reading, narrower than the one above, which is the nightly review's and frozen while its models are compared.
+# A session's refusal there would end a provider's whole night, so only an answer that plainly says so does.
+
+NO_CREDIT, KEY = "no_credit", "key_refused"  # the provider is down, on the first one
+UNAVAILABLE, NO_ANSWER = "unavailable", "no_answer"  # three sessions in a row: down (a server error; no HTTP answer)
+RATE_LIMIT = "rate_limited"  # we are too fast: never down
+UNKNOWN_MODEL = "unknown_model"  # our config names a model the provider doesn't have
+OUR_BUDGET = "our_budget"  # our own ledger said no
+AT_ONCE = frozenset({NO_CREDIT, KEY})
+IN_A_ROW = frozenset({UNAVAILABLE, NO_ANSWER})
+# Not "quota", "billing" or "insufficient" alone: a plain rate limit's words name all three.
+_CREDIT_SPENT = re.compile(
+    r"(?i)credit balance is too low|used (?:up )?all (?:of )?(?:its |your |the )?(?:available |remaining |prepaid )?credits"
+    r"|(?:doesn't|does not|don't|do not) have any (?:remaining )?credits|out of credits|insufficient credits"
+    r"|credits (?:are|have been) (?:depleted|exhausted|used up)")
 
 
-def of_answer(status: int, body: str) -> dict[str, str]:
-    """What an answer known by its HTTP *status* and *body* says about its model: ``{"reason", "scope"}``, or {}."""
-    if reason := refused_answer(status, body):
-        return _said(reason, PROVIDER)
-    if status in TURNED_AWAY:
-        return _said(OFFLINE, MODEL)
-    return _said(UNCLEAR, PROVIDER) if status >= 500 or status == 408 else {}
+def session_end(status: int, words: str) -> str:
+    """What the HTTP *status* and *words* that ended a session say of its provider, or "": nothing, the request's own
+    fault (a 403 about its content, a 400)."""
+    if status == 401 or status == 400 and dead_key(words):
+        return KEY
+    if status == 402 or status in (400, 403, 429) and _CREDIT_SPENT.search(words[:2000]):
+        return NO_CREDIT
+    if status == 429:
+        return RATE_LIMIT
+    if status == 404:
+        return UNKNOWN_MODEL
+    return UNAVAILABLE if status >= 500 or status == 408 else ""
 
 
-def of_error(exc: BaseException) -> dict[str, str]:
-    """:func:`of_answer` for the error that ended a call after its retries."""
+def session_error(exc: BaseException) -> str:
+    """:func:`session_end` for the error that ended a session's turn after its retries."""
     if isinstance(exc, BudgetExceeded):
-        return _said(EXHAUSTED, BUDGET)
-    if reason := refused(exc):
-        return _said(reason, PROVIDER)
-    if never_sent(exc):
-        return _said(OFFLINE, MODEL)
-    return _said(UNCLEAR, PROVIDER) if isinstance(exc, requests.RequestException) and unclear(exc) else {}
+        return OUR_BUDGET
+    if isinstance(exc, NoKey):
+        return KEY
+    if status := _status(exc):
+        return session_end(status, str(getattr(getattr(exc, "response", None), "text", "")))
+    return NO_ANSWER if isinstance(exc, requests.ConnectionError | requests.Timeout) else ""

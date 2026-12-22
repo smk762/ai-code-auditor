@@ -1022,10 +1022,19 @@ REFUSED_RUN = 2  # refusals in a row before it is an alert: one may be a busy mi
 _REFUSED_ERROR = re.compile(r"HTTPError: (401|402|403|429)\b")  # for the status, and a line with no ``refused``
 
 
+def _ended_night(row: dict[str, Any]) -> bool:
+    """Whether this session ended its provider's or model's night in the pack loop, for a fault of the provider's or of
+    our config: not our own budget, nor three packs that went wrong."""
+    from auditor.model_outage import OUR_BUDGET
+
+    return bool(row.get("ended_night")) and row.get("outage") not in (None, "", OUR_BUDGET)
+
+
 def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None = None) -> list[Check]:
-    """A provider whose latest sessions were all refused (no credit, a dead key, a rate limit), in the last day of the
-    pack loop's two logs: the packs' and the PR sessions'. A refused PR session costs its PR no attempt, so the PR
-    waits without ever reaching a person, and this is what says so. The next session it answers clears it.
+    """A provider whose latest sessions were all refused (no credit, a dead key, a rate limit), or whose failing ended its
+    night in the pack loop, in the last day of the loop's two logs: the packs' and the PR sessions'. A refused PR session
+    costs its PR no attempt, so the PR waits without ever reaching a person, and this is what says so. The next session it
+    answers clears it.
 
     The same for the agent box (``refusals:box``), whichever provider's sessions it refused to start. A repo's
     refusals are cleared by a boxed session that ran on that repo: what refuses one repo's (no App token for it) may
@@ -1059,19 +1068,19 @@ def check_refusals(*, output_dir: str | Path | None = None, now: datetime | None
         elif row.get("box") and (row.get("cost_usd") or row.get("refused")):  # it started, whatever became of it
             boxed.pop(repo, None)
         run = runs.setdefault(account_of(str(row.get("model") or MODEL)), [])
-        if row.get("refused") or _REFUSED_ERROR.search(str(row.get("error") or "")):
+        if _ended_night(row) or row.get("refused") or _REFUSED_ERROR.search(str(row.get("error") or "")):
             run.append(row)
         elif row.get("cost_usd"):  # it answered
             run.clear()
     out = []
     for pid, run in sorted(runs.items()):
-        # one is enough when it ended the provider's night (pack_loop, model_outage): no second one will come
-        if len(run) < REFUSED_RUN and not any((r.get("outage") or {}).get("reason") for r in run):
+        # one is enough when it ended the provider's night (pack_loop): no second one will come
+        if len(run) < REFUSED_RUN and not any(_ended_night(r) for r in run):
             continue
         code = _REFUSED_ERROR.search(str(run[-1].get("error") or ""))
         prs = len({r["url"] for r in run if r.get("url")})
         out.append(Check(f"refusals:{pid}", "fail",
-                         f"{BY_ID[pid].label} refused its last {len(run)} session(s)"
+                         f"{BY_ID[pid].label} {'failed' if any(map(_ended_night, run)) and not run[-1].get('refused') else 'refused'} its last {len(run)} session(s)"
                          f"{f' (HTTP {code.group(1)})' if code else ''}, since {run[0]['started_at']}"
                          f"{f': {prs} PR(s) wait on it' if prs else ''}",
                          "Check the account's credit and key: 402 is no credit, 400, 401 or 403 a key or its access, "

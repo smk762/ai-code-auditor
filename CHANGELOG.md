@@ -9,12 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **A pack-loop model that is out hands its packs to the others:** when a provider's credit or key is refused, its night or
-  month budget is used up, or it is down, the packs it hasn't started go to the other models of their tier, by their
-  relative shares and a hash of the pack's id, once those have done their own. Every budget, per-severity cap and repo
-  opt-in still binds the taker. CRITICAL and security packs, a fixed sample's, and packs somebody worked wait, as do a
-  Claude plan's. No comparison counts a handed-over pack: the run log and the comparisons report show them apart. The
-  first refusal now ends a provider's night (it took three), and alerts.
+- **A pack-loop model that is down hands its packs to the others:** when a provider's credit is spent, its key is
+  refused, or three sessions in a row end on its errors, the packs it hasn't started go to the other models of their
+  tier, by their relative shares and a hash of the pack's id, once those have done their own and every security pack.
+  Each provider still running may then work up to 10 of them per severity past its cap
+  (`pack_loop.hand_over_packs_per_severity`, 0 = off). Night and month budgets and repo opt-in still bind. Our own
+  budgets and caps running out, and rate limits, hand nothing over, so a night with every provider up costs what it did.
+  CRITICAL and security packs, a fixed sample's, a Claude plan's, and packs with any recorded attempt wait. No
+  comparison counts a handed-over pack: the run log and the comparisons report show them apart. The first credit or key
+  refusal now ends a provider's night (it took three), and the watchdog alerts on the session that ended one.
 - **Interactive usage is kept (#1611):** `ai-audit session-usage collect` records each interactive Claude Code
   session's tokens and list-price estimate, its repo and the PRs it created, before Claude Code deletes the transcript.
   A daily host timer runs it, and the watchdog fails when it hasn't run in full for 3 days. The estimate has its own

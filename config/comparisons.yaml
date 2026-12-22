@@ -32,7 +32,7 @@
 # one that falls through, or whose arm is held (an outside model in a repo that hasn't set allow_outside_models, its
 # key or night budget missing, or a fix-loop session already failed on the pack), goes on to the next. A pack no
 # comparison deals goes to the tier's model: Opus for HIGH, Sonnet for MEDIUM, Haiku for LOW. Spend caps (config/limits.yaml) still bind: an arm whose
-# provider is out for the night (budget or credit spent, key refused, offline) hands its packs to the tier's other
+# provider is down for the night (credit spent, key refused, failing; never our own caps) hands its packs to the tier's other
 # models, by their relative shares here, once those have done their own (auditor/pack_loop.py). No arm counts them; the
 # report shows them, and those nobody had room for, apart. A fixed sample's packs wait for their arm.
 comparisons:

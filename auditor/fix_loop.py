@@ -61,7 +61,7 @@ from argus_cortex.fs import PathRefused, safe_name
 from auditor import (action_log, agent_tokens, http_open, model_scope, pack_feedback, review_findings, secret_screen,
                      session_archive, trailers, untrusted)
 from auditor.fsutil import atomic_write_text
-from auditor.model_outage import NoKey, dead_key, of_error
+from auditor.model_outage import NoKey, dead_key, session_error
 from auditor.outside_models import ENDPOINTS
 from auditor.providers import BY_ID, api_key, billed_tokens, cached_tokens, key_var, provider_of
 from auditor.retry import with_retries
@@ -451,7 +451,7 @@ class Chat:
     prompt_sha: str = ""    # the version of its system prompt and tools (session_archive.prompt_sha)
     served: list[str] = field(default_factory=list)  # the model names the provider said answered, in order seen
     refused: bool = False   # the provider turned the last call away (_turned_away)
-    outage: dict[str, str] = field(default_factory=dict)  # what the error that ended it says (model_outage.of_error)
+    outage: str = ""        # what the error that ended it says of the provider (model_outage.session_error)
     archived: str = ""      # the kept conversation's file name (session_archive.save_chat)
 
     def _size(self) -> int:
@@ -634,10 +634,10 @@ def converse(chat: Chat, tools: list[dict[str, Any]], handlers: dict[str, Handle
         try:
             msg = chat.turn(tools)
         except (OverBudget, BudgetExceeded) as exc:
-            chat.outage = of_error(exc)  # {} for OverBudget: the session's own cap says nothing about the model
+            chat.outage = session_error(exc)  # "" for OverBudget: the session's own cap says nothing about the model
             return End("budget", str(exc)[:300])
         except Exception as exc:  # noqa: BLE001 — a provider error ends this session, never the loop's run
-            chat.outage = of_error(exc)
+            chat.outage = session_error(exc)
             return End("error", f"{type(exc).__name__}: {exc}"[:300])
         calls = msg.get("tool_calls") or []
         if not calls:
@@ -728,7 +728,7 @@ def _result(chat: Chat | None, *, token: str, session: str, line: str, error: st
     """The session's result, in the shape the pack loop reads from a Claude Code session's JSON."""
     return {"is_error": bool(error), "result": f"{error}\n{line}".strip() if error else line, "subtype": subtype,
             "total_cost_usd": round(chat.spent, 6) if chat else 0.0, "num_turns": chat.turns if chat else 0,
-            "refused": bool(error and chat and chat.refused), "outage": dict(chat.outage) if error and chat else {},
+            "refused": bool(error and chat and chat.refused), "outage": chat.outage if error and chat else "",
             "session_id": session, "token_sha": agent_tokens.digest(token)[:agent_tokens.SHA_SHOWN] if token else "",
             "tokens": {"in": chat.tokens_in, "out": chat.tokens_out, "cache_read": chat.tokens_cached,
                        "cache_write": 0} if chat else {},

@@ -29,7 +29,7 @@ An arm may carry a **stop** date: from that day (UTC) it deals nothing new, and 
 to the next comparison as if the arm were held. The hash and the sample are unchanged, so the sample file still
 loads and what the arm did before the date is still reported. This is how an arm leaves a running comparison.
 
-A pack whose model is out for the night goes to another model of its tier (:func:`tier_mix`, ``pack_loop``). That session
+A pack whose model is down for the night goes to another model of its tier (:func:`tier_mix`, ``pack_loop``). That session
 belongs to no comparison: its run-log line keeps the first model, its comparison and the reason (``handed``), and the
 report shows it apart. A fixed sample's packs are never handed over: they wait for their arm.
 
@@ -364,7 +364,7 @@ def models(comparisons: list[Comparison] | None = None) -> list[str]:
 def tier_mix(tier: str, default: str, *, today: date | None = None,
              comparisons: list[Comparison] | None = None) -> Mix:
     """The models that work *tier* and the percent of its packs each is given, as the mix a pack is handed over in when
-    its model is out (``pack_loop``): the arms of the tier's running comparisons and *default*, the tier's own model. A
+    its model is down (``pack_loop``): the arms of the tier's running comparisons and *default*, the tier's own model. A
     comparison's shares are of the packs that reach it, a stopped arm's go on, and what none deals is *default*'s. A
     fixed sample's arms aren't in it: they share the sample, not the tier."""
     from auditor.model_registry import Mix, MixArm

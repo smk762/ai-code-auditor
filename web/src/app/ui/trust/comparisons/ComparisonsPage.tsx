@@ -72,7 +72,7 @@ const ARMS: Column<Arm>[] = [
   { key: "attempted", label: "Attempted", num: true, term: "attempted" },
   { key: "sessions", label: "Sessions", num: true },
   { key: "forced", label: "Forced, not counted", num: true, info: "Packs a person ran by hand on this arm's model with pack-loop --model: the hash didn't pick them, so they stay out of the comparison.", value: (a) => a.forced_not_counted.packs },
-  { key: "handed_over", label: "Handed over, not counted", num: true, info: "This arm's packs another model worked while the arm's was out for the night (credit, key, budget or offline). They count for no arm.", value: (a) => a.handed_over?.packs ?? 0 },
+  { key: "handed_over", label: "Handed over, not counted", num: true, info: "This arm's packs another model worked while the arm's was down for the night (credit, key, or its provider failing). They count for no arm.", value: (a) => a.handed_over?.packs ?? 0 },
   { key: "resolved", label: "Resolved", num: true, term: "resolved" },
   { key: "resolve_rate", label: "Resolve rate", num: true, term: "resolve_rate", render: (a) => pct(a.resolve_rate) },
   { key: "lower", label: "Rate from", num: true, term: "interval", value: (a) => a.resolve_interval?.[0] ?? null, render: (a) => pct(a.resolve_interval?.[0]) },
