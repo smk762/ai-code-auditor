@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A capped pre-merge review says so (#1451):** when the review's list of findings is as long as its cap (or its
+  report says it left some out), the marker comment gives the number, or `unknown` (`dropped by the review's cap:
+  <n>`), and the `pre-merge review` status repeats it. The status's state, and what counts as a reviewed head, are
+  unchanged.
 - **The server labels agent PRs (#1456):** `needs-human` and `needs-evidence`, each with a second label that says
   why (`touches-auth`, `touches-workflows`, `test-missing`, `test-timeout` and others: house rules §8). The labels
   come from the PR's diff, title and packs, and from the validate_patch runs on its exact diff. They go on when an

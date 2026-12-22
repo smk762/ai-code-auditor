@@ -65,6 +65,13 @@ gh pr comment <pr> --body "<!-- pre-merge-review head=$(git rev-parse HEAD) leve
 Pre-merge review: <n> findings; left for the nightly scan: <n> LOW; not real: <n>."
 ```
 
+The review reports at most a set number of findings: its cap (the `--max-findings` you passed, else the limit the
+skill or its report states for the level you ran). If its list of findings is as long as that cap, or the report says
+it left some out, end the comment's line with `; dropped by the review's cap: <n>.`, where `<n>` is the number the
+report gives, else `unknown`. A list exactly as long as the cap counts as capped, even when nothing was left out. If
+you can't tell the cap and the review listed any finding, count it as capped. A capped review must not read as a clean
+one, and the status repeats the count.
+
 A later push needs a new marker. Agent PRs from packs are exempt from the size floor only (they carry
 `validate_patch` evidence), not from the sensitive, merge-policy or workflow gates.
 
