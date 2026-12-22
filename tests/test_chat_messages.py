@@ -12,6 +12,7 @@ from auditor.spend_ledger import get_ledger
 from conductor import hunter_loop
 from conductor.chat_messages import ChatMessages
 from conductor.hunter_loop import LoopBudget, run_tool_loop
+from tests.test_model_outage import DEAD, _http
 from tests.test_hunter_loop import CALC, _task, make_repo
 
 ANSWER = json.dumps({"task_id": "demo-bughunt-001", "status": "COMPLETED", "summary": "one bug",
@@ -108,6 +109,8 @@ def test_a_model_out_of_budget_fails_its_task_before_any_call(tmp_path: Path, se
 
 @pytest.mark.parametrize(("answers", "exc", "out"), [
     (0, requests.ConnectTimeout("no route"), "offline"),
+    (0, _http(400, DEAD[0]), "offline"), (0, _http(400, DEAD[1]), "offline"),  # a dead key
+    (0, _http(400, '{"error": "Messages cannot be empty"}'), ""),
     (0, requests.ReadTimeout("slow"), ""),  # it may have been taken
     (1, requests.ConnectTimeout("no route"), ""),  # it answered a turn: the task is its own
 ])

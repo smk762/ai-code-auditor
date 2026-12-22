@@ -61,6 +61,7 @@ from argus_cortex.fs import PathRefused, safe_name
 from auditor import (action_log, agent_tokens, http_open, model_scope, pack_feedback, review_findings, secret_screen,
                      session_archive, trailers, untrusted)
 from auditor.fsutil import atomic_write_text
+from auditor.model_outage import dead_key
 from auditor.outside_models import ENDPOINTS
 from auditor.providers import BY_ID, api_key, billed_tokens, cached_tokens, key_var, provider_of
 from auditor.retry import with_retries
@@ -410,13 +411,11 @@ class OverBudget(RuntimeError):
 
 # The provider turned the call away: a dead key, no credit, no access, too many calls. It says nothing about the work.
 REFUSED_STATUS = frozenset({401, 402, 403, 429})
-# Google and xAI answer a dead key with 400, the status of a malformed request too: only the body tells them apart.
-_DEAD_KEY = re.compile(r"(?i)\b(?:incorrect|invalid|valid) API key\b|\bAPI key (?:not valid|expired)\b")
 
 
 def _turned_away(resp: Any) -> bool:
     status = getattr(resp, "status_code", 200)
-    return status in REFUSED_STATUS or (status == 400 and bool(_DEAD_KEY.search(resp.text[:2000])))
+    return status in REFUSED_STATUS or (status == 400 and dead_key(resp.text))
 
 
 def _transient(exc: Exception) -> bool:

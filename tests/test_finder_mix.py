@@ -18,6 +18,7 @@ from auditor.llm_client import LLMClient
 from auditor.profile import config_path
 from auditor.repo_auditor import run_repo_audit
 from auditor.spend_ledger import get_ledger
+from tests.test_model_outage import DEAD
 
 PLAN = "batch_review"
 REPLY = '[{"title": "found it", "severity": "LOW", "description": "d", "line": 1}]'
@@ -96,6 +97,9 @@ class _World:
         if self.claude_running:
             return SimpleNamespace(processing_status="in_progress", request_counts=SimpleNamespace(processing=1))
         return SimpleNamespace(processing_status="ended", request_counts=SimpleNamespace(processing=0))
+
+    def list(self, **kw: Any) -> Any:
+        return SimpleNamespace(data=[], has_more=False)  # Anthropic lists no batch that isn't known
 
     def results(self, bid: str) -> Any:
         for r in self.claude[bid]:
@@ -263,6 +267,19 @@ def test_an_unchanged_unit_is_not_sent_again_whoever_reviewed_it_before(world, m
     assert world.night().candidates == 0
 
 
+def test_when_the_lane_is_short_no_harmless_unit_goes_before_a_risky_one(world) -> None:
+    for i in range(0, 60, 3):
+        (world.root / "open" / f"m{i}.py").write_text(f"password_{i} = {i}\n", encoding="utf-8")
+    whole = world.night(dry_run=True)
+    world.limits({"spend.lanes.audit_batch_usd": whole.estimated_usd / 12})  # less than the risky ones cost
+    stats = world.night()
+    got = _got(world)
+    assert 0 < len(got) < 20 and all(t.startswith("password") for t in got)
+    assert stats.deferred_for_budget == 120 - len(got)
+    assert {r["why"] for r in _rows("deal_nights") if r["state"] == "deferred"} == {
+        "the batch review's monthly budget is used up"}
+
+
 def _by_text(world: SimpleNamespace) -> dict[str, list[dict[str, Any]]]:
     """{the unit's text: its rows of ``deals``, the first model's first}, each with its nights' ``ends``."""
     texts = {br.unit_key(u, r.path): u.raw_text.strip() for r in world.repos for f in br.scan_repo(r)
@@ -362,6 +379,7 @@ def test_which_units_are_handed_over_has_nothing_to_do_with_their_risk(world) ->
 @pytest.mark.parametrize(("model", "status", "says", "reason"), [
     (GROK, 401, "", "offline"), (GROK, 429, "Your team has used all available credits", "exhausted"),
     (GROK, 503, "", "offline"), (GROK, requests.ConnectTimeout("no route"), "", "offline"),
+    (GROK, 400, DEAD[1], "offline"), (NEON, 400, DEAD[0], "offline"),
     (NEON, 503, "", "offline"), (HELIUM, 403, "You exceeded your current quota", "exhausted"),
     (CLAUDE[0], 529, "", "offline"), ])
 def test_a_model_found_out_while_sending_hands_its_units_over_the_same_night(
@@ -373,7 +391,7 @@ def test_a_model_found_out_while_sending_hands_its_units_over_the_same_night(
     assert lost and set(got) == set(want) and stats.cached_new == 120 and len(world.w.sent) == 120
     # a refused key or credit is the provider's, so none of its models takes or keeps anything
     provider = {m for m in MODELS if br.Reviewer(m, "").provider == br.Reviewer(model, "").provider}
-    refused = reason == "exhausted" or status == 401
+    refused = reason == "exhausted" or status in (400, 401)
     assert not {got[t] for t in lost} & (provider if refused else {model})
     assert all(got[t] in CLAUDE for t in got if t.startswith("closed_"))
     _adds_up(stats)
@@ -400,7 +418,7 @@ def test_one_failed_reply_is_not_an_outage_and_waits_for_its_own_model(world) ->
 
 
 @pytest.mark.parametrize(("model", "exc"), [
-    (GROK, requests.ReadTimeout("slow")), (NEON, 500), (CLAUDE[1], 500)])
+    (GROK, requests.ReadTimeout("slow")), (NEON, 500), (CLAUDE[1], 500), (CLAUDE[1], 503)])
 def test_a_unit_that_may_have_been_sent_is_never_handed_over(world, model: str, exc: Any) -> None:
     """The provider may have taken it, and then it would be paid for twice."""
     world.w.down = {model: exc}

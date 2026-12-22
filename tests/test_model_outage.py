@@ -12,6 +12,10 @@ from urllib3.exceptions import MaxRetryError, NewConnectionError, ProtocolError
 from auditor import model_outage as mo
 from auditor.spend_ledger import BudgetExceeded
 
+# what Google and xAI answered a made-up key with on 2026-12-21 (tests/test_fix_loop.py)
+DEAD = ('[{"error": {"code": 400, "message": "Please pass a valid API key", "status": "INVALID_ARGUMENT"}}]',
+        '{"code":"invalid-argument","error":"Incorrect API key provided. You can obtain an API key from"}')
+
 REQ = httpx.Request("POST", "https://x")
 
 
@@ -35,6 +39,7 @@ def _unreached(cause: Exception) -> Exception:
     (BudgetExceeded("lane"), "exhausted", True),
     (mo.NoKey("unset"), "offline", True),
     (_http(401), "offline", True), (_sdk(401), "offline", True),
+    (_http(400, DEAD[0]), "offline", True), (_http(400, DEAD[1]), "offline", True),
     (_http(402), "exhausted", True),
     (_http(429, "used all available credits"), "exhausted", True),
     (_http(403, "monthly spending limit reached"), "exhausted", True),
@@ -45,6 +50,7 @@ def _unreached(cause: Exception) -> Exception:
     (requests.ConnectionError(MaxRetryError(None, "/", NewConnectionError(None, "refused"))), "offline", True),
     (_unreached(httpx.ConnectError("no route")), "offline", True),
     # it may have been taken, or it is about this one request: nobody else gets it
+    (_http(400, '{"error": "Messages cannot be empty"}'), "", False), (_sdk(503), "", False),
     (_http(400, "bad request"), "", False), (_sdk(400, "too long"), "", False),
     (_http(500), "", False), (_sdk(500), "", False), (_http(500, "credit service failed"), "", False),
     (requests.ReadTimeout(), "", False),
