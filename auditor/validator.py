@@ -1538,6 +1538,38 @@ def project_test_groups(root: Path) -> dict[str, list[str]]:
     return dict(sorted(groups.items()))
 
 
+# What the auditor writes under its own output dir, by name: the write-time hook's history and the suite-rules
+# catalogue export. Both were once written into the repo an agent was editing and committed with its fix (#543),
+# and the scan then read the copies as that repo's code.
+OWN_OUTPUT_DIR_NAMES = frozenset({"_suite_rules"})
+OWN_OUTPUT_FILE_NAMES = frozenset({"guard_hook_history.jsonl"})
+
+
+def own_output_paths(tree: Path, changed: list[str]) -> list[str]:
+    """Paths in *changed* that are the auditor's own output and that the patched *tree* holds: a file with one of
+    those names, or anything under a directory with one, at any depth (the stray copies sat under a sub-project's
+    ``reports/``). A patch that deletes such a file leaves nothing there, so removing a stray copy still passes."""
+    out = []
+    for rel in changed:
+        parts = Path(rel).parts
+        if not parts or not (parts[-1] in OWN_OUTPUT_FILE_NAMES or OWN_OUTPUT_DIR_NAMES.intersection(parts[:-1])):
+            continue
+        if os.path.lexists(tree / rel):
+            out.append(rel)
+    return sorted(out)
+
+
+def own_output_refusal(tree: Path, changed: list[str]) -> str:
+    """Why a patch isn't validated, or ``""``: it adds or changes a file at one of the auditor's own output paths."""
+    found = own_output_paths(tree, changed)
+    if not found:
+        return ""
+    more = f" (and {len(found) - 3} more)" if len(found) > 3 else ""
+    return (f"the patch writes the auditor's own output into the repo: {', '.join(found[:3])}{more}. Those files "
+            f"(a `_suite_rules` directory, `guard_hook_history.jsonl`) belong under the auditor's output dir and are "
+            f"never committed to a scanned repo: take them out of the patch and send it again. Deleting one is fine.")
+
+
 def _docs_or_config_only(changed: list[str]) -> bool:
     from auditor.change_kinds import classify_changes
 
