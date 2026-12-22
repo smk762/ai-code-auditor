@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import requests
 import yaml
 
 from auditor import model_scope, secret_screen
@@ -221,8 +222,6 @@ def _requests_completion(
     lane: str = "conductor",
     note: str = "",
 ) -> str:
-    import requests
-
     if model.startswith("anthropic/") or model.startswith("claude"):
         key = os.getenv("ANTHROPIC_API_KEY", "")
         if not key:
@@ -319,6 +318,15 @@ def anthropic_client() -> Any:
     return anthropic.Anthropic()
 
 
+class TurnTimedOut(requests.ReadTimeout):
+    """An outside model's turn that was sent and got no answer in time. *usd* is what it was charged in the ledger, for
+    the caller's own figure."""
+
+    def __init__(self, message: str, usd: float) -> None:
+        super().__init__(message)
+        self.usd = usd
+
+
 def tool_turn(
     client: Any,
     *,
@@ -358,10 +366,17 @@ def tool_turn(
     }
     if effort:
         kwargs["output_config"] = {"effort": effort}
-    if outside:  # its whole max_tokens is held while it runs, as for every outside call (auditor/outside_models.py)
+    if outside:
+        # its whole max_tokens is held while it runs, as for every outside call (auditor/outside_models.py)
         chars = len(json.dumps([kwargs["system"], kwargs["messages"], tools], default=str))
-        with ledger.hold(lane, cost_usd(name, int(chars / 3.5), max_tokens), model=name):
-            resp = client.messages.create(**kwargs)
+        guess = int(chars / 3.5)
+        with ledger.hold(lane, cost_usd(name, guess, max_tokens), model=name):
+            try:
+                resp = client.messages.create(**kwargs)
+            except requests.ReadTimeout as exc:  # sent, so it may be billed: charged as held
+                usd = ledger.record_usage_or_refuse(lane, name, {"input_tokens": guess, "output_tokens": max_tokens},
+                                                    note=f"{note} (timed out, estimate)")
+                raise TurnTimedOut(str(exc), usd) from exc
             return resp, ledger.record_usage_or_refuse(lane, name, resp.usage, note=note)
     resp = client.messages.create(**kwargs)
     cost = ledger.record_usage_or_refuse(lane, name, getattr(resp, "usage", None) or {}, note=note)

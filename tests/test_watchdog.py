@@ -525,10 +525,13 @@ def test_a_price_change_is_reminded_only_within_its_notice_window(tmp_path: Path
 
 
 def test_every_configured_default_model_is_priced(monkeypatch) -> None:
+    from auditor import job_models
+    from auditor.model_registry import REGISTRY
     from auditor.spend_ledger import is_priced
 
     for var in ("AI_AUDIT_LLM_PROVIDER", "AI_AUDIT_LLM_MODEL", "AI_AUDIT_CONDUCTOR_MODEL", "AI_AUDIT_WORKER_MODEL",
-                "AI_AUDIT_PR_REVIEW_MODEL", "AI_AUDIT_TOOL_LOOP_MODEL", "AI_AUDIT_OUTSIDE_MODELS"):
+                "AI_AUDIT_PR_REVIEW_MODEL", "AI_AUDIT_TOOL_LOOP_MODEL", "AI_AUDIT_OUTSIDE_MODELS",
+                *(v for job in REGISTRY.jobs for v in job_models.env_names(job))):
         monkeypatch.delenv(var, raising=False)
     configured = watchdog.configured_models()
     wheres = {w for w, _m, _u in configured}

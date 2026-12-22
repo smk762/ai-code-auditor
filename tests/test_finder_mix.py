@@ -594,6 +594,13 @@ def test_a_reply_without_its_usage_is_kept_and_charged_at_its_estimate(world, ca
     assert any(r.levelname == "ERROR" and "are missing" in r.getMessage() for r in caplog.records)
 
 
+def test_a_free_tier_reply_without_its_usage_can_be_read(world, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_FREE_TIER_PROVIDERS", "gemini")
+    world.w.replies = _unmetered
+    stats = world.night()
+    assert stats.cached_new == 120 and get_ledger().spent_by_provider().get("gemini", 0) == 0
+
+
 @pytest.mark.parametrize("one_model", [False, True])
 def test_all_the_batches_share_one_deadline(world, monkeypatch, one_model: bool) -> None:
     """M4: six hours each, one after another, is longer than the run's service may take."""
@@ -936,11 +943,33 @@ def test_a_second_ask_that_fails_leaves_the_unit_failed_and_hands_nothing_over(w
         assert a["delegated"] == n - 1
     else:
         assert a["reviewed"] == n - 1 and a["delegated"] == 0
+    why = next(w for s, w in ends if s == "failed")  # not only in the log
+    assert "no second answer: " in why and a["why"]
+    assert ("the provider refused its API key (HTTP 401)" in why) == (second == 401)
     assert a["asked_again"] == (second in (500,) or isinstance(second, requests.ReadTimeout))
     _adds_up(stats)
     tried = next(d for d in _rows("deals") for r in _rows("deal_nights")
                  if r["key"] == d["key"] and d["model"] == GROK and r["state"] == "failed")
     assert [d["model"] for d in _rows("deals") if d["unit"] == tried["unit"]] == [GROK]
+
+
+def test_one_review_that_cannot_be_stored_does_not_end_the_night(world, monkeypatch) -> None:
+    from auditor.llm_cache import ReviewCache
+
+    put, broken = ReviewCache.put, [1]
+
+    def once(self: Any, key: str, model: str, text: str) -> None:
+        if model == GROK and broken:
+            broken.pop()
+            raise OSError("disk full")
+        put(self, key, model, text)
+
+    monkeypatch.setattr(ReviewCache, "put", once)
+    stats = world.night()
+    a = stats.arms[GROK]
+    assert (stats.cached_new, a["failed"], a["reviewed"], stats.errored) == (119, 1, a["dealt"] - 1, 1)
+    assert [w for s, w in _grok_ends(world) if s == "failed"] == ["its answer couldn't be stored: OSError: disk full"]
+    _adds_up(stats)
 
 
 def test_what_grok_said_is_screened_before_it_is_sent_back(world) -> None:

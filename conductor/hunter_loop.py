@@ -41,7 +41,7 @@ from auditor.providers import is_outside
 from auditor.spend_ledger import BudgetExceeded
 from conductor.chat_messages import ChatMessages
 from conductor.hunter_tools import TOOLS, RepoReader, ToolError
-from conductor.llm import anthropic_client, tool_turn
+from conductor.llm import TurnTimedOut, anthropic_client, tool_turn
 from conductor.missions import WorkerResult, WorkerTask, parse_worker_json, system_for
 
 logger = logging.getLogger(__name__)
@@ -162,9 +162,13 @@ def run_tool_loop(
         f"Task id: {task.id}\nTitle: {task.title}\nIntensity: {task.intensity}\n\n{task.prompt}")}]
 
     def turn(choice: dict[str, Any] | None = None) -> Any:
-        resp, cost = tool_turn(client, model=model, system=system, messages=messages, tools=TOOLS,
-                               max_tokens=budget.max_tokens, effort=effort, tool_choice=choice, lane=lane,
-                               note=note)
+        try:
+            resp, cost = tool_turn(client, model=model, system=system, messages=messages, tools=TOOLS,
+                                   max_tokens=budget.max_tokens, effort=effort, tool_choice=choice, lane=lane,
+                                   note=note)
+        except TurnTimedOut as exc:
+            trace["cost_usd"] += exc.usd  # charged, so the hunt's own figure has it too
+            raise
         trace["cost_usd"] += cost
         trace["turns"].append({"turn": len(trace["turns"]) + 1, "stop_reason": _get(resp, "stop_reason"),
                                **_usage(resp), "cost_usd": round(cost, 6)})

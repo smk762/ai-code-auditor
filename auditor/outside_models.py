@@ -242,7 +242,8 @@ def post_chat(model: str, body: dict[str, Any], *, post: Callable[..., Any] | No
 # ── reviews for the nightly batch (``auditor/batch_review.py``, #1636) ───────
 #
 # Google: the Gemini Batch API, at half price (read 2026-12-22), with the shapes ``batch_review._harvest`` reads from the
-# Anthropic SDK, so one harvest serves both. xAI: one chat call per unit; its batch price is 20% off, not half.
+# Anthropic SDK, so one harvest serves both. xAI: one chat call per unit, or two (ASK_AGAIN); its
+# batch price is 20% off, not half.
 # MAX_OUTPUT_TOKENS is larger than Claude's 8,192 because their thinking counts toward it, and a reply cut off by it is
 # lost. No temperature is sent, as for Claude.
 
@@ -342,7 +343,7 @@ class GeminiBatches:
                 model=None, usage=usage, content=[SimpleNamespace(type="text", text=text)])))
 
 
-# ── xAI: one call per unit ───────────────────────────────────────────────────
+# ── xAI: a call per unit, or two ─────────────────────────────────────────────
 
 # Told nothing about tools, Grok ended 12 of 31 reviews early (2026-12-22) with a sentence on what it would open next and
 # no findings. Asked once more in the same conversation, all 8 of the measured ones answered. A JSON schema on the reply
@@ -357,6 +358,7 @@ class XaiReview:
     text: str
     usd: float
     asked_again: bool = False
+    no_second: str = ""  # why a reply that needed a second ask got no answer to one
 
 
 def _xai_turn(model: str, effort: str, messages: list[dict[str, Any]], *, lane: str, note: str, review_key: str,
@@ -390,7 +392,8 @@ def xai_review(model: str, effort: str, repo: str, prompt: str, *, lane: str, no
                readable: Callable[[str], bool], post: Callable[..., Any] | None = None) -> XaiReview:
     """One review by an xAI model. A reply that isn't *readable* and wasn't cut off by length is asked for once more
     (:data:`ASK_AGAIN`). Each call is charged under *review_key*, so a unit's cost adds up. Raises only for the first
-    call: from then on the unit was sent and paid for, so a second one that fails leaves the first reply."""
+    call: from then on the unit was sent and paid for, so a second one that fails leaves the first reply, and why
+    (``no_second``)."""
     model_scope.check(repo, model)
     messages = [{"role": "user", "content": prompt}]
 
@@ -404,7 +407,7 @@ def xai_review(model: str, effort: str, repo: str, prompt: str, *, lane: str, no
     try:
         again, more, _ = turn()
     except Exception as exc:
-        logger.warning("%s gave no findings array and could not be asked again (%s)", model,
-                       model_outage.key_refused(exc) or type(exc).__name__, exc_info=True)
-        return XaiReview(text, usd, asked_again=not model_outage.never_sent(exc))
+        why = model_outage.key_refused(exc) or f"{type(exc).__name__}: {str(exc)[:200]}"
+        logger.warning("%s gave no findings array and could not be asked again (%s)", model, why, exc_info=True)
+        return XaiReview(text, usd, asked_again=not model_outage.never_sent(exc), no_second=why)
     return XaiReview(again, usd + more, asked_again=True)
