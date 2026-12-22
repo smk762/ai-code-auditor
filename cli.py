@@ -462,8 +462,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Re-check merged fixes resolved on a waiver or left unverified; records stronger evidence, never demotes",
     )
     rv.add_argument("--repo", default="", help="Only this repo's packs")
+    rv.add_argument("--pack", action="append", default=None, metavar="PACK_ID",
+                    help="Only this pack, by its full id (repeat for more); with --repo, only if it is that repo's")
     rv.add_argument("--limit", type=int, default=0, help="At most this many packs (0: all)")
-    rv.add_argument("--dry-run", action="store_true", help="Find each pack's fix and base, send nothing")
+    rv.add_argument("--dry-run", action="store_true",
+                    help="Find each pack's fix and base; send, fetch and write nothing. Reads the PR list and git "
+                         "objects as the last run left them, so --refresh-prs has no effect")
     rv.add_argument("--refresh-prs", action="store_true", help="Re-list agent PRs from GitHub first")
     rv.add_argument("--timeout", type=int, default=None,
                     help="validate_patch timeout per test run, seconds (default: validate.test_timeout_s)")
@@ -2132,10 +2136,13 @@ def _run_revalidate(args: argparse.Namespace) -> None:
 
     out = os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports"
     rep = revalidate.run(out, repo=args.repo, limit=args.limit, dry_run=args.dry_run,
-                         refresh_prs=args.refresh_prs, timeout_s=args.timeout)
+                         refresh_prs=args.refresh_prs, timeout_s=args.timeout, ids=args.pack)
     if args.json:
         print(json.dumps(rep, indent=2))
         return
+    if rep["not_candidates"]:
+        print("not re-checked, no such pack resolved on a waiver or unverified"
+              f"{' in ' + args.repo if args.repo else ''}: {', '.join(rep['not_candidates'])}")
     print(f"{rep['candidates']} candidate packs: " + ", ".join(f"{n} {k}" for k, n in sorted(rep["counts"].items())))
     for o in rep["outcomes"]:
         print(f"  {o['result']:9s} {o['pack_id']}  {o['detail'][:140]}")
