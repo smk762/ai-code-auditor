@@ -1521,6 +1521,16 @@
           "forced_not_counted": {
             "$ref": "#/components/schemas/NotCounted"
           },
+          "handed_over": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HandedOver"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "held": {
             "additionalProperties": {
               "type": "integer"
@@ -9320,6 +9330,46 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HandedOver": {
+        "additionalProperties": false,
+        "properties": {
+          "packs": {
+            "title": "Packs",
+            "type": "integer"
+          },
+          "reasons": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Reasons",
+            "type": "object"
+          },
+          "resolved": {
+            "title": "Resolved",
+            "type": "integer"
+          },
+          "sessions": {
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "to": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "To",
+            "type": "object"
+          }
+        },
+        "required": [
+          "packs",
+          "sessions",
+          "resolved",
+          "to",
+          "reasons"
+        ],
+        "title": "HandedOver",
         "type": "object"
       },
       "HandoffMany": {
