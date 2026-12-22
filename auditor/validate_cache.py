@@ -133,9 +133,10 @@ def is_ready(entry: Path) -> bool:
 def read_venv_config(venv: Path) -> str:
     """*venv*'s ``pyvenv.cfg``. ``OSError`` for a link, anything but a regular file, or more than 64 KiB."""
     fd = os.open(venv / "pyvenv.cfg", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)  # here: fdopen refuses a directory and leaves its descriptor open
+        raise OSError("pyvenv.cfg is not a regular file")
     with os.fdopen(fd, "rb") as fh:
-        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-            raise OSError("pyvenv.cfg is not a regular file")
         data = fh.read(65537)
     if len(data) > 65536:
         raise OSError("pyvenv.cfg is too large")

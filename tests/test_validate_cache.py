@@ -436,5 +436,10 @@ def test_an_envs_config_is_read_only_from_a_plain_file_of_its_own(tmp_path: Path
     cfg.write_bytes(b"version = 3.12.4\n\xff")
     assert refused()
     cfg.unlink()
+    cfg.mkdir()
+    before = len(os.listdir("/proc/self/fd"))
+    assert all(refused() for _ in range(20))
+    assert len(os.listdir("/proc/self/fd")) - before < 20   # each refusal closed its descriptor
+    cfg.rmdir()
     os.mkfifo(cfg)   # last: a read that waits for a writer would hang here
     assert refused()
