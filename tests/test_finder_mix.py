@@ -755,7 +755,11 @@ def test_a_record_that_cannot_be_written_is_reported_and_stops_no_review(world, 
     import sqlite3
 
     with sqlite3.connect(LLMClient().cache.path) as conn:
-        conn.execute(f"CREATE TRIGGER t BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        if table == "deals":
+            conn.execute("CREATE TRIGGER t BEFORE INSERT ON deals BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        else:
+            assert table == "deal_nights"
+            conn.execute("CREATE TRIGGER t BEFORE INSERT ON deal_nights BEGIN SELECT RAISE(ABORT, 'disk full'); END")
     stats = world.night()
     assert stats.cached_new == 120 and len(stats.unrecorded) == 1 and "disk full" in stats.unrecorded[0]
     assert any(r.levelname == "ERROR" and "not recorded" in r.getMessage() for r in caplog.records)
