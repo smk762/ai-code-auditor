@@ -314,3 +314,23 @@ def test_refresh_history_append_is_idempotent_on_retry_with_same_timestamp(
     tm.refresh(tmp_path)
     assert tm.load_history(tmp_path) == [{"at": fixed_at, "false_resolve_rate": 0.0}]
     assert tm.load_report(tmp_path)["generated_at"] == fixed_at
+
+
+def test_fix_landings_picks_earliest_commit_regardless_of_changes_order() -> None:
+    t0 = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
+    early = datetime(2026, 11, 2, 12, 0, tzinfo=UTC)
+    late = datetime(2026, 11, 5, 12, 0, tzinfo=UTC)
+    pack = tm.pack_view({
+        "work_item_id": "pack-demo-1",
+        "kind": "nightly",
+        "status": "resolved",
+        "repo": {"name": "demo"},
+        "location": {"file_path": "/m/demo/app/a.py", "line": 1},
+        "narrative": {"title": "Bug"},
+        "status_history": [
+            {"status": "resolved", "at": t0.isoformat(), "note": "validate_patch passed (repo=demo, tool=pytest)"},
+        ],
+    })
+    # Newest-first ordering (as git log produces) must still pick `early`, not `late`.
+    changes = {"demo": [(late, {"app/a.py"}), (early, {"app/a.py"})]}
+    assert tm.fix_landings([pack], changes) == {"pack-demo-1": early}

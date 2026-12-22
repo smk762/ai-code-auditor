@@ -581,7 +581,7 @@ def fix_landings(packs: Iterable[PackView], changes_by_repo: dict[str, Changes],
         if p.id in named:
             out[p.id] = named[p.id]
             continue
-        out[p.id] = next((when for when, paths in changes if when > t and p.path in paths), None)
+        out[p.id] = min((when for when, paths in changes if when > t and p.path in paths), default=None)
     return out
 
 
