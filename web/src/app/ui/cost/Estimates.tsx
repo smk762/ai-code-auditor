@@ -11,7 +11,7 @@ import { int, money } from "@/lib/format";
 import { css, neutral, series, token, type Token } from "@/lib/palette";
 import type { Column } from "@/lib/table";
 import { modelToken } from "../usage/format";
-import { ceilNice } from "../usage/marks";
+import { ceilNice } from "@/components/marks";
 import { BUCKET, dash, est, Mono, type Report } from "./parts";
 
 type Week = Report["estimates"]["by_agent_week"][number];

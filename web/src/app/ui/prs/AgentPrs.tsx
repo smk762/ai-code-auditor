@@ -207,7 +207,7 @@ export function AgentPrsPage() {
   const { data: d, error } = useApi("/audit/trust/activity.json");
   useSection(!!d || !!error);
   return (
-    <div className="trust" id="agent-prs">
+    <div className="trust pr-trust" id="agent-prs">
       <PageHead title="Agent PRs" sub={d ? <>merged, and registered when opened · measured <On iso={d.generated_at} /> · <a href="/audit/trust/activity.json">JSON</a></> : "merged, and registered when opened"} />
       <div className="grid">
         {!d ? <div className="span-12"><NotYet error={error} /></div> : (

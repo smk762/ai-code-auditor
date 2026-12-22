@@ -147,7 +147,7 @@ test.describe("Repos", () => {
     await expect(card.getByRole("img", { name: /^Share of resolved packs that were waived, per readiness level: 1 · Runnable — of 20 \(too few to read\); 2 · Documented 20\.0% of 20/ })).toBeVisible();
     await expect(card.getByRole("img", { name: /^Share of judged packs left unverified/ })).toContainText("13.0% of 23");
     await expect(card).toContainText("Grey: fewer than 10 judged packs");
-    await expect(card.locator(".rates [data-few]")).toHaveCount(4);
+    await expect(card.locator(".repo-rates [data-few]")).toHaveCount(4);
     await card.getByRole("button", { name: "About waived" }).click();
     await expect(page.getByRole("tooltip").filter({ hasText: "the share resolved on a waiver" })).toBeVisible();
     await page.keyboard.press("Escape");

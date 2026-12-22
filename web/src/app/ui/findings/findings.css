@@ -26,10 +26,10 @@
 .findings .headline .trend { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; margin-left: auto; }
 
 /* severity by repo: a bar per repo on one scale, each part a button */
-.sevrepo .repos { list-style: none; margin: 14px 0 0; padding: 0; max-height: 340px; overflow: auto; }
-.sevrepo .repos li { display: grid; grid-template-columns: minmax(90px, 170px) minmax(0, 1fr) 96px 84px; align-items: center; gap: 4px 12px; padding: 4px 6px; border-radius: 6px; }
-.sevrepo .repos li[data-on] { background: var(--surface-2); }
-.sevrepo .repos li[data-dim] .segs { opacity: .4; }
+.sevrepo .by-repo { list-style: none; margin: 14px 0 0; padding: 0; max-height: 340px; overflow: auto; }
+.sevrepo .by-repo li { display: grid; grid-template-columns: minmax(90px, 170px) minmax(0, 1fr) 96px 84px; align-items: center; gap: 4px 12px; padding: 4px 6px; border-radius: 6px; }
+.sevrepo .by-repo li[data-on] { background: var(--surface-2); }
+.sevrepo .by-repo li[data-dim] .segs { opacity: .4; }
 .sevrepo .name { font: inherit; color: inherit; background: none; border: 0; border-radius: 4px; padding: 1px 4px; margin: 0 -4px; cursor: pointer; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sevrepo .name:hover { text-decoration: underline; }
 .sevrepo .name[aria-pressed="true"] { font-weight: 650; }
@@ -46,7 +46,7 @@
 .sevrepo .change { font-size: 12px; white-space: nowrap; }
 .sevrepo .spark-cell svg { display: block; }
 @media (max-width: 700px) {
-  .sevrepo .repos li { grid-template-columns: minmax(70px, 110px) minmax(0, 1fr); }
+  .sevrepo .by-repo li { grid-template-columns: minmax(70px, 110px) minmax(0, 1fr); }
   .sevrepo .change, .sevrepo .spark-cell { display: none; }
   .findings .headline .trend { margin-left: 0; }
 }

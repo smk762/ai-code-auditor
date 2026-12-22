@@ -10,7 +10,7 @@
 .wiki-home .bar i.warn { background: var(--warn); }
 .wiki-home .bar.behind { display: block; margin-top: 4px; }
 .wiki-home .badge { font-weight: 400; }
-.fresh.ok { color: var(--ok); } .fresh.warn { color: var(--warn); }
+.wiki-fresh.ok { color: var(--ok); } .wiki-fresh.warn { color: var(--warn); }
 
 .wiki { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px; align-items: start; }
 .wiki aside { position: sticky; top: 12px; }
@@ -36,11 +36,11 @@
   .wiki .regen { margin-left: 0; }
 }
 
-dialog.ask { border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; width: min(760px, calc(100vw - 24px)); max-height: calc(100vh - 48px); overflow-y: auto; background: var(--surface-1); color: var(--text-primary); }
-dialog.ask::backdrop { background: rgba(0, 0, 0, .35); }
-dialog.ask header { display: flex; justify-content: space-between; align-items: center; }
-dialog.ask h2 { font-size: 15px; margin: 0; }
-dialog.ask .hint { font-size: 12px; color: var(--text-muted); margin: 6px 0 10px; }
-dialog.ask textarea { width: 100%; resize: vertical; }
-dialog.ask .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; font-size: 12px; }
-dialog.ask .answer { border-top: 1px solid var(--border); margin-top: 10px; overflow-wrap: anywhere; }
+dialog.wiki-ask { border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; width: min(760px, calc(100vw - 24px)); max-height: calc(100vh - 48px); overflow-y: auto; background: var(--surface-1); color: var(--text-primary); }
+dialog.wiki-ask::backdrop { background: rgba(0, 0, 0, .35); }
+dialog.wiki-ask header { display: flex; justify-content: space-between; align-items: center; }
+dialog.wiki-ask h2 { font-size: 15px; margin: 0; }
+dialog.wiki-ask .hint { font-size: 12px; color: var(--text-muted); margin: 6px 0 10px; }
+dialog.wiki-ask textarea { width: 100%; resize: vertical; }
+dialog.wiki-ask .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; font-size: 12px; }
+dialog.wiki-ask .answer { border-top: 1px solid var(--border); margin-top: 10px; overflow-wrap: anywhere; }

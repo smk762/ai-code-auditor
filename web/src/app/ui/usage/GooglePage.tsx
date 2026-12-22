@@ -12,7 +12,7 @@ import { ago, int, money, until, when } from "@/lib/format";
 import { series } from "@/lib/palette";
 import type { Column } from "@/lib/table";
 import { day, left } from "./format";
-import { MeterRow } from "./marks";
+import { MeterRow } from "@/components/marks";
 
 type Google = Json<"/audit/usage/google.json">;
 type Bill = NonNullable<Google["billing"]>;
@@ -122,7 +122,7 @@ function Limits({ live }: { live: Live }) {
   return (
     <>
       {live.limits.length > 0 && (
-        <ul className="meters" aria-label="Gemini limits">{live.limits.map((l) => {
+        <ul className="mk-meters" aria-label="Gemini limits">{live.limits.map((l) => {
           const read = l.used != null && l.limit != null;
           return (
             <li key={`${l.project}:${l.model}:${l.limit_name}`} title={l.limit_name}>
@@ -146,7 +146,7 @@ const LOW = 10; // percent left under which a window reads as a warning
 function Quotas({ rows }: { rows: Google["quotas"] }) {
   if (!rows.length) return <Empty>No quota read yet.</Empty>;
   return (
-    <ul className="meters" aria-label="Antigravity quotas">{rows.map((q) => {
+    <ul className="mk-meters" aria-label="Antigravity quotas">{rows.map((q) => {
       // what was left before the window started again says nothing about now
       const known = !q.stale && q.remaining_pct != null;
       const window = q.window === "5h" ? "5 hours" : q.window;

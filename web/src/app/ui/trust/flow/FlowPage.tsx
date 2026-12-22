@@ -156,7 +156,7 @@ function Graph({ d, at, usual, panel }: { d: Data; at: Map<string, Standing>; us
                 {!!marks.length && (
                   <text x={tx} y={first + 2 * LINE} className="marks">
                     {clip(marks.join("  ·  "), 54).split(/(merge|grant|report|suspended|pinned)/).map((part, i) =>
-                      /^(merge|grant|report|suspended|pinned)$/.test(part) ? <tspan key={i} className={`mark ${part}`}>{part}</tspan> : part)}
+                      /^(merge|grant|report|suspended|pinned)$/.test(part) ? <tspan key={i} className={`mark m-${part}`}>{part}</tspan> : part)}
                   </text>
                 )}
               </g>

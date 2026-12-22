@@ -16,7 +16,7 @@ import { neutral, SEQUENTIAL, status } from "@/lib/palette";
 import type { Column } from "@/lib/table";
 import { olderThan } from "../night/age";
 import { modelLabel } from "../usage/format";
-import { Axis, ceilNice, IntervalMark, MeterRow } from "../usage/marks";
+import { Axis, ceilNice, IntervalMark, MeterRow } from "@/components/marks";
 import { Estimates } from "./Estimates";
 import { dash, est, high, type Interval, low, Mono, type Report, usd, work, WORKS } from "./parts";
 

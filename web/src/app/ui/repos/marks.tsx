@@ -22,7 +22,7 @@ export function ScaledBar({ parts, counts, max }: { parts: readonly Part[]; coun
   const total = parts.reduce((a, p) => a + (counts[p.key] ?? 0), 0);
   if (!total || !(max > 0)) return null;
   return (
-    <div className="scaled" role="img" aria-label={parts.map((p) => `${p.label} ${counts[p.key] ?? 0}`).join(", ")}>
+    <div className="repo-scaled" role="img" aria-label={parts.map((p) => `${p.label} ${counts[p.key] ?? 0}`).join(", ")}>
       <div style={{ width: `${Math.min(1, total / max) * 100}%` }}>
         {parts.filter((p) => counts[p.key]).map((p) => (
           <i key={p.key} title={`${p.label}: ${int(counts[p.key])}`} style={{ flexGrow: counts[p.key], background: css(p.color as Token) }} />
@@ -34,7 +34,7 @@ export function ScaledBar({ parts, counts, max }: { parts: readonly Part[]; coun
 
 /** What a bar's colours mean, as one line of dots and words. */
 export const Key = ({ parts, label }: { parts: readonly Part[]; label: string }) => (
-  <span className="key" role="group" aria-label={label}>
+  <span className="repo-key" role="group" aria-label={label}>
     {parts.map((p) => <span key={p.key}><i style={{ background: css(p.color as Token) }} />{p.label}</span>)}
   </span>
 );
@@ -49,7 +49,7 @@ export const scaleFor = (rates: readonly (number | null)[]) => [0.25, 0.5, 1].fi
  *  (`few`) is grey and says so. A row with no rate draws no dot. */
 export function RateRows({ rows, max, label, token = series(0) }: { rows: readonly Rate[]; max: number; label: string; token?: Token }) {
   return (
-    <div className="rates" role="img" aria-label={`${label}: ${rows.map((r) => `${r.label} ${pct(r.rate, 1)} of ${int(r.n)}${r.few ? " (too few to read)" : ""}`).join("; ")}`}>
+    <div className="repo-rates" role="img" aria-label={`${label}: ${rows.map((r) => `${r.label} ${pct(r.rate, 1)} of ${int(r.n)}${r.few ? " (too few to read)" : ""}`).join("; ")}`}>
       {rows.map((r) => {
         const title = `${r.label}: ${pct(r.rate, 1)} of ${int(r.n)}${r.few ? ", too few to read" : ""}`;
         return (
@@ -60,7 +60,7 @@ export function RateRows({ rows, max, label, token = series(0) }: { rows: readon
           </div>
         );
       })}
-      <div className="axis" aria-hidden="true"><span /><span className="ends"><span>0%</span><span>{pct(max)}</span></span><span /></div>
+      <div className="scale" aria-hidden="true"><span /><span className="ends"><span>0%</span><span>{pct(max)}</span></span><span /></div>
     </div>
   );
 }

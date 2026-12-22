@@ -79,7 +79,7 @@ export function TopologyPage() {
                   </button>
                 ))}
                 <InfoTip label="About the kinds of link">
-                  <span className="kinds-tip">
+                  <span className="topo-kinds-tip">
                     {KINDS.map(({ kind, label, term }) => <span key={kind}><b>{label[0]?.toUpperCase()}{label.slice(1)}.</b> {define(term)}</span>)}
                     A switch hides its kind on the map and in the list of connections.
                   </span>

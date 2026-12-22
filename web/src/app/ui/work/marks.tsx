@@ -17,7 +17,7 @@ export type RepoWork = Json<"/audit/work/history.json">["repos"][number];
 
 /** Names and what each means, for one info tip beside a legend. Spans, since a tip sits inside a line of text. */
 export const Defs = ({ rows }: { rows: readonly { name: string; token?: Token; text: ReactNode }[] }) => (
-  <span className="defs">
+  <span className="work-defs">
     {rows.map((r) => <span key={r.name}>{r.token && <Dot token={r.token} />}<b>{r.name}</b>: {r.text}</span>)}
   </span>
 );
