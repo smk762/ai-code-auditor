@@ -19,6 +19,7 @@ from auditor.cost_efficiency import Work
 NOW = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
 SINCE = NOW - timedelta(days=30)
 OPUS, SONNET, HAIKU = "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"
+MEDIUM_MODEL = "claude-sonnet-5-6"  # pack_loop.TIER_MODEL["MEDIUM"]: the model MEDIUM is routed to
 RULE = "trailofbits.python.pickles-in-pytorch.pickles-in-pytorch"
 
 
@@ -208,11 +209,11 @@ def test_an_estimate_is_never_backed_money_and_never_in_a_verdict(monkeypatch) -
 def test_an_underpowered_cell_says_insufficient_with_the_n_it_needs() -> None:
     need = cost_efficiency.n_needed(0.5)
     assert 380 <= need <= 400  # two proportions, 10 points apart around 50%, 5% two-sided, 80% power
-    work = _work([*(_session(i, pid=f"a{i}", after="resolved", model=SONNET) for i in range(20)),
+    work = _work([*(_session(i, pid=f"a{i}", after="resolved", model=MEDIUM_MODEL) for i in range(20)),
                   *(_session(100 + i, pid=f"b{i}", after="open") for i in range(20))],
                  index=_index(**{f"a{i}": "resolved" for i in range(20)}, **{f"b{i}": "open" for i in range(20)}))
     (cell,) = [c for c in cost_efficiency.cheaper_model_cells(work) if c["tier"] == "MEDIUM"]
-    assert (cell["cheaper"], cell["dearer"], cell["design"]) == (SONNET, OPUS, "observational")
+    assert (cell["cheaper"], cell["dearer"], cell["design"]) == (MEDIUM_MODEL, OPUS, "observational")
     assert cell["cheaper_side"]["success_share"] == 1.0 and cell["dearer_side"]["success_share"] == 0.0
     assert cell["verdict"].startswith("insufficient (n=20 vs 20, need ")  # 100% vs 0% on 20 each is still too few
     assert cell["success_diff_interval"] is None

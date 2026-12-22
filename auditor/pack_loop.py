@@ -165,10 +165,10 @@ from auditor.validate_client import request_timeout_s
 logger = logging.getLogger(__name__)
 
 # the most capable: CRITICAL, security packs, a HIGH pack no comparison deals, and a PR whose model isn't recorded
-MODEL = "claude-opus-5-5"
-SONNET = "claude-sonnet-5-5"
+MODEL = "claude-opus-5-6"
+SONNET = "claude-sonnet-5-6"
 HAIKU = "claude-haiku-5-5"
-AGENT = "claude-code:claude-opus-5.5"
+AGENT = "claude-code:claude-opus-5.6"
 # Billing trial (2026-12): a session bills the API key from .env ("api") or the Claude Code login's plan ("plan",
 # the key dropped from its env). "trial" splits packs 50/50 by BILLING_TRIAL_SALT until BILLING_UNTIL_VAR's date,
 # then falls back to "api". Only API sessions are money, so only they go in the ledger.

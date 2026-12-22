@@ -864,8 +864,8 @@ def test_low_packs_claude_works_go_to_haiku_since_sonnets_arm_stopped():
 
 
 def test_each_model_signs_as_its_own_agent():
-    assert pack_loop.agent_for(pack_loop.MODEL) == pack_loop.AGENT == "claude-code:claude-opus-5.5"
-    assert pack_loop.agent_for(pack_loop.SONNET) == "claude-code:claude-sonnet-5.5"
+    assert pack_loop.agent_for(pack_loop.MODEL) == pack_loop.AGENT == "claude-code:claude-opus-5.6"
+    assert pack_loop.agent_for(pack_loop.SONNET) == "claude-code:claude-sonnet-5.6"
     assert pack_loop.agent_for(pack_loop.HAIKU) == "claude-code:claude-haiku-5.5"
 
 
@@ -904,7 +904,7 @@ def test_a_refused_pack_session_is_on_its_line(tmp_path, monkeypatch):
 def test_a_session_runs_on_its_routed_model_and_records_it(tmp_path, monkeypatch):
     o, seen = _work_one(tmp_path, monkeypatch, _p(severity="MEDIUM", title="Off-by-one in the page count"))
     assert seen["model"] == o.model == pack_loop.SONNET and o.tier == "sonnet"
-    assert '"claude-code:claude-sonnet-5.5"' in seen["prompt"]
+    assert '"claude-code:claude-sonnet-5.6"' in seen["prompt"]
     o, seen = _work_one(tmp_path, monkeypatch, _p(severity="MEDIUM"), model="claude-x-1-0")
     assert seen["model"] == o.model == "claude-x-1-0" and o.tier == "forced"
 
@@ -1087,7 +1087,7 @@ def test_a_session_gets_its_own_agents_work_token_never_the_shared_one(tmp_path,
         return cmd, env, env[agent_tokens.ENV_VAR]
 
     cmd, env, tok = session(pack_loop.SONNET)
-    assert agent_tokens.resolve(tok) == agent_tokens.Grant("claude-code:claude-sonnet-5.5", "work")
+    assert agent_tokens.resolve(tok) == agent_tokens.Grant("claude-code:claude-sonnet-5.6", "work")
     assert not {"AI_AUDIT_API_TOKEN", "AI_AUDIT_AUTH_CODE", "AI_AUDIT_AUTH_TOKEN", "AI_AUDIT_MERGE_TOKEN"} & set(env)
     assert shared not in " ".join(cmd) and tok not in " ".join(cmd)  # never on the command line either
     settings = Path(cmd[cmd.index("--settings") + 1])
@@ -1100,7 +1100,7 @@ def test_a_session_gets_its_own_agents_work_token_never_the_shared_one(tmp_path,
     assert oct(settings.stat().st_mode & 0o777) == "0o600"
     assert session(pack_loop.SONNET)[2] == tok  # the same agent keeps its token
     opus = session(pack_loop.MODEL)[2]
-    assert opus != tok and agent_tokens.resolve(opus).agent == "claude-code:claude-opus-5.5"
+    assert opus != tok and agent_tokens.resolve(opus).agent == "claude-code:claude-opus-5.6"
     agent_tokens.revoke(sha_prefix=agent_tokens.digest(tok))  # a person cut it off: the next session gets a new one
     fresh = session(pack_loop.SONNET)[2]
     assert fresh != tok and agent_tokens.resolve(fresh).scope == "work"
@@ -1113,7 +1113,7 @@ def test_with_no_agent_token_to_give_a_session_does_not_start(tmp_path, monkeypa
     agent_tokens.path().write_text("tokens: [unclosed")  # can't mint into a file it can't read
     monkeypatch.setattr(pack_loop, "_run_group", lambda *a, **kw: pytest.fail("a session started without a token"))
     res = pack_loop.run_session("claude", "p", tmp_path, budget_usd=1, billing="plan")
-    assert res["is_error"] and res["result"].startswith("no agent token for claude-code:claude-opus-5.5")
+    assert res["is_error"] and res["result"].startswith("no agent token for claude-code:claude-opus-5.6")
 
 
 def test_after_a_plan_usage_refusal_the_night_skips_plan_packs_but_not_api_ones(tmp_path, monkeypatch):

@@ -124,6 +124,8 @@ USER_SUITE_FILE = '"${XDG_CONFIG_HOME:-$HOME/.config}/argus/suite.env"'  # as th
 # switch; it never asks for a token of its own (a Cursor session on cursor:composer did, since nothing named which
 # models were meant). To list a model, a person adds it here and issues its token with `agent-token add --suite-line`.
 LISTED_MODELS: tuple[tuple[str, str, str], ...] = (
+    ("Claude Opus 5.6 in Claude Code", "claude-code:claude-opus-5.6", "AUDIT_WORK_OPUS_5_6"),
+    ("Claude Sonnet 5.6 in Claude Code", "claude-code:claude-sonnet-5.6", "AUDIT_WORK_SONNET_5_6"),
     ("Claude Opus 5.5 in Claude Code", "claude-code:claude-opus-5.5", "AUDIT_WORK_OPUS"),
     ("Claude Sonnet 5.5 in Claude Code", "claude-code:claude-sonnet-5.5", "AUDIT_WORK_SONNET"),
     ("Claude Haiku 5.5 in Claude Code", "claude-code:claude-haiku-5.5", "AUDIT_WORK_HAIKU"),
@@ -602,6 +604,9 @@ def suite_var(agent: str, scope: str) -> str:
         return JOB_ENV_VAR
     tool, _, model = agent.partition(":")
     if tool == "claude-code" and scope == "work":
+        for _, aid, var in LISTED_MODELS:  # a listed model's own line first: two Opus versions hold two lines
+            if aid == agent:
+                return var
         for _, aid, var in LISTED_MODELS:
             if aid.startswith("claude-code:") and var.rsplit("_", 1)[1].lower() in model:
                 return var
