@@ -291,6 +291,10 @@ def run(review_plan: Plan | None = None) -> None:
         logger.info("autonomy: %s", refresh_autonomy(cfg.output_dir))
         # The stored action record and per-agent usage (#546): the API serves these files, never builds them.
         logger.info("action record: %s", refresh_usage_store(cfg.output_dir))
+    # What each model of the finders mix found (#1636): only a person and the API read it.
+    from auditor.finder_report import refresh_quietly as refresh_finders
+
+    logger.info("finder models: %s", refresh_finders(cfg.output_dir))
     # Gates last: they read the fresh metrics. The seeded-defect eval re-runs when it's a week old (#63).
     from auditor.trust_eval import evaluate_quietly
 

@@ -543,6 +543,13 @@ class SpendLedger:
                 (ts, every_profile, self.scope()),
             ).fetchall()
 
+    def lane_costs(self, lane: str, since: float, until: float) -> list[tuple[str | None, float]]:
+        """(request key, USD) of *lane*'s rows in [since, until), this profile's. A synchronous call may have no key."""
+        with self._lock:
+            return self._conn.execute(
+                "SELECT request_key, cost_usd FROM spend WHERE lane = ? AND ts >= ? AND ts < ? AND profile = ?",
+                (lane, since, until, self.scope())).fetchall()
+
     def summary(self) -> dict[str, Any]:
         with self._lock:
             rows = self._conn.execute(

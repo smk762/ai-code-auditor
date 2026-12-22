@@ -38,6 +38,7 @@ SYNC_CALLERS: dict[str, str] = {
     "scripts/judge_eval.py::_main": PROMPT_ONLY,
     "scripts/model_eval_round2.py::main.client_for": PROMPT_ONLY,
     "scripts/overflow_eval.py::public_prompts.take": PROMPT_ONLY,
+    "auditor/finder_paired.py::price": PROMPT_ONLY,
     # probes
     "auditor/merge_hook.py::model_unhealthy": "health check: count_tokens, free",
     "auditor/watchdog.py::_scan_probe": "health check: count_tokens, free",

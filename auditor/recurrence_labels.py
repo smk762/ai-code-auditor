@@ -256,6 +256,8 @@ def save_label(pair_id: str, label: str, *, output_dir: str | Path, path: Path |
     round, for a recheck). Locked, so two tabs can't drop each other's labels."""
     import fcntl
 
+    from argus_cortex.fs import safe_join
+
     from auditor.fsutil import atomic_write_text
 
     if label and label not in LABEL_CHOICES:
@@ -268,7 +270,8 @@ def save_label(pair_id: str, label: str, *, output_dir: str | Path, path: Path |
         raise KeyError(pair_id)
     target = path or labels_path(round_)
     target.parent.mkdir(parents=True, exist_ok=True)
-    with open(target.with_name(f".{target.name}.lock"), "w") as lock:
+    lock_path = safe_join(target.parent, f".{target.name}.lock", label="labels lock")
+    with lock_path.open("w", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             data = json.loads(target.read_text(encoding="utf-8"))

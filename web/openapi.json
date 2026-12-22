@@ -4540,6 +4540,52 @@
         "title": "CostSource",
         "type": "object"
       },
+      "CountedShare": {
+        "additionalProperties": false,
+        "properties": {
+          "interval": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval"
+          },
+          "k": {
+            "title": "K",
+            "type": "integer"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share"
+          }
+        },
+        "required": [
+          "k",
+          "n",
+          "share",
+          "interval"
+        ],
+        "title": "CountedShare",
+        "type": "object"
+      },
       "Counts": {
         "additionalProperties": false,
         "properties": {
@@ -5335,6 +5381,36 @@
         "title": "Decision",
         "type": "object"
       },
+      "DecisionSpeed": {
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "title": "Days",
+            "type": "integer"
+          },
+          "decided_in_time": {
+            "$ref": "#/components/schemas/CountedShare"
+          },
+          "median_days": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Days"
+          }
+        },
+        "required": [
+          "days",
+          "decided_in_time",
+          "median_days"
+        ],
+        "title": "DecisionSpeed",
+        "type": "object"
+      },
       "DecisionWithdrawn": {
         "additionalProperties": false,
         "properties": {
@@ -5426,6 +5502,91 @@
           "settings"
         ],
         "title": "Defines",
+        "type": "object"
+      },
+      "DelegatedUnits": {
+        "additionalProperties": false,
+        "properties": {
+          "handed_over": {
+            "title": "Handed Over",
+            "type": "integer"
+          },
+          "taken_confirmed": {
+            "title": "Taken Confirmed",
+            "type": "integer"
+          },
+          "taken_new_packs": {
+            "title": "Taken New Packs",
+            "type": "integer"
+          },
+          "taken_on": {
+            "title": "Taken On",
+            "type": "integer"
+          },
+          "taken_reviewed": {
+            "title": "Taken Reviewed",
+            "type": "integer"
+          },
+          "why": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Why",
+            "type": "object"
+          }
+        },
+        "required": [
+          "handed_over",
+          "why",
+          "taken_on",
+          "taken_reviewed",
+          "taken_new_packs",
+          "taken_confirmed"
+        ],
+        "title": "DelegatedUnits",
+        "type": "object"
+      },
+      "DollarsPer": {
+        "additionalProperties": false,
+        "properties": {
+          "interval": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval"
+          },
+          "usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd"
+          }
+        },
+        "required": [
+          "usd",
+          "interval"
+        ],
+        "title": "DollarsPer",
         "type": "object"
       },
       "DraftPr": {
@@ -6509,6 +6670,30 @@
         "title": "Facet",
         "type": "object"
       },
+      "FactorBalance": {
+        "additionalProperties": false,
+        "properties": {
+          "difference": {
+            "title": "Difference",
+            "type": "number"
+          },
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "off": {
+            "title": "Off",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "difference",
+          "group",
+          "off"
+        ],
+        "title": "FactorBalance",
+        "type": "object"
+      },
       "Feedback": {
         "additionalProperties": false,
         "properties": {
@@ -6594,6 +6779,552 @@
           "exercises_rate"
         ],
         "title": "Fidelity",
+        "type": "object"
+      },
+      "FinderArm": {
+        "additionalProperties": false,
+        "properties": {
+          "balance": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FactorBalance"
+            },
+            "title": "Balance",
+            "type": "object"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/FinderCost"
+          },
+          "delegated": {
+            "$ref": "#/components/schemas/DelegatedUnits"
+          },
+          "findings": {
+            "$ref": "#/components/schemas/FinderFindings"
+          },
+          "judged_by": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Judged By",
+            "type": "object"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "others": {
+            "$ref": "#/components/schemas/JudgedPacks"
+          },
+          "own": {
+            "$ref": "#/components/schemas/JudgedPacks"
+          },
+          "packs": {
+            "$ref": "#/components/schemas/FinderPacks"
+          },
+          "share_pct": {
+            "title": "Share Pct",
+            "type": "number"
+          },
+          "speed": {
+            "$ref": "#/components/schemas/DecisionSpeed"
+          },
+          "units": {
+            "$ref": "#/components/schemas/FinderUnits"
+          }
+        },
+        "required": [
+          "model",
+          "share_pct",
+          "units",
+          "delegated",
+          "findings",
+          "packs",
+          "cost",
+          "speed",
+          "judged_by",
+          "own",
+          "others",
+          "balance"
+        ],
+        "title": "FinderArm",
+        "type": "object"
+      },
+      "FinderCost": {
+        "additionalProperties": false,
+        "properties": {
+          "per_confirmed": {
+            "$ref": "#/components/schemas/DollarsPer"
+          },
+          "per_finding": {
+            "$ref": "#/components/schemas/DollarsPer"
+          },
+          "per_unit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Per Unit"
+          },
+          "usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usd"
+          }
+        },
+        "required": [
+          "usd",
+          "per_unit",
+          "per_finding",
+          "per_confirmed"
+        ],
+        "title": "FinderCost",
+        "type": "object"
+      },
+      "FinderFindings": {
+        "additionalProperties": false,
+        "properties": {
+          "by_severity": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Severity",
+            "type": "object"
+          },
+          "per_100_units": {
+            "$ref": "#/components/schemas/PerHundred"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "by_severity",
+          "per_100_units"
+        ],
+        "title": "FinderFindings",
+        "type": "object"
+      },
+      "FinderMeasure": {
+        "additionalProperties": false,
+        "properties": {
+          "a": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "A"
+          },
+          "b": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "B"
+          },
+          "covers": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Covers"
+          },
+          "detectable": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detectable"
+          },
+          "gap": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap"
+          },
+          "interval": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "number"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval"
+          },
+          "n_a": {
+            "title": "N A",
+            "type": "integer"
+          },
+          "n_b": {
+            "title": "N B",
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "better",
+              "worse",
+              "not_enough_data"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "why": {
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "a",
+          "b",
+          "n_a",
+          "n_b",
+          "gap",
+          "interval",
+          "detectable",
+          "covers",
+          "why"
+        ],
+        "title": "FinderMeasure",
+        "type": "object"
+      },
+      "FinderPacks": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "title": "Confirmed",
+            "type": "integer"
+          },
+          "confirmed_medium_up": {
+            "title": "Confirmed Medium Up",
+            "type": "integer"
+          },
+          "confirmed_per_100_units": {
+            "$ref": "#/components/schemas/PerHundred"
+          },
+          "confirmed_share": {
+            "$ref": "#/components/schemas/CountedShare"
+          },
+          "decided_share": {
+            "$ref": "#/components/schemas/CountedShare"
+          },
+          "false_positive": {
+            "title": "False Positive",
+            "type": "integer"
+          },
+          "fixed": {
+            "title": "Fixed",
+            "type": "integer"
+          },
+          "new": {
+            "title": "New",
+            "type": "integer"
+          },
+          "no_verdict": {
+            "title": "No Verdict",
+            "type": "integer"
+          },
+          "undecided": {
+            "title": "Undecided",
+            "type": "integer"
+          },
+          "wrong": {
+            "title": "Wrong",
+            "type": "integer"
+          },
+          "wrong_share": {
+            "$ref": "#/components/schemas/CountedShare"
+          }
+        },
+        "required": [
+          "new",
+          "confirmed",
+          "fixed",
+          "wrong",
+          "no_verdict",
+          "undecided",
+          "false_positive",
+          "confirmed_medium_up",
+          "decided_share",
+          "confirmed_share",
+          "wrong_share",
+          "confirmed_per_100_units"
+        ],
+        "title": "FinderPacks",
+        "type": "object"
+      },
+      "FinderPair": {
+        "additionalProperties": false,
+        "properties": {
+          "a": {
+            "title": "A",
+            "type": "string"
+          },
+          "adjusted_for": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Adjusted For",
+            "type": "array"
+          },
+          "b": {
+            "title": "B",
+            "type": "string"
+          },
+          "measures": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FinderMeasure"
+            },
+            "title": "Measures",
+            "type": "object"
+          },
+          "nights": {
+            "$ref": "#/components/schemas/SharedNights"
+          },
+          "verdict": {
+            "enum": [
+              "better",
+              "worse",
+              "not_enough_data"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "a",
+          "b",
+          "adjusted_for",
+          "nights",
+          "measures",
+          "verdict"
+        ],
+        "title": "FinderPair",
+        "type": "object"
+      },
+      "FinderSpend": {
+        "additionalProperties": false,
+        "properties": {
+          "closed_repos": {
+            "title": "Closed Repos",
+            "type": "number"
+          },
+          "not_matched": {
+            "title": "Not Matched",
+            "type": "number"
+          },
+          "own": {
+            "title": "Own",
+            "type": "number"
+          },
+          "reviewed_again": {
+            "title": "Reviewed Again",
+            "type": "number"
+          },
+          "taken_on": {
+            "title": "Taken On",
+            "type": "number"
+          }
+        },
+        "required": [
+          "own",
+          "taken_on",
+          "closed_repos",
+          "reviewed_again",
+          "not_matched"
+        ],
+        "title": "FinderSpend",
+        "type": "object"
+      },
+      "FinderUnits": {
+        "additionalProperties": false,
+        "properties": {
+          "asked_again": {
+            "title": "Asked Again",
+            "type": "integer"
+          },
+          "closed_left_out": {
+            "title": "Closed Left Out",
+            "type": "integer"
+          },
+          "dealt": {
+            "title": "Dealt",
+            "type": "integer"
+          },
+          "deferred_ever": {
+            "title": "Deferred Ever",
+            "type": "integer"
+          },
+          "nights": {
+            "title": "Nights",
+            "type": "integer"
+          },
+          "nights_deferred": {
+            "title": "Nights Deferred",
+            "type": "integer"
+          },
+          "not_reviewed": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Not Reviewed",
+            "type": "object"
+          },
+          "reviewed": {
+            "title": "Reviewed",
+            "type": "integer"
+          },
+          "reviewed_share": {
+            "$ref": "#/components/schemas/CountedShare"
+          },
+          "why": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Why",
+            "type": "object"
+          }
+        },
+        "required": [
+          "dealt",
+          "closed_left_out",
+          "nights",
+          "reviewed",
+          "reviewed_share",
+          "not_reviewed",
+          "deferred_ever",
+          "asked_again",
+          "nights_deferred",
+          "why"
+        ],
+        "title": "FinderUnits",
+        "type": "object"
+      },
+      "Finders": {
+        "additionalProperties": false,
+        "properties": {
+          "arms": {
+            "items": {
+              "$ref": "#/components/schemas/FinderArm"
+            },
+            "title": "Arms",
+            "type": "array"
+          },
+          "from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "From"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "hunt": {
+            "$ref": "#/components/schemas/HuntTurns"
+          },
+          "limits": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Limits",
+            "type": "array"
+          },
+          "measures": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Measures",
+            "type": "object"
+          },
+          "missing": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing",
+            "type": "array"
+          },
+          "mix": {
+            "title": "Mix",
+            "type": "string"
+          },
+          "pairs": {
+            "items": {
+              "$ref": "#/components/schemas/FinderPair"
+            },
+            "title": "Pairs",
+            "type": "array"
+          },
+          "spend": {
+            "$ref": "#/components/schemas/FinderSpend"
+          },
+          "to": {
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "generated_at",
+          "mix",
+          "from",
+          "to",
+          "missing",
+          "arms",
+          "spend",
+          "pairs",
+          "measures",
+          "hunt",
+          "limits"
+        ],
+        "title": "Finders",
         "type": "object"
       },
       "FindingDetail": {
@@ -9383,6 +10114,28 @@
         "title": "HourSpend",
         "type": "object"
       },
+      "HuntTurns": {
+        "additionalProperties": false,
+        "properties": {
+          "tasks": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Tasks",
+            "type": "object"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tasks",
+          "text"
+        ],
+        "title": "HuntTurns",
+        "type": "object"
+      },
       "IdentityRule": {
         "additionalProperties": false,
         "properties": {
@@ -9747,6 +10500,30 @@
           "rotate_grace_hours"
         ],
         "title": "IssueChoices",
+        "type": "object"
+      },
+      "JudgedPacks": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmed": {
+            "title": "Confirmed",
+            "type": "integer"
+          },
+          "fixed": {
+            "title": "Fixed",
+            "type": "integer"
+          },
+          "wrong": {
+            "title": "Wrong",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "confirmed",
+          "fixed",
+          "wrong"
+        ],
+        "title": "JudgedPacks",
         "type": "object"
       },
       "Jump": {
@@ -14704,6 +15481,47 @@
           "by_status"
         ],
         "title": "Patterns",
+        "type": "object"
+      },
+      "PerHundred": {
+        "additionalProperties": false,
+        "properties": {
+          "interval": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interval"
+          },
+          "n": {
+            "title": "N",
+            "type": "integer"
+          },
+          "rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate"
+          }
+        },
+        "required": [
+          "n",
+          "rate",
+          "interval"
+        ],
+        "title": "PerHundred",
         "type": "object"
       },
       "Persistence": {
@@ -20766,6 +21584,30 @@
           "meaning"
         ],
         "title": "Setting",
+        "type": "object"
+      },
+      "SharedNights": {
+        "additionalProperties": false,
+        "properties": {
+          "a": {
+            "title": "A",
+            "type": "integer"
+          },
+          "b": {
+            "title": "B",
+            "type": "integer"
+          },
+          "shared": {
+            "title": "Shared",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "a",
+          "b",
+          "shared"
+        ],
+        "title": "SharedNights",
         "type": "object"
       },
       "Sighting": {
@@ -32725,6 +33567,28 @@
           }
         },
         "summary": "Get Trust Evidence Json",
+        "tags": [
+          "ui"
+        ]
+      }
+    },
+    "/audit/trust/finders.json": {
+      "get": {
+        "description": "What each model of the finders mix found in the batch review (#1636, ``auditor/finder_report.py``): units\nreviewed and deferred, findings, what became of them and cost, each rate with its n and 95% interval; per pair of\nmodels better, worse or not_enough_data. The report the nightly audit or ``ai-audit mix report`` stored.",
+        "operationId": "get_trust_finders_json_audit_trust_finders_json_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Finders"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Trust Finders Json",
         "tags": [
           "ui"
         ]

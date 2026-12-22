@@ -1606,6 +1606,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit/trust/finders.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Trust Finders Json
+         * @description What each model of the finders mix found in the batch review (#1636, ``auditor/finder_report.py``): units
+         *     reviewed and deferred, findings, what became of them and cost, each rate with its n and 95% interval; per pair of
+         *     models better, worse or not_enough_data. The report the nightly audit or ``ai-audit mix report`` stored.
+         */
+        get: operations["get_trust_finders_json_audit_trust_finders_json_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/audit/trust/flow.json": {
         parameters: {
             query?: never;
@@ -3684,6 +3706,17 @@ export interface components {
             /** Window Days */
             window_days: number | null;
         };
+        /** CountedShare */
+        CountedShare: {
+            /** Interval */
+            interval: number[] | null;
+            /** K */
+            k: number;
+            /** N */
+            n: number;
+            /** Share */
+            share: number | null;
+        };
         /** Counts */
         Counts: {
             /** Calls */
@@ -3930,6 +3963,14 @@ export interface components {
             /** Unit */
             unit: string;
         };
+        /** DecisionSpeed */
+        DecisionSpeed: {
+            /** Days */
+            days: number;
+            decided_in_time: components["schemas"]["CountedShare"];
+            /** Median Days */
+            median_days: number | null;
+        };
         /** DecisionWithdrawn */
         DecisionWithdrawn: {
             /** Decision */
@@ -3954,6 +3995,30 @@ export interface components {
             /** Tiers */
             tiers: components["schemas"]["TierRule"][];
             unit: components["schemas"]["TextItem"];
+        };
+        /** DelegatedUnits */
+        DelegatedUnits: {
+            /** Handed Over */
+            handed_over: number;
+            /** Taken Confirmed */
+            taken_confirmed: number;
+            /** Taken New Packs */
+            taken_new_packs: number;
+            /** Taken On */
+            taken_on: number;
+            /** Taken Reviewed */
+            taken_reviewed: number;
+            /** Why */
+            why: {
+                [key: string]: number;
+            };
+        };
+        /** DollarsPer */
+        DollarsPer: {
+            /** Interval */
+            interval: (number | null)[] | null;
+            /** Usd */
+            usd: number | null;
         };
         /** DraftPr */
         DraftPr: {
@@ -4281,6 +4346,15 @@ export interface components {
             /** Facet */
             facet: string;
         };
+        /** FactorBalance */
+        FactorBalance: {
+            /** Difference */
+            difference: number;
+            /** Group */
+            group: string;
+            /** Off */
+            off: boolean;
+        };
         /** Feedback */
         Feedback: {
             /** Agent */
@@ -4313,6 +4387,180 @@ export interface components {
              * @enum {string}
              */
             status: "insufficient" | "measured";
+        };
+        /** FinderArm */
+        FinderArm: {
+            /** Balance */
+            balance: {
+                [key: string]: components["schemas"]["FactorBalance"];
+            };
+            cost: components["schemas"]["FinderCost"];
+            delegated: components["schemas"]["DelegatedUnits"];
+            findings: components["schemas"]["FinderFindings"];
+            /** Judged By */
+            judged_by: {
+                [key: string]: number;
+            };
+            /** Model */
+            model: string;
+            others: components["schemas"]["JudgedPacks"];
+            own: components["schemas"]["JudgedPacks"];
+            packs: components["schemas"]["FinderPacks"];
+            /** Share Pct */
+            share_pct: number;
+            speed: components["schemas"]["DecisionSpeed"];
+            units: components["schemas"]["FinderUnits"];
+        };
+        /** FinderCost */
+        FinderCost: {
+            per_confirmed: components["schemas"]["DollarsPer"];
+            per_finding: components["schemas"]["DollarsPer"];
+            /** Per Unit */
+            per_unit: number | null;
+            /** Usd */
+            usd: number | null;
+        };
+        /** FinderFindings */
+        FinderFindings: {
+            /** By Severity */
+            by_severity: {
+                [key: string]: number;
+            };
+            per_100_units: components["schemas"]["PerHundred"];
+            /** Total */
+            total: number;
+        };
+        /** FinderMeasure */
+        FinderMeasure: {
+            /** A */
+            a: number | null;
+            /** B */
+            b: number | null;
+            /** Covers */
+            covers: number | null;
+            /** Detectable */
+            detectable: number | null;
+            /** Gap */
+            gap: number | null;
+            /** Interval */
+            interval: (number | null)[] | null;
+            /** N A */
+            n_a: number;
+            /** N B */
+            n_b: number;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "better" | "worse" | "not_enough_data";
+            /** Why */
+            why: string;
+        };
+        /** FinderPacks */
+        FinderPacks: {
+            /** Confirmed */
+            confirmed: number;
+            /** Confirmed Medium Up */
+            confirmed_medium_up: number;
+            confirmed_per_100_units: components["schemas"]["PerHundred"];
+            confirmed_share: components["schemas"]["CountedShare"];
+            decided_share: components["schemas"]["CountedShare"];
+            /** False Positive */
+            false_positive: number;
+            /** Fixed */
+            fixed: number;
+            /** New */
+            new: number;
+            /** No Verdict */
+            no_verdict: number;
+            /** Undecided */
+            undecided: number;
+            /** Wrong */
+            wrong: number;
+            wrong_share: components["schemas"]["CountedShare"];
+        };
+        /** FinderPair */
+        FinderPair: {
+            /** A */
+            a: string;
+            /** Adjusted For */
+            adjusted_for: string[];
+            /** B */
+            b: string;
+            /** Measures */
+            measures: {
+                [key: string]: components["schemas"]["FinderMeasure"];
+            };
+            nights: components["schemas"]["SharedNights"];
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "better" | "worse" | "not_enough_data";
+        };
+        /** FinderSpend */
+        FinderSpend: {
+            /** Closed Repos */
+            closed_repos: number;
+            /** Not Matched */
+            not_matched: number;
+            /** Own */
+            own: number;
+            /** Reviewed Again */
+            reviewed_again: number;
+            /** Taken On */
+            taken_on: number;
+        };
+        /** FinderUnits */
+        FinderUnits: {
+            /** Asked Again */
+            asked_again: number;
+            /** Closed Left Out */
+            closed_left_out: number;
+            /** Dealt */
+            dealt: number;
+            /** Deferred Ever */
+            deferred_ever: number;
+            /** Nights */
+            nights: number;
+            /** Nights Deferred */
+            nights_deferred: number;
+            /** Not Reviewed */
+            not_reviewed: {
+                [key: string]: number;
+            };
+            /** Reviewed */
+            reviewed: number;
+            reviewed_share: components["schemas"]["CountedShare"];
+            /** Why */
+            why: {
+                [key: string]: number;
+            };
+        };
+        /** Finders */
+        Finders: {
+            /** Arms */
+            arms: components["schemas"]["FinderArm"][];
+            /** From */
+            from: string | null;
+            /** Generated At */
+            generated_at: string;
+            hunt: components["schemas"]["HuntTurns"];
+            /** Limits */
+            limits: string[];
+            /** Measures */
+            measures: {
+                [key: string]: string;
+            };
+            /** Missing */
+            missing: string[];
+            /** Mix */
+            mix: string;
+            /** Pairs */
+            pairs: components["schemas"]["FinderPair"][];
+            spend: components["schemas"]["FinderSpend"];
+            /** To */
+            to: string;
         };
         /** FindingDetail */
         FindingDetail: {
@@ -5172,6 +5420,15 @@ export interface components {
             /** Top Lane */
             top_lane: string;
         };
+        /** HuntTurns */
+        HuntTurns: {
+            /** Tasks */
+            tasks: {
+                [key: string]: number;
+            };
+            /** Text */
+            text: string;
+        };
         /** IdentityRule */
         IdentityRule: {
             /** How */
@@ -5279,6 +5536,15 @@ export interface components {
             scopes: ("read" | "work" | "admin")[];
             /** Tools */
             tools: string[];
+        };
+        /** JudgedPacks */
+        JudgedPacks: {
+            /** Confirmed */
+            confirmed: number;
+            /** Fixed */
+            fixed: number;
+            /** Wrong */
+            wrong: number;
         };
         /** Jump */
         Jump: {
@@ -6770,6 +7036,15 @@ export interface components {
             };
             /** Patterns */
             patterns: components["schemas"]["Pattern"][] | null;
+        };
+        /** PerHundred */
+        PerHundred: {
+            /** Interval */
+            interval: number[] | null;
+            /** N */
+            n: number;
+            /** Rate */
+            rate: number | null;
         };
         /** Persistence */
         Persistence: {
@@ -8675,6 +8950,15 @@ export interface components {
             value: string | number | boolean | unknown[] | {
                 [key: string]: unknown;
             } | null;
+        };
+        /** SharedNights */
+        SharedNights: {
+            /** A */
+            a: number;
+            /** B */
+            b: number;
+            /** Shared */
+            shared: number;
         };
         /**
          * Sighting
@@ -13421,6 +13705,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TrustEvidence"];
+                };
+            };
+        };
+    };
+    get_trust_finders_json_audit_trust_finders_json_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Finders"];
                 };
             };
         };
