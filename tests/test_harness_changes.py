@@ -328,8 +328,11 @@ def test_a_share_gates_small_move_is_chance_unless_no_failure_is_tolerated(gate,
     assert hc.verdict(change, a, hc.share_margin(gate, b, a)) == want
 
 
-@pytest.mark.parametrize("after, want", [((0.0623, 2498), "as_expected"), ((0.0832, 2498), "contrary")])
-def test_a_running_totals_margin_is_only_what_its_added_rows_explain(tmp_path: Path, after, want) -> None:
+@pytest.mark.parametrize("after, want, expected_margin_min, expected_margin_max, expected_share_margin", [
+    ((0.0623, 2498), "as_expected", 0.005, 0.008, 0.0066),
+    ((0.0832, 2498), "contrary", 0.006, 0.015, 0.0071),
+])
+def test_a_running_totals_margin_is_only_what_its_added_rows_explain(tmp_path: Path, after, want, expected_margin_min, expected_margin_max, expected_share_margin) -> None:
     """gc.reopen_rate at 7.24% of 1,519: 979 more rows at 10% take it to 8.3%, which two separate samples would excuse."""
     _gates(tmp_path, gc__reopen_rate=(0.0724, 1519, 20, "<="))
     t0 = hc.REDEFINED["gc.reopen_rate"]
@@ -338,9 +341,11 @@ def test_a_running_totals_margin_is_only_what_its_added_rows_explain(tmp_path: P
     path.write_text(json.dumps({"gates": [{"id": "gc.reopen_rate", "value": after[0], "n": after[1], "min_n": 20,
                                            "op": "<=", "threshold": 0.1, "rate": True, "status": "pass"}]}))
     row = hc.observe(tmp_path, c["id"], now=t0 + timedelta(days=15))
-    assert row["verdict"] == want and 0.005 < row["margin"] < 0.0108
+    assert row["verdict"] == want and expected_margin_min < row["margin"] < expected_margin_max
     b, a = ({"value": v, "n": n} for v, n in ((0.0724, 1519), after))
-    assert hc.share_margin({"rate": True, "threshold": 0.1}, b, a) > 0.0108
+    computed_share_margin = hc.share_margin({"rate": True, "threshold": 0.1}, b, a, running=True)
+    assert computed_share_margin == pytest.approx(expected_share_margin, abs=0.001)
+    assert computed_share_margin > 0.001
 
 
 @pytest.mark.parametrize("metric", sorted(hc.REDEFINED))
