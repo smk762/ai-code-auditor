@@ -910,6 +910,20 @@ def _gemini_parts(mine: list[_Candidate]) -> list[list[dict[str, Any]]]:
     return [p for p in parts if p]
 
 
+_FENCED = re.compile(r"\A```\w*\s(.*)```\Z", re.DOTALL)
+
+
+def _grok_answered(text: str, unit: CodeUnit) -> bool:
+    """Whether a Grok reply is a review: it holds a finding, or it is an empty array and nothing else. The parser also
+    takes the brackets in "I'll open items[0] first" for an array, and an early stop would pass for a clean unit."""
+    if _parse_findings_json(text, unit):
+        return True
+    whole = text.strip()
+    if fenced := _FENCED.match(whole):
+        whole = fenced[1]
+    return "".join(whole.split()) == "[]"
+
+
 def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
     """Review *mine* with single calls, :data:`XAI_WORKERS` at a time, until they are done or the model is out: its share
     of the night is spent, it is refused, or ``FAILURES_IN_A_ROW`` calls in a row failed. Returns the units it then has
@@ -951,7 +965,7 @@ def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
             try:
                 return outside_models.xai_review(c.arm.model, c.arm.effort, c.unit.repo, c.prompt, lane=LANE,
                                                  note=c.unit.repo, review_key=c.key,
-                                                 readable=lambda text: _parse_findings_json(text, c.unit) is not None)
+                                                 readable=lambda text: _grok_answered(text, c.unit))
             except BudgetExceeded as exc:  # refused here, before it was sent
                 refusal = exc
             finally:
@@ -991,7 +1005,7 @@ def _review_xai(mine: list[_Candidate], night: _Night) -> list[_Candidate]:
                 if reason and not stop:
                     out(c.arm, reason, why)
             return
-        ok = _parse_findings_json(got.text, c.unit) is not None
+        ok = _grok_answered(got.text, c.unit)
         if ok:
             night.cache.put(c.key, c.arm.model, got.text)
         with lock:
