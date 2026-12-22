@@ -173,20 +173,26 @@ def _files(git_dir: Path, *args: str) -> list[str]:
 
 def _patch_id(git_dir: Path, sha: str) -> str | None:
     """Stable patch-id of *sha*'s change, ``""`` for an empty commit, or ``None`` when git fails or
-    the diff has no patch-id (merge commit, mode change, empty file)."""
+    the diff has no patch-id (merge commit, mode change, empty file). A hung or undecodable
+    ``patch-id`` returns ``""`` (not fatal; message fallback still runs)."""
     shown = _git(git_dir, "diff-tree", "-r", "-p", "--binary", "--root", "--no-ext-diff", sha)
-    if shown.returncode != 0 or not shown.stdout.strip():
+    if shown.returncode != 0:
         return None
-    r = subprocess.run(["git", "patch-id", "--stable"], input=shown.stdout, capture_output=True, text=True,
-                       timeout=120, check=False, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
+    # An empty commit prints nothing, or only its sha, depending on git. Either is "", so a hung
+    # patch-id on a sibling still falls back to messages. A merge prints nothing without -m/-c/--cc
+    # and stays unidentifiable (None), as do non-empty diffs patch-id cannot hash.
+    if not shown.stdout.strip() or len(shown.stdout.splitlines()) <= 1:
+        parents = _git(git_dir, "rev-list", "--parents", "-n", "1", sha).stdout.split()
+        return "" if 1 <= len(parents) <= 2 else None
+    try:
+        r = subprocess.run(["git", "patch-id", "--stable"], input=shown.stdout, capture_output=True, text=True,
+                           timeout=120, check=False, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"})
+    except (subprocess.TimeoutExpired, UnicodeDecodeError):
+        return ""  # hung or undecodable: not fatal; "" keeps message fallback, same as an empty commit
     if r.returncode != 0:
         return None
     parts = r.stdout.split()
-    if parts:
-        return parts[0]
-    # An empty commit (--allow-empty) prints only its sha; non-empty diffs without a patch-id
-    # (e.g. a pure mode change or empty-file add) are unidentifiable -> None.
-    return "" if len(shown.stdout.splitlines()) <= 1 else None
+    return parts[0] if parts else None
 
 
 def _commit_message(git_dir: Path, sha: str) -> str:

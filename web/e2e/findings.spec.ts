@@ -81,10 +81,16 @@ test("the run's change is a tile each, the bars' numbers are behind View data, a
   await expect(page.getByRole("tooltip").filter({ hasText: "is not known to be fixed" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("img", { name: /^Findings after each of the last 10 runs, oldest first: 106, / })).toBeVisible();
-  await expect(page.getByRole("img", { name: "open 24, claimed 6, in progress 6, unverified 6, resolved 6, wontfix 6, no pack 6" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "open 24, in flight 12, unverified 6, resolved 6, wontfix 6, no pack 6" })).toBeVisible();
   await page.getByRole("columnheader", { name: "Type" }).getByRole("button", { name: "About type" }).focus();
   await expect(page.getByRole("tooltip").filter({ hasText: "What sort of problem a finding is" })).toBeVisible();
-  await page.getByRole("button", { name: "View data" }).click();
+  // the bar draws claimed and in progress as one; the table keeps them apart
+  await page.getByRole("region", { name: "List" }).getByRole("button", { name: "View data" }).click();
+  await expect(page).toHaveURL(/\?data=packs$/);
+  await expect(page.getByRole("dialog", { name: "Packs of the findings that match" }).locator("tbody tr")).toHaveText([
+    "openopen24", "claimedin flight6", "in progressin flight6", "unverifiedunverified6", "resolvedresolved6", "wontfixwontfix6", "obsoleteobsolete0", "no packno pack6"]);
+  await closeData(page);
+  await page.getByRole("button", { name: "View data" }).first().click();
   await expect(page).toHaveURL(/\?data=matrix$/);
   const dialog = page.getByRole("dialog", { name: "Severity by repo" });
   await expect(dialog.locator("tbody tr").first().locator("td")).toHaveText(["forge", "2", "4", "5", "5", "1", "17", "±0", "no", "3"]);
@@ -200,7 +206,7 @@ test("the trend narrows to a repo and its runs open the list", async ({ page }) 
   await expect(page.getByRole("img", { name: /Findings per run for all repos/ })).toBeVisible();
   await expect(page.getByText("+14 from 1 repo scanned for the first time").first()).toBeVisible();
   await expect(page.getByText("partial scan")).toBeVisible(); // the legend names the mark over a run that skipped files
-  const runs = page.locator(".card").filter({ hasText: "Open findings" }).getByRole("button", { name: "View data" });
+  const runs = page.locator(".card").filter({ hasText: "Open findings" }).getByRole("button", { name: "View data" }).first();
   await runs.click();
   const dialog = page.getByRole("dialog", { name: "Run by run" });
   await expect(dialog.locator("tbody tr")).toHaveCount(10);
@@ -222,10 +228,10 @@ test("the trend stacks by repo on request, with a column per repo behind it", as
   await expect(page.getByRole("img", { name: /Findings per run for all repos, by repo/ })).toBeVisible();
   await expect(page.locator(".legend").first()).toContainText("quarry");
   await expect(page.locator(".legend").first()).not.toContainText("resolved, waiting"); // hatching is a severity's
-  await page.locator(".card").filter({ hasText: "Open findings" }).getByRole("button", { name: "View data" }).click();
+  await page.locator(".card").filter({ hasText: "Open findings" }).getByRole("button", { name: "View data" }).first().click();
   await expect(page.getByRole("dialog").getByRole("columnheader")).toContainText(["When", "forge", "harbour", "lantern", "quarry", "Total"]);
   await closeData(page);
-  await expect(page.getByRole("img", { name: "open 24, claimed 6, in progress 6, unverified 6, resolved 6, wontfix 6, no pack 6" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "open 24, in flight 12, unverified 6, resolved 6, wontfix 6, no pack 6" })).toBeVisible();
 });
 
 test("dropped candidates show why, and filter", async ({ page, api }) => {

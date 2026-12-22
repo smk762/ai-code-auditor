@@ -105,6 +105,14 @@ def _build_parser() -> argparse.ArgumentParser:
                                                  "running out before it")
     pwin.add_argument("--json", action="store_true", help="Machine-readable output")
 
+    susage = sub.add_parser("session-usage", help="Interactive Claude Code sessions' tokens, kept before their "
+                                                  "transcripts are deleted (auditor/session_usage.py)")
+    susage_sub = susage.add_subparsers(dest="session_usage_command", required=True)
+    scollect = susage_sub.add_parser("collect", help="Read every transcript on this host into the store; exits 1 when "
+                                                     "one can't be read")
+    scollect.add_argument("--dry-run", action="store_true", help="Write nothing; print what the store would hold")
+    scollect.add_argument("--json", action="store_true", help="Machine-readable output")
+
     eco = sub.add_parser("ecosystem-run", help="Run ecosystem audit pipeline")
     eco.add_argument("--auth-code", default="", help="Auth code when auth mode is enabled")
     eco.add_argument("--auth-token", default="", help="JWT token with admin role")
@@ -755,7 +763,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ms.add_argument("--json", action="store_true", help="Print it as JSON")
     ma = mix_sub.add_parser("assign", help="Which model of a mix each unit of a file falls to, and why; calls no model")
     ma.add_argument("mix", help="Mix name")
-    ma.add_argument("repo", help="Repo name, as in config/ecosystem.yaml")
+    ma.add_argument("repo", help="Repo name, as the repo config lists it")
     ma.add_argument("path", help="File path within the repo")
     ma.add_argument("--symbol", default="", help="Only this symbol's units")
     ma.add_argument("--json", action="store_true", help="Print it as JSON")
@@ -3625,6 +3633,18 @@ def _provider_usage(args: argparse.Namespace) -> None:
         raise SystemExit(1)
 
 
+def _session_usage(args: argparse.Namespace, output_dir: str) -> None:
+    from auditor import session_usage
+
+    try:
+        rep = session_usage.collect(output_dir, dry_run=args.dry_run)
+    except session_usage.CollectError as exc:
+        raise SystemExit(f"session-usage collect: {exc}") from exc
+    print(json.dumps(rep, indent=2) if args.json else "\n".join(session_usage.lines(rep)))
+    if not rep["ok"]:
+        raise SystemExit(1)
+
+
 def _pct(rate: float | None) -> str:
     return "   -" if rate is None else f"{rate:4.0%}"
 
@@ -3705,6 +3725,9 @@ def main() -> None:
         return
     if args.command == "provider-usage":
         _provider_usage(args)
+        return
+    if args.command == "session-usage":
+        _session_usage(args, cfg.output_dir)
         return
     if args.command in {"repo-run", "ecosystem-run"}:
         # The pipeline re-checks auth from the env: hand it the code and JWT accepted above (flags included)

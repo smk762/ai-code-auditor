@@ -146,6 +146,7 @@ status("warn")       // ok, warn, critical: a state, never a series, and always 
 sequential(v / max)  // how much, one hue; undefined for nothing
 diverging(v / max)   // −1…1 around grey; DIVERGING.positive / .negative for the two sides of a bar
 packStatus("todo")   // where a pack stands: the one map, the same on every page (a stored status works too)
+outline()            // the line round "none": a StackBar part with `outline: true`, never a fill
 css(token)           // for a style: background: css(series(0))
 ```
 
@@ -154,11 +155,13 @@ does, and pass `colour` in the series. Colour is never the only sign: a legend, 
 
 - **A pack's state has one colour everywhere**: to do blue, in flight pink, unverified amber, resolved green, wontfix
   orange, duplicates purple, obsolete grey. Ask `packStatus()`; never map a state to `series(i)` yourself
-  (`source.test.ts` refuses it). Draw states in `PACK_STATES`' order. Amber and orange are too close to stand side by
+  (`source.test.ts` refuses it, by name or by position in a list of states). Draw states in `PACK_STATES`' order. Amber and orange are too close to stand side by
   side for any reader, so an order of your own keeps unverified and wontfix apart.
 - **One colour, one meaning, in one row or chart.** The severity scale repeats three of the state colours (low is the
   to-do blue, medium the unverified amber, high the wontfix orange). Where one row draws both, one of them gives up its
   hues: the Repos list draws findings as "high+" against the rest (`repos/marks.tsx`).
+- **A risk tier** (Trust flow, Earned) is a ramp of one hue, stronger with the risk: the `--tier-*` tokens. It is a hue
+  no pack state on those pages has.
 - **Check a new set of colours, don't eyeball it**: neighbours must be told apart with and without colour vision, in
   both themes. `palette.test.ts` holds what is checked today.
 

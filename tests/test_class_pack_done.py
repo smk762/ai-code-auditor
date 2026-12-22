@@ -58,7 +58,7 @@ def recorded_open_findings(out: Path) -> dict[str, int]:
         if child_pack is None or child_pack.get("status", "open") not in cp.ACTIVE:
             continue
         repo = str((child_pack.get("repo") or {}).get("name") or "")
-        if repo or not child_pack:  # a readable child with no repo is not a repo, same as the nightly
+        if repo:  # a readable child with no repo is not a repo, same as the nightly
             counts[repo] = counts.get(repo, 0) + 1
     return counts
 
@@ -253,3 +253,26 @@ def test_an_exemption_without_a_reason_does_not_complete_the_class(tmp_path: Pat
     assert cp.coverage(reasoned, {})["done"] is True
     blank_repo = {**gov, "class_exemptions": {"": {"reason": "nowhere for a guard to go, and no repo"}}}
     assert cp.coverage(blank_repo, {})["done"] is False and cp.coverage(blank_repo, {"": 1})["covered"] == []
+
+
+def test_an_empty_child_pack_is_not_counted_under_the_empty_repo_key(tmp_path: Path) -> None:
+    """A readable child that loads as ``{}`` has no repo, so it is not a repo.
+
+    ``load_pack`` already returns None for a missing or unreadable file, and that case is skipped
+    above. ``if repo or not child_pack`` then treated a readable empty mapping as unread and counted
+    it under ``""``, while a populated child with no repo name was skipped. The two must agree.
+    """
+    three_repos(tmp_path)
+    (packs_dir(tmp_path) / "empty-child.yaml").write_text("{}")
+    norepo = "norepo-child"
+    (packs_dir(tmp_path) / f"{norepo}.yaml").write_text(json.dumps({
+        "work_item_id": norepo, "kind": "nightly", "status": "open",
+        "priority": {"severity": "HIGH", "score": 0.7}, "repo": {"name": ""},
+        "location": {"file_path": "app/a.py", "line": 3, "code_snippet": ""},
+        "narrative": {"title": "a finding with no repo"},
+        "governance": {"finding_class": {"id": "fail_open", "guard": "helper"}}}))
+    data = load_pack(tmp_path, PID)
+    data["governance"]["children"] = [*data["governance"]["children"], "empty-child", norepo]
+    (packs_dir(tmp_path) / f"{PID}.yaml").write_text(json.dumps(data))
+
+    assert recorded_open_findings(tmp_path) == {"r1": 2, "r2": 1, "r3": 1}
