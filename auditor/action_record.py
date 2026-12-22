@@ -677,7 +677,7 @@ def matching(recs: Iterable[ActionRecord], **filters: str | None) -> Iterator[Ac
     if (t := want.get("tier")) and t not in TIERS:
         raise ValueError(f"unknown tier {t!r}; one of {', '.join(TIERS)}")
     for r in recs:
-        if all(str(getattr(r, k)) == v for k, v in want.items()):
+        if all(getattr(r, k) == v for k, v in want.items()):
             yield r
 
 
