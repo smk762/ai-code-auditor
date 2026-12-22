@@ -44,8 +44,7 @@ local `.env`.
   variable) needs `scripts/migrate_pack_awareness_stub.py`, after the API serving it is deployed.
 - Every agent hand-off is a UI form plus an API route: the page copies a line that fetches its instructions from
   the route, so a loop can call it without the page (`auditor/work.py`).
-- UI pages render markdown through `render_markdown()` (raw HTML escaped), never their own renderer. In the web app
-  that HTML goes in through `<Markdown>` only.
+- UI pages render markdown through `render_markdown()` (raw HTML escaped), never their own renderer.
 - A new rule goes in as a check plus an INVARIANTS.md row, not as prose here.
 
 ## Known gaps
