@@ -133,6 +133,21 @@ def _merges_unread(out: Path) -> list[dict[str, str]]:
     return bad
 
 
+def _merges_unproven(out: Path) -> list[str]:
+    """The merges whose merge-route call ended in error with no merge identity configured, as ``repo#pr``."""
+    from auditor import merge_enforcement
+
+    rep = _read(out / merge_enforcement.REPORT_NAME)
+    return [f"{u.get('repo')}#{u.get('pr')}" for u in merge_enforcement.unproven(rep)]
+
+
+def _unproven_text(prs: list[str]) -> str:
+    from auditor.merge_enforcement import UNPROVEN_FIX, UNPROVEN_WHY
+
+    named = ", ".join(prs[:5]) + (f" and {len(prs) - 5} more" if len(prs) > 5 else "")
+    return f"{_n(len(prs), 'merge', 'merges')} into dev to settle ({named}): {UNPROVEN_WHY}. {UNPROVEN_FIX}."
+
+
 def _when(stamp: str) -> datetime | None:
     try:
         dt = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
@@ -155,7 +170,8 @@ def _unread_text(bad: list[dict[str, str]]) -> str:
 def _attention(d: dict[str, Any], jobs: list[str], high: Counter,
                held: list[dict[str, Any]] | None = None,
                unread: list[dict[str, str]] | None = None,
-               alerts: list[dict[str, Any]] | None = None) -> list[dict[str, str]]:
+               alerts: list[dict[str, Any]] | None = None,
+               unproven: list[str] | None = None) -> list[dict[str, str]]:
     """What to look at, worst first. Each ``kind`` is a page to go to."""
     out: list[dict[str, str]] = []
 
@@ -189,6 +205,8 @@ def _attention(d: dict[str, Any], jobs: list[str], high: Counter,
         add("decisions", "warn", _n(night["decisions_needed"], "decision waits", "decisions wait") + " for you from the last night")
     if unread:
         add("merges_unread", "warn", _unread_text(unread))
+    if unproven:
+        add("merges_unproven", "warn", _unproven_text(unproven))
     if prs and prs["blocked"]:
         add("prs_blocked", "warn", f"{_n(prs['blocked'], 'pull request is', 'pull requests are')} blocked")
     if packs and (n := packs["status_counts"].get("unverified", 0)):
@@ -205,7 +223,8 @@ def overview_data(output_dir: str | Path) -> dict[str, Any]:
     jobs: list[str] = section("jobs", lambda: _failed_jobs(out), [], errors, page="summary")
     high: Counter = section("open packs", lambda: _open_high(out), Counter(), errors, page="summary")
     held: list[dict[str, Any]] = section("suspensions", lambda: _suspensions(out), [], errors, page="summary")
-    unread: list[dict[str, str]] = section("merge check", lambda: _merges_unread(out), [], errors, page="summary")
+    merges: tuple[list[dict[str, str]], list[str]] = section(
+        "merge check", lambda: (_merges_unread(out), _merges_unproven(out)), ([], []), errors, page="summary")
     alerts: list[dict[str, Any]] = section("watchdog", lambda: _alerts(out, jobs), [], errors, page="summary")
-    d["attention"] = _attention(d, jobs, high, held, unread, alerts)
+    d["attention"] = _attention(d, jobs, high, held, merges[0], alerts, merges[1])
     return d

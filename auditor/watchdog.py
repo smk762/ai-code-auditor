@@ -35,7 +35,8 @@ each only logged a warning. So these checks look for a signal that should be the
 - ``merges`` (#546 task 5): the nightly merge reconciliation (``auditor/merge_enforcement.py``). A merge into dev
   by the merge identity that the route's log doesn't hold is a failure (its credential was used elsewhere); one by
   anyone but the identity and the owner, or whose merger couldn't be read, a notice once per set of merge shas. The
-  owner's merges, and everything before a merge identity is configured, never alert. A reconciliation over two days
+  owner's merges never alert, nor does anything before a merge identity is configured, except a notice once per PR
+  for a merge whose route call ended in error (who merged it is unproven until then). A reconciliation over two days
   old, or one that couldn't read a repo, is a warning.
 - ``night``: the nightly pack loop's last start that reached its work (``auditor/night_start.py``). None in 30 hours while
   Anthropic has a night budget is a warning, once per last start: a night with no loop is otherwise silent.
@@ -714,6 +715,10 @@ def check_merges(*, report: dict[str, Any] | None = None, now: float | None = No
                          "They bypassed the merge route: restrict dev (docs/deployment.md) and see "
                          "reports/merge_reconciliation.json",
                          alert_key="other:" + ",".join(sorted(str(u.get("merge_sha"))[:12] for u in other))))
+    out += [Check(f"merges:unproven:{u.get('repo')}#{u.get('pr')}", "warn",
+                  f"{u.get('repo')}#{u.get('pr')} was merged into dev, but {merge_enforcement.UNPROVEN_WHY}",
+                  merge_enforcement.UNPROVEN_FIX, alert_key=f"unproven:{u.get('repo')}#{u.get('pr')}")
+            for u in merge_enforcement.unproven(rep)]
     if bad := merge_enforcement.unread(rep):
         why = "; ".join(f"{u['repo']}: {u['error']}" for u in bad[:8]) + (f"; {len(bad) - 8} more" if len(bad) > 8 else "")
         out.append(Check("merges:unread", "warn", f"the reconciliation couldn't read every merge into dev ({why})",
@@ -1172,7 +1177,8 @@ def alert(checks: list[Check], output_dir: str | Path, *, notify: Callable[[dict
     for c in notes:
         seen[c.name] = {"reason": _reason(c), "at": now, "notice": True}
     for n in gone:
-        seen.pop(n, None)
+        if not n.startswith("merges:unproven:"):  # once per PR, though a stale or partial reconciliation drops it
+            seen.pop(n, None)
     atomic_write_text(path, json.dumps(seen, indent=1))
     return {"sent": [c.name for c in new], "recovered": recovered, "notices": [c.name for c in notes]}
 

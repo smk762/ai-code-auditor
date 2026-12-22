@@ -2585,6 +2585,10 @@ def _run_merge_enforcement(args: argparse.Namespace) -> None:
                   f"{u['url']}")
         if r["error"]:
             print(f"  {name}: {r['error']}")
+    if unproven := me.unproven(rep):
+        print(f"{len(unproven)} merge(s) with an errored route call: "
+              + ", ".join(f"{u['repo']}#{u['pr']}" for u in unproven)
+              + f"\n  For each, {me.UNPROVEN_WHY}.\n  {me.UNPROVEN_FIX}.")
 
 
 def _run_embeddings(args: argparse.Namespace) -> None:
