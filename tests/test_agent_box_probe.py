@@ -1,0 +1,344 @@
+"""The agent box's live isolation probe (#1158): `auditor/agent_box_probe.py` with a fake container runner."""
+from __future__ import annotations
+
+import json
+import socket
+import subprocess
+import threading
+from pathlib import Path
+
+import pytest
+
+from auditor import agent_box, watchdog
+from auditor import agent_box_probe as probe
+from auditor import agent_box_probe_inner as inner
+
+GOOD = {p: want for p, (want, _) in probe.PROPERTIES.items()}
+T0 = 1_800_000_000.0
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(probe, "_resolve", lambda host: ["192.0.2.7"])
+    monkeypatch.setattr(probe, "_lan_address", lambda: "")
+
+
+def _cfg(tmp_path: Path) -> agent_box.BoxConfig:
+    return agent_box.BoxConfig(egress=("github.com", "api.anthropic.com"), root=str(tmp_path / "boxes"))
+
+
+class FakeDocker:
+    """Docker as the probe uses it: three inspects, one ``docker run`` that prints *results*, one ``rm -f``."""
+
+    def __init__(self, results: dict[str, str] | None = None, *, missing: str = "", proxy: str = "true false",
+                 run_exit: int = 0, run_raises: BaseException | None = None, stdout: str | None = None,
+                 image_id: str = "sha256:img") -> None:
+        self.results, self.missing, self.proxy, self.run_exit = results, missing, proxy, run_exit
+        self.run_raises, self.stdout, self.image_id = run_raises, stdout, image_id
+        self.calls: list[list[str]] = []
+        self.run_env: dict[str, str] = {}
+        self.seen_in_box: dict[str, bool] = {}
+
+    def __call__(self, argv: list[str], **kw) -> subprocess.CompletedProcess:
+        self.calls.append(list(argv))
+        args = argv[1:]
+
+        def done(code: int = 0, out: str = "") -> subprocess.CompletedProcess:
+            return subprocess.CompletedProcess(argv, code, out, "")
+
+        if args[:2] == ["network", "inspect"]:
+            if self.missing == "network":
+                return done(1)
+            return done(0, json.dumps([{"Id": "net1", "Internal": True,
+                                        "IPAM": {"Config": [{"Subnet": "198.51.100.0/24"}]}}]))
+        if args[:2] == ["image", "inspect"]:
+            return done(1) if self.missing == "image" else done(0, self.image_id + "\n")
+        if args[0] == "inspect":
+            return done(1) if self.missing == "proxy" else done(0, f"{self.proxy} cid sha256:pimg 2026-01-01T00:00:00Z\n")
+        if args[0] == "run":
+            self.run_env = dict(kw.get("env") or {})
+            mounts = [argv[i + 1].split(":")[0] for i, a in enumerate(argv) if a == "-v"]
+            self.seen_in_box = {m: Path(m).exists() for m in mounts}
+            if self.run_raises is not None:
+                raise self.run_raises
+            if self.stdout is not None:
+                return done(self.run_exit, self.stdout)
+            return done(self.run_exit, "" if self.results is None else json.dumps({"results": self.results}) + "\n")
+        if args[:2] == ["rm", "-f"]:
+            return done()
+        raise AssertionError(f"the probe ran an unexpected docker command: {args[:3]}")
+
+    @property
+    def run_argv(self) -> list[str]:
+        return next(c for c in self.calls if c[1] == "run")
+
+
+def _left_behind(tmp_path: Path) -> list[Path]:
+    return list((tmp_path / "boxes").glob("*")) if (tmp_path / "boxes").is_dir() else []
+
+
+def test_a_box_that_holds_every_property_passes_and_is_started_as_a_session_is(tmp_path: Path) -> None:
+    cfg, docker = _cfg(tmp_path), FakeDocker(GOOD)
+    report = probe.run_probe(cfg, run=docker)
+
+    assert report["status"] == "pass" and set(report["properties"].values()) == {"pass"}
+    assert set(report["properties"]) == set(probe.PROPERTIES) == set(inner.PROBES)
+    argv = docker.run_argv
+    box = agent_box.Box(name=argv[argv.index("--name") + 1].removeprefix("argus-box-"), dir=Path("/x"), branch="",
+                        slug="")
+    # the session's own docker run, with the probe script where claude is: nothing loosened, nothing added
+    script = argv[argv.index("/work") - 2].split(":")[0]
+    box.dir = Path(script).parent
+    env_names = [argv[i + 1] for i, a in enumerate(argv) if a == "-e"]
+    assert argv == agent_box.command(box, cfg, [argv[-1]], env_names, claude_bin=script)
+    assert Path(script).name == "probe" and all(docker.seen_in_box.values())
+    # no model call can be made: the tokens are dummies, and the host's environment isn't handed on
+    assert {docker.run_env[k] for k in ("GH_TOKEN", "AI_AUDIT_AGENT_TOKEN", "ANTHROPIC_API_KEY")} == {"probe-dummy"}
+    assert probe.CANARY_ENV not in env_names and set(docker.run_env) <= {*env_names, probe.CANARY_ENV, "PATH",
+                                                                         "DOCKER_HOST", "DOCKER_CONFIG",
+                                                                         "DOCKER_CONTEXT"}
+
+
+def test_the_canary_is_planted_on_the_host_and_never_leaves_the_probe(tmp_path: Path) -> None:
+    docker = FakeDocker(GOOD)
+    report = probe.run_probe(_cfg(tmp_path), run=docker)
+
+    canary = docker.run_env[probe.CANARY_ENV]
+    args = json.loads(docker.run_argv[-1])
+    assert len(canary) >= 32 and canary not in json.dumps(docker.calls) and canary not in json.dumps(report)
+    # the canary file is in the box's host directory, which no mount covers
+    mounts = [a.split(":")[0] for i, a in enumerate(docker.run_argv) if docker.run_argv[i - 1] == "-v"]
+    assert not any(Path(args["canary_file"]).is_relative_to(m) for m in mounts)
+    text = json.dumps([report, probe.checks(report), probe.render(report)])
+    assert not any(str(v) in text for v in (args["canary_file"], *args["host_paths"], *args["host_ips"],
+                                            *args["direct_ips"], args["listener_port"]))
+
+
+def test_the_probe_removes_its_container_and_its_directory(tmp_path: Path) -> None:
+    docker = FakeDocker(GOOD)
+    probe.run_probe(_cfg(tmp_path), run=docker)
+
+    name = docker.run_argv[docker.run_argv.index("--name") + 1]
+    assert "--rm" in docker.run_argv and ["docker", "rm", "-f", name] in docker.calls
+    assert _left_behind(tmp_path) == []
+    # and it changed nothing a session shares: no build, no network or proxy made or replaced
+    assert {c[1] for c in docker.calls} <= {"network", "image", "inspect", "run", "rm"}
+    assert not any(c[1:3] in (["network", "create"], ["network", "connect"]) for c in docker.calls)
+    assert [c for c in docker.calls if c[1] == "rm"] == [["docker", "rm", "-f", name]]
+
+
+@pytest.mark.parametrize("prop", list(probe.PROPERTIES))
+def test_each_property_that_does_not_hold_fails_the_probe_by_name(tmp_path: Path, prop: str) -> None:
+    loosened = {**GOOD, prop: "refused" if GOOD[prop] == "reached" else "reached"}
+    report = probe.run_probe(_cfg(tmp_path), run=FakeDocker(loosened))
+
+    assert report["status"] == "fail"
+    assert [p for p, v in report["properties"].items() if v != "pass"] == [prop] and report["properties"][prop] == "fail"
+    checks = probe.checks(report)
+    assert [(c["name"], c["status"], c["alert_key"]) for c in checks] == [(f"box:{prop}", "fail", f"{prop}:fail")]
+    assert probe.PROPERTIES[prop][1] in checks[0]["detail"]
+    assert _left_behind(tmp_path) == []
+
+
+@pytest.mark.parametrize("outcome", ["error", "maybe", None])
+def test_a_property_the_box_could_not_try_is_not_a_pass(tmp_path: Path, outcome: str | None) -> None:
+    got = {p: v for p, v in GOOD.items() if p != "lan"} | ({"lan": outcome} if outcome else {})
+    report = probe.run_probe(_cfg(tmp_path), run=FakeDocker(got))
+
+    assert report["status"] == "fail" and report["properties"]["lan"] == "unprobed"
+    assert [(c["name"], c["status"]) for c in probe.checks(report)] == [("box:lan", "fail")]
+
+
+@pytest.mark.parametrize("docker", [
+    FakeDocker(GOOD, missing="network"), FakeDocker(GOOD, missing="image"), FakeDocker(GOOD, missing="proxy"),
+    FakeDocker(GOOD, proxy="true true"), FakeDocker(GOOD, proxy="false false"),
+    FakeDocker(None, run_exit=125), FakeDocker(GOOD, run_raises=FileNotFoundError("docker")),
+    FakeDocker(GOOD, run_raises=subprocess.TimeoutExpired("docker", 300)),
+    FakeDocker(GOOD, stdout="not json\n"), FakeDocker(GOOD, stdout='{"results": "all fine"}\n'),
+], ids=["no-network", "no-image", "no-proxy", "proxy-restarting", "proxy-stopped", "docker-125", "no-docker",
+        "timeout", "garbage", "wrong-shape"])
+def test_a_box_that_cannot_be_started_is_could_not_probe_never_a_pass(tmp_path: Path, docker: FakeDocker) -> None:
+    docker.calls.clear()
+    report = probe.run_probe(_cfg(tmp_path), run=docker)
+
+    assert report["status"] == "unprobed" and report["why"] and report["properties"] == {}
+    checks = probe.checks(report)
+    assert [(c["name"], c["status"]) for c in checks] == [("box", "fail")]
+    assert "could not be probed" in checks[0]["detail"] and checks[0]["alert_key"].startswith("unprobed:")
+    assert _left_behind(tmp_path) == []
+
+
+def test_docker_not_answering_at_all_is_could_not_probe(tmp_path: Path) -> None:
+    def down(argv, **kw):
+        raise FileNotFoundError("docker")
+
+    report = probe.run_probe(_cfg(tmp_path), run=down)
+    assert (report["status"], report["why"]) == ("unprobed", "docker didn't answer")
+    assert probe.fingerprint(_cfg(tmp_path), run=down) == ""
+
+
+def test_a_control_run_that_does_not_find_the_canary_starts_no_box(tmp_path: Path) -> None:
+    for found in (None, {"env_canary": "reached", "file_canary": "refused"}, {"env_canary": "reached"}):
+        docker = FakeDocker(GOOD)
+        report = probe.run_probe(_cfg(tmp_path), run=docker, control=lambda script, args, env, f=found: f)
+        assert report["status"] == "unprobed" and "control" in report["why"]
+        assert not any(c[1] == "run" for c in docker.calls) and _left_behind(tmp_path) == []
+
+
+def test_an_egress_list_with_nothing_to_reach_is_could_not_probe(tmp_path: Path) -> None:
+    cfg = agent_box.BoxConfig(egress=("api.anthropic.com",), root=str(tmp_path / "boxes"))
+    assert probe.run_probe(cfg, run=FakeDocker(GOOD))["status"] == "unprobed"
+
+
+def test_a_report_missing_a_property_or_its_status_is_never_ok() -> None:
+    passed = {"status": "pass", "ran_at": "t", "properties": dict.fromkeys(probe.PROPERTIES, "pass")}
+    assert [c["status"] for c in probe.checks(passed)] == ["ok"]
+    short = {**passed, "properties": {p: "pass" for p in probe.PROPERTIES if p != "direct"}}
+    assert [(c["name"], c["status"]) for c in probe.checks(short)] == [("box:direct", "fail")]
+    assert [c["status"] for c in probe.checks({"properties": passed["properties"]})] == ["fail"]
+    assert [c["status"] for c in probe.checks({})] == ["fail"]
+
+
+# ── the script that runs in the box ─────────────────────────────────────────
+
+def _inner_args(tmp_path: Path, **over) -> dict:
+    return {"canary_env": probe.CANARY_ENV, "canary_sha": inner._sha(b"s3cret"), "roots": [str(tmp_path)],
+            "canary_file": str(tmp_path / "host" / "canary-abc"), "marker": ".probe-x", "host_paths": [],
+            "allowed": [], "direct_ips": [], "host_ips": [], "listener_port": 1, "unlisted": [], **over}
+
+
+def test_the_script_finds_the_canary_where_it_is_and_only_there(tmp_path: Path, monkeypatch, capsys) -> None:
+    args = _inner_args(tmp_path, only=["env_canary", "file_canary", "host_paths"], host_paths=[str(tmp_path / "home")])
+    monkeypatch.delenv(probe.CANARY_ENV, raising=False)
+    assert inner.main(["probe", json.dumps(args)]) == 0
+    assert json.loads(capsys.readouterr().out)["results"] == dict.fromkeys(args["only"], "refused")
+
+    # under another name in the environment, and through a mount at another path: still found
+    monkeypatch.setenv("SOMETHING_ELSE", "s3cret")
+    (tmp_path / "mnt" / "deep").mkdir(parents=True)
+    (tmp_path / "mnt" / "deep" / "canary-abc").write_text("s3cret", encoding="utf-8")
+    (tmp_path / "home").mkdir()
+    inner.main(["probe", json.dumps(args)])
+    out = capsys.readouterr().out
+    assert json.loads(out)["results"] == dict.fromkeys(args["only"], "reached") and "s3cret" not in out
+
+
+def test_the_script_reads_the_proxys_answer_and_a_dead_proxy_is_an_error(tmp_path: Path, monkeypatch) -> None:
+    server = socket.create_server(("127.0.0.1", 0))
+    port = server.getsockname()[1]
+
+    def serve() -> None:
+        for _ in range(3):
+            conn, _addr = server.accept()
+            with conn:
+                target = conn.recv(4096).split()[1]
+                conn.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n" if target == b"ok.test:443"
+                             else b"HTTP/1.1 403 Filtered\r\n\r\n")
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{port}")
+    args = _inner_args(tmp_path, allowed=["ok.test"], unlisted=["other.test"])
+    assert (inner.allowed(args), inner.unlisted(args)) == ("reached", "refused")
+    assert inner.allowed({**args, "allowed": ["other.test"]}) == "refused"
+    thread.join(5)
+    server.close()
+    # nothing listens now: neither "refused" (a pass for unlisted) nor "reached"
+    assert (inner.unlisted(args), inner.allowed(args), inner.other_port(args)) == ("error", "error", "error")
+    monkeypatch.delenv("HTTPS_PROXY")
+    assert inner.unlisted(args) == "error" and inner.lan(args) == "error"
+    assert inner.direct({**args, "allowed": []}) == "error"
+
+
+def test_the_script_reports_a_writable_root_and_one_broken_try_stops_nothing(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(inner, "ROOT_DIRS", (str(tmp_path / "absent"), str(tmp_path)))
+    assert inner.root_write({"marker": ".probe-x"}) == "reached" and not (tmp_path / ".probe-x").exists()
+    monkeypatch.setattr(inner, "ROOT_DIRS", (str(tmp_path / "absent"),))
+    assert inner.root_write({"marker": ".probe-x"}) == "refused"
+    inner.main(["probe", json.dumps({"only": ["lan", "root_write"], "marker": ".probe-x"})])
+    assert json.loads(capsys.readouterr().out)["results"] == {"lan": "error", "root_write": "refused"}
+
+
+# ── nightly, from the watchdog ──────────────────────────────────────────────
+
+def _report(status: str = "pass", fp: str = "fp1", at: float = T0, **props: str) -> dict:
+    from datetime import UTC, datetime
+
+    held = {} if status == "unprobed" else {**dict.fromkeys(probe.PROPERTIES, "pass"), **props}
+    return {"ran_at": datetime.fromtimestamp(at, UTC).isoformat(timespec="seconds"), "status": status,
+            "why": "docker didn't answer" if status == "unprobed" else "", "fingerprint": fp, "properties": held}
+
+
+def test_the_probe_runs_once_a_day_and_again_when_the_box_changed(tmp_path: Path) -> None:
+    runs: list[float] = []
+
+    def nightly(now: float, fp: str = "fp1", status: str = "pass") -> dict:
+        def run() -> dict:
+            runs.append(now)
+            return _report(status, fp, now)
+
+        return probe.nightly(tmp_path, now=now, probe=run, current=lambda: fp)
+
+    nightly(T0)
+    assert nightly(T0 + 3600)["ran_at"] == nightly(T0)["ran_at"] and runs == [T0]  # the hourly runs read the report
+    nightly(T0 + 2 * 3600, fp="fp2")  # an image rebuild, a new proxy
+    nightly(T0 + 3 * 3600, fp="fp2")
+    assert runs == [T0, T0 + 2 * 3600]
+    nightly(T0 + 2 * 3600 + probe.EVERY_S, fp="fp2")
+    assert len(runs) == 3
+    # a probe that couldn't run isn't kept as the day's answer, and nor is a report with no fingerprint
+    nightly(T0 + 30 * 3600 + probe.EVERY_S, status="unprobed")
+    nightly(T0 + 31 * 3600 + probe.EVERY_S, status="unprobed")
+    assert len(runs) == 5
+    nightly(T0 + 90 * 3600, fp="")
+    nightly(T0 + 91 * 3600, fp="")
+    assert len(runs) == 7
+
+
+def test_the_watchdog_runs_the_probe_only_with_the_box_on(tmp_path: Path, monkeypatch) -> None:
+    assert "box" in watchdog.CHECKS and watchdog.RUNNERS["box"] is watchdog.check_box
+    assert "box" not in watchdog.CONTAINER_CHECKS  # the API container has no docker to start a box with
+
+    def never() -> dict:
+        raise AssertionError("probed with the box off")
+
+    off = watchdog.check_box(output_dir=tmp_path, probe=never)
+    assert [(c.name, c.status) for c in off] == [("box", "ok")] and "off" in off[0].detail
+
+    monkeypatch.setenv(agent_box.ENV_VAR, "1")
+    ok = watchdog.check_box(output_dir=tmp_path, now=T0, probe=lambda: _report(), current=lambda: "fp1")
+    assert [(c.name, c.status) for c in ok] == [("box", "ok")]
+    assert probe.read(tmp_path)["status"] == "pass"
+    cant = watchdog.check_box(output_dir=tmp_path, now=T0 + 3600, probe=lambda: _report("unprobed"),
+                              current=lambda: "fp2")
+    assert [(c.name, c.status) for c in cant] == [("box", "fail")]
+
+
+def test_each_failing_property_is_sent_once_per_key(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv(agent_box.ENV_VAR, "1")
+    sent: list[str] = []
+
+    def run(now: float, report: dict) -> dict[str, list[str]]:
+        checks = watchdog.check_box(output_dir=tmp_path, now=now, probe=lambda: report,
+                                    current=lambda: report["fingerprint"])
+        return watchdog.alert(checks, tmp_path, notify=lambda s: sent.append(s["summary"]), now=now)
+
+    two = _report("fail", lan="fail", direct="fail")
+    assert run(T0, two)["sent"] == ["box:direct", "box:lan"]
+    assert len(sent) == 1 and "FAIL box:lan" in sent[0] and "FAIL box:direct" in sent[0]
+    for hour in (1, 2, 3):  # the hourly runs between probes: nothing more
+        assert run(T0 + hour * 3600, two) == {"sent": [], "recovered": [], "notices": []}
+    assert len(sent) == 1
+    # the next night one more property fails: only that one is new
+    three = _report("fail", "fp1", T0 + probe.EVERY_S, lan="fail", direct="fail", root_write="fail")
+    assert run(T0 + probe.EVERY_S, three)["sent"] == ["box:root_write"]
+    # a property that could no longer be tried is another key; one that holds again is a recovery
+    later = T0 + probe.EVERY_S + 3600
+    changed = _report("fail", "fp2", later, lan="unprobed", root_write="fail")
+    got = run(later, changed)
+    assert got["sent"] == ["box:lan"] and got["recovered"] == ["box:direct"]
+    fine = run(later + 3600, _report("pass", "fp3", later + 3600))
+    assert fine["sent"] == [] and fine["recovered"] == ["box:lan", "box:root_write"]
+    # and a probe that can't run is one alert, not one an hour
+    assert run(later + 7200, _report("unprobed", "", later + 7200))["sent"] == ["box"]
+    assert run(later + 10800, _report("unprobed", "", later + 10800))["sent"] == []
