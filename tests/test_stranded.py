@@ -158,6 +158,31 @@ def test_an_untracked_directory_is_counted_by_the_files_in_it(repo: Path, tmp_pa
     assert st.hook(cursor, pr_lookup=open_pr) and st.hook(cursor, pr_lookup=open_pr) is None
 
 
+def test_the_next_commit_on_dev_itself_is_held(repo: Path, tmp_path: Path) -> None:
+    """It reads "1 commit(s) on dev itself" again once the first one was moved to a branch."""
+    _commit(repo, "a.py")
+    cursor = _stop(tmp_path, repo, {"command": "git commit -qm x"}, session_id="s", loop_count=0)
+    assert st.hook(cursor, pr_lookup=no_pr) and st.hook(cursor, pr_lookup=no_pr) is None
+    _git(repo, "push", "-q", "origin", "HEAD:refs/heads/feat/moved")
+    _git(repo, "reset", "-q", "--hard", "origin/dev")
+    assert st.hook(cursor, pr_lookup=no_pr) is None
+    _commit(repo, "b.py")
+    assert st.hook(cursor, pr_lookup=no_pr) and st.hook(cursor, pr_lookup=no_pr) is None
+
+
+def test_the_sweep_never_offers_to_prune_a_worktree_another_one_sits_in(
+        repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(st, "QUIET_S", -100)
+    outer = _wt(repo, "outer")
+    _git(repo, "worktree", "add", "-q", "-b", "fix/in", str(outer / ".worktrees" / "in"), "origin/dev")
+    (outer / ".worktrees" / "in" / "w.py").write_text("x = 1\n")
+    for prune in (False, True):
+        rep = st.sweep([("proj", repo)], prune=prune, open_prs=lambda p: [],
+                       pr_lookup=lambda p, b: {"state": "MERGED"})
+        assert [(i.kind, i.detail) for i in rep.items] == [("uncommitted", "1 file(s): w.py")]
+        assert not rep.errors and not rep.pruned
+
+
 def test_a_linked_worktree_beside_a_leftover_does_not_make_it_new(repo: Path, tmp_path: Path) -> None:
     _git(repo, "checkout", "-q", "-b", "feat/other")
     inner = repo / ".worktrees" / "one"

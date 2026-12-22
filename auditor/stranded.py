@@ -381,14 +381,23 @@ def _files_in(item: Item, heads: dict[str, str]) -> list[str]:
     return out
 
 
+def _commits_in_main(item: Item) -> list[str]:
+    """The commits ``origin/<base>`` lacks in the main checkout; *item*'s detail when git can't say."""
+    path = Path(item.path)
+    try:
+        return _git(path, "rev-list", f"origin/{default_branch(path)}..HEAD").split() or [item.detail]
+    except (subprocess.SubprocessError, OSError):
+        return [item.detail]
+
+
 def _marks(item: Item, heads: dict[str, str]) -> list[str]:
     """What the hold count knows *item* by, one hash per piece of work, so a leftover already answered for stays
     answered when something else is found beside it. An uncommitted file is its path and last write; an untracked
     directory is the files in it, since its own mtime misses an edit inside and moves when one is deleted. Commits
     are the HEAD of their linked worktree (*heads*): the next unpushed commit reads "1 commit(s)" again. The main
-    checkout is in no *heads*, since other sessions move its HEAD; there the detail stands."""
+    checkout is in no *heads*, since other sessions move its HEAD; there each commit counts by itself."""
     if not item.files:
-        marks = [heads.get(item.path, item.detail)]
+        marks = [heads[item.path]] if item.path in heads else _commits_in_main(item)
     else:
         marks = []
         for rel in _files_in(item, heads):
@@ -543,7 +552,9 @@ def sweep(repos: list[tuple[str, Path]], *, prune: bool = False, pr_lookup: PrLo
             try:
                 items = check_worktree(name, wt, base=base, pr_lookup=pr_lookup)
                 main = wt.path.resolve() == path.resolve()
-                if not items and not main and _merged(wt, base, pr_lookup):
+                # git refuses to remove a worktree that another one sits in, and check_worktree calls it clean
+                around = any(o.path != wt.path and o.path.is_relative_to(wt.path) for o in trees)
+                if not items and not main and not around and _merged(wt, base, pr_lookup):
                     if prune:
                         _git(path, "worktree", "remove", str(wt.path))
                         rep.pruned.append(str(wt.path))
