@@ -150,11 +150,71 @@ def test_the_same_paths_in_another_repo_are_another_cycle(out: Path) -> None:
     assert _open(out) == [sp.cycle_id("other", ["app/a.py", "app/b.py"])]
 
 
+def _call_name(func: ast.AST) -> str:
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return ""
+
+
+def _guard_holding_call(src: str, name: str = "sync_cycle_packs") -> ast.If:
+    """Nearest ``if`` whose body directly holds the statement that calls *name*.
+
+    ``ast.walk`` is breadth-first, and ``ast.unparse`` of an outer statement includes nested
+    code, so the last ``If`` whose body text mentions the call is not that guard. A call in
+    ``else`` does not count.
+    """
+    tree = ast.parse(src)
+    parents: dict[int, ast.AST] = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[id(child)] = node
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and _call_name(n.func) == name]
+    assert len(calls) == 1, f"expected one {name}() call, found {len(calls)}"
+    node: ast.AST = calls[0]
+    while id(node) in parents:
+        parent = parents[id(node)]
+        if isinstance(parent, ast.If) and any(stmt is node for stmt in parent.body):
+            return parent
+        node = parent
+    raise AssertionError(f"{name}() is not in an if body")
+
+
 def test_nightly_sync_needs_a_scan_that_finished() -> None:
     src = (Path(__file__).resolve().parents[1] / "pipelines/nightly_repo_audit.py").read_text()
-    guards = [n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.If)
+    guard = _guard_holding_call(src)
+    assert ast.unparse(guard.test) == "scanned and (not scanned.get('error'))"
+
+
+def test_sync_guard_is_the_if_whose_body_holds_the_call() -> None:
+    """A nested or later ``if`` that only mentions the name must not be the guard."""
+    src = (
+        "def run(scanned):\n"
+        "    if outer:\n"
+        "        if finished and not finished.get('error'):\n"
+        "            try:\n"
+        "                sync_cycle_packs(scanned)\n"
+        "            except Exception:\n"
+        "                pass\n"
+        "        if scanned and not scanned.get('error'):\n"
+        "            note = 'sync_cycle_packs('\n"
+    )
+    # The old lookup: last BFS ``If`` whose unparsed body contains the call text. That is the
+    # decoy, not the ``if`` that holds the call, so the assertion can pass for the wrong reason.
+    decoys = [n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.If)
               and any("sync_cycle_packs(" in ast.unparse(b) for b in n.body)]
-    assert guards and ast.unparse(guards[-1].test) == "scanned and (not scanned.get('error'))"
+    assert ast.unparse(decoys[-1].test) == "scanned and (not scanned.get('error'))"
+    assert ast.unparse(_guard_holding_call(src).test) == "finished and (not finished.get('error'))"
+    orelse = (
+        "def run(scanned):\n"
+        "    if scanned and not scanned.get('error'):\n"
+        "        pass\n"
+        "    else:\n"
+        "        sync_cycle_packs(scanned)\n"
+    )
+    with pytest.raises(AssertionError, match="not in an if body"):
+        _guard_holding_call(orelse)
 
 
 def test_endpoints_need_auth_and_map_errors(out: Path, monkeypatch) -> None:
