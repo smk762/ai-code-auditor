@@ -106,6 +106,9 @@ ARMS = [
     Arm("sonnet-medium", "claude-sonnet-5-5", "medium"),
     Arm("opus-medium", "claude-opus-5-5", "medium"),
     Arm("opus-5-6-medium", "claude-opus-5-6", "medium"),  # the nightly review's candidate model, same prompt
+    # both Opus models at high effort, to price what a deeper review buys on the retention set
+    Arm("opus-high", "claude-opus-5-5", "high"),
+    Arm("opus-5-6-high", "claude-opus-5-6", "high"),
     # the same model on two scan prompts, for the prompt promotion gate (#224)
     Arm("haiku-v2", "claude-haiku-5-5", "low", "v2"),
     Arm("haiku-v3", "claude-haiku-5-5", "low", "v3"),
