@@ -48,8 +48,8 @@ each only logged a warning. So these checks look for a signal that should be the
   archive, search, the embedder, the outside models' APIs, the status webhooks) that doesn't answer, with the jobs that
   need it (``auditor/service_checks.py``). A failure, or a warning for one the jobs can go on without.
 - ``interactive`` (#1611): interactive Claude Code usage (``auditor/session_usage.py``) not collected in full for
-  ``session_usage.STALE_DAYS`` days, long before the transcripts it reads are deleted. A failure; a warning, sent once,
-  while the last collection left something out or none was ever made.
+  ``session_usage.STALE_DAYS`` days, long before the transcripts it reads are deleted. A failure, also when none was
+  ever made; a warning, sent once, while the last collection left something out.
 - ``jobs``: a scheduled job whose last run failed, whose timer is off, or whose next run is missing or long past.
 - ``box`` (#1158): the agent box's live isolation probe (``auditor/agent_box_probe.py``), run once a day and when the
   image, proxy, network, box code or config changed: a real box that reached what it must not (the host's environment

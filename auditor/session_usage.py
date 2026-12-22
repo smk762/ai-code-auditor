@@ -24,9 +24,16 @@ id and the largest of each count is taken; its day is that of its first line. ``
 call. A row never shrinks: when part of a session's transcript is gone, what was counted from it stays.
 
 **Left out**: every session the auditor charged or ran itself. The spend ledger's keys and the pack loop's run logs name
-them; a session neither names (one that crashed, is still running, or ran before the logs held ids) is known by the
-loop's worktree name (``<repo>-pl-<pack>``). One recorded first and named by the loop later is removed. A session in the
-loop's other worktrees (``<repo>-pr-<branch>``) that crashed before its id was logged is counted: people use that name too.
+them; a session neither names (one that crashed, is still running, or ran before the logs held ids) is known by its first
+prompt, which opens as every prompt of the loop does (:data:`UNATTENDED`). So one a person starts by hand in a loop's
+worktree is counted. Where that prompt can't be read (the main transcript is gone), the loop's worktree name
+(``<repo>-pl-<pack>``) tells, and only for a session not stored yet: what was kept is never removed on a name alone. One
+recorded first and named by the loop later is removed. Claude Code's own ``entrypoint`` tells nothing: a loop started from
+an editor's terminal carries the editor's.
+
+**A PR it created**: ``gh pr create`` prints its URL on a line of its own, so where one stands so, a URL inside another
+line is another command's. A command that only holds the words, and prints a PR's URL, is still credited with it: whoever
+has the forge's own creation time can compare it with the session's (``first_at`` to ``last_at``).
 """
 from __future__ import annotations
 
@@ -57,14 +64,18 @@ GAP_SHARE = 0.10       # our estimate this far from Claude Code's own total is a
 GAP_USD = 1.0          # and at least this much
 GAP_RECENT_DAYS = 7    # a gap is reported while its session is this recent
 COUNTS = ("messages", "input", "output", "cache_write", "cache_write_1h", "cache_read")
+TOKENS = {"input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"}  # on every answer
 RATES = ("rate_input", "rate_output", "rate_cache_write", "rate_cache_write_1h", "rate_cache_read")
 
+UNATTENDED = "You are running unattended in the "  # how each of pack_loop's prompts opens
 _LOOP_DIR = re.compile(r".-pl-.")  # pack_loop's worktrees: <repo>-pl-<pack>
 _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 _CREATE = re.compile(r"\bgh\s+pr\s+create\b")
 _NAME = re.compile(r"[\w.:/@\[\]-]{1,200}")  # a model or message id: never text
 _REPO = re.compile(r"[\w.-]{1,100}/[\w.-]{1,100}")
 _PR_URL = re.compile(r"https://github\.com/([\w.-]{1,100}/[\w.-]{1,100})/pull/(\d{1,9})(?![\w#/'])")  # not a comment's, or one in quoted code
+# gh's answer when the branch has a pull request, with its URL; the API's own error names none
+_EXISTS = re.compile(r"pull request\b[^\n]*\balready exists(?::\s*(https://\S+))?", re.IGNORECASE)
 _SLUG = re.compile(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
 
 _DDL = (
@@ -118,8 +129,15 @@ def own_sessions(output_dir: str | Path, ledger: str | Path | None = None) -> se
             with closing(_ro(db)) as conn:
                 for (key,) in conn.execute("SELECT request_key FROM spend WHERE request_key IS NOT NULL"):
                     ids.update(p for p in str(key).split(":") if _UUID.fullmatch(p))
-        for log in sorted((Path(output_dir) / "pack_loop").glob("*.jsonl")):
-            with log.open("rb") as fh:
+        logs = Path(output_dir) / "pack_loop"
+        try:
+            names = sorted(os.listdir(logs))  # not glob, which reads a folder it may not open as an empty one
+        except FileNotFoundError:  # the loop never ran here
+            names = []
+        for name in names:
+            if not name.endswith(".jsonl"):
+                continue
+            with (logs / name).open("rb") as fh:
                 for line in fh:
                     try:
                         row = json.loads(line)
@@ -146,6 +164,7 @@ class _Message:
 @dataclass(slots=True)
 class _Session:
     loop_dir: bool = False
+    unattended: bool | None = None  # whether its first prompt is the pack loop's; None: not read
     cwd: str = ""
     # (repo, number) → when it was created and whether a fork copied that; None: linked
     prs: dict[tuple[str, int], tuple[datetime, bool] | None] = field(default_factory=dict)
@@ -162,6 +181,7 @@ class Scan:
     malformed: Counter[str] = field(default_factory=Counter)  # transcript → lines
     last_line: datetime | None = None  # the newest line of any kind, and the newest answer among them
     last_answer: datetime | None = None
+    days: set[date] = field(default_factory=set)  # those with a line of any kind
 
 
 def _when(value: Any) -> datetime:
@@ -179,6 +199,8 @@ def _name(value: Any, shape: re.Pattern[str] = _NAME) -> str:
 
 
 def _counts(usage: dict[str, Any]) -> list[int]:
+    if missing := TOKENS - usage.keys():  # renamed: zeros would be stored, and pass for a full collection
+        raise ValueError(f"no {', '.join(sorted(missing))}")
     split = usage.get("cache_creation") or {}
     written = int(usage.get("cache_creation_input_tokens") or 0)
     out = [int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0), written,
@@ -188,11 +210,22 @@ def _counts(usage: dict[str, Any]) -> list[int]:
     return out
 
 
+def _text(content: Any) -> list[str]:
+    """The text of a message's or a tool result's ``content``, which is one string or a list of blocks."""
+    return [content] if isinstance(content, str) else [str(b["text"]) for b in content or []
+                                                       if isinstance(b, dict) and b.get("text")]
+
+
 def _created(content: Any) -> set[tuple[str, int]]:
     """The PRs a ``gh pr create`` printed. One that already existed was made by an earlier call, or by someone else."""
-    texts = [content] if isinstance(content, str) else [str(b.get("text") or "") for b in content or []
-                                                        if isinstance(b, dict)]
-    return {(repo, int(n)) for t in texts if "already exists" not in t for repo, n in _PR_URL.findall(t)}
+    made: set[tuple[str, int]] = set()
+    for t in _text(content):
+        old = _EXISTS.findall(t)
+        if "" not in old:  # one with no URL: any in the text may be that pull request's
+            alone = "\n".join(u for u in map(str.strip, t.splitlines()) if _PR_URL.fullmatch(u))
+            made |= {(repo, int(n)) for repo, n in _PR_URL.findall(alone or t)} - {
+                (repo, int(n)) for repo, n in _PR_URL.findall("\n".join(old))}
+    return made
 
 
 class _Reader:
@@ -211,6 +244,7 @@ class _Reader:
             self.last = max(self.last or at, at)
             if at <= self.now:
                 self.scan.last_line = max(self.scan.last_line or at, at)
+                self.scan.days.add(at.date())
         if self.place[1] == MAIN and not self.info.cwd:
             self.info.cwd = str(d.get("cwd") or "")
         if kind == "pr-link":
@@ -225,6 +259,9 @@ class _Reader:
         message = d.get("message")
         if not isinstance(message, dict):
             return
+        said = "".join(_text(message.get("content"))) if kind == "user" and self.place[1] == MAIN else ""
+        if said and self.info.unattended is None and not origin and not d.get("isMeta"):
+            self.info.unattended = said.startswith(UNATTENDED)
         for block in message["content"] if isinstance(message.get("content"), list) else ():
             if not isinstance(block, dict):
                 continue
@@ -257,19 +294,32 @@ class _Reader:
         seen.at = min(seen.at, at)
 
 
-def _transcripts(root: Path) -> Iterator[tuple[Path, Place]]:
+def _transcripts(root: Path, unreadable: list[str]) -> Iterator[tuple[Path, Place]]:
     """Each transcript with its session and side: ``<project>/<session>.jsonl``, and its subagents' anywhere under
-    ``<project>/<session>/``."""
-    for path in sorted(root.glob("*/**/*.jsonl")):
+    ``<project>/<session>/``. A folder that can't be listed goes in *unreadable*: a glob would skip it in silence."""
+    def skipped(exc: OSError) -> None:
+        if not isinstance(exc, FileNotFoundError | NotADirectoryError):  # gone, or a file beside the projects
+            unreadable.append(f"{os.path.relpath(exc.filename or root, root)}: {type(exc).__name__}")
+
+    paths: list[Path] = []
+    try:
+        projects = os.listdir(root)
+    except OSError as exc:
+        projects = []
+        skipped(exc)
+    for project in projects:  # one by one: a project's folder may be a link
+        for folder, _, names in os.walk(root / project, onerror=skipped):
+            paths += [Path(folder, n) for n in names if n.endswith(".jsonl")]
+    for path in sorted(paths):
         parts = path.relative_to(root).parts
         yield path, (parts[1].removesuffix(".jsonl"), MAIN if len(parts) == 2 else SUBAGENT)
 
 
 def scan(root: Path, now: datetime) -> Scan:
     """Every transcript under *root*. A line that can't be used is counted, one still being written (the last, with no
-    line end) isn't; a file that can't be read is named and the rest are read."""
+    line end) isn't; a file or folder that can't be read is named and the rest are read."""
     out = Scan()
-    for path, place in _transcripts(root):
+    for path, place in _transcripts(root, out.unreadable):
         info = out.sessions.setdefault(place[0], _Session())
         info.loop_dir |= bool(_LOOP_DIR.search(path.relative_to(root).parts[0]))
         name = str(path.relative_to(root))
@@ -375,13 +425,20 @@ def _iso(at: datetime) -> str:
     return at.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def _the_loops(info: _Session, stored: bool) -> bool:
+    """Whether a session no record names is the pack loop's."""
+    if info.unattended is not None:
+        return info.unattended
+    # a project's folder spells "/" as "-": where the session's own directory is known, one of its names must match.
+    # Unknown for one already stored: its main transcript is gone or can't be read, and what was kept stays
+    return info.loop_dir and (any(_LOOP_DIR.search(p) for p in Path(info.cwd).parts) if info.cwd else not stored)
+
+
 def _write(conn: sqlite3.Connection, found: Scan, own: set[str]) -> dict[str, Any]:
     """Merge *found* into the store. Returns what changed."""
     settled = {m: at for m, *at in conn.execute("SELECT message, session, side, day FROM shared_message")}
     known = {r[0] for r in conn.execute("SELECT session FROM session")}
-    # a project's folder spells "/" as "-": where the session's own directory is known, one of its names must match
-    by_name = {s for s, i in found.sessions.items()
-               if i.loop_dir and (not i.cwd or any(_LOOP_DIR.search(p) for p in Path(i.cwd).parts))} - own
+    by_name = {s for s, i in found.sessions.items() if _the_loops(i, s in known)} - own
     left_out = own | by_name
     for sid in known & left_out:  # recorded while the loop's session was still running
         for table in ("usage", "session", "session_pr"):
@@ -484,6 +541,16 @@ def _mark(conn: sqlite3.Connection, now: datetime, ok: bool, problems: dict[str,
                  (_iso(now), _iso(now) if ok else None, json.dumps(problems)))
 
 
+def _silent(found: Scan) -> bool:
+    """Whether transcripts still grow but nothing new in them is an answer: their format changed. A first prompt after
+    some idle days has no answer yet, so lines on one later day alone are no sign of it."""
+    if found.last_line is None or found.last_answer is None:
+        return found.last_line is not None
+    answered = found.last_answer.date()
+    return (found.last_line - found.last_answer > timedelta(days=STALE_DAYS)
+            and sum(day > answered for day in found.days) > 1)
+
+
 def collect(output_dir: str | Path, *, root: Path | None = None, path: str | Path | None = None,
             ledger: str | Path | None = None, dry_run: bool = False, now: datetime | None = None) -> dict[str, Any]:
     """Read every transcript and merge it into the store, in one transaction. With *dry_run* the same steps run on a
@@ -506,9 +573,7 @@ def collect(output_dir: str | Path, *, root: Path | None = None, path: str | Pat
         changed = _write(conn, found, own)
         gaps = _gaps(conn, now)
         unpriced = [m for (m,) in conn.execute("SELECT DISTINCT model FROM usage WHERE est_usd IS NULL ORDER BY model")]
-        # transcripts still grow but nothing new in them is an answer: their format changed
-        silent = found.last_line is not None and (
-            found.last_answer is None or found.last_line - found.last_answer > timedelta(days=STALE_DAYS))
+        silent = _silent(found)
         ok = not found.unreadable and not silent
         _mark(conn, now, ok, {"unreadable": len(found.unreadable), "malformed": found.malformed.total(), "silent": int(silent),
                               "unpriced": unpriced, "gaps": len(gaps)})
@@ -524,7 +589,7 @@ def lines(rep: dict[str, Any]) -> list[str]:
            f"{rep['files']} transcripts read; rows: {r.get('added', 0)} added, {r.get('updated', 0)} updated, "
            f"{r.get('unchanged', 0)} unchanged",
            f"Left out: {rep['loop_sessions']} sessions the ledger or the pack loop's logs name, {rep['loop_by_name']} "
-           f"more by the loop's worktree name; {rep['dropped']} recorded earlier removed",
+           f"more by their first prompt or worktree name; {rep['dropped']} recorded earlier removed",
            f"In the store: {t['sessions']} sessions ({t['sessions_no_repo']} with no known repo), {t['first_day'] or '-'} to "
            f"{t['last_day'] or '-'}, ${t['est_usd']:,.2f} at API list prices (an estimate, not a bill)"]
     out += [f"  {side:9s} {s['messages']:>9,} messages  {s['input']:>13,} in  {s['output']:>13,} out  "
@@ -536,7 +601,7 @@ def lines(rep: dict[str, Any]) -> list[str]:
             f"Against Claude Code's own total, {c['sessions']} sessions: ${c['est_usd']:,.2f} here, "
             f"${c['claude_usd']:,.2f} there"]
     out += [f"GAP {g['session']}: ${g['est_usd']:,.2f} here, ${g['claude_usd']:,.2f} by Claude Code" for g in rep["gaps"]]
-    out += [f"NO PRICE {m}: add it to auditor/spend_ledger.py PRICES" for m in rep["unpriced"]]
+    out += [f"NO PRICE {m}: add it to config/models.yaml" for m in rep["unpriced"]]
     out += [f"MALFORMED {name}: {n} line(s) not counted" for name, n in rep["malformed"].items()]
     if rep["silent"]:
         out.append(f"SILENT: over {STALE_DAYS:g} days of new transcript lines hold no answer; their format may have changed")
@@ -546,14 +611,24 @@ def lines(rep: dict[str, Any]) -> list[str]:
 
 # ── the watchdog ────────────────────────────────────────────────────────────
 
+def _mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:  # deleted since it was listed
+        return float("inf")
+
+
 def health(*, path: str | Path | None = None, root: Path | None = None, now: datetime | None = None) -> dict[str, Any]:
     """The watchdog's ``interactive`` check, as ``watchdog.Check``'s fields."""
     db, now = store_path(path), now or datetime.now(UTC)
     name, run = "interactive", "ai-audit session-usage collect"
     if not db.is_file():
-        if not (root or transcripts_root()).is_dir():
+        there = root or transcripts_root()
+        if not there.is_dir():
             return {"name": name, "status": "ok", "detail": "no Claude Code transcripts on this host"}
-        return {"name": name, "status": "warn", "alert_key": "never",
+        # a new install has STALE_DAYS to enable the timer, as a collection that stopped has
+        late = any(now.timestamp() - _mtime(p) > STALE_DAYS * 86400 for p in there.glob("*/*.jsonl"))
+        return {"name": name, "status": "fail" if late else "warn", "alert_key": "never",
                 "detail": "interactive Claude Code usage was never collected, and its transcripts are being deleted",
                 "next_step": f"{run}, then enable ai-audit-session-usage.timer"}
     try:
@@ -569,12 +644,15 @@ def health(*, path: str | Path | None = None, root: Path | None = None, now: dat
         [f"{problems[k]} {label}" for k, label in (("unreadable", "transcript(s) unreadable"), ("malformed", "line(s) "
          "not counted"), ("silent", "sign that the transcripts' format changed (new lines, no answers)"), ("gaps", "session(s) far from Claude Code's own total")) if problems.get(k)]
         + [f"no price for {m}" for m in problems.get("unpriced") or []])
+    # which problems there are, not how many: a changed count is no new notice
+    kinds = "error" if problems.get("error") else ",".join(
+        [k for k in ("unreadable", "malformed", "silent", "gaps") if problems.get(k)] + (problems.get("unpriced") or []))[:200]
     if last is None or now - last > timedelta(days=STALE_DAYS):
         return {"name": name, "status": "fail", "alert_key": "stale",
                 "detail": f"interactive Claude Code usage last collected in full {good or 'never'} (last try {tried or 'never'}"
                           f"{': ' + what if what else ''}); a transcript is deleted after about 30 days",
                 "next_step": f"journalctl --user -u ai-audit-session-usage.service --since -3d, then {run}"}
     if what:
-        return {"name": name, "status": "warn", "detail": f"the last collection ({tried}): {what}", "alert_key": what[:200],
+        return {"name": name, "status": "warn", "detail": f"the last collection ({tried}): {what}", "alert_key": kinds,
                 "next_step": f"{run} --dry-run names each one"}
     return {"name": name, "status": "ok", "detail": f"interactive Claude Code usage collected {good}"}
