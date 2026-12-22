@@ -3089,6 +3089,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
     import tempfile
 
     from auditor import validate_base_cache, validate_circuit, validate_result_cache
+    from auditor.own_outputs import own_output_refusal
     from auditor.validator import (extract_failure_summary, other_pythons, python_choice_error,
                                    reset_requested_python, set_requested_python, validate_patch_tree)
     from auditor.repo_resolver import resolve_repo_path
@@ -3191,6 +3192,11 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         # what the revert guard reads: the patch as sent and the change git made. Either one re-landing holds.
         readings = [request.patch] + ([merge_trust.readable_diff(repo_copy, tmp_root / "applied.index")] if applied else [])
         repaired = apply_mode != merge_trust.APPLY_MODES[0]
+        changed = _patch_paths(patch_file, repo_copy)
+        if why := own_output_refusal(repo_copy, changed):
+            # before any of the patch's code runs, and before a pack is judged: nothing of this patch counts
+            action_log.refuse("own_output_paths")
+            raise HTTPException(status_code=400, detail=why)
         if refused := validate_circuit.refusal(cfg.output_dir, request.repo, base.sha):
             # this commit's suite timed out run after run: refuse now rather than hold a slot for another timeout
             circuit = {
@@ -3211,7 +3217,6 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             _record_attempts(request, circuit, [])
             action_log.note(outcome="circuit_open")
             return JSONResponse({**circuit, "attribution": _attribution()})
-        changed = _patch_paths(patch_file, repo_copy)
         action_log.note(files=len(changed), test_files=sum(1 for f in changed if _is_test_path(f)),
                         kinds=sorted({Path(f).suffix.lstrip(".") or "none" for f in changed}))
 
