@@ -57,10 +57,12 @@ GEMINI_STOPPED = {"LOW", "INFO"}
 
 def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
     """Oracle for the checked-in comparisons.yaml split:
-    - HIGH (salt outside-high): 0-10% Neon, 10-35% Carbon, rest Opus.
-    - MEDIUM (salt outside-1): 0-10% Neon, 10-20% Grok, 20-45% Hydrogen, 45-70% Helium, rest Sonnet.
-    - LOW/INFO (salt outside-1): 0-10% Neon (stopped, falls through), 10-60% Grok, 60-72.5% 3.8 Flash,
-      72.5-85% 3.5 Flash-Lite, rest Haiku (half Sonnet until its arm stopped, 2026-12-20)."""
+    - HIGH (salt outside-high): 0-10% Neon, 10-35% Carbon, rest Opus (35-55% as a counted arm, 2026-12-22).
+    - MEDIUM (salt outside-1): 0-10% Neon, 10-20% Grok, 20-45% Hydrogen, 45-70% Helium, 70-90% Opus 5.6 (its
+      baseline, 2026-12-22), rest Sonnet.
+    - LOW/INFO: 0-20% Opus 5.6 by its own salt (low-opus-5-6-1, 2026-12-22); then (salt outside-1) 0-10% Neon
+      (stopped, falls through), 10-60% Grok, 60-72.5% 3.8 Flash, 72.5-85% 3.5 Flash-Lite, rest Haiku (half Sonnet
+      until its arm stopped, 2026-12-20)."""
     if severity == "HIGH":
         point = _h("outside-high", pid) % 10000 / 100
         if outside_may:
@@ -69,6 +71,8 @@ def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
             if point < 35.0:
                 return "gemini/gemini-4-carbon"
         return pack_loop.MODEL
+    if severity != "MEDIUM" and _h("low-opus-5-6-1", pid) % 10000 / 100 < 20.0:
+        return "claude-opus-5-6"
     point = _h("outside-1", pid) % 10000 / 100
     arms = (
         (("gemini/gemini-4-neon", 10.0), ("xai/grok-4.7", 10.0), ("gemini/gemini-4-hydrogen", 25.0),
@@ -84,7 +88,7 @@ def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
         if lo <= point < edge and outside_may and not stopped:
             return model
     if severity == "MEDIUM":
-        return pack_loop.SONNET
+        return "claude-opus-5-6" if 70.0 <= point < 90.0 else pack_loop.SONNET
     return pack_loop.HAIKU
 
 
@@ -94,7 +98,7 @@ def _old_route_model(pid: str, severity: str, outside_may: bool) -> str:
 def test_the_checked_in_comparisons_deal_every_pack_as_the_old_split_did(monkeypatch, set_limits, opted_in):
     """Moving the LOW trial and the outside shares into config/comparisons.yaml changed no pack's model: the
     checked-in file deals 3000 ids of each split severity exactly as the old code did (Grok's LOW band widened to
-    50%, GROK_SHARE), with outside models allowed and with them held."""
+    50%, GROK_SHARE; Opus 5.6's 20% of each tier added), with outside models allowed and with them held."""
     from auditor import model_scope
 
     monkeypatch.setenv("XAI_API_KEY", "xk")

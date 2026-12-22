@@ -188,18 +188,19 @@ def _track_unreaped(proc: subprocess.Popen) -> None:
             thread.start()
 
 
-def _reap(proc: subprocess.Popen, *, timeout: float) -> bool:
+def _reap(proc: subprocess.Popen, *, timeout: float, own_group: bool = False) -> bool:
     """Kill *proc* and wait, bounded. Return False without fabricating ``returncode`` if it is still alive."""
     pid = getattr(proc, "pid", None)
-    if pid:
+    if getattr(proc, "returncode", None) is None:
+        if own_group and isinstance(pid, int) and pid > 0:
+            try:
+                os.killpg(pid, signal.SIGKILL)  # the child and whatever it started in its session
+            except OSError:
+                pass
         try:
-            os.killpg(pid, signal.SIGKILL)  # the child and whatever it started in its session
+            proc.kill()
         except OSError:
             pass
-    try:
-        proc.kill()
-    except OSError:
-        pass
     try:
         proc.wait(timeout=timeout)
         return True
@@ -222,7 +223,7 @@ def _run_bounded(args: list[str] | tuple[str, ...], *, cwd: Path | None = None, 
         try:
             out, err = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired as exc:
-            if not _reap(proc, timeout=_KILL_WAIT_S):
+            if not _reap(proc, timeout=_KILL_WAIT_S, own_group=True):
                 note = f"child pid={getattr(proc, 'pid', None)} still alive after SIGKILL"
                 raw_err = exc.stderr
                 existing = raw_err.decode("utf-8", errors="replace") if isinstance(raw_err, bytes) else (raw_err or "")
@@ -233,7 +234,7 @@ def _run_bounded(args: list[str] | tuple[str, ...], *, cwd: Path | None = None, 
                 ) from None
             raise
         except BaseException:
-            _reap(proc, timeout=_KILL_WAIT_S)
+            _reap(proc, timeout=_KILL_WAIT_S, own_group=True)
             raise
     finally:
         for pipe in (proc.stdout, proc.stderr):

@@ -18,6 +18,8 @@
   --seq-5: #256abf; --seq-6: #184f95; --seq-7: #0d366b;
   --ok: #1a8a5c; --warn: #b86e00; --critical: #c42b2b;
   --sev-critical: #c42b2b; --sev-high: #eb6834; --sev-medium: #eda100; --sev-low: #2a78d6; --sev-info: #a3a29c;
+  /* risk tiers: one hue, stronger with the risk, apart from the pack states and from harm's red */
+  --tier-low: #9f679a; --tier-medium: #713c6d; --tier-high: #451342;
   /* diverging: 1-3 the negative side (strong to faint), 4 none, 5-7 the positive side (faint to strong) */
   --div-1: #184f95; --div-2: #3987e5; --div-3: #86b4ee; --div-4: #d3d2cd; --div-5: #ee9f79; --div-6: #eb6834; --div-7: #9c3d10;
 }
@@ -34,6 +36,7 @@
     --seq-5: #3987e5; --seq-6: #6da7ec; --seq-7: #b7d3f6;
     --ok: #3cc08a; --warn: #e09a2b; --critical: #f07070;
     --sev-critical: #f07070; --sev-high: #d95926; --sev-medium: #c98500; --sev-low: #3987e5; --sev-info: #6c6b66;
+    --tier-low: #ab61a5; --tier-medium: #df92d8; --tier-high: #ffd5fa;
     --div-1: #9ec5f4; --div-2: #3987e5; --div-3: #1c5cab; --div-4: #454543; --div-5: #8a3a15; --div-6: #d95926; --div-7: #f5b08f;
   }
 }
@@ -49,6 +52,7 @@
   --seq-5: #3987e5; --seq-6: #6da7ec; --seq-7: #b7d3f6;
   --ok: #3cc08a; --warn: #e09a2b; --critical: #f07070;
   --sev-critical: #f07070; --sev-high: #d95926; --sev-medium: #c98500; --sev-low: #3987e5; --sev-info: #6c6b66;
+  --tier-low: #ab61a5; --tier-medium: #df92d8; --tier-high: #ffd5fa;
   --div-1: #9ec5f4; --div-2: #3987e5; --div-3: #1c5cab; --div-4: #454543; --div-5: #8a3a15; --div-6: #d95926; --div-7: #f5b08f;
 }
 
@@ -203,6 +207,10 @@ a.card:hover { border-color: var(--text-muted); }
 .legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
 .track { height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden; margin-top: 4px; display: flex; }
 .fill { height: 100%; }
+/* a part that is the absence of something: a line round nothing, so it can't be read as one of the greys */
+.fill.outline, .legend i.outline { background: var(--surface-1); border: 1px solid; }
+.fill.outline { min-width: 3px; }
+.fill.outline:last-child { border-radius: 0 4px 4px 0; } .fill.outline:only-child { border-radius: 4px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; }
 .badge {
   display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
