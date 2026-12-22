@@ -390,16 +390,23 @@ def test_the_minimum_is_of_the_units_compared_not_of_all_reviewed(nights: Nights
     assert p["verdict"] == "not_enough_data" and "20 reviewed units to compare, under 100" in c["why"]
 
 
-def test_a_repeat_report_does_not_hide_who_judged(nights: Nights) -> None:
-    from auditor import agent_pack
+def test_a_repeat_report_does_not_hide_who_judged(nights: Nights, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Through the real pack writer: a scan that reports a wontfix pack's finding again adds an entry without an agent."""
+    from auditor.agent_pack import emit_packs_from_findings, load_pack, update_pack_status
+    from auditor.contracts import Finding
 
-    nights.packs(nights.deal(OPUS, 10)[:1], "wrong", agent="claude-code:claude-opus-5.5")
-    path = nights.out / nights.index[0]["path"]
-    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-    pack = agent_pack.AgentCodingPack.from_dict(doc, fallback_id=doc["work_item_id"])
-    agent_pack._reported_again_wontfix(pack, {})
-    assert "status" not in pack.status_history[-1]
-    path.write_text(yaml.safe_dump({**doc, "status_history": pack.status_history}), encoding="utf-8")
+    key = nights.deal(OPUS, 10)[0]
+    finding = Finding(id="f1", type="bug", severity="LOW", repo="repo0", file_path="a.py", line=1, title="t", description="d",
+                      evidence="e", recommendation="r", source="llm", detected_at=_iso(NIGHT),
+                      found_by={"key": key, "mix": "finders"})
+    emit_packs_from_findings([finding], output_dir=nights.out)
+    pid = json.loads((nights.out / "agent_packs" / "INDEX.json").read_text(encoding="utf-8"))["packs"][0]["id"]
+    with monkeypatch.context() as m:
+        m.setattr("auditor.action_log.agent", lambda: "claude-code:claude-opus-5.5")
+        update_pack_status(nights.out, pid, "wontfix", "not a bug")
+    emit_packs_from_findings([finding], output_dir=nights.out)
+    last = (load_pack(nights.out, pid) or {})["status_history"][-1]
+    assert "status" not in last and "reported again" in last["note"]
     a = _arm(nights.report(), OPUS)
     assert a["judged_by"] == {"claude-code:claude-opus-5.5": 1} and a["own"]["wrong"] == 1
 
