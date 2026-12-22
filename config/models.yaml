@@ -92,7 +92,8 @@ pack_loop_tiers:
 # person revokes each one: `ai-audit agent-token list` names them, `ai-audit agent-token revoke --sha <sha256>` cuts one
 # off. Don't rotate one instead: `agent-token rotate` doesn't check this list, and its replacement works too.
 # It doesn't stop the pack loop either, which mints its own sessions' tokens, again after a revoke, for whatever model
-# pack_loop_tiers or a comparison arm (config/comparisons.yaml) names: take the model out of those too.
+# pack_loop_tiers or a comparison arm (config/comparisons.yaml) names: give such a tier
+# another model, and such an arm a `stop` date. Don't delete the arm: its comparison would deal its packs differently.
 listed_models:
   - name: Claude Opus 5.6 in Claude Code
     model: claude-opus-5-6
