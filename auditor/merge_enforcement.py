@@ -53,6 +53,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
+from argus_cortex.limits import read_response
+
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -65,6 +67,7 @@ DAYS = 14
 # loop's PRs), past the old 5, so ~120 of its merges went unreconciled. 20 leaves three times that.
 MAX_PAGES = 20
 API = "https://api.github.com"
+MAX_GITHUB_RESPONSE_BYTES = 4 * 1024 * 1024
 RESTRICTED, OPEN, UNKNOWN = "restricted", "open", "unknown"
 
 
@@ -95,7 +98,8 @@ class GitHubReadHub:
         req = urllib.request.Request(url, headers=headers)
         try:
             with http_open.urlopen(req, timeout=30) as resp:
-                raw = resp.read().decode("utf-8", errors="replace")
+                raw = read_response(resp, MAX_GITHUB_RESPONSE_BYTES, deadline=30,
+                                    what="GitHub enforcement response").decode("utf-8", errors="replace")
                 return resp.status, (json.loads(raw) if raw.strip() else {})
         except urllib.error.HTTPError as exc:
             return exc.code, {}

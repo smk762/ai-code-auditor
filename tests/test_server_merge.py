@@ -1559,3 +1559,23 @@ def test_compare_calls_request_one_commit_page_and_keep_every_file_below_cap(mon
     ]
     files.extend({"filename": f"x{i}.py"} for i in range(server_merge.COMPARE_FILES_CAP))
     assert hub.changed_between("o/d", "a", "b") is None and hub.change_at("o/d", "dev", "b")["files"] is None
+
+
+def test_github_rest_refuses_oversized_response(monkeypatch) -> None:
+    import io
+
+    from argus_cortex.limits import TooLarge
+
+    from auditor import http_open
+
+    class _OversizedResp(io.BytesIO):
+        headers = {"content-length": str(25 * 1024 * 1024)}
+
+    monkeypatch.setattr(
+        http_open,
+        "urlopen",
+        lambda *a, **k: _OversizedResp(b'{"commit": {"sha": "abc123"}}'),
+    )
+    hub = server_merge.GitHubMergeHub("t")
+    with pytest.raises(TooLarge):
+        hub.tip("o/d", "dev")
