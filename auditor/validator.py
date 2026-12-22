@@ -1298,15 +1298,17 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
             return None, (f"the test env {venv.name} left by an earlier build could not be removed, so no env was "
                           "built over it; remove it by hand")
         reqs = cache_dir / f".{venv.name}.txt"
-        scratch = cache_dir / f".{venv.name}.tmp"
-        shutil.rmtree(scratch, ignore_errors=True)
+        scratch = validate_cache.scratch_dir(cache_dir, venv.name)
+        if not validate_cache.remove_scratch(scratch):
+            return None, (f"the scratch directory of an earlier build of the test env {venv.name} could not be removed, "
+                          "so no env was built; remove it by hand")
         scratch.mkdir(mode=0o700)
         reqs.write_text("\n".join(["pytest", *lines]) + "\n", encoding="utf-8")
         # Every install step below has this build's own HOME and temp, in scratch: never the system temp dir, where the
         # trees under test are exported, nor, under a tripwire, the HOME and temp that the request's test processes and
         # its other builds use. The tripwire's decoys are in this HOME too, and what a step prints counts for the request.
         wire = tripwire.active()
-        build_wire = wire.at(scratch / "home") if wire else None   # child_env points at it while it is active
+        build_wire = wire.at(scratch / "h") if wire else None   # child_env points at it while it is active
         own = {} if build_wire else {"HOME": str(scratch), "TMPDIR": str(scratch), "TMP": str(scratch),
                                      "TEMP": str(scratch)}
 
@@ -1370,7 +1372,8 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
                 shutil.rmtree(venv)
                 # The install above ran build code with scratch writable (its HOME, temp, pip cache and uv's
                 # cache). The second install, and the unconfined step that makes its venv, start from an empty one.
-                shutil.rmtree(scratch)
+                if not validate_cache.remove_scratch(scratch):
+                    raise OSError(f"the scratch directory of the test env {venv.name} could not be emptied")
                 scratch.mkdir(mode=0o700)
                 if build_wire:
                     build_wire.plant()
@@ -1385,7 +1388,7 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
             return None, str(exc)
         finally:
             tripwire.reset_active(wire_token)
-            shutil.rmtree(scratch, ignore_errors=True)
+            validate_cache.remove_scratch(scratch)
         (venv / ".ready").write_text(key, encoding="utf-8")
         logger.info("built test venv %s for %s", venv.name, root)
         validate_cache.evict_in_background(cache_dir)

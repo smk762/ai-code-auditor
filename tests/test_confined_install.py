@@ -391,6 +391,70 @@ def test_an_env_that_could_not_be_removed_is_never_built_over(tmp_path, fs_isola
     assert len(ran) == before   # no venv made over the leftover, and no install run from it
 
 
+def _read_only_dir(home: Path) -> None:
+    """What Go's module cache is: a directory nothing can be deleted from."""
+    mod = home / "go" / "pkg" / "mod"
+    mod.mkdir(parents=True)
+    (mod / "left-behind").write_text("x")
+    mod.chmod(0o555)
+
+
+@pytest.mark.parametrize("armed", [False, True])
+def test_a_read_only_directory_in_an_installs_home_stops_no_later_build(tmp_path, fs_isolate, monkeypatch, set_limits,
+                                                                        armed):
+    """Build code leaves one in the HOME it is given, in the scratch directory: the second install of the build, the
+    build's end and the next build of the same env each remove it."""
+    set_limits({"validate.torch_cpu": True})
+    installs: list[int] = []
+
+    def fake_run(cmd, **kw):
+        if cmd[1:3] == ["-m", "venv"]:
+            (Path(cmd[3]) / "bin").mkdir(parents=True)
+        elif "-r" in cmd:
+            installs.append(1)
+            _read_only_dir(Path(kw["env"]["HOME"]))
+            if len(installs) == 1:   # brings torchvision, so the env is built again in the same build
+                venv = Path(cmd[cmd.index("--") + 1]).parent.parent
+                (venv / "lib" / "python3.12" / "site-packages" / "torchvision-0.24.1.dist-info").mkdir(parents=True)
+            else:
+                raise subprocess.CalledProcessError(1, cmd, "", "the build failed")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(validator.subprocess, "run", fake_run)
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+    (tmp_path / "vision").mkdir()
+    (tmp_path / "vision" / "requirements.txt").write_text("torch==2.9.1\ntimm==1.0.22\n")
+    with _maybe_armed(tmp_path, armed):
+        for _ in range(2):
+            assert "the build failed" in validator.ensure_test_venv(tmp_path / "vision", tmp_path / "cache")[1]
+            assert not list((tmp_path / "cache").glob(".*.tmp"))
+    assert len(installs) == 3   # two in the first call, one in the second
+
+
+@pytest.mark.parametrize("armed", [False, True])
+def test_an_installs_temp_leaves_room_for_a_unix_socket(tmp_path, fs_isolate, monkeypatch, armed):
+    """multiprocessing binds one 32 bytes below TMPDIR, and its whole path must fit in 107: a build that starts a
+    forkserver or a Manager failed with "AF_UNIX path too long" when the project's name was part of the path."""
+    temps: list[Path] = []
+
+    def fake_run(cmd, **kw):
+        if cmd[1:3] == ["-m", "venv"]:
+            (Path(cmd[3]) / "bin").mkdir(parents=True)
+        elif "-r" in cmd:
+            temps.append(Path(kw["env"]["TMPDIR"]))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(validator.subprocess, "run", fake_run)
+    monkeypatch.setattr(validator, "proc_run", fake_run)
+    root = tmp_path / ("a-project-with-a-long-name" * 3)
+    root.mkdir()
+    (root / "requirements.txt").write_text("six\n")
+    with _maybe_armed(tmp_path, armed):
+        assert validator.ensure_test_venv(root, tmp_path / "cache")[1] == ""
+    # a cache directory of 50 bytes (a checkout's reports/_validate_venvs) still fits
+    assert len(temps) == 1 and 50 + len(str(temps[0])) - len(str((tmp_path / "cache").resolve())) + 32 <= 107
+
+
 def test_a_killed_builds_scratch_goes_when_its_env_is_evicted(tmp_path):
     """A build that is killed leaves its scratch directory, which holds its pip cache, beside the unfinished env.
     Nothing else trims it, so eviction takes it with the env; the scratch of an env in use stays."""
@@ -399,12 +463,13 @@ def test_a_killed_builds_scratch_goes_when_its_env_is_evicted(tmp_path):
     from auditor import validate_cache
 
     cache = tmp_path / "cache"
-    for name in ("dead-0123", "busy-4567"):
+    dead, busy = (validate_cache.scratch_dir(cache, name) for name in ("dead-0123", "busy-4567"))
+    for name, scratch in (("dead-0123", dead), ("busy-4567", busy)):
         (cache / name / "bin").mkdir(parents=True)
-        (cache / f".{name}.tmp" / "pip-cache").mkdir(parents=True)
-        (cache / f".{name}.tmp" / "pip-cache" / "download").write_bytes(b"x" * 64)
+        (scratch / "pip-cache").mkdir(parents=True)
+        (scratch / "pip-cache" / "download").write_bytes(b"x" * 64)
     old = time.time() - 60 * 86400
     os.utime(cache / "dead-0123", (old, old))
     out = validate_cache.evict(cache, force=True)
     assert out["removed"] == ["dead-0123"]
-    assert not (cache / ".dead-0123.tmp").exists() and (cache / ".busy-4567.tmp" / "pip-cache" / "download").exists()
+    assert not dead.exists() and (busy / "pip-cache" / "download").exists()

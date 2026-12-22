@@ -272,6 +272,7 @@ def test_a_check_that_could_not_run_keeps_the_env(tmp_path: Path, monkeypatch, o
         assert validator._interpreter_starts(python) is None
         got, err = validator.ensure_test_venv(root, tmp_path / "cache")
         assert got is None and "neither used nor removed" in err and str(tmp_path) not in err
+        assert "validate again" in validator.public_cause(err)   # what a PR comment says: not a build that failed
         tries = 1 if isinstance(outcome, subprocess.TimeoutExpired) else 3
         assert len(ran) == 2 * tries and all(c[:3] == SANDBOXED for c in ran)   # tried again, always confined
     assert (env / ".ready").exists() and python.is_symlink() and len(built) == 1

@@ -327,7 +327,7 @@ def ensure_node_modules(root: Path, cache_dir: Path) -> tuple[Path | None, str]:
     validate_cache.register_root(cache_dir)  # a confined run may read node_modules links into this cache only
     entry = cache_dir / f"{root.name or 'repo'}-{h.hexdigest()[:16]}"
     modules = entry / "node_modules"
-    scratch = cache_dir / f".{entry.name}.tmp"
+    scratch = validate_cache.scratch_dir(cache_dir, entry.name)
     with open(cache_dir / f".{entry.name}.lock", "w") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)  # one install per lockfile; others wait, then reuse it
         if (entry / ".ready").exists():
