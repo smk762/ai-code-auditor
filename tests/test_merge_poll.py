@@ -243,3 +243,17 @@ def test_a_prefix_match_is_a_missing_branch_not_another_branchs_tip(payload):
         with pytest.raises(RuntimeError) as exc:
             merge_poll.fetch_branch_tip("o/r", "feat")
     assert "404" in str(exc.value) and "No SHA" not in str(exc.value)
+
+
+def test_fetch_branch_tip_refuses_oversized_response():
+    import io
+
+    from argus_cortex.limits import TooLarge
+
+    from auditor import merge_poll
+
+    oversized = b'{"ref":"refs/heads/dev","object":{"sha":"' + b"c" * 40 + b'"},"pad":"' + b"x" * (2 * 1024 * 1024) + b'"}'
+
+    with patch.object(merge_poll.http_open, "urlopen", side_effect=lambda req, timeout=None: io.BytesIO(oversized)):
+        with pytest.raises(TooLarge):
+            merge_poll.fetch_branch_tip("o/r", "dev")

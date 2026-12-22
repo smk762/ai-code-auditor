@@ -1,8 +1,48 @@
-.cost h3 { font-size: 13px; margin: 20px 0 2px; }
+.cost h3 { font-size: 13px; margin: 20px 0 8px; display: flex; align-items: center; gap: 4px; }
 .cost .card > .hint { max-width: 110ch; }
 .cost td { vertical-align: top; }
 .cost td.num { white-space: nowrap; }
-.cost td.text { min-width: 260px; }
-.cost details > summary { cursor: pointer; font-size: 13px; color: var(--text-secondary); margin-top: 14px; }
 .cost ul.notes { font-size: 12px; color: var(--text-muted); padding-left: 18px; max-width: 110ch; }
 .cost td .mono { white-space: nowrap; }
+.cost .stack { display: grid; gap: 14px; }
+.cost .toolbar .filters { margin-left: 0; }
+.cost .counts-as { font-size: 12px; }
+.cost .chart-foot .terms { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.cost .chart-foot .links { display: inline-flex; flex-wrap: wrap; gap: 4px 14px; }
+
+/* A list drawn as a chart: a name, then marks on shared scales. The head row holds each column's scale. */
+.cost .eff .row, .cost .forest .row { display: grid; gap: 4px 20px; align-items: center; padding: 6px 0; border-top: 1px solid var(--border); font-size: 13px; }
+.cost .eff .row { grid-template-columns: minmax(170px, 1.2fr) minmax(110px, 1fr) minmax(170px, 1.5fr) minmax(170px, 1.5fr); }
+.cost .forest .row { grid-template-columns: minmax(200px, 1.3fr) minmax(180px, 1.6fr) minmax(200px, 1.3fr); }
+.cost .row.head { border-top: 0; align-items: end; font-size: 12px; color: var(--text-secondary); padding-top: 0; }
+.cost .toolbar + .legend { margin: 0 0 10px; }
+.cost .row.head .mk-axis { margin-top: 2px; }
+.cost .eff .row.head > div:nth-child(n+3) .mk-axis, .cost .eff .measure .mk-ivl { margin-right: 62px; }
+.cost .eff .measure { position: relative; }
+.cost .eff .measure .figure { position: absolute; right: 0; top: 0; width: 54px; text-align: right; font-variant-numeric: tabular-nums; }
+.cost .eff .track { margin-top: 0; height: 10px; gap: 2px; background: none; border-radius: 3px; }
+.cost .eff .track .fill { border-radius: 2px; }
+.cost .who { overflow-wrap: anywhere; }
+.cost .why { font-size: 12px; }
+.cost .forest .sides { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text-muted); }
+.cost .forest .verdict .muted, .cost .forest .who .muted { font-size: 12px; }
+/* One column once the list is narrower than its columns need. That is asked of the list, not of the screen: beside
+   the sidebar a card is narrower than a phone-sized breakpoint would guess, and the columns would run out of it. */
+.cost .eff, .cost .forest { container-type: inline-size; }
+@container (max-width: 700px) {
+  .cost .eff .row { grid-template-columns: minmax(0, 1fr); }
+  .cost .eff .row.head { display: none; }
+  .cost .eff .cell::before { content: attr(data-cap); display: block; font-size: 11px; color: var(--text-muted); }
+  .cost .eff .measure .figure { top: auto; bottom: 0; }
+}
+@container (max-width: 640px) {
+  .cost .forest .row { grid-template-columns: minmax(0, 1fr); }
+  .cost .forest .row.head { display: none; }
+}
+
+.cost .multiples { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 18px 24px; margin-top: 12px; }
+.cost .multiples figure { margin: 0; min-width: 0; }
+.cost .multiples figcaption { font-size: 13px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin-bottom: 4px; }
+.cost .multiples figcaption .muted { font-size: 12px; }
+.cost .est-key i.backed { background: linear-gradient(90deg, var(--series-1) 0 33%, var(--series-2) 33% 66%, var(--series-3) 66%); }
+.cost .est-key i.hollow { background: none; box-shadow: inset 0 0 0 1.5px var(--neutral); }

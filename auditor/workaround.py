@@ -54,9 +54,10 @@ _MARKERS = [
     re.compile(r"\buntil\b.{0,60}(?:\b(?:upstream|bug|issue|PR|new version|release of)\b|#\d+\b)", re.IGNORECASE),
     re.compile(r"\b(back(wards)?[- ]?compat(ibility)?|compat(ibility)?)[- ]shim\b", re.IGNORECASE),
 ]
-# "the old workaround is gone": a comment recording that one was removed
+# "the old workaround is gone" or "not a workaround": a comment recording removal or explicitly saying it isn't one
 _REMOVED = re.compile(r"\bwork[- ]?arounds?\b.{0,30}\b(is|was|are|were|got)\s+(gone|removed|deleted|dropped)\b|"
-                      r"\bno (longer )?(need|needs|needed)\b.{0,20}\bwork[- ]?around", re.IGNORECASE)
+                      r"\bno (longer )?(need|needs|needed)\b.{0,20}\bwork[- ]?around|"
+                      r"\bnot (?:a |an )?(?:new |real |actual )?work[- ]?around\b", re.IGNORECASE)
 _RACE_WORDS = re.compile(r"\b(race|racy|flak\w*|timing|in time|give \w+ (a moment|time)|let \w+ (finish|catch up)|"
                          r"eventually consistent|not ready yet|before it'?s ready|give (\w+ ){1,3}(a moment|time))\b", re.IGNORECASE)
 # Every finding's title opens with one of these; packs the class step hasn't reached are told apart by it.

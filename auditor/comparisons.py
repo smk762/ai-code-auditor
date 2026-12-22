@@ -44,6 +44,8 @@ from typing import Any
 
 import yaml
 
+from auditor.hash_deal import BAND_POINTS, band, hash_int, point
+
 logger = logging.getLogger(__name__)
 
 CONFIG_PATH = "config/comparisons.yaml"
@@ -52,7 +54,6 @@ SPLIT_TIERS = ("LOW", "MEDIUM", "HIGH")
 # The severities a comparison of each tier deals. HIGH is risk's HIGH tier without CRITICAL: CRITICAL packs go to
 # Opus by the tiers rule (pack_loop.route), never split.
 TIER_SEVERITIES: dict[str, tuple[str, ...]] = {"LOW": ("LOW", "INFO"), "MEDIUM": ("MEDIUM",), "HIGH": ("HIGH",)}
-BAND_POINTS = 10000  # a pack's point in a shares split: sha256 mod this, / 100, in percent
 _NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9.]+)*")
 _ARM_KEYS = {"agent", "model", "share_pct", "stop"}
 _KEYS = {"name", "tier", "salt", "start", "arms", "note", "sample"}
@@ -127,29 +128,13 @@ class Comparison:
                           "source": f"{self.source}: comparisons[{self.name}].arms"} for a in self.arms]}
 
 
-def hash_int(salt: str, pack_id: str) -> int:
-    """The one hash every deal uses: ``sha256("<salt>:<pack id>")`` as an integer."""
-    return int(hashlib.sha256(f"{salt}:{pack_id}".encode()).hexdigest(), 16)
-
-
-def point(salt: str, pack_id: str) -> float:
-    """A pack's point in 0-100 for a shares split."""
-    return hash_int(salt, pack_id) % BAND_POINTS / 100
-
-
 def deal(c: Comparison, pack_id: str) -> Arm | None:
     """The arm *c* deals *pack_id*, or None when it falls past the last band. Deterministic: the salt and the id
     alone decide it, never the date, the order of packs or anything stored."""
-    h = hash_int(c.salt, pack_id)
     if c.deal_rule == "even":
-        return c.arms[h % len(c.arms)]
-    p = h % BAND_POINTS / 100
-    edge = 0.0
-    for a in c.arms:
-        lo, edge = edge, edge + float(a.share_pct or 0)
-        if lo <= p < edge:
-            return a
-    return None
+        return c.arms[hash_int(c.salt, pack_id) % len(c.arms)]
+    i = band([a.share_pct or 0 for a in c.arms], point(c.salt, pack_id))
+    return None if i is None else c.arms[i]
 
 
 # ── the config ───────────────────────────────────────────────────────────────

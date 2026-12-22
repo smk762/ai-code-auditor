@@ -31,6 +31,34 @@ export function patched(current: string, patch: Patch, defaults: Record<string, 
   return qs.toString();
 }
 
+/** Address changes asked for while the browser is still going back: made once it has landed, on that entry. */
+let landing: (() => void)[] | null = null;
+
+/** Go back one history entry. `history.back()` lands later, so a change to the address made right after it would
+ *  be written to the entry being left and lost: `write` holds such a change until the browser has landed. */
+export function back() {
+  if (landing) return;
+  landing = [];
+  const land = () => {
+    window.removeEventListener("popstate", land);
+    clearTimeout(late);
+    const held = landing ?? [];
+    landing = null;
+    for (const change of held) change();
+  };
+  const late = setTimeout(land, 1000); // nothing to go back to: don't hold changes for ever
+  window.addEventListener("popstate", land);
+  window.history.back();
+}
+
+/** Apply `patch` to the address: a new history entry with `push`, else in place. */
+export function write(patch: Patch, push: boolean, defaults: Record<string, string> = {}) {
+  if (landing) { landing.push(() => write(patch, push, defaults)); return; }
+  const qs = patched(window.location.search, patch, defaults);
+  const url = `${window.location.pathname}${qs ? `?${qs}` : ""}`;
+  if (push) window.history.pushState(null, "", url); else window.history.replaceState(null, "", url);
+}
+
 /** Query-string state with defaults. `set` replaces the history entry (a filter); `push` adds one, so Back undoes it
  *  (opening an item). */
 export function useUrlState<D extends Record<string, string>>(defaults: D) {
@@ -43,9 +71,7 @@ export function useUrlState<D extends Record<string, string>>(defaults: D) {
     return Object.fromEntries(Object.entries(d).map(([k, v]) => [k, now.get(k) ?? v])) as { [K in keyof D]: string };
   }, [key, search]);
   const go = useCallback((patch: Partial<Record<keyof D, string | number | null>>, push: boolean) => {
-    const qs = patched(window.location.search, patch as Patch, JSON.parse(key) as Record<string, string>);
-    const url = `${window.location.pathname}${qs ? `?${qs}` : ""}`;
-    if (push) window.history.pushState(null, "", url); else window.history.replaceState(null, "", url);
+    write(patch as Patch, push, JSON.parse(key) as Record<string, string>);
   }, [key]);
   const set = useCallback((patch: Partial<Record<keyof D, string | number | null>>) => go(patch, false), [go]);
   const push = useCallback((patch: Partial<Record<keyof D, string | number | null>>) => go(patch, true), [go]);

@@ -1,8 +1,10 @@
 "use client";
 import { ExtLink } from "@/components/AppLink";
+import { Bars } from "@/components/marks";
 import { StaleNote, Waiting } from "@/components/ui";
 import { type Json, useApi } from "@/lib/api";
 import { int, money } from "@/lib/format";
+import { neutral } from "@/lib/palette";
 import { pct1, prName, sha } from "./fmt";
 import { Bar, BoundsBar, Code, Codes, Expires, On, PrLink, RankBadges, Table, Tag } from "./parts";
 
@@ -59,7 +61,8 @@ function LastHarm({ of: h }: { of: Unit["last_harm"] }) {
   );
 }
 
-const counts = (of: Record<string, number>) => Object.entries(of).map(([k, n]) => `${k} ${int(n)}`).join(" · ");
+const ranked = (of: Record<string, number>) => Object.entries(of).sort((a, b) => b[1] - a[1])
+  .map(([k, n]) => ({ key: k, label: k, value: n, token: neutral(), amount: int(n) }));
 
 export function UnitDetail({ unit }: { unit: string }) {
   const { agent, tier } = splitUnit(unit);
@@ -96,7 +99,13 @@ export function UnitDetail({ unit }: { unit: string }) {
       <h3>Before records (doesn&apos;t count)</h3>
       <p>{c.prior ? <><Tag>prior: never added in</Tag> {c.prior.text}</> : <span className="muted">none</span>}</p>
       {!!Object.keys(c.by_repo).length && (
-        <p className="hint">Shown, never gated on: repos {counts(c.by_repo)}{!!Object.keys(c.by_class).length && `; classes ${counts(c.by_class)}`}.</p>
+        <>
+          <h3>Where the work was (shown, never gated on)</h3>
+          <div className="split even" id="unit-where">
+            <div><div className="muted">By repo</div><Bars rows={ranked(c.by_repo)} /></div>
+            {!!Object.keys(c.by_class).length && <div><div className="muted">By finding class</div><Bars rows={ranked(c.by_class)} /></div>}
+          </div>
+        </>
       )}
     </div>
   );

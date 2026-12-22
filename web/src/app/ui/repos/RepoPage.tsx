@@ -86,7 +86,7 @@ function Body({ d }: { d: Data }) {
   const { data: trends, error: trendsError } = useApi("/audit/findings/trends.json");
   const { data: history, error: historyError } = useApi("/audit/work/history.json", { query: { repo: r.name } });
   return (
-    <>
+    <div className="repo-page">
       {!!d.errors.length && <p className="err" role="alert">Some data is missing: {d.errors.join("; ")}</p>}
       <Grid label="Headline numbers">
         <Kpi label="Open packs" term="pack" value={<AppLink href={openPacksUrl({ repo: r.name })}>{int(packs.open)}</AppLink>}
@@ -175,7 +175,7 @@ function Body({ d }: { d: Data }) {
         </Card>
         <Card title="State" hint={d.poll_updated_at ? `Dev tips polled ${ago(d.poll_updated_at)}.` : undefined}><RepoFacts r={r} work={false} /></Card>
       </Grid>
-    </>
+    </div>
   );
 }
 

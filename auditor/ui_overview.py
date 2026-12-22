@@ -17,7 +17,9 @@ from auditor import ui
 from auditor.page_section import section
 
 BUDGET_WARN = 0.8  # share of the month's cap from which spend is called out
-BAD_RUN = ("failed", "partial_success")
+# status → (level, what the landing page says of a last run that ended with it)
+BAD_RUN = {"failed": ("critical", "failed"), "timed_out": ("critical", "timed out"),
+           "partial_success": ("warn", "finished with failures")}
 
 
 def _read(path: Path) -> dict[str, Any] | None:
@@ -67,12 +69,13 @@ def _alert_text(a: dict[str, Any]) -> str:
     return f"{a['text']}{hit}" + (f". Next: {step}" if step else "")
 
 
-def _alerts(out: Path, failed: list[str]) -> list[dict[str, Any]]:
+def _alerts(out: Path, failed: list[str], *, detail: bool = False) -> list[dict[str, Any]]:
     """The watchdog's failures this page doesn't already list from their own source."""
     from auditor.alerts import open_alerts
 
     said = {f"jobs:{u}" for u in failed}
-    return [a for a in open_alerts(out)["alerts"] if a["name"] not in said and not a["name"].startswith("suspension:")]
+    return [a for a in open_alerts(out, detail=detail)["alerts"]
+            if a["name"] not in said and not a["name"].startswith("suspension:")]
 
 
 def _open_high(out: Path) -> Counter:
@@ -125,12 +128,35 @@ def _merges_unread(out: Path) -> list[dict[str, str]]:
     # Read here, not through load_reconciliation, which takes a corrupt report for none: that would read as all clear.
     rep = _read(out / merge_enforcement.REPORT_NAME)
     bad = merge_enforcement.unread(rep)
+    return [{**u, "as_of": when} for u in bad] if (when := _stale_as_of(rep)) else bad
+
+
+def _stale_as_of(rep: dict[str, Any] | None) -> str:
+    """The day of a reconciliation the watchdog calls stale (merges:stale), so an item says how old it is; else ""."""
     at = _when(str((rep or {}).get("at") or ""))
-    if bad and (at is None or (datetime.now(UTC) - at).total_seconds() > 2 * 86400):
-        # the watchdog calls this report stale (merges:stale): say how old the partial read is, not that it's current
-        when = at.date().isoformat() if at else "an unknown time"
-        bad = [{**u, "as_of": when} for u in bad]
-    return bad
+    if at is not None and (datetime.now(UTC) - at).total_seconds() <= 2 * 86400:
+        return ""
+    return at.date().isoformat() if at else "an unknown time"
+
+
+def _stale_text(as_of: str) -> str:
+    return f" This is from the reconciliation of {as_of}, the last one written: it hasn't run since." if as_of else ""
+
+
+def _merges_unproven(out: Path) -> tuple[list[str], str]:
+    """The merges whose merge-route call ended in error with no merge identity configured, as ``repo#pr``, and the
+    reconciliation's day when it is stale."""
+    from auditor import merge_enforcement
+
+    rep = _read(out / merge_enforcement.REPORT_NAME)
+    return [f"{u.get('repo')}#{u.get('pr')}" for u in merge_enforcement.unproven(rep)], _stale_as_of(rep)
+
+
+def _unproven_text(prs: list[str], as_of: str) -> str:
+    from auditor.merge_enforcement import UNPROVEN_FIX, UNPROVEN_WHY
+
+    named = ", ".join(prs[:5]) + (f" and {len(prs) - 5} more" if len(prs) > 5 else "")
+    return f"{_n(len(prs), 'merge', 'merges')} into dev to settle ({named}): {UNPROVEN_WHY}.{_stale_text(as_of)} {UNPROVEN_FIX}."
 
 
 def _when(stamp: str) -> datetime | None:
@@ -146,16 +172,15 @@ def _unread_text(bad: list[dict[str, str]]) -> str:
     from auditor.merge_enforcement import fixes_text
 
     repos = "; ".join(f"{u['repo']} ({u['error']})" for u in bad[:3]) + (f"; {len(bad) - 3} more" if len(bad) > 3 else "")
-    stale = (f" This is from the reconciliation of {bad[0]['as_of']}, the last one written: it hasn't run since."
-             if bad[0].get("as_of") else "")
     return (f"The merge check couldn't read every merge into dev for {_n(len(bad), 'repo', 'repos')}, so merges there "
-            f"went unchecked: {repos}.{stale} {fixes_text(bad)}")
+            f"went unchecked: {repos}.{_stale_text(bad[0].get('as_of', ''))} {fixes_text(bad)}")
 
 
 def _attention(d: dict[str, Any], jobs: list[str], high: Counter,
                held: list[dict[str, Any]] | None = None,
                unread: list[dict[str, str]] | None = None,
-               alerts: list[dict[str, Any]] | None = None) -> list[dict[str, str]]:
+               alerts: list[dict[str, Any]] | None = None,
+               unproven: tuple[list[str], str] = ([], "")) -> list[dict[str, str]]:
     """What to look at, worst first. Each ``kind`` is a page to go to."""
     out: list[dict[str, str]] = []
 
@@ -170,8 +195,8 @@ def _attention(d: dict[str, Any], jobs: list[str], high: Counter,
 
     run, spend, prs, night, packs = (d[k] for k in ("last_run", "spend", "prs", "night", "packs"))
     if run and run["status"] in BAD_RUN:
-        add("run", "critical" if run["status"] == "failed" else "warn",
-            f"The last run ({run['pipeline']}) {'failed' if run['status'] == 'failed' else 'finished with failures'}")
+        level, says = BAD_RUN[run["status"]]
+        add("run", level, f"The last run ({run['pipeline']}) {says}")
     if jobs:
         add("jobs", "critical", f"{_n(len(jobs), 'job', 'jobs')} failed on the host: {', '.join(jobs[:3])}"
             + (f" and {len(jobs) - 3} more" if len(jobs) > 3 else ""))
@@ -189,6 +214,8 @@ def _attention(d: dict[str, Any], jobs: list[str], high: Counter,
         add("decisions", "warn", _n(night["decisions_needed"], "decision waits", "decisions wait") + " for you from the last night")
     if unread:
         add("merges_unread", "warn", _unread_text(unread))
+    if unproven[0]:
+        add("merges_unproven", "warn", _unproven_text(*unproven))
     if prs and prs["blocked"]:
         add("prs_blocked", "warn", f"{_n(prs['blocked'], 'pull request is', 'pull requests are')} blocked")
     if packs and (n := packs["status_counts"].get("unverified", 0)):
@@ -196,7 +223,8 @@ def _attention(d: dict[str, Any], jobs: list[str], high: Counter,
     return sorted(out, key=lambda a: a["level"] != "critical")  # stable: the suspension stays first
 
 
-def overview_data(output_dir: str | Path) -> dict[str, Any]:
+def overview_data(output_dir: str | Path, *, detail: bool = False) -> dict[str, Any]:
+    """The Overview. *detail* is for a person's credential only (``watchdog_report.read_report``)."""
     out = Path(output_dir)
     d = ui.summary_data(out)
     errors = d["errors"]
@@ -205,7 +233,9 @@ def overview_data(output_dir: str | Path) -> dict[str, Any]:
     jobs: list[str] = section("jobs", lambda: _failed_jobs(out), [], errors, page="summary")
     high: Counter = section("open packs", lambda: _open_high(out), Counter(), errors, page="summary")
     held: list[dict[str, Any]] = section("suspensions", lambda: _suspensions(out), [], errors, page="summary")
-    unread: list[dict[str, str]] = section("merge check", lambda: _merges_unread(out), [], errors, page="summary")
-    alerts: list[dict[str, Any]] = section("watchdog", lambda: _alerts(out, jobs), [], errors, page="summary")
-    d["attention"] = _attention(d, jobs, high, held, unread, alerts)
+    no_merges: tuple[list[dict[str, str]], tuple[list[str], str]] = ([], ([], ""))
+    unread, unproven = section("merge check", lambda: (_merges_unread(out), _merges_unproven(out)), no_merges, errors,
+                               page="summary")
+    alerts: list[dict[str, Any]] = section("watchdog", lambda: _alerts(out, jobs, detail=detail), [], errors, page="summary")
+    d["attention"] = _attention(d, jobs, high, held, unread, alerts, unproven)
     return d

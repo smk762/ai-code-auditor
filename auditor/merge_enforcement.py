@@ -30,12 +30,15 @@ merge identity and the owner update it. Nothing here changes a GitHub setting. I
   commit sha (:data:`CATEGORY_MEANING`). The merge identity (``AI_AUDIT_MERGE_IDENTITY``) must be in the log, else
   its credential was used outside the route; the owner (``AI_AUDIT_MERGE_OWNER``) is a person's merge, counted and
   never an alert; anyone else bypassed the route. With no merge identity configured yet, a merge outside the log
-  is "a person's or unattributed" and nothing alerts. Where ``dev`` isn't restricted, an out-of-band merge is at
+  is "a person's or unattributed" and nothing alerts; one whose merge-route call ended in error is also listed in
+  ``unproven`` (:func:`unproven`), since who merged it can't be told until the identity is configured. ``unproven`` is
+  null when an identity is configured but couldn't be read that run (the GitHub App's login). Where ``dev`` isn't restricted, an out-of-band merge is at
   least caught the next morning. The route's share of merges is the metric that judges the change.
   ``reports/merge_reconciliation.json``.
 
 The watchdog reads the reconciliation (``watchdog.check_merges``): a merge by the merge identity the log doesn't
-hold is a failure; one by anyone but the identity and the owner, or one whose merger couldn't be read, a notice.
+hold is a failure; one by anyone but the identity and the owner, or one whose merger couldn't be read, a notice; so is each
+``unproven`` merge, once per PR.
 """
 from __future__ import annotations
 
@@ -636,6 +639,11 @@ CATEGORY_MEANING = {
                   "log is a person's or unattributed: listed, never an alert",
 }
 ALERTS = (IDENTITY_UNLOGGED, OTHER, UNREAD)
+# A merge counted UNATTRIBUTED though the route was asked to merge its PR and that call ended in error: named on its
+# own, so the missing setting gets configured. The category stays as it is.
+UNPROVEN_WHY = "the merge route's call ended in error, so who merged (the route or a person) is unproven"
+UNPROVEN_FIX = ("Configure the merge identity (AI_AUDIT_MERGE_IDENTITY, docs/deployment.md): the next reconciliation "
+                "then settles it by who GitHub says merged it")
 # Single-PR reads per repo per run, for merged_by. 250 (2026-12-18, was 150): reading 20 pages finds ~170 merges
 # the cache lacks on ai-code-auditor, and a merge left unread shows as one outside the route until the next night.
 MAX_LOOKUPS = 250
@@ -690,6 +698,8 @@ def reconcile(output_dir: str | Path | None = None, *, repos: list[str] | None =
     since = now - timedelta(days=days)
     hub = hub or GitHubReadHub()
     ident = github_auth.merge_identity() if identity is None else identity
+    # A GitHub App is an identity though its login couldn't be read this run: nothing is missing to configure.
+    ident_unread = identity is None and not ident and github_auth.merge_credential().kind == github_auth.APP
     own = {o.lower() for o in (github_auth.merge_owners() if owners is None else owners)}
     logged = set(server_merge.merged_shas(output_dir))
     # A merge call that ended in error (it may have merged) has no merge sha in the log: it is settled here, by the
@@ -703,6 +713,7 @@ def reconcile(output_dir: str | Path | None = None, *, repos: list[str] | None =
     per: dict[str, Any] = {}
     counts = {c: 0 for c in CATEGORY_MEANING}
     flagged: list[dict[str, Any]] = []
+    unproven_rows: list[dict[str, Any]] = []
     total = 0
     want = targets if targets is not None else _targets(repos)
     # Every repo's merges, then every merger not cached yet (MAX_LOOKUPS a repo), each read :data:`WORKERS` at once:
@@ -716,7 +727,6 @@ def reconcile(output_dir: str | Path | None = None, *, repos: list[str] | None =
     for (name, _slug), (merges, err) in zip(want, listed, strict=True):
         rows = []
         read_here = 0
-        logged_here = logged | {m["merge_sha"] for m in merges if (name, m["pr"]) in errored}
         for m in merges:
             if (hit := known.get(m["merge_sha"])) is not None:
                 by: str | None = hit["by"]
@@ -728,8 +738,13 @@ def reconcile(output_dir: str | Path | None = None, *, repos: list[str] | None =
                 by = None
             if by:
                 seen[m["merge_sha"]] = {"by": by, "merged_at": str(m["merged_at"])}
-            cat = categorize(m["merge_sha"], by, logged_here, ident, own)
-            rows.append({**m, "repo": name, "merged_by": by, "category": cat})
+            # only the identity's merge is settled (#1600): anyone else's is sorted as if the call was never made
+            settled = bool(ident) and (by or "").lower() == ident.lower() and (name, m["pr"]) in errored
+            cat = categorize(m["merge_sha"], by, logged | {m["merge_sha"]} if settled else logged, ident, own)
+            row = {**m, "repo": name, "merged_by": by, "category": cat}
+            if cat == UNATTRIBUTED and not ident_unread and (name, m["pr"]) in errored:
+                row["route_call_errored"] = True
+            rows.append(row)
         by_cat: dict[str, int] = {}
         for r in rows:
             by_cat[r["category"]] = by_cat.get(r["category"], 0) + 1
@@ -737,6 +752,7 @@ def reconcile(output_dir: str | Path | None = None, *, repos: list[str] | None =
         per[name] = {"merged": len(rows), "by_category": by_cat, "error": err or None,
                      "outside_route": [r for r in rows if r["category"] != ROUTE]}
         flagged += [r for r in rows if r["category"] in ALERTS]
+        unproven_rows += [r for r in rows if r.get("route_call_errored")]
         total += len(rows)
         lookups += read_here
     by_route = counts[ROUTE]
@@ -744,6 +760,7 @@ def reconcile(output_dir: str | Path | None = None, *, repos: list[str] | None =
            "branch": BRANCH, "merge_identity": ident or None, "owners": sorted(own),
            "merged": total, "by_route": by_route, "share_by_route": round(by_route / total, 4) if total else None,
            "counts": counts, "meaning": CATEGORY_MEANING, "flagged": flagged, "unaccounted": total - by_route,
+           "unproven": None if ident_unread else unproven_rows,
            "errors": sorted(n for n, r in per.items() if r["error"]), "repos": per,
            "lookups": lookups, "cached": hits}
     atomic_write_text(_out(output_dir) / REPORT_NAME, json.dumps(rep, indent=1))
@@ -760,6 +777,7 @@ def reconcile_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[s
         logger.warning("merge reconciliation failed: %s", exc, exc_info=True)
         return {"error": str(exc)[:300]}
     return {"merged": rep["merged"], "by_route": rep["by_route"], "flagged": len(rep["flagged"]),
+            "unproven": None if rep["unproven"] is None else [f"{u['repo']}#{u['pr']}" for u in rep["unproven"]],
             "errors": rep["errors"], "lookups": rep["lookups"]}
 
 
@@ -791,6 +809,12 @@ def unread(rep: Mapping[str, Any] | None) -> list[dict[str, str]]:
         err = str((row.get("error") if isinstance(row, Mapping) else None) or "no reason recorded")[:160]
         out.append({"repo": str(name), "error": err, "fix": fix_for(err)})
     return out
+
+
+def unproven(rep: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """The merges whose route call ended in error with no merge identity configured (:data:`UNPROVEN_WHY`)."""
+    raw = rep.get("unproven") if rep else None
+    return [u for u in raw if isinstance(u, dict)] if isinstance(raw, list) else []
 
 
 def fixes_text(bad: list[dict[str, str]]) -> str:

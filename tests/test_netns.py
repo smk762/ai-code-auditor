@@ -85,3 +85,15 @@ def test_the_fs_probe_never_reads_a_plain_permission_error_as_confinement(monkey
     monkeypatch.setattr(netns.os, "listdir", listdir)
     with pytest.raises(Failed):
         netns._probe_fs()
+
+
+def test_setup_failed_logs_the_redacted_reason_not_the_host_path(caplog) -> None:
+    why = netns.setup_failed(
+        netns.EXIT_SETUP_FAILED,
+        f"{netns.SENTINEL} cannot enter /home/auditor/secret-project\n",
+    )
+    assert "/home/auditor" not in why
+    assert "secret-project" in why
+    logged = " ".join(r.getMessage() for r in caplog.records)
+    assert "/home/auditor" not in logged
+    assert "secret-project" in logged

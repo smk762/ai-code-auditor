@@ -1041,6 +1041,32 @@ def test_a_review_is_recorded_only_once_the_whole_diff_was_read_and_nothing_abov
     assert "exact multiple" not in _git(tree, "log", "-1", "--format=%s", head)
 
 
+def test_a_reviews_findings_are_kept_against_the_commit_it_read(tree: Path, tmp_path: Path, keys,
+                                                                outside_models_allowed) -> None:
+    """#1451: one row per review that took effect, on the audit host: the commit read, the commit holding its fixes,
+    whether the loop marked the head, and the findings. A review that recorded nothing on the PR keeps none."""
+    from auditor import review_findings
+
+    read = _pr(tree)
+    fix = [_call("write_file", path="pkg/m.py", content="def pages(n, size):\n    return -(-n // size)\n")]
+    res, _ = _review(tree, tmp_path, Provider(
+        [_call("read_diff", path="pkg/m.py")], fix,
+        [_call("reviewed", summary="Round up once.", findings=[{**BUG, "status": "fixed", "lines": "2"}])]))
+    assert res["result"].startswith("RESULT: reviewed 1 findings")
+    fixed = _git(tree, "rev-parse", "HEAD").strip()
+    low = {"file": "pkg/m.py", "severity": "LOW", "status": "left", "what": "no docstring"}
+    _review(tree, tmp_path, Provider([_call("read_diff", path="pkg/m.py")],
+                                     [_call("reviewed", summary="", findings=[low])]))
+    _review(tree, tmp_path, Provider([_call("read_diff", path="pkg/m.py")], [_call("cant_fix", reason="too deep")]))
+    first, second = review_findings.history(tmp_path / "out", "r", 7)
+    assert (first["head"], first["fix_head"], first["marked"]) == (read, fixed, False) and fixed != read
+    assert first["findings"] == [{"file": "pkg/m.py", "lines": "2", "severity": "HIGH", "status": "fixed",
+                                  "what": BUG["what"]}]
+    assert (second["head"], second["fix_head"], second["marked"]) == (fixed, "", True)
+    assert second["findings"][0]["status"] == "open" and second["reviewer"] == AGENT
+    assert review_findings.compare(first, second)[0]["again"] == second["findings"]  # same file, no lines given
+
+
 def test_a_review_names_the_commit_it_read_not_a_later_push(tree: Path, tmp_path: Path, keys,
                                                             outside_models_allowed) -> None:
     head = _pr(tree)

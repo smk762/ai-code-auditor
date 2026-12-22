@@ -10,7 +10,12 @@ type Agents = Json<"/audit/standing-agents.json">["agents"];
 type Packs = Json<"/audit/work/queue.json">["rows"];
 
 /** One line of the page. `at` is when it started (now), is due (next) or ended (done); `tone` a status class. */
-export type Item = { key: string; kind: "job" | "run" | "agent" | "pack"; what: string; href: string; at: string; note: string; tone: string };
+export type Item = {
+  key: string; kind: "job" | "run" | "agent" | "pack"; what: string; href: string; at: string; note: string; tone: string;
+  /** How far along something running is, when the reads say: a run's repos done of its total, a job's time so far of
+   *  what it usually takes. Its `label` says it in words. */
+  progress?: { value: number; of: number; label: string };
+};
 
 export const HOUR = 3_600_000;
 /** How far ahead "next" looks, and how far back "just finished" does. */
@@ -26,7 +31,7 @@ const ms = (iso: string | null | undefined) => (iso ? new Date(iso).getTime() : 
 const key = (i: Item) => { const t = ms(i.at); return Number.isNaN(t) ? 0 : t; };
 const newestFirst = (a: Item, b: Item) => key(b) - key(a) || a.key.localeCompare(b.key);
 const mins = (s: number | null | undefined) => (s == null ? "" : s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);
-const TONE: Record<string, string> = { success: "ok", failed: "critical", skipped: "" };
+const TONE: Record<string, string> = { success: "ok", failed: "critical", timed_out: "critical", skipped: "" };
 /** A pipeline run that ended with these got through: its findings count means something. */
 const COMPLETED = new Set(["success", "completed", "partial", "partial_success"]);
 
@@ -40,9 +45,13 @@ export function running(units: Units, runs: Runs, packs: Packs, now = Date.now()
     const r = u.runs.find((x) => x.result === "running");
     const typical = u.median_s ? `usually takes ${mins(u.median_s)}` : "";
     const old = age > Math.max((u.median_s ?? 0) * 1000, SNAPSHOT_OLD);
+    // time so far against the usual time: only for a job the list still vouches for, and never past the end of the bar
+    const sofar = (now - ms(r?.started_at || u.last_start)) / 1000;
+    const progress = !old && u.median_s && sofar >= 0
+      ? { progress: { value: Math.min(sofar, u.median_s), of: u.median_s, label: sofar > u.median_s ? `${mins(sofar)} so far, longer than the usual ${mins(u.median_s)}` : `${mins(sofar)} of the usual ${mins(u.median_s)}` } } : {};
     return [{ key: `job:${u.unit}`, kind: "job", what: shortName(u.unit), href: jobUrl(u.unit), at: r?.started_at || u.last_start,
       note: [old && `running when the job list was written, ${mins(age / 1000)} ago: it may have finished since`, u.description, typical]
-        .filter(Boolean).join(" · "), tone: old ? "" : "warn" }];
+        .filter(Boolean).join(" · "), tone: old ? "" : "warn", ...progress }];
   });
   const pipelines = runs.filter((r) => r.status === "running").map((r): Item => {
     const stale = now - ms(r.started_at) > STALE;
@@ -51,7 +60,8 @@ export function running(units: Units, runs: Runs, packs: Packs, now = Date.now()
     return { key: `run:${r.run_id}`, kind: "run", what: r.run_id, href: runUrl(r.run_id), at: r.started_at ?? "",
       note: [r.pipeline, r.current_stage && `at ${r.current_stage}`, progress,
         stale && `started ${mins((now - ms(r.started_at)) / 1000)} ago: it may have stopped without saying so`].filter(Boolean).join(" · "),
-      tone: stale ? "critical" : "warn" };
+      tone: stale ? "critical" : "warn",
+      ...(r.repos_total ? { progress: { value: r.repos_completed, of: r.repos_total, label: `${r.repos_completed} of ${r.repos_total} repos done` } } : {}) };
   });
   const held = packs.map((p): Item => {
     const stale = now - ms(p.status_updated_at) > STALE;

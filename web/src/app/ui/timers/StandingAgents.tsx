@@ -3,10 +3,11 @@
 // here, which fetches that run's instructions from GET /audit/standing-agents/{id}/handoff.
 import { useRef, useState } from "react";
 import { CopyLine } from "@/components/Handoff";
-import { Card, Grid, StaleNote, Waiting } from "@/components/ui";
+import { Meter } from "@/components/marks";
+import { Card, Grid, StaleNote, Th, Waiting } from "@/components/ui";
 import { get, type Json, useApi } from "@/lib/api";
 import { copyLater } from "@/lib/clipboard";
-import { ago } from "@/lib/format";
+import { ago, money } from "@/lib/format";
 
 type Agent = Json<"/audit/standing-agents.json">["agents"][number];
 type Handed = { id: string; busy: boolean; text: string; copied: boolean; error: string };
@@ -21,6 +22,9 @@ function Row({ a, onCopy }: { a: Agent; onCopy: () => void }) {
       <td className="job-name"><b>{a.id}</b><div className="muted">{a.responsibility}</div></td>
       <td>{a.when}<div className="muted">until {a.until}</div></td>
       <td>{last ? <>{last.outcome} {ago(last.at)}<div className="muted">{last.note}</div></> : <span className="muted">none yet</span>}</td>
+      <td>{a.spend_cap_usd > 0
+        ? <span className="cap"><Meter value={a.spent_usd} of={a.spend_cap_usd} label={`${money(a.spent_usd)} of the ${money(a.spend_cap_usd)} cap spent`} />{money(a.spent_usd)} of {money(a.spend_cap_usd)}</span>
+        : <span className="muted">no paid model</span>}</td>
       <td><button type="button" className="secondary" aria-label={`Copy agent instruction for ${a.id}`} onClick={onCopy}>Copy agent instruction</button></td>
     </tr>
   );
@@ -46,12 +50,17 @@ export function StandingAgents() {
   if (!error && !data?.agents.length) return null;
   return (
     <Grid>
-      <Card title="Standing agents" hint="Recurring jobs an agent session works, from config/standing_agents.yaml. Copy a job's instruction into its schedule: each run fetches the current text. Every run is recorded, quiet ones too.">
+      <Card title="Standing agents" term="standing_agent" hint="Copy a job's instruction into its schedule: each run fetches the current text. Every run is recorded, quiet ones too.">
         {!data?.agents.length ? <Waiting error={error} /> : (
           <>
             <StaleNote error={error} />
             <div className="table-wrap"><table>
-              <thead><tr><th>Status</th><th>Job</th><th>Schedule</th><th>Last run</th><th aria-label="Hand over" /></tr></thead>
+              <thead><tr>
+                <Th info="Ok, waiting (its term has not started), overdue (a run was missed), expired (its term is over with no verdict), ended (with a verdict), or stopped: failed runs in a row, or spend over its cap.">Status</Th>
+                <Th>Job</Th><Th>Schedule</Th><Th>Last run</Th>
+                <Th info="What the agent recorded spending over the job's term, against the job's cap. It is the agent's own record, not the spend ledger's. A job with no cap may call no paid model.">Spend</Th>
+                <th aria-label="Hand over" />
+              </tr></thead>
               <tbody>{data.agents.map((a) => <Row key={a.id} a={a} onCopy={() => void copy(a.id)} />)}</tbody>
             </table></div>
             {handed?.busy && <p className="hint" role="status">Fetching the instructions…</p>}

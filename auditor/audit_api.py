@@ -7,7 +7,7 @@ and ``web/openapi.json``; the list below is the rest.
 Endpoints
 ---------
 GET  /audit/health                    Liveness, the active run, slow requests
-POST /audit/run                       Start a new audit run; returns {run_id} immediately
+POST /audit/run                       Start a new audit run; returns {run_id} immediately (capped: scan.api_run_max_hours)
 GET  /audit/runs                      List recent runs from PostgreSQL (newest first)
 GET  /audit/runs/{run_id}             Poll run status and aggregate results (live metadata mid-run)
 GET  /audit/runs/{run_id}/repos       Per-repo rows (status, errors) updated during the run
@@ -118,6 +118,9 @@ GET  /audit/cleanup.json              The cleanup crew's bots: on or off, standi
 POST /audit/cleanup/{bot}/run         Ask for a bot's next pass (within 5 minutes) to skip its retry wait
 GET  /audit/prs/opened/handoff        The instruction the pull requests page copies (?repo=&pr=[&format=text])
 POST /audit/prs/opened                Record which agent opened a PR (its own token; open against dev; no merge trust)
+GET  /audit/prs/reviews.json          Who reviewed or corrected a PR, newest first (?repo=&pr=; info only; no merge trust)
+GET  /audit/prs/reviewed/handoff      The instruction for recording a review (?repo=&pr=[&format=text])
+POST /audit/prs/reviewed              Record that the token's agent reviewed a PR head (info only; no merge trust)
 GET  /audit/agent-flow?repo=<name>    The pack flow for one repo (markdown): what each repo's AGENTS.md stub fetches
 GET  /audit/autonomy/decide           The rank (and old level) an agent may act at for its PR, and whether the merge route would merge it (route)
 POST /audit/autonomy/merge            The server merges an agent's PR itself, or refuses why (#546 task 5; work token)
@@ -167,6 +170,7 @@ from urllib.parse import urlsplit
 
 from dataclasses import asdict
 
+from argus_cortex import limits as cortex_limits
 from argus_cortex.server import env_flag
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
@@ -178,7 +182,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from auditor import action_log, mcp_server
+from auditor import action_log, limits, mcp_server
 from auditor.pack_feedback import Category as FeedbackCategory
 from auditor.api_models import answers
 from auditor.api_models.agents import TokenIssued, TokenReport, TokenRotated, TokensRevoked
@@ -195,8 +199,10 @@ from auditor.api_models.wiki import AskAnswer, AskRefused, RegenerateStarted, Re
 from auditor.agent_pack import BUNDLE_STATUSES, CHARS_PER_TOKEN, DEFAULT_BUNDLE_TOKEN_BUDGET, PACK_DISCOVERY
 from auditor.config import load_ecosystem_config
 from auditor.db import AuditRun, FindingRecord, PipelineCheckpoint, RepoRun, db_session, utcnow
+from auditor.locks import release_lock
+from auditor.proc import release, stop
 from auditor.run_views import SUCCESS_STATUSES, repo_run_to_dict
-from auditor.routes import UI_TAG
+from auditor.routes import UI_TAG, person
 from auditor.routes import agents as agents_routes
 from auditor.routes import findings as findings_routes
 from auditor.routes import labelling as labelling_routes
@@ -425,6 +431,34 @@ def _require_person_auth(
                                                     "token or an admin login)")
 
 
+def _is_person(request: Request) -> bool:
+    """Whether *request* carries a credential :func:`_require_person_auth` would take. For the open reads that tell a
+    person more; nothing is refused or logged, so anything else, an unreadable token store included, is False. An API
+    left open for local dev (``AI_AUDIT_AUTH_OPEN``) takes writes from anyone, which names no person."""
+    from auditor import agent_tokens
+    from auditor.auth import verify_jwt_token
+
+    given = request.headers.get("x-api-token", "").strip()
+    shared = os.getenv("AI_AUDIT_API_TOKEN", "").strip()
+    if shared and _secret_equal(given, shared):
+        return True
+    try:
+        if agent_tokens.resolve(given) is not None:
+            return False
+        cfg = load_ecosystem_config()
+        code = os.getenv(cfg.auth_code_env or "AI_AUDIT_AUTH_CODE", "") if cfg.auth_mode else ""
+        if code and _secret_equal(request.headers.get("x-auth-code", ""), code):
+            return True
+        scheme, _, bearer = request.headers.get("authorization", "").strip().partition(" ")
+        return scheme.lower() == "bearer" and "admin" in verify_jwt_token(bearer.strip()).roles
+    except Exception:  # a refused or bad credential, or a store that can't be read: the public answer, not an error
+        logger.debug("a read's credential was not taken for a person's", exc_info=True)
+        return False
+
+
+app.state.is_person = _is_person  # what auditor.routes.person reads it through
+
+
 # Routes only a person calls: every agent token is refused, admin scope included (_require_person_auth; the grant
 # routes do the same through _require_person). test_audit_api_person_routes checks each one refuses an admin token.
 PERSON_ROUTES = frozenset({
@@ -565,6 +599,7 @@ def _check_mutating_auth(
 
 _active_run_id: str | None = None
 _active_process: subprocess.Popen | None = None
+_PIPELINE_REAP_S = 10  # a killed pipeline is gone at once; longer means the kill didn't land, and waiting won't help
 _active_run_lock = threading.Lock()
 _cancel_event = threading.Event()
 
@@ -643,6 +678,31 @@ def _db_finish_run_cancelled(run_id: str, note: str = "Run cancelled.") -> None:
         row.metadata_json = meta
 
 
+def _db_finish_run_timed_out(run_id: str, cap_h: float, stderr_tail: str) -> None:
+    """Record a run the cap stopped. Only a ``running`` row moves: a cancel, or a result the pipeline recorded just
+    before the kill, stands."""
+    with db_session() as session:
+        row = session.execute(
+            select(AuditRun).where(AuditRun.run_id == run_id)
+        ).scalar_one_or_none()
+        if row is None:
+            return
+        meta = dict(row.metadata_json or {})
+        stage = meta.get("current_stage")
+        errs = [*meta.get("errors", []),
+                f"Timed out: stopped at the {cap_h:g} h cap (scan.api_run_max_hours in config/limits.yaml)"
+                + (f" during {stage}." if stage else ".")]
+        if stderr_tail:
+            errs.append(f"Pipeline output before the stop: {stderr_tail[-1500:]}")
+        session.execute(
+            update(AuditRun)
+            .where(AuditRun.run_id == run_id, AuditRun.status == "running")
+            .values(status="timed_out", finished_at=utcnow(),
+                    metadata_json={**meta, "errors": errs, "current_stage": "timed_out"})
+            .execution_options(synchronize_session=False)
+        )
+
+
 def _db_merge_cancelled_stderr(run_id: str, stderr_tail: str) -> None:
     if not stderr_tail:
         return
@@ -709,12 +769,15 @@ def _db_list_repo_runs(run_id: str) -> list[dict[str, Any]]:
 # Background pipeline worker
 # ---------------------------------------------------------------------------
 
-def _run_pipeline(run_id: str) -> None:
+def _run_pipeline(run_id: str, cap_h: float) -> None:
+    """Run the ecosystem pipeline for *run_id*, for *cap_h* hours at most (``scan.api_run_max_hours``)."""
     global _active_run_id, _active_process
     pipeline_script = Path(__file__).resolve().parents[1] / "pipelines" / "ecosystem_audit.py"
-    env = {**os.environ, "AI_AUDIT_RUN_ID": run_id}
+    env = {**os.environ, "AI_AUDIT_RUN_ID": run_id,
+           "AI_AUDIT_API_PID": str(os.getpid())}  # the pipeline ends when this process does (proc.end_with_parent)
     stderr = ""
     rc: int | None = None
+    timed_out = False
 
     proc: subprocess.Popen | None = None
     try:
@@ -732,29 +795,51 @@ def _run_pipeline(run_id: str) -> None:
                 stdout=subprocess.DEVNULL,  # unused; only stderr is kept (for the error tail)
                 stderr=subprocess.PIPE,
                 text=True,
+                errors="replace",  # a kill can cut its last character in half
                 env=env,
+                start_new_session=True,  # its own process group, so the cap can kill all it started
             )
             _active_process = proc
             if _cancel_event.is_set():
                 proc.terminate()
-        _stdout, stderr = proc.communicate()
+        try:
+            _stdout, stderr = proc.communicate(timeout=cap_h * 3600)
+        except subprocess.TimeoutExpired:
+            # A pipeline that had already ended, with something it started still holding its stderr, is judged by
+            # its exit code.
+            still_running = proc.poll() is None
+            _stdout, stderr = stop(proc)
+            release(proc)
+            stderr = stderr or ""
+            timed_out = still_running and proc.returncode != 0
+            logger.warning("Audit pipeline %s reached its %g h cap (exit code %s)", run_id, cap_h, proc.returncode)
         rc = proc.returncode
     except BaseException as exc:
         logger.exception("Audit pipeline thread raised: %s", exc)
         if proc is not None and proc.poll() is None:
             # don't leave the pipeline running untracked and uncancellable
             proc.kill()
-            proc.wait()
+            try:
+                proc.wait(timeout=_PIPELINE_REAP_S)
+            except subprocess.TimeoutExpired:  # the failure being handled is the one to report
+                logger.warning("Audit pipeline %s (pid %s) not reaped %ss after its kill", run_id, proc.pid,
+                               _PIPELINE_REAP_S)
         if not _cancel_event.is_set():
             _db_update_status(run_id, "failed")
         if not isinstance(exc, Exception):
             raise
     finally:
-        with _active_run_lock:
-            _active_process = None
-            _active_run_id = None
+        try:
+            # A killed pipeline (the cap, a cancel) can't free its Redis lock, and the next run would be refused
+            # until its TTL ends. One the kill didn't end (no exit code) still holds it by right.
+            if proc is not None and proc.returncode:
+                release_lock("ecosystem-audit", run_id)
+        finally:
+            with _active_run_lock:
+                _active_process = None
+                _active_run_id = None
 
-    if rc is None:
+    if rc is None and not timed_out:
         return
 
     # The outcome decides, not the event alone: a cancel that lands after the pipeline exited
@@ -764,7 +849,9 @@ def _run_pipeline(run_id: str) -> None:
         return
 
     try:
-        if rc == 0:
+        if timed_out:
+            _db_finish_run_timed_out(run_id, cap_h, stderr)
+        elif rc == 0:
             _db_update_status(run_id, "completed")
         else:
             stderr_tail = stderr[-2000:] if stderr else ""
@@ -822,9 +909,14 @@ def start_run() -> JSONResponse:
     Returns ``{run_id}`` immediately.  The run_id is written to PostgreSQL
     as ``status=pending`` before the subprocess starts, so
     ``GET /audit/runs/{run_id}`` is usable immediately.
-    Rejects with 409 if a run is already active.
+    Rejects with 409 if a run is already active. A run still going after ``scan.api_run_max_hours``
+    (``config/limits.yaml``) is stopped and ends as ``timed_out``; a bad value there starts no run.
     """
     global _active_run_id
+    try:
+        cap_h = limits.number("scan.api_run_max_hours")
+    except limits.LimitsError as exc:
+        raise HTTPException(status_code=500, detail=f"the limits config is invalid: {exc}") from exc
     with _active_run_lock:
         if _active_run_id is not None:
             raise HTTPException(
@@ -839,7 +931,7 @@ def start_run() -> JSONResponse:
         _db_insert_pending(run_id)
         t = threading.Thread(
             target=_run_pipeline,
-            args=(run_id,),
+            args=(run_id, cap_h),
             daemon=True,
             name=f"audit-{run_id[-12:]}",
         )
@@ -947,20 +1039,17 @@ def get_run(run_id: str) -> JSONResponse:
 @app.post("/audit/runs/{run_id}/cancel", dependencies=[Depends(_require_mutating_auth)])
 def cancel_run(run_id: str) -> JSONResponse:
     """Mark an in-flight ecosystem audit as ``cancelled`` and SIGTERM the subprocess when tracked."""
-    with db_session() as session:
-        row = session.execute(
-            select(AuditRun).where(AuditRun.run_id == run_id)
-        ).scalar_one_or_none()
-    if row is None or row.pipeline != "ecosystem-audit":
+    row = _db_get_run(run_id)
+    if row is None or row["pipeline"] != "ecosystem-audit":
         raise HTTPException(status_code=404, detail=f"Run {run_id!r} not found.")
-    if row.status == "cancelled":
+    if row["status"] == "cancelled":
         out = _db_get_run(run_id)
         assert out is not None
         return JSONResponse(out)
-    if row.status not in ("pending", "running"):
+    if row["status"] not in ("pending", "running"):
         raise HTTPException(
             status_code=409,
-            detail=f"Run status is {row.status!r}; only pending or running can be cancelled.",
+            detail=f"Run status is {row['status']!r}; only pending or running can be cancelled.",
         )
 
     _db_finish_run_cancelled(run_id, "Cancelled by operator.")
@@ -980,13 +1069,10 @@ def cancel_run(run_id: str) -> JSONResponse:
 @app.delete("/audit/runs/{run_id}", status_code=204, dependencies=[Depends(_require_mutating_auth)])
 def delete_run(run_id: str) -> None:
     """Remove a finished ecosystem audit row and related child rows from the database."""
-    with db_session() as session:
-        row = session.execute(
-            select(AuditRun).where(AuditRun.run_id == run_id)
-        ).scalar_one_or_none()
-    if row is None or row.pipeline != "ecosystem-audit":
+    row = _db_get_run(run_id)
+    if row is None or row["pipeline"] != "ecosystem-audit":
         raise HTTPException(status_code=404, detail=f"Run {run_id!r} not found.")
-    if row.status in ("pending", "running"):
+    if row["status"] in ("pending", "running"):
         raise HTTPException(
             status_code=409,
             detail="Run is still active; cancel it or wait for completion before deleting.",
@@ -1027,7 +1113,7 @@ def get_report(run_id: str) -> str:
             status_code=409,
             detail="Run is still in progress; the combined markdown report is not available yet.",
         )
-    if st in ("failed", "cancelled"):
+    if st in ("failed", "cancelled", "timed_out"):
         raise HTTPException(
             status_code=409,
             detail=(
@@ -2141,8 +2227,6 @@ _validate_slots: threading.BoundedSemaphore | None = None
 
 def validate_max_concurrent() -> int:
     """validate_patch runs taken at once (``validate.max_concurrent`` in config/limits.yaml)."""
-    from auditor import limits
-
     return limits.count("validate.max_concurrent")
 
 
@@ -2286,6 +2370,10 @@ def schedule_merge_refresh(request: _MergeRefreshRequest) -> JSONResponse:
     return JSONResponse(result, status_code=202)
 
 
+# GitHub sends no webhook payload over 25 MB, so nothing it delivers is refused by this.
+GITHUB_WEBHOOK_MAX_BYTES = 25 * 1024 * 1024
+
+
 @app.post("/audit/hooks/github")
 async def github_merge_webhook(
     request: Request,
@@ -2297,7 +2385,8 @@ async def github_merge_webhook(
     Auth: ``AI_AUDIT_MERGE_WEBHOOK_SECRET`` via ``X-Hub-Signature-256``, checked before the body is
     parsed. With the secret unset the route refuses every request (401), ``AI_AUDIT_AUTH_OPEN`` included:
     it is the one route meant to face the internet, and GitHub can't send the API token anyway
-    (``POST /audit/merge`` is the token-authenticated way to schedule a refresh).
+    (``POST /audit/merge`` is the token-authenticated way to schedule a refresh). The body is read only
+    once the secret is known to be set, and never past ``GITHUB_WEBHOOK_MAX_BYTES`` (413).
     """
     from auditor.merge_hook import (
         merge_hook_enabled,
@@ -2306,11 +2395,16 @@ async def github_merge_webhook(
         verify_github_signature,
     )
 
-    body = await request.body()
     secret = merge_webhook_secret()
     if not secret:
         raise HTTPException(status_code=401, detail="GitHub webhook disabled: set AI_AUDIT_MERGE_WEBHOOK_SECRET "
                                                     "(POST /audit/merge schedules a refresh with the API token)")
+    try:
+        body = await cortex_limits.read_body(request, GITHUB_WEBHOOK_MAX_BYTES, what="webhook body")
+    except cortex_limits.TooLarge as exc:
+        raise HTTPException(status_code=413, detail=str(exc), headers={"Connection": "close"}) from exc
+    except cortex_limits.BadInput as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not verify_github_signature(body, x_hub_signature_256, secret):
         raise HTTPException(status_code=401, detail="Invalid GitHub webhook signature")
 
@@ -2587,6 +2681,19 @@ class _ValidatePatchRequest(BaseModel):
     # attempt so the next agent can tell its own tries from another's (#231). Self-reported, so it is
     # display only: merge trust takes the token's agent (auditor/merge_trust.py), never this. None: ``unknown``.
     agent: str | None = None
+    # run every test env of this request on this Python minor version (``3.12``, #1484): one the repo's own CI
+    # tests and its requires-python allows, checked on the unpatched tree (else 400). For behaviour that differs by
+    # version, so a repro can fail on dev where CI would. None: the image's interpreter, or what requires-python asks.
+    python: str | None = None
+
+    @field_validator("python")
+    @classmethod
+    def _python_minor(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        if not re.fullmatch(r"3\.\d{1,2}", value.strip()):
+            raise ValueError("python is a minor version, e.g. 3.12")
+        return value.strip()
 
     @field_validator("agent")
     @classmethod
@@ -2720,7 +2827,7 @@ def _judge_evidence(
         cache = repro_cache if repro_cache is not None else {}
         if "repro" not in cache:
             cache["repro"] = evidence.run_repro(tree, fresh_base, ch["tests"], venv_cache=venv_cache,
-                                                node_cache=node_cache, timeout_s=timeout_s)
+                                                node_cache=node_cache, timeout_s=timeout_s, changed=changed)
         repro = cache["repro"]
         named = request.pack_tests.get(pid)
         # Every pack is judged on its own tests, alone or not: one diff fixing two things must not let either
@@ -2753,6 +2860,14 @@ def _judge_evidence(
                         lint_only_why=lint_only_why)
     if request.base_ref:
         d.evidence["base_ref"] = request.base_ref.strip()
+    if request.python:
+        from auditor.validator import other_pythons
+
+        d.evidence["python"] = request.python  # the interpreter the request chose for its test envs
+        if others := other_pythons():
+            # a project whose requires-python (as patched) rules that version out ran on its own pick: said here,
+            # so what ran there is never read as evidence about the request's version
+            d.evidence["python_other"] = others
     if d.kind == "repro" and repro is not None:
         # The tests the decision rested on, as patched (#261): a labeller later judges the test the bar ran.
         d.evidence["repro_sources"] = evidence.repro_test_sources(tree, repro.repro, ch["tests"])
@@ -2982,8 +3097,6 @@ def _upgrade_evidence(request: "_ValidatePatchRequest", pack: dict[str, Any], d:
 
 def test_timeout_s() -> int:
     """The validator's per-run test limit in seconds (``validate.test_timeout_s``): a request asks for less, never more."""
-    from auditor import limits
-
     return limits.count("validate.test_timeout_s")
 
 
@@ -3051,13 +3164,15 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
     # First, so a refused or failed run still says what it was asked. Facts about the request, never its text.
     action_log.note(repo=request.repo, packs=_request_pack_ids(request), patch_sha=action_log.patch_sha(request.patch),
                     patch_bytes=len(request.patch), pinned=bool(request.base_ref), revalidate=bool(request.revalidate),
-                    waiver=bool(request.evidence_waiver))
+                    waiver=bool(request.evidence_waiver), python=request.python or "")
     _refuse_if_suspended(request.repo)  # the repo is in the body, so the auth step couldn't check it (#273)
     import shutil
     import tempfile
 
     from auditor import validate_base_cache, validate_circuit, validate_result_cache
-    from auditor.validator import extract_failure_summary, validate_patch_tree
+    from auditor.own_outputs import own_output_refusal
+    from auditor.validator import (extract_failure_summary, other_pythons, python_choice_error,
+                                   reset_requested_python, set_requested_python, validate_patch_tree)
     from auditor.repo_resolver import resolve_repo_path
 
     for key in ("pack_tests", "way_in"):
@@ -3097,6 +3212,7 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
     from auditor import tripwire
 
     wire_token = None
+    python_token = None
     try:
         # Decoy credentials in every child's HOME, and every child's output screened for them (#356).
         wire = tripwire.arm(tmp_root / "home")
@@ -3119,6 +3235,12 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             base_info = _base_fields(base, request.repo, cfg.output_dir)
             _export_clean_tree(Path(repo_path), repo_copy, base)
         action_log.note(base_sha=base.sha[:12])
+        if request.python:
+            # on the tree before the patch: a patch can't add the CI job that lets it pick a Python
+            if why := python_choice_error(repo_copy, request.python):
+                action_log.refuse("python_not_tested")
+                raise HTTPException(status_code=400, detail=why)
+            python_token = set_requested_python(request.python)
 
         patch_file = tmp_root / "changes.patch"
         patch_file.write_text(request.patch, encoding="utf-8")
@@ -3151,6 +3273,11 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         # what the revert guard reads: the patch as sent and the change git made. Either one re-landing holds.
         readings = [request.patch] + ([merge_trust.readable_diff(repo_copy, tmp_root / "applied.index")] if applied else [])
         repaired = apply_mode != merge_trust.APPLY_MODES[0]
+        changed = _patch_paths(patch_file, repo_copy)
+        if why := own_output_refusal(repo_copy, changed):
+            # before any of the patch's code runs, and before a pack is judged: nothing of this patch counts
+            action_log.refuse("own_output_paths")
+            raise HTTPException(status_code=400, detail=why)
         if refused := validate_circuit.refusal(cfg.output_dir, request.repo, base.sha):
             # this commit's suite timed out run after run: refuse now rather than hold a slot for another timeout
             circuit = {
@@ -3171,7 +3298,6 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             _record_attempts(request, circuit, [])
             action_log.note(outcome="circuit_open")
             return JSONResponse({**circuit, "attribution": _attribution()})
-        changed = _patch_paths(patch_file, repo_copy)
         action_log.note(files=len(changed), test_files=sum(1 for f in changed if _is_test_path(f)),
                         kinds=sorted({Path(f).suffix.lstrip(".") or "none" for f in changed}))
 
@@ -3187,7 +3313,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         # earlier request (auditor/validate_result_cache.py): the suite isn't run again. Evidence still is.
         kept = validate_result_cache.for_request(
             cfg.output_dir, repo=request.repo, base=base, pinned=bool(request.base_ref), patch=request.patch,
-            timeout_s=timeout_s, repo_cfg=repo_cfg, caller=validate_result_cache.caller_identity(action_log.current()))
+            timeout_s=timeout_s, repo_cfg=repo_cfg, caller=validate_result_cache.caller_identity(action_log.current()),
+            python=request.python or "")
         reused = kept.get()
         suite_envs: list[Path] = []
         suite_ids: dict[str, str] = {}
@@ -3206,8 +3333,11 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         if base_runs is not None:
             action_log.note(base_kept_hits=base_runs.hits, base_kept_misses=base_runs.misses,
                             base_kept_stored=base_runs.stored)
-        if reused is None and (validate_circuit.timed_out(val_result.errors) or (val_result.tool != "skipped"
-                                                                                 and not val_result.skipped_reason)):
+        # Not a run on a Python the request chose: the circuit is per commit, and a suite that is slow on that
+        # version alone must not refuse the commit to every request on the default one (nor a quick one reset it).
+        if reused is None and not request.python and (
+                validate_circuit.timed_out(val_result.errors) or (val_result.tool != "skipped"
+                                                                  and not val_result.skipped_reason)):
             # a timeout counts toward this commit's circuit; a run that finished resets the count
             hit = validate_circuit.timed_out(val_result.errors)
             if validate_circuit.record(cfg.output_dir, request.repo, base.sha, timed_out_run=hit, timeout_s=timeout_s,
@@ -3281,6 +3411,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             "tests":           val_result.tests,
             "base_failures":   val_result.base_failures,
         }
+        if request.python:
+            response["python"] = request.python
         if reused is not None:  # never a fresh run in disguise: when and in which request it really ran
             response["reused"] = dict(kept.hit)
         from auditor import equivalence
@@ -3340,6 +3472,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             results.append(res)
         if pack_ids:
             action_log.note(ms_evidence=round((time.perf_counter() - evidence_started) * 1000))
+        if request.python and (others := other_pythons()):  # after the repro runs, which build envs too
+            response["python_other"] = others
         if results:
             response.update(results[0])  # ``pack`` / ``evidence`` for the first pack, as before
         if len(results) > 1:
@@ -3357,7 +3491,9 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
             response["merge_trust_note"] = merge_trust.NO_DIFF_NOTE
         _record_validated_change(request, response, results, "" if repaired else applied)
         _note_validation(response, results)
-        if reused is None and not wire.tripped:
+        # Not a run where an env kept another Python than the request's: reused, it would build no env, so nothing
+        # would say again that part of it wasn't on the requested version.
+        if reused is None and not wire.tripped and not (request.python and other_pythons()):
             from datetime import datetime, timezone
 
             if kept.put(val_result, suite_envs, request_id=action_log.request_id() or "", identities=suite_ids,
@@ -3370,6 +3506,8 @@ def validate_patch_endpoint(request: _ValidatePatchRequest) -> JSONResponse:
         logger.exception("validate_patch failed for repo %r", request.repo)
         raise HTTPException(status_code=500, detail=tripwire.screen(str(exc))) from exc
     finally:
+        if python_token is not None:
+            reset_requested_python(python_token)
         if wire_token is not None:
             tripwire.reset_active(wire_token)
         netns.reset_scope(net_scope)
@@ -3905,6 +4043,59 @@ def post_opened_pr(body: _OpenedPrBody) -> JSONResponse:
     return JSONResponse({**saved, "labels": labels, "attribution": _attribution()})
 
 
+class _ReviewedPrBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    repo: str = Field(min_length=1, max_length=200)
+    pr: int = Field(ge=1, le=100_000_000)
+    head: str = Field(pattern=r"^[0-9a-f]{40}$")
+    fix_head: str = Field(default="", pattern=r"^([0-9a-f]{40})?$")
+    level: Literal["high", "xhigh", "max"] = "high"
+    findings: list[dict[str, Any]] | None = Field(default=None, max_length=1000)
+
+
+@app.post("/audit/prs/reviewed", dependencies=[Depends(_require_mutating_auth)])
+def post_reviewed_pr(body: _ReviewedPrBody) -> JSONResponse:
+    """Record that this request's agent reviewed one head of a PR (#713). The reviewer is this request's token, never
+    the body or the PR text; the PR's author is the agent recorded as having opened it.
+
+    The PR must be open against ``dev`` on the forge and the commits named its own. A review by the
+    agent that opened the PR is recorded with ``same_agent`` true and a ``note``: a token can't show whether it was the
+    same session. Information only: the ``pre-merge review`` status,
+    decide, the merge route and grants do not read it, and it posts no marker."""
+    from auditor import opened_prs, review_records
+
+    agent = action_log.agent()
+    if not agent:
+        shared = action_log.caller() == "token"
+        action_log.refuse("shared_token_pr_review" if shared else "no_agent_token")
+        raise HTTPException(status_code=403, detail="POST /audit/prs/reviewed takes an agent's own token "
+                                                    "(AI_AUDIT_AGENT_TOKEN)"
+                                                    + ("; the shared token names no agent" if shared else ""))
+    try:
+        repo = opened_prs.check_repo(body.repo)
+    except ValueError as exc:
+        action_log.refuse("bad_repo")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _refuse_if_suspended(repo)  # the repo is in the body, so the auth step couldn't check it (#273)
+    try:
+        saved = review_records.record(_output_dir(), agent=agent, repo=repo, pr=body.pr, head=body.head,
+                                      fix_head=body.fix_head, level=body.level, findings=body.findings)
+    except review_records.Refused as exc:
+        action_log.refuse(exc.code)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except review_records.Unavailable as exc:
+        action_log.refuse("unavailable")
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except LookupError as exc:
+        action_log.refuse("pr_not_found")
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        action_log.refuse("pr_not_open")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    action_log.note(repo=repo, pr=body.pr, recorded=saved["recorded"], outcome=saved["record"]["outcome"])
+    return JSONResponse({**saved, "attribution": _attribution()})
+
+
 def _label_registered(repo: str, pr: int) -> dict[str, Any]:
     """Put the PR's labels on (#1456). Best effort: the registration stands whatever the forge says, the answer says
     what went wrong, and the nightly sweep (``pr_labeller.sweep``) labels the PR then."""
@@ -4015,14 +4206,14 @@ def get_agent_flow(repo: str = Query(..., min_length=1, max_length=200)) -> Plai
 
 
 @app.get("/audit/watchdog.json")
-def get_watchdog() -> JSONResponse:
-    """The last ``ai-audit watchdog`` run (#364), as the host timer wrote it. Read-only, no auth."""
-    from auditor.watchdog import REPORT_NAME
+def get_watchdog(detail: bool = Depends(person)) -> JSONResponse:
+    """The last ``ai-audit watchdog`` run (#364), as the host timer wrote it. Read-only, no auth; the agent box's
+    failing check is named in full only to a person's credential."""
+    from auditor.watchdog_report import read_report
 
-    path = Path(_output_dir()) / REPORT_NAME
     try:
-        return JSONResponse(json.loads(path.read_text(encoding="utf-8")))
-    except (OSError, ValueError):
+        return JSONResponse(read_report(_output_dir(), detail=detail), headers=_NO_STORE)
+    except (OSError, ValueError, KeyError, TypeError):
         raise HTTPException(status_code=404, detail="no watchdog run yet (ai-audit watchdog writes it)") from None
 
 

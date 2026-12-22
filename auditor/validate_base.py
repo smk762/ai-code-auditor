@@ -171,6 +171,20 @@ def cache_repo(top: Path, output_dir: str | Path | None = None) -> Path:
     return cache_root(output_dir) / f"{top.name}-{hashlib.sha1(str(top).encode()).hexdigest()[:8]}.git"
 
 
+def existing_git_dir(repo_path: Path, output_dir: str | Path | None = None) -> Path | None:
+    """Where *repo_path*'s commits can be read with nothing fetched or written: the cache repository when an earlier
+    :func:`resolve_base` made one (it borrows the mirror's objects, so it holds at least as much), else the mirror's
+    own. None for a plain copy. For a dry run: what it finds is as old as the last fetch."""
+    top_r = _git("rev-parse", "--show-toplevel", cwd=Path(repo_path))
+    if top_r.returncode != 0:
+        return None
+    top = Path(top_r.stdout.strip())
+    cache = cache_repo(top, output_dir)
+    if (cache / "HEAD").exists():
+        return cache
+    return Path(_git("rev-parse", "--absolute-git-dir", cwd=top).stdout.strip())
+
+
 def resolve_base(repo_path: Path, *, branch: str = "dev", output_dir: str | Path | None = None,
                  fetch: bool | None = None, force: bool = False) -> BaseRef:
     """The commit a patch for *repo_path* should be validated on, fetching *branch* first.

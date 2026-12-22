@@ -236,3 +236,18 @@ def test_a_redefined_test_resolves_to_the_definition_pytest_runs() -> None:
     """pack-ai-code-auditor-054fff8a17: the first, shadowed definition was returned."""
     text = "def test_a():\n    assert 'old'\n\n\ndef test_a():\n    assert 'new'\n"
     assert rf.source_of_test(text, "t.py::test_a") == "def test_a():\n    assert 'new'"
+
+
+def test_save_label_refuses_symlinked_lock_outside_labels_dir(tmp_path: Path) -> None:
+    """pack-ai-code-auditor-1f2cc10504: save_label must guard its lock file path with safe_join."""
+    from argus_cortex.fs import PathRefused
+
+    _queue(tmp_path)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("keep", encoding="utf-8")
+    labels_dir = tmp_path / "labels"
+    labels_dir.mkdir()
+    (labels_dir / ".labels.json.lock").symlink_to(outside)
+    with pytest.raises(PathRefused):
+        rf.save_label("a", "adjacent", output_dir=tmp_path, path=labels_dir / "labels.json")
+    assert outside.read_text(encoding="utf-8") == "keep"

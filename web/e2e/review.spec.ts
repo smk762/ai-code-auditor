@@ -81,7 +81,7 @@ test.describe("Overview", () => {
     api.answer("/audit/trust/history.json", { status: 500, json: { detail: "down" } });
     await page.goto("/");
     await expect(page.getByRole("img", { name: /^Critical 1, High 2/ })).toBeVisible();
-    await expect(page.getByRole("img", { name: /^open 12, claimed 1/ })).toBeVisible();
+    await expect(page.getByRole("img", { name: /^to do 12, in flight 1, unverified 3/ })).toBeVisible();
     await expect(page.locator("main canvas")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "View data" })).toHaveCount(0);
   });
@@ -147,7 +147,7 @@ test.describe("Repos", () => {
     await expect(card.getByRole("img", { name: /^Share of resolved packs that were waived, per readiness level: 1 · Runnable — of 20 \(too few to read\); 2 · Documented 20\.0% of 20/ })).toBeVisible();
     await expect(card.getByRole("img", { name: /^Share of judged packs left unverified/ })).toContainText("13.0% of 23");
     await expect(card).toContainText("Grey: fewer than 10 judged packs");
-    await expect(card.locator(".rates [data-few]")).toHaveCount(4);
+    await expect(card.locator(".repo-rates [data-few]")).toHaveCount(4);
     await card.getByRole("button", { name: "About waived" }).click();
     await expect(page.getByRole("tooltip").filter({ hasText: "the share resolved on a waiver" })).toBeVisible();
     await page.keyboard.press("Escape");
@@ -173,7 +173,7 @@ test.describe("Repos", () => {
     await page.goto("/ui/repos?q=forge");
     const row = rows(page).first();
     await expect(row.getByRole("img", { name: "To do 6, In flight 1, Unverified 2" })).toBeVisible();
-    await expect(row.getByRole("img", { name: "Critical 0, High 2, Medium 5, Low 3, Info 0" })).toBeVisible();
+    await expect(row.getByRole("img", { name: "High+ 2, Medium and lower 8: Critical 0, High 2, Medium 5, Low 3, Info 0" })).toBeVisible();
     await expect(row.getByRole("img", { name: "Level 3 of 4: Tested" })).toBeVisible();
     await expect(row.getByRole("img", { name: "2 of 2 ready to run tests" })).toBeVisible();
     await expect(row.getByRole("link", { name: "2 high+" })).toHaveAttribute("href", "/ui/work?repo=forge&severity=CRITICAL%2CHIGH&show=todo");
@@ -256,6 +256,37 @@ test.describe("Pull requests", () => {
     await expect(rows(page)).toHaveCount(1);
   });
 
+  test("the states are one bar, and what holds up what is drawn with a link on each open pull request", async ({ page }) => {
+    await page.goto("/ui/prs");
+    await expect(page.getByRole("img", { name: "Blocked 2, Waiting 1, Checks or review 1, Ready 3, Drafts 1" })).toBeVisible();
+    const drawing = page.getByRole("group", { name: /^What holds up what:/ });
+    await expect(drawing).toHaveAccessibleName(/forge#12 holds up harbour#31/);
+    await expect(drawing).toHaveAccessibleName(/orchard#5 holds up meadow#3 \(the suggested link to cut\)/);
+    await expect(drawing.locator("path.cut")).toHaveCount(1);
+    const node = drawing.getByRole("link", { name: /^forge#12/ });
+    await node.focus(); // the keyboard reaches a box
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/open=forge%2312$/);
+    await expect(page.getByRole("region", { name: "Pull request" })).toContainText("Queue keeps its place after a restart");
+    await page.keyboard.press("Escape");
+    await expect(drawing.getByRole("link", { name: /^meadow#3/ })).toHaveAttribute("href", "https://github.com/example/meadow/issues/3"); // an issue's page is on GitHub
+    await page.getByRole("combobox", { name: "Repo" }).selectOption("forge");
+    await expect(page.getByRole("img", { name: "Blocked 1, Waiting 0, Checks or review 0, Ready 1, Drafts 0" })).toBeVisible();
+    await expect(drawing).not.toHaveAccessibleName(/meadow/); // another repo's circle is not this repo's
+  });
+
+  test("the words on the queue are explained", async ({ page }) => {
+    await page.goto("/ui/prs");
+    await page.getByRole("button", { name: "About clear these first (p0)" }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: /^An open pull request or issue that holds up work in another repo/ })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByRole("columnheader", { name: /^State/ }).getByRole("button").click();
+    await expect(page.getByRole("tooltip").filter({ hasText: /Stacked:.*Wrong base:.*Behind:/ })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.getByRole("columnheader", { name: /^Idle/ }).getByRole("button").click();
+    await expect(page.getByRole("tooltip").filter({ hasText: "at 14 days or more" })).toBeVisible();
+  });
+
   test("a link that isn't https is plain text", async ({ page }) => {
     await page.goto("/ui/prs?open=lantern%237");
     const panel = page.getByRole("region", { name: "Pull request" });
@@ -319,7 +350,7 @@ test.describe("PR fixes", () => {
     await expect(rows.nth(1).getByRole("link")).toHaveAttribute("href", "https://github.com/acme/lantern/pull/210");
     await expect(rows.nth(2)).toContainText("still blocked");
     await expect(rows.nth(3)).toContainText("plan"); // a plan-billed session is no money spent
-    await expect(page.locator("#agents tbody tr").nth(0)).toContainText("50% (1/2)");
+    await expect(page.locator("#agents > div").nth(0)).toContainText("1 of 2 worked · 50%");
     await expect(page.locator("#waiting")).toContainText("harbour#77");
     const bots = page.locator("#crew tbody tr");
     await expect(bots).toHaveCount(5);
@@ -330,13 +361,32 @@ test.describe("PR fixes", () => {
     await expect(page.locator("#waiting")).toContainText("rank pr for MEDIUM");
   });
 
+  test("draw how the sessions ended and each agent's share that worked, with the table behind View data", async ({ page }) => {
+    await page.goto("/ui/prs/fixes");
+    const ended = page.locator("#pr-fixes section.card").filter({ has: page.getByRole("heading", { name: "How the sessions ended", exact: true }) });
+    await expect(ended.getByRole("img", { name: "unblocked 2, still blocked 1, needs a person 0, session failed 0, waiting for CI 1, PR closed or not recorded 0" })).toBeVisible();
+    const worked = page.locator("#pr-fixes section.card").filter({ has: page.getByRole("heading", { name: "Worked, by agent", exact: true }) });
+    await expect(worked.getByRole("img", { name: "1 of 2 sessions worked" })).toBeVisible();
+    await expect(worked.locator("table")).toHaveCount(0);
+    await worked.getByRole("button", { name: "View data" }).click();
+    const window = page.getByRole("dialog", { name: "PR fix sessions by agent" });
+    await expect(window.locator("tbody tr")).toHaveCount(2);
+    await expect(window.getByRole("row").filter({ hasText: "claude-code:claude-sonnet-5.5" })).toContainText("50%");
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "About cleanup crew" }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: /^The bots that each work one kind of agent pull request/ })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.locator("#fixes").getByRole("button", { name: "About result" }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: /Needs a person: The session could not fix the pull request/ })).toBeVisible();
+  });
+
   test("filter by agent and result, in the address", async ({ page }) => {
     await page.goto("/ui/prs/fixes");
     const asked = page.waitForRequest((r) => r.url().includes("/audit/prs/fixes.json") && r.url().includes("outcome=still_blocked"));
-    await page.getByLabel("Result").selectOption("still_blocked");
+    await page.getByRole("combobox", { name: "Result" }).selectOption("still_blocked");
     await asked;
     await expect(page).toHaveURL(/outcome=still_blocked/);
-    await page.getByLabel("Agent").selectOption("fix-loop:grok-4.7");
+    await page.getByRole("combobox", { name: "Agent" }).selectOption("fix-loop:grok-4.7");
     await expect(page).toHaveURL(/agent=fix-loop/);
   });
 });
@@ -357,6 +407,28 @@ test.describe("Agent PRs", () => {
     await expect(prs.nth(5)).toContainText("no mirror");
     await card(page, "Agent PRs").getByRole("button", { name: "Next page" }).click();
     await expect(page).toHaveURL(/\?prs=10$/);
+  });
+
+  test("draw who is credited and the merges per week, from the PRs the report lists", async ({ page, api }) => {
+    await page.goto("/ui/prs/agents");
+    const prs = card(page, "Agent PRs");
+    await expect(prs.getByRole("img", { name: "verified 22, not verified 4, before the record 4, not yet in the mirror 0" })).toBeVisible();
+    await expect(prs.getByRole("img", { name: /^Agent PRs merged per week over 2 weeks, stacked by the agent the server credits/ })).toBeVisible();
+    await expect(prs.getByRole("img", { name: "Merged agent PRs per week that were later reverted or fixed forward" })).toBeVisible();
+    await prs.getByRole("button", { name: "View data", exact: true }).click();
+    const window = page.getByRole("dialog", { name: "Agent PRs merged per week" });
+    await expect(window.locator("tbody tr")).toHaveCount(2);
+    const week = window.getByRole("row").filter({ hasText: "2026-01-05" });
+    await expect(week.getByRole("cell")).toHaveText(["2026-01-05", "6", "12", "7", "25", "1", "2", "11"]); // opus, sonnet, not verified, merged, reverted, fixed forward, still maturing
+    await page.keyboard.press("Escape");
+    await prs.getByRole("button", { name: "About agent", exact: true }).click();
+    await expect(page.getByRole("tooltip").filter({ hasText: /^A pull request whose exact diff the server saw pass/ })).toBeVisible();
+    // a list shorter than the count says the weeks are partial
+    const activity = fixture<{ agent_prs: { merged: number } }>("trust/activity.json");
+    activity.agent_prs.merged = 90;
+    api.answer("/audit/trust/activity.json", { json: activity });
+    await page.reload();
+    await expect(prs).toContainText("Only the newest 30 of 90 merged PRs are listed, so older weeks are missing or short.");
   });
 
   test("the PRs agents registered, and the line that registers one", async ({ page }) => {

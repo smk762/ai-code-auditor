@@ -106,7 +106,7 @@ class ParsedPr:
     waiting_on: tuple[str, ...] = ()
     sensitive: tuple[str, ...] = ()
     dependencies: tuple[str, ...] = ()
-    sections: dict[str, str] = field(default_factory=dict)
+    sections: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -114,7 +114,7 @@ class ParsedIssue:
     """Structured fields parsed from an issue body (v1 schema or GitHub Issue Form)."""
     version: int
     fields: dict[str, str] = field(default_factory=dict)
-    sections: dict[str, str] = field(default_factory=dict)
+    sections: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -258,15 +258,15 @@ def _parse_top_table(text: str) -> dict[str, str]:
     return fields
 
 
-def _parse_sections(text: str) -> dict[str, str]:
-    """Split *text* into ``{heading: body}`` for level-2 and level-3 markdown headings."""
+def _parse_sections(text: str) -> dict[str, list[str]]:
+    """Split *text* into ``{heading: [body, ...]}`` for level-2 and level-3 markdown headings."""
     matches = list(_SECTION_RE.finditer(text))
-    sections: dict[str, str] = {}
+    sections: dict[str, list[str]] = {}
     for idx, m in enumerate(matches):
         heading = m.group(2).strip()
         start = m.end()
         end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
-        sections[heading] = text[start:end].strip()
+        sections.setdefault(heading, []).append(text[start:end].strip())
     return sections
 
 

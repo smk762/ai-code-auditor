@@ -14,7 +14,7 @@ import re
 import shlex
 import threading
 from collections import defaultdict
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1296,8 +1296,36 @@ def _wontfix_key(note: str) -> str:
     return hashlib.sha256(" ".join(note.lower().split()).encode()).hexdigest()[:16]
 
 
+def _wontfix_notes_lock_path(output_dir: str | Path) -> Path:
+    return packs_dir(output_dir) / f"{_WONTFIX_NOTES}.lock"
+
+
+@contextmanager
+def _wontfix_notes_lock(output_dir: str | Path):
+    """Exclusive lock for the wontfix-notes read-filter-rewrite.
+
+    ``update_pack_status`` holds this from :func:`_bulk_wontfix_uses` through the rewrite, so an append
+    that takes the same lock cannot land between the read and the replace. The flock is on a sidecar
+    file: the rewrite replaces the log, and a lock on the log's own inode would not cover the new file.
+    """
+    path = _wontfix_notes_lock_path(output_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+b") as fh:  # lock fd only; binary so the host locale never decodes it
+        try:
+            import fcntl
+            fcntl.flock(fh, fcntl.LOCK_EX)
+        except ImportError:  # non-POSIX: pack_lock's thread lock is what serialises this process
+            pass
+        yield
+
+
 def _bulk_wontfix_uses(output_dir: str | Path, key: str, pack_id: str, now: datetime) -> tuple[int, list[str]]:
-    """How many other packs got this note within the window, and the log's lines still in it (to rewrite)."""
+    """How many other packs got this note within the window, and the log's lines still in it (to rewrite).
+
+    A line that cannot be parsed, or has no usable ``at``, is kept. The rewrite drops only rows whose
+    ``at`` is outside the window, not a partial append or a newer schema this version cannot read.
+    The caller holds :func:`_wontfix_notes_lock` from this read through the rewrite.
+    """
     from auditor.textio import read_text_lenient
 
     since = now - timedelta(hours=BULK_WONTFIX_HOURS)
@@ -1308,6 +1336,7 @@ def _bulk_wontfix_uses(output_dir: str | Path, key: str, pack_id: str, now: date
             row = json.loads(ln)
             at = datetime.fromisoformat(str(row["at"]))
         except (ValueError, KeyError, TypeError):
+            keep.append(ln)  # a partial append or a newer schema must survive the rewrite
             continue
         if at.tzinfo is None:  # rows are written in UTC; a legacy or hand-written line may omit the offset
             at = at.replace(tzinfo=UTC)
@@ -1385,29 +1414,33 @@ def update_pack_status(
                 keep_status = True
             else:
                 status, note = validated_progress(pack, note or "validate_patch passed")
-        if status == "wontfix" and note and note.strip():
-            now = datetime.now(UTC)
-            key = _wontfix_key(note)
-            uses, bulk_log = _bulk_wontfix_uses(output_dir, key, pack_id, now)
-            if uses >= BULK_WONTFIX_MAX:
-                reason = (override_reason or "").strip()
-                if len(reason) < MIN_OVERRIDE_CHARS:
-                    raise BulkWontfixRefused(f"not wontfix: this note closed {uses} other packs in the last "
-                                             f"{BULK_WONTFIX_HOURS}h; {BULK_WONTFIX_REFUSAL}")
-                note = OVERRIDE_PREFIX + reason + f" ({note.strip()})"
-            bulk_log.append(json.dumps({"at": now.isoformat(), "key": key, "pack": pack_id}))
-        if not keep_status:
-            pack.apply_status(status, (note or "")[:2000])
-        if keeper:
-            pack.governance["duplicate_of"] = keeper
-        if repair_updates:
-            pack.repair.update(repair_updates)
-        if verification_updates:
-            pack.verification.update(verification_updates)
-        write_pack(pack, output_dir, preserve_status=False)
-        _upsert_index_entry(output_dir, pack, public_base_url=public_base_url)
-        if bulk_log is not None:
-            atomic_write_text(Path(output_dir) / "agent_packs" / _WONTFIX_NOTES, "\n".join(bulk_log) + "\n")
+        # The notes lock covers the read, the in-memory filter and the rewrite. pack_lock serialises
+        # status updates; this one is the log's own, so an append that takes it cannot land in the gap.
+        rewriting_notes = bool(status == "wontfix" and note and note.strip())
+        with _wontfix_notes_lock(output_dir) if rewriting_notes else nullcontext():
+            if rewriting_notes:
+                now = datetime.now(UTC)
+                key = _wontfix_key(note)
+                uses, bulk_log = _bulk_wontfix_uses(output_dir, key, pack_id, now)
+                if uses >= BULK_WONTFIX_MAX:
+                    reason = (override_reason or "").strip()
+                    if len(reason) < MIN_OVERRIDE_CHARS:
+                        raise BulkWontfixRefused(f"not wontfix: this note closed {uses} other packs in the last "
+                                                 f"{BULK_WONTFIX_HOURS}h; {BULK_WONTFIX_REFUSAL}")
+                    note = OVERRIDE_PREFIX + reason + f" ({note.strip()})"
+                bulk_log.append(json.dumps({"at": now.isoformat(), "key": key, "pack": pack_id}))
+            if not keep_status:
+                pack.apply_status(status, (note or "")[:2000])
+            if keeper:
+                pack.governance["duplicate_of"] = keeper
+            if repair_updates:
+                pack.repair.update(repair_updates)
+            if verification_updates:
+                pack.verification.update(verification_updates)
+            write_pack(pack, output_dir, preserve_status=False)
+            _upsert_index_entry(output_dir, pack, public_base_url=public_base_url)
+            if bulk_log is not None:
+                atomic_write_text(packs_dir(output_dir) / _WONTFIX_NOTES, "\n".join(bulk_log) + "\n")
     return pack.to_dict()
 
 

@@ -63,3 +63,11 @@ test("an empty finished list still says nothing finished once the running-runs r
   expect(card).not.toContain("Could not load this");
   expect(card).not.toContain("Loading");
 });
+
+test("a running pipeline run shows how far along it is, as a bar and in words", () => {
+  reads.live = { data: { runs: [{ run_id: "r1", pipeline: "repo-audit", status: "running", started_at: new Date(Date.now() - 600_000).toISOString(), current_stage: "scan", repos_total: 4, repos_completed: 1 }], total: 1, statuses: { running: 1 } }, error: "" };
+  reads.done = { data: { runs: [], total: 0 }, error: "" };
+  const html = renderToStaticMarkup(createElement(LivePage));
+  expect(html).toContain('role="img" aria-label="1 of 4 repos done"');
+  expect(html).toContain("Running now (1)");
+});

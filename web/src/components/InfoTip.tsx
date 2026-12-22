@@ -24,8 +24,9 @@ export function InfoTip({ term, label, children }: Props) {
   const button = useRef<HTMLButtonElement>(null);
   const tip = useRef<HTMLSpanElement>(null);
   const leaving = useRef<ReturnType<typeof setTimeout>>(undefined);
-  // "peek": shown while pointed at or focused. "kept": opened by a click, so it stays when the pointer leaves.
-  const [open, setOpen] = useState<false | "peek" | "kept">(false);
+  // "peek": shown while pointed at. "focus": shown because the keyboard came to the icon, so it stays until the
+  // focus leaves, wherever the pointer goes. "kept": opened by a click, so it stays when the pointer leaves.
+  const [open, setOpen] = useState<false | "peek" | "focus" | "kept">(false);
   const stay = () => clearTimeout(leaving.current);
   useEffect(() => stay, []);
 
@@ -71,14 +72,24 @@ export function InfoTip({ term, label, children }: Props) {
   return (
     <span className="infotip" ref={wrap}
       onMouseEnter={() => { stay(); setOpen((o) => o || "peek"); }}
-      onMouseLeave={() => { stay(); leaving.current = setTimeout(() => setOpen((o) => (o === "peek" ? false : o)), LEAVE_MS); }}>
+      onMouseLeave={() => {
+        stay();
+        // only a tip the pointer opened: one shown for the keyboard stays while its icon has the focus. The focus
+        // alone doesn't say which it was, since a click leaves the focus on the icon after the tip is closed again.
+        leaving.current = setTimeout(() => setOpen((o) => (o === "peek" ? false : o)), LEAVE_MS);
+      }}>
       <button type="button" ref={button} aria-label={label ?? (term ? `About ${termName(term)}` : "About this")} aria-describedby={id}
-        onFocus={() => setOpen((o) => o || "peek")}
-        onBlur={() => setOpen(false)}
+        onFocus={(e) => {
+          const keys = e.currentTarget.matches(":focus-visible"); // the keyboard, not a press of the pointer
+          setOpen((o) => (keys && o === "peek" ? "focus" : o || "focus"));
+        }}
+        // a press on the tip's own text takes the focus off the icon: the tip stays, so its text can be selected
+        onBlur={(e) => { if (!wrap.current?.contains(e.relatedTarget as Node | null)) setOpen(false); }}
         onClick={(e) => { e.stopPropagation(); stay(); setOpen((o) => (o === "kept" ? false : "kept")); }}>
         <Info size={13} strokeWidth={2} aria-hidden="true" />
       </button>
-      <span role="tooltip" id={id} popover="manual" ref={tip}>{term ? define(term) : children}</span>
+      <span role="tooltip" id={id} popover="manual" ref={tip} tabIndex={-1}
+        onBlur={(e) => { if (!wrap.current?.contains(e.relatedTarget as Node | null)) setOpen(false); }}>{term ? define(term) : children}</span>
     </span>
   );
 }

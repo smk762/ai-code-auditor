@@ -1,4 +1,5 @@
 """PRs an agent registered opening (#1022). The list is what the pull requests page shows; the hand-off is the line it copies.
+Who reviewed or corrected a PR (#713, ``auditor/review_records.py``).
 And the sessions that tried to unblock agent PRs (``auditor/pr_fixes.py``)."""
 from __future__ import annotations
 
@@ -28,6 +29,28 @@ class OpenedHandoff(Shape):
     prompt: str
     url: str
     instruction: str
+
+
+class ReviewRecord(Shape):
+    at: str
+    repo: str
+    pr: int
+    head: str
+    fix_head: str
+    reviewer: str
+    author: str
+    same_agent: bool
+    level: str
+    source: str
+    outcome: Literal["corrected", "marked", "reviewed"]
+    marked: bool | None
+    findings: int | None
+    fixed: int | None
+
+
+class ReviewRecords(Shape):
+    records: list[ReviewRecord]
+    total: int
 
 
 FixOutcome = Literal["cleared", "still_blocked", "handed_over", "failed", "closed", "waiting", "unknown"]

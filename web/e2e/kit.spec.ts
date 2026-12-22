@@ -96,6 +96,62 @@ test.describe("info tips", () => {
     await expect(page.getByRole("button", { name: /^Small marks/ })).toHaveAttribute("aria-expanded", "true"); // the tip's icon doesn't fold its card
   });
 
+  test("in a key stay shut until asked for, and a folding card's comes before its arrow", async ({ page }) => {
+    await page.goto("/ui/kit");
+    const key = page.locator("#kit-key");
+    await expect(key.getByRole("button", { name: "About in flight" })).toBeVisible();
+    await expect(key.locator('[role="tooltip"]')).toBeHidden(); // the key's own rule for its spans doesn't show it
+    await key.getByRole("button", { name: "About in flight" }).hover();
+    await expect(key.locator('[role="tooltip"]')).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(key.locator('[role="tooltip"]')).toBeHidden();
+
+    const head = card(page, "Small marks").locator(".card-head");
+    const x = async (of: Locator) => (await of.boundingBox())!.x;
+    expect(await x(head.getByRole("button", { name: "About small marks" }))).toBeLessThan(await x(head.locator(".fold-mark")));
+    await head.locator(".fold-mark").click(); // the arrow folds the card too
+    await expect(page.getByRole("button", { name: /^Small marks/ })).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByRole("button", { name: /small marks/i })).toHaveCount(2); // the heading and its tip: the arrow is no third name
+  });
+
+  test("stay open while their own text is pressed, and while the keyboard is on the icon", async ({ page }) => {
+    await page.goto("/ui/kit");
+    const icon = page.getByRole("button", { name: "About this example", exact: true });
+    await icon.click(); // kept open
+    const text = tip(page, /^Like this one/);
+    await text.click(); // a press on the text, as when selecting it
+    await expect(text).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+
+    await icon.focus(); // shown for the keyboard
+    await expect(text).toBeVisible();
+    await icon.hover();
+    await page.mouse.move(0, 0); // the pointer passes over and leaves
+    await page.waitForTimeout(400);
+    await expect(text).toBeVisible();
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+
+    await icon.click(); // kept open
+    await icon.click(); // and closed again: the focus is still on the icon, from the press
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await page.mouse.move(0, 0);
+    await icon.hover(); // shown for the pointer
+    await expect(text).toBeVisible();
+    await page.mouse.move(0, 0); // so it goes when the pointer does
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+  });
+
+  test("charts in rows share one table, and the value axes take the same room", async ({ page }) => {
+    await page.goto("/ui/kit");
+    const rows = card(page, "Charts in rows");
+    await expect(rows.locator("canvas")).toHaveCount(2);
+    await expect(rows.getByRole("button", { name: "View data" })).toHaveCount(1);
+    await rows.getByRole("button", { name: "View data" }).click();
+    await expect(page.getByRole("dialog").getByRole("heading", { name: "Found and spent per week" })).toBeVisible();
+  });
+
   test("fit a phone: a tapped tip in a wide table's heading stays on screen and the page doesn't scroll sideways", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 800 });
     await page.goto("/ui/kit");
@@ -227,7 +283,7 @@ test.describe("charts", () => {
   test("every preset draws, each with a name for a screen reader and its numbers behind View data", async ({ page }) => {
     await page.goto("/ui/kit");
     const charts = page.locator("main canvas[role='img']");
-    await expect(charts).toHaveCount(7);
+    await expect(charts).toHaveCount(9);
     for (const chart of await charts.all()) {
       await expect(chart).toHaveAccessibleName(/The same numbers are in the table behind “View data”\.$/);
       const drawn = await chart.evaluate((c: HTMLCanvasElement) => {
@@ -237,7 +293,7 @@ test.describe("charts", () => {
       });
       expect(drawn).toBe(true);
     }
-    await expect(page.locator("main section.card").filter({ has: page.locator("canvas") }).getByRole("button", { name: "View data" })).toHaveCount(7);
+    await expect(page.locator("main section.card").filter({ has: page.locator("canvas") }).getByRole("button", { name: "View data" })).toHaveCount(8);
   });
 
   test("are drawn again in the other theme's colours", async ({ page }) => {

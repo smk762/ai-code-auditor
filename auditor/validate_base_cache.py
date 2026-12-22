@@ -39,6 +39,7 @@ from typing import Any
 
 from argus_cortex.fs import safe_join
 
+from auditor import validate_cache
 from auditor.fsutil import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -63,7 +64,7 @@ def env_identity(python: Path) -> str:
     venv (nothing then says what is installed, so nothing is kept)."""
     venv = Path(python).parent.parent  # not resolved: bin/python is a symlink to the base interpreter
     try:
-        cfg = (venv / "pyvenv.cfg").read_text(encoding="utf-8")
+        cfg = validate_cache.read_venv_config(venv)
         dists = sorted(p.name for p in venv.glob("lib/*/site-packages/*.dist-info"))
     except (OSError, UnicodeDecodeError):
         return ""

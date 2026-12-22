@@ -11,3 +11,6 @@
 .night tr[data-open] td { background: var(--surface-2); }
 .night .headline { display: block; margin-top: 2px; }
 .night td.fix { min-width: 180px; }
+.night .kpi .note .track { margin: 6px 0 4px; }
+.night .covered { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+.night h3.helpers { margin: 16px 0 6px; font-size: 13px; display: flex; align-items: center; }

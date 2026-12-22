@@ -70,7 +70,7 @@ function Conditions({ of: m, error }: { of: Policy["merge_route"]; error: string
         Merge identity <Code>{c.setting}</Code>: {c.set ? c.text : <strong>{c.text}</strong>}{c.problem && `: ${c.problem}`}.
         {c.identity && <> Merges as <Code>{c.identity}</Code>.</>} <span className="muted">{c.rule}</span>
       </p>
-      <Table id="merge-conditions" heads={["Refusal code", "Must hold", "Source"]} rows={m.conditions} keyOf={(r) => r.code} empty="none"
+      <Table id="merge-conditions" heads={[{ label: "Refusal code", term: "refusal_code" }, "Must hold", "Source"]} rows={m.conditions} keyOf={(r) => r.code} empty="none"
         cells={(r) => [<Code key="">{r.code}</Code>, r.rule, <Source key="">{r.source}</Source>]} />
     </Card>
   );
@@ -88,10 +88,10 @@ export function MergeGrantsPage() {
     <div className="trust">
       <PageHead title="Merge grants" sub={<>Nothing on this page merges a PR. A person grants or revokes merge here, or merges the PR on GitHub themselves.</>} />
       <div className="grid">
-        <Card title="Live grants" hint={p && <>{p.merge_grants.rule} <Source>{p.merge_grants.source}</Source></>}>
+        <Card title="Live grants" term="merge_grant" hint={p && <>{p.merge_grants.rule} <Source>{p.merge_grants.source}</Source></>}>
           {g && <StaleNote error={grants.error} />}
           {!g ? <Waiting error={grants.error} /> : (
-            <Table id="grants" heads={["Agent", "Repos", "Tier up to", "Reason", "By", "Expires", ""]} rows={g.grants} keyOf={(r) => r.id} empty="no live grant" cells={(r) => [
+            <Table id="grants" heads={["Agent", "Repos", { label: "Tier up to", term: "tier_up_to" }, "Reason", "By", "Expires", ""]} rows={g.grants} keyOf={(r) => r.id} empty="no live grant" cells={(r) => [
               <><Code>{r.agent}</Code><div className="muted mono">{r.id}</div></>, <List key="" of={r.repos} />, <Code key="">{r.tier_ceiling || "any"}</Code>,
               <div key="" className="long">{r.reason}</div>, r.by, <span key="" className="nowrap"><Expires iso={r.expires} /></span>,
               <button key="" type="button" className="secondary" disabled={write.busy} aria-label={`Revoke ${r.id}`} onClick={() => setRevoking(r.id)}>Revoke</button>]} />

@@ -1,5 +1,6 @@
 import type { Json } from "@/lib/api";
 import { int } from "@/lib/format";
+import type { Term } from "@/lib/glossary";
 
 type Repo = Exclude<Json<"/audit/pack-savings.json">, { history: unknown }>["repos"][number];
 
@@ -13,14 +14,14 @@ export const tok = (n: number) => {
 
 export const SORTS = {
   repo: { label: "Repo", num: false },
-  bundle_tokens: { label: "Bundle", num: true },
-  targeted_tokens: { label: "Targeted", num: true },
-  source_tokens: { label: "Source", num: true },
-  orientation_tokens: { label: "Orientation", num: true },
-  saving_vs_targeted: { label: "Saving vs targeted", num: true },
-  saving_vs_source: { label: "vs source", num: true },
-  specialists_in_bundle: { label: "Specialists", num: true },
-} as const;
+  bundle_tokens: { label: "Bundle", num: true, term: "pack_bundle" },
+  targeted_tokens: { label: "Targeted", num: true, term: "targeted_reading" },
+  source_tokens: { label: "Source", num: true, term: "source_crawl" },
+  orientation_tokens: { label: "Orientation", num: true, term: "orientation" },
+  saving_vs_targeted: { label: "Saving vs targeted", num: true, info: "The share of the targeted reading the bundle spares an agent. Below zero the bundle is the larger of the two." },
+  saving_vs_source: { label: "vs source", num: true, info: "The share of a whole-repo crawl the bundle spares an agent." },
+  specialists_in_bundle: { label: "Specialists", num: true, term: "specialist" },
+} as const satisfies Record<string, { label: string; num: boolean; term?: Term; info?: string }>;
 export type SortKey = keyof typeof SORTS;
 
 /** Compare two repos on a column; one with no figure sorts below every other. */

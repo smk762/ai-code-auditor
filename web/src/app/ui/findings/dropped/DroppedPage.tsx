@@ -15,6 +15,8 @@ type Dropped = Json<"/audit/dropped-findings.json">;
 type Drop = Dropped["drops"][number];
 type Example = Drop["examples"][number];
 const FILTERS = { repo: "", stage: "", reason: "" };
+/** A share of what a step took in. A few of very many is never printed as zero. */
+export const share = (n: number, of: number) => (n > 0 && n / of < 0.001 ? "<0.1%" : pct(n / of, n && n / of < 0.01 ? 1 : 0));
 
 const STAGE: Record<string, string> = {
   response: "reading the model's reply", parse: "reading each item of the reply", suite: "checking suite-rule hits", dedupe: "removing repeats",
@@ -58,7 +60,7 @@ function Steps({ stages }: { stages: Dropped["stages"] }) {
             <div className="top">
               <span className="name"><span className="n">{i + 1}</span>{STAGE[s.stage] ?? s.stage}
                 {STAGE_INFO[s.stage] && <InfoTip label={`About the ${s.stage} step`}>{STAGE_INFO[s.stage]}</InfoTip>}</span>
-              <span className="amount"><b>{int(s.dropped)}</b> dropped of {int(s.in)}{s.in > 0 && <span className="muted"> · {pct(s.dropped / s.in, s.dropped && s.dropped / s.in < 0.01 ? 1 : 0)}</span>}</span>
+              <span className="amount"><b>{int(s.dropped)}</b> dropped of {int(s.in)}{s.in > 0 && <span className="muted"> · {share(s.dropped, s.in)}</span>}</span>
             </div>
             <div className="track" role="img" aria-label={`${s.stage}: ${int(s.kept)} kept, ${int(s.dropped)} dropped of ${int(s.in)}`}>
               {!!s.kept && <div className="fill" title={`kept: ${int(s.kept)}`} style={{ flexGrow: s.kept, background: css(KEPT) }} />}

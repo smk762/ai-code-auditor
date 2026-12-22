@@ -108,6 +108,8 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "validate.test_workers": (COUNT, 1),
     "validate.cache_max_gb": (Kind(False, 0.0, lo_open=True), 8.0),
     "validate.cache_max_age_days": (DAYS, 7.0),
+    "validate.pip_cache_max_gb": (Kind(False, 0.0, lo_open=True), 6.0),
+    "validate.torch_cpu": (FLAG, False),
     "validate.use_ci_python": (FLAG, False),
     "validate.test_timeout_s": (Kind(True, 60, 7200), 1200),
     "validate.timeout_breaker_runs": (COUNT, 2),
@@ -128,6 +130,8 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "watchdog.price_change_notice_days": (DAYS, 14.0),
     "scan.max_unit_chars": (COUNT, 60000),
     "scan.batch_max_wait_s": (COUNT, 6 * 3600),
+    # a week at most: past about 24 days the wait on the run's pipe can't hold the time in milliseconds and raises
+    "scan.api_run_max_hours": (Kind(False, 0.0, 168.0, lo_open=True), 8.0),
     "class_packs.min_instances": (COUNT, 5),
     "class_packs.min_repos": (COUNT, 2),
     "readiness.packs_max_active": (COUNT0, 30),

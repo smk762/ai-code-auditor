@@ -34,6 +34,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from argus_cortex.limits import read_response
+
 from auditor import http_open, linchpin
 from auditor.pr_model import (
     WAITING,
@@ -49,6 +51,7 @@ logger = logging.getLogger(__name__)
 
 REPORT_NAME = "pr_intel.json"
 GRAPHQL_URL = "https://api.github.com/graphql"
+MAX_GRAPHQL_RESPONSE_BYTES = 10 * 1024 * 1024
 STALE_DAYS = 14
 
 # Order matters for the per-PR "next action": the first actionable blocker wins.
@@ -140,7 +143,8 @@ def github_graphql(token: str, *, timeout_s: float = 30.0) -> GraphQL:
             method="POST",
         )
         with http_open.urlopen(req, timeout=timeout_s) as resp:
-            payload = json.loads(resp.read().decode())
+            payload = json.loads(read_response(resp, MAX_GRAPHQL_RESPONSE_BYTES, deadline=timeout_s,
+                                               what="GitHub GraphQL response").decode("utf-8"))
         if payload.get("errors"):
             raise GraphQLError(payload["errors"])
         return payload.get("data") or {}

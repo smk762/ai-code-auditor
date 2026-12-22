@@ -326,7 +326,8 @@ def test_save_label_during_promote_keeps_both(tmp_path: Path, monkeypatch) -> No
         txt = real_read(self, *args, **kwargs)
         if self == mine2:
             reads += 1
-            if reads == 2:  # 1st read is load_labels(_require_complete); 2nd is promote's rewrite loop
+            # load_labels reads bytes (a bad byte must not hide the file). This read_text is promote's rewrite.
+            if reads == 1:
                 promote_read.set()
                 save_launched.wait(timeout=0.3)
         return txt
@@ -478,3 +479,32 @@ def test_gold_write_fsyncs_before_the_rename(tmp_path: Path, monkeypatch: pytest
     _kind, tmp, final, dev, ino = events[idx]
     assert any(e[0] == "fsync-file" and e[1] == dev and e[2] == ino for e in events[:idx])
     assert final == gold and tmp.parent == gold.parent and tmp != gold and not tmp.exists()
+
+
+def test_one_bad_label_line_does_not_drop_the_rest(tmp_path: Path) -> None:
+    """A truncated JSONL line, or a row with no id, must not hide every other saved label."""
+    ed = tmp_path / "gold"
+    ed.mkdir()
+    good = {"id": "p1", "title": "ok", "desc": "d", "path": "a.py", "label": "ssrf", "set": "test2"}
+    also = {"id": "p2", "title": "also", "desc": "d2", "path": "b.py", "label": "race_condition", "set": "test2"}
+    (ed / cg.QUEUE_NAME).write_text(json.dumps({
+        "set": "test2",
+        "generated_at": "2020-01-01T00:00:00+00:00",
+        "items": [{"id": "p1", "title": "ok", "desc": "d", "path": "a.py"},
+                  {"id": "p2", "title": "also", "desc": "d2", "path": "b.py"}],
+    }), encoding="utf-8")
+    # The file the labeller wrote, plus a partial trailing line, a row missing "id", and a cut multi-byte.
+    (ed / "finding_classes_test2.jsonl").write_bytes(
+        (json.dumps(good) + "\n"
+         + '{"id": "torn", "label": "ssr' + "\n"
+         + json.dumps({"title": "no id", "label": "ssrf"}) + "\n"
+         + json.dumps(also) + "\n").encode("utf-8")
+        + b'{"id": "cut", "title": "\xff'
+    )
+    assert cg.load_labels(ed) == {"p1": good, "p2": also}
+    page = cg.page_queue(ed)
+    assert page is not None and [it["label"] for it in page["items"]] == ["ssrf", "race_condition"]
+    # A file with no readable row is still an error, not an empty set.
+    (ed / "finding_classes_test2.jsonl").write_text("{half written\n", encoding="utf-8")
+    with pytest.raises(json.JSONDecodeError):
+        cg.load_labels(ed)

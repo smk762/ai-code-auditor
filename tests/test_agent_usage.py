@@ -246,7 +246,7 @@ def test_a_session_without_model_usage_and_an_unpriced_one_are_charged_to_their_
     pack_loop.run_session("claude", "p", tmp_path, budget_usd=2, note="pack:p3")  # Opus, cost unknown: its cap
     by_agent = get_ledger().spent_by_agent(0)
     assert by_agent["claude-code:claude-haiku-5.5"]["usd"] == pytest.approx(0.52)
-    assert by_agent[OPUS]["usd"] == pytest.approx(2.0)
+    assert by_agent[pack_loop.AGENT]["usd"] == pytest.approx(2.0)
 
 
 def test_report_spend_comes_from_the_ledger_window_and_old_rows_stay_unattributed(tmp_path) -> None:

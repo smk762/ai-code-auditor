@@ -1,13 +1,18 @@
 """Files and paths: atomic replacement (readers see the old file or the new one, never half of it), and "~" in config."""
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 def atomic_write_text(path: str | Path, text: str, encoding: str = "utf-8", *, mode: int | None = None) -> None:
     """Replace *path* with *text*, durably, through ``argus_cortex.fs.write_atomic`` (#771): the data is fsynced
     before the rename and the directory after it, so a crash leaves the old content or the new, never an empty file.
+    A raise means *path* was not replaced: a directory fsync that fails after the rename is logged, not raised
+    (:func:`fsync_dir_after_write`).
 
     *mode* is applied to the temp file before the rename, which cortex creates ``0o600``, so a secret is never
     readable at a wider mode. Without *mode* the file gets what a plain ``open()`` would give it (``0o666`` less the
@@ -15,7 +20,27 @@ def atomic_write_text(path: str | Path, text: str, encoding: str = "utf-8", *, m
     # Imported here: auditor.structure's parser child imports this module under `python -S`, without site-packages.
     from argus_cortex.fs import write_atomic
 
-    write_atomic(path, text, encoding=encoding, mode=_open_mode() if mode is None else mode)
+    write_atomic(path, text, encoding=encoding, mode=_open_mode() if mode is None else mode, dir_fsync=False)
+    fsync_dir_after_write(path)
+
+
+def fsync_dir_after_write(path: str | Path) -> bool:
+    """Fsync the directory of *path*, a file this process has just replaced or appended to. False, with a
+    warning, when that fails; it never raises.
+
+    The write is already complete and visible, so the failure is not "nothing was written": a caller that
+    rolled back, retried or reported an error on it would be wrong about the file (#1473). What is lost is
+    only the promise that the name survives a power loss."""
+    # Imported here: auditor.structure's parser child imports this module under `python -S`, without site-packages.
+    from argus_cortex.fs import fsync_dir
+
+    try:
+        fsync_dir(Path(path).parent)
+    except OSError as exc:
+        logger.warning("%s is written, but its directory could not be fsynced (a power loss may undo it): %s",
+                       path, exc)
+        return False
+    return True
 
 
 def _open_mode() -> int:
@@ -43,8 +68,9 @@ def append_line(path: str | Path, line: str, encoding: str = "utf-8") -> None:
 
     A row an earlier crash cut short is ended first, so it spoils only itself and not the row appended now.
     A new file's directory entry is fsynced too: the file's own fsync does not make that entry durable, so a
-    power loss could otherwise drop the row after this returned. A later append finishes that directory fsync
-    if the creating call wrote the file but did not complete it."""
+    power loss could otherwise drop the row after this returned. A raise means the row was not appended: a
+    directory fsync that fails is logged, not raised (:func:`fsync_dir_after_write`), and the next append
+    tries it again."""
     path = Path(path)
     with path.open("a+b") as fh:
         end = fh.seek(0, os.SEEK_END)
@@ -58,11 +84,7 @@ def append_line(path: str | Path, line: str, encoding: str = "utf-8") -> None:
         st = os.fstat(fh.fileno())
         # end == 0: this open created the file, or it was still empty. Either way the name may not be durable.
         synced = (str(path), st.st_dev, st.st_ino)
-        if not end or synced not in _dir_synced:
-            # Imported here: this module is imported under `python -S`, without site-packages (see atomic_write_text).
-            from argus_cortex.fs import fsync_dir
-
-            fsync_dir(path.parent)
+        if (not end or synced not in _dir_synced) and fsync_dir_after_write(path):
             _dir_synced.add(synced)
 
 

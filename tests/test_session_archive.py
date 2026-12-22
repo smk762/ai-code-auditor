@@ -95,6 +95,25 @@ def test_a_url_variables_password_is_removed_when_printed_alone(tmp_path, monkey
         {"a": f"password={own}", "b": f"PGPASSWORD={own}", "c": "postgres"}]
 
 
+def test_a_credential_shorter_than_eight_characters_is_removed(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_SHORT_PASSWORD", "s3cr")
+    src = tmp_path / f"{SID}.jsonl"
+    src.write_text(json.dumps({"content": "pin s3cr leaked"}) + "\n")
+    name = session_archive.save_transcript(tmp_path / "out", src)
+    own = session_archive.OWN_SECRET
+    assert _read(tmp_path / "out" / "pack_loop" / "transcripts" / name) == [{"content": f"pin {own} leaked"}]
+
+
+def test_a_short_credential_does_not_rewrite_a_longer_word(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("AI_AUDIT_SHORT_PASSWORD", "pass")
+    src = tmp_path / f"{SID}.jsonl"
+    src.write_text(json.dumps({"content": "password=pass and bypass"}) + "\n")
+    name = session_archive.save_transcript(tmp_path / "out", src)
+    own = session_archive.OWN_SECRET
+    assert _read(tmp_path / "out" / "pack_loop" / "transcripts" / name) == [
+        {"content": f"password={own} and bypass"}]
+
+
 def test_a_private_key_in_an_edits_diff_lines_is_removed(tmp_path) -> None:
     body = [f"MIIEvQIBADANBgkqhkiG9w0BAQEFAASC{i:02d}" + "Ab3/" * 7 for i in range(6)]
     pem = ["-----BEGIN PRIVATE KEY-----", *body, "-----END PRIVATE KEY-----"]
@@ -166,6 +185,30 @@ def test_what_cant_be_screened_or_is_too_big_is_not_kept_and_never_raises(tmp_pa
     assert session_archive.save_chat(tmp_path / "out", "fl-1", {"messages": ["x"]}) == ""
     assert session_archive.save_transcript(tmp_path / "out", tmp_path / "gone.jsonl") == ""
     assert not list((tmp_path / "out").rglob("*.gz"))
+
+
+def test_transcript_of_exactly_max_bytes_is_kept(tmp_path, monkeypatch) -> None:
+    line = b'{"n": 1}\n'
+    monkeypatch.setattr(session_archive, "MAX_BYTES", len(line))
+    src = tmp_path / f"{SID}.jsonl"
+    src.write_bytes(line)
+    name = session_archive.save_transcript(tmp_path / "out", src)
+    assert name == f"{SID}.jsonl.gz"
+    assert _read(tmp_path / "out" / "pack_loop" / "transcripts" / name) == [{"n": 1}]
+
+    too_big = tmp_path / "too_big.jsonl"
+    too_big.write_bytes(line + b" ")
+    assert session_archive.save_transcript(tmp_path / "out", too_big) == ""
+
+    # Multiple parts summing to exactly MAX_BYTES are also kept
+    sub_line = b'{"n": 2}\n'
+    monkeypatch.setattr(session_archive, "MAX_BYTES", len(line) + len(sub_line))
+    subs = tmp_path / SID / "subagents"
+    subs.mkdir(parents=True)
+    (subs / "agent-a.jsonl").write_bytes(sub_line)
+    name_multi = session_archive.save_transcript(tmp_path / "out_multi", src)
+    assert name_multi == f"{SID}.jsonl.gz"
+    assert [r["n"] for r in _read(tmp_path / "out_multi" / "pack_loop" / "transcripts" / name_multi)] == [1, 2]
 
 
 def test_the_prompt_version_changes_with_the_template_and_not_with_the_pack() -> None:

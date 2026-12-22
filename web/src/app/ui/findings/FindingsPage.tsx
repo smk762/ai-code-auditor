@@ -91,7 +91,7 @@ export function FindingsPage() {
 
       <section className="card" aria-label="List">
         <div className="toolbar" role="group" aria-label="Filters">
-          <div className="filters" role="group" aria-label="Change since the previous run">
+          <div className="filters" role="group" aria-label="Show by change since the previous run">
             {(Object.keys(CHANGES) as ChangeKey[]).map((k) => (
               <button key={k} type="button" aria-pressed={change === k} disabled={k !== "all" && !data.delta} onClick={() => filter({ change: k })}>{CHANGES[k]}</button>
             ))}

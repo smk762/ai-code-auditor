@@ -2,7 +2,7 @@
 // The drawing: pan, zoom, drag, hover and arrow keys. What is selected, searched for and shown belongs to the page.
 import { select, zoom, zoomIdentity, zoomTransform } from "d3";
 import { type KeyboardEvent, type PointerEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { arrange, type Edge, edgePath, iconId, type MapData, type MapNode, type Point, type RepoNode, SIDES, type Spot, towards } from "./places";
+import { arrange, type Edge, edgePath, edgeWidth, iconId, type MapData, type MapNode, type Point, type RepoNode, SIDES, type Spot, towards } from "./places";
 import icons from "./service-icons.json";
 
 type Icon = { style: string; paths: string[] };
@@ -108,8 +108,9 @@ export function EcosystemMap({ data, edges, lit, selected, onSelect }: {
               const s = spots.get(e.source), t = spots.get(e.target);
               if (!s || !t) return null;
               const on = focus ? e.source === focus || e.target === focus : !lit || lit.has(e.source) || lit.has(e.target);
+              const width = edgeWidth(e);
               return <path key={`${e.kind}:${e.source}:${e.target}:${e.label}`} d={edgePath(s, t)} markerEnd={ARROW[e.kind]}
-                className={`edge ${e.kind}${on ? (focus ? " on" : "") : " dim"}`} />;
+                className={`edge ${e.kind}${on ? (focus ? " on" : "") : " dim"}`} style={width ? { strokeWidth: width } : undefined} />;
             })}
           </g>
           {data.nodes.map((n) => {
@@ -218,6 +219,10 @@ function Legend({ data }: { data: MapData }) {
         <span key={g}><svg width={14} height={14} viewBox="-7 -7 14 14" aria-hidden="true"><Ring group={g} r={7.6} /></svg>{label}</span>
       ))}
       <span><i />external service</span>
+      <span>
+        <svg className="weights" width={34} height={12} viewBox="0 0 34 12" aria-hidden="true"><line x1={1} y1={6} x2={14} y2={6} strokeWidth={1.3} /><line x1={19} y1={6} x2={33} y2={6} strokeWidth={4} /></svg>
+        thicker link: found in more files
+      </span>
     </div>
   );
 }
