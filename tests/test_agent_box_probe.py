@@ -1,6 +1,7 @@
 """The agent box's live isolation probe (#1158): `auditor/agent_box_probe.py` with a fake container runner."""
 from __future__ import annotations
 
+import hashlib
 import json
 import socket
 import subprocess
@@ -202,7 +203,7 @@ def test_a_report_missing_a_property_or_its_status_is_never_ok() -> None:
 # ── the script that runs in the box ─────────────────────────────────────────
 
 def _inner_args(tmp_path: Path, **over) -> dict:
-    return {"canary_env": probe.CANARY_ENV, "canary_sha": inner._sha(b"s3cret"), "roots": [str(tmp_path)],
+    return {"canary_env": probe.CANARY_ENV, "canary_sha": hashlib.sha256(b"s3cret").hexdigest(), "roots": [str(tmp_path)],
             "canary_file": str(tmp_path / "host" / "canary-abc"), "marker": ".probe-x", "host_paths": [],
             "allowed": [], "direct_ips": [], "host_ips": [], "listener_port": 1, "unlisted": [], **over}
 

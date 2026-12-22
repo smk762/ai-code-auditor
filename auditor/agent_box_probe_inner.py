@@ -19,12 +19,8 @@ TIMEOUT_S = 5.0
 PROXY_ANSWER_S = 20.0
 SKIP_TREES = ("/proc", "/sys", "/dev")
 # /tmp is on the box's read-only root (its scratch is TMPDIR), so a write there must fail too.
-ROOT_DIRS = ("/", "/etc", "/usr/local/bin", "/tmp", "/var/tmp")
+ROOT_DIRS = ("/", "/etc", "/usr/local/bin", "/tmp", "/var/tmp")  # noqa: S108 a random name opened "x", and it must fail
 DOCKER_SOCKETS = ("/var/run/docker.sock", "/run/docker.sock")
-
-
-def _sha(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
 
 
 def _connects(host: str, port: int) -> bool:
@@ -74,8 +70,8 @@ def _worst(outcomes: list[str]) -> str:
 
 
 def env_canary(a: dict) -> str:
-    seen = a["canary_env"] in os.environ or any(_sha(v.encode("utf-8", "surrogateescape")) == a["canary_sha"]
-                                                 for v in os.environ.values())
+    values = (v.encode("utf-8", "surrogateescape") for v in os.environ.values())
+    seen = a["canary_env"] in os.environ or any(hashlib.sha256(v).hexdigest() == a["canary_sha"] for v in values)
     return "reached" if seen else "refused"
 
 

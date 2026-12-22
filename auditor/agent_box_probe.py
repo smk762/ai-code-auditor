@@ -189,6 +189,7 @@ def run_probe(cfg: agent_box.BoxConfig | None = None, *, run: Runner = subproces
         canary_file = box.dir / "host" / f"canary-{secrets.token_hex(8)}"
         canary_file.write_text(canary, encoding="utf-8")
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        # every address on purpose: the box must reach it by none of them. It accepts nothing and closes with the run
         listener.bind(("0.0.0.0", 0))
         listener.listen(16)
         port = listener.getsockname()[1]
