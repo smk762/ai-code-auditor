@@ -1010,9 +1010,28 @@ def ci_python(root: Path) -> str:
 # ``python-version:`` / ``python-versions:`` with its inline value (``"3.12"``, ``["3.12", "3.13"]``,
 # ``'["3.12", "3.13"]'``, argus-ci's input) or none, then any block-list items under it (``- "3.12"``).
 # The dash takes its own spaces (``(?:-[ \t]*)?``, not ``-?[ \t]*``): two runs of spaces side by side made one long
-# blank line cost its length squared, in the API's own process.
+# blank line cost its length squared, in the API's own process. The items may start in the key's own column, except
+# under a key that follows a dash: there a dash in that column is the next entry of the outer list.
 _CI_PYTHONS_RE = re.compile(
-    r"^([ \t]*)(?:-[ \t]*)?python-versions?[ \t]*:[ \t]*([^\n#]*)((?:\n\1[ \t]+-[ \t]*[^\n]*)*)", re.M)
+    r"^([ \t]*)(-[ \t]*)?python-versions?[ \t]*:[ \t]*([^\n#]*)"
+    r"((?:\n\1(?(2)[ \t]+|[ \t]*)-[ \t]*[^\n]*)*)", re.M)
+_CI_COMMENT_RE = re.compile(r"(?:^|[ \t])#.*")
+_CI_FLOW_LINES = 50  # the most lines a bracketed list is followed over: one never closed must not cost the whole file
+
+
+def _flow_rest(text: str, end: int) -> str:
+    """The rest of a bracketed list left open on its first line, which ends at *end*, up to its ``]``, on one line and
+    without comments. "" when none closes it within :data:`_CI_FLOW_LINES`."""
+    out: list[str] = []
+    start = text.find("\n", end) + 1
+    while start and len(out) < _CI_FLOW_LINES:
+        stop = text.find("\n", start)
+        line = _CI_COMMENT_RE.sub("", text[start:] if stop < 0 else text[start:stop])
+        out.append(line.partition("]")[0])
+        if "]" in line:
+            return " ".join(out)
+        start = stop + 1
+    return ""
 
 
 # A CPython version standing alone: not part of another name (``pypy3.9``, ``pypy-3.9``, ``3.13t``) or a longer number.
@@ -1028,10 +1047,13 @@ def ci_pythons(root: Path) -> list[str]:
     only what this returns, so a number CI doesn't run must not be read as one it does."""
     found: set[str] = set()
     for text in _workflow_texts(root):
-        for _indent, inline, block in _CI_PYTHONS_RE.findall(text):
+        for hit in _CI_PYTHONS_RE.finditer(text):
+            inline, block = hit.group(3), hit.group(4)
+            if inline.startswith("[") and "]" not in inline:
+                inline += " " + _flow_rest(text, hit.end(3))
             for value in (inline, *block.splitlines()):
                 # an expression left open takes the rest of the value: each character is read once
-                value = re.sub(r"\$\{\{.*?(?:\}\}|$)", " ", re.sub(r"(?:^|[ \t])#.*", "", value))
+                value = re.sub(r"\$\{\{.*?(?:\}\}|$)", " ", _CI_COMMENT_RE.sub("", value))
                 if _CI_RANGE_RE.search(value):
                     continue
                 for m in _CI_VERSION_RE.finditer(value):
