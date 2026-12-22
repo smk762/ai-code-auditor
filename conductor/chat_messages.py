@@ -42,9 +42,11 @@ def _blocks(message: dict[str, Any]) -> list[dict[str, Any]]:
         out.append({"type": "text", "text": str(text)})
     for call in message.get("tool_calls") or []:
         fn = call.get("function") or {}
+        # some providers (Ollama) already parsed arguments into a dict; json.loads only accepts text
+        raw = fn.get("arguments")
         try:
-            args = json.loads(fn.get("arguments") or "{}")
-        except ValueError:
+            args = raw if isinstance(raw, dict) else json.loads(raw or "{}")
+        except (TypeError, ValueError):
             args = None  # the reader refuses it, and the model is told so
         out.append({"type": "tool_use", "id": call.get("id"), "name": fn.get("name"), "input": args or {}})
     return out
