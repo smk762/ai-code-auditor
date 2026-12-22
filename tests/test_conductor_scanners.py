@@ -167,6 +167,21 @@ def test_the_script_finds_scanners_outside_the_units_path():
     assert '/.venv/bin' in text and '$HOME/.local/bin' in text
 
 
+def test_run_scanners_cleanup_refuses_paths_outside_output_dir(tmp_path: Path, monkeypatch) -> None:
+    """pack-ai-code-auditor-428df7150e: stale output cleanup must join under output_dir with safe_join."""
+    import pytest
+    from argus_cortex.fs import PathRefused
+
+    import conductor.scanners as sc
+
+    outside = tmp_path / "outside.sarif"
+    outside.write_text("keep")
+    monkeypatch.setattr(sc, "SCANNER_TOOLS", ("../outside",))
+    with pytest.raises(PathRefused):
+        sc.run_scanners(tmp_path, tmp_path / "out")
+    assert outside.exists()
+
+
 def test_kill_group_waits_with_a_timeout_after_sigkill(tmp_path: Path, monkeypatch):
     """pack-ai-code-auditor-23d7f5c28a: _kill_group must pass a timeout to proc.wait() after SIGKILL."""
     import subprocess

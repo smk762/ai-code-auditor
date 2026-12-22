@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from argus_cortex.fs import PathRefused, safe_join
+from argus_cortex.fs import PathRefused, safe_join, safe_name
 from argus_cortex.timestamps import utc_now_iso
 
 from auditor import secret_screen
@@ -285,7 +285,8 @@ def _write_repo(name: str, c: dict[str, Any], checked: dict, report: BuildReport
                 *, public: bool = False) -> list[str]:
     """Write the repo's pages and INDEX.json; returns the LLM pages written this run."""
     repo, root, res = c["repo"], c["root"], report.repos[name]
-    d = wiki_dir(out) / "_public" / name if public else wiki_dir(out) / name
+    repo_name = safe_name(name, label="repo")
+    d = safe_join(wiki_dir(out) / "_public" if public else wiki_dir(out), repo_name, label="wiki repo")
     d.mkdir(parents=True, exist_ok=True)
     try:
         prev_idx = json.loads((d / "INDEX.json").read_text(encoding="utf-8"))
@@ -331,9 +332,9 @@ def _write_repo(name: str, c: dict[str, Any], checked: dict, report: BuildReport
         # model prose, served and exported: a credential that slipped past the request screen stops here (#759)
         raw_text = secret_screen.redact(r.text or "", where=f"wiki {name}/{page}")
         if not public:
-            raw_dir = wiki_dir(out) / "_raw" / name
+            raw_dir = safe_join(wiki_dir(out) / "_raw", repo_name, label="wiki raw repo")
             raw_dir.mkdir(parents=True, exist_ok=True)
-            (raw_dir / f"{page}.md").write_text(raw_text, encoding="utf-8")
+            safe_join(raw_dir, f"{page}.md", label="wiki raw page").write_text(raw_text, encoding="utf-8")
         md, dropped = citations.drop_failed_claims(raw_text, root)
         rep = citations.check(md, root)
         (d / f"{page}.md").write_text(md, encoding="utf-8")

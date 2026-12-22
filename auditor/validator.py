@@ -2123,6 +2123,13 @@ _ENV_NOT_BUILT = "the test env did not build"
 _MISSING_MODULE_RE = re.compile(r"No module named '([\w.]+)'")
 
 
+def _tree_path(tree: Path, rel: str | Path) -> Path | None:
+    try:
+        return safe_join(tree, rel, allow_root=True, label="changed file")
+    except PathRefused:
+        return None
+
+
 def _env_gap_cause(res: ValidationResult, root: Path, tree: Path, changed: list[str]) -> str:
     """Why an ``env_gap`` run loaded no tests: what the env lacks, or a module of the repo's own the patch broke.
     Module names and fixed text only: pytest's ImportError line and an OSError can hold this host's paths."""
@@ -2135,14 +2142,20 @@ def _env_gap_cause(res: ValidationResult, root: Path, tree: Path, changed: list[
         return "the tests failed at import, not on a missing module"
     here = root.relative_to(tree.resolve())
     removed = []  # this project's modules the patch took away, as imported from its root or src/
-    for p in (Path(f) for f in changed if not (tree / f).is_file()):
+    for f in changed:
+        target = _tree_path(tree, f)
+        if target is None or target.is_file():
+            continue
+        p = Path(f)
         if p.is_relative_to(here):
             parts = p.relative_to(here).with_suffix("").parts
             removed.append("." + ".".join(parts) + ".")
             if parts[0] == "src":
                 removed.append("." + ".".join(parts[1:]) + ".")
             # a package gone whole from beside the tests, whose folder pytest puts on the path (tests/helpers/)
-            gone = tree / p.parent
+            gone = _tree_path(tree, p.parent)
+            if gone is None:
+                continue
             while not gone.parent.exists():
                 gone = gone.parent
             if not gone.exists() and p.name != "__init__.py" and not is_test_file(p.name) and any(gone.parent.glob("test_*.py")):
