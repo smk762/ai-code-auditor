@@ -406,9 +406,7 @@ def xai_review(model: str, effort: str, repo: str, prompt: str, *, lane: str, no
         return XaiReview(text, usd)
     if why := refuse_second():
         return XaiReview(text, usd, no_second=why)
-    if text.strip():  # an empty message may be refused, and says nothing
-        messages.append({"role": "assistant", "content": text})
-    messages.append({"role": "user", "content": ASK_AGAIN})
+    messages += [{"role": "assistant", "content": text}, {"role": "user", "content": ASK_AGAIN}]
     try:
         again, more, _ = turn()
     except Exception as exc:

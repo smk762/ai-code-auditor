@@ -981,14 +981,6 @@ def test_no_unit_is_asked_again_once_the_nights_share_is_spent(world, monkeypatc
     _adds_up(stats)
 
 
-def test_an_empty_reply_is_not_sent_back(world) -> None:
-    world.w.grok = lambda req: (("\n", "stop") if len(req["messages"]) == 1 else (REPLY, "stop"))
-    a = world.night().arms[GROK]
-    second = [req["messages"] for m, _, req in world.w.sent if m == GROK and len(req["messages"]) > 1]
-    assert a["reviewed"] == a["asked_again"] == len(second) == a["dealt"] > 0
-    assert all([m["role"] for m in ms] == ["user", "user"] and ms[1]["content"] == outside_models.ASK_AGAIN for ms in second)
-
-
 def test_one_review_that_cannot_be_stored_does_not_end_the_night(world, monkeypatch) -> None:
     from auditor.llm_cache import ReviewCache
 
