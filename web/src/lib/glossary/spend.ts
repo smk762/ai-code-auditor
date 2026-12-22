@@ -20,6 +20,11 @@ export const SPEND = {
   // auditor/provider_usage.py
   net_bill: "What the provider itself says is owed: the cost of every service on the billing account, less the credits it applied. It also holds use the spend ledger cannot see.",
   quota_window: "A rolling allowance of use that refills when its window starts again. What was left before a reset says nothing about now, so it is shown as unknown.",
+  // auditor/usage_windows.py
+  plan_window: "An allowance in a provider's plan that starts again on its own clock, such as a weekly limit. It is counted as a share used, not in dollars. A window nobody has read is unknown, never unused.",
+  recent_rate: "The share of the window used per hour between the first and last of its recent readings. Too few readings, or readings too close together, give no rate.",
+  so_far_rate: "The share used divided by the hours since the window began, up to the last reading. One reading is enough for it, but a burst and a steady pace look the same.",
+  window_forecast: "The recent rate carried on from the last reading to the reset. There is none when the reading is old, the window has reset since, or the readings are too few or too close together.",
   // auditor/cost_efficiency.py
   correct_verdict: "The finding was judged wrong and the verdict stood: the pack is still closed as wontfix or obsolete and was never reopened. It counts as a success, though weakly, since nobody may have looked again.",
   outcome_nothing: "The work ended with neither a fix nor a standing verdict: handed back, blocked, timed out, unverified, a failed check, or a verdict later reopened. Only this outcome is waste.",

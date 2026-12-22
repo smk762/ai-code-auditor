@@ -1,6 +1,7 @@
 "use client";
 import "./usage.css";
 import type { ReactNode } from "react";
+import { AppLink } from "@/components/AppLink";
 import { ChartCard } from "@/components/ChartCard";
 import { DataTable } from "@/components/DataTable";
 import { Bars } from "@/components/marks";
@@ -194,7 +195,7 @@ export function GooglePage() {
               <LiveStale g={data} />
               {data.live ? <Limits live={data.live} /> : <NotRead>No live usage read yet.</NotRead>}
             </Card>
-            <Card span={6} title="Antigravity quotas" term="quota_window" hint="What is left of each rolling window, from agy on the host."><Quotas rows={data.quotas} /></Card>
+            <Card span={6} title="Antigravity quotas" term="quota_window" hint={<>What is left of each rolling window, from agy on the host. How fast each is used: <AppLink href="/ui/usage#plan-windows">plan windows</AppLink>.</>}><Quotas rows={data.quotas} /></Card>
             <Card title="Sources" hint="ai-audit provider-usage sync reads each one on the host when it is due. A failed read leaves the last good figures here."><Sources rows={data.sources} /></Card>
           </Grid>
         </>
