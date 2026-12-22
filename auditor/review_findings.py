@@ -13,9 +13,10 @@ severity after the reviewer's re-check, and whether each was fixed, left open or
 
 The file is ``pack_loop/review_findings.jsonl`` under the output directory: append-only, on the audit host, never on
 the PR. A finding's words are the model's and may describe a bug that is still there, so no route or export serves
-them. Nothing decides by this file: the ``pre-merge review`` status, merge trust, decide and the merge route do not
-read it, and a row is not a review marker. ``accepted`` is a status only a person can give, with a name and a
-reason; no path here writes it.
+them; a credential they quote is replaced by its placeholder before the row is written (``auditor/secret_screen.py``),
+and where the screen can't run the row keeps no findings. Nothing decides by this file: the ``pre-merge review``
+status, merge trust, decide and the merge route do not read it, and a row is not a review marker. ``accepted`` is a
+status only a person can give, with a name and a reason; no path here writes it.
 
 :func:`history` gives a PR's reviews oldest first, and :func:`compare` says which findings of an earlier head a later
 review raised again. ``python -m auditor.review_findings --repo R --pr N`` prints both.
@@ -32,7 +33,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from auditor import pr_lease
+from auditor import pr_lease, secret_screen
 from auditor.fsutil import append_line
 from auditor.textio import read_text_lenient
 
@@ -43,6 +44,7 @@ SEVERITIES = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
 STATUSES = ("fixed", "open", "not_real")  # what a reviewer may say; "accepted" is a person's, and nothing writes it yet
 MAX_FINDINGS = 200  # a row holds at most this many; the rest are counted in ``cut``, never dropped in silence
 MAX_WHAT = 500
+_SCREENED = 8 * MAX_WHAT  # how much of a finding's words the credential screen reads, before they are cut to MAX_WHAT
 _SHA = re.compile(r"^[0-9a-f]{40}\Z")
 _LINES = re.compile(r"^(\d{1,7})(?:-(\d{1,7}))?\Z")
 _PR_URL = re.compile(r"/pull/(\d+)/?\Z")
@@ -59,9 +61,15 @@ def pr_number(pr_url: str) -> int:
     return int(m.group(1)) if m else 0
 
 
+def _encodable(value: Any) -> str:
+    """*value* as text that can be encoded. A lone surrogate (half of an escaped pair in the reviewer's JSON) becomes
+    ``?``: it can't be encoded, so printing the row would raise."""
+    return str(value or "").encode("utf-8", "replace").decode("utf-8")
+
+
 def _text(value: Any, limit: int) -> str:
-    """One line of the reviewer's words, with no control characters, cut to *limit*."""
-    return " ".join("".join(max(ch, " ") for ch in str(value or "")).split())[:limit]
+    """One line of the reviewer's words, with no control characters or lone surrogates, cut to *limit*."""
+    return " ".join("".join(max(ch, " ") for ch in _encodable(value)).split())[:limit]
 
 
 def clean(raw: Any) -> tuple[list[dict[str, str]], int] | None:
@@ -81,8 +89,17 @@ def clean(raw: Any) -> tuple[list[dict[str, str]], int] | None:
             return None
         lines = str(f.get("lines") or "").replace(" ", "")
         out.append({"file": file, "lines": lines if _LINES.match(lines) else "", "severity": severity,
-                    "status": status, "what": _text(f.get("what"), MAX_WHAT)})
-    return out[:MAX_FINDINGS], max(0, len(out) - MAX_FINDINGS)
+                    "status": status, "what": _encodable(f.get("what"))[:_SCREENED]})
+    kept = out[:MAX_FINDINGS]
+    try:
+        # the reviewer's words are prose the auditor stores: screened for credentials before they are written, and
+        # before the cut, which could leave half a key that no pattern matches (auditor/secret_screen.py, task 3)
+        for f in kept:
+            f["what"] = _text(secret_screen.redact(f["what"], where="review finding"), MAX_WHAT)
+    except secret_screen.ScreenUnavailable as exc:  # what can't be screened isn't kept
+        logger.warning("review findings not kept, the credential screen can't run: %s", exc)
+        return None
+    return kept, max(0, len(out) - MAX_FINDINGS)
 
 
 def parse(result: str) -> Any:
@@ -187,6 +204,9 @@ def render(rows: list[dict[str, Any]]) -> str:
                 for f in found or []]
     if len(rows) > 1:
         out.append(f"raised before {rows[-1]['head'][:12]} and again there:")
+        if rows[-1].get("findings") is None:  # not "nothing": what that review found was never handed over
+            out.append("  not known: that review's findings were not given")
+            return "\n".join(out)
         seen = [f"  {f['severity']:<8} was {f['status']:<8} {f['file']}{':' + f['lines'] if f['lines'] else ''} "
                 f"({row['head'][:12]})" for row in rows[:-1] for f in compare(row, rows[-1]) if f["again"]]
         out += seen or ["  nothing"]

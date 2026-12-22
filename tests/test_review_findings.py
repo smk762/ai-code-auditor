@@ -35,6 +35,27 @@ def test_a_review_whose_findings_cant_be_read_is_not_a_review_that_found_nothing
         assert _record(tmp_path, A, bad)["findings"] is None
     assert _record(tmp_path, A, [])["findings"] == []
     assert "findings not given" in rf.render(rf.history(tmp_path, "r", 7)[:1])
+    # nor does a last review with no findings to read say that nothing was raised again
+    first, unread = _record(tmp_path / "b", A, [BUG]), _record(tmp_path / "b", B, None)
+    text = rf.render([first, unread])
+    assert "not known" in text and "nothing" not in text
+    assert "nothing" in rf.render([first, _record(tmp_path / "b", B, [])])
+
+
+def test_a_credential_in_a_findings_words_is_never_written(tmp_path: Path, monkeypatch) -> None:
+    """The reviewer's words are stored prose: a key they quote is replaced before the row is written, and where the
+    screen can't run the row says a review ran and keeps no findings."""
+    from auditor import secret_screen
+
+    key = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    row = _record(tmp_path, A, [{**BUG, "what": f"the log prints {key} on a retry"}])
+    assert "<secret:" in row["findings"][0]["what"] and key not in rf.path(tmp_path).read_text(encoding="utf-8")
+
+    def down(*_a, **_kw):
+        raise secret_screen.ScreenUnavailable("no detector")
+
+    monkeypatch.setattr(secret_screen, "redact", down)
+    assert _record(tmp_path, B, [BUG])["findings"] is None
 
 
 def test_a_row_needs_a_pr_and_a_commit_and_a_failed_write_never_raises(tmp_path: Path) -> None:
@@ -91,6 +112,11 @@ def test_the_command_prints_a_prs_reviews(tmp_path: Path, capsys) -> None:
     assert A[:12] in capsys.readouterr().out
     assert rf.main(["--repo", "r", "--pr", "7", "--output-dir", str(tmp_path), "--json"]) == 0
     assert json.loads(capsys.readouterr().out)[0]["head"] == A
+    # half of an escaped pair in a reviewer's JSON can't be encoded: kept as "?", so the row still prints
+    half = rf.parse('FINDINGS: [{"file": "a\\ud83d.py", "severity": "LOW", "status": "open", "what": "x \\ud83d y"}]')
+    row = _record(tmp_path, B, half)
+    assert (row["findings"][0]["file"], row["findings"][0]["what"]) == ("a?.py", "x ? y")
+    rf.render(rf.history(tmp_path, "r", 7)).encode("utf-8")
 
 
 def test_nothing_that_decides_reads_the_review_record(tmp_path: Path) -> None:
