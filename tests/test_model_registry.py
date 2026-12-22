@@ -70,6 +70,16 @@ SECURITY = [*({"finding_class": c} for c in sorted(risk.SECURITY_CLASSES)),
             {"file_path": "/host/r/alembic/versions/1.py"}, {"title": "Missing auth check on export"}]
 
 
+def test_the_ledger_and_the_loop_read_the_files_values() -> None:
+    """The names other code imports are the registry's own objects, and the registry is what the file holds."""
+    reg = model_registry.REGISTRY
+    assert reg == load(model_registry.PATH)
+    assert spend_ledger.PRICES is reg.prices
+    assert spend_ledger.PRICE_CHANGES is reg.price_changes
+    assert spend_ledger.CACHE_READ_MULT is reg.cache_read
+    assert pack_loop.TIER_MODEL == reg.pack_loop_tiers
+
+
 def test_the_loaded_prices_are_the_frozen_ones_in_the_same_order() -> None:
     assert list(spend_ledger.PRICES.items()) == list(FROZEN_PRICES.items())
     assert list(spend_ledger.PRICE_CHANGES.items()) == list(FROZEN_PRICE_CHANGES.items())
@@ -146,6 +156,8 @@ FLASH = ("prices", "gemini-3.8-flash", "changes")
     (_set("prices", OPUS, "output", to="20"), f"prices.{OPUS}.output: must be a number"),
     (_set("prices", OPUS, "output", to=True), f"prices.{OPUS}.output: must be a number"),
     (_set("prices", OPUS, "output", to=float("nan")), f"prices.{OPUS}.output: must be a number"),
+    (_set("prices", OPUS, "output", to=float("inf")), f"prices.{OPUS}.output: must be a number"),
+    (_set("prices", OPUS, "output", to=10**400), f"prices.{OPUS}.output: must be a number"),
     (_set(*FLASH, to=[]), "prices.gemini-3.8-flash.changes: must be a list"),
     (_drop(*FLASH, 0, "from"), "prices.gemini-3.8-flash.changes[0]: 'from' is missing"),
     (_set(*FLASH, 0, "from", to="soon"), "prices.gemini-3.8-flash.changes[0].from: must be a date"),
@@ -158,6 +170,8 @@ FLASH = ("prices", "gemini-3.8-flash", "changes")
     (_drop("pack_loop_tiers", "LOW"), "pack_loop_tiers: 'LOW' is missing"),
     (_set("pack_loop_tiers", "CRITICAL", to=OPUS), "pack_loop_tiers: unknown key 'CRITICAL'"),
     (_set("pack_loop_tiers", "LOW", to="claude-haiku-9"), "pack_loop_tiers.LOW: 'claude-haiku-9' has no entry"),
+    (_set("pack_loop_tiers", "HIGH", to="gemini-4-carbon"), "pack_loop_tiers.HIGH: 'gemini-4-carbon' is an outside"),
+    (_set("pack_loop_tiers", "LOW", to="grok-4.7"), "pack_loop_tiers.LOW: 'grok-4.7' is an outside model"),
 ])
 def test_a_bad_entry_is_refused_by_name(tmp_path: Path, edit: Callable[[dict[str, Any]], None], names: str) -> None:
     doc = _doc()
@@ -173,7 +187,20 @@ def test_a_cache_rate_of_one_loads(tmp_path: Path) -> None:
     assert load(_write(tmp_path, doc)).cache_read[OPUS] == 1.0
 
 
-@pytest.mark.parametrize("text", ["prices: [unclosed\n", "", "- a list\n"])
+@pytest.mark.parametrize(("line", "repeat", "key"), [
+    (f"  {OPUS}: {{input: 4.00, output: 20.00}}\n", f"  {OPUS}: {{input: 1.00, output: 1.00}}\n", OPUS),
+    (f"  LOW: {HAIKU}\n", f"  LOW: {OPUS}\n", "LOW"),
+    (f"  LOW: {HAIKU}\n", "cache_read:\n  grok-4.7: 0.5\n", "cache_read"),
+])
+def test_a_repeated_key_is_refused(tmp_path: Path, line: str, repeat: str, key: str) -> None:
+    """YAML keeps the last of two and says nothing, so a stray line further down would reprice a model."""
+    text = model_registry.PATH.read_text(encoding="utf-8")
+    assert text.count(line) == 1
+    with pytest.raises(ModelsError, match=f"models.yaml: .*'{key}' is given twice"):
+        load(_write(tmp_path, text.replace(line, line + repeat)))
+
+
+@pytest.mark.parametrize("text", ["prices: [unclosed\n", "", "- a list\n", "prices: {from: 2027-13-01}\n"])
 def test_a_malformed_file_is_refused(tmp_path: Path, text: str) -> None:
     with pytest.raises(ModelsError, match="models.yaml"):
         load(_write(tmp_path, text))

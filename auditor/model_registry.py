@@ -19,7 +19,8 @@ from typing import Any
 import yaml
 
 from auditor.profile import REPO_ROOT
-from auditor.yamlio import safe_load
+from auditor.providers import is_outside
+from auditor.yamlio import safe_load_unique
 
 PATH = REPO_ROOT / "config" / "models.yaml"
 TIERS = ("HIGH", "MEDIUM", "LOW")
@@ -57,9 +58,15 @@ def _mapping(raw: Any, where: str, required: Iterable[str] | None = None,
 
 
 def _number(raw: Any, where: str) -> float:
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         raise ModelsError(f"{where}: must be a number, not {raw!r}")
-    return float(raw)
+    try:
+        value = float(raw)
+    except OverflowError:  # an integer past what a float holds
+        value = math.inf
+    if not math.isfinite(value):
+        raise ModelsError(f"{where}: must be a number, not {value!r}")
+    return value
 
 
 def _rates(entry: dict[str, Any], where: str) -> Rates:
@@ -87,8 +94,8 @@ def _changes(raw: Any, where: str) -> list[tuple[date, Rates]]:
 def load(path: Path = PATH) -> Registry:
     """The registry in *path*, or :class:`ModelsError` naming the file and the entry it refuses."""
     try:
-        raw = safe_load(path.read_bytes())
-    except (OSError, yaml.YAMLError) as exc:
+        raw = safe_load_unique(path.read_bytes())
+    except (OSError, yaml.YAMLError, ValueError) as exc:  # ValueError: a date like 2027-13-01
         raise ModelsError(f"{path}: can't be read: {exc}") from exc
     top = _mapping(raw, str(path), ("prices", "cache_read", "pack_loop_tiers"))
 
@@ -114,6 +121,11 @@ def load(path: Path = PATH) -> Registry:
     for tier, model in tiers.items():
         if not isinstance(model, str) or model not in prices:
             raise ModelsError(f"{path}: pack_loop_tiers.{tier}: {model!r} has no entry under prices")
+        # pack_loop.route sends a tier's packs (HIGH: every CRITICAL and security pack) to its model with no hold
+        # check: an outside model gets packs only as a comparison's arm, where arm_hold asks for the repo's opt-in
+        if is_outside(model):
+            raise ModelsError(f"{path}: pack_loop_tiers.{tier}: {model!r} is an outside model; give it a comparison "
+                              "in config/comparisons.yaml")
     return Registry(prices, changes, cache_read, dict(tiers))
 
 

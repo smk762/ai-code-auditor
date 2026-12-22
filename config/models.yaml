@@ -1,6 +1,6 @@
 # Models (#1599): what each one costs, and which one works each tier of the pack loop. auditor/model_registry.py reads
 # this file once, when a process starts, so an edit applies at the next start (the API: a rebuild). A missing file, an
-# unknown key, a missing or impossible value stops the load with an error naming the entry: nothing falls back to a
+# unknown or repeated key, a missing or impossible value stops the load with an error naming the entry: nothing falls back to a
 # default, because a wrong price here mischarges every later ledger row. It is one file for every audit profile.
 #
 # Changing pack_loop_tiers changes which model works which pack: record it with `ai-audit harness-change add`.
@@ -66,6 +66,7 @@ cache_read:
 
 # The pack loop's own model per risk tier (pack_loop.route): what a pack goes to when no comparison
 # (config/comparisons.yaml) deals it an arm. HIGH is the most capable: it also takes every CRITICAL and security pack.
+# Claude models only: an outside model takes packs as a comparison's arm, where the repo's opt-in is checked.
 pack_loop_tiers:
   HIGH: claude-opus-5-6
   MEDIUM: claude-sonnet-5-6
