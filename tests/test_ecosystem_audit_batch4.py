@@ -102,6 +102,9 @@ def test_a_lock_lost_during_the_scan_stops_the_run_before_the_graph_stage(tmp_pa
     monkeypatch.setattr(eco, "record_run_progress", lambda meta: None)
     tokens: list[str] = []
     monkeypatch.setenv("AI_AUDIT_RUN_ID", "eco-from-api")
+    monkeypatch.setenv("AI_AUDIT_API_PID", "4242")
+    tied: list[int] = []
+    monkeypatch.setattr(eco, "end_with_parent", tied.append)
     monkeypatch.setattr(eco, "pipeline_lock",
                         lambda *a, **k: (tokens.append(k["token"]), contextlib.nullcontext(lock))[1])
     monkeypatch.setattr(eco, "_scan_and_extract", scan)
@@ -112,6 +115,7 @@ def test_a_lock_lost_during_the_scan_stops_the_run_before_the_graph_stage(tmp_pa
     # Without the stage check the graph and embedding stage ran on with no exclusivity.
     assert events == ["scan"]
     assert finished == ["failed"]
+    assert tied == [4242]  # it ends when the API that started it does
     assert tokens == ["eco-from-api"]  # the API frees a killed run's lock by its run id (locks.release_lock)
 
 

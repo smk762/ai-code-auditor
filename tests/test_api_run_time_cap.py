@@ -1,7 +1,10 @@
 """An audit run started through the API stops at ``scan.api_run_max_hours`` (config/limits.yaml)."""
 from __future__ import annotations
 
+import os
+import signal
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -49,6 +52,7 @@ class Api:
             p = real([cmd[0], str(tmp / "pipeline.py")], *a, **k)
             self.spawned.append(p)
             run_id = k["env"]["AI_AUDIT_RUN_ID"]
+            assert k["env"]["AI_AUDIT_API_PID"] == str(os.getpid())  # what the pipeline ties itself to
             self.redis.set(KEY, run_id, nx=True)  # what the pipeline's own lock step does
             if self.hangs:  # the cap's clock starts once both processes are up, however loaded the machine
                 _wait(self.pids.exists)
@@ -118,16 +122,40 @@ def test_output_cut_inside_a_character_is_still_a_time_out(api: Api) -> None:
     assert run["status"] == "timed_out" and "scanning" in run["errors"][1]
 
 
-def test_the_api_passes_its_exit_on_to_the_pipeline_and_its_child(api: Api) -> None:
-    """They are in their own process group, so a Ctrl-C on the API doesn't reach them by itself."""
-    api.cap(8)
-    run_id = api.start()
-    _wait(api.pids.exists)
-    _wait(lambda: api.client.get("/audit/health").json()["active_run_id"] == run_id)
-    audit_api.interrupt_active_pipeline()
-    assert api.finished(run_id)["status"] == "failed"
-    _wait(lambda: not any(_alive(int(x)) for x in api.pids.read_text().split()), 5)
-    audit_api.interrupt_active_pipeline()  # nothing runs any more: nothing to signal
+@pytest.mark.skipif(sys.platform != "linux", reason="prctl")
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGHUP, signal.SIGTERM, signal.SIGKILL])
+def test_the_pipeline_ends_with_the_api_however_that_ends(tmp_path: Path, sig: signal.Signals) -> None:
+    """The pipeline is in a session of its own, so no signal to the API or its terminal reaches it by itself."""
+    pid = tmp_path / "pid"
+    child = ("import os, sys, time; from auditor.proc import end_with_parent; end_with_parent(int(sys.argv[1])); "
+             "open(sys.argv[2] + '.tmp', 'w').write(str(os.getpid())); os.rename(sys.argv[2] + '.tmp', sys.argv[2]); "
+             "time.sleep(120)")
+    parent = ("import os, signal, subprocess, sys, threading, time\n"
+              "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"  # as under nohup: the child inherits it
+              "run = lambda: subprocess.Popen([sys.executable, '-c', sys.argv[1], str(os.getpid()), sys.argv[2]],"
+              " start_new_session=True).wait(timeout=120)\n"
+              "threading.Thread(target=run, daemon=True).start()\n"
+              "while not os.path.exists(sys.argv[2]): time.sleep(0.02)\n"
+              "signal.signal(signal.SIGINT, signal.default_int_handler)\n"
+              "open(sys.argv[2] + '.ready', 'w').close()\n"
+              "time.sleep(120)")
+    api = subprocess.Popen([sys.executable, "-c", parent, child, str(pid)], stderr=subprocess.DEVNULL,
+                           cwd=Path(__file__).resolve().parents[1])
+    try:
+        _wait((tmp_path / "pid.ready").exists)
+        pipeline = int(pid.read_text())
+        assert _alive(pipeline)
+        api.send_signal(sig)
+        _wait(lambda: not _alive(pipeline))
+    finally:
+        api.kill()
+        proc.release(api)
+
+
+def test_a_pipeline_whose_api_is_already_gone_does_not_start_work() -> None:
+    r = subprocess.run([sys.executable, "-c", "from auditor.proc import end_with_parent; end_with_parent(1 << 30)"],
+                       cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=60)
+    assert r.returncode != 0 and "has ended" in r.stderr
 
 
 def test_the_next_run_starts_after_a_timed_out_one(api: Api) -> None:

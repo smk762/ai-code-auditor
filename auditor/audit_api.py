@@ -144,7 +144,6 @@ Start:
 from __future__ import annotations
 
 import asyncio
-import atexit
 import hmac
 import json
 import logging
@@ -152,7 +151,6 @@ import os
 import random
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import threading
@@ -740,25 +738,12 @@ def _db_list_repo_runs(run_id: str) -> list[dict[str, Any]]:
 # Background pipeline worker
 # ---------------------------------------------------------------------------
 
-def interrupt_active_pipeline() -> None:
-    """Ctrl-C on the API reaches only its own process group, and the pipeline has its own: pass it on as the API
-    exits, or the pipeline runs on with no cap and nothing to cancel it."""
-    proc = _active_process
-    if proc is not None and proc.poll() is None:
-        try:
-            os.killpg(proc.pid, signal.SIGINT)
-        except OSError:  # it ended in between
-            pass
-
-
-atexit.register(interrupt_active_pipeline)
-
-
 def _run_pipeline(run_id: str, cap_h: float) -> None:
     """Run the ecosystem pipeline for *run_id*, for *cap_h* hours at most (``scan.api_run_max_hours``)."""
     global _active_run_id, _active_process
     pipeline_script = Path(__file__).resolve().parents[1] / "pipelines" / "ecosystem_audit.py"
-    env = {**os.environ, "AI_AUDIT_RUN_ID": run_id}
+    env = {**os.environ, "AI_AUDIT_RUN_ID": run_id,
+           "AI_AUDIT_API_PID": str(os.getpid())}  # the pipeline ends when this process does (proc.end_with_parent)
     stderr = ""
     rc: int | None = None
     timed_out = False
@@ -796,7 +781,7 @@ def _run_pipeline(run_id: str, cap_h: float) -> None:
             release(proc)
             stderr = stderr or ""
             timed_out = still_running and proc.returncode != 0
-            logger.warning("Audit pipeline %s was stopped at its %g h cap", run_id, cap_h)
+            logger.warning("Audit pipeline %s reached its %g h cap (exit code %s)", run_id, cap_h, proc.returncode)
         rc = proc.returncode
     except BaseException as exc:
         logger.exception("Audit pipeline thread raised: %s", exc)

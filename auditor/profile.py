@@ -74,8 +74,8 @@ _STATE_FILES = {
 # Variables a profile run must not inherit from the suite's .env: they default to a path under the output dir
 # (now the profile's), or name a suite run or checkout.
 _CLEARED = ("AI_AUDIT_VALIDATE_GIT_DIR", "AI_AUDIT_VALIDATE_VENV_DIR", "AI_AUDIT_VALIDATE_NODE_DIR",
-            "AI_AUDIT_MERGE_POLL_STATE", "AI_AUDIT_SUITE_RULES_DIR", "AI_AUDIT_RUN_ID", "AI_AUDIT_RESUME_RUN_ID",
-            "AI_AUDIT_DOCS_CHECKOUT", "RAG_CHAT_URL")
+            "AI_AUDIT_MERGE_POLL_STATE", "AI_AUDIT_SUITE_RULES_DIR", "AI_AUDIT_RUN_ID", "AI_AUDIT_API_PID",
+            "AI_AUDIT_RESUME_RUN_ID", "AI_AUDIT_DOCS_CHECKOUT", "RAG_CHAT_URL")
 
 
 class ProfileError(ValueError):

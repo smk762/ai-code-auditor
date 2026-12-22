@@ -22,6 +22,7 @@ from auditor.persistence import (
     upsert_repo_run,
     write_checkpoint,
 )
+from auditor.proc import end_with_parent
 from auditor.repo_scanner import scan_repo
 from auditor.chunker import extract_code_units
 from auditor.reporter import (
@@ -151,6 +152,9 @@ def run() -> None:
     # settings) still records the run as finished.
     graph: GraphBuilder | None = None
     try:
+        if api_pid := os.getenv("AI_AUDIT_API_PID", ""):
+            # Started by the audit API, whose cap and cancel are all that stop this run: don't outlive it.
+            end_with_parent(int(api_pid))
         all_units: list[CodeUnit] = []
         repo_roots: dict[str, str] = {}
         repo_files: dict[str, list] = {}
