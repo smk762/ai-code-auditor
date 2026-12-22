@@ -181,10 +181,11 @@ def cache_rate_known(model: str) -> bool:
 
 
 def cost_usd(model: str, input_tokens: int, output_tokens: int, *, cache_write: int = 0,
-             cache_read: int = 0, cache_write_1h: int = 0, batch: bool = False) -> float:
-    """*cache_write_1h* is the part of *cache_write* written with the 1-hour TTL."""
+             cache_read: int = 0, cache_write_1h: int = 0, batch: bool = False, on: date | None = None) -> float:
+    """*cache_write_1h* is the part of *cache_write* written with the 1-hour TTL; *on*, the day of the call when it
+    isn't today (a ``PRICE_CHANGES`` rate holds from its date)."""
     name = _priced_name(model) or bare_model(model)
-    pin, pout = model_rates(model)
+    pin, pout = model_rates(model, on)
     write_1h = min(cache_write_1h, cache_write)
     usd = (input_tokens * pin + (cache_write - write_1h) * pin * 1.25 + write_1h * pin * 2.0
            + cache_read * pin * CACHE_READ_MULT.get(name, 0.1) + output_tokens * pout) / 1e6

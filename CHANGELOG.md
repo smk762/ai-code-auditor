@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Interactive usage is kept (#1611):** `ai-audit session-usage collect` records each interactive Claude Code
+  session's tokens and list-price estimate, its repo and the PRs it created, before Claude Code deletes the transcript.
+  A daily host timer runs it, and the watchdog fails when it hasn't run in full for 3 days. The estimate has its own
+  store and never counts toward a spend cap.
 - **A capped pre-merge review says so (#1451):** when the review's list of findings is as long as its cap (or its
   report says it left some out), the marker comment gives the number, or `unknown` (`dropped by the review's cap:
   <n>`), and the `pre-merge review` status repeats it. The status's state, and what counts as a reviewed head, are
