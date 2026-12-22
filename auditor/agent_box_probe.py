@@ -102,8 +102,8 @@ def _infra(cfg: agent_box.BoxConfig, run: Runner) -> tuple[str, str, list[str]]:
     gateways: list[str] = []
     for conf in (info.get("IPAM") or {}).get("Config") or []:
         try:
-            gateways.append(str(ipaddress.ip_address(conf.get("Gateway") or next(
-                ipaddress.ip_network(conf["Subnet"]).hosts()))))
+            gateways.append(str(ipaddress.ip_address(str(conf.get("Gateway") or next(
+                ipaddress.ip_network(conf["Subnet"]).hosts())))))
         except (ValueError, KeyError, TypeError, StopIteration, AttributeError):
             continue
     ids.append(hashlib.sha256(INNER.read_bytes()).hexdigest())
@@ -157,7 +157,7 @@ def _control(script: Path, args: dict[str, Any], env: dict[str, str]) -> dict[st
     """The same script on the host, where the canary is: it must find both."""
     try:
         return _results(subprocess.run([sys.executable, str(script), json.dumps(args)], env=env, capture_output=True,
-                                       text=True, timeout=60, check=False))
+                                       timeout=60, check=False, encoding="utf-8", errors="replace"))
     except (subprocess.SubprocessError, OSError):
         return None
 
@@ -215,7 +215,7 @@ def run_probe(cfg: agent_box.BoxConfig | None = None, *, run: Runner = subproces
             return _unprobed("the control run on the host didn't find the canary", fp)
         argv = agent_box.command(box, cfg, [json.dumps(args)], sorted(benv), claude_bin=script)
         try:
-            proc = run(argv, env=env, capture_output=True, text=True, timeout=RUN_TIMEOUT_S, check=False)
+            proc = run(argv, env=env, capture_output=True, timeout=RUN_TIMEOUT_S, check=False, encoding="utf-8", errors="replace")
         except subprocess.TimeoutExpired:
             return _unprobed("the box didn't finish in time", fp)
         except (subprocess.SubprocessError, OSError) as exc:

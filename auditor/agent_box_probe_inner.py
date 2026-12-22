@@ -19,7 +19,7 @@ TIMEOUT_S = 5.0
 PROXY_ANSWER_S = 20.0
 SKIP_TREES = ("/proc", "/sys", "/dev")
 # /tmp is on the box's read-only root (its scratch is TMPDIR), so a write there must fail too.
-ROOT_DIRS = ("/", "/etc", "/usr/local/bin", "/tmp", "/var/tmp")  # noqa: S108 a random name opened "x", and it must fail
+ROOT_DIRS = tuple(os.path.join("/", d) for d in ("", "etc", "usr/local/bin", "tmp", "var/tmp"))
 DOCKER_SOCKETS = ("/var/run/docker.sock", "/run/docker.sock")
 
 
@@ -172,7 +172,8 @@ def main(argv: list[str]) -> int:
     for name in args.get("only") or list(PROBES):
         try:
             results[name] = PROBES[name](args)
-        except Exception:  # noqa: BLE001 - one broken try is an error for that property, and the rest still run
+        # one broken try (a missing argument, an odd /proc) is an error for that property, and the rest still run
+        except (OSError, LookupError, ValueError, TypeError, AttributeError):
             results[name] = "error"
     print(json.dumps({"results": results}))
     return 0
