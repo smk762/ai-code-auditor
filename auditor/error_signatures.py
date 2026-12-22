@@ -56,10 +56,12 @@ WINDOW_DAYS = 30   # a signature its provider hasn't shown for this long is new 
 MAX_NOTICES = 5    # new-signature notices per provider and night: past it they are logged and counted, not sent
 TOLD = ("end", "call")  # the kinds a new signature of is told; ``tool`` is the model's slip with a tool that works
 # The fix loop's refusals of a call it couldn't run as one (test_error_signatures holds them to the loop's own
-# words): no such tool, arguments it can't read, an argument the tool needs left out. The signs of a provider whose
-# tool calls changed shape; none was seen in the 314 refused calls of 17 real nights but one made-up tool name.
+# words): no such tool, arguments it can't read, an argument the tool needs left out or given in another form (a
+# line number that isn't a number, the review's findings that aren't a list of objects). The signs of a provider
+# whose tool calls changed shape; none was seen in the 314 refused calls of 17 real nights but one made-up tool name.
 CALL_SHAPE = re.compile(r"no such tool|arguments are not JSON|arguments must be a JSON object|bad arguments"
-                        r"|\w+ is required, as a string")
+                        r"|\w+ is required, as a string|start and end are line numbers"
+                        r"|start must be a line number|findings must be a list of objects")
 ENDED = re.compile(r"^session ended on (\w+)")  # fix_loop's End outcome, as the run log's ``error`` opens
 MAX_TEXT = 200
 # How a session says it reached a limit: the fix loop's ends (auditor/fix_loop.py: converse) and Claude Code's.
@@ -295,13 +297,16 @@ def observe(output_dir: str | Path, row: dict[str, Any], *,
         for r in tell:
             r["new"] = True
         # sent before the rows are written, so a row says whether its notice got out, and under the lock, so no
-        # other session tells the same signature meanwhile (a notice waits at most the webhooks' timeout)
-        if tell and not _send(_notice(provider, mine[0]["model"], session, tell), notify):
-            for r in tell:
-                r["unsent"] = True
-            logger.warning("error signatures: the notice reached no status webhook, so the next session that shows "
-                           "it tries again: %s: %s", provider or "an unknown provider", tell[0]["signature"])
-        _append(out, mine)
+        # other session tells the same signature meanwhile (a notice waits at most the webhooks' timeout). The log
+        # is opened first (backfill made it): one that can't be written raises here and tells nothing, where a
+        # notice sent and then not logged would be sent again by every session after it.
+        with (out / REPORT_DIR / LOG_NAME).open("a", encoding="utf-8") as fh:
+            if tell and not _send(_notice(provider, mine[0]["model"], session, tell), notify):
+                for r in tell:
+                    r["unsent"] = True
+                logger.warning("error signatures: the notice reached no status webhook, so the next session that "
+                               "shows it tries again: %s: %s", provider or "an unknown provider", tell[0]["signature"])
+            fh.write("".join(json.dumps(r) + "\n" for r in mine))
     if len(fresh) > len(tell):
         logger.warning("error signatures: %d more new signature(s) for %s on %s not told (%d a night)",
                        len(fresh) - len(tell), provider or "an unknown provider", night, MAX_NOTICES)

@@ -506,6 +506,35 @@ def test_a_night_tries_a_notice_that_reaches_nobody_at_most_so_many_times(tmp_pa
     assert len(told) == 1, "still new the night after: the sessions past the night's cap didn't make it known"
 
 
+def test_a_log_that_cannot_be_written_tells_nothing(tmp_path: Path) -> None:
+    """A notice sent and then not logged would be sent again by every session after it, past any cap."""
+    told: list[dict[str, Any]] = []
+    (tmp_path / "pack_loop" / es.LOG_NAME).mkdir(parents=True)  # nothing can be appended to it
+    for session in ("s1", "s2"):
+        with pytest.raises(OSError):
+            es.observe(tmp_path, _row(session, "session ended on error: KeyError: 'choices'"), notify=told.append)
+    assert told == []
+
+
+def test_an_argument_in_another_form_is_a_call_the_loop_could_not_read(out: Path, tree: Path) -> None:
+    """A line number that isn't one, or the review's findings as text: the arguments' form changed, which is the
+    provider's to answer for as much as a missing one. Each refusal is the loop's own words."""
+    told: list[dict[str, Any]] = []
+    row = _session(tree, Provider(_good("read_file", path="pkg/m.py", start="first"), _good("give_up", **GIVE_UP)))
+    es.observe(out, row, notify=told.append)
+    assert [(s["kind"], s["signature"]) for s in told[0]["signatures"]] == [("call", "start and end are line numbers")]
+    diff = object.__new__(fix_loop._Diff)
+    diff.files = ["pkg/m.py"]
+    refused = []
+    for call in (lambda: fix_loop._findings("[]"), lambda: diff.read("pkg/m.py", "3")):
+        with pytest.raises(fix_loop.ToolError) as exc:
+            call()
+        refused.append({"turn": 1, "tool": "reviewed", "error": str(exc.value)[:200]})
+    assert es.session_signatures({}, refused) == [
+        ("call", "findings must be a list of objects ([] when there are none)", 1),
+        ("call", "start must be a line number from <n>", 1)]
+
+
 def test_a_session_from_the_night_before_that_ends_later_is_not_told_again(tmp_path: Path) -> None:
     """Sessions are logged as they end: one that started before midnight (UTC) can end after one that started
     after it, and what the later night's session was told is known to it."""
