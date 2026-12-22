@@ -90,6 +90,9 @@ A session never ends with uncommitted changes that `dev` does not already contai
 aren't in a PR. If you stop before the work is done, push anyway and open a draft PR whose body says
 where you stopped and why. A Claude Code Stop hook (`auditor.stranded`) holds the first stop of a session
 that would leave work like that, and `ai-audit stranded` sweeps every checkout daily for what got through.
+The hook holds a stop once, in any editor that runs it. If you have decided to leave something, say so in one line
+and stop: that is a complete answer, and nothing here asks you to commit it after that. Delete scratch files you
+made (a saved diff, a log) rather than leave or commit them.
 
 **Stale or obsolete.** Do not commit it and do not open a PR when the edit is an older copy of a file
 `dev` has already replaced, on a branch `dev` already contains (HEAD is an ancestor of `origin/dev`).

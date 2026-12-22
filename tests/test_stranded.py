@@ -26,6 +26,13 @@ def _commit(cwd: Path, name: str, text: str = "x\n") -> None:
     _git(cwd, "commit", "-qm", name)
 
 
+@pytest.fixture(autouse=True)
+def holds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The hook's own count of its holds, away from the real one."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    return tmp_path / "state" / "ai-audit" / "stop-holds"
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     """A checkout on dev with origin/dev and origin/HEAD -> dev, clean."""
@@ -82,6 +89,68 @@ def test_an_uncommitted_change_this_session_made_blocks_the_stop_once(repo: Path
     assert "/audit/house-rules" in answer["reason"] and "waiting on the user" in answer["reason"]
     # the second stop goes through, so a session waiting on its user is never trapped
     assert st.hook({**payload, "stop_hook_active": True}, pr_lookup=no_pr) is None
+
+
+def test_an_editor_without_stop_hook_active_is_held_once(repo: Path, tmp_path: Path) -> None:
+    """2026-12-22: Cursor runs this hook, never sends ``stop_hook_active`` and sets no loop limit. One session was
+    held 458 times over a leftover file, through every "stop" its user typed."""
+    wt = _wt(repo, "left")
+    (wt / "crypto-plain.diff").write_text("a saved diff\n")
+    call = {"file_path": str(wt / "crypto-plain.diff")}
+    cursor = _stop(tmp_path, repo, call, session_id="s1", cursor_version="3", loop_count=0)
+    answer = st.hook(cursor, pr_lookup=no_pr)
+    assert answer and "crypto-plain.diff" in answer["reason"] and "delete it" in answer["reason"]
+    assert st.hook({**cursor, "loop_count": 1}, pr_lookup=no_pr) is None
+    # the user types "stop": Cursor counts from 0 again, and the same leftover must not start it over
+    assert st.hook(cursor, pr_lookup=no_pr) is None
+    # new work in the same session is still held, and so is another session
+    (wt / "fix.py").write_text("x = 1\n")
+    assert st.hook(cursor, pr_lookup=no_pr)
+    assert st.hook({**cursor, "session_id": "s2"}, pr_lookup=no_pr)
+    # loop_count alone lets the second stop through, whatever the first one was held for
+    assert st.hook({**cursor, "session_id": "s3", "loop_count": 1}, pr_lookup=no_pr) is None
+
+
+@pytest.mark.parametrize("fields", [{}, {"stop_hook_active": False}, {"loop_count": 0}, {"loop_count": None}])
+def test_holds_are_capped_whatever_the_editor_sends(repo: Path, tmp_path: Path, fields: dict) -> None:
+    """An editor that never says a stop follows a hold, and an agent that leaves something new each time."""
+    wt = _wt(repo, "loop")
+    (wt / "a.txt").write_text("x\n")
+    payload = _stop(tmp_path, repo, {"file_path": str(wt / "a.txt")}, session_id="s", **fields)
+    same = sum(bool(st.hook(payload, pr_lookup=no_pr)) for _ in range(8))
+    assert same == (st.SAME_HOLDS_FLAGGED if "stop_hook_active" in fields else st.SAME_HOLDS)
+    changing = 0
+    for n in range(st.SESSION_HOLDS + 5):
+        (wt / f"new-{n}.txt").write_text("x\n")
+        changing += bool(st.hook(payload, pr_lookup=no_pr))
+    assert same + changing == st.SESSION_HOLDS
+
+
+@pytest.mark.parametrize("broken", ["unwritable", "not json", "[]"])
+def test_a_hold_that_cant_be_counted_is_not_given(repo: Path, tmp_path: Path, holds: Path, broken: str) -> None:
+    (repo / "README.md").write_text("changed\n")
+    payload = _stop(tmp_path, repo, {"file_path": str(repo / "README.md")}, session_id="s")
+    if broken == "unwritable":
+        holds.parent.parent.write_text("a file where the directory should be")
+    else:
+        assert st.hook(payload, pr_lookup=no_pr)
+        for f in holds.glob("*.json"):
+            f.write_text(broken)
+    assert st.hook(payload, pr_lookup=no_pr) is None
+
+
+def test_a_directory_of_linked_worktrees_is_not_work(repo: Path, tmp_path: Path) -> None:
+    _git(repo, "checkout", "-q", "-b", "feat/other")
+    inner = repo / ".worktrees" / "one"
+    _git(repo, "worktree", "add", "-q", "-b", "fix/one", str(inner), "origin/dev")
+    payload = _stop(tmp_path, repo, {"command": f"git worktree add {repo}/.worktrees/ && ls .worktrees"})
+    assert "?? .worktrees/" in _git(repo, "status", "--porcelain")
+    assert st.hook(payload, pr_lookup=no_pr) is None
+    rep = st.sweep([("proj", repo)], pr_lookup=no_pr, open_prs=lambda p: [])
+    assert not any(i.kind == "uncommitted" for i in rep.items)
+    (repo / ".worktrees" / "notes.md").write_text("todo\n")  # a real file beside them is still work
+    answer = st.hook(payload, pr_lookup=no_pr)
+    assert answer and ".worktrees/" in answer["reason"]
 
 
 def test_a_stale_edit_on_a_branch_dev_contains_is_left_out(repo: Path, tmp_path: Path) -> None:
