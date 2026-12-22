@@ -1244,8 +1244,8 @@ def post_comment(worktree: Path, pr_url: str, body: str) -> None:
 def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: str, model: str, agent: str, lane: str,
                budget_usd: float, harness_paths: tuple[str, ...] = (), output_dir: str | Path | None = None,
                post: Callable[..., Any] | None = None, comment: Callable[[Path, str, str], None] = post_comment,
-               fetch_lock: contextlib.AbstractContextManager[Any] | None = None) -> dict[str, Any]:
-    """The pre-merge review of a PR this *model* opened: a chat that reads the diff, fixes what is MEDIUM or above, and
+               fetch_lock: contextlib.AbstractContextManager[Any] | None = None, author: str = "") -> dict[str, Any]:
+    """The pre-merge review of a PR this *model* opened (*author*: the agent that opened it, kept in the review's row): a chat that reads the diff, fixes what is MEDIUM or above, and
     ends with its findings. The loop, not the model, pushes the fixes. It records the review (``pre_merge_review.MARKER``)
     only on a head it read and left unchanged: a commit it pushed is one nobody has reviewed, so a second review records
     that one (house rules §2). It records none while part of the diff was never shown, or a MEDIUM or above is left. The comment holds counts only: the model's words about a bug don't go on a public PR. The last line is
@@ -1329,7 +1329,7 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
         if pushed:  # what it found on the commit it read, for a review of a later head (information only, #1451)
             review_findings.record(output_dir, repo=repo, pr_url=pr_url, head=diff.head, reviewer=agent,
                                    source="fix-loop", findings=got["findings"], fix_head=fix_head, marked=marked,
-                                   session=session)
+                                   session=session, author=author)
     elif end.outcome == "cant_fix":
         # this line goes in a comment on the PR (pack_loop.needs_human), which may be public, and the bug is still
         # there: the model's words for it stay in the trace

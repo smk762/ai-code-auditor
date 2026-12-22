@@ -118,6 +118,9 @@ GET  /audit/cleanup.json              The cleanup crew's bots: on or off, standi
 POST /audit/cleanup/{bot}/run         Ask for a bot's next pass (within 5 minutes) to skip its retry wait
 GET  /audit/prs/opened/handoff        The instruction the pull requests page copies (?repo=&pr=[&format=text])
 POST /audit/prs/opened                Record which agent opened a PR (its own token; open against dev; no merge trust)
+GET  /audit/prs/reviews.json          Who reviewed or corrected a PR, newest first (?repo=&pr=; info only; no merge trust)
+GET  /audit/prs/reviewed/handoff      The instruction for recording a review (?repo=&pr=[&format=text])
+POST /audit/prs/reviewed              Record that the token's agent reviewed a PR head (info only; no merge trust)
 GET  /audit/agent-flow?repo=<name>    The pack flow for one repo (markdown): what each repo's AGENTS.md stub fetches
 GET  /audit/autonomy/decide           The rank (and old level) an agent may act at for its PR, and whether the merge route would merge it (route)
 POST /audit/autonomy/merge            The server merges an agent's PR itself, or refuses why (#546 task 5; work token)
@@ -3965,6 +3968,59 @@ def post_opened_pr(body: _OpenedPrBody) -> JSONResponse:
     action_log.note(repo=repo, pr=body.pr, recorded=saved["recorded"], pack_backed=saved["pack_backed"],
                     labels_added=labels.get("added") or [])
     return JSONResponse({**saved, "labels": labels, "attribution": _attribution()})
+
+
+class _ReviewedPrBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    repo: str = Field(min_length=1, max_length=200)
+    pr: int = Field(ge=1, le=100_000_000)
+    head: str = Field(pattern=r"^[0-9a-f]{40}$")
+    fix_head: str = Field(default="", pattern=r"^([0-9a-f]{40})?$")
+    level: Literal["high", "xhigh", "max"] = "high"
+    findings: list[dict[str, Any]] | None = Field(default=None, max_length=1000)
+
+
+@app.post("/audit/prs/reviewed", dependencies=[Depends(_require_mutating_auth)])
+def post_reviewed_pr(body: _ReviewedPrBody) -> JSONResponse:
+    """Record that this request's agent reviewed one head of a PR (#713). The reviewer is this request's token, never
+    the body or the PR text; the PR's author is the agent recorded as having opened it.
+
+    The PR must be open against ``dev`` on the forge and the commits named its own. A review by the
+    agent that opened the PR is recorded with ``same_agent`` true and a ``note``: a token can't show whether it was the
+    same session. Information only: the ``pre-merge review`` status,
+    decide, the merge route and grants do not read it, and it posts no marker."""
+    from auditor import opened_prs, review_records
+
+    agent = action_log.agent()
+    if not agent:
+        shared = action_log.caller() == "token"
+        action_log.refuse("shared_token_pr_review" if shared else "no_agent_token")
+        raise HTTPException(status_code=403, detail="POST /audit/prs/reviewed takes an agent's own token "
+                                                    "(AI_AUDIT_AGENT_TOKEN)"
+                                                    + ("; the shared token names no agent" if shared else ""))
+    try:
+        repo = opened_prs.check_repo(body.repo)
+    except ValueError as exc:
+        action_log.refuse("bad_repo")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _refuse_if_suspended(repo)  # the repo is in the body, so the auth step couldn't check it (#273)
+    try:
+        saved = review_records.record(_output_dir(), agent=agent, repo=repo, pr=body.pr, head=body.head,
+                                      fix_head=body.fix_head, level=body.level, findings=body.findings)
+    except review_records.Refused as exc:
+        action_log.refuse(exc.code)
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except review_records.Unavailable as exc:
+        action_log.refuse("unavailable")
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except LookupError as exc:
+        action_log.refuse("pr_not_found")
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        action_log.refuse("pr_not_open")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    action_log.note(repo=repo, pr=body.pr, recorded=saved["recorded"], outcome=saved["record"]["outcome"])
+    return JSONResponse({**saved, "attribution": _attribution()})
 
 
 def _label_registered(repo: str, pr: int) -> dict[str, Any]:

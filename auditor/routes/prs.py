@@ -1,7 +1,8 @@
 """PRs an agent registered opening (#1022): the list the pull requests page shows, and the instruction it copies; and
 what became of the sessions sent to blocked agent PRs (``auditor/pr_fixes.py``).
 
-The write is ``POST /audit/prs/opened`` in ``audit_api``: it needs the agent's own token.
+The write is ``POST /audit/prs/opened`` in ``audit_api``: it needs the agent's own token. So does
+``POST /audit/prs/reviewed``, whose records (who reviewed or corrected a PR, #713) are listed here.
 """
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 from auditor.api_models import answers
-from auditor.api_models.prs import CleanupStatus, FixOutcome, OpenedHandoff, OpenedPrs, PrFixes
+from auditor.api_models.prs import CleanupStatus, FixOutcome, OpenedHandoff, OpenedPrs, PrFixes, ReviewRecords
 from auditor.routes import UI_TAG, output_dir
 
 router = APIRouter(tags=[UI_TAG])
@@ -23,6 +24,42 @@ def get_opened_prs(out_dir: str = Depends(output_dir)) -> JSONResponse:
     from auditor.opened_prs import listing
 
     return JSONResponse(listing(out_dir))
+
+
+@router.get("/audit/prs/reviews.json", responses=answers(ReviewRecords))
+def get_review_records(
+    repo: str = Query(default="", max_length=200, description="omit: every repo"),
+    pr: int = Query(default=0, ge=0, le=100_000_000, description="0: every PR"),
+    limit: int = Query(default=200, ge=1, le=200),
+    out_dir: str = Depends(output_dir),
+) -> JSONResponse:
+    """Who reviewed or corrected a PR, newest first: the reviewing agent, the level, the commit it read, the commit
+    holding its fixes, and the agent that opened the PR. Counts only, never a finding's words. Read-only, no auth,
+    no forge call. Information only: nothing decides by it."""
+    from auditor.review_records import listing
+
+    return JSONResponse(listing(out_dir, repo=repo, pr=pr, limit=limit))
+
+
+@router.get("/audit/prs/reviewed/handoff", responses=answers(OpenedHandoff))
+def get_reviewed_handoff(
+    repo: str = Query(..., min_length=1, max_length=200),
+    pr: int = Query(..., ge=1, le=100_000_000),
+    format: Literal["json", "text"] = Query(default="json"),  # query-parameter name
+):
+    """The instruction for recording a review of one PR: what a page copies, and what an agent fetches.
+
+    Read-only, no auth. The POST it describes takes the reviewing agent's own token."""
+    from auditor.review_records import handoff
+    from conductor.publish import agent_api_base
+
+    try:
+        res = handoff(agent_api_base(), repo, pr)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if format == "text":
+        return PlainTextResponse(res["prompt"])
+    return JSONResponse(res)
 
 
 @router.get("/audit/prs/fixes.json", responses=answers(PrFixes))

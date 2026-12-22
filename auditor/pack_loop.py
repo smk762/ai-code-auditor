@@ -1981,8 +1981,7 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
             counter = COUNTERS[state]
             most = {"reviews": MAX_REVIEWS, "conflicts": MAX_CONFLICTS}.get(counter, max_fixes)
             recorded = str(p.get("model") or "") or UNRECORDED_MODEL
-            # a registered PR the scanner took on names its author; the loop's own PRs are their model's agent
-            author = str(p.get("author") or "") or session_agent(recorded)
+            author = pr_author(p)
             want, left = pr_lease.unattended_model({"author": author, "model": recorded, "state": state})
             if int(p.get(counter) or 0) >= most:
                 r.action = "needs_human"
@@ -2053,6 +2052,24 @@ def ci_pass(output_dir: Path, *, binary: str, per_pack_usd: float, budget_left: 
         results.append(r)
         _update_pr(out, url, p)
     return results
+
+
+def pr_author(p: dict[str, Any]) -> str:
+    """The agent that opened the PR *p* (an entry of ``prs.json``): a registered PR the scanner took on names its
+    author; the loop's own PRs are their recorded model's agent (else :data:`UNRECORDED_MODEL`'s)."""
+    return str(p.get("author") or "") or session_agent(str(p.get("model") or "") or UNRECORDED_MODEL)
+
+
+def recorded_author(p: dict[str, Any]) -> str:
+    """:func:`pr_author` for a record of who opened *p*: "" where the entry holds neither an
+    author nor a model that names an agent, never the guess a session is launched on."""
+    if not (p.get("author") or p.get("model")):
+        return ""
+    try:
+        return pr_author(p)
+    except ValueError:
+        logger.warning("%s PR on %s records a model that names no agent", p.get("repo"), p.get("branch"))
+        return ""
 
 
 def _fix_cap(model: str, per_pack_usd: float, budget_left: Callable[..., float]) -> float | None:
@@ -2134,7 +2151,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
                 "output_dir": output_dir,
                 # three bots may fetch dev in one checkout at once, and a lost ref lock would cost the PR an attempt
                 "fetch_lock": repo_git_lock(Path(str(p.get("checkout"))))}
-            res = (fix_loop.run_review(**args) if r.state == "review"
+            res = (fix_loop.run_review(**args, author=recorded_author(p)) if r.state == "review"
                    else fix_loop.run_ci_fix(**args, state=r.state, detail=detail))
         else:
             # Before the call, as in work_one: a raise after the session starts can leave unpushed commits.
@@ -2158,7 +2175,7 @@ def fix_pr(r: CiResult, p: dict[str, Any], v: dict[str, Any], *, binary: str, bu
             # the fix loop records its own (fix_loop.run_review); information only, and it never raises
             review_findings.record(output_dir, repo=r.repo, pr_url=r.url, head=reviewed_head, reviewer=r.agent,
                                    source="pack-loop", findings=review_findings.parse(str(res.get("result") or "")),
-                                   session=r.session_id)
+                                   session=r.session_id, author=recorded_author(p))
         r.token_sha = str(res.get("token_sha") or "")
         if outside:
             r.tokens, r.tools = dict(res.get("tokens") or {}), dict(res.get("tools") or {})

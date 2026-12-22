@@ -128,7 +128,7 @@ def test_nothing_that_decides_reads_the_review_record(tmp_path: Path) -> None:
     root = Path(__file__).resolve().parents[1] / "auditor"
     readers = sorted(p.name for p in root.rglob("*.py")
                      if "review_findings" in p.read_text(encoding="utf-8") and p.name != "review_findings.py")
-    assert readers == ["fix_loop.py", "pack_loop.py"]
+    assert readers == ["fix_loop.py", "pack_loop.py", "review_records.py"]
     looked: list[str] = []  # a PR the pass follows is looked up on the forge first
     assert _record(tmp_path, A, [BUG])
     assert pack_loop.ci_pass(tmp_path, binary="c", per_pack_usd=2, budget_left=lambda *_p: 0.0,
