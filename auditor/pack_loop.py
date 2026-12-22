@@ -102,7 +102,6 @@ import logging
 import os
 import re
 import shutil
-import signal
 import subprocess
 import threading
 import time
@@ -144,6 +143,7 @@ from auditor import (
     untrusted,
     work,
 )
+from auditor import proc as procs
 from auditor.autonomy import UNCLASSIFIED
 from auditor.fsutil import atomic_write_text
 from auditor.git_ops import redact_secrets
@@ -1153,18 +1153,16 @@ def lane_left() -> float:
 def _run_group(cmd: list[str], *, cwd: Path, timeout_s: float, env: dict[str, str]) -> subprocess.CompletedProcess:
     """``subprocess.run`` in a session of its own: on timeout the whole process group is killed, not only the
     direct child, so a session's tool processes (a test run, a validate_patch curl) don't outlive it."""
-    with subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **LENIENT_TEXT, env=env,
-                          start_new_session=True) as proc:
-        try:
-            out, err = proc.communicate(timeout=timeout_s)
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.communicate()
-            raise
-    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+    child = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **LENIENT_TEXT, env=env,
+                             start_new_session=True)
+    try:
+        out, err = child.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        procs.stop(child)  # bounded: a tool process that left the group still holds the pipes
+        raise
+    finally:
+        procs.release(child)
+    return subprocess.CompletedProcess(cmd, child.returncode, out, err)
 
 
 def session_settings(agent: str) -> tuple[str, Path]:

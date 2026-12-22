@@ -437,7 +437,10 @@ def _run(cmd: list[str], cwd: Path, timeout_s: int, tool: str = TOOL, *, isolate
         except subprocess.TimeoutExpired:
             if proc.stdout is not None:
                 proc.stdout.close()
-            proc.wait()
+            try:  # bounded too: a child the kill didn't end would hold the validation for good
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                logger.warning("%s (pid %s) is still running after its kill: left unreaped", tool, proc.pid)
         return ValidationResult(passed=False, tool=tool, duration_ms=int((time.monotonic() - t0) * 1000),
                                 errors=[f"timed out after {timeout_s}s"], raw_output="")
     out = tripwire.screen(out)  # under validate_patch: decoys and host secrets recorded and blanked

@@ -1,8 +1,12 @@
 """The pack loop (auditor/pack_loop.py): what it picks, in what order, and when it stops."""
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import signal
 import subprocess
+import time
 from collections import Counter
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
@@ -535,6 +539,25 @@ def test_sessions_get_a_one_hour_prompt_cache_unless_the_host_set_one(tmp_path, 
     monkeypatch.setattr(pack_loop, "_run_group", run)
     assert pack_loop.run_session("claude", "p", tmp_path, budget_usd=1)["total_cost_usd"] == 0.1
     assert seen["env"]["CLAUDE_CODE_PROMPT_CACHE_TTL"] == "1h" and seen["env"]["SOME_HOST_VAR"] == "kept"
+
+
+
+def test_a_timed_out_session_does_not_wait_on_a_tool_that_left_its_group(tmp_path: Path, monkeypatch) -> None:
+    """#1146: after the kill the session's output was read to its end with no timeout, so a tool process in a session
+    of its own (it keeps the pipes open) held the loop until it exited."""
+    pidfile = tmp_path / "pid"
+    binary = tmp_path / "claude"
+    binary.write_text(f"#!/bin/sh\nsetsid sh -c 'echo $$ > {pidfile}; exec sleep 30' &\nsleep 30\n")
+    binary.chmod(0o755)
+    monkeypatch.setattr(pack_loop.procs, "DRAIN_TIMEOUT_S", 0.5)
+    t0 = time.monotonic()
+    try:
+        res = pack_loop.run_session(str(binary), "p", tmp_path, budget_usd=1, timeout_s=2, billing="plan")
+        assert time.monotonic() - t0 < 10
+        assert "timed out after 2s" in json.dumps(res)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(int(pidfile.read_text()), signal.SIGKILL)
 
 
 # ── the CI pass ──────────────────────────────────────────────────────────────

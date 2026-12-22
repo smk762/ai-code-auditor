@@ -566,6 +566,7 @@ def _check_mutating_auth(
 
 _active_run_id: str | None = None
 _active_process: subprocess.Popen | None = None
+_PIPELINE_REAP_S = 10  # a killed pipeline is gone at once; longer means the kill didn't land, and waiting won't help
 _active_run_lock = threading.Lock()
 _cancel_event = threading.Event()
 
@@ -745,7 +746,11 @@ def _run_pipeline(run_id: str) -> None:
         if proc is not None and proc.poll() is None:
             # don't leave the pipeline running untracked and uncancellable
             proc.kill()
-            proc.wait()
+            try:
+                proc.wait(timeout=_PIPELINE_REAP_S)
+            except subprocess.TimeoutExpired:  # the failure being handled is the one to report
+                logger.warning("Audit pipeline %s (pid %s) not reaped %ss after its kill", run_id, proc.pid,
+                               _PIPELINE_REAP_S)
         if not _cancel_event.is_set():
             _db_update_status(run_id, "failed")
         if not isinstance(exc, Exception):

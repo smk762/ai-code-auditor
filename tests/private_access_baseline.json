@@ -427,9 +427,6 @@
  "test_pr_intel_packs.py": {
   "auditor.pr_intel._is_release": 2
  },
- "test_proc_batch5.py": {
-  "auditor.proc._DRAIN_TIMEOUT_S": 1
- },
  "test_profile.py": {
   "auditor.audit_api._output_dir": 2,
   "auditor.profile._APPLIED": 1,
