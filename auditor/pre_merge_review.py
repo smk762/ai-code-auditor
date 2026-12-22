@@ -4,8 +4,8 @@ A PR into ``dev`` that isn't a bot's *needs* a review when it touches a sensitiv
 (``autonomy.sensitive_reason``), the merge policy (``autonomy.policy_reason``) or ``.github/workflows/``, or, for a
 feature PR (no ``Pack:`` trailer naming a pack id, and no pr-summary table quoting one), adds
 ``pre_merge_review.min_added_lines`` lines or more of its own
-(``config/limits.yaml``): hand-written lines only, and in a stack only what it adds to the open PR it was cut from
-(:mod:`auditor.diff_size`). A regenerated lockfile or API contract, or a parent PR's commits, don't make it big. The body is the author's free text, so a pack id in it waives only the size floor. It *has*
+(``config/limits.yaml``): hand-written lines only, and in a stack only what it adds to the open PR into ``dev`` it
+was cut from, when that PR's head carries a review marker (:mod:`auditor.diff_size`). A regenerated lockfile or API contract, or a parent PR's commits, don't make it big. The body is the author's free text, so a pack id in it waives only the size floor. It *has*
 one when a comment by an owner, member, collaborator or one of the auditor's Apps (the merge identity, or a login
 in the ``PRE_MERGE_REVIEW_BOTS`` repo variable, #1049) carries :data:`MARKER` as its own first
 line, naming the PR's current head commit:
@@ -225,16 +225,26 @@ def _pages(path: str) -> list[dict[str, Any]]:
 
 
 def own_size(repo: str, number: int, pr: Mapping[str, Any], files: Sequence[Mapping[str, Any]]) -> diff_size.Size:
-    """The PR's own hand-written lines over the open PR it is stacked on. Where the stack can't be read, the
-    hand-written lines of its whole diff: the bigger count, so a read failure never waives a review."""
+    """The PR's own hand-written lines over the open PR into dev it is stacked on, when that parent's current head
+    carries a trusted review marker: an unreviewed parent's lines would merge with this PR, so they count. Where
+    the stack can't be read, or the parent isn't reviewed, the hand-written lines of its whole diff: the bigger
+    count, so neither waives a review."""
     head = str((pr.get("head") or {}).get("sha") or "")
+    raw = sum(int(f.get("additions") or 0) for f in files)
+    whole = diff_size.counted(files)
+    whole_size = diff_size.Size(added=whole, raw_added=raw, spurious_added=raw - whole)
     try:
-        return diff_size.measure(_gh, repo, number, head, files, diff_size.open_heads(_gh, repo))
-    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        heads = diff_size.open_heads(_gh, repo, base=BASE)
+        size = diff_size.measure(_gh, repo, number, head, files, heads)
+        if size.parent is None:
+            return size
+        if not review_marker(heads[size.parent], _pages(f"repos/{repo}/issues/{size.parent}/comments?per_page=100")):
+            print(f"stacked on #{size.parent}, whose head has no review marker: counting the whole diff")
+            return whole_size
+        return size
+    except (subprocess.SubprocessError, OSError, ValueError, KeyError) as exc:
         print(f"stack not read ({type(exc).__name__}): counting the whole diff")
-        raw = sum(int(f.get("additions") or 0) for f in files)
-        whole = diff_size.counted(files)
-        return diff_size.Size(added=whole, raw_added=raw, spurious_added=raw - whole)
+        return whole_size
 
 
 def main(argv: list[str] | None = None) -> int:

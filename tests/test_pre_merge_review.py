@@ -300,3 +300,32 @@ def test_main_sizes_the_pr_from_its_files_and_open_prs(monkeypatch):
     assert pmr.main(["--repo", "o/r", "--pr", "9"]) == 0
     status = next(c for c in calls if "statuses" in c[0])
     assert "state=success" in status
+
+
+@pytest.mark.parametrize("parent_base,parent_comments,want", [
+    ("dev", [_marker(sha="b" * 40)], (3, 976)),  # a reviewed parent into dev: only the child's own lines
+    ("dev", [], (1203, None)),  # an unreviewed parent's lines merge with the child: they count
+    ("dev", [_marker(sha="c" * 40)], (1203, None)),  # a marker on an older parent head reviews nothing here
+    ("feat/x", [_marker(sha="b" * 40)], (1203, None)),  # a PR into another base is no stack parent
+])
+def test_a_stack_parent_is_left_out_only_when_its_head_is_reviewed(monkeypatch, parent_base, parent_comments, want):
+    """A one-line child of a big unreviewed parent would otherwise turn green and merge the parent's lines with it."""
+    phead = "b" * 40
+
+    def gh(*args):
+        path = args[-1]
+        if path.startswith("/repos/o/r/pulls?state=open"):
+            return [{"number": 976, "head": {"sha": phead}, "base": {"ref": parent_base}}] \
+                if path.endswith("page=1") else []
+        if path.startswith("/repos/o/r/pulls/9/commits"):
+            return [{"sha": phead}, {"sha": HEAD}] if path.endswith("page=1") else []
+        if path == f"/repos/o/r/compare/{phead}...{HEAD}":
+            return {"files": [{"filename": "auditor/x.py", "additions": 3}]}
+        raise AssertionError(path)
+
+    monkeypatch.setattr(pmr, "_gh", gh)
+    comments = {"repos/o/r/issues/976/comments?per_page=100": parent_comments}
+    monkeypatch.setattr(pmr, "_pages", lambda path: comments[path])
+    files = [{"filename": "auditor/x.py", "additions": 1203}]
+    size = pmr.own_size("o/r", 9, _pr(additions=1203), files)
+    assert (size.added, size.parent) == want

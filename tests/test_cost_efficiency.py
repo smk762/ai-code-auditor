@@ -746,3 +746,12 @@ def test_a_session_carries_its_prs_size_band_and_the_report_splits_cost_by_it(tm
 def test_the_nightly_sizes_prs_before_the_cost_report() -> None:
     src = (Path(audit_api.__file__).resolve().parents[1] / "pipelines" / "nightly_repo_audit.py").read_text()
     assert src.index("refresh_pr_sizes(cfg.output_dir)") < src.index("refresh_cost(cfg.output_dir)")
+
+
+def test_a_report_stored_before_the_size_bands_loads_with_them_empty(tmp_path):
+    """The route serves the stored file as is, and the Cost page reads size_bands: an old report must still have it."""
+    import json
+
+    (tmp_path / cost_efficiency.REPORT_NAME).write_text(json.dumps({"generated_at": "2026-12-21T00:00:00+00:00"}))
+    rep = cost_efficiency.load_report(tmp_path)
+    assert (rep["size_bands"], rep["efficiency_by_size"], rep["size_by_tier"]) == ([], [], [])

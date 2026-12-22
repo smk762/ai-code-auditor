@@ -12,8 +12,9 @@ reviews them line by line, and a model reads them only if it chooses to, so a PR
 **Stacks.** A PR cut from another PR's branch carries that PR's commits until the parent merges, so its diff
 against ``dev`` holds both. Its own size is the diff from the parent's head to its own, when the parent's head is
 one of its commits (:func:`parent`). Which PRs count as a parent is the caller's: for the review floor only *open*
-ones (a merged parent is no longer in the diff; a closed one's code is in this PR and nowhere else, so it counts
-here); for the cost report any PR (each session is credited with its own lines). A parent whose branch moved on
+ones into ``dev`` whose current head carries a review marker (a merged parent is no longer in the diff; an
+unreviewed one's lines would merge with this PR unreviewed, so they count here); for the cost report any PR not
+opened into or from this PR's own branch (each session is credited with its own lines). A parent whose branch moved on
 after the child was cut has a head the child doesn't hold, so it isn't found and the child counts whole: the error
 is towards a bigger PR, never a smaller one.
 
@@ -151,12 +152,17 @@ def measure(get: Get, repo: str, number: int, head: str, files: Sequence[Mapping
         cmp = {}
     cfiles = cmp.get("files") if isinstance(cmp, Mapping) else None
     if isinstance(cfiles, list) and len(cfiles) < COMPARE_FILE_LIMIT:
-        return Size(added=counted(cfiles), raw_added=raw, spurious_added=spurious, parent=pnum, method="compare")
+        # A child that merged dev since its parent's head has dev's new lines in this compare too: never more
+        # than its whole diff against the base, which holds its own lines and its parent's.
+        return Size(added=min(counted(cfiles), whole), raw_added=raw, spurious_added=spurious, parent=pnum,
+                    method="compare")
     pfiles = pages(get, f"/repos/{repo}/pulls/{pnum}/files")
     return Size(added=own_of(files, pfiles), raw_added=raw, spurious_added=spurious, parent=pnum, method="per_file")
 
 
-def open_heads(get: Get, repo: str) -> dict[int, str]:
-    """The head sha of every open PR of *repo*: the candidate parents of the review floor."""
+def open_heads(get: Get, repo: str, *, base: str | None = None) -> dict[int, str]:
+    """The head sha of every open PR of *repo* (into *base*, when given): the candidate parents of the review
+    floor."""
     return {int(p["number"]): str((p.get("head") or {}).get("sha") or "")
-            for p in pages(get, f"/repos/{repo}/pulls?state=open") if p.get("number")}
+            for p in pages(get, f"/repos/{repo}/pulls?state=open") if p.get("number")
+            and (base is None or str((p.get("base") or {}).get("ref") or "") == base)}

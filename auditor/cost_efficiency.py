@@ -1033,7 +1033,12 @@ def load_report(output_dir: str | Path) -> dict[str, Any] | None:
         data = json.loads((Path(output_dir) / REPORT_NAME).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError):
         return None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    # a report stored before the size bands has none of their keys until its next refresh: the page reads them
+    for key in ("size_bands", "efficiency_by_size", "size_by_tier"):
+        data.setdefault(key, [])
+    return data
 
 
 # ── text ─────────────────────────────────────────────────────────────────────

@@ -172,3 +172,72 @@ def test_a_refused_token_stops_the_run_instead_of_failing_every_pr(tmp_path, mon
 def test_the_nightly_step_never_fails_over_a_size(tmp_path, monkeypatch):
     monkeypatch.setattr(pr_sizes, "refresh", lambda out: 1 / 0)
     assert "error" in pr_sizes.refresh_quietly(tmp_path)
+
+
+def test_a_stacked_pr_that_merged_dev_is_never_bigger_than_its_whole_diff():
+    """The compare from the parent's head then holds dev's new lines too: they aren't this PR's."""
+    get = _Hub({"/repos/o/r/pulls/9/commits": [{"sha": A}, {"sha": HEAD}],
+                f"/repos/o/r/compare/{A}...{HEAD}": {"files": [_f("auditor/b.py", 50), _f("auditor/dev.py", 3000)]}})
+    size = diff_size.measure(get, "o/r", 9, HEAD, [_f("auditor/a.py", 200), _f("auditor/b.py", 50)], {1: A})
+    assert (size.added, size.method) == (250, "compare")
+
+
+def test_a_pr_opened_into_or_from_this_prs_branch_is_no_parent():
+    pr = {"head": {"sha": HEAD, "ref": "feat/x"}}
+    cands = {1: (A, "feat/base", "dev"), 2: (B, "review-fix", "feat/x"), 3: (C, "feat/x", "dev")}
+    assert pr_sizes.parents_of(pr, cands) == {1: A}
+
+
+def test_the_candidate_parents_reach_back_past_the_window_and_no_further():
+    since = NOW - timedelta(days=44)
+
+    def page(n, days_ago):
+        at = (NOW - timedelta(days=days_ago)).isoformat(timespec="seconds")
+        return [{"number": n * 100 + i, "head": {"sha": A, "ref": "h"}, "base": {"ref": "dev"}, "created_at": at}
+                for i in range(100)]
+
+    calls = []
+
+    def get(path):
+        calls.append(path)
+        n = int(path.rsplit("page=", 1)[1])
+        return page(n, 4 * n)  # page n is 4n days old: page 12 is the first to reach past the cut
+
+    got = pr_sizes.candidates(get, "o/r", since=since)
+    assert len(calls) == 12 and len(got) == 1200
+
+
+def _runs(monkeypatch, urls):
+    at = (NOW - timedelta(days=1)).isoformat(timespec="seconds")
+    monkeypatch.setattr("auditor.agent_usage.load_loop_runs", lambda out: [{"started_at": at, "pr_url": u} for u in urls])
+    monkeypatch.setattr("auditor.action_record.load_ci_runs", lambda out: [])
+
+
+def test_a_pr_the_token_cant_read_is_one_failure_and_a_run_of_them_stops(tmp_path, monkeypatch):
+    urls = [f"https://github.com/o/r/pull/{n}" for n in range(1, 10)]
+    _runs(monkeypatch, urls)
+    routes = {"/repos/o/r/pulls": [], "/repos/o/r/pulls/2": {"state": "merged", "head": {"sha": B}},
+              "/repos/o/r/pulls/2/files": [_f("a.py", 5)], "/repos/o/r/pulls/2/commits": [{"sha": B}]}
+
+    class Forbidden(_ReadHub):
+        def get(self, path):
+            status, body = super().get(path)
+            return (403, {}) if status == 404 else (status, body)
+
+    got = pr_sizes.refresh(tmp_path, hub=Forbidden(routes), now=NOW)
+    # #1 fails, #2 is sized, #3-#7 fail in a row and stop the run before #8
+    assert (got["sized"], got["failed"], got["left"]) == (1, 6, 2) and "in a row" in got["stopped"]
+
+
+def test_github_unreachable_stops_the_run_at_once(tmp_path, monkeypatch):
+    _runs(monkeypatch, [f"https://github.com/o/r/pull/{n}" for n in range(1, 6)])
+
+    class Down:
+        calls = 0
+
+        def get(self, path):
+            Down.calls += 1
+            return 0, {}
+
+    got = pr_sizes.refresh(tmp_path, hub=Down(), now=NOW)
+    assert (got["sized"], got["failed"], Down.calls) == (0, 0, 1) and "unreachable" in got["stopped"]
