@@ -142,6 +142,16 @@ def test_an_unproven_merge_is_listed_with_the_setting_that_settles_it(out: Path)
     assert ui_overview.overview_data(out)["attention"] == []
 
 
+def test_an_unproven_merge_from_a_stale_reconciliation_says_how_old_it_is(out: Path) -> None:
+    rep = {"at": datetime.now(UTC).isoformat(), "unproven": [{"repo": "demo", "pr": 7}]}
+    said = []
+    for at in (rep["at"], "2026-01-01T00:00:00+00:00", ""):
+        _write(out, "merge_reconciliation.json", {**rep, "at": at})
+        [item] = ui_overview.overview_data(out)["attention"]
+        said.append(item["text"].partition("reconciliation of ")[2].partition(",")[0])
+    assert said == ["", "2026-01-01", "an unknown time"]
+
+
 def test_an_unreadable_merge_check_is_an_error_not_all_clear(out: Path) -> None:
     (out / "merge_reconciliation.json").write_text("{half", encoding="utf-8")
     d = ui_overview.overview_data(out)

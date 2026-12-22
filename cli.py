@@ -2589,6 +2589,9 @@ def _run_merge_enforcement(args: argparse.Namespace) -> None:
         print(f"{len(unproven)} merge(s) with an errored route call: "
               + ", ".join(f"{u['repo']}#{u['pr']}" for u in unproven)
               + f"\n  For each, {me.UNPROVEN_WHY}.\n  {me.UNPROVEN_FIX}.")
+    elif rep["unproven"] is None:
+        print("The merge GitHub App's login couldn't be read, so a merge whose route call errored wasn't settled: "
+              "the next reconciliation tries again.")
 
 
 def _run_embeddings(args: argparse.Namespace) -> None:

@@ -1015,6 +1015,34 @@ def test_with_an_identity_configured_no_merge_is_unproven(world) -> None:
     assert rep["unproven"] == [] and [c.name for c in watchdog.check_merges(report=rep)] == ["merges"]
 
 
+def test_an_app_whose_login_couldnt_be_read_is_not_a_missing_identity(world, monkeypatch, capsys) -> None:
+    """The GitHub App is configured but GitHub doesn't say its login this run: no notice tells anyone to configure
+    an identity, and the list is null (not known), never an empty one."""
+    import cli
+    from auditor import github_auth
+
+    world["hub"].merge_error = TimeoutError("read timed out")
+    assert _merge(world)[1]["outcome"] == "error"
+    monkeypatch.setattr(github_auth, "merge_identity", lambda: "")
+    now = datetime.now(UTC)
+
+    def run() -> dict[str, Any]:
+        return merge_enforcement.reconcile(world["out"], hub=_github(_prs(now, (7, MERGE_SHA)), {7: "the-app[bot]"}),
+                                           targets=[("demo", "owner/demo")], now=now, owners=set())
+
+    assert [u["pr"] for u in run()["unproven"]] == [7]  # a static token and no identity: the setting is missing
+    monkeypatch.setattr(github_auth, "merge_credential", lambda: github_auth.MergeCredential(github_auth.APP))
+    rep = run()
+    assert rep["unproven"] is None and rep["counts"]["person_or_unattributed"] == 1
+    assert "route_call_errored" not in rep["repos"]["demo"]["outside_route"][0]
+    assert [c.name for c in watchdog.check_merges(report=rep)] == ["merges"]
+    monkeypatch.setattr(merge_enforcement, "reconcile", lambda *a, **k: rep)
+    assert merge_enforcement.reconcile_quietly(world["out"])["unproven"] is None
+    cli._run_merge_enforcement(cli._build_parser().parse_args(["merge-enforcement", "reconcile"]))
+    printed = capsys.readouterr().out
+    assert "login couldn't be read" in printed and "AI_AUDIT_MERGE_IDENTITY" not in printed
+
+
 def test_an_unproven_merge_is_not_noticed_again_after_a_night_without_it(world) -> None:
     """A stale or partial reconciliation doesn't list the merge; when it is back it is not news. Another PR is."""
     rep = _errored_and_a_persons(world, "")
