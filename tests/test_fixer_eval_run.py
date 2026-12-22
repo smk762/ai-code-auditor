@@ -68,6 +68,37 @@ def test_up_refuses_a_network_with_a_host_address(monkeypatch: pytest.MonkeyPatc
     assert not [c for c in calls if c[1] in ("rm", "run")]
 
 
+@pytest.mark.parametrize("flags", [[], ["--up"]])
+def test_a_paid_run_refuses_a_network_with_a_host_address(monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                          flags: list[str]) -> None:
+    """Without --up a run uses the network an earlier --up made, so it is checked there too, before any fixer starts."""
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout=_network(cmd, {}), stderr="")
+
+    monkeypatch.setattr(fr.subprocess, "run", fake_run)
+    monkeypatch.setattr(fr, "load_tasks", lambda _path: [])
+    monkeypatch.setattr(fr, "pilot_per_run", lambda *_a: [0.1])
+    with pytest.raises(SystemExit, match="gives the host an address"):
+        fr.main(["--tasks", str(tmp_path), "--out", str(tmp_path / "o"), "--claude", "/bin/true", "--yes", *flags])
+    assert {c[1] for c in calls} == {"version", "network"} and not (tmp_path / "o").exists()
+
+
+def test_a_network_docker_could_not_make_is_reported_with_dockers_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_run(cmd, **kw):
+        if cmd[1] == "version":
+            return subprocess.CompletedProcess(cmd, 0, stdout="1.48\n", stderr="")
+        if kw.get("check"):
+            raise subprocess.CalledProcessError(1, cmd, stderr="all predefined address pools have been fully subnetted\n")
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+    monkeypatch.setattr(fr.subprocess, "run", fake_run)
+    with pytest.raises(SystemExit, match="fully subnetted"):
+        fr.network()
+
+
 def _venv_task(tmp_path: Path, venv: str):
     import types
     cache = tmp_path / "tasks" / "venvs" / "r"

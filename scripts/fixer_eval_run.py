@@ -118,12 +118,21 @@ _DOCKER_TIMEOUT_S = 120
 _DOCKER_QUICK_TIMEOUT_S = 30
 
 
-def up(args: argparse.Namespace, models: str) -> None:
+def network() -> None:
+    """The fixers' network, made when missing; exits with the reason when it is one the host has an address on.
+    Every paid run calls it, with ``--up`` or without: a run without it uses the network an earlier one made."""
     try:
         agent_box.isolated_network(NET, run=subprocess.run, recreate=(
-            f"once no eval is running, run `docker rm -f {PROXY}`, `docker network rm {NET}` and this again"))
+            f"once no eval is running, run `docker rm -f {PROXY}`, `docker network rm {NET}` and this again with --up"))
     except agent_box.BoxRefused as exc:
         raise SystemExit(str(exc)) from None
+    except (subprocess.SubprocessError, OSError) as exc:  # docker's own reason is in stderr, which str(exc) leaves out
+        why = (getattr(exc, "stderr", "") or str(exc)).strip()
+        raise SystemExit(f"docker network {NET} couldn't be set up: {why}") from None
+
+
+def up(args: argparse.Namespace, models: str) -> None:
+    network()
     subprocess.run(["docker", "rm", "-f", PROXY], capture_output=True, check=False, timeout=_DOCKER_QUICK_TIMEOUT_S)
     # The proxy's spend caps come from config/limits.yaml in the mounted checkout (/src), like the host's.
     subprocess.run(["docker", "run", "-d", "--name", PROXY, *HARD, "-e", "ANTHROPIC_API_KEY", "-e",
@@ -318,6 +327,8 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.up:
         up(args, ",".join(sorted({f.split(":")[0] for f in fixers})))
+    else:
+        network()
     plan = [(t, f, arm, rep) for t in chosen for f in fixers for arm in args.arms.split(",")
             for rep in range(args.repeats)]
     random.Random(args.seed).shuffle(plan)
