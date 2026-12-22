@@ -223,8 +223,9 @@ def overview_data(output_dir: str | Path) -> dict[str, Any]:
     jobs: list[str] = section("jobs", lambda: _failed_jobs(out), [], errors, page="summary")
     high: Counter = section("open packs", lambda: _open_high(out), Counter(), errors, page="summary")
     held: list[dict[str, Any]] = section("suspensions", lambda: _suspensions(out), [], errors, page="summary")
-    merges: tuple[list[dict[str, str]], list[str]] = section(
-        "merge check", lambda: (_merges_unread(out), _merges_unproven(out)), ([], []), errors, page="summary")
+    no_merges: tuple[list[dict[str, str]], list[str]] = ([], [])
+    unread, unproven = section("merge check", lambda: (_merges_unread(out), _merges_unproven(out)), no_merges, errors,
+                               page="summary")
     alerts: list[dict[str, Any]] = section("watchdog", lambda: _alerts(out, jobs), [], errors, page="summary")
-    d["attention"] = _attention(d, jobs, high, held, merges[0], alerts, merges[1])
+    d["attention"] = _attention(d, jobs, high, held, unread, alerts, unproven)
     return d
