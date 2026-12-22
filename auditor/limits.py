@@ -108,6 +108,8 @@ SPEC: dict[str, tuple[Kind, Any]] = {
     "validate.test_workers": (COUNT, 1),
     "validate.cache_max_gb": (Kind(False, 0.0, lo_open=True), 8.0),
     "validate.cache_max_age_days": (DAYS, 7.0),
+    "validate.pip_cache_max_gb": (Kind(False, 0.0, lo_open=True), 6.0),
+    "validate.torch_cpu": (FLAG, False),
     "validate.use_ci_python": (FLAG, False),
     "validate.test_timeout_s": (Kind(True, 60, 7200), 1200),
     "validate.timeout_breaker_runs": (COUNT, 2),

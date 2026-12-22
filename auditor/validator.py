@@ -1094,6 +1094,76 @@ def _fits(spec_text: str, minor: str) -> bool:
     return any(spec.contains(v) for v in probes)
 
 
+# PyTorch's own index of CPU-only builds. PyPI's Linux torch wheel brings the CUDA libraries with it (about 5 GB
+# installed, which no test here uses); this index has the same versions without them. A constant: nothing a repo or
+# a patch writes can change it.
+TORCH_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
+_TORCH_CPU_NAMES = frozenset({"torch", "torchaudio", "torchvision", "torchcodec"})
+_PLAIN_VERSION_RE = re.compile(r"\d+(?:\.\d+){1,3}")
+# A requirements line that names where packages come from: such a project keeps its own choice. In every spelling
+# pip reads: a short option with its value attached (``-ihttps://…``), and any start of ``--index-url``,
+# ``--extra-index-url``, ``--find-links`` or ``--no-index`` that no other requirements-file option shares
+# (``--extra-index``). No other option pip reads there starts with one of these.
+_INDEX_OPT_RE = re.compile(r"^(?:-i|-f|--i|--ex|--f|--no-i)")
+
+
+def torch_cpu_pins(lines: list[str], minor: str) -> list[str]:
+    """``name==version`` for each of torch, torchaudio, torchvision and torchcodec that *lines* pin to one exact
+    public version (``torch==2.9.1``), to install from :data:`TORCH_CPU_INDEX` before everything else. [] when
+    ``validate.torch_cpu`` is off, or when a line names an index of its own.
+
+    Only an exact pin: the version installed is then the one the project asked for, in its CPU build, and the
+    install that follows keeps it. A range, a URL, extras, a local version (``+cu124``), a marker that is false
+    for Python *minor*, or two different pins of one name leave that name to the usual install, and torch with it:
+    torch takes its CPU build only when every torch package the project names does. What is returned is built
+    from the parsed name and version, never the line itself."""
+    from packaging.requirements import InvalidRequirement, Requirement
+
+    from auditor import limits
+
+    if not limits.flag("validate.torch_cpu") or any(_INDEX_OPT_RE.match(ln.strip()) for ln in lines):
+        return []
+    pins: dict[str, set[str]] = {}
+    for ln in lines:
+        try:
+            req = Requirement(ln)
+        except InvalidRequirement:
+            continue
+        name = canonicalize_name(req.name)
+        if name not in _TORCH_CPU_NAMES:
+            continue
+        try:
+            applies = req.marker is None or req.marker.evaluate(
+                {"python_version": minor, "python_full_version": f"{minor}.0", "extra": ""})
+        except ValueError:  # a marker packaging can't evaluate: leave the name to pip
+            applies = False
+        if not applies:
+            continue
+        specs = list(req.specifier)
+        exact = (not req.url and not req.extras and len(specs) == 1 and specs[0].operator == "=="
+                 and _PLAIN_VERSION_RE.fullmatch(specs[0].version))
+        pins.setdefault(name, set()).add(specs[0].version if exact else "")
+    pinned = {name: next(iter(vs)) for name, vs in pins.items() if len(vs) == 1 and "" not in vs}
+    if len(pinned) < len(pins):
+        # A torch package the project names is left to the usual install, which takes PyPI's build of it. PyPI's
+        # torchaudio and torchvision load libtorch_cuda.so, which a CPU torch doesn't have, so torch keeps its
+        # usual build beside them. (A CPU torchaudio beside PyPI's torch loads: it needs only libtorch_cpu.so.)
+        pinned.pop("torch", None)
+    return sorted(f"{name}=={version}" for name, version in pinned.items())
+
+
+def usual_torch_companions(venv: Path, cpu_pins: list[str]) -> list[str]:
+    """torchaudio and torchvision installed in *venv* from the usual index although torch has its CPU build
+    (*cpu_pins* names torch but not them): another package's dependency, which :func:`torch_cpu_pins` can't see in
+    the project's own lines. PyPI's Linux builds of both load ``libtorch_cuda.so``, so beside a CPU torch they
+    don't import (torchvision 0.24.1 beside torch 2.9.1+cpu, 2026-12-22). Only directory names are read."""
+    took_cpu = {pin.split("==", 1)[0] for pin in cpu_pins}
+    if "torch" not in took_cpu:
+        return []
+    return sorted(name for name in ("torchaudio", "torchvision") if name not in took_cpu
+                  and any((venv / "lib").glob(f"python*/site-packages/{name}-*.dist-info")))
+
+
 def _uv() -> str:
     import sys
 
@@ -1137,7 +1207,10 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
 
     The host and the API container share *cache_dir* under different paths, and uv links an env to its interpreter
     by absolute path. So a uv env's key and uv's interpreter directory are *cache_dir*'s own, and an env whose
-    interpreter doesn't start here is built again, never handed out (#1294)."""
+    interpreter doesn't start here is built again, never handed out (#1294).
+
+    Where the project pins torch packages exactly and ``validate.torch_cpu`` is on, their CPU builds go in first
+    (:func:`torch_cpu_pins`, #1295); the env's key then says so, and every other env's key is as it was."""
     import fcntl
     import hashlib
     import sys
@@ -1156,7 +1229,10 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
     # the cache has here, which its links hold
     interp = sys.version if minor == here else f"uv-python-{minor} {cache_dir}"
     uv_pythons = cache_dir / f".uv-python-{hashlib.sha256(str(cache_dir).encode()).hexdigest()[:8]}"
-    key = hashlib.sha256("\n".join([interp, *sorted(lines)]).encode()).hexdigest()[:16]
+    cpu_pins = torch_cpu_pins(lines, minor)
+    # an env with CPU builds is another env than the one the same lines built before; any other key is unchanged
+    built_from = [interp, *sorted(lines), *([f"torch-cpu {TORCH_CPU_INDEX}"] if cpu_pins else [])]
+    key = hashlib.sha256("\n".join(built_from).encode()).hexdigest()[:16]
     cache_dir.mkdir(parents=True, exist_ok=True)
     venv = cache_dir / f"{root.name or 'repo'}-{key}"
     python = venv / "bin" / "python"
@@ -1174,18 +1250,24 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
         shutil.rmtree(scratch, ignore_errors=True)
         scratch.mkdir(mode=0o700)
         reqs.write_text("\n".join(["pytest", *lines]) + "\n", encoding="utf-8")
-        try:
+
+        def new_venv() -> None:
             if minor == here:
                 subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True,
-                               text=True, timeout=120)
+                               encoding="utf-8", errors="replace", timeout=120)
             else:
                 # uv fetches a managed interpreter once into the cache dir (HOME is / in the image, not
                 # writable); --seed puts pip in the venv so the install below is the same either way.
                 proc_run([_uv(), "venv", "--seed", "--python", minor, str(venv)], check=True,
                          capture_output=True, text=True, timeout=VENV_BUILD_TIMEOUT_S,
                          env=child_env(UV_PYTHON_INSTALL_DIR=str(uv_pythons),
-                                       UV_CACHE_DIR=str(cache_dir / ".uv-cache"),
+                                       # this build's own, removed with it: uv's cache can't be trimmed file by
+                                       # file as pip's is, and all it saves here is fetching pip for --seed
+                                       UV_CACHE_DIR=str(scratch / "uv-cache"),
                                        UV_PYTHON_DOWNLOADS="automatic", UV_NO_CONFIG="1"))
+
+        try:
+            new_venv()
             # pip runs a package's build code (an sdist's setup.py) and the patch picks the packages: confined
             # to the venv, the pip cache and temp, it can't read the tree or the host to send them anywhere.
             # Its config is off: a pip.conf under the (unreadable) HOME would fail the run, and one there
@@ -1196,15 +1278,39 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
             # where the trees under test are exported.
             own = {} if tripwire.active() else {"HOME": str(scratch), "TMPDIR": str(scratch), "TMP": str(scratch),
                                                 "TEMP": str(scratch)}
-            install, why = netns.install_wrap(
-                [str(python), "-m", "pip", "install", "-q", "--disable-pip-version-check", "-r", str(reqs)],
-                rw=[venv, pip_cache, scratch], ro=[reqs, uv_pythons])
+            pip = [str(python), "-m", "pip", "install", "-q", "--disable-pip-version-check"]
+            install, why = netns.install_wrap([*pip, "-r", str(reqs)], rw=[venv, pip_cache, scratch],
+                                              ro=[reqs, uv_pythons])
             if not install:
                 shutil.rmtree(venv, ignore_errors=True)
                 return None, why
             # pip's default cache is under HOME, which is / (unwritable) for the container's uid.
-            proc_run(install, check=True, capture_output=True, text=True, timeout=VENV_BUILD_TIMEOUT_S,
-                     env=child_env(PIP_CACHE_DIR=str(pip_cache), PIP_CONFIG_FILE=os.devnull, **own))
+            pip_env = child_env(PIP_CACHE_DIR=str(pip_cache), PIP_CONFIG_FILE=os.devnull, **own)
+            if cpu_pins:
+                # First, and only these wheels: the CPU index also carries copies of other projects (numpy,
+                # requests, setuptools), so it is never an extra index for the install below. That install finds
+                # the pinned version already there and adds its dependencies from the usual index.
+                first, _ = netns.install_wrap(
+                    [*pip, "--no-deps", "--only-binary", ":all:", "--index-url", TORCH_CPU_INDEX, *cpu_pins],
+                    rw=[venv, pip_cache, scratch], ro=[uv_pythons])
+                only_cpu = {k: v for k, v in pip_env.items() if k not in ("PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL")}
+                try:
+                    proc_run(first, check=True, capture_output=True, text=True, timeout=VENV_BUILD_TIMEOUT_S,
+                             env=only_cpu)
+                except subprocess.CalledProcessError as exc:
+                    # no CPU build of that version for this interpreter: the usual build, as before
+                    logger.warning("no CPU build of %s for %s; installing the default builds: %s",
+                                   ", ".join(cpu_pins), venv.name, (exc.stderr or "").strip()[-300:])
+            proc_run(install, check=True, capture_output=True, text=True, timeout=VENV_BUILD_TIMEOUT_S, env=pip_env)
+            if cuda_built := usual_torch_companions(venv, cpu_pins):
+                # Another package brought a torch package the project doesn't name, in PyPI's build, which doesn't
+                # import beside a CPU torch. The env is built again as it was before the CPU step existed.
+                logger.warning("%s: %s came from the usual index beside a CPU torch; building with the default "
+                               "builds instead", venv.name, ", ".join(cuda_built))
+                shutil.rmtree(venv)
+                new_venv()
+                proc_run(install, check=True, capture_output=True, text=True, timeout=VENV_BUILD_TIMEOUT_S,
+                         env=pip_env)
         except subprocess.CalledProcessError as exc:
             shutil.rmtree(venv, ignore_errors=True)
             return None, (without_passed_retries(exc.stderr or exc.stdout or "").strip()[-800:] or str(exc))

@@ -10,7 +10,10 @@ busy longer than an hour still reads as using it. After a build,
 cache is under ``max_bytes``. It never removes an entry used in the last hour or one whose lock
 another process holds, rechecking the last use under that lock (a run reuses an entry, then tests from it
 without the lock), and it runs at most once an hour per cache. An entry loses its ``.ready``
-before anything else is deleted, so an interrupted removal is never reused as a built env."""
+before anything else is deleted, so an interrupted removal is never reused as a built env.
+
+pip's download cache (``<cache_dir>/.pip-cache``) is no entry and has its own limit, ``validate.pip_cache_max_gb``:
+the same pass deletes its oldest files until it is under it (:func:`trim_downloads`)."""
 from __future__ import annotations
 
 import fcntl
@@ -42,6 +45,14 @@ def max_bytes() -> int:
     return int(limits.number("validate.cache_max_gb") * 1024 ** 3)
 
 
+def pip_cache_max_bytes() -> int:
+    """``validate.pip_cache_max_gb`` in config/limits.yaml, in bytes."""
+    from auditor import limits
+
+    return int(limits.number("validate.pip_cache_max_gb") * 1024 ** 3)
+
+
+PIP_CACHE = ".pip-cache"  # in the venv cache dir: validator.ensure_test_venv points every install at it
 ENV_GONE = "the cached test env was evicted while this run was using it, so its tests did not run; validate again"
 
 
@@ -179,9 +190,73 @@ def _remove(cache_dir: Path, entry: Path, *, idle_before: float) -> bool:
     return not entry.exists()
 
 
+def _unlink_below(root: int, rel: str) -> bool:
+    """Unlink the file at *rel* below the directory open as *root*. True when it went.
+
+    Each directory on the way is opened from the one before it and never through a link, so the file removed is
+    in the tree under *root* whatever was renamed since *rel* was listed."""
+    *dirs, name = rel.split(os.sep)
+    fd = os.dup(root)
+    try:
+        for d in dirs:
+            below = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = below
+        os.unlink(name, dir_fd=fd)
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    return True
+
+
+def trim_downloads(cache: Path, *, limit_bytes: int, now: float | None = None) -> int:
+    """Delete *cache*'s oldest files until it holds at most *limit_bytes*; returns the bytes freed.
+
+    For pip's HTTP cache: each file is one download or its metadata, and pip fetches again what it doesn't find, so
+    any file may go at any time (a pip reading one keeps its open file). Oldest written first: the file system's
+    read times can't order them (on the host something reads every file each day). A file's age is the older of
+    its content and status times, so build code that sets a time in the future can't keep its files. Files
+    written this hour stay: an install that is running wrote them. Directories stay, and nothing is followed
+    through a link, *cache* itself included.
+
+    Build code writes here while this runs, and this is not confined. So every directory is entered by descriptor,
+    for the listing and again for each unlink: one that has become a link since it was listed is not entered, and
+    its files are left."""
+    now = time.time() if now is None else now
+    cache = Path(cache)
+    try:
+        root = os.open(cache, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return 0  # no cache here, or a link where it should be
+    try:
+        files: list[tuple[float, int, str]] = []
+        for dirpath, _dirs, names, dirfd in os.fwalk(".", dir_fd=root):
+            for name in names:
+                try:
+                    st = os.lstat(name, dir_fd=dirfd)
+                except OSError:
+                    continue
+                files.append((min(st.st_mtime, st.st_ctime), st.st_size, os.path.normpath(os.path.join(dirpath, name))))
+        total = sum(size for _, size, _ in files)
+        freed = 0
+        for written, size, rel in sorted(files):
+            if total - freed <= limit_bytes or now - written < MIN_IDLE_S:
+                break
+            if _unlink_below(root, rel):
+                freed += size
+    finally:
+        os.close(root)
+    if freed:
+        logger.info("validate cache %s: removed %.1f GB of downloads, %.1f GB left", cache, freed / 1024 ** 3,
+                    (total - freed) / 1024 ** 3)
+    return freed
+
+
 def evict(cache_dir: Path, *, now: float | None = None, force: bool = False,
           age_days: float | None = None, limit_bytes: int | None = None) -> dict:
-    """Trim *cache_dir*; returns ``{"removed": [...], "freed_bytes": n, "kept_bytes": n}``."""
+    """Trim *cache_dir*; returns ``{"removed": [...], "freed_bytes": n, "kept_bytes": n, "downloads_freed_bytes": n}``
+    (the last is what :func:`trim_downloads` took from pip's cache, which the other figures don't count)."""
     now = time.time() if now is None else now
     cache_dir = Path(cache_dir)
     stamp = cache_dir / STAMP
@@ -195,6 +270,7 @@ def evict(cache_dir: Path, *, now: float | None = None, force: bool = False,
         except OSError:
             pass
     stamp.touch()
+    out["downloads_freed_bytes"] = trim_downloads(cache_dir / PIP_CACHE, limit_bytes=pip_cache_max_bytes(), now=now)
     age_s = (max_age_days() if age_days is None else age_days) * 86400
     limit = max_bytes() if limit_bytes is None else limit_bytes
     entries = sorted(((_last_used(e), e) for e in cache_dir.iterdir() if e.is_dir() and not e.name.startswith(".")),
