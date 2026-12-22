@@ -241,7 +241,7 @@ def ci_python_flag() -> bool:
 
 
 def for_request(output_dir: str | Path, *, repo: str, base: Any, pinned: bool, patch: str, timeout_s: int,
-                repo_cfg: Any, caller: str) -> KeptResults:
+                repo_cfg: Any, caller: str, python: str = "") -> KeptResults:
     """The kept run for this request's key ("" when the request can't be keyed: no caller, no full base sha)."""
     directory = Path(output_dir) / DIR_NAME
     sha = str(getattr(base, "sha", "") or "").lower()
@@ -255,4 +255,6 @@ def for_request(output_dir: str | Path, *, repo: str, base: Any, pinned: bool, p
         # how the tests are isolated (netns): a run made with the network or the filesystem open isn't this one
         "isolation": [os.getenv("AI_AUDIT_VALIDATE_NETWORK", ""), os.getenv("AI_AUDIT_VALIDATE_FS", "")],
     }
+    if python:  # a run on a Python the request chose (#1484) is never one on the default's; default keys unchanged
+        parts["python"] = python
     return KeptResults(directory, hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest())
