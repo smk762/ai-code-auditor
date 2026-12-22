@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote, urlparse
 
+from argus_cortex.limits import read_response
+
 from auditor import http_open
 from auditor.config import _bool_env
 from auditor.github_auth import github_token  # callers import it from here too
@@ -40,6 +42,7 @@ logger = logging.getLogger(__name__)
 _SCP_REMOTE = re.compile(r"^(?:[^@/:]+@)?(?P<host>[^@/:]+):(?P<path>.+)$")
 _GITHUB_HOSTS = frozenset({"github.com", "www.github.com"})
 _SLUG_PART = re.compile(r"^[A-Za-z0-9_.-]+$")
+MAX_GITHUB_REF_BYTES = 1 * 1024 * 1024
 
 
 def merge_poll_enabled() -> bool:
@@ -128,7 +131,8 @@ def fetch_branch_tip(slug: str, branch: str, *, token: str = "", timeout_s: floa
         req = urllib.request.Request(url, headers=_github_headers(token), method="GET")
         try:
             with http_open.urlopen(req, timeout=timeout_s) as resp:
-                payload = json.loads(resp.read().decode("utf-8"))
+                payload = json.loads(read_response(resp, MAX_GITHUB_REF_BYTES, deadline=timeout_s,
+                                                   what="GitHub ref response").decode("utf-8", errors="replace"))
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", "replace")[:200]
             last_err = f"GitHub {exc.code} for {slug}@{cand}: {body}"

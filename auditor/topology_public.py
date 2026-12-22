@@ -28,12 +28,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from argus_cortex.limits import read_response
+
 from auditor import http_open
 from auditor import ui_topology as ut
 from auditor.brand import STAGES, stage_of
 from wiki.public import OWNER, gate, load_denylist, private_repo_names
 
 GENERATOR = "ai-code-auditor topology export"
+MAX_GITHUB_RESPONSE_BYTES = 1 * 1024 * 1024
 PRIVATE_SERVICES = frozenset({"mithrandir"})
 _NOT_PRODUCT = re.compile(r"(^|/)(tests?|fixtures?|__tests__|e2e|examples?)/|\.(test|spec)\.[jt]sx?$|(^|/)(test_[^/]*|conftest)\.py$")
 # files here that list service names as data, so every service pattern matches them
@@ -56,7 +59,8 @@ def github_info(repo: str, token: str = "") -> dict[str, Any] | None:
                                           **({"Authorization": f"Bearer {token}"} if token else {})})
     try:
         with http_open.urlopen(req, timeout=15) as resp:
-            d = json.loads(resp.read().decode("utf-8"))
+            d = json.loads(read_response(resp, MAX_GITHUB_RESPONSE_BYTES, deadline=15,
+                                         what="GitHub repo lookup").decode("utf-8"))
         return {"visibility": d.get("visibility"), "description": d.get("description") or ""}
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
