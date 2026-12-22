@@ -45,7 +45,6 @@ from typing import Any
 
 from auditor.spend_ledger import DEFAULT_PATH as LEDGER_PATH
 from auditor.spend_ledger import cost_usd, is_priced
-from auditor.textio import LENIENT_TEXT
 
 logger = logging.getLogger(__name__)
 
@@ -292,7 +291,7 @@ def _repo(cwd: str, cache: dict[str, str]) -> str:
             path = path.parent
         try:
             url = subprocess.run(["git", "-C", str(path), "remote", "get-url", "origin"], capture_output=True,
-                                 timeout=30, check=False, **LENIENT_TEXT).stdout.strip()
+                                 timeout=30, check=False, encoding="utf-8", errors="replace").stdout.strip()
         except (OSError, subprocess.SubprocessError):
             url = ""
         hit = _SLUG.search(url)
