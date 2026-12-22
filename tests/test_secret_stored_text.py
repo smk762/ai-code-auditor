@@ -306,3 +306,12 @@ def test_redact_fails_closed_on_non_string_input(bad: Any) -> None:
     with pytest.raises(secret_screen.ScreenUnavailable):
         secret_screen.redact(bad)
     assert secret_screen.redact("") == ""
+
+
+def test_screen_stored_keeps_prose_redaction_sticky_under_nested_code_keys() -> None:
+    tok = "ghp_1234567890abcdef1234567890abcdef1234"
+    record = {"note": {"diff": f"leaked {tok}", tok: "val"}}
+    screened, _ = secret_screen.screen_stored(record)
+    assert tok not in str(screened)
+    prose_rec, _ = secret_screen.screen_stored({"diff": f"leaked {tok}"}, prose=True)
+    assert tok not in str(prose_rec)

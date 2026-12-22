@@ -559,9 +559,10 @@ def screen_stored(record: dict[str, Any], *, where: str = "",
         if isinstance(value, dict):
             out = {}
             for k, v in value.items():
-                m = "prose" if k in PROSE_KEYS else "code" if k in CODE_KEYS else mode
+                m = "prose" if (mode == "prose" or k in PROSE_KEYS) else "code" if k in CODE_KEYS else mode
+                key = redact(k, where=f"{where} {path}".strip()) if (mode == "prose" and isinstance(k, str)) else k
                 # under a code key the dict's keys are names (paths, test ids), so the path names the key
-                out[k] = walk(v, f"{path}.{k}" if path else str(k), m)
+                out[key] = walk(v, f"{path}.{k}" if path else str(k), m)
             return out
         if isinstance(value, list):
             return [walk(v, f"{path}[{i}]", mode) for i, v in enumerate(value)]
