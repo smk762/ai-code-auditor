@@ -31,6 +31,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -318,9 +319,13 @@ def collect_antigravity(store: UsageStore, *, now: float) -> str:
         raise SourceError(f"agy usage exited {r.returncode}: signed out, or older than 1.5.22?")
     rows = parse_agy(r.stdout)
     store.replace_quota("antigravity", rows, now=now)
+    # Two buckets of one group with the same window (or none given) are two windows: each is named by its bucket too,
+    # or their readings would alternate in one history and no rate could be worked out from either.
+    shared = Counter((q.label, q.span) for q in rows)
     try:  # the history burn rates are worked out from (auditor/usage_windows.py); the quota itself is already stored
         usage_windows.record(
-            [usage_windows.Reading(at=now, provider="antigravity", group=q.label, window=q.span, resets_at=q.resets_at,
+            [usage_windows.Reading(at=now, provider="antigravity", window=q.span, resets_at=q.resets_at,
+                                   group=q.label if shared[(q.label, q.span)] == 1 else f"{q.label} ({q.bucket})",
                                    used_pct=None if q.remaining_pct is None else round(100 - q.remaining_pct, 2))
              for q in rows], path=usage_windows.history_path(store.path), now=now)
     except OSError as exc:

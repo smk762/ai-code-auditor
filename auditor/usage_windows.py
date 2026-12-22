@@ -20,7 +20,8 @@ A reading is dropped a day after its window reset (it can't be compared with any
 - ``so_far``: used % divided by the hours since the window began (its reset time minus its length), when both are
   known. One reading is enough for it: it describes the window up to the reading, and projects nothing.
 - ``recent``: the rate between the first and last reading of the last :data:`RECENT_HOURS` (the whole window for a
-  shorter one, and for a person's readings, which are days apart). Only readings of the current window count: the
+  shorter one, and for a person's readings, which are days apart; a monthly window, whose own length varies, counts
+  as :data:`MONTH_HOURS` here). Only readings of the current window count: the
   chain stops at a reading whose reset time had passed by the next one, or where the used share fell. Below
   :data:`MIN_READINGS` readings, or a span under :data:`MIN_SPAN_SHARE` of that period (30 minutes at least), there
   is no rate: two readings a few minutes apart are not a forecast.
@@ -60,9 +61,13 @@ HOUR = 3600
 DAY = 86400
 KEEP_DAYS = 40
 KEEP_AFTER_RESET_S = DAY
+TIME_BELOW = 32_503_680_000.0  # the year 3000: a stored time at or past it is not one a reading can have
 PRUNE_BATCH = 200  # rewrite the file only once this many lines can go; otherwise append
 
 WINDOW_HOURS: dict[str, float] = {"5h": 5.0, "weekly": 168.0}  # a window's length; any other is unknown
+# A month's length varies, so nothing is placed by it (no start, no share of the window to come). It still sets the
+# period of a monthly window's rate, and so the least span its readings must cover.
+MONTH_HOURS = 720.0
 RECENT_HOURS = 24.0  # a whole day, so one busy night or one idle afternoon alone doesn't set the rate
 MIN_READINGS = 3
 MIN_SPAN_SHARE = 0.25
@@ -74,6 +79,9 @@ RESET_DROP_PCT = 0.5  # the used share falling by more than this between two rea
 # A person's readings: the provider accounts with a plan, and the name each plan's windows are grouped under.
 PLAN_GROUPS = {"anthropic": "Claude plan", "xai": "Grok plan", "gemini": "Gemini plan", "openai": "OpenAI plan"}
 PERSON_WINDOWS = ("5h", "weekly", "monthly")
+# The furthest away a person's reading may put the reset: the window's length (the longest month), and an hour for a
+# page that rounds its time. Further than that is a wrong day, month or year, and every figure would follow it.
+RESET_WITHIN_HOURS = {"5h": 5.0 + 1, "weekly": 168.0 + 1, "monthly": 31 * 24.0 + 1}
 # Shown as unknown until a person records a reading.
 EXPECTED = (("anthropic", "Claude plan", "5h"), ("anthropic", "Claude plan", "weekly"), ("xai", "Grok plan", "weekly"))
 
@@ -116,6 +124,15 @@ def _num(v: Any) -> float:
     return float(v)
 
 
+def _time(v: Any) -> float:
+    """*v* as a time in seconds. One no date can show (milliseconds, a year past 9999) would break every row, so it
+    is refused here, with its line."""
+    ts = _num(v)
+    if not 0 <= ts < TIME_BELOW:
+        raise ValueError("not a time")
+    return ts
+
+
 def load(path: str | Path | None = None) -> list[Reading]:
     """Every stored reading, oldest first. A line that can't be read is skipped (and logged), never guessed."""
     p = Path(path) if path else history_path()
@@ -132,9 +149,9 @@ def load(path: str | Path | None = None) -> list[Reading]:
             continue
         try:
             d = json.loads(line)
-            out.append(Reading(at=_num(d["at"]), provider=str(d["provider"]), group=str(d["group"]),
+            out.append(Reading(at=_time(d["at"]), provider=str(d["provider"]), group=str(d["group"]),
                                window=str(d["window"]), used_pct=None if d["used_pct"] is None else _num(d["used_pct"]),
-                               resets_at=None if d["resets_at"] is None else _num(d["resets_at"]),
+                               resets_at=None if d["resets_at"] is None else _time(d["resets_at"]),
                                source=str(d.get("source") or "collector"), note=str(d.get("note") or "")))
         except (ValueError, KeyError, TypeError):
             bad += 1
@@ -195,6 +212,8 @@ def record_person(provider: str, window: str, used_pct: float, resets_at: str, *
         raise ValueError("the reset time needs its UTC offset (or Z): a bare time could be any zone")
     if when.timestamp() <= at:
         raise ValueError("the reset time is in the past: read the window again after its reset")
+    if when.timestamp() - at > RESET_WITHIN_HOURS[window] * HOUR:
+        raise ValueError(f"the reset time is further away than a {window} window is long: check its date")
     group = " ".join(group.split())[:80] or PLAN_GROUPS[provider]
     reading = Reading(at=at, provider=provider, group=group, window=window, used_pct=round(float(used_pct), 2),
                       resets_at=when.timestamp(), source="person", note=" ".join(note.split())[:200])
@@ -231,7 +250,10 @@ def _recent(chain: list[tuple[Reading, float]], length: float | None) -> tuple[d
     """The recent rate of *chain* (one window's readings, oldest first), and the code of why there is none."""
     last, used = chain[-1]
     whole = last.source == "person"
-    period = (length or RECENT_HOURS) if whole else min(RECENT_HOURS, length or RECENT_HOURS)
+    if whole:
+        period = length or (MONTH_HOURS if last.window == "monthly" else RECENT_HOURS)
+    else:
+        period = min(RECENT_HOURS, length or RECENT_HOURS)
     picked = chain if whole else [c for c in chain if c[0].at >= last.at - period * HOUR]
     first, used_first = picked[0]
     need = max(MIN_SPAN_HOURS, MIN_SPAN_SHARE * period)

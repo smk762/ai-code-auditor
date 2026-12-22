@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -171,6 +171,25 @@ def test_a_persons_readings_days_apart_give_a_rate_over_the_whole_window(path) -
     assert _row(path, other)["no_projection"]["code"] == "too_few_readings"
 
 
+def test_a_monthly_windows_rate_needs_days_of_readings_not_hours(path) -> None:
+    """A month's length isn't known, so nothing is placed by it. Its rate still needs a quarter of thirty days."""
+    key = ("openai", "OpenAI plan", "monthly")
+
+    def read(hours_ago: float, used: float) -> Reading:
+        return _read(hours_ago, used, resets_in=480, key=key, source="person")
+
+    record([read(7, 10.0), read(3, 11.0), read(0, 12.0)], path=path, now=AT)
+    row = _row(path, key)
+    assert row["recent"]["period_hours"] == 720.0 and row["recent"]["min_span_hours"] == 180.0
+    assert row["recent"]["pct_per_hour"] is None and row["projection"] is None and row["verdict"] is None
+    assert row["no_projection"]["code"] == "span_too_short"
+    assert row["window_hours"] is None and row["so_far"] is None and row["window_left_pct"] is None
+    path.unlink()
+    record([read(240, 10.0), read(120, 25.0), read(0, 40.0)], path=path, now=AT)
+    row = _row(path, key)
+    assert row["recent"]["pct_per_hour"] == 0.125 and row["projection"]["projected_used_pct"] == 100.0
+
+
 def test_a_persons_reading_is_checked_before_it_is_stored(path) -> None:
     ok = {"path": path, "now": AT}
     r = record_person("xai", "weekly", 41.5, "2026-12-20T09:00:00+10:00", note="  console  ", **ok)
@@ -179,7 +198,10 @@ def test_a_persons_reading_is_checked_before_it_is_stored(path) -> None:
     for bad in (("nobody", "weekly", 10, "2026-12-20T09:00:00Z"), ("xai", "daily", 10, "2026-12-20T09:00:00Z"),
                 ("xai", "weekly", 101, "2026-12-20T09:00:00Z"), ("xai", "weekly", -1, "2026-12-20T09:00:00Z"),
                 ("xai", "weekly", float("nan"), "2026-12-20T09:00:00Z"), ("xai", "weekly", 10, "next friday"),
-                ("xai", "weekly", 10, "2026-12-20T09:00:00"), ("xai", "weekly", 10, "2026-12-16T11:00:00Z")):
+                ("xai", "weekly", 10, "2026-12-20T09:00:00"), ("xai", "weekly", 10, "2026-12-16T11:00:00Z"),
+                # further away than the window is long: a wrong day, month or year
+                ("xai", "weekly", 10, "2026-12-24T12:00:00Z"), ("anthropic", "5h", 10, "2026-12-17T12:00:00Z"),
+                ("openai", "monthly", 10, "2027-12-20T09:00:00Z"), ("xai", "weekly", 10, "9999-12-31T23:59:59-05:00")):
         with pytest.raises(ValueError):
             record_person(*bad, **ok)
     assert len(uw.load(path)) == 1
@@ -204,6 +226,13 @@ def test_a_line_that_cannot_be_read_is_skipped_not_guessed(path) -> None:
         fh.write("not json\n" + json.dumps({"at": AT, "provider": "x", "group": "g", "window": "weekly",
                                              "used_pct": "lots", "resets_at": None}) + "\n")
     assert [r.used_pct for r in uw.load(path)] == [30.0]
+    # a time no date can show (milliseconds here) is unreadable too: it would break every row, not only its own
+    with path.open("a", encoding="utf-8") as fh:
+        for bad in ({"at": AT * 1000, "resets_at": None}, {"at": AT, "resets_at": (AT + HOUR) * 1000},
+                    {"at": AT, "resets_at": 253402318799.0}):
+            fh.write(json.dumps({"provider": "x", "group": "g", "window": "weekly", "used_pct": 5.0} | bad) + "\n")
+    assert [r.used_pct for r in uw.load(path)] == [30.0]
+    assert _row(path)["used_pct"] == 30.0
 
 
 def test_each_antigravity_read_adds_to_the_history(tmp_path, monkeypatch) -> None:
@@ -222,6 +251,26 @@ def test_each_antigravity_read_adds_to_the_history(tmp_path, monkeypatch) -> Non
     weekly = [r for r in uw.load(history) if r.window == "weekly"]
     assert [(r.used_pct, r.source) for r in weekly] == [(50.0, "collector"), (55.0, "collector"), (60.0, "collector")]
     assert _row(history, ("antigravity", "Gemini Models", "5h"))["used_pct"] is None  # switched off: not 0% used
+
+
+def test_two_buckets_of_one_group_with_the_same_window_keep_their_own_history(tmp_path, monkeypatch) -> None:
+    """An answer that gives no window: both buckets would be one row, their readings alternating in one history."""
+    store = UsageStore(tmp_path / "ledger.db")
+    agy = tmp_path / "agy"
+    monkeypatch.setenv("AGY_CLI_PATH", str(agy))
+    for at, (fast, slow) in ((AT - 12 * HOUR, (0.4, 0.9)), (AT - 6 * HOUR, (0.3, 0.89)), (AT, (0.2, 0.88))):
+        answer = {"status": "SUCCESS", "command": {"data": {"groups": [{"name": "All Models", "buckets": [
+            {"id": "fast", "remaining_fraction": fast, "reset_time": "2026-12-19T12:00:00Z"},
+            {"id": "slow", "remaining_fraction": slow, "reset_time": "2026-12-19T12:00:00Z"}]}]}}}
+        agy.write_text(f"#!/bin/sh\ncat <<'EOF'\n{json.dumps(answer)}\nEOF\n", encoding="utf-8")
+        agy.chmod(0o755)
+        assert gc.sync(["antigravity"], store=store, now=at, force=True)["antigravity"]["status"] == "ok"
+    history = uw.history_path(store.path)
+    fast_row = _row(history, ("antigravity", "All Models (fast)", ""))
+    slow_row = _row(history, ("antigravity", "All Models (slow)", ""))
+    assert (fast_row["used_pct"], fast_row["recent"]["readings"], fast_row["recent"]["used_from_pct"]) == (80.0, 3, 60.0)
+    assert (slow_row["used_pct"], slow_row["recent"]["readings"], slow_row["recent"]["used_from_pct"]) == (12.0, 3, 10.0)
+    assert fast_row["verdict"] == "running_out" and slow_row["verdict"] == "spare"
 
 
 def test_a_history_that_cannot_be_written_keeps_the_quota_and_says_so(tmp_path, monkeypatch) -> None:
@@ -253,8 +302,9 @@ def test_the_command_records_a_reading_and_prints_the_windows(tmp_path, monkeypa
     import cli
 
     monkeypatch.setenv("AI_AUDIT_SPEND_DB", str(tmp_path / "ledger.db"))
+    soon = (datetime.now(UTC) + timedelta(days=1)).isoformat(timespec="seconds")
     monkeypatch.setattr("sys.argv", ["ai-audit", "provider-usage", "reading", "xai", "weekly", "--used-pct", "40",
-                                     "--resets-at", "2099-01-01T00:00:00Z"])
+                                     "--resets-at", soon])
     cli.main()
     assert "xai · Grok plan · weekly: 60% left" in capsys.readouterr().out
     monkeypatch.setattr("sys.argv", ["ai-audit", "provider-usage", "reading", "xai", "weekly", "--used-pct", "40",
