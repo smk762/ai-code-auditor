@@ -334,6 +334,8 @@ def bound(n: int, rule: str, alpha: float = 0.05) -> float:
     ``pr`` has 0 failures since a run of *n*; under ``pack`` it can hold with 1 confirmed failure in its last *n*
     (only the second demotes), so the bound is the Clopper-Pearson upper bound for 1 in *n*, and it is on
     *confirmed* failures only."""
+    if rule not in ("pr", "pack"):
+        raise ValueError(f"unknown rule {rule!r}: expected 'pr' or 'pack'")
     k = 0 if rule == "pr" else 1
     lo, hi = 0.0, 1.0
     for _ in range(60):

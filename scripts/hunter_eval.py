@@ -67,15 +67,22 @@ def eligible_repos() -> list[tuple[str, Path]]:
     return out
 
 
-def scanner_hits(repo: str, security_out: Path) -> list[Any]:
+def scanner_hits(repo: str, security_out: Path, *, allow_missing: bool = False) -> list[Any]:
     """The repo's last scanner findings (the conductor's ``security-out``), dispositions applied."""
     from conductor.scanners import filter_by_dispositions, load_dispositions, sarif_to_findings
 
     found: list[Any] = []
+    missing: list[str] = []
     for src in ("semgrep", "gitleaks", "osv"):
         p = security_out / repo / f"{src}.sarif"
         if p.is_file():
             found += sarif_to_findings(p, source=src, repo=repo)
+        else:
+            missing.append(src)
+    if missing and not allow_missing:
+        raise FileNotFoundError(
+            f"missing scanner SARIF output for {repo} under {security_out / repo}: {', '.join(missing)}"
+        )
     return filter_by_dispositions(found, load_dispositions())
 
 
