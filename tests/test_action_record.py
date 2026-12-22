@@ -305,6 +305,14 @@ def test_the_api_filters_groups_and_refuses_an_unknown_type(api: TestClient) -> 
     assert api.get("/audit/actions/records.json", params={"limit": 10**9}).json()["limit"] == action_record.MAX_LIMIT
 
 
+def test_matching_none_field_does_not_match_literal_none() -> None:
+    rec = _rec(repo=None)
+    assert list(action_record.matching([rec], repo="None")) == []
+    assert list(action_record.matching([rec], repo="r")) == []
+    rec_with_repo = _rec(repo="r")
+    assert list(action_record.matching([rec_with_repo], repo="r")) == [rec_with_repo]
+
+
 def test_no_gate_reads_the_action_record() -> None:
     """Cost and every self-described field are for efficiency, never trust: nothing that gates, resolves or
     attributes work imports the record."""
