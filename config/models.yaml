@@ -84,9 +84,11 @@ pack_loop_tiers:
 #   legacy_line: true  its line is its family's, with no version (AUDIT_WORK_OPUS), from before a family had two versions
 #            here. Suite files already hold these. Never mark a newly listed model: suite files still hold the token of
 #            the model that had the line, so its sessions would be credited as that one.
-# To list a model, add it here and issue its token with `ai-audit agent-token add --scope work --suite-line`.
+# To list a model, add it here and issue its token with
+# `ai-audit agent-token add --agent <its agent id> --scope work --suite-line`.
 # Taking a model out revokes nothing: a person can't issue it a new work token, but those it holds still work until a
-# person revokes each one: `ai-audit agent-token list` names them, `ai-audit agent-token revoke --sha <sha256>` cuts one off.
+# person revokes each one: `ai-audit agent-token list` names them, `ai-audit agent-token revoke --sha <sha256>` cuts one
+# off. Don't rotate one instead: `agent-token rotate` doesn't check this list, and its replacement works too.
 # It doesn't stop the pack loop either, which mints its own sessions' tokens, again after a revoke, for whatever model
 # pack_loop_tiers or a comparison arm (config/comparisons.yaml) names: take the model out of those too.
 listed_models:
