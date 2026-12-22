@@ -102,6 +102,7 @@ logger = logging.getLogger(__name__)
 
 REPORT_NAME = "trust.json"
 HISTORY_NAME = "trust_history.jsonl"
+ERROR_CHARS = 1000  # of a failed refresh's reason: a refusal ends with the way out of it (_scan_drop_way_out)
 BUILD_LOCK_NAME = ".trust_build.lock"
 PRS_CACHE_NAME = "trust_prs.json"
 ATTRIBUTION_NAME = "trust_pr_attribution.json"
@@ -2108,6 +2109,28 @@ def lost_inputs(last: dict[str, Any] | None, report: dict[str, Any]) -> list[str
     return out
 
 
+def _scan_drop_way_out(last: dict[str, Any] | None, report: dict[str, Any]) -> str:
+    """How a refresh refused for its scan count alone works again. The person's step is named only when the build
+    read some scans and passed every other check: with no scans, or no mirror history, there is nothing to accept,
+    and a refresh with no last report skips both checks."""
+    def scans(rep: dict[str, Any]) -> int:
+        try:
+            return int((rep.get("inputs") or {}).get("scans") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    had, has = scans(last or {}), scans(report)
+    if not has * 2 < had:
+        return ""
+    way = f". It works again by itself once a refresh reads at least {(had + 1) // 2} scans"
+    if not has or len(lost_inputs(last, report)) > 1:
+        return way
+    return (f"{way}. Only if a person has confirmed the drop is real: move {REPORT_NAME} out of the reports folder, "
+            "keep it, and run `ai-audit trust recompute`. Until that succeeds there is no trust report, so tags are "
+            "refused and the trust pages are empty; ranks and the history stay as they are. If it fails, move the "
+            "file back")
+
+
 def measured_without_scans(row: dict[str, Any]) -> bool:
     """A history row from a build that had no scans: it counts recurrences but has no scan persistence at all.
     Rows are never rewritten, so the three written on 2026-12-05 are left out where history is read instead."""
@@ -2169,8 +2192,10 @@ def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
     attribution: dict[str, dict[str, Any]] = {}
     report = build(out, outcome_items=items, fidelity_items=fidelity, packs_out=packs, attribution_out=attribution,
                    **kw)
-    if lost := lost_inputs(load_report(out), report):
-        raise LostInputs(f"trust refresh refused, the last report is kept: {'; '.join(lost)}")
+    last = load_report(out)
+    if lost := lost_inputs(last, report):
+        raise LostInputs(f"trust refresh refused, the last report is kept: {'; '.join(lost)}"
+                         f"{_scan_drop_way_out(last, report)}")
     from auditor import repro_fidelity
     from auditor.outcome_causes import write_queue
 
@@ -2223,7 +2248,7 @@ def refresh_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[str
         return refresh(output_dir, **kw)["headline"]
     except Exception as exc:  # pipeline tail: never fail the caller over the metric
         logger.warning("trust metrics refresh failed: %s", exc, exc_info=True)
-        return {"error": str(exc)[:300]}
+        return {"error": str(exc)[:ERROR_CHARS]}
 
 
 def load_report(output_dir: str | Path) -> dict[str, Any] | None:
