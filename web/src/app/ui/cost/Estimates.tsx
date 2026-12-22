@@ -109,6 +109,7 @@ function Panel({ agent, rows, weeks }: { agent: string; rows: Week[]; weeks: str
     <figure>
       <figcaption><Dot token={tokenOf(agent)} /><Mono>{agent}</Mono>
         <span className="muted">{backed ? `${money(backed)} backed` : "nothing backed"}{plan > 0 && ` · ${money(plan)} est. plan`}{inter > 0 && ` · ${money(inter)} est. interactive`}</span></figcaption>
+      {/* table on the page: one “View data” link under these small charts holds every agent's weeks */}
       <Chart spec={{ key: `estimates:${agent}:${max}:${JSON.stringify(byWeek)}`, make }} height={150}
         label={`${agent}, per week: backed ${money(backed)}; estimated and never added to it, ${money(plan)} for plan sessions and ${money(inter)} for interactive work. The same numbers are in the table behind “View data”.`} />
     </figure>
