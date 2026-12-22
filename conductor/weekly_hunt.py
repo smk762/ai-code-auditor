@@ -35,6 +35,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from auditor.textio import read_text_lenient
 from conductor import hunter_loop, rotation
 from conductor.missions import WorkerResult, WorkerTask, bughunt_task
 
@@ -112,7 +113,7 @@ def _turns(output_dir: Path, mix: str) -> dict[str, int]:
     would otherwise fall behind and be dealt most of a later week."""
     turns: dict[str, int] = {}
     try:
-        lines = (output_dir / "conductor" / LOG).read_text(encoding="utf-8").splitlines()
+        lines = read_text_lenient(output_dir / "conductor" / LOG).splitlines()
     except FileNotFoundError:
         return turns
     for line in lines:

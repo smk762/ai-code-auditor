@@ -22,7 +22,7 @@ cache miss in the cache-only pass that follows, so its file counts as unreviewed
 The review may be shared between the models of a mix (``jobs.batch_review`` in ``config/models.yaml``, #1636). Each
 uncached unit is dealt to one of them (``auditor/job_models.py``) and the deal is recorded with its review key
 (``ReviewCache.add_deal``). Claude models get a Message Batch each, Google's a Gemini batch each, xAI's one call per
-unit (``auditor/review_arms.py``). A model that is out of budget, has no key or fails leaves its units for a later
+unit (``auditor/outside_models.py``). A model that is out of budget, has no key or fails leaves its units for a later
 night, and no other model takes them: that would pick the comparison's units by which model was down. Security-relevant
 units still go first, then the order is the unit's hash, and each budget is cut at the first unit that doesn't fit, so
 no model gets the cheap ones. An outside batch still running after ``scan.outside_batch_max_wait_s`` is read the next
@@ -44,7 +44,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from auditor import job_models, limits, review_arms
+from auditor import job_models, limits, outside_models, review_arms
 from auditor.chunker import extract_code_units
 from auditor.config import RepoConfig
 from auditor.contracts import CodeUnit
@@ -54,9 +54,10 @@ from auditor.llm_cache import ReviewCache, unit_key
 from auditor.llm_client import BatchQueue, LLMClient, _parse_findings_json, claude_params
 from auditor.repo_paths import rel_path
 from auditor.repo_resolver import resolve_scan_root
+from auditor.outside_models import GeminiBatches
 from auditor.providers import api_key
 from auditor.repo_scanner import scan_repo
-from auditor.review_arms import GeminiBatches, Reviewer
+from auditor.review_arms import Reviewer
 from auditor.spend_ledger import PRICES, BudgetExceeded, cost_usd, get_ledger
 from auditor.textio import LENIENT_TEXT
 
@@ -610,15 +611,12 @@ def _send_mix(mix_name: str, chosen: list[_Candidate], arms: dict[str, ArmStats]
 
 def _gemini_parts(mine: list[_Candidate]) -> list[list[dict[str, Any]]]:
     """The requests of one model, split so each batch stays under the API's size limit."""
-    from auditor import model_scope
-
     parts: list[list[dict[str, Any]]] = [[]]
     size = 0
     for c in mine:
-        model_scope.check(c.unit.repo, c.arm.model)
-        r = GeminiBatches.request(c.key, c.prompt, c.arm.effort)
+        r = GeminiBatches.request(c.unit.repo, c.arm.model, c.key, c.prompt, c.arm.effort)
         n = len(json.dumps(r).encode())
-        if parts[-1] and size + n > review_arms.GEMINI_MAX_BYTES:
+        if parts[-1] and size + n > outside_models.GEMINI_MAX_BYTES:
             parts.append([])
             size = 0
         parts[-1].append(r)
@@ -647,7 +645,7 @@ def _review_xai(mine: list[_Candidate], arms: dict[str, ArmStats], stats: BatchS
             stats.submitted += 1
             sent.add(c.key)
         try:
-            text, usd = review_arms.xai_review(c.arm, c.unit.repo, c.prompt, lane=LANE, note=c.unit.repo)
+            text, usd = outside_models.xai_review(c.arm.model, c.arm.effort, c.unit.repo, c.prompt, lane=LANE, note=c.unit.repo)
         except Exception as exc:
             logger.warning("batch prefetch: %s failed on one unit, which waits", c.arm.model, exc_info=True)
             with lock:

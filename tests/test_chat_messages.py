@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 
-from auditor import model_scope
 from auditor.spend_ledger import get_ledger
 from conductor import hunter_loop
 from conductor.chat_messages import ChatMessages
@@ -44,8 +43,11 @@ def _turn(content: str | None = None, calls: list[dict[str, Any]] | None = None,
 
 
 @pytest.fixture(autouse=True)
-def _open(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(model_scope, "_enabled_repos", lambda config=None: {"demo": True, "shut": False})
+def _open(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+    config = tmp_path_factory.mktemp("config") / "ecosystem.yaml"
+    config.write_text("repos:\n  - {name: demo, path: /x, allow_outside_models: true}\n  - {name: shut, path: /y}\n",
+                      encoding="utf-8")
+    monkeypatch.setattr("auditor.config.config_path", lambda name, *a, **kw: config)
     monkeypatch.setenv("AI_AUDIT_XAI_API_KEY", "k")
     monkeypatch.setenv("AI_AUDIT_GEMINI_API_KEY", "k")
     monkeypatch.setenv("AI_AUDIT_FREE_TIER_PROVIDERS", "")

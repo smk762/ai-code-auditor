@@ -1322,12 +1322,13 @@ def _run_eval_classes(args) -> None:
         clients, scope = [], None
         if args.outside and not args.dry_run:
             from auditor import outside_models as om
+            from auditor import public_scope
 
             models = om.configured_models()
             if not models:
                 raise SystemExit("--outside: no outside model has its key set (AI_AUDIT_OUTSIDE_MODELS; "
                                  "AI_AUDIT_GEMINI_API_KEY, else the suite's GEMINI_API_KEY)")
-            scope = om.PublicScope()
+            scope = public_scope.PublicScope()
             cache = Path(_output_dir_default()) / "_classes"
             clients = [om.OutsideClient(m, cache, lane=council.LANE) for m in models]
         out = council.run(first, _output_dir_default(), Path(_output_dir_default()) / "agent_packs",

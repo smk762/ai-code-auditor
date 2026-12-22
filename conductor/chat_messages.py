@@ -13,11 +13,8 @@ from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
-import requests
-
-from auditor.outside_models import ENDPOINTS, _transient
-from auditor.providers import api_key, billed_tokens, cached_tokens, key_var, provider_of
-from auditor.retry import with_retries
+from auditor.outside_models import has_chat, post_chat
+from auditor.providers import billed_tokens, cached_tokens
 
 _STOP = {"length": "max_tokens", "content_filter": "refusal"}
 
@@ -57,8 +54,7 @@ class ChatMessages:
     """A client for ``conductor.llm.tool_turn``: ``client.messages.create`` on *model*'s own endpoint."""
 
     def __init__(self, model: str, *, post: Callable[..., Any] | None = None) -> None:
-        self.provider = provider_of(model)
-        if self.provider not in ENDPOINTS:
+        if not has_chat(model):
             raise ValueError(f"no chat endpoint for {model}")
         self._post = post
         self.messages = self
@@ -66,8 +62,6 @@ class ChatMessages:
     def create(self, *, model: str, max_tokens: int, system: str, messages: list[dict[str, Any]],
                tools: list[dict[str, Any]], tool_choice: dict[str, Any], output_config: dict[str, Any] | None = None,
                **_anthropic_only: Any) -> Any:
-        if not (key := api_key(self.provider)):
-            raise RuntimeError(f"{key_var(self.provider)} is not set")
         body: dict[str, Any] = {
             "model": model, "max_tokens": max_tokens, "messages": _chat(messages, system),
             "tools": [{"type": "function", "function": {"name": t["name"], "description": t["description"],
@@ -76,16 +70,7 @@ class ChatMessages:
         if output_config:
             body["reasoning_effort"] = output_config["effort"]
 
-        def call() -> dict[str, Any]:
-            resp = (self._post or requests.post)(
-                ENDPOINTS[self.provider], json=body, timeout=600,
-                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
-            resp.raise_for_status()
-            data: dict[str, Any] = resp.json()
-            return data
-
-        data = with_retries(call, retries=3, base_delay_s=10.0, what=model,
-                            retry_if=lambda exc: _transient(exc) and not isinstance(exc, requests.ReadTimeout))
+        data = post_chat(model, body, post=self._post)
         choice = (data.get("choices") or [{}])[0]
         message = choice.get("message") or {"role": "assistant", "content": ""}
         content = _blocks(message)

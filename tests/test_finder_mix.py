@@ -13,9 +13,10 @@ import requests
 import yaml
 
 import auditor.batch_review as br
-from auditor import job_models, model_scope, review_arms
+from auditor import job_models, model_scope, outside_models
 from auditor.config import RepoConfig
 from auditor.llm_client import LLMClient
+from auditor.profile import config_path
 from auditor.repo_auditor import run_repo_audit
 from auditor.spend_ledger import get_ledger
 
@@ -125,8 +126,12 @@ def world(tmp_path: Path, cache_env: Path, monkeypatch: pytest.MonkeyPatch, set_
     monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: SimpleNamespace(messages=w.messages))
     monkeypatch.setattr(requests, "post", w.post)
     monkeypatch.setattr(requests, "get", w.get)
-    monkeypatch.setattr(review_arms, "with_retries", lambda f, **kw: f())
-    monkeypatch.setattr(model_scope, "_enabled_repos", lambda config=None: {"open": True, "closed": False})
+    monkeypatch.setattr(outside_models, "with_retries", lambda f, **kw: f())
+    config = tmp_path / "ecosystem.yaml"
+    config.write_text(yaml.safe_dump({"repos": [{"name": r.name, "path": r.path, "allow_outside_models": r.name == "open"}
+                                                for r in repos]}), encoding="utf-8")
+    monkeypatch.setattr("auditor.config.config_path",
+                        lambda name, *a, **kw: config if name == "ecosystem.yaml" else config_path(name, *a, **kw))
     for var, val in {"AI_AUDIT_LLM_PROVIDER": "anthropic", "AI_AUDIT_LLM_MODEL": CLAUDE[0],
                      "AI_AUDIT_LLM_EFFORT": "medium", "AI_AUDIT_XAI_API_KEY": "k", "AI_AUDIT_GEMINI_API_KEY": "k",
                      "AI_AUDIT_FREE_TIER_PROVIDERS": ""}.items():
@@ -183,11 +188,10 @@ def test_a_repo_that_has_not_opted_in_sends_nothing_outside(world) -> None:
     assert sum(a["closed"] for a in stats.arms.values()) == 60
     assert 0 < sum(a["redealt"] for a in stats.arms.values()) < 60
     # the last line of defence, whatever dealt the unit
-    c: Any = SimpleNamespace(unit=SimpleNamespace(repo="closed"), arm=review_arms.Reviewer(NEON, "medium"), key="k", prompt="p")
     with pytest.raises(model_scope.OutsideModelRefused):
-        br._gemini_parts([c])
+        outside_models.GeminiBatches.request("closed", NEON, "k", "p", "medium")
     with pytest.raises(model_scope.OutsideModelRefused):
-        review_arms.xai_review(review_arms.Reviewer(GROK, "medium"), "closed", "p", lane=br.LANE, note="n")
+        outside_models.xai_review(GROK, "medium", "closed", "p", lane=br.LANE, note="n")
 
 
 def test_the_cache_only_pass_reads_every_models_review_and_names_it(world) -> None:
@@ -263,13 +267,22 @@ def test_a_model_out_of_budget_leaves_its_units_for_another_night(world, limit: 
     assert _got(world) == want
 
 
-def test_a_budget_is_cut_at_the_first_unit_that_does_not_fit(world, monkeypatch) -> None:
+def test_a_budget_is_cut_at_the_first_unit_that_does_not_fit(world) -> None:
     """Letting the small ones past a big one would give the model that ran out the easy units."""
-    def cand(i: int, usd: float) -> br._Candidate:
-        return br._Candidate(False, usd, f"k{i}", [], br._placeholder_unit(), review_arms.Reviewer(GROK, "medium"), f"{i}")
-    arms = {GROK: br.ArmStats()}
-    got = br._fit([cand(3, 0.01), cand(1, 0.5), cand(2, 5.0)], {"xai": 1.0}, arms)
-    assert [c.unit_id for c in got] == ["1"] and arms[GROK].deferred == 2
+    arm = world.night(dry_run=True).arms[GROK]
+    small = arm["dealt_usd"] / arm["dealt"]
+    for i in range(60):  # one in three costs about half as much again as the others
+        (world.root / "open" / f"m{i}.py").write_text(f'open_{i} = "{"word " * (6000 if i % 3 == 0 else 1)}"\n',
+                                                      encoding="utf-8")
+    mix = job_models.plan(PLAN).mix
+    order = sorted((br.unit_key(u), len(u.raw_text)) for f in br.scan_repo(world.repos[0])
+                   for u in br.extract_code_units("open", f) if job_models.deal(mix, br.unit_key(u), lambda m: "").model == GROK)
+    big = next(i for i, (_, n) in enumerate(order) if n > 1000)
+    assert any(n < 1000 for _, n in order[big:])  # a cheap one waits behind it
+    # what is left at the big one would pay for a small one, and not for it
+    world.limits({"spend.finder_night_usd.xai": small * (big + 1.2)})
+    arm = world.night(dry_run=True).arms[GROK]
+    assert arm["dealt"] == len(order) and arm["dealt"] - arm["deferred"] == big
 
 
 def test_a_gemini_batch_still_running_is_read_the_next_night_and_not_sent_twice(world) -> None:
@@ -335,11 +348,11 @@ def test_a_timed_out_xai_call_is_charged_and_not_repeated(world, monkeypatch) ->
 
     from auditor.retry import with_retries
 
-    monkeypatch.setattr(review_arms, "with_retries", with_retries)
+    monkeypatch.setattr(outside_models, "with_retries", with_retries)
     with pytest.raises(requests.ReadTimeout):
-        review_arms.xai_review(review_arms.Reviewer(GROK, "medium"), "open", "p" * 350, lane=br.LANE, note="n", post=slow)
+        outside_models.xai_review(GROK, "medium", "open", "p" * 350, lane=br.LANE, note="n", post=slow)
     assert len(calls) == 1
-    assert get_ledger().rows_since(0)[0][7] == pytest.approx((100 * 2 + review_arms.MAX_OUTPUT_TOKENS * 6) / 1e6)
+    assert get_ledger().rows_since(0)[0][7] == pytest.approx((100 * 2 + outside_models.MAX_OUTPUT_TOKENS * 6) / 1e6)
 
 
 class _Recorded(Exception):

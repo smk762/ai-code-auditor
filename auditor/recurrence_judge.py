@@ -9,7 +9,7 @@ the Message Batches API (``wiki.batch.Runner``: stable request ids, so a rerun n
 checked against the ``recurrence`` spend lane before anything is sent). The judge sees what the labeller saw
 (titles, types, paths, descriptions), never the distance or the label. Finding text comes from the scanned repo,
 so it is wrapped as untrusted data. An outside model (``judge_outside``, e.g. Grok) is a control that is not
-correlated with Claude. It sees public repos' pairs only, through ``outside_models.PublicScope``.
+correlated with Claude. It sees public repos' pairs only, through ``public_scope.PublicScope``.
 
 The prompt is versioned (``PROMPT_VERSION``). The labels are its only measurement set: 16 positives are too few
 to split. Changing the prompt after reading its errors makes the labels dev data, and the next measurement needs
@@ -181,10 +181,11 @@ def judge_outside(output_dir: str | Path, *, model: str, labelled_only: bool = T
                   labels: dict[str, dict[str, str]] | None = None, scope: Any = None,
                   client: Any = None) -> dict[str, Any]:
     """The same judgement from a non-Anthropic model (e.g. ``xai/grok-4.7``), on public text only: a pair is
-    sent only when its repo is public and both sides pass the opsec gate (``outside_models.PublicScope``, which
+    sent only when its repo is public and both sides pass the opsec gate (``public_scope.PublicScope``, which
     fails closed). Scored on that subset, so compare it with the Claude models on the same pairs
     (``scope`` in the result)."""
-    from auditor.outside_models import OutsideClient, PublicScope
+    from auditor.outside_models import OutsideClient
+    from auditor.public_scope import PublicScope
     from auditor.spend_ledger import BudgetExceeded, cost_usd
     from wiki.batch import CHARS_PER_TOKEN
 

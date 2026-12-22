@@ -15,7 +15,7 @@ doesn't recognise, or any model behind a hosting prefix: ``vertex_ai/claude-…`
 
 ``check`` raises ``OutsideModelRefused``, and every place that sends a repo's code or findings to a model
 calls it: the scan client (``LLMClient.generate``), the conductor (``conductor.llm.completion``), the
-outside-model judge (``outside_models.PublicScope.refusal``, on top of its public-repo and opsec checks) and
+outside-model judge (``public_scope.PublicScope.refusal``, on top of its public-repo and opsec checks) and
 the remote code embedder (``semantic.embedding_index.EmbeddingIndex.rebuild`` and ``search``).
 """
 from __future__ import annotations
