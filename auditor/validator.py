@@ -1143,13 +1143,13 @@ def torch_cpu_pins(lines: list[str], minor: str) -> list[str]:
         exact = (not req.url and not req.extras and len(specs) == 1 and specs[0].operator == "=="
                  and _PLAIN_VERSION_RE.fullmatch(specs[0].version))
         pins.setdefault(name, set()).add(specs[0].version if exact else "")
-    exact = {name: next(iter(vs)) for name, vs in pins.items() if len(vs) == 1 and "" not in vs}
-    if len(exact) < len(pins):
+    pinned = {name: next(iter(vs)) for name, vs in pins.items() if len(vs) == 1 and "" not in vs}
+    if len(pinned) < len(pins):
         # A torch package the project names is left to the usual install, which takes PyPI's build of it. PyPI's
         # torchaudio and torchvision load libtorch_cuda.so, which a CPU torch doesn't have, so torch keeps its
         # usual build beside them. (A CPU torchaudio beside PyPI's torch loads: it needs only libtorch_cpu.so.)
-        exact.pop("torch", None)
-    return sorted(f"{name}=={version}" for name, version in exact.items())
+        pinned.pop("torch", None)
+    return sorted(f"{name}=={version}" for name, version in pinned.items())
 
 
 def usual_torch_companions(venv: Path, cpu_pins: list[str]) -> list[str]:
@@ -1254,7 +1254,7 @@ def ensure_test_venv(root: Path, cache_dir: Path, extra: list[str] | None = None
         def new_venv() -> None:
             if minor == here:
                 subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True,
-                               text=True, timeout=120)
+                               encoding="utf-8", errors="replace", timeout=120)
             else:
                 # uv fetches a managed interpreter once into the cache dir (HOME is / in the image, not
                 # writable); --seed puts pip in the venv so the install below is the same either way.
