@@ -9,7 +9,8 @@ it is about to send, at the last step before the send (#759 task 1):
 - ``wiki.ask._anthropic`` (the ask box on Anthropic) and ``scripts/repo_readiness.py --llm``;
 - ``conductor.llm.completion`` (conductor and workers, code review) and ``conductor.llm.tool_turn`` (the hunter loop);
 - ``wiki.batch.BatchRunner`` (wiki notes, drafts and verification, batch and sync);
-- ``outside_models.OutsideClient.complete``, ``prose_rules`` and the fix loop's ``Chat.turn``;
+- ``outside_models.OutsideClient.complete``, ``GeminiBatches.request`` and ``xai_review``, ``prose_rules`` and the
+  fix loop's ``Chat.turn``;
 - the evals' own clients: ``scripts/model_eval.py`` ``request_params`` and ``call_with_mirror`` (the prompt gate, and
   ``model_eval_round2``, ``judge_eval``, ``hunter_eval``'s judge and ``overflow_eval``, which call them),
   ``scripts/wiki_eval.py`` ``call``, and ``auditor/fixer_proxy.py`` (the fixer eval's requests, on the way out).
@@ -521,8 +522,10 @@ def _log(hits: tuple[Hit, ...] | list[Hit], what: str, where: str) -> None:
 
 def redact(text: str, *, where: str = "") -> str:
     """*text* (prose, or text leaving the host) with every credential replaced by its placeholder. Logs kinds and
-    counts, never a value. ScreenUnavailable when the detector can't run."""
-    if not isinstance(text, str) or not text:
+    counts, never a value. ScreenUnavailable when the detector can't run or *text* is not a str."""
+    if not isinstance(text, str):
+        raise ScreenUnavailable(f"cannot screen non-str {type(text).__name__}")
+    if not text:
         return text
     s = screen_text(text, cache=False)
     _log(s.hits, "replaced in stored or outgoing text", where)
@@ -557,9 +560,10 @@ def screen_stored(record: dict[str, Any], *, where: str = "",
         if isinstance(value, dict):
             out = {}
             for k, v in value.items():
-                m = "prose" if k in PROSE_KEYS else "code" if k in CODE_KEYS else mode
+                m = "prose" if (mode == "prose" or k in PROSE_KEYS) else "code" if k in CODE_KEYS else mode
+                key = redact(k, where=f"{where} {path}".strip()) if (mode == "prose" and isinstance(k, str)) else k
                 # under a code key the dict's keys are names (paths, test ids), so the path names the key
-                out[k] = walk(v, f"{path}.{k}" if path else str(k), m)
+                out[key] = walk(v, f"{path}.{key}" if path else str(key), m)
             return out
         if isinstance(value, list):
             return [walk(v, f"{path}[{i}]", mode) for i, v in enumerate(value)]

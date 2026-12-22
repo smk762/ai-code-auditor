@@ -65,15 +65,27 @@ comparisons:
       - {agent: "claude-code:claude-haiku-5.5", model: claude-haiku-5-5}
       - {agent: "fix-loop:gemini-3.8-flash", model: gemini/gemini-3.8-flash}            # 0.75 in / 3.75 out per 1M
       - {agent: "fix-loop:gemini-3.5-flash-lite", model: gemini/gemini-3.5-flash-lite}  # 0.30 in / 2.50 out per 1M
+  # Claude Opus 5.6 on 20% of LOW (owner's call, 2026-12-22: 20% of each split tier, to baseline it on real packs;
+  # its MEDIUM and HIGH arms are in outside-medium and outside-high). outside-low has no 20% band left, so this is a
+  # comparison of its own, dealt before it: it takes a fifth of every later arm's packs alike, and no band moves. The
+  # report pairs arms only within a comparison, so read its rate beside outside-low's arms.
+  - name: low-opus-5-6-1
+    tier: LOW
+    start: 2026-12-22
+    note: "Opus 5.6 baseline, 20% of LOW; one arm, so no pair: read its rate beside outside-low's and Haiku's"
+    arms:
+      - {agent: "claude-code:claude-opus-5.6", model: claude-opus-5-6, share_pct: 20}  # 4.00 in / 20.00 out per 1M
   # HIGH (owner's calls, 2026-12-13 & 2026-12-16): Gemini Neon (10%) and Carbon (25%) take 35% of the HIGH packs
   # that aren't security or sensitive (those, and CRITICAL, stay on Opus); the rest go to Opus. The nightly loop works
-  # HIGH first, so these sessions spend Gemini's night budget before outside-medium does.
+  # HIGH first, so these sessions spend Gemini's night budget before outside-medium does. Opus 5.6's 20% (2026-12-22)
+  # changes no pack's model, since it is the tier's model too: it makes the report count and pair that share.
   - name: outside-high
     tier: HIGH
     start: 2026-12-13
     arms:
       - {agent: "fix-loop:gemini-4-neon", model: gemini/gemini-4-neon, share_pct: 10}
       - {agent: "fix-loop:gemini-4-carbon", model: gemini/gemini-4-carbon, share_pct: 25}  # 4.00 in / 20.00 out per 1M
+      - {agent: "claude-code:claude-opus-5.6", model: claude-opus-5-6, share_pct: 20}      # 4.00 in / 20.00 out per 1M
   # Outside models (auditor/fix_loop.py): of MEDIUM, Neon 10%, Grok 10% and Hydrogen 25% (added 2026-12-16) and
   # Helium 25% (added 2026-12-19, after Hydrogen's band: same price, so the two compare on resolve rate); of LOW,
   # Neon 10% (stopped 2026-12-13), Grok 50% (10% until 2026-12-10), and 25% split evenly between Gemini 3.8 Flash and
@@ -87,6 +99,8 @@ comparisons:
       - {agent: "fix-loop:grok-4.7", model: xai/grok-4.7, share_pct: 10}                       # 2.00 in / 6.00 out per 1M
       - {agent: "fix-loop:gemini-4-hydrogen", model: gemini/gemini-4-hydrogen, share_pct: 25}  # 1.50 in / 7.50 out per 1M
       - {agent: "fix-loop:gemini-helium", model: gemini/gemini-helium, share_pct: 25}          # 1.50 in / 7.50 out per 1M
+      # Opus 5.6 baseline (2026-12-22), last so no outside pack moves: its packs were Sonnet's, which keeps 10%
+      - {agent: "claude-code:claude-opus-5.6", model: claude-opus-5-6, share_pct: 20}          # 4.00 in / 20.00 out per 1M
   - name: outside-low
     tier: LOW
     salt: outside-1

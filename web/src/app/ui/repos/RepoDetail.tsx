@@ -7,7 +7,7 @@ import { InfoTip, RunStatus, Tip, type TipProps } from "@/components/ui";
 import type { Json } from "@/lib/api";
 import { ago, int, plural, words } from "@/lib/format";
 import { findingsUrl, openPacksUrl, prsUrl, reportUrl, runUrl, wikiUrl } from "@/lib/links";
-import { ScaledBar, STATUS_PARTS, WORK_PARTS } from "./marks";
+import { HIGH_PARTS, highParts, ScaledBar, STATUS_PARTS, WORK_PARTS } from "./marks";
 import "./repos.css";
 
 export type Repo = Json<"/audit/repos/summary.json">["repos"][number];
@@ -48,7 +48,7 @@ export function FindingsAge({ r }: { r: Repo }) {
 }
 
 /** Findings: the count, the new ones, and the severities as a bar on the list's shared scale (`max`), or with its
- *  numbers under it where the repo stands alone. */
+ *  numbers under it where the repo stands alone. In the list the bar is high and critical against the rest. */
 export function FindingsCell({ r, max }: { r: Repo; max?: number }) {
   const f = r.findings;
   if (!f) return none("no scan on record");
@@ -58,7 +58,8 @@ export function FindingsCell({ r, max }: { r: Repo; max?: number }) {
       <AppLink href={findingsOf(r)}>{int(f.total)}</AppLink>
       {!!f.new && <> · <AppLink href={findingsOf(r, { change: "new" })}>{int(f.new)} new</AppLink></>}
       <FindingsAge r={r} />
-      {max ? <ScaledBar parts={SEVERITY_PARTS} counts={f.by_severity} max={max} /> : <StackBar parts={SEVERITY_PARTS} counts={f.by_severity} legend />}
+      {/* in the list the row also draws open work, whose colours the severity scale repeats: two parts there */}
+      {max ? <ScaledBar parts={HIGH_PARTS} counts={highParts(f.by_severity)} max={max} more={SEVERITY_PARTS.map((p) => `${p.label} ${f.by_severity[p.key] ?? 0}`).join(", ")} /> : <StackBar parts={SEVERITY_PARTS} counts={f.by_severity} legend />}
     </>
   );
 }

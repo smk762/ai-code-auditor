@@ -24,7 +24,7 @@ export const TRUST = {
   scan_persistence: "Between consecutive scans of a repo, the share of the earlier scan's findings the later one reports again. It measures the scanner, not the agents: when it is low, a missing finding does not prove a fix.",
   reopen_rate: "The share of packs ever resolved that later went back to open, claimed or in progress.",
   // auditor/outcome_causes.py
-  outcome_cause: "The single reason a pack ended unverified or resolved on a waiver, given by fixed rules with no model call. It is a report: it changes no pack and no gate.",
+  outcome_cause: "The single reason a pack ended unverified or resolved on a waiver. Fixed rules name one with no model call, and a person's hand label says what it really was. It is a report: it changes no pack and no gate.",
   cause_precision: "How often the rules' cause agrees with a person's hand label. Under the minimum number of labels it is not stated.",
   // auditor/repro_fidelity.py
   repro_fidelity: "Whether a repro test exercises the bug its pack describes, by hand labels. A repro proves that a test fails before the fix and passes after, not that it tests the finding.",
@@ -59,7 +59,7 @@ export const TRUST = {
   expected_effect: "The gain hoped for when the change was recorded, in the metric's own units.",
   observed_effect: "The metric after the change minus the metric before it, in the metric's own units.",
   chance_margin: "The difference that chance alone produces in samples of this size. A move inside it is read as no change.",
-  usd_per_unit: "Spend over the observed gain. It is shown only when both are known, the gain is positive and the verdict is not insufficient.",
+  usd_per_unit: "Spend over the observed gain. It is shown only when both are known, the gain is larger than the chance margin of its observation and the verdict is not insufficient.",
   // auditor/comparisons.py, auditor/comparison_report.py
   comparison: "A declared split of one risk tier's packs between agents, dealt by a hash of each pack's id so the agents get comparable work. It informs a person and moves no rank.",
   arm: "One agent in a comparison, with the model the pack loop runs it on.",

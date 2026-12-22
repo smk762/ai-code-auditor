@@ -39,10 +39,9 @@
 .prs .state-bar { margin-bottom: 10px; }
 .prs .state-bar .track { height: 10px; margin-top: 0; }
 /* agent PRs and fixes (inside .trust) */
-.trust .credit h3, .trust .pr-weeks h3 { margin: 10px 0 2px; font-size: 12px; font-weight: 600; color: var(--text-secondary); display: flex; align-items: center; }
-.trust .credit { max-width: 720px; margin-bottom: 6px; }
-.trust .credit .hint { margin: 6px 0 0; }
-.trust .pr-weeks { margin-bottom: 14px; }
-.trust .worked { display: grid; gap: 12px; }
-.trust .credit .legend i, .trust .ended .legend i { width: 10px; height: 10px; border-radius: 3px; border: 0; }
-.trust #fixes th { white-space: nowrap; }
+.pr-trust .credit h3 { margin: 10px 0 2px; font-size: 12px; font-weight: 600; color: var(--text-secondary); display: flex; align-items: center; }
+.pr-trust .credit { max-width: 720px; margin-bottom: 6px; }
+.pr-trust .credit .hint { margin: 6px 0 0; }
+.pr-trust .worked { display: grid; gap: 12px; }
+.pr-trust .credit .legend i, .pr-trust .ended .legend i { width: 10px; height: 10px; border-radius: 3px; border: 0; }
+.pr-trust #fixes th { white-space: nowrap; }

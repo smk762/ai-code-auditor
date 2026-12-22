@@ -26,6 +26,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the repo root: ROOT below reads it back
+from auditor import agent_box
 from auditor import fixer_eval_stats as stats
 from auditor.fixer_eval import (
     ARMS,
@@ -117,9 +118,21 @@ _DOCKER_TIMEOUT_S = 120
 _DOCKER_QUICK_TIMEOUT_S = 30
 
 
+def network() -> None:
+    """The fixers' network, made when missing; exits with the reason when it is one the host has an address on.
+    Every paid run calls it, with ``--up`` or without: a run without it uses the network an earlier one made."""
+    try:
+        agent_box.isolated_network(NET, run=subprocess.run, recreate=(
+            f"once no eval is running, run `docker rm -f {PROXY}`, `docker network rm {NET}` and this again with --up"))
+    except agent_box.BoxRefused as exc:
+        raise SystemExit(str(exc)) from None
+    except (subprocess.SubprocessError, OSError) as exc:  # docker's own reason is in stderr, which str(exc) leaves out
+        why = (getattr(exc, "stderr", "") or str(exc)).strip()
+        raise SystemExit(f"docker network {NET} couldn't be set up: {why}") from None
+
+
 def up(args: argparse.Namespace, models: str) -> None:
-    subprocess.run(["docker", "network", "create", "--internal", NET], capture_output=True, check=False,
-                   timeout=_DOCKER_QUICK_TIMEOUT_S)
+    network()
     subprocess.run(["docker", "rm", "-f", PROXY], capture_output=True, check=False, timeout=_DOCKER_QUICK_TIMEOUT_S)
     # The proxy's spend caps come from config/limits.yaml in the mounted checkout (/src), like the host's.
     subprocess.run(["docker", "run", "-d", "--name", PROXY, *HARD, "-e", "ANTHROPIC_API_KEY", "-e",
@@ -269,6 +282,8 @@ def judge_in_container(task: Task, cand: Path, args: argparse.Namespace) -> dict
 def image_id() -> str:
     r = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}}", IMAGE], capture_output=True, text=True,
                        check=False, timeout=_DOCKER_QUICK_TIMEOUT_S)
+    if r.returncode != 0:
+        raise RuntimeError(f"docker image inspect {IMAGE} failed: {(r.stderr or '').strip()}")
     return r.stdout.strip()
 
 
@@ -312,6 +327,8 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.up:
         up(args, ",".join(sorted({f.split(":")[0] for f in fixers})))
+    else:
+        network()
     plan = [(t, f, arm, rep) for t in chosen for f in fixers for arm in args.arms.split(",")
             for rep in range(args.repeats)]
     random.Random(args.seed).shuffle(plan)

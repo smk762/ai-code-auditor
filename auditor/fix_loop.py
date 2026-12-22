@@ -58,9 +58,10 @@ from typing import Any
 
 from argus_cortex.fs import PathRefused, safe_name
 
-from auditor import (action_log, agent_tokens, http_open, model_scope, pack_feedback, secret_screen, session_archive,
-                     trailers, untrusted)
+from auditor import (action_log, agent_tokens, http_open, model_scope, pack_feedback, review_findings, secret_screen,
+                     session_archive, trailers, untrusted)
 from auditor.fsutil import atomic_write_text
+from auditor.model_outage import dead_key
 from auditor.outside_models import ENDPOINTS
 from auditor.providers import BY_ID, api_key, billed_tokens, cached_tokens, key_var, provider_of
 from auditor.retry import with_retries
@@ -216,6 +217,8 @@ REVIEW_TOOLS = [*READ_TOOLS, DIFF_TOOL, *WRITE_TOOLS,
                                 "exploit detail; empty when you changed nothing"},
                     "findings": {"type": "array", "items": {"type": "object", "properties": {
                         "file": _PATH, "severity": {"type": "string", "enum": list(SEVERITIES)},
+                        "lines": {"type": "string", "description": "its lines in the file as it is now, as 12 or "
+                                  "12-30"},
                         "status": {"type": "string", "enum": ["fixed", "left"]},
                         "what": {"type": "string", "description": "the bug, and the input that triggers it"}},
                         "required": ["file", "severity", "status", "what"]}}}, ["summary", "findings"]),
@@ -408,13 +411,11 @@ class OverBudget(RuntimeError):
 
 # The provider turned the call away: a dead key, no credit, no access, too many calls. It says nothing about the work.
 REFUSED_STATUS = frozenset({401, 402, 403, 429})
-# Google and xAI answer a dead key with 400, the status of a malformed request too: only the body tells them apart.
-_DEAD_KEY = re.compile(r"(?i)\b(?:incorrect|invalid|valid) API key\b|\bAPI key (?:not valid|expired)\b")
 
 
 def _turned_away(resp: Any) -> bool:
     status = getattr(resp, "status_code", 200)
-    return status in REFUSED_STATUS or (status == 400 and bool(_DEAD_KEY.search(resp.text[:2000])))
+    return status in REFUSED_STATUS or (status == 400 and dead_key(resp.text))
 
 
 def _transient(exc: Exception) -> bool:
@@ -526,8 +527,21 @@ class Chat:
             kept["tool_calls"] = calls
         self.messages.append(kept)
         self.trace.append({"turn": self.turns, "in": tin, "cached": cached, "out": tout, "usd": round(usd, 6),
-                           "calls": len(calls)})
+                           "calls": len(calls), **({} if calls else {"shape": _reply_shape(data)})})
         return kept
+
+
+def _reply_shape(data: dict[str, Any]) -> str:
+    """What a reply that called no tool was made of: its finish reason and the message's fields that hold something
+    (names only, never their text). A provider that moves its tool calls to another field leaves this trace, and
+    ``auditor/error_signatures.py`` tells a person of a shape it hasn't seen."""
+    def names(d: Any) -> str:
+        return ",".join(sorted(str(k)[:30] for k, v in d.items() if v)[:8]) if isinstance(d, dict) else ""
+
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return f"no choices top={names(data)}"
+    return f"finish={str(choices[0].get('finish_reason'))[:30]} keys={names(choices[0].get('message'))}"
 
 
 # ── a session: the model's tool calls until something ends it ────────────────
@@ -563,7 +577,9 @@ def _text(args: dict[str, Any], name: str) -> str:
     return value
 
 
-def _read_handlers(wt: Worktree) -> dict[str, Handler]:
+def _file_handlers(wt: Worktree) -> dict[str, Handler]:
+    """The file tools every session gets, the two that write to the worktree (:data:`WRITE_NAMES`) included: a CI fix
+    and a review session edit files too."""
     return {
         "list_dir": lambda a: wt.list_dir(str(a.get("path") or "")).text,
         "grep": lambda a: wt.grep(_text(a, "pattern"), a.get("glob")).text,
@@ -911,7 +927,7 @@ def run_pack(*, repo: str, pack_id: str, title: str, finding_class: str, worktre
         {"role": "user", "content": f"The repository is {repo}; you are on a fresh branch cut from its dev branch. "
                                     f"Fix pack {pack_id}. Its brief:\n\n{brief}"},
     ]
-    end = converse(chat, PACK_TOOLS, {**_read_handlers(wt), "validate": validate, "give_up": give_up})
+    end = converse(chat, PACK_TOOLS, {**_file_handlers(wt), "validate": validate, "give_up": give_up})
     if end.outcome in ("gave_up", "blocked"):
         return finish(f"RESULT: {end.outcome} {end.detail}".strip())
     if end.outcome not in ("resolved", "unverified"):
@@ -1133,7 +1149,7 @@ def run_ci_fix(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
             "Merging origin/dev into it conflicts in:\n\n" + untrusted.block("\n".join(conflicted)) if conflicted
             else f"CI is red. The failed checks and logs:\n\n{detail}")},
     ]
-    end = converse(chat, CI_TOOLS, {**_read_handlers(wt), "done": done,
+    end = converse(chat, CI_TOOLS, {**_file_handlers(wt), "done": done,
                                     "cant_fix": lambda a: End("cant_fix", _one_line(str(a.get("reason") or ""), 300))})
     line, error = "", ""
     if end.outcome == "pushed":
@@ -1229,8 +1245,8 @@ def post_comment(worktree: Path, pr_url: str, body: str) -> None:
 def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: str, model: str, agent: str, lane: str,
                budget_usd: float, harness_paths: tuple[str, ...] = (), output_dir: str | Path | None = None,
                post: Callable[..., Any] | None = None, comment: Callable[[Path, str, str], None] = post_comment,
-               fetch_lock: contextlib.AbstractContextManager[Any] | None = None) -> dict[str, Any]:
-    """The pre-merge review of a PR this *model* opened: a chat that reads the diff, fixes what is MEDIUM or above, and
+               fetch_lock: contextlib.AbstractContextManager[Any] | None = None, author: str = "") -> dict[str, Any]:
+    """The pre-merge review of a PR this *model* opened (*author*: the agent that opened it, kept in the review's row): a chat that reads the diff, fixes what is MEDIUM or above, and
     ends with its findings. The loop, not the model, pushes the fixes. It records the review (``pre_merge_review.MARKER``)
     only on a head it read and left unchanged: a commit it pushed is one nobody has reviewed, so a second review records
     that one (house rules §2). It records none while part of the diff was never shown, or a MEDIUM or above is left. The comment holds counts only: the model's words about a bug don't go on a public PR. The last line is
@@ -1280,10 +1296,10 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
                                     f"its branch. It changes {len(diff.files)} file(s) against dev:\n\n"
                                     + untrusted.block("\n".join(diff.files))},
     ]
-    end = converse(chat, REVIEW_TOOLS, {**_read_handlers(wt), "reviewed": reviewed,
+    end = converse(chat, REVIEW_TOOLS, {**_file_handlers(wt), "reviewed": reviewed,
                                         "read_diff": read_diff,
                                         "cant_fix": lambda a: End("cant_fix", _one_line(str(a.get("reason") or ""), 300))})
-    line, error, pushed = "", "", False
+    line, error, pushed, marked, fix_head = "", "", False, False, ""
     if end.outcome == "reviewed":
         n = {s: sum(f["status"] == s for f in got["findings"]) for s in ("fixed", "left")}
         counts = f"{len(got['findings'])} findings: {n['fixed']} fixed, {n['left']} LOW left"
@@ -1294,6 +1310,8 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
                 _git(wt.root, "commit", "-q", "-m",
                      f"fix review findings [{trailers.pack_suffix(pack_id)}]\n\n{what}\n\nAgent: {agent}\n",
                      env=_commit_env())
+                # read before the push: nothing that can fail stands between the push and ``pushed``
+                fix_head = _git(wt.root, "rev-parse", "HEAD").strip()
                 _git(wt.root, "push", "-q", "origin", f"HEAD:refs/heads/{branch}", env=_commit_env())
             pushed = True
             if n["fixed"]:
@@ -1305,9 +1323,14 @@ def run_review(*, repo: str, pack_id: str, worktree: Path, branch: str, pr_url: 
                 head = _git(wt.root, "rev-parse", "HEAD").strip()
                 comment(wt.root, pr_url, f"{MARKER.format(sha=head, level='high')}\nPre-merge review by {agent} through "
                                          f"the fix loop: {counts}.")
+                marked = True
                 line = f"RESULT: reviewed {counts}"
         except (subprocess.SubprocessError, OSError) as exc:
             error = f"the review {'was not recorded' if pushed else 'did not push'}: {type(exc).__name__}: {exc}"[:500]
+        if pushed:  # what it found on the commit it read, for a review of a later head (information only, #1451)
+            review_findings.record(output_dir, repo=repo, pr_url=pr_url, head=diff.head, reviewer=agent,
+                                   source="fix-loop", findings=got["findings"], fix_head=fix_head, marked=marked,
+                                   session=session, author=author)
     elif end.outcome == "cant_fix":
         # this line goes in a comment on the PR (pack_loop.needs_human), which may be public, and the bug is still
         # there: the model's words for it stay in the trace

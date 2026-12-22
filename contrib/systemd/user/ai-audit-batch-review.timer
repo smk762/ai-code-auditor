@@ -1,5 +1,5 @@
 [Unit]
-Description=Nightly Opus batch review of changed code (00:45 local)
+Description=Nightly batch review of changed code (00:45 local)
 
 [Timer]
 OnCalendar=*-*-* 00:45:00

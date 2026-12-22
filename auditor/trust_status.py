@@ -231,7 +231,8 @@ def _person_rows(recon: Mapping[str, Any], unit_of_url: Mapping[str, str]) -> di
             out.setdefault(unit, []).append({
                 "at": m.get("merged_at"), "repo": name, "pr": m.get("pr"), "url": m.get("url"), "outcome": "merged",
                 "who": (f"{by} on GitHub, outside the route: " if by else "")
-                + merge_enforcement.CATEGORY_MEANING.get(str(m.get("category")), str(m.get("category"))),
+                + merge_enforcement.CATEGORY_MEANING.get(str(m.get("category")), str(m.get("category")))
+                + (f"; {merge_enforcement.UNPROVEN_WHY}" if m.get("route_call_errored") else ""),
                 "codes": [], "reasons": [], "source": merge_enforcement.REPORT_NAME})
     return out
 

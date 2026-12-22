@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { ApiError, send } from "@/lib/api";
+import { ApiError, forgetToken, send } from "@/lib/api";
+import { onAsk } from "@/lib/token-prompt";
 
 // Pages write through send(), which calls fetchJson. A 204 (DELETE /audit/runs/{run_id}) or any empty 2xx
 // has no JSON; parsing it used to reject after the server had already done the write.
@@ -31,4 +32,24 @@ test("a failed write is still an ApiError", async () => {
     status: 404, headers: { "Content-Type": "application/json" },
   })));
   await expect(withdraw()).rejects.toBeInstanceOf(ApiError);
+});
+
+test("a token no header can carry is refused and forgotten, not sent", async () => {
+  const sent: Headers[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
+    const headers = new Headers(init.headers); // throws on such a value, as fetch does
+    sent.push(headers);
+    return headers.get("X-API-Token") === "good" ? new Response(null, { status: 204 }) : new Response("{}", { status: 401 });
+  }));
+  let typed = "good\u200b";
+  onAsk((ask) => ask.done(typed));
+  try {
+    await expect(withdraw()).rejects.toMatchObject({ status: 401 });
+    expect(sent.map((h) => h.get("X-API-Token"))).toEqual([null, null]);
+    typed = "good";
+    await expect(withdraw()).resolves.toBeUndefined();
+  } finally {
+    onAsk(null);
+    forgetToken();
+  }
 });

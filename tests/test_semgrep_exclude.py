@@ -1,7 +1,9 @@
 """config/semgrep_exclude.yaml: the semgrep rules and paths the scans leave out, each with the reason it was cut,
-reach the semgrep command line as ``--exclude-rule`` / ``--exclude``."""
+reach the semgrep command line as ``--exclude-rule`` / ``--exclude``; a rule it scopes by path (``rule_paths``) still
+runs and is not reported in the files its globs name."""
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -13,7 +15,7 @@ from auditor import static_tools
 
 def _entries() -> dict:
     data = yaml.safe_load(static_tools.SEMGREP_EXCLUDE_FILE.read_text(encoding="utf-8"))
-    assert isinstance(data, dict) and set(data) <= {"rules", "paths"}, data
+    assert isinstance(data, dict) and set(data) <= {"rules", "paths", "rule_paths"}, data
     return data
 
 
@@ -33,7 +35,17 @@ def test_the_exclude_file_parses_and_every_entry_has_a_reason() -> None:
         assert entry["id"].count(".") >= 2 and " " not in entry["id"], entry
     for entry in paths:
         assert set(entry) == {"glob", "reason"} and _path_glob_ok(entry["glob"]), entry
-    for entry in [*rules, *paths]:
+    scoped = data.get("rule_paths") or []
+    for entry in scoped:
+        assert set(entry) == {"id", "globs", "reason"}, entry
+        assert entry["id"].count(".") >= 2 and " " not in entry["id"], entry
+        assert isinstance(entry["globs"], list) and entry["globs"] and all(_path_glob_ok(g) for g in entry["globs"]), entry
+        # a glob that matches every path would be an exclusion without the name: that goes under `rules`
+        assert not any(set(g.strip()) <= set("*/") for g in entry["globs"]), entry
+    scoped_ids = [e["id"] for e in scoped]
+    assert len(scoped_ids) == len(set(scoped_ids)), "a rule is scoped twice"
+    assert not set(scoped_ids) & {e["id"] for e in rules}, "a rule is both excluded and scoped"
+    for entry in [*rules, *paths, *scoped]:
         assert isinstance(entry["reason"], str) and len(entry["reason"].strip()) >= 10, entry
         assert "\n" not in entry["reason"].strip(), f"a reason is one line: {entry}"
     ids = [e["id"] for e in rules]
@@ -51,7 +63,7 @@ def test_a_yaml_null_glob_is_not_a_path_exclude() -> None:
 
 def test_the_scanners_canary_rules_are_never_excluded() -> None:
     """The watchdog's canary (#364) proves semgrep runs by the rules it must flag; excluding one would fail it."""
-    ids = " ".join(e["id"] for e in _entries()["rules"])
+    ids = " ".join(e["id"] for e in [*_entries()["rules"], *(_entries().get("rule_paths") or [])])
     assert "subprocess-shell-true" not in ids and "eval-detected" not in ids
 
 
@@ -80,6 +92,103 @@ def test_the_scan_runs_the_command_with_the_excludes(monkeypatch: pytest.MonkeyP
                         lambda cmd, **kw: seen.append(cmd) or subprocess.CompletedProcess(cmd, 0, "{}", ""))
     static_tools._run_semgrep("r", ["/x"])
     assert any(a.startswith("--exclude-rule=") for a in seen[0]) and seen[0][-1] == "/x"
+
+
+SCRIPT_TAG = "javascript.lang.security.audit.unknown-value-with-script-tag.unknown-value-with-script-tag"
+OTHER_RULE = "javascript.browser.security.insecure-document-method.insecure-document-method"
+
+
+def _semgrep_reports(monkeypatch: pytest.MonkeyPatch, hits: list[tuple[str, str]]) -> None:
+    """Semgrep's JSON for *hits* (``(check_id, path)``), as a scan would read it; bandit reports nothing."""
+    payload = {"results": [{"check_id": rule, "path": path, "start": {"line": 3}, "extra": {"severity": "WARNING"}}
+                           for rule, path in hits]}
+    real = subprocess.run
+
+    def run(cmd, **kw):
+        tool = Path(str(cmd[0])).name
+        if tool not in ("semgrep", "bandit"):
+            return real(cmd, **kw)
+        return subprocess.CompletedProcess(cmd, 1, json.dumps(payload if tool == "semgrep" else {}), "")
+
+    monkeypatch.setattr(static_tools, "tool_path", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(static_tools.subprocess, "run", run)
+
+
+def _semgrep_paths(found: list) -> list[tuple[str, str]]:
+    return [(f.title, f.file_path) for f in found if f.source == "semgrep"]
+
+
+def test_the_script_tag_rule_is_reported_in_page_code_and_not_in_a_test_file(monkeypatch: pytest.MonkeyPatch,
+                                                                             tmp_path: Path) -> None:
+    """#653: 14 of the rule's 16 sites were ``*.test.*`` files (a test asserting on an HTML string it defines), none
+    real. With the real config, the rule still reports a page builder or a component and no longer a test file,
+    from a full scan and from a scan of named files alike."""
+    monkeypatch.delenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", raising=False)
+    assert static_tools.semgrep_rule_paths()[SCRIPT_TAG] == ("*.test.*",)
+    assert SCRIPT_TAG not in static_tools.semgrep_excludes()[0], "scoped, not excluded: the rule still runs"
+    root = str(tmp_path)
+    hits = [
+        (SCRIPT_TAG, f"{root}/web/src/lib/csp.test.ts"),        # the noisy shape, as semgrep reports it (absolute)
+        (SCRIPT_TAG, "tests/scripts/serve.test.mjs"),           # ... or relative to the repo
+        (SCRIPT_TAG, f"{root}/web/src/components/Embed.tsx"),   # the true-positive shape: code that builds a page
+        (SCRIPT_TAG, f"{root}/web/scripts/build.mjs"),
+        (OTHER_RULE, f"{root}/web/src/lib/csp.test.ts"),        # another rule in the same test file is untouched
+    ]
+    for _, path in hits:
+        file = Path(root, path)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("export {};\n", encoding="utf-8")
+    _semgrep_reports(monkeypatch, hits)
+    want = [(SCRIPT_TAG, f"{root}/web/src/components/Embed.tsx"), (SCRIPT_TAG, f"{root}/web/scripts/build.mjs"),
+            (OTHER_RULE, f"{root}/web/src/lib/csp.test.ts")]
+    assert _semgrep_paths(static_tools.run_static_checks("demo", root)) == want
+    named = static_tools.run_static_checks_on_files("demo", [f"{root}/web/scripts/build.mjs"], root=root)
+    assert _semgrep_paths(named) == want
+
+
+def test_a_path_scope_reads_the_path_inside_the_repo_and_never_drops_what_it_cannot_place(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", raising=False)
+    custom = tmp_path / "exclude.yaml"
+    custom.write_text(yaml.safe_dump({"rules": [], "rule_paths": [
+        {"id": "a.b.c", "globs": ["tests/*", "*.test.*"], "reason": "its hits in tests are the test's own data"},
+        {"id": "no.globs.rule", "globs": [], "reason": "an entry without a glob scopes nothing"},
+        {"id": "null.glob.rule", "globs": [None, " "], "reason": "a null or blank glob scopes nothing"}]}),
+        encoding="utf-8")
+    monkeypatch.setattr(static_tools, "SEMGREP_EXCLUDE_FILE", custom)
+    assert static_tools.semgrep_rule_paths() == {"a.b.c": ("tests/*", "*.test.*")}
+    # a checkout that sits under a `tests` directory, or whose name looks like a test file, scopes nothing
+    root = tmp_path / "tests" / "checkout.test.d" / "demo"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    hits = [("a.b.c", f"{root}/tests/test_x.py"), ("a.b.c", f"{root}/src/app.py"), ("a.b.c", f"{root}/src/a.test.ts"),
+            ("a.b.c", "/elsewhere/tests/test_y.py"), ("a.b.c", "../tests/test_z.py"), ("x.y.z", f"{root}/tests/t.py")]
+    _semgrep_reports(monkeypatch, hits)
+
+    def scan(with_root: bool) -> list[str]:
+        found = static_tools.run_static_checks_on_files("demo", [f"{root}/src/app.py"],
+                                                        root=str(root) if with_root else None)
+        return [f.file_path for f in found if f.source == "semgrep"]
+
+    assert scan(True) == [f"{root}/src/app.py", "/elsewhere/tests/test_y.py", "../tests/test_z.py",
+                          f"{root}/tests/t.py"]
+    # with no root an absolute path can't be placed inside the repo: reported (more findings, never fewer)
+    assert f"{root}/tests/test_x.py" in scan(False) and f"{root}/src/a.test.ts" in scan(False)
+    assert len(scan(False)) == len(hits)
+    # `none` runs every rule everywhere, for a re-measure; a list of rules leaves the scopes alone
+    monkeypatch.setenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", "none")
+    assert static_tools.semgrep_rule_paths() == {} and len(scan(True)) == len(hits)
+    monkeypatch.setenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", "p.q.r")
+    assert static_tools.semgrep_rule_paths() == {"a.b.c": ("tests/*", "*.test.*")}
+    assert static_tools.semgrep_rule_paths(tmp_path / "gone.yaml") == {}
+
+
+def test_non_literal_import_is_excluded_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#653: 0 of the rule's 23 packs was an import of a name from outside, in 7 repos."""
+    monkeypatch.delenv("AI_AUDIT_SEMGREP_EXCLUDE_RULES", raising=False)
+    rule = "python.lang.security.audit.non-literal-import.non-literal-import"
+    assert f"--exclude-rule={rule}" in static_tools.semgrep_command("semgrep", ["/repo"])
+    assert static_tools.dropped_rules()[rule].startswith("0 of 23 packs")
 
 
 def test_the_env_override_replaces_the_rules(monkeypatch: pytest.MonkeyPatch) -> None:

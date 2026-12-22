@@ -15,7 +15,8 @@ import { RunDetail } from "./RunDetail";
 
 type Run = Json<"/audit/runs.json">["runs"][number];
 const FILTERS = { pipeline: "", status: "", limit: "100", offset: "0" };
-const FAILED = "failed";
+/** A run stopped at its time cap did not finish either: it is a cross too, never a point on the line. */
+const FAILED = ["failed", "timed_out"];
 /** A run still going has stored only part of its findings: it is in the list and the data, and on no line. */
 const GOING = ["pending", "running"];
 const minutes = (m: number) => `${int(m)} min`;
@@ -35,9 +36,9 @@ const RUN: Column<Run>[] = [
 /** The loaded runs as two pictures. They show this page of the list and no more, and say so. */
 function Trends({ runs, pipelines, total }: { runs: Run[]; pipelines: string[]; total: number }) {
   const timed = runs.filter((r) => r.started_at);
-  const point = (r: Run, value: number | null) => ({ at: Date.parse(r.started_at ?? ""), pipeline: r.pipeline, failed: r.status === FAILED, value: GOING.includes(r.status) ? null : value, name: r.run_id });
+  const point = (r: Run, value: number | null) => ({ at: Date.parse(r.started_at ?? ""), pipeline: r.pipeline, failed: FAILED.includes(r.status), value: GOING.includes(r.status) ? null : value, name: r.run_id });
   const shown = [...new Set(timed.map((r) => r.pipeline))].sort();
-  const failed = timed.filter((r) => r.status === FAILED).length;
+  const failed = timed.filter((r) => FAILED.includes(r.status)).length;
   const scope = total > runs.length ? `Only the ${int(runs.length)} runs loaded on this page, of ${int(total)}` : `All ${int(runs.length)} runs that match`;
   const key = (
     <p className="run-key">
@@ -48,7 +49,7 @@ function Trends({ runs, pipelines, total }: { runs: Run[]; pipelines: string[]; 
   const data = (id: string) => ({ id, columns: RUN, rows: timed, keyOf: (r: Run) => r.run_id, note: `${scope}, newest first` });
   return (
     <Grid>
-      <ChartCard span={8} title="Findings per run" term="findings_stored" hint={`${scope}. A failed run is a cross, and its pipeline's line skips it; a run still going is not drawn.`}
+      <ChartCard span={8} title="Findings per run" term="findings_stored" hint={`${scope}. A run that failed or timed out is a cross, and its pipeline's line skips it; a run still going is not drawn.`}
         label={`Findings stored per run over time, one line per pipeline; ${int(failed)} failed runs are marked with a cross`} height={200}
         chart={runSeries({ points: timed.map((r) => point(r, r.findings_stored)), pipelines, format: (n) => `${int(n)} findings`, tick: int })}
         data={data("findings")}>{key}</ChartCard>

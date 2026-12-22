@@ -37,6 +37,33 @@ BLOCK = """jobs:
           - '3.13'
         os: [ubuntu-latest]
 """
+BLOCK_AT_KEY = """jobs:
+  test:
+    strategy:
+      matrix:
+        python-version:
+        - "3.11"
+        - "3.12"
+        os: [ubuntu-latest]
+"""
+FLOW_LINES = """jobs:
+  test:
+    strategy:
+      matrix:
+        python-version: [
+          "3.11",  # 3.9 dropped at EOL
+          "3.12",
+        ]
+        node: ["3.8"]
+"""
+FLOW_WRAPPED = """jobs:
+  test:
+    strategy:
+      matrix:
+        python-version: ["3.11",
+                         "3.12"]
+        node: ["3.8"]
+"""
 PIN = """steps:
   - uses: actions/setup-python@abc
     with:
@@ -55,9 +82,12 @@ def _workflow(root: Path, text: str, name: str = "ci.yml") -> Path:
     (ARGUS_CI, ["3.12", "3.13"]),   # argus-ci's list input, a JSON string
     (MATRIX, ["3.11", "3.12"]),     # a matrix list; the step's expression names none
     (BLOCK, ["3.10", "3.13"]),      # a block list, and the next key isn't read as one of its items
+    (BLOCK_AT_KEY, ["3.11", "3.12"]),  # its items in the key's own column
+    (FLOW_LINES, ["3.11", "3.12"]),    # a bracketed list over several lines, up to its bracket
+    (FLOW_WRAPPED, ["3.11", "3.12"]),
     (PIN, ["3.13"]),                # a patch-level pin is its minor
     ("on: push\n", []),
-], ids=["argus-ci", "matrix", "block-list", "pin", "none"])
+], ids=["argus-ci", "matrix", "block-list", "block-at-key", "flow-lines", "flow-wrapped", "pin", "none"])
 def test_ci_pythons_reads_every_version_the_workflows_test(tmp_path: Path, text: str, want: list[str]) -> None:
     (tmp_path / ".git").mkdir()
     assert validator.ci_pythons(_workflow(tmp_path, text)) == want
@@ -75,7 +105,10 @@ def test_ci_pythons_joins_every_workflow_oldest_first(tmp_path: Path) -> None:
     ('matrix:\n  python-version: ["3.12", "pypy3.9", "pypy-3.10"]\n', ["3.12"]),
     ('with:\n  python-version: ">=3.9 <3.13"\n', []),
     ("with:\n  python-version: ${{ inputs.python || '3.11' }}\n", []),
-], ids=["item-comment", "pypy", "range", "expression-default"])
+    ('include:\n- python-version: "3.12"\n- node: "3.9"\n', ["3.12"]),
+    ("matrix:\n  python-version: [\n    ${{ inputs.python\n    || '3.9' }},\n    '3.12']\n", ["3.12"]),
+    ('matrix:\n  python-version: ["3.12",\n  node: "3.9"\n', ["3.12"]),
+], ids=["item-comment", "pypy", "range", "expression-default", "next-entry", "expression-over-lines", "never-closed"])
 def test_ci_pythons_reads_no_number_ci_does_not_run(tmp_path: Path, text: str, want: list[str]) -> None:
     """A request may pick only what ci_pythons returns, so each of these would let it pick an untested version."""
     (tmp_path / ".git").mkdir()
@@ -88,7 +121,8 @@ def test_ci_pythons_reads_a_very_long_line_in_time_that_grows_with_its_length(tm
     import time
 
     (tmp_path / ".git").mkdir()
-    _workflow(tmp_path, "jobs:\n" + " " * 100_000 + "x\n  python-version: " + "${{" * 20_000 + '\n' + ARGUS_CI)
+    _workflow(tmp_path, "jobs:\n" + " " * 100_000 + "x\n  python-version: " + "${{" * 20_000 + '\n'
+              + "  python-version: [\n" * 20_000 + ARGUS_CI)
     started = time.perf_counter()
     assert validator.ci_pythons(tmp_path) == ["3.12", "3.13"]
     assert time.perf_counter() - started < 5

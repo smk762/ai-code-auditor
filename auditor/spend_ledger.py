@@ -47,61 +47,16 @@ from pathlib import Path
 from typing import Any
 
 from auditor import limits
+from auditor.model_registry import REGISTRY
 from auditor.providers import free_tier, model_name_of, provider_of
 
+# The prices are in config/models.yaml, loaded and checked by auditor/model_registry.py.
 # $ per 1M tokens: (input, output). Cache writes bill at 1.25x input (5-minute TTL) or 2x
 # (1-hour TTL); reads at 0.1x, except the models in CACHE_READ_MULT.
-PRICES: dict[str, tuple[float, float]] = {
-    "claude-haiku-5-5": (0.10, 0.50),
-    "claude-sonnet-5-5": (2.00, 10.00),
-    "claude-sonnet-5": (2.00, 10.00),  # the previous Sonnet; reads at the default 0.1x
-    "claude-opus-5-5": (4.00, 20.00),
-    "claude-opus-5": (5.00, 25.00),
-    "claude-opus-4-5": (5.00, 25.00),
-    "claude-fable-5-2": (8.00, 40.00),
-    # Outside models (auditor/outside_models.py), standard paid-tier list prices. A provider in
-    # AI_AUDIT_FREE_TIER_PROVIDERS is charged $0 instead (auditor/providers.py).
-    "gemini-2.5-flash-lite": (0.10, 0.40),
-    "gemini-2.5-flash": (0.30, 2.50),
-    "gemini-2.5-pro": (1.25, 10.00),
-    # xAI, from its /v1/language-models listing on 2026-11-29 (price units / 10,000 = $ per 1M).
-    "grok-4.7": (2.00, 6.00),
-    "grok-4.6": (2.00, 6.00),
-    "grok-4.5": (2.00, 6.00),
-    "grok-4.3": (1.25, 2.50),
-    "grok-4.20-0309-reasoning": (1.25, 2.50),
-    "grok-4.20-0309-non-reasoning": (1.25, 2.50),
-    # Google's model page, read 2026-11-29 / 2026-12-16: 3.8-flash has an intro price until 2026-12-31 (PRICE_CHANGES).
-    "gemini-3.5-flash-lite": (0.30, 2.50),
-    "gemini-3.8-flash": (0.75, 3.75),
-    # Google's pricing page, read 2026-12-08 / 2026-12-16 (paid tier, standard; output includes thinking).
-    "gemini-4-hydrogen": (1.50, 7.50),
-    "gemini-helium": (1.50, 7.50),  # read 2026-12-19; Google's id has no "4"
-    "gemini-4-neon": (3.00, 15.00),
-    "gemini-4-carbon": (4.00, 20.00),
-}
+PRICES: dict[str, tuple[float, float]] = REGISTRY.prices
 # Announced price changes: from each date on, the model is charged the new (input, output) rate.
-PRICE_CHANGES: dict[str, list[tuple[date, tuple[float, float]]]] = {
-    "gemini-3.8-flash": [(date(2027, 1, 1), (1.50, 7.50))],
-}
-# wiki: generated repo wiki (ai-code-auditor#8), ~$20-30/mo with incremental rebuilds
-# classes: LLM finding classifier (#53); evals + backfill approved up to $5 on 2026-11-16
-CACHE_READ_MULT: dict[str, float] = {
-    "claude-sonnet-5-5": 0.05,
-    "claude-opus-5-5": 0.05,
-    "claude-fable-5-2": 0.025,
-    # xAI's /v1/language-models listing (cached 0.50 of 2.00 per 1M): checked on 2026-12-09 against the
-    # cost_in_usd_ticks two live replies carried, to the tick.
-    "grok-4.7": 0.25,
-    # Google's pricing page, read 2026-12-08 / 2026-12-16: context caching (0.05x on Gemini 4; 0.10x on Flash/Lite).
-    "gemini-2.5-flash-lite": 0.10,
-    "gemini-3.5-flash-lite": 0.10,
-    "gemini-3.8-flash": 0.10,
-    "gemini-4-hydrogen": 0.05,
-    "gemini-helium": 0.05,  # read 2026-12-19
-    "gemini-4-neon": 0.05,
-    "gemini-4-carbon": 0.05,
-}
+PRICE_CHANGES: dict[str, list[tuple[date, tuple[float, float]]]] = REGISTRY.price_changes
+CACHE_READ_MULT: dict[str, float] = REGISTRY.cache_read
 # Providers with their own monthly cap; spend on anything else (Anthropic, manual entries) counts
 # toward the total cap. The caps' defaults are in auditor/limits.py, their values in config/limits.yaml.
 OUTSIDE_PROVIDERS = limits.OUTSIDE_PROVIDERS
@@ -166,7 +121,7 @@ def model_rates(model: str, today: date | None = None) -> tuple[float, float]:
     if model not in _WARNED_UNPRICED:
         _WARNED_UNPRICED.add(model)
         logger.warning("no price for model %r; charging the highest known rate — add it to "
-                       "auditor/spend_ledger.PRICES", model)
+                       "config/models.yaml", model)
     return max(PRICES.values(), key=lambda p: (p[1], p[0]))
 
 
@@ -177,10 +132,11 @@ def cache_rate_known(model: str) -> bool:
 
 
 def cost_usd(model: str, input_tokens: int, output_tokens: int, *, cache_write: int = 0,
-             cache_read: int = 0, cache_write_1h: int = 0, batch: bool = False) -> float:
-    """*cache_write_1h* is the part of *cache_write* written with the 1-hour TTL."""
+             cache_read: int = 0, cache_write_1h: int = 0, batch: bool = False, on: date | None = None) -> float:
+    """*cache_write_1h* is the part of *cache_write* written with the 1-hour TTL; *on*, the day of the call when it
+    isn't today (a ``PRICE_CHANGES`` rate holds from its date)."""
     name = _priced_name(model) or bare_model(model)
-    pin, pout = model_rates(model)
+    pin, pout = model_rates(model, on)
     write_1h = min(cache_write_1h, cache_write)
     usd = (input_tokens * pin + (cache_write - write_1h) * pin * 1.25 + write_1h * pin * 2.0
            + cache_read * pin * CACHE_READ_MULT.get(name, 0.1) + output_tokens * pout) / 1e6
@@ -295,12 +251,13 @@ class SpendLedger:
             cache_write_1h=int(write_1h or 0), batch=batch, note=note, key=key,
         )
 
-    def record_usage_or_refuse(self, lane: str, model: str, usage: Any, *, note: str = "") -> float:
+    def record_usage_or_refuse(self, lane: str, model: str, usage: Any, *, note: str = "",
+                               key: str | None = None) -> float:
         """:meth:`record_usage` after a paid call has returned, never raising: the call is never failed over
         bookkeeping. A failure is logged and stops this ledger instead: every later :meth:`check` refuses, so
         spend the ledger couldn't record never runs on past a cap. Returns the cost, 0.0 when unrecorded."""
         try:
-            return self.record_usage(lane, model, usage, note=note)
+            return self.record_usage(lane, model, usage, note=note, key=key)
         except Exception as exc:  # any failure leaves the spend unrecorded
             logger.exception("spend ledger record failed (%s/%s): refusing further paid calls", lane, model)
             self._unrecorded = f"{lane}/{model}: {type(exc).__name__}"
@@ -358,6 +315,20 @@ class SpendLedger:
             return
         with self._lock:
             self._conn.executemany("DELETE FROM reservation WHERE key = ?", [(k,) for k in keys])
+            self._conn.commit()
+
+    def held(self, keys: Sequence[str]) -> dict[str, float]:
+        """What *keys* hold, those that have run out but were never released included."""
+        with self._lock:
+            rows = self._conn.execute(f"SELECT key, usd FROM reservation WHERE key IN ({','.join('?' * len(keys))})",
+                                      list(keys)).fetchall()
+        return {k: float(usd) for k, usd in rows}
+
+    def rename_holds(self, names: dict[str, str]) -> None:
+        """Give holds a new key each (old -> new), the money unchanged, so no cap is asked again."""
+        with self._lock:
+            self._conn.executemany("UPDATE OR REPLACE reservation SET key = ? WHERE key = ?",
+                                   [(new, old) for old, new in names.items()])
             self._conn.commit()
 
     @contextlib.contextmanager
@@ -522,10 +493,10 @@ class SpendLedger:
                                       "GROUP BY profile", (self._since(),)).fetchall()
         return {(p or "default"): round(float(usd), 4) for p, usd in rows}
 
-    def remaining(self, lane: str, model: str | None = None, *, exclude_keys: Sequence[str] = ()) -> float:
+    def remaining(self, lane: str | None, model: str | None = None, *, exclude_keys: Sequence[str] = ()) -> float:
         """USD left for a call in *lane*, after live reservations: the tighter of the lane's cap (this profile's spend in it) and, for an
         outside provider's *model*, that provider's cap, else the total cap; in an audit profile, also its own cap.
-        No model means Anthropic."""
+        No model means Anthropic; no lane, that no lane's cap counts."""
         caps = self.caps()
         scope = self.scope()
         provider = provider_of(model) if model else "anthropic"
@@ -538,7 +509,7 @@ class SpendLedger:
         elif (total := caps.get("total")) is not None:
             left.append(total - self.spent_toward_total()
                         - self.reserved(anthropic_only=True, exclude_keys=exclude_keys))
-        if (lane_cap := caps.get(lane)) is not None:
+        if lane is not None and (lane_cap := caps.get(lane)) is not None:
             left.append(lane_cap - self.spent(lane, profile=scope)
                         - self.reserved(lane, profile=scope, exclude_keys=exclude_keys))
         pcap = self.profile_cap()
@@ -571,6 +542,13 @@ class SpendLedger:
                 "FROM spend WHERE ts >= ? AND (? OR profile = ?) ORDER BY ts",
                 (ts, every_profile, self.scope()),
             ).fetchall()
+
+    def lane_costs(self, lane: str, since: float, until: float) -> list[tuple[str | None, float]]:
+        """(request key, USD) of *lane*'s rows in [since, until), this profile's. A synchronous call may have no key."""
+        with self._lock:
+            return self._conn.execute(
+                "SELECT request_key, cost_usd FROM spend WHERE lane = ? AND ts >= ? AND ts < ? AND profile = ?",
+                (lane, since, until, self.scope())).fetchall()
 
     def summary(self) -> dict[str, Any]:
         with self._lock:

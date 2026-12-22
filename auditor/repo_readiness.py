@@ -423,12 +423,26 @@ def _with_inputs(text: str, env: dict[str, Any], inputs: dict[str, Any] | None) 
         v = inputs.get(name, _UNKNOWN)
         return None if v is _UNKNOWN else _shell_value(v)
 
-    text = _INPUT_REF_RE.sub(lambda m: known(m.group(1)) if known(m.group(1)) is not None else m.group(0), text)
+    env_vals: dict[str, str] = {}
     for var, val in env.items():
         m = _INPUT_REF_RE.fullmatch(val.strip()) if isinstance(val, str) else None
         if m and (got := known(m.group(1))) is not None and re.fullmatch(r"[A-Za-z_]\w*", str(var)):
-            text = re.sub(rf"\$\{{{var}\}}|\${var}\b", lambda _: got, text)
-    return text
+            env_vals[str(var)] = got
+    parts = [f"(?P<inp>{_INPUT_REF_RE.pattern})"]
+    if env_vals:
+        names = "|".join(re.escape(v) for v in sorted(env_vals, key=len, reverse=True))
+        parts.append(rf"\$\{{(?P<eb>{names})\}}|\$(?P<eu>{names})\b")
+    pattern = re.compile("|".join(parts))
+
+    def repl(m: re.Match[str]) -> str:
+        if m.group("inp") is not None:
+            inner = _INPUT_REF_RE.fullmatch(m.group("inp"))
+            got = known(inner.group(1)) if inner else None
+            return got if got is not None else m.group(0)
+        var = m.group("eb") or m.group("eu")
+        return env_vals[var]
+
+    return pattern.sub(repl, text)
 
 
 _KNOWN_IF_RE = re.compile(r"""^\s*if\s+\[\[?\s+(["']?)([\w.-]*)\1\s+(==?|!=)\s+(["']?)([\w.-]*)\4\s+\]\]?\s*;\s*then\s*$""")
@@ -1025,13 +1039,79 @@ def check_test_command(tree: Tree, ctx: Ctx) -> Result:
 
 # ── guards ───────────────────────────────────────────────────────────────────
 
+_PYTHON_EXE_RE = re.compile(r"^(?:.*/)?python(?:3(?:\.\d+)?)?$")
+_SHELL_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_SHELL_SEP = frozenset({"&&", "||", ";", "|", "&"})
+_SHELL_PREFIX = frozenset({"env", "exec", "then", "else", "do", "elif", "!", "time", "command"})
+
+
+def _is_suite_rules_script(arg: str) -> bool:
+    cleaned = arg.strip().strip("\"'")
+    return cleaned == "suite-rules/check.py" or cleaned.endswith("/suite-rules/check.py")
+
+
+def _runs_suite_rules_check(cmd: str) -> bool:
+    """True when shell *cmd* actually invokes ``suite-rules/check.py`` (ignoring comments and echo)."""
+    import shlex
+
+    joined = cmd.replace("\\\n", " ")
+    for raw_line in joined.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|")
+            lexer.whitespace_split = True
+            tokens = list(lexer)
+        except ValueError:
+            continue
+        segments: list[list[str]] = [[]]
+        for tok in tokens:
+            if tok in _SHELL_SEP:
+                if segments[-1]:
+                    segments.append([])
+            else:
+                segments[-1].append(tok)
+        for seg in segments:
+            i = 0
+            while i < len(seg) and (_SHELL_ASSIGN_RE.match(seg[i]) or seg[i] in _SHELL_PREFIX):
+                i += 1
+            if i >= len(seg):
+                continue
+            exe = seg[i]
+            rest = seg[i + 1:]
+            if _is_suite_rules_script(exe):
+                return True
+            if exe in {"uv", "poetry", "pdm"} and len(rest) >= 2 and rest[0] == "run":
+                j = 1
+                while j < len(rest) and rest[j].startswith("-"):
+                    j += 1
+                if j < len(rest):
+                    exe, rest = rest[j], rest[j + 1:]
+                    if _is_suite_rules_script(exe):
+                        return True
+            if _PYTHON_EXE_RE.match(exe):
+                j = 0
+                while j < len(rest) and rest[j].startswith("-"):
+                    if rest[j] == "-" or rest[j].startswith(("-c", "-m")):
+                        j = len(rest)
+                        break
+                    if rest[j] in {"-W", "-X"}:
+                        j += 2
+                    else:
+                        j += 1
+                if j < len(rest) and _is_suite_rules_script(rest[j]):
+                    return True
+    return False
+
+
 def check_suite_rules_ci(tree: Tree, ctx: Ctx) -> Result:
     ci = _ci(tree, ctx)
     for u in ci.uses:
         if "suite-rules" in u.split("@")[0]:
             return Result(PASS, f"CI uses {u}")
     for c in ci.commands:
-        if "suite-rules/check.py" in c:
+        if _runs_suite_rules_check(c):
             return Result(PASS, "CI runs suite-rules/check.py")
     if ci.unread:
         return Result(UNKNOWN, "; ".join(ci.unread[:3]))

@@ -201,11 +201,13 @@ def test_the_tier_data_is_what_route_does() -> None:
     for sev in pack_loop.OPUS_SEVERITIES:
         assert pack_loop.route(pick("p", sev)).model == pack_loop.MODEL
     trial = comparisons.by_name("low-haiku-vs-sonnet-1")
-    assert [a.model for a in trial.arms if a.stop] == [pack_loop.SONNET]
+    assert [a.model for a in trial.arms if a.stop] == ["claude-sonnet-5-5"]  # the 5.5 arm, stopped before 5.6
     for sev in pack_loop.LOW_SEVERITIES:
-        # repo r never opted in to outside models: every LOW pick falls to the trial, and from its stopped Sonnet arm
-        # on to the tier's model
-        routes = [pack_loop.route(pick(f"pack-r-{i}", sev)) for i in range(20)]
+        # repo r never opted in to outside models: every LOW pick past Opus 5.6's 20% falls to the trial, and from its
+        # stopped Sonnet arm on to the tier's model
+        dealt = [pack_loop.route(pick(f"pack-r-{i}", sev)) for i in range(40)]
+        assert {r.model for r in dealt if r.comparison == "low-opus-5-6-1"} == {"claude-opus-5-6"}
+        routes = [r for r in dealt if r.comparison != "low-opus-5-6-1"]
         assert {r.model for r in routes} == {pack_loop.HAIKU} and len({r.comparison for r in routes}) == 2
     assert pack_loop.TIER_MODEL["MEDIUM"] == pack_loop.SONNET
 
@@ -310,6 +312,53 @@ def test_a_recorded_pass_below_the_minimum_sample_is_insufficient(tmp_path: Path
         "gates": [{"id": "trust.reverted", "status": "pass", "value": 0.0, "n": g.min_n}]}))
     rows = {r["id"]: r for r in trust_policy.gates(tmp_path)["gates"]}
     assert rows["trust.reverted"]["status"] == "pass"  # at the minimum, the recorded verdict stands
+
+
+def test_a_recorded_verdict_disagreeing_with_value_and_threshold_is_insufficient(
+        client: TestClient, tmp_path: Path) -> None:
+    """GET /audit/trust/policy.json must re-check each recorded verdict against the gate definition's
+    op and threshold on a finite numeric value; disagreement or a missing/non-numeric value is insufficient."""
+    defs = {g.id: g for g in trust_eval.build_gates(None, None)}
+    le = defs["trust.reverted"]      # <= 0.02
+    ge = defs["scan.persistence"]    # >= 0.85
+    ok_fail = defs["evidence.lint_only"]  # <= 0.05
+    mismatch_fail = defs["evidence.waiver_rate"]  # <= 0.20
+    used = {le.id, ge.id, ok_fail.id, mismatch_fail.id}
+    bad_val_gates = [g for g in defs.values() if g.id not in used][:3]
+
+    (tmp_path / trust_eval.REPORT_NAME).write_text(json.dumps({
+        "at": "2026-12-08T00:00:00+00:00",
+        "gates": [
+            {"id": le.id, "status": "pass", "value": le.threshold + 0.05, "n": le.min_n},
+            {"id": ge.id, "status": "pass", "value": ge.threshold - 0.1, "n": ge.min_n},
+            {"id": mismatch_fail.id, "status": "fail", "value": mismatch_fail.threshold, "n": mismatch_fail.min_n},
+            {"id": ok_fail.id, "status": "fail", "value": ok_fail.threshold + 0.05, "n": ok_fail.min_n},
+            {"id": bad_val_gates[0].id, "status": "pass", "n": bad_val_gates[0].min_n},
+            {"id": bad_val_gates[1].id, "status": "pass", "value": "0.0", "n": bad_val_gates[1].min_n},
+            {"id": bad_val_gates[2].id, "status": "pass", "value": True, "n": bad_val_gates[2].min_n},
+        ],
+    }))
+    r = client.get("/audit/trust/policy.json")
+    assert r.status_code == 200
+    rows = {g["id"]: g for g in r.json()["gates"]["gates"]}
+    assert rows[le.id]["status"] == "insufficient"
+    assert rows[ge.id]["status"] == "insufficient"
+    assert rows[mismatch_fail.id]["status"] == "insufficient"
+    assert rows[ok_fail.id]["status"] == "fail"
+    assert all(rows[g.id]["status"] == "insufficient" for g in bad_val_gates)
+
+    # Exact threshold passes when the recorded verdict agrees; non-finite values are insufficient.
+    (tmp_path / trust_eval.REPORT_NAME).write_text(json.dumps({
+        "gates": [
+            {"id": le.id, "status": "pass", "value": le.threshold, "n": le.min_n},
+            {"id": ge.id, "status": "pass", "value": float("inf"), "n": ge.min_n},
+            {"id": ok_fail.id, "status": "pass", "value": float("nan"), "n": ok_fail.min_n},
+        ],
+    }))
+    direct = {g["id"]: g for g in trust_policy.gates(tmp_path)["gates"]}
+    assert direct[le.id]["status"] == "pass"
+    assert direct[ge.id]["status"] == "insufficient"
+    assert direct[ok_fail.id]["status"] == "insufficient"
 
 
 def test_zero_tolerance_gates_are_marked_as_suspending(policy: dict) -> None:

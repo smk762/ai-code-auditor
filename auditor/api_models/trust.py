@@ -1012,6 +1012,167 @@ class Comparisons(Shape):
     method: dict[str, str]
 
 
+# ── the finder models of a mix (auditor/finder_report.py) ────────────────────
+
+class CountedShare(Shape):
+    k: int
+    n: int
+    share: float | None
+    interval: list[float] | None
+
+
+class PerHundred(Shape):
+    n: int
+    rate: float | None
+    interval: list[float] | None
+
+
+class FinderUnits(Shape):
+    dealt: int
+    closed_left_out: int
+    nights: int
+    reviewed: int
+    reviewed_share: CountedShare
+    not_reviewed: dict[str, int]
+    deferred_ever: int
+    asked_again: int
+    nights_deferred: int
+    why: dict[str, int]
+
+
+class DelegatedUnits(Shape):
+    handed_over: int
+    why: dict[str, int]
+    taken_on: int
+    taken_reviewed: int
+    taken_new_packs: int
+    taken_confirmed: int
+
+
+class SharedNights(Shape):
+    a: int
+    b: int
+    shared: int
+
+
+class FinderFindings(Shape):
+    total: int
+    by_severity: dict[str, int]
+    per_100_units: PerHundred
+
+
+class FinderPacks(Shape):
+    new: int
+    confirmed: int
+    fixed: int
+    wrong: int
+    no_verdict: int
+    undecided: int
+    false_positive: int
+    confirmed_medium_up: int
+    decided_share: CountedShare
+    confirmed_share: CountedShare
+    wrong_share: CountedShare
+    confirmed_per_100_units: PerHundred
+
+
+class DollarsPer(Shape):
+    usd: float | None
+    interval: list[float | None] | None
+
+
+class FinderCost(Shape):
+    usd: float | None
+    per_unit: float | None
+    per_finding: DollarsPer
+    per_confirmed: DollarsPer
+
+
+class DecisionSpeed(Shape):
+    days: int
+    decided_in_time: CountedShare
+    median_days: float | None
+
+
+class JudgedPacks(Shape):
+    confirmed: int
+    fixed: int
+    wrong: int
+
+
+class FactorBalance(Shape):
+    difference: float
+    group: str
+    off: bool
+
+
+class FinderArm(Shape):
+    model: str
+    share_pct: float
+    units: FinderUnits
+    delegated: DelegatedUnits
+    findings: FinderFindings
+    packs: FinderPacks
+    cost: FinderCost
+    speed: DecisionSpeed
+    judged_by: dict[str, int]
+    own: JudgedPacks
+    others: JudgedPacks
+    balance: dict[str, FactorBalance]
+
+
+FinderVerdict = Literal["better", "worse", "not_enough_data"]
+
+
+class FinderMeasure(Shape):
+    state: FinderVerdict
+    a: float | None
+    b: float | None
+    n_a: int
+    n_b: int
+    gap: float | None
+    interval: list[float | None] | None
+    detectable: float | None
+    covers: float | None
+    why: str
+
+
+class FinderPair(Shape):
+    a: str
+    b: str
+    adjusted_for: list[str]
+    nights: SharedNights
+    measures: dict[str, FinderMeasure]
+    verdict: FinderVerdict
+
+
+class HuntTurns(Shape):
+    tasks: dict[str, int]
+    text: str
+
+
+class FinderSpend(Shape):
+    own: float
+    taken_on: float
+    closed_repos: float
+    reviewed_again: float
+    not_matched: float
+
+
+class Finders(Shape):
+    generated_at: str
+    mix: str
+    from_: str | None = Field(alias="from")
+    to: str
+    missing: list[str]
+    arms: list[FinderArm]
+    spend: FinderSpend
+    pairs: list[FinderPair]
+    measures: dict[str, str]
+    hunt: HuntTurns
+    limits: list[str]
+
+
 class AssignStep(Shape):
     comparison: str | None
     outcome: str

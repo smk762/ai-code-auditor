@@ -1,7 +1,7 @@
 "use client";
 // The small shared pieces: cards, number tiles, badges, notes. Classes are in src/app/globals.css.
 import { ChevronDown } from "lucide-react";
-import { type ReactNode, useId, useState } from "react";
+import { isValidElement, type ReactNode, useId, useState } from "react";
 import { SEVERITIES, words } from "@/lib/format";
 import { type Term, termName } from "@/lib/glossary";
 import { InfoTip } from "./InfoTip";
@@ -27,21 +27,29 @@ export type TipProps = { term?: Term; info?: ReactNode };
  *  the icon for a screen reader. */
 export function Tip({ term, info, of }: TipProps & { of?: ReactNode }) {
   if (info == null && !term) return null;
-  const label = `About ${typeof of === "string" && of ? of.toLowerCase() : term ? termName(term) : "this"}`;
+  const said = textOf(of).replace(/\s+/g, " ").trim();
+  const label = `About ${said ? said.toLowerCase() : term ? termName(term) : "this"}`;
   return info != null ? <InfoTip label={label}>{info}</InfoTip> : term ? <InfoTip term={term} label={label} /> : null;
 }
 
-/** A card's heading with its info tip beside it. The tip sits outside the <h2>, so the heading's name stays its words. */
-function Headed({ term, info, of, children }: TipProps & { of: ReactNode; children: ReactNode }) {
-  if (info == null && !term) return children;
-  return <div className="card-head">{children}<Tip term={term} info={info} of={of} /></div>;
+/** The words in a heading, whatever it is made of: a heading of several pieces still names its tip. */
+export function textOf(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join("");
+  return isValidElement<{ children?: ReactNode }>(node) ? textOf(node.props.children) : "";
 }
 
-type CardProps = TipProps & { title?: ReactNode; hint?: ReactNode; span?: 3 | 4 | 5 | 6 | 7 | 8 | 12; className?: string; children?: ReactNode };
+/** A card's heading with its info tip beside it. The tip sits outside the <h2>, so the heading's name stays its words. */
+function Headed({ term, info, of, after, children }: TipProps & { of: ReactNode; after?: ReactNode; children: ReactNode }) {
+  if (info == null && !term) return children;
+  return <div className="card-head">{children}<Tip term={term} info={info} of={of} />{after}</div>;
+}
 
-export function Card({ title, hint, term, info, span = 12, className = "", children }: CardProps) {
+type CardProps = TipProps & { id?: string; title?: ReactNode; hint?: ReactNode; span?: 3 | 4 | 5 | 6 | 7 | 8 | 12; className?: string; children?: ReactNode };
+
+export function Card({ id, title, hint, term, info, span = 12, className = "", children }: CardProps) {
   return (
-    <section className={`card span-${span} ${className}`}>
+    <section id={id} className={`card span-${span} ${className}`}>
       {title != null && <Headed term={term} info={info} of={title}><h2>{title}</h2></Headed>}
       {hint != null && <p className="hint">{hint}</p>}
       {children}
@@ -61,12 +69,15 @@ export function FoldCard({ panel, title, hint, term, info, span = 12, className 
   if (openWhen !== was) { setWas(openWhen); if (openWhen) setOpened(true); }
   const open = opened || (stored === "" ? !startClosed : stored === "1");
   const flip = () => { setOpened(false); store(open ? "0" : "1"); };
+  const tipped = info != null || !!term;
   return (
     <section className={`card fold span-${span} ${className}`}>
-      <Headed term={term} info={info} of={title}>
+      {/* with a tip, the arrow goes after it (title, tip, arrow): a second way to press the same button, for a pointer only */}
+      <Headed term={term} info={info} of={title}
+        after={<button type="button" className="fold-mark" tabIndex={-1} aria-hidden="true" data-open={open} onClick={flip}><ChevronDown size={14} /></button>}>
         <h2>
           <button type="button" aria-expanded={open} aria-controls={id} onClick={flip}>
-            <span>{title}</span><ChevronDown size={14} aria-hidden="true" />
+            <span>{title}</span>{tipped || <ChevronDown size={14} aria-hidden="true" />}
           </button>
         </h2>
       </Headed>
@@ -101,7 +112,7 @@ export function Severity({ value }: { value: string | null | undefined }) {
 }
 
 const RUN_TONE: Record<string, string> = {
-  success: "ok", completed: "ok", failed: "critical", partial_success: "warn", running: "warn", pending: "warn",
+  success: "ok", completed: "ok", failed: "critical", timed_out: "critical", partial_success: "warn", running: "warn", pending: "warn",
 };
 export const RunStatus = ({ value }: { value: string | null | undefined }) =>
   <span className={`status ${RUN_TONE[value ?? ""] ?? ""}`}>{words(value)}</span>;

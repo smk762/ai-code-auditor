@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Interactive usage is kept (#1611):** `ai-audit session-usage collect` records each interactive Claude Code
+  session's tokens and list-price estimate, its repo and the PRs it created, before Claude Code deletes the transcript.
+  A daily host timer runs it, and the watchdog fails when it hasn't run in full for 3 days. The estimate has its own
+  store and never counts toward a spend cap.
+- **A live isolation probe of the agent box (#1158):** once a day, and when the box image, proxy or network changed,
+  the watchdog's new `box` check starts a real box as a session is started, with a probe script in place of the
+  session and dummy tokens, and tries from inside what the box must refuse: the host's environment and files (a
+  random canary), the Docker socket, a write to the root filesystem, the host and the LAN, a host off the egress
+  list, a route past the proxy. An allowed host must still answer. Each property that fails is one alert; a probe
+  that couldn't run is a failure too, never a pass. `ai-audit agent-box probe` runs it now. No model call.
+  Which property fails is told only to a person's credential, the CLI and the alert: `GET /audit/watchdog.json`,
+  `/audit/alerts.json` and `/audit/summary.json` say without one only that the check is failing and since when.
+  The host is tried on ports an ordinary container was seen to reach, a property that couldn't be tried is tried
+  again the next hour (three times), and a change to `agent_box.py` or its config is probed at once.
+- **Pre-merge reviews report up to 20 findings, minor ones included (#1597):** the pack loop, the unblock steps and the
+  house rules give one review command, from one constant (`pre_merge_review.REVIEW_CAP`). Nits never hold back the
+  marker. A cap count the status can't read shows as `unknown`, not as no cap. A reviewer that isn't the pack loop's
+  also records its review through `POST /audit/prs/reviewed`.
+- **A capped pre-merge review says so (#1451):** when the review's list of findings is as long as its cap (or its
+  report says it left some out), the marker comment gives the number, or `unknown` (`dropped by the review's cap:
+  <n>`), and the `pre-merge review` status repeats it. The status's state, and what counts as a reviewed head, are
+  unchanged.
 - **The server labels agent PRs (#1456):** `needs-human` and `needs-evidence`, each with a second label that says
   why (`touches-auth`, `touches-workflows`, `test-missing`, `test-timeout` and others: house rules §8). The labels
   come from the PR's diff, title and packs, and from the validate_patch runs on its exact diff. They go on when an
@@ -20,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `evidence` alone and no `needs-human` is on it.
 - **Fixer eval, hard tasks:** the report also compares fixers over the tasks whose pack a pack-loop session failed on
   before it was fixed, apart from the rest. Report only; it changes no pack.
+- **Review findings per head (#1451):** each pre-merge review the pack loop runs now records what it found against
+  the commit it read (`pack_loop/review_findings.jsonl`, on the audit host only), so a review of a later head can be
+  compared with the earlier one (`python -m auditor.review_findings --repo R --pr N`). Information only: no status,
+  merge or trust decision reads it.
 - The README compares what the auditor catches with Bandit, Ruff and Skylos.
 - The hosted demo's content security policy allows the Cloudflare Web Analytics script.
 - **Time limits and spread-out retries:** a Grok or Gemini fix session ends after 90 minutes. Retried model calls wait up
@@ -88,6 +114,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The host has no address on the agent box's network:** `ai-audit agent-box setup` creates it with Docker's
+  `isolated` gateway mode, and the fixer eval's `--up` does the same for its own. This needs Docker Engine 28.0 or
+  newer. An existing network without the mode is refused, and the message says how to recreate it. Until then no box
+  session starts, and none runs on the host instead.
 - argus-cortex 0.23 (from 0.21) and argus-ci v1.4.0 (from v1.2.0). The suite rules new since v1.2.0
   (`inter-path-join`, `subprocess-timeout`, `unbounded-read`) start with today's hits in the baseline. A directory
   fsync that really fails now raises instead of being ignored.
@@ -103,6 +133,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An agent box that refuses a session no longer uses up a PR's attempt (#1647):** a CI-fix or review session the box
+  wouldn't start gives its attempt back, and the pass starts no other boxed session. The watchdog's `refusals` check
+  tells a person once, for PRs and packs together.
 - **Cost report and refused sessions:** a CI-fix session its provider turned away before it cost anything is no longer
   a failed fix there, so a provider out of credit doesn't lower a model's success rate.
 - **CI-fix sessions see the failure:** the pack loop reads each failed job's own log, up to its last error. It used to

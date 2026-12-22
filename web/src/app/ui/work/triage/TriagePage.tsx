@@ -48,15 +48,12 @@ const TOP_REPOS = 6; // drawn in the chart, as on the pack list; the table behin
  *  rest are one last bar, so the chart never pushes the tasks under it off the screen. */
 function ByRepo({ repos }: { repos: Triage["repos"] }) {
   const rows = [...repos].sort((a, b) => tasksOf(b) - tasksOf(a));
-  const rest = rows.length > TOP_REPOS ? rows.slice(TOP_REPOS) : [];
-  const sum = (k: Kind) => rest.reduce((a, r) => a + r[k], 0);
-  const drawn = rest.length ? [...rows.slice(0, TOP_REPOS), { repo: `Other (${rest.length})`, urgent: sum("urgent"), file: sum("file"), person: sum("person") }] : rows;
   return (
     <ChartCard title="Tasks by repo" info={<Defs rows={KIND_DEFS} />} hint="Where a daytime session is most worth it, by kind of task."
       label={`Triage tasks per repo, by kind${rows[0] ? `; the most are in ${rows[0].repo}, ${int(tasksOf(rows[0]))}` : ""}`}
-      chart={stackedBars({ horizontal: true, labels: drawn.map((r) => r.repo), format: int, series: KINDS.map(([k, label]) => ({ label, colour: TOKEN[k], values: drawn.map((r) => r[k]) })) })}
+      chart={stackedBars({ horizontal: true, top: TOP_REPOS, labels: rows.map((r) => r.repo), format: int, series: KINDS.map(([k, label]) => ({ label, colour: TOKEN[k], values: rows.map((r) => r[k]) })) })}
       data={{ id: "repos", columns: REPO_COLUMNS, rows, keyOf: (r) => r.repo, note: "Tasks per repo, whatever the filters below" }}>
-      {rest.length > 0 && `The ${TOP_REPOS} repos with the most tasks; the rest are added up.`}
+      {rows.length > TOP_REPOS && `The ${TOP_REPOS} repos with the most tasks; the rest are added up.`}
     </ChartCard>
   );
 }

@@ -1,10 +1,13 @@
 """Regression tests for auditor/locks.py (atomic release, TTL renewal, release errors)."""
 from __future__ import annotations
 
+import contextlib
 import time
+from types import SimpleNamespace
 
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from auditor import locks
 
@@ -84,6 +87,27 @@ def test_redis_error_on_release_does_not_mask_the_body_exception(fake):
             raise ValueError("real failure")
 
 
+@pytest.mark.parametrize("required", [False, True])
+@pytest.mark.parametrize("held_by", ["nobody", "another"])
+def test_a_set_whose_reply_is_lost_leaves_no_lock_behind(fake, monkeypatch, required, held_by):
+    """Redis took the key, but the run never learned it: every other run was refused until the TTL ended."""
+    if held_by == "another":
+        fake.store["ai_audit_lock:nightly"] = b"other"
+    take = fake.set
+
+    def lost(*a, **kw):
+        take(*a, **kw)
+        raise RedisTimeoutError("Timeout reading from socket")
+
+    monkeypatch.setattr(fake, "set", lost)
+    monkeypatch.setattr(locks, "get_settings", lambda: SimpleNamespace(redis_url="redis://x", redis_lock_required=required))
+    left = {"ai_audit_lock:nightly": b"other"} if held_by == "another" else {}
+    with pytest.raises(RedisTimeoutError) if required else contextlib.nullcontext():
+        with locks.pipeline_lock("nightly"):
+            assert fake.store == left  # and not only once the body is done
+    assert fake.store == left
+
+
 def test_redis_error_on_release_does_not_fail_a_successful_run(fake):
     with locks.pipeline_lock("nightly"):
         fake.fail_release = True
@@ -93,3 +117,14 @@ def test_lock_ttl_is_renewed_while_the_body_runs(fake):
     with locks.pipeline_lock("nightly", ttl_s=0.15):
         time.sleep(0.4)
     assert fake.extends >= 1
+
+
+def test_a_killed_runs_lock_is_freed_by_its_token_and_no_other_is(fake):
+    held = locks.pipeline_lock("nightly", token="run-1")
+    held.__enter__()  # never exited: what a killed run leaves
+    locks.release_lock("nightly", "run-2")
+    assert fake.store["ai_audit_lock:nightly"] == b"run-1"
+    locks.release_lock("nightly", "run-1")
+    assert "ai_audit_lock:nightly" not in fake.store
+    fake.fail_release = True
+    locks.release_lock("nightly", "run-1")  # Redis down: logged, never raised

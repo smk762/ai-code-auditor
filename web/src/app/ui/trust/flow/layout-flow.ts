@@ -15,7 +15,8 @@ export type Bar = { column: Column; id: string; packs: number; x: number; y: num
 export type Ribbon = { key: string; hot: Pick<Link, "tier" | "agent">; tier: string; packs: number; d: string; width: number };
 
 export const TIERS = ["HIGH", "MEDIUM", "LOW"] as const;
-export const OTHER = "other";
+/** The folded box. Not a model name (those are `[a-z0-9][a-z0-9._-]*`), so a model named "other" is not merged into it. */
+export const OTHER = "*folded";
 export const WIDTH = 860;
 export const BAR = 10;
 export const BOX = 380; // a model's box is this wide

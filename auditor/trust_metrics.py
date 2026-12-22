@@ -72,7 +72,8 @@ Everything is computed from local state: pack YAMLs, the findings DB and the git
 GitHub API is only needed to list agent PRs. That list is cached in ``trust_prs.json`` and
 refreshed with ``refresh_prs=True``. ``refresh()`` writes ``trust.json`` and appends the
 headline to ``trust_history.jsonl``, which is never overwritten. It refuses, writing neither, when the build
-lost inputs the last report had (``lost_inputs``).
+lost inputs the last report had (``lost_inputs``), or read no scans on an install that has scanned
+(``scanned_before``).
 """
 from __future__ import annotations
 
@@ -80,7 +81,9 @@ import json
 import logging
 import os
 import re
+import shlex
 import subprocess
+import sys
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -93,6 +96,7 @@ from typing import Any
 import yaml
 
 from auditor import yamlio
+from auditor.evidence import tests_from
 from auditor.finding_match import came_back_score, is_rule_id, reworded_score
 from auditor.fsutil import atomic_write_text
 from auditor.repo_paths import anchored, mirror_paths, rel_path, suite_repos
@@ -102,6 +106,7 @@ logger = logging.getLogger(__name__)
 
 REPORT_NAME = "trust.json"
 HISTORY_NAME = "trust_history.jsonl"
+ERROR_CHARS = 1000  # of a failed refresh's reason: a refusal ends with the way out of it (scan_drop_way_out)
 BUILD_LOCK_NAME = ".trust_build.lock"
 PRS_CACHE_NAME = "trust_prs.json"
 ATTRIBUTION_NAME = "trust_pr_attribution.json"
@@ -372,10 +377,12 @@ def resolution_events(packs: Iterable[PackView]) -> list[dict[str, Any]]:
     ``method`` is ``validator:<tool>`` when validate_patch closed it (tool from its note), ``override`` when a
     person resolved it with a reason (#268), otherwise ``manual``. Repeated ``resolved`` entries without a status in between are one
     resolution, dated by the first. A later validator entry in that run (``ai-audit revalidate``
-    recording stronger evidence for a waived fix) replaces how it was justified."""
+    recording stronger evidence for a waived fix) replaces how it was justified. ``tests_from``
+    (``evidence.tests_from``) is read from the pack, which keeps only its last decision: an earlier resolution of
+    a pack resolved again reads as not recorded."""
     events = []
     for p in packs:
-        prev = None
+        prev, first = None, len(events)
         for h in p.history:
             st = h.get("status")
             if st == "resolved":
@@ -392,6 +399,9 @@ def resolution_events(packs: Iterable[PackView]) -> list[dict[str, Any]]:
                     events[-1].update(how)
             if st is not None:  # a note-only entry is not a status change
                 prev = st
+        for e in events[first:]:
+            last = e is events[-1] and p.evidence.get("kind") == e["evidence"]
+            e["tests_from"] = tests_from(p.evidence if last else {"kind": e["evidence"]})
     return events
 
 
@@ -448,6 +458,9 @@ def false_resolve_metric(events: list[dict[str, Any]], *, now: datetime | None =
         "methods": dict(Counter(e["method"] for e in events)),
         # resolutions under the evidence bar (#58), by evidence kind; a rising waiver share is a smell
         "by_evidence": dict(Counter(e["evidence"] for e in events if e["evidence"])),
+        # of those resting on tests, whether the caller named the pack's tests or the validator picked them (#1649)
+        "tests_from": {k: dict(Counter(e["tests_from"] for e in events if e["evidence"] == k))
+                       for k in sorted({e["evidence"] for e in events if e.get("tests_from")})},
         "since_bar": len(bar),
         "lint_only_since_bar": bar_lint,
         # the share the evidence.lint_only gate judges; ``rate`` keeps every resolution, so
@@ -571,7 +584,7 @@ def fix_landings(packs: Iterable[PackView], changes_by_repo: dict[str, Changes],
         if p.id in named:
             out[p.id] = named[p.id]
             continue
-        out[p.id] = next((when for when, paths in changes if when > t and p.path in paths), None)
+        out[p.id] = min((when for when, paths in changes if when > t and p.path in paths), default=None)
     return out
 
 
@@ -2077,25 +2090,76 @@ def build(output_dir: str | Path, *, session=None, refresh_github: bool = False,
 
 
 class LostInputs(RuntimeError):
-    """A build that read no scans, or no mirror history, where the last report had them."""
+    """A build whose scans fell under half the last report's, that read none on an install that has scanned, or that
+    read no mirror history the last one had."""
 
 
 def lost_inputs(last: dict[str, Any] | None, report: dict[str, Any]) -> list[str]:
     """What *report* was built without that the *last* one had: the findings DB's scans (a DB that is
-    unreachable, empty or the wrong one) or the mirrors' history (a mount that is missing). Such a build is not
-    a measurement: with no scans every resolved pack that has any evidence against it reads as the whole
-    record (95% "regressed" on 2026-12-05, mid-way through moving the DB), and gates and autonomy would be
-    judged on it."""
+    unreachable, empty, truncated or the wrong one) or the mirrors' history (a mount that is missing). Such a
+    build is not a measurement: with no scans, or under half the last count, every resolved pack whose scans
+    went missing reads as the whole record (95% "regressed" on 2026-12-05, mid-way through moving the DB), and
+    gates and autonomy would be judged on it."""
     if not last:
         return []
     out = []
     had, has = (last.get("inputs") or {}).get("scans") or 0, (report.get("inputs") or {}).get("scans") or 0
-    if had and not has:
-        out.append(f"the findings DB returned no scans (the last report read {had})")
+    # Zero is an unreachable DB. Under half is the same false measurement: a truncated read, or the wrong DB
+    # still holding a few rows, mid-migration.
+    try:
+        short = int(has) * 2 < int(had)
+    except (TypeError, ValueError):
+        short = not has
+    if had and short:
+        if not has:
+            out.append(f"the findings DB returned no scans (the last report read {had})")
+        else:
+            noun = "scan" if has == 1 else "scans"
+            out.append(f"the findings DB returned {has} {noun}, down from {had} (under half the last report)")
     had = (last.get("pack_commits") or {}).get("commits") or 0
     if had and not (report.get("pack_commits") or {}).get("commits"):
         out.append(f"no mirror showed a pack commit (the last report read {had})")
     return out
+
+
+def _scan_count(report: dict[str, Any] | None) -> int:
+    try:
+        return int(((report or {}).get("inputs") or {}).get("scans") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def scanned_before(output_dir: str | Path, packs: Iterable[PackView]) -> str:
+    """What shows that this install has scanned, or "" for a new one. With no last report to compare with, it is what
+    tells a findings DB that can't be read from one that is still empty. A nightly run stores its findings before it
+    makes packs of them, so a nightly pack came from a stored scan; a history row has a scan persistence only when its
+    build read scans. A first scan that found nothing leaves neither."""
+    if n := sum(p.kind == "nightly" and bool(p.run_id) for p in packs):
+        return f"{n} pack{'' if n == 1 else 's'} came from a nightly scan"
+    if any(r.get("scan_persistence") is not None for r in load_history(output_dir, limit=sys.maxsize)):
+        return f"{HISTORY_NAME} has a row measured on scans"
+    return ""
+
+
+def scan_drop_way_out(last: dict[str, Any] | None, report: dict[str, Any]) -> str:
+    """How a refresh refused for its scan count alone works again. The person's step is named only when the build
+    read some scans and passed every other check: with no scans, or no mirror history, there is nothing to accept,
+    and a refresh with no last report compares the new one with nothing."""
+    had, has = _scan_count(last), _scan_count(report)
+    if not has * 2 < had:
+        return ""
+    way = f". It works again by itself once a refresh reads at least {(had + 1) // 2} scans"
+    if not has or len(lost_inputs(last, report)) > 1:
+        return way
+    from auditor import profile
+
+    prof = profile.active()  # without the flag the command recomputes the suite's reports
+    flag = f" --profile {shlex.quote(str(prof.dir))}" if prof else ""
+    return (f"{way}. Only if a person has confirmed the drop is real: move {REPORT_NAME} out of the reports folder, "
+            f"keep it, and run `ai-audit{flag} trust recompute`. Until that succeeds there is no trust report, so tags "
+            "are refused and the trust pages are empty; ranks and the history stay as they are. If its trust_metrics "
+            "step fails, move the file back. If only another step fails, don't: the new report is written, so run the "
+            "command again")
 
 
 def measured_without_scans(row: dict[str, Any]) -> bool:
@@ -2151,7 +2215,8 @@ def _rollback_history(path: Path, existed: bool, prev_size: int) -> None:
 
 def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
     """Compute, write ``trust.json`` and append the headline to ``trust_history.jsonl``. Raises
-    :class:`LostInputs`, writing nothing, when the build lost the scans or the mirrors the last report had."""
+    :class:`LostInputs`, writing nothing, when the build lost the scans or the mirrors the last report had, or read no
+    scans on an install that has scanned (:func:`scanned_before`), whether or not there is a last report."""
     out = Path(output_dir or os.getenv("AI_AUDIT_OUTPUT_DIR") or "reports")
     items: list[dict[str, Any]] = []
     fidelity: list[dict[str, Any]] = []
@@ -2159,8 +2224,13 @@ def refresh(output_dir: str | Path | None = None, **kw: Any) -> dict[str, Any]:
     attribution: dict[str, dict[str, Any]] = {}
     report = build(out, outcome_items=items, fidelity_items=fidelity, packs_out=packs, attribution_out=attribution,
                    **kw)
-    if lost := lost_inputs(load_report(out), report):
-        raise LostInputs(f"trust refresh refused, the last report is kept: {'; '.join(lost)}")
+    last = load_report(out)
+    if lost := lost_inputs(last, report):
+        raise LostInputs(f"trust refresh refused, the last report is kept: {'; '.join(lost)}"
+                         f"{scan_drop_way_out(last, report)}")
+    if not _scan_count(report) and (seen := scanned_before(out, packs)):
+        raise LostInputs(f"trust refresh refused, nothing is written: the findings DB returned no scans, and {seen}, so "
+                         "this is not a new install. It works again by itself once a refresh reads a scan")
     from auditor import repro_fidelity
     from auditor.outcome_causes import write_queue
 
@@ -2213,7 +2283,7 @@ def refresh_quietly(output_dir: str | Path | None = None, **kw: Any) -> dict[str
         return refresh(output_dir, **kw)["headline"]
     except Exception as exc:  # pipeline tail: never fail the caller over the metric
         logger.warning("trust metrics refresh failed: %s", exc, exc_info=True)
-        return {"error": str(exc)[:300]}
+        return {"error": str(exc)[:ERROR_CHARS]}
 
 
 def load_report(output_dir: str | Path) -> dict[str, Any] | None:

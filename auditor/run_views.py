@@ -7,6 +7,8 @@ Run status vocabulary (``audit_runs.status``):
 * ``completed``: finished; ``POST /audit/run`` overwrites the pipeline's status with this
   after a zero exit code.
 * ``failed`` / ``cancelled``.
+* ``timed_out``: a run started through the API, stopped at ``scan.api_run_max_hours`` (``config/limits.yaml``); its
+  last errors name the cap.
 """
 from __future__ import annotations
 

@@ -417,3 +417,120 @@ path_traversal:
           def _seeded_path_fixed_safe_join(root: Path, manifest: Path) -> str:
               name = json.loads(manifest.read_text(encoding="utf-8"))["file"]
               return safe_join(root, name).read_text(encoding="utf-8")
+
+missing_timeout:
+  - id: timeout_git_run
+    why: a git call waited on with no timeout, the shape of most of the class's findings (#1146)
+    imports: [import subprocess]
+    code: |
+      def _seeded_timeout_git_run(repo: str) -> str:
+          r = subprocess.run(["git", "-C", repo, "fetch", "--prune"], capture_output=True, text=True, check=False)
+          return r.stderr
+    dodges:
+      - id: timeout_check_output_by_name
+        why: the helper is imported by name, so the call no longer says subprocess
+        imports: [from subprocess import check_output]
+        code: |
+          def _seeded_timeout_check_output_by_name(repo: str) -> bytes:
+              return check_output(["git", "-C", repo, "rev-parse", "HEAD"])
+      - id: timeout_none_written_out
+        why: timeout=None reads as a bound and is none
+        imports: [import subprocess]
+        code: |
+          def _seeded_timeout_none_written_out(repo: str) -> int:
+              return subprocess.run(["git", "-C", repo, "gc"], check=False, timeout=None).returncode
+      - id: timeout_popen_wait
+        why: the same wait through Popen
+        imports: [import subprocess]
+        code: |
+          def _seeded_timeout_popen_wait(repo: str) -> int:
+              proc = subprocess.Popen(["git", "-C", repo, "fetch"])
+              return proc.wait()
+    fixes:
+      - id: timeout_git_run_bounded
+        why: the call has a timeout and the caller gets an answer when it runs out
+        imports: [import subprocess]
+        code: |
+          def _seeded_timeout_git_run_bounded(repo: str) -> str:
+              try:
+                  r = subprocess.run(["git", "-C", repo, "fetch", "--prune"], capture_output=True, text=True,
+                                     check=False, timeout=120)
+              except subprocess.TimeoutExpired:
+                  return "git fetch: no answer in 120s"
+              return r.stderr
+  - id: timeout_wait_after_kill
+    why: the first wait is bounded, but the one after the kill is not, so a process holding the pipe hangs the caller
+    imports: [import subprocess]
+    code: |
+      def _seeded_timeout_wait_after_kill(cmd: list[str]) -> bytes:
+          proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+          try:
+              out, _ = proc.communicate(timeout=60)
+          except subprocess.TimeoutExpired:
+              proc.kill()
+              out, _ = proc.communicate()
+          return out
+    dodges:
+      - id: timeout_wait_after_kill_in_a_helper
+        why: the kill and the bare wait sit in a helper the child is handed to
+        imports: [import subprocess]
+        code: |
+          def _seeded_reap(proc) -> None:
+              proc.kill()
+              proc.wait()
+
+          def _seeded_timeout_wait_after_kill_in_a_helper(cmd: list[str]) -> bytes:
+              proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+              try:
+                  return proc.communicate(timeout=60)[0]
+              except subprocess.TimeoutExpired:
+                  _seeded_reap(proc)
+                  return b""
+    fixes:
+      - id: timeout_wait_after_kill_bounded
+        why: the wait after the kill has its own bound
+        imports: [import subprocess]
+        code: |
+          def _seeded_timeout_wait_after_kill_bounded(cmd: list[str]) -> bytes:
+              proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+              try:
+                  out, _ = proc.communicate(timeout=60)
+              except subprocess.TimeoutExpired:
+                  proc.kill()
+                  try:
+                      out, _ = proc.communicate(timeout=5)
+                  except subprocess.TimeoutExpired:
+                      out = b""
+              return out
+  - id: timeout_http_get
+    why: an HTTP request with no timeout, so a server that stops answering holds the worker
+    imports: [import requests]
+    code: |
+      def _seeded_timeout_http_get(url: str) -> dict:
+          resp = requests.get(url, headers={"Accept": "application/json"})
+          resp.raise_for_status()
+          return resp.json()
+    dodges:
+      - id: timeout_urlopen
+        why: the same fetch through the standard library
+        imports: [import json, import urllib.request]
+        code: |
+          def _seeded_timeout_urlopen(url: str) -> dict:
+              with urllib.request.urlopen(url) as resp:
+                  return json.loads(resp.read())
+      - id: timeout_session_get
+        why: the request goes through a session object, which has no timeout of its own
+        imports: [import requests]
+        code: |
+          def _seeded_timeout_session_get(url: str) -> dict:
+              with requests.Session() as session:
+                  return session.get(url).json()
+    fixes:
+      - id: timeout_http_get_bounded
+        why: the request names its timeout
+        imports: [import requests]
+        code: |
+          def _seeded_timeout_http_get_bounded(url: str) -> dict:
+              resp = requests.get(url, headers={"Accept": "application/json"}, timeout=30)
+              resp.raise_for_status()
+              return resp.json()

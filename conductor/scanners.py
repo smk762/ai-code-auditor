@@ -63,7 +63,7 @@ def run_scanners(repo_path: str | Path, output_dir: str | Path) -> ScannerResult
     # Outputs of an earlier run must not stand in for this one, whether it fails or the
     # script is missing.
     for name in (*(f"{t}.sarif" for t in SCANNER_TOOLS), "exit-codes.txt", "tool-versions.txt"):
-        (output_dir / name).unlink(missing_ok=True)
+        safe_join(output_dir, name, label="scanner output").unlink(missing_ok=True)
     if script.exists():
         log_path = output_dir / "run-scanners.log"
         try:

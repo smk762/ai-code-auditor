@@ -31,7 +31,7 @@ const ms = (iso: string | null | undefined) => (iso ? new Date(iso).getTime() : 
 const key = (i: Item) => { const t = ms(i.at); return Number.isNaN(t) ? 0 : t; };
 const newestFirst = (a: Item, b: Item) => key(b) - key(a) || a.key.localeCompare(b.key);
 const mins = (s: number | null | undefined) => (s == null ? "" : s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);
-const TONE: Record<string, string> = { success: "ok", failed: "critical", skipped: "" };
+const TONE: Record<string, string> = { success: "ok", failed: "critical", timed_out: "critical", skipped: "" };
 /** A pipeline run that ended with these got through: its findings count means something. */
 const COMPLETED = new Set(["success", "completed", "partial", "partial_success"]);
 

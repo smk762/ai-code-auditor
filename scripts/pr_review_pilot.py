@@ -57,12 +57,50 @@ def is_feature_pr(body: str | None) -> bool:
     return not re.search(r"^Pack:|Audit packs", body or "", re.MULTILINE)
 
 
+def _git_unquote(path: str) -> str:
+    """Decode a git C-quoted path (``core.quotePath``) to the real file name."""
+    if len(path) < 2 or path[0] != '"' or path[-1] != '"':
+        return path
+    body = path[1:-1]
+    out = bytearray()
+    i = 0
+    escapes = {"n": 10, "t": 9, "r": 13, '"': 34, "\\": 92}
+    while i < len(body):
+        if body[i] != "\\":
+            out.extend(body[i].encode("utf-8"))
+            i += 1
+            continue
+        i += 1
+        if i >= len(body):
+            break
+        c = body[i]
+        if c in escapes:
+            out.append(escapes[c])
+            i += 1
+        elif c in "01234567":
+            octal = c
+            i += 1
+            for _ in range(2):
+                if i < len(body) and body[i] in "01234567":
+                    octal += body[i]
+                    i += 1
+                else:
+                    break
+            out.append(int(octal, 8))
+        else:
+            out.extend(c.encode("utf-8"))
+            i += 1
+    return out.decode("utf-8", "replace")
+
+
 def added_lines(diff: str) -> dict[str, set[int]]:
     """Lines each file gains in a ``git diff -U0``, in the new file's numbering.
 
     ``+++ `` is a file header only on the line right after ``--- ``, and only
     outside a hunk. An added line whose text starts with ``++ `` shows up as
     ``+++ ...`` and must not reset the path or retarget later hunks.
+    Git C-quotes names with non-ASCII bytes or special characters; those
+    headers are unquoted before the ``b/`` prefix is stripped.
     """
     out: dict[str, set[int]] = {}
     path = ""
@@ -89,7 +127,8 @@ def added_lines(diff: str) -> dict[str, set[int]]:
             saw_old = True
             continue
         if saw_old and line.startswith("+++ "):
-            path = line[6:] if line.startswith("+++ b/") else ""
+            raw = _git_unquote(line[4:])
+            path = raw[2:] if raw.startswith("b/") else ""
             saw_old = False
             continue
         saw_old = False
