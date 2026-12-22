@@ -64,7 +64,8 @@ def run(review_plan: Plan | None = None) -> None:
                 # The pass below reads the cache of every model that may have reviewed a unit, not one model's.
                 llm.reviewers = getattr(stats, "reviewers", ())
                 if review_plan and (arms := getattr(stats, "arms", None)):
-                    meta.extra["review_mix"] = {"mix": review_plan.mix.name if review_plan.mix else "", "arms": arms}
+                    meta.extra["review_mix"] = {"mix": review_plan.mix.name if review_plan.mix else "", "arms": arms,
+                                                "unrecorded": list(getattr(stats, "unrecorded", ()))}
                 if oversize := getattr(stats, "oversize_units", None):
                     # No batch will ever take these (scan.max_unit_chars): named in the run's record every night
                     meta.extra["oversize_units"] = list(oversize)

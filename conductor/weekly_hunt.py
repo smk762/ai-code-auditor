@@ -169,9 +169,12 @@ def run_weekly(*, dry_run: bool = False, output_dir: str | Path | None = None, r
     else:
         model_of, deals = {t.id: runs.model for t in tasks}, []
     summary: dict[str, Any] = {"run_id": run_id, "model": runs.model.split("/", 1)[-1], "effort": runs.effort,
-                               "source": runs.source, "mix": runs.mix.name if runs.mix else "", "deals": deals,
+                               "source": runs.source, "pinned_by": runs.pinned_by,
+                               "mix": runs.mix.name if runs.mix else "", "deals": deals,
                                "dry_run": dry_run, "repos": [r.name for r in chosen],
                                "changes": {r.name: changes.get(r.name, 0) for r in chosen}}
+    if runs.pinned_by:
+        logger.warning("weekly hunt: %s", runs)
     if dry_run:
         return summary
 

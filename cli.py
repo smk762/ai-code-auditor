@@ -2320,14 +2320,13 @@ def _run_mix(args: argparse.Namespace) -> None:
     repo = next((r for r in load_ecosystem_config().repos if r.name == args.repo), None)
     if repo is None:
         sys.exit(f"ai-audit mix assign: no repo {args.repo!r} in the repo config")
-    root = Path(resolve_scan_root(repo)).resolve()
-    path = (root / args.path).resolve()
-    if not path.is_relative_to(root) or not path.is_file():
+    root = Path(resolve_scan_root(repo))
+    path = Path(os.path.normpath(root / args.path))
+    if not path.resolve().is_relative_to(root.resolve()) or not path.is_file():
         sys.exit(f"ai-audit mix assign: no file {args.path!r} in {args.repo}")
-    # the path as the scan spells it: it is part of the unit's id
-    units = extract_code_units(repo.name, Path(resolve_scan_root(repo)) / args.path)
+    units = extract_code_units(repo.name, path)
     try:
-        rows = job_models.assign(args.mix, [u for u in units if args.symbol in ("", u.symbol)])
+        rows = job_models.assign(args.mix, [u for u in units if args.symbol in ("", u.symbol)], root)
     except KeyError:
         sys.exit(f"ai-audit mix assign: no mix {args.mix!r} in config/models.yaml")
     print(json.dumps(rows, indent=2) if args.json else job_models.render_assign(rows))
@@ -2339,15 +2338,18 @@ def _batch_review_plan(args: argparse.Namespace):
     from auditor import job_models, model_scope
     from auditor.config import load_model_provider_config
 
-    if load_model_provider_config().provider != "anthropic":
-        return None
+    provider = load_model_provider_config().provider
     plan = job_models.plan("batch_review", model=args.model or None, effort=args.effort or None)
+    refused = job_models.batch_refusal(plan, provider)
+    if provider != "anthropic":
+        print(f"ai-audit repo-run --batch: {refused}", file=sys.stderr)
+        return None
+    if refused:
+        sys.exit(f"ai-audit repo-run --batch: {refused}")
     print(plan, file=sys.stderr)
     if os.getenv("AI_AUDIT_LLM_MODEL") and not args.model:
         print("  AI_AUDIT_LLM_MODEL doesn't set this job's model", file=sys.stderr)
-    claude = next((m for m in plan.models if model_scope.provider_class(m) == model_scope.ANTHROPIC), None)
-    if claude is None:
-        sys.exit(f"ai-audit repo-run --batch: {plan.model} can't run the batch review alone; it needs a Claude model")
+    claude = next(m for m in plan.models if model_scope.provider_class(m) == model_scope.ANTHROPIC)
     os.environ["AI_AUDIT_LLM_MODEL"], os.environ["AI_AUDIT_LLM_EFFORT"] = claude, plan.effort
     return plan
 

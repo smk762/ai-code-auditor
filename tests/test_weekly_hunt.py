@@ -59,7 +59,7 @@ def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, repos: list[SimpleName
 
 
 def test_a_run_uses_its_own_model_budget_and_lane_and_logs_new_vs_known(monkeypatch: pytest.MonkeyPatch,
-                                                                        tmp_path: Path):
+                                                                        tmp_path: Path, caplog):
     repos = _repos(tmp_path, "a", "b", "c")
     out = _env(monkeypatch, tmp_path, repos)
     monkeypatch.setenv("AI_AUDIT_WEEKLY_HUNT_MODEL", "claude-opus-5-6")
@@ -86,6 +86,10 @@ def test_a_run_uses_its_own_model_budget_and_lane_and_logs_new_vs_known(monkeypa
     assert len(emitted) == 1 and [t.repo for t in emitted[0]["tasks"]] == ["b", "a"]
     logged = [json.loads(x) for x in (out / "conductor" / "weekly_hunt.jsonl").read_text().splitlines()]
     assert logged[-1]["run_id"] == s["run_id"]
+    # the run's own record says what pinned it to one model, and so does the unit's log
+    assert logged[-1]["pinned_by"] == "AI_AUDIT_WEEKLY_HUNT_MODEL" and logged[-1]["mix"] == ""
+    assert "the finders mix is off" in logged[-1]["source"]
+    assert any("AI_AUDIT_WEEKLY_HUNT_MODEL (the finders mix is off)" in r.getMessage() for r in caplog.records)
     assert set(rotation.load(out, weekly_hunt.ROTATION)) == {"a", "b"}
     assert rotation.load(out) == {}  # the nightly rotation is its own
 
@@ -165,6 +169,7 @@ def test_every_model_hunts_once_before_any_hunts_twice(monkeypatch: pytest.Monke
     assert len(order) == 42
     for i in range(0, 42, 7):
         assert sorted(order[i:i + 7]) == sorted(MIX), i
+    assert {w["pinned_by"] for w in weeks} == {""}
     assert {w["mix"] for w in weeks} == {"finders"} and {w["effort"] for w in weeks} == {"medium"}
 
 

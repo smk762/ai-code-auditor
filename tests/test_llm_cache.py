@@ -247,3 +247,21 @@ def test_a_legacy_copy_never_overwrites_a_fresh_put(tmp_path: Path, monkeypatch:
     assert c.get(key, old) == "legacy review"
     monkeypatch.setattr(c, "_fresh", real_fresh)
     assert c.get(key) == "new review"
+
+
+def test_the_nights_of_a_deal_are_kept_90_days_and_only_for_dealt_units(tmp_path, monkeypatch) -> None:
+    import sqlite3
+    import time
+
+    cache = ReviewCache(tmp_path / "c.db")
+    cache.add_deals([{"key": "k", "unit": "u", "repo": "r", "mix": "m", "model": "a", "effort": "low", "first": "a",
+                      "reason": "", "opted_in": 1, "risky": 0, "chars": 9}])
+    now = time.time()
+    for days in (91, 89, 0):
+        monkeypatch.setattr(time, "time", lambda d=days: now - d * 86400)
+        cache.add_deal_nights({"k": ("reviewed", ""), "a review from before the mix": ("reviewed", "")})
+    with sqlite3.connect(cache.path) as conn:
+        rows = conn.execute("SELECT key, at FROM deal_nights ORDER BY at").fetchall()
+    assert rows == [("k", now - 89 * 86400), ("k", now)]
+    with pytest.raises(ValueError, match="unknown deal state"):
+        cache.add_deal_nights({"k": ("lost", "")})

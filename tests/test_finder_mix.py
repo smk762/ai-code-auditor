@@ -3,7 +3,6 @@ providers' HTTP and SDK calls are fakes, and every one of them is recorded."""
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -138,9 +137,6 @@ def world(tmp_path: Path, cache_env: Path, monkeypatch: pytest.MonkeyPatch, set_
         monkeypatch.setenv(var, val)
     for var in job_models.env_names(PLAN):
         monkeypatch.delenv(var, raising=False)
-    # the id holds the path, and pytest's temp directory would deal every run differently
-    unit_key = br.unit_key
-    monkeypatch.setattr(br, "unit_key", lambda u: unit_key(replace(u, file_path=Path(u.file_path).name)))
     monkeypatch.setattr(br, "build_repo_briefing", lambda name, root: "")
     monkeypatch.setattr("auditor.repo_auditor.build_repo_briefing", lambda *a, **k: "")
     monkeypatch.setattr("auditor.repo_auditor.run_static_checks", lambda *a: [])
@@ -158,7 +154,7 @@ def _dealt(world: SimpleNamespace) -> dict[str, str]:
     for r in world.repos:
         for f in br.scan_repo(r):
             for u in br.extract_code_units(r.name, f):
-                out[u.raw_text.strip()] = job_models.deal(mix, br.unit_key(u), job_models.repo_block(r.name)).model
+                out[u.raw_text.strip()] = job_models.deal(mix, br.unit_key(u, r.path), job_models.repo_block(r.name)).model
     return out
 
 
@@ -206,6 +202,7 @@ def test_the_cache_only_pass_reads_every_models_review_and_names_it(world) -> No
     for f in found:
         by = f.found_by
         assert by["model"] == want[Path(f.file_path).read_text(encoding="utf-8").strip()]
+        assert llm.cache.entry(by["key"])[1] == by["model"]  # the review it came from
         assert (by["effort"], by["mix"], by["opted_in"]) == ("medium", "finders", f.repo == "open")
         assert (by["reason"] == "not_opted_in") == (by["first"] != by["model"])
     assert {f.found_by["model"] for f in found} == MODELS
@@ -267,6 +264,61 @@ def test_a_model_out_of_budget_leaves_its_units_for_another_night(world, limit: 
     assert _got(world) == want
 
 
+def _rows(table: str) -> list[dict[str, Any]]:
+    import sqlite3
+
+    with sqlite3.connect(LLMClient().cache.path) as conn:
+        conn.row_factory = sqlite3.Row
+        return [dict(r) for r in conn.execute(f"SELECT rowid, * FROM {table} ORDER BY rowid")]
+
+
+def test_every_unit_dealt_is_recorded_with_how_each_night_ended_for_it(world) -> None:
+    """What the models' comparison is read from. An arm that runs out reviews the risky units first, so without the
+    units it left, and which were risky, it would be judged on a different set than the others."""
+    for i in range(0, 60, 4):
+        (world.root / "open" / f"m{i}.py").write_text(f"password_{i} = {i}\n", encoding="utf-8")
+    world.night(dry_run=True)
+    assert _rows("deals") == _rows("deal_nights") == []
+    world.w.down, world.w.gemini_running = {GROK, CLAUDE[1]}, True
+    world.limits({"scan.outside_batch_max_wait_s": 1, "spend.finder_night_usd.gemini": 0.2})
+    stats = world.night()
+    deals, first = {d["key"]: d for d in _rows("deals")}, _rows("deal_nights")
+    texts = {t: m for t, m in _dealt(world).items()}
+    assert len(deals) == len(first) == len({r["key"] for r in first}) == 120  # sent or not, one row each
+    assert sorted(d["model"] for d in deals.values()) == sorted(texts.values())
+    assert sum(d["risky"] for d in deals.values()) == 15 == sum(t.startswith("password") for t in texts)
+    assert sorted(d["chars"] for d in deals.values()) == sorted(
+        len(u.raw_text) for r in world.repos for f in br.scan_repo(r) for u in br.extract_code_units(r.name, f))
+    for m, a in stats.arms.items():
+        ends = [r for r in first if deals[r["key"]]["model"] == m]
+        for state in ("deferred", "reviewed", "failed", "running"):
+            assert sum(r["state"] == state for r in ends) == a[state], (m, state)
+        assert all(r["why"] for r in ends if r["state"] in ("deferred", "failed")), m
+    assert {r["state"] for r in first} == {"deferred", "reviewed", "failed", "running"}
+
+    world.w.down, world.w.gemini_running = set(), False
+    world.limits({"spend.finder_night_usd.gemini": 50})
+    world.night()
+    rows = _rows("deal_nights")
+    assert rows[:120] == first  # append-only
+    owed = {r["key"] for r in first if r["state"] != "reviewed"}
+    assert {r["key"] for r in rows[120:]} == owed and len(rows) == 120 + len(owed)
+    assert {r["state"] for r in rows[120:]} == {"reviewed"}
+    again = {d["key"]: d for d in _rows("deals")}
+    assert {k: d["dealt_at"] for k, d in again.items()} == {k: d["dealt_at"] for k, d in deals.items()}
+
+
+@pytest.mark.parametrize("table", ["deals", "deal_nights"])
+def test_a_record_that_cannot_be_written_is_reported_and_stops_no_review(world, caplog, table: str) -> None:
+    import sqlite3
+
+    with sqlite3.connect(LLMClient().cache.path) as conn:
+        conn.execute(f"CREATE TRIGGER t BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+    stats = world.night()
+    assert stats.cached_new == 120 and len(stats.unrecorded) == 1 and "disk full" in stats.unrecorded[0]
+    assert any(r.levelname == "ERROR" and "not recorded" in r.getMessage() for r in caplog.records)
+
+
 def test_a_budget_is_cut_at_the_first_unit_that_does_not_fit(world) -> None:
     """Letting the small ones past a big one would give the model that ran out the easy units."""
     arm = world.night(dry_run=True).arms[GROK]
@@ -274,9 +326,9 @@ def test_a_budget_is_cut_at_the_first_unit_that_does_not_fit(world) -> None:
     for i in range(60):  # one in three costs about half as much again as the others
         (world.root / "open" / f"m{i}.py").write_text(f'open_{i} = "{"word " * (6000 if i % 3 == 0 else 1)}"\n',
                                                       encoding="utf-8")
-    mix = job_models.plan(PLAN).mix
-    order = sorted((br.unit_key(u), len(u.raw_text)) for f in br.scan_repo(world.repos[0])
-                   for u in br.extract_code_units("open", f) if job_models.deal(mix, br.unit_key(u), lambda m: "").model == GROK)
+    mix, open_ = job_models.plan(PLAN).mix, world.repos[0].path
+    order = sorted((br.unit_key(u, open_), len(u.raw_text)) for f in br.scan_repo(world.repos[0])
+                   for u in br.extract_code_units("open", f) if job_models.deal(mix, br.unit_key(u, open_), lambda m: "").model == GROK)
     big = next(i for i, (_, n) in enumerate(order) if n > 1000)
     assert any(n < 1000 for _, n in order[big:])  # a cheap one waits behind it
     # what is left at the big one would pay for a small one, and not for it
@@ -392,6 +444,8 @@ def test_the_nightly_run_stores_findings_and_packs_that_name_their_model(world, 
         path = Path(p.repo["path"]) / p.location["file_path"]
         assert p.provenance["found_by"]["model"] == want[path.read_text(encoding="utf-8").strip()]
     assert {p.provenance["found_by"]["model"] for p in packs} == MODELS
+    assert {p.provenance["found_by"]["key"] for p in packs} == {r["key"] for r in _rows("deals")}
+    assert meta.extra["review_mix"]["unrecorded"] == []
 
 
 def test_a_pack_keeps_the_model_that_found_it_first(tmp_path: Path) -> None:
@@ -430,3 +484,49 @@ def test_the_cli_runs_the_jobs_mix_unless_a_model_is_named(world, monkeypatch, c
         plan("--model", GROK)
     monkeypatch.setenv("AI_AUDIT_LLM_PROVIDER", "ollama")
     assert plan() is None
+
+
+@pytest.mark.parametrize("env", [
+    {}, {"AI_AUDIT_BATCH_REVIEW_MODEL": CLAUDE[1]}, {"AI_AUDIT_BATCH_REVIEW_EFFORT": "low"},
+    {"AI_AUDIT_LLM_MODEL": "claude-haiku-5-5", "AI_AUDIT_LLM_EFFORT": "high"},
+    {"AI_AUDIT_BATCH_REVIEW_MODEL": GROK}, {"AI_AUDIT_LLM_PROVIDER": "ollama"},
+])
+def test_mix_show_and_the_batch_review_agree(world, monkeypatch, capsys, env: dict[str, str]) -> None:
+    """What ``ai-audit mix show`` says runs is what ``repo-run --batch`` hands the review, whatever the environment."""
+    import cli
+
+    for k, v in {"AI_AUDIT_LLM_BATCH": "", "AI_AUDIT_SPEND_LANE": "audit_batch", **env}.items():  # the CLI sets these
+        monkeypatch.setenv(k, v)
+
+    def ai_audit(*argv: str) -> str:
+        monkeypatch.setattr("sys.argv", ["ai-audit", *argv])
+        cli.main()
+        return capsys.readouterr().out
+
+    shown = next(j for j in json.loads(ai_audit("mix", "show", "--json"))["jobs"] if j["job"] == PLAN)
+    ran: list[Any] = []
+    monkeypatch.setattr(cli, "run_repo_audit", lambda review_plan=None: ran.append(review_plan))
+    if env.get("AI_AUDIT_BATCH_REVIEW_MODEL") == GROK:
+        with pytest.raises(SystemExit) as stop:
+            ai_audit("repo-run", "--batch")
+        assert shown["refused"] and shown["refused"] in str(stop.value) and ran == []
+        return
+    ai_audit("repo-run", "--batch")
+    if "AI_AUDIT_LLM_PROVIDER" in env:
+        assert "nothing is batched" in shown["refused"] and ran == [None]
+        return
+    assert [str(p) for p in ran] == [shown["runs"]] and shown["refused"] == ""
+    assert (ran[0].mix.name if ran[0].mix else None, ran[0].model or None) == (shown["mix"], shown["model"])
+    got = json.loads(ai_audit("repo-run", "--batch", "--estimate"))
+    assert got["runs"] == shown["runs"] and set(got["arms"]) == (set(ran[0].models) if ran[0].mix else set())
+
+
+def test_mix_assign_names_the_model_the_night_sends_the_unit_to(world, monkeypatch, capsys) -> None:
+    import cli
+
+    world.night()
+    got = _got(world)
+    for i in range(12):
+        monkeypatch.setattr("sys.argv", ["ai-audit", "mix", "assign", "finders", "open", f"x/../m{i}.py", "--json"])
+        cli.main()
+        assert [r["model"] for r in json.loads(capsys.readouterr().out)] == [got[f"open_{i} = {i}"]]

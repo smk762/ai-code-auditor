@@ -639,7 +639,7 @@ class LLMClient:
                 hit = find(self.cache, unit, self.reviewers, self.instructions)
                 cached = hit.response if hit else None
                 if hit:
-                    found_by = {"model": hit.reviewer.model, "effort": hit.reviewer.effort,
+                    found_by = {"model": hit.reviewer.model, "effort": hit.reviewer.effort, "key": hit.key,
                                 **(self.cache.deal(hit.key) or {})}
             else:
                 cached = self.cache.get(key, *self.legacy_cache_keys(unit))

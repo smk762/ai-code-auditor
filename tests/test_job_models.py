@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -89,11 +90,18 @@ def test_the_repo_opt_in_decides_what_is_blocked(monkeypatch: pytest.MonkeyPatch
 
 def test_a_units_id_holds_through_layout_model_effort_and_prompt_changes() -> None:
     a, b = _unit(), _unit("def f():\n\n  return 1   \n")
-    assert unit_key(a) == unit_key(b) != unit_key(_unit("def f():\n    return 2\n"))
-    assert len({unit_key(a), unit_key(_unit(repo="s")), unit_key(_unit(symbol="g"))}) == 3
+    assert unit_key(a, "/m/r") == unit_key(b, "/m/r") != unit_key(_unit("def f():\n    return 2\n"), "/m/r")
+    assert len({unit_key(u, "/m/r") for u in (a, _unit(repo="s"), _unit(symbol="g"), replace(a, file_path="/m/r/b.py"))}) == 4
     keys = {review_key(provider="anthropic", model=m, effort=e, instructions=i, unit=a)
             for m in (O55, O56) for e in ("low", "medium") for i in ("x", "y")}
-    assert len(keys) == 8 and unit_key(a) not in keys
+    assert len(keys) == 8 and unit_key(a, "/m/r") not in keys
+
+
+def test_a_units_id_is_the_same_in_every_checkout_and_is_frozen() -> None:
+    """The id holds the path in the repo, not where the repo is: a moved mirror would deal every unit again."""
+    ids = {unit_key(replace(_unit(), file_path=f"{root}/pkg/a.py"), root) for root in ("/m/r", "/other/host/r", "/r/r", "r")}
+    assert ids == {"0125b5301b0602fef5fa5cfb925ab559bed6b0f03c944e1189775b72a8f5bd64"}  # a change here re-deals every unit in the middle of the comparison
+    assert unit_key(replace(_unit(), file_path="/m/r/x/../pkg/a.py"), "/m/r") in ids
 
 
 def test_the_pack_comparisons_and_the_mixes_deal_from_one_implementation() -> None:

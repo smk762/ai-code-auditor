@@ -32,6 +32,7 @@ import textwrap
 import threading
 import time
 import tokenize
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -91,9 +92,12 @@ def review_key(*, provider: str, model: str, effort: str, instructions: str, uni
                  normalise_code(unit.raw_text, unit.language) if code is None else code])
 
 
-def unit_key(unit: CodeUnit) -> str:
-    """The unit alone, whichever model and prompt review it: what a mix deals on (``auditor/job_models.py``)."""
-    return _key(["unit", unit.repo, unit.file_path, unit.symbol, normalise_code(unit.raw_text, unit.language)])
+def unit_key(unit: CodeUnit, root: str | Path) -> str:
+    """The unit alone, whichever model and prompt review it and wherever the repo is checked out: what a mix deals on
+    (``auditor/job_models.py``). *root* is the repo's scan root; the path counts from there. Changing what goes in here
+    deals every unit again."""
+    path = Path(os.path.relpath(unit.file_path, root)).as_posix()
+    return _key(["unit", unit.repo, path, unit.symbol, normalise_code(unit.raw_text, unit.language)])
 
 
 def legacy_review_key(*, provider: str, model: str, effort: str, instructions: str,
@@ -101,6 +105,12 @@ def legacy_review_key(*, provider: str, model: str, effort: str, instructions: s
     """The key before normalisation: exact code. Read-only fallback, see the module docstring."""
     return _key([provider, model, effort, instructions, unit.repo, unit.file_path, unit.symbol,
                  unit.raw_text])
+
+
+# How a night ended for a unit a mix dealt. deferred: not sent (out of budget, no key, a send that failed). sent: sent, but
+# what came of it wasn't read. running: its batch had not ended. A unit read back on a later night gets a row then.
+DEAL_STATES = ("deferred", "sent", "reviewed", "failed", "running")
+DEAL_NIGHTS_DAYS = 90  # longer than any comparison runs
 
 
 class ReviewCache:
@@ -148,8 +158,17 @@ class ReviewCache:
                 first TEXT NOT NULL,
                 reason TEXT NOT NULL,
                 opted_in INTEGER NOT NULL,
+                risky INTEGER NOT NULL,
+                chars INTEGER NOT NULL,
                 dealt_at REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS deal_nights (
+                key TEXT NOT NULL,
+                at REAL NOT NULL,
+                state TEXT NOT NULL,
+                why TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS deal_nights_key ON deal_nights (key);
             """
         )
         # The spend lane a batch is charged to: the nightly prefetch's (audit_batch, every batch before this
@@ -228,15 +247,31 @@ class ReviewCache:
         return self._fresh(key) if self.get(key, *legacy) is not None else None
 
     # ── how a mix dealt a unit (auditor/job_models.py) ───────────────────────
-    def add_deal(self, key: str, *, unit: str, repo: str, mix: str, model: str, effort: str, first: str, reason: str,
-                 opted_in: bool) -> None:
-        """Record the deal a review was sent for, under its review key. *first* is the model the hash gave the unit,
-        *reason* why it isn't *model* (""), *opted_in* whether every model of the mix may see the repo: a comparison
-        between the models counts only units where it is true."""
-        with self._lock:
-            self._conn.execute("INSERT OR REPLACE INTO deals VALUES (?,?,?,?,?,?,?,?,?,?)",
-                               (key, unit, repo, mix, model, effort, first, reason, int(opted_in), time.time()))
-            self._conn.commit()
+    def add_deals(self, rows: Iterable[dict[str, Any]]) -> None:
+        """Record each unit a night dealt, sent or not, under the review key it has with its model: ``key``, ``unit``,
+        ``repo``, ``mix``, ``model``, ``effort``, ``first`` (the model the hash gave it), ``reason`` (why that isn't
+        ``model``, or ""), ``opted_in`` (every model of the mix may see the repo: a comparison between them counts only
+        these), ``risky`` (security-relevant units go first, so a model that runs out reviews more of them) and
+        ``chars``. A unit dealt again keeps the time it was first dealt."""
+        cols = ("key", "unit", "repo", "mix", "model", "effort", "first", "reason", "opted_in", "risky", "chars")
+        now = time.time()
+        with self._lock, self._conn:
+            self._conn.executemany(
+                f"INSERT INTO deals ({', '.join(cols)}, dealt_at) VALUES ({', '.join('?' * (len(cols) + 1))}) "
+                f"ON CONFLICT(key) DO UPDATE SET {', '.join(f'{c} = excluded.{c}' for c in cols[1:])}",
+                [(*(r[c] for c in cols), now) for r in rows])
+
+    def add_deal_nights(self, states: dict[str, tuple[str, str]]) -> None:
+        """Append how a night ended for each dealt unit: ``{key: (one of DEAL_STATES, why)}``. A key without a deal (a
+        batch from before the mix) is left out. Rows older than ``DEAL_NIGHTS_DAYS`` are dropped."""
+        if bad := {s for s, _ in states.values()} - set(DEAL_STATES):
+            raise ValueError(f"unknown deal state {sorted(bad)}")
+        now = time.time()
+        with self._lock, self._conn:
+            self._conn.executemany(
+                "INSERT INTO deal_nights (key, at, state, why) SELECT ?, ?, ?, ? WHERE EXISTS "
+                "(SELECT 1 FROM deals WHERE key = ?)", [(k, now, s, why[:300], k) for k, (s, why) in states.items()])
+            self._conn.execute("DELETE FROM deal_nights WHERE at < ?", (now - DEAL_NIGHTS_DAYS * 86400,))
 
     def deal(self, key: str) -> dict[str, Any] | None:
         with self._lock:
